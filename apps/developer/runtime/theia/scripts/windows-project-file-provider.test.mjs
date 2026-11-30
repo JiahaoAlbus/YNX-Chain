@@ -57,6 +57,12 @@ test('project watch delivers distinct Unicode-folded file changes',async()=>{
  const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));const watch=provider.watch(new URI('file:///C:/project'),{recursive:true});
  try{await waitFor(()=>polled);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events.map(event=>event.resource.path.base).sort(),['k.txt','K.txt']);}finally{watch.dispose();provider.dispose();}
 });
+test('a Unicode-folded sibling change is never reported inside a different watched directory',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default,disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};let polled=false,errors=0;const events=[];
+ const channel={async watchStart(){},async watchStop(){},async watchPoll(){if(polled)return{overflow:false,changes:[]};polled=true;return{overflow:false,changes:[{path:'k/a.txt',type:0}]};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onDidChangeFile(changes=>events.push(...changes));provider.onFileWatchError(()=>errors++);const watch=provider.watch(new URI('file:///C:/project/%E2%84%AA'),{recursive:true});
+ try{await waitFor(()=>polled);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(events,[]);assert.equal(errors,1);}finally{watch.dispose();provider.dispose();}
+});
 test('lost save acknowledgement invalidates the cached digest and is not retried', async () => {
  let saves = 0; const disk={capabilities:2,toFilePath:value=>value};
  const channel={async read(){return {content:Buffer.from('old'),sha256:'a'.repeat(64)};},async save(){saves++;throw Error('reply lost');}};

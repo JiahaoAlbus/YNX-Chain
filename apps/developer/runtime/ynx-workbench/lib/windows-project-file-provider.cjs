@@ -69,10 +69,14 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       if (!batch.overflow) retried = false;
       invalidateChanges(batch);
       if (batch.overflow) reportWatchError();
-      const changes = [], seen = new Set();
+      const changes = [], seen = new Set(); let ambiguous = false;
       for (const change of batch.changes) for (const watch of watches) {
-        const base = watch.relative.toLowerCase(), candidate = change.path.toLowerCase();
-        if (base && candidate !== base && !candidate.startsWith(base + '/')) continue;
+        const base = authorityKey(watch.relative), candidate = authorityKey(change.path);
+        if (base && candidate !== base && !candidate.startsWith(base + '/')) {
+          const foldedBase = base.toLowerCase(), foldedCandidate = candidate.toLowerCase();
+          if (foldedCandidate === foldedBase || foldedCandidate.startsWith(foldedBase + '/')) ambiguous = true;
+          continue;
+        }
         const tail = base ? change.path.slice(watch.relative.length).replace(/^\//, '') : change.path;
         if (!watch.recursive && tail.includes('/')) continue;
         const full = path.join(root, ...change.path.split('/')).replace(/\\/g, '/');
@@ -80,6 +84,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         const resource = tail ? watch.uri.resolve(tail) : watch.uri, key = resource.toString().toLowerCase() + ':' + change.type;
         if (!seen.has(key)) { seen.add(key); changes.push({ resource, type: change.type }); }
       }
+      if (ambiguous) reportWatchError();
       if (changes.length) emit(listeners, changes);
     }).catch(async () => {
       const wasRunning = monitor === 'running'; monitor = 'failed'; clearTimeout(timer); reportWatchError();
