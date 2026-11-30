@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,6 +192,100 @@ func TestApplicationPersistsBoundedIDEDeployCallReceiptAndLogs(t *testing.T) {
 	tampered.RequestHash = IDEDeployRequestHash(tampered.Name, tampered.Source, tampered.DeployedBytecode, tampered.ConstructorArgs, tampered.IdempotencyKey)
 	if _, err := NewSignedApplicationAction(key, 6423, ActionIDEContractDeploy, tampered, 3); err == nil {
 		t.Fatal("unpinned source was accepted")
+	}
+
+	// Read during a second real contract call. Finalize alone must not
+	// publish logs. After Commit, the response height and list move together.
+	second := call
+	second.IdempotencyKey = "increment-counter-2"
+	second.RequestHash = IDECallRequestHash(second.Address, second.Calldata, second.IdempotencyKey)
+	secondRaw := mustIDEAction(t, key, ActionIDEContractCall, second, 3)
+	secondHash := ApplicationActionHash(secondRaw)
+	request := &abcitypes.RequestFinalizeBlock{
+		Height: height + 2, Time: time.Unix(1783872002, 0).UTC(), Txs: [][]byte{secondRaw},
+	}
+	result, err := app.FinalizeBlock(ctx, request)
+	if err != nil || len(result.TxResults) != 1 || result.TxResults[0].Code != 0 {
+		t.Fatalf("second IDE call failed: %v %v", result, err)
+	}
+	logQuery := &abcitypes.RequestQuery{Path: "/evm/logs"}
+	firstJSON := mustJSON(t, logs)
+	pending, err := app.Query(ctx, logQuery)
+	if err != nil || pending.Height != height+1 || !bytes.Equal(pending.Value, firstJSON) {
+		t.Fatalf("pending IDE logs leaked: %v %v", pending, err)
+	}
+	firstRead := make(chan struct{})
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Go(func() {
+		defer func() {
+			select {
+			case <-firstRead:
+			default:
+				close(firstRead)
+			}
+		}()
+		for {
+			got, err := app.Query(ctx, logQuery)
+			if err != nil || got.Code != 0 {
+				t.Errorf("concurrent log read failed: %v %v", got, err)
+				return
+			}
+			switch got.Height {
+			case height + 1:
+				if !bytes.Equal(got.Value, firstJSON) {
+					t.Errorf("old height returned different logs: %s", got.Value)
+					return
+				}
+			case height + 2:
+				var current []BFTEVMLog
+				if err := json.Unmarshal(got.Value, &current); err != nil || len(current) != 2 ||
+					!bytes.Equal(mustJSON(t, current[:1]), firstJSON) || current[1].TxHash != secondHash ||
+					current[1].BlockHeight != got.Height || !strings.EqualFold(current[1].Address, address) ||
+					len(current[1].Topics) == 0 {
+					t.Errorf("new height returned different logs: %v", got)
+					return
+				}
+			default:
+				t.Errorf("unexpected log height: %d", got.Height)
+				return
+			}
+			select {
+			case <-firstRead:
+			default:
+				close(firstRead)
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	})
+	<-firstRead
+	_, commitErr := app.Commit(ctx, &abcitypes.RequestCommit{})
+	close(stop)
+	readers.Wait()
+	if commitErr != nil {
+		t.Fatal(commitErr)
+	}
+	committed, err := app.Query(ctx, logQuery)
+	if err != nil || committed.Code != 0 || committed.Height != height+2 {
+		t.Fatalf("log height did not advance: %v %v", committed, err)
+	}
+	var newLogs []BFTEVMLog
+	if err := json.Unmarshal(committed.Value, &newLogs); err != nil || len(newLogs) != 2 ||
+		newLogs[1].TxHash != secondHash || !bytes.Equal(mustJSON(t, newLogs[:1]), firstJSON) {
+		t.Fatalf("committed log projection differs: %v %v", committed, err)
+	}
+	cold, err := NewPersistentApplication(migration, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldLogs, err := cold.Query(ctx, logQuery)
+	if err != nil || coldLogs.Height != committed.Height || coldLogs.Code != committed.Code ||
+		!bytes.Equal(coldLogs.Value, committed.Value) {
+		t.Fatalf("cold log projection differs: %v %v", coldLogs, err)
 	}
 }
 

@@ -410,6 +410,15 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		return queryFeeHistory(height, events, req.Data)
 	}
+	if req.Path == "/evm/logs" {
+		// Sealing detaches logs and their topics before publishing them.
+		// Capture one committed height and encode its immutable logs outside the lock.
+		a.mu.RLock()
+		height, logs := a.committed.Height, a.committed.EVMLogs
+		a.mu.RUnlock()
+		value, _ := json.Marshal(logs)
+		return &abcitypes.ResponseQuery{Code: abcitypes.CodeTypeOK, Height: height, Value: value}, nil
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	response := &abcitypes.ResponseQuery{Code: abcitypes.CodeTypeOK, Height: a.committed.Height}
@@ -824,9 +833,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 			return nil, err
 		}
 		response.Key, response.Value = []byte(id), payload
-		return response, nil
-	case req.Path == "/evm/logs":
-		response.Value, _ = json.Marshal(a.committed.EVMLogs)
 		return response, nil
 	default:
 		response.Code = 1
