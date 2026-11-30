@@ -207,6 +207,15 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 		result.EncodedResult != updatedWord || result.OpcodeStepCount <= 0 {
 		t.Fatalf("static read does not match updated storage: %s (%v)", callBody, err)
 	}
+	callerJSON := `{"address":"` + receipt.ContractAddress + `","calldata":"06661abd","caller":"` + owner + `"}`
+	callerBody := request(http.MethodPost, call, callerJSON, http.StatusOK)
+	var withCaller struct {
+		Address, Caller, EncodedResult string
+	}
+	if err := json.Unmarshal(callerBody, &withCaller); err != nil || withCaller.Address != result.Address ||
+		withCaller.Caller != owner || withCaller.EncodedResult != updatedWord {
+		t.Fatalf("unexpected static result with explicit caller: %s (%v)", callerBody, err)
+	}
 
 	stack.stopComet()
 	detailUnavailable := request(http.MethodGet, detail, "", http.StatusBadGateway)
@@ -224,6 +233,7 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if !bytes.Equal(detailBody, request(http.MethodGet, detail, "", http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, callJSON, http.StatusOK)) ||
 		!bytes.Equal(callBody, request(http.MethodPost, call, selectorJSON, http.StatusOK)) ||
+		!bytes.Equal(callerBody, request(http.MethodPost, call, callerJSON, http.StatusOK)) ||
 		!bytes.Equal(missingBody, request(http.MethodGet, missing, "", http.StatusNotFound)) {
 		t.Fatal("cold restart changed an IDE read")
 	}

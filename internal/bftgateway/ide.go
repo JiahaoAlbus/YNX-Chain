@@ -69,8 +69,9 @@ func (g *Gateway) handleIDEMutation(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Address  string `json:"address"`
-		Calldata string `json:"calldata"`
+		Address  string  `json:"address"`
+		Calldata string  `json:"calldata"`
+		Caller   *string `json:"caller"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
 	decoder.DisallowUnknownFields()
@@ -86,8 +87,19 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical contract address and bounded calldata are required"})
 		return
 	}
+	path := "/ide/call/" + input.Address + "/" + input.Calldata
+	var caller string
+	if input.Caller != nil {
+		caller = strings.ToLower(strings.TrimSpace(*input.Caller))
+		if !consensus.IsNativeAddress(caller) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "canonical caller address is required"})
+			return
+		}
+		// A caller is simulation context for the same read-only interpreter.
+		path = "/ide/call-as/" + input.Address + "/" + caller + "/" + input.Calldata
+	}
 	var result map[string]any
-	if err := g.queryABCIJSON(r.Context(), "/ide/call/"+input.Address+"/"+input.Calldata, &result); err != nil {
+	if err := g.queryABCIJSON(r.Context(), path, &result); err != nil {
 		status, message := http.StatusBadGateway, "IDE call unavailable"
 		var queryErr *abciQueryError
 		if errors.As(err, &queryErr) && queryErr.code == 1 &&
@@ -102,6 +114,7 @@ func (g *Gateway) handleIDECall(w http.ResponseWriter, r *http.Request) {
 	encoded, _ := result["encodedResult"].(string)
 	steps, _ := result["opcodeStepCount"].(float64)
 	if result["address"] != input.Address || result["runtimeMode"] != chain.BoundedContractRuntimeMode ||
+		(caller != "" && result["caller"] != caller) ||
 		!isCanonicalEVMData(encoded, 0, 64<<10) || steps < 1 || steps != math.Trunc(steps) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ABCI IDE call result mismatch"})
 		return

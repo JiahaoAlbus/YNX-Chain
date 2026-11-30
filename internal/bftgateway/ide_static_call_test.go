@@ -80,9 +80,9 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		return fmt.Sprintf(`{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString(payload))
 	}
 	for _, tc := range []struct {
-		name, address, calldata, rawReply, message, sourceAnchor string
-		app                                                      *consensus.Application
-		upstream, status                                         int
+		name, address, calldata, rawReply, message, sourceAnchor, caller string
+		app                                                              *consensus.Application
+		upstream, status                                                 int
 	}{
 		{name: "live", address: deployed.ContractAddress, calldata: "0x06661abd", app: app, status: 200},
 		{name: "cold", address: deployed.ContractAddress, calldata: "0x06661abd", app: cold, status: 200},
@@ -102,11 +102,19 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 		{name: "normalized-calldata", address: strings.ToUpper(deployed.ContractAddress), calldata: " 0X06661ABD ", app: cold, status: 200},
 		{name: "long-unprefixed-calldata", address: deployed.ContractAddress, calldata: "06661abd00", app: cold, status: 200},
 		{name: "invalid-calldata-hex", address: deployed.ContractAddress, calldata: "0x06661abg", app: cold, status: 400, message: "canonical contract address and bounded calldata are required"},
+		{name: "normalized-explicit-caller", address: deployed.ContractAddress, calldata: "06661abd", caller: " " + strings.ToUpper(signer) + " ", app: cold, status: 200},
+		{name: "invalid-explicit-caller", address: deployed.ContractAddress, calldata: "06661abd", caller: "invalid", status: 400, message: "canonical caller address is required"},
+		{name: "missing-caller-in-response", address: deployed.ContractAddress, calldata: "0x06661abd", caller: signer, upstream: 200, status: 502, message: "ABCI IDE call result mismatch", rawReply: reply(deployed.ContractAddress, "0x", chain.BoundedContractRuntimeMode, 45, "")},
+		{name: "caller-does-not-enable-write", address: deployed.ContractAddress, calldata: "0x7cf5dab0" + strings.Repeat("0", 63) + "1", caller: signer, app: cold, status: 422, message: "bounded IDE call failed: SSTORE is not allowed in local staticcall subset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newABCICometFixture(t, tc.app, height)
 			var upstreamCalls atomic.Int32
 			path := "/ide/call/" + strings.ToLower(tc.address) + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
+			caller := strings.ToLower(strings.TrimSpace(tc.caller))
+			if caller != "" {
+				path = "/ide/call-as/" + strings.ToLower(tc.address) + "/" + caller + "/" + strings.ToLower(strings.TrimSpace(tc.calldata))
+			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				upstreamCalls.Add(1)
 				if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != fmt.Sprintf("%q", path) {
@@ -127,6 +135,9 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 				t.Fatal(err)
 			}
 			body := fmt.Sprintf(`{"address":%q,"calldata":%q}`, tc.address, tc.calldata)
+			if tc.caller != "" {
+				body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"caller":%q}`, tc.caller)
+			}
 			response := httptest.NewRecorder()
 			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/ide/call", strings.NewReader(body)))
 			wantCalls := int32(1)
@@ -144,6 +155,9 @@ func TestGatewayIDEStaticCallDistinguishesRejectionFromUnavailable(t *testing.T)
 				}
 				if tc.sourceAnchor != "" && result["sourceAnchor"] != tc.sourceAnchor {
 					t.Fatalf("missing source anchor: %s", response.Body)
+				}
+				if caller != "" && result["caller"] != caller {
+					t.Fatalf("missing or different caller: %s", response.Body)
 				}
 			} else {
 				var result map[string]string
