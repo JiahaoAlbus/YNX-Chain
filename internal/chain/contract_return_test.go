@@ -730,6 +730,30 @@ func TestIDEStaticChainIDRequiresConfig(t *testing.T) {
 	}
 }
 
+func TestIDECompiledCallerContext(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-caller-context.json", 2)
+	selector := methods["currentCaller()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for currentCaller()")
+	}
+	got, err := devnet.CallContract(address, "value")
+	if err != nil || got.ReturnValue != "7" || got.EncodedResult != fmt.Sprintf("0x%064x", 7) ||
+		got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+		t.Fatalf("context-independent getter returned %+v (%v), want 7", got, err)
+	}
+	for _, tc := range []struct{ name, call string }{
+		{"name", "currentCaller"}, {"signature", "currentCaller()"}, {"selector", "0x" + selector},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := devnet.CallContract(address, tc.call)
+			if err == nil || !strings.Contains(err.Error(), "static caller context unavailable") ||
+				got.ReturnValue != "" || got.EncodedResult != "" || got.ExecutionStatus != "" {
+				t.Fatalf("caller-dependent read returned %+v (%v), want a missing context error", got, err)
+			}
+		})
+	}
+}
+
 func TestIDECompiledSelfAddress(t *testing.T) {
 	devnet, address, methods := ideCompiledABIFixture(t, "ide-self-address.json", 1)
 	selector := "0x" + methods["self()"]

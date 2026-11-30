@@ -3010,7 +3010,7 @@ func (d *Devnet) CallContract(address, function string) (ContractCallResult, err
 						return ContractCallResult{}, err
 					}
 					if callSelector == "" && (errors.Is(err, errEVMStaticAddressUnavailable) ||
-						errors.Is(err, errEVMStaticChainIDUnavailable)) {
+						errors.Is(err, errEVMStaticCallerUnavailable) || errors.Is(err, errEVMStaticChainIDUnavailable)) {
 						return ContractCallResult{}, err
 					}
 					if callSelector != "" || len(candidate.Inputs) > 0 {

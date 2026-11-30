@@ -47,6 +47,7 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")
 var errEVMStaticAddressUnavailable = errors.New("static contract address context unavailable")
+var errEVMStaticCallerUnavailable = errors.New("static caller context unavailable")
 var errEVMStaticChainIDUnavailable = errors.New("static chain ID context unavailable")
 
 // IDEStaticRevertError carries bounded return data from a local IDE call.
@@ -408,7 +409,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			vm.stack = append(vm.stack, new(big.Int).SetBytes(address[:]))
 		case op == 0x33: // CALLER
 			if vm.caller == nil {
-				return evmStaticResult{}, errors.New("static caller context unavailable")
+				return evmStaticResult{}, errEVMStaticCallerUnavailable
 			}
 			vm.push(vm.caller)
 		case op == 0x34: // CALLVALUE
