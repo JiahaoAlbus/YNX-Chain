@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func (g *loopbackWalletGateway) read(t *testing.T, ctx context.Context, method s
 	return rpc
 }
 
-func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Context, owner, genesis string, checkpoint loopbackCometCheckpoint) json.RawMessage {
+func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Context, owner string, expected consensus.ConsensusBootstrapPins, checkpoint loopbackCometCheckpoint) json.RawMessage {
 	t.Helper()
 	chainID := g.read(t, ctx, "eth_chainId")
 	if string(chainID.Result) != `"0x1917"` {
@@ -110,7 +111,10 @@ func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Cont
 		model.Decimals != 18 || model.Scope != "whole-YNXT plain native transfers" ||
 		model.Gas != "0x61a8" || model.GasPrice != "0x246139ca8000" || model.FullEVM || model.EIP1559 ||
 		consensus.ValidateEthereumOriginalObservation(model.Observation, checkpoint.applicationHeight) != nil ||
-		model.Observation.NativeGenesisHash != genesis || model.Observation.CommittedAppHash != hex.EncodeToString(checkpoint.appHash) {
+		model.Observation.NativeGenesisHash != expected.OriginalGenesisHash ||
+		model.Observation.CometGenesisSHA256 != expected.CometGenesisSHA256 ||
+		model.Observation.MigrationStateHash != expected.MigrationStateHash ||
+		model.Observation.CommittedAppHash != hex.EncodeToString(checkpoint.appHash) {
 		t.Fatalf("Wallet Gateway fee model differs from committed Comet state: %s %+v", fee.Result, fee.Error)
 	}
 	persistence := model.Observation.PersistenceObservation
@@ -124,6 +128,27 @@ func (g *loopbackWalletGateway) checkAccountReads(t *testing.T, ctx context.Cont
 	if balance.Error == nil || balance.Error.Code != -32602 || !strings.Contains(balance.Error.Message, "expected 4 CometBFT validators, got 1") {
 		t.Fatalf("Wallet Gateway did not preserve the validator prerequisite: %s %+v", balance.Result, balance.Error)
 	}
+	pins := url.Values{
+		"nativeGenesisHash":  {expected.OriginalGenesisHash},
+		"cometGenesisSHA256": {expected.CometGenesisSHA256},
+		"migrationStateHash": {expected.MigrationStateHash},
+	}
+	path := strings.TrimSuffix(g.endpoint, "/evm") + "/accounts/" + owner + "/committed-observation?" + pins.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := g.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var gate struct{ Error string }
+	if err := json.NewDecoder(response.Body).Decode(&gate); err != nil ||
+		response.StatusCode != http.StatusBadGateway || gate.Error != "expected 4 CometBFT validators, got 1" {
+		t.Fatalf("Wallet committed observation failed to apply the four-validator gate: HTTP %s %q %v", response.Status, gate.Error, err)
+	}
+	t.Log("Wallet committed account observation retained the four-validator gate")
 	durability := g.read(t, ctx, "ynx_getDurabilityModel")
 	if durability.Error == nil || durability.Error.Code != -32601 {
 		t.Fatalf("Wallet Gateway unexpectedly advertises a durability model: %s %+v", durability.Result, durability.Error)

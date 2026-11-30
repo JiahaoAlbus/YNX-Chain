@@ -264,6 +264,10 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	var proofBytes, wholeAccountBytes []byte
 	var walletGateway *loopbackWalletGateway
 	var walletFeeModel json.RawMessage
+	walletPins := consensus.ConsensusBootstrapPins{
+		OriginalGenesisHash: options.originalGenesisHash, CometGenesisSHA256: options.genesisHash,
+		MigrationStateHash: options.migrationHash,
+	}
 	if accountPQ {
 		wholeAccountBytes = readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)
 		old, err := client.ABCIQueryWithOptions(ctx, consensus.PQWalletNativeAccountPath+f.owner, nil,
@@ -281,7 +285,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Logf("normal Comet returned account absence code=1 at committed height=%d", absent.Response.Height)
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 		walletGateway = startLoopbackWalletGateway(t, ctx, gatewayBinary, rpcURL)
-		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)
+		walletFeeModel = walletGateway.checkAccountReads(t, ctx, f.owner, walletPins, checkpoint)
 		walletGateway.checkUnavailablePersistence(t, ctx, options.state, checkpoint)
 	}
 	stop()
@@ -312,7 +316,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		t.Fatal("cold process changed the original account readback")
 	}
 	if accountPQ {
-		if !bytes.Equal(walletFeeModel, walletGateway.checkAccountReads(t, ctx, f.owner, options.originalGenesisHash, checkpoint)) {
+		if !bytes.Equal(walletFeeModel, walletGateway.checkAccountReads(t, ctx, f.owner, walletPins, checkpoint)) {
 			t.Fatal("cold Comet changed the Wallet fee model")
 		}
 		t.Log("normal Wallet Gateway fee model and application persistence recovered after cold Comet startup, balance requires four validators")

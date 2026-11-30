@@ -1,0 +1,105 @@
+package bftgateway
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+)
+
+func TestWalletCommittedAccountObservation(t *testing.T) {
+	const owner = "0x1111111111111111111111111111111111111111"
+	const timestamp = "2026-01-01T00:00:00Z"
+	identity := consensus.PQWalletIdentityView{
+		Version: consensus.PQWalletIdentityVersion, Source: "configured-abci-bootstrap", RecordsView: "committed", HashAlgorithm: "sha256",
+		NativeChainID: 6423, CometChainID: "ynx_6423-1",
+		NativeGenesisHash: strings.Repeat("01", 32), CometGenesisSHA256: strings.Repeat("02", 32), MigrationStateHash: strings.Repeat("03", 32),
+		MigrationHeight: 1, InitialHeight: 2, CurrentStateHeight: 5, CurrentStateAppHash: strings.Repeat("04", 32),
+	}
+	balance, nonce := int64(9007199254740993), uint64(9007199254740995)
+	view := consensus.PQWalletNativeAccountView{Identity: identity, Owner: owner, Balance: &balance, Nonce: &nonce}
+
+	for _, tc := range []struct {
+		name, height, pin, key string
+		validators             int
+		want, queries          int
+	}{
+		{"exact-snapshot", "5", identity.NativeGenesisHash, owner, 4, 200, 1},
+		{"absent-pin", "5", "", owner, 4, 400, 0},
+		{"one-validator", "5", identity.NativeGenesisHash, owner, 1, 502, 0},
+		{"height-changed", "6", identity.NativeGenesisHash, owner, 4, 502, 1},
+		{"wrong-genesis", "5", strings.Repeat("05", 32), owner, 4, 502, 1},
+		{"noncanonical-pin", "5", " " + identity.NativeGenesisHash, owner, 4, 400, 0},
+		{"wrong-owner-key-from-node", "5", identity.NativeGenesisHash, "other", 4, 502, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var result any
+				switch r.URL.Path {
+				case "/status":
+					result = map[string]any{"node_info": map[string]any{"network": identity.CometChainID},
+						"sync_info": map[string]any{"earliest_block_height": "2", "latest_block_height": "5",
+							"earliest_block_hash": strings.Repeat("a", 64), "latest_block_hash": strings.Repeat("b", 64),
+							"earliest_block_time": timestamp, "latest_block_time": timestamp, "catching_up": false}}
+				case "/validators":
+					if r.URL.Query().Get("height") != "5" {
+						t.Error("validator observation did not use the current height")
+					}
+					count := strconv.Itoa(tc.validators)
+					result = map[string]any{"block_height": "5", "validators": make([]struct{}, tc.validators), "count": count, "total": count}
+				case "/abci_query":
+					queries.Add(1)
+					if r.URL.Query().Get("height") != "5" ||
+						r.URL.Query().Get("path") != strconv.Quote(consensus.PQWalletNativeAccountPath+owner) {
+						t.Error("account query did not use the current height and requested owner")
+					}
+					raw, err := json.Marshal(view)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					result = map[string]any{"response": map[string]any{"height": tc.height, "key": []byte(tc.key),
+						"value": base64.StdEncoding.EncodeToString(raw)}}
+				default:
+					t.Errorf("unexpected Comet route %q", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": -1, "result": result})
+			}))
+			defer upstream.Close()
+			gateway, err := New(Config{CometRPCURL: upstream.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pins := url.Values{
+				"nativeGenesisHash": {tc.pin}, "migrationStateHash": {identity.MigrationStateHash}, "cometGenesisSHA256": {identity.CometGenesisSHA256},
+			}
+			response := httptest.NewRecorder()
+			gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/accounts/"+owner+"/committed-observation?"+pins.Encode(), nil))
+			if response.Code != tc.want || int(queries.Load()) != tc.queries || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected HTTP %d after %d account reads: %s", response.Code, queries.Load(), response.Body)
+			}
+			if tc.want != 200 {
+				if strings.Contains(response.Body.String(), `"balance"`) || strings.Contains(response.Body.String(), `"nonce"`) {
+					t.Fatalf("failed observation returned account values: %s", response.Body)
+				}
+				return
+			}
+			var received consensus.PQWalletNativeAccountView
+			if err := json.Unmarshal(response.Body.Bytes(), &received); err != nil || received.Identity != identity ||
+				received.Owner != owner || received.Balance == nil || *received.Balance != balance ||
+				received.Nonce == nil || *received.Nonce != nonce {
+				t.Fatalf("unexpected account observation: %s (%v)", response.Body, err)
+			}
+		})
+	}
+}
