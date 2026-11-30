@@ -42,6 +42,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     while (used < buffer.length) { const count = fs.readSync(fd, buffer, used, buffer.length - used, used); if (!count) break; used += count; }
     if (used !== length || !sameSource(fs.fstatSync(fd, { bigint: true }), version)) throw Error(`${label} changed while reading.`);
     const bytes = buffer.subarray(0, length);
+    if (length >= 2 && (bytes[0] === 254 && bytes[1] === 255 || bytes[0] === 255 && bytes[1] === 254) && length % 2) throw Error(`${label} has a truncated UTF-16 encoding.`);
     if (length >= 2 && bytes[0] === 254 && bytes[1] === 255) return Buffer.from(bytes.subarray(0, length & ~1)).swap16().toString('utf16le', 2);
     if (length >= 2 && bytes[0] === 255 && bytes[1] === 254) return bytes.toString('utf16le', 2);
     if (length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) return bytes.toString('utf8', 3);

@@ -9,6 +9,32 @@ const require=createRequire(import.meta.url);
 const ts=require('../../../services/language-service/node_modules/typescript/lib/typescript.js');
 const {compile}=require('./ts-compile.cjs');
 
+for (const encoding of ['utf16le','utf16be']) test(`bound TypeScript compilation preserves ${encoding} and rejects truncated source`,async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-source-encoding-')));
+ try {
+  const file=path.join(root,'main.ts'),bom=Buffer.from(encoding==='utf16le'?[0xff,0xfe]:[0xfe,0xff]);
+  const bytes=Buffer.from('console.log("文本 🧪");\n','utf16le');if(encoding==='utf16be')bytes.swap16();
+  const source=Buffer.concat([bom,bytes]);await fs.writeFile(file,source);
+  let output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-')),stat=await fs.lstat(file,{bigint:true});
+  let program=compile(ts,root,file,output,{expectedSourceIdentity:stat}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'文本 🧪');
+  const truncated=Buffer.concat([source,Buffer.from([0])]);await fs.writeFile(file,truncated);
+  output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));stat=await fs.lstat(file,{bigint:true});
+  assert.throws(()=>compile(ts,root,file,output,{expectedSourceIdentity:stat}),/encoding|UTF-16/i);
+  assert.deepEqual(await fs.readFile(file),truncated);assert.deepEqual(await fs.readdir(output),[]);
+ } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
+test('bound TypeScript compilation rejects a truncated imported UTF-16 file',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-import-encoding-')));
+ try {
+  const file=path.join(root,'main.ts'),imported=path.join(root,'value.ts'),output=await fs.mkdtemp(path.join(root,'.ynx-ts-run-'));
+  await fs.writeFile(file,'import {value} from "./value"; console.log(value);\n');
+  const malformed=Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('export const value=42;','utf16le'),Buffer.from([0])]);await fs.writeFile(imported,malformed);
+  const identity=await fs.lstat(file,{bigint:true});assert.throws(()=>compile(ts,root,file,output,{expectedSourceIdentity:identity}),/truncated UTF-16/i);
+  assert.deepEqual(await fs.readFile(imported),malformed);assert.deepEqual(await fs.readdir(output),[]);
+ } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
+
 test('NodeNext project package imports resolve from the generated runtime scope',async()=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-ts-package-imports-')));
  try{
