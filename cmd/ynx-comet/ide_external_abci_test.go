@@ -150,6 +150,10 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	if empty := request(http.MethodGet, catalog, "", http.StatusOK); string(bytes.TrimSpace(empty)) != "[]" {
 		t.Fatalf("empty contract catalog: %s", empty)
 	}
+	const summaryCatalog = catalog + "?view=summary"
+	if empty, headers := requestWithHeaders(http.MethodGet, summaryCatalog, "", http.StatusOK); string(bytes.TrimSpace(empty)) != `{"contracts":[]}` || headers.Get("Link") != "" {
+		t.Fatalf("empty summary catalog: %s %q", empty, headers.Get("Link"))
+	}
 	const firstPagePath = catalog + "?limit=1"
 	if empty := request(http.MethodGet, firstPagePath, "", http.StatusOK); string(bytes.TrimSpace(empty)) != `{"contracts":[]}` {
 		t.Fatalf("empty paginated contract catalog: %s", empty)
@@ -356,6 +360,23 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 	secondPageBody = request(http.MethodGet, secondPagePath, "", http.StatusOK)
 	prefixBody = request(http.MethodGet, prefixPath, "", http.StatusOK)
 
+	defaultSummaryCatalog, defaultSummaryHeaders := requestWithHeaders(http.MethodGet, summaryCatalog, "", http.StatusOK)
+	if explicit := request(http.MethodGet, catalog+"?limit=50", "", http.StatusOK); !bytes.Equal(defaultSummaryCatalog, explicit) ||
+		bytes.Contains(defaultSummaryCatalog, []byte("deployedBytecode")) || defaultSummaryHeaders.Get("Link") != "" {
+		t.Fatalf("default summary catalog differs from the lightweight first page: %s", defaultSummaryCatalog)
+	}
+	const summaryFiltered = summaryCatalog + "&limit=1&name=SampleEVMWriteCounter"
+	summaryCatalogFirst, summaryCatalogHeaders := requestWithHeaders(http.MethodGet, summaryFiltered, "", http.StatusOK)
+	summaryCatalogNext := newNamedPath + "&view=summary"
+	summaryCatalogLink := "<" + summaryCatalogNext + nextSuffix
+	if !bytes.Equal(summaryCatalogFirst, namedFirst) || summaryCatalogHeaders.Get("Link") != summaryCatalogLink {
+		t.Fatalf("summary catalog continuation returned %s %q", summaryCatalogFirst, summaryCatalogHeaders.Get("Link"))
+	}
+	summaryCatalogSecond := request(http.MethodGet, summaryCatalogNext, "", http.StatusOK)
+	if !bytes.Equal(summaryCatalogSecond, namedLast) {
+		t.Fatalf("summary catalog continuation did not preserve the filter: %s", summaryCatalogSecond)
+	}
+
 	const namePrefixPath = firstPagePath + "&namePrefix=SampleEVM"
 	namePrefixFirst, namePrefixHeaders := requestWithHeaders(http.MethodGet, namePrefixPath, "", http.StatusOK)
 	namePrefixNext := strings.Replace(newNamedPath, "&name="+name, "&namePrefix=SampleEVM", 1)
@@ -464,6 +485,12 @@ func TestIDEReadsAcrossExternalABCIColdRestart(t *testing.T) {
 
 	if coldReceipt := queryLoopbackComet(t, ctx, stack.rpc, "/evm/receipts/"+written.TxHash); !bytes.Equal(writtenRaw, coldReceipt) {
 		t.Fatal("cold restart changed the committed write receipt")
+	}
+	coldSummaryCatalog, coldSummaryHeaders := requestWithHeaders(http.MethodGet, summaryFiltered, "", http.StatusOK)
+	if !bytes.Equal(coldSummaryCatalog, summaryCatalogFirst) || coldSummaryHeaders.Get("Link") != summaryCatalogLink ||
+		!bytes.Equal(request(http.MethodGet, summaryCatalogNext, "", http.StatusOK), summaryCatalogSecond) ||
+		!bytes.Equal(request(http.MethodGet, summaryCatalog, "", http.StatusOK), defaultSummaryCatalog) {
+		t.Fatal("cold restart changed the summary catalog or its continuation")
 	}
 	coldDisjoint, coldDisjointHeaders := requestWithHeaders(http.MethodGet, disjointNames, "", http.StatusOK)
 	if !bytes.Equal(coldDisjoint, disjointBody) || coldDisjointHeaders.Get("Link") != "" {

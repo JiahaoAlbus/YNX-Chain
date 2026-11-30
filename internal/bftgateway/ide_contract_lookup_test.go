@@ -209,6 +209,39 @@ func TestGatewayIDEContractDistinguishesMissingFromUnavailable(t *testing.T) {
 			t.Fatalf("catalog name prefix returned %d %s %q", response.Code, response.Body, response.Header().Get("Link"))
 		}
 	})
+	t.Run("catalog-summary-view", func(t *testing.T) {
+		material := `[{"address":"` + address + `","name":"Counter","deployedBytecode":"0x00"}]`
+		summary := `{"contracts":[{"address":"` + address + `","name":"Counter"}]}`
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/abci_query" || r.URL.Query().Get("path") != `"/ide/contracts"` {
+				t.Errorf("unexpected catalog request: %s", r.URL)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body := material
+			if encoded := r.URL.Query().Get("data"); encoded != "" {
+				document, err := hex.DecodeString(strings.TrimPrefix(encoded, "0x"))
+				var query consensus.IDEContractPageQuery
+				if err != nil || json.Unmarshal(document, &query) != nil || query != (consensus.IDEContractPageQuery{Limit: 50}) {
+					t.Errorf("bad default summary query: %q (%v)", document, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body = summary
+			}
+			fmt.Fprintf(w, `{"result":{"response":{"value":%q}}}`, base64.StdEncoding.EncodeToString([]byte(body)))
+		}))
+		defer upstream.Close()
+		gateway, err := New(Config{CometRPCURL: upstream.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		gateway.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ide/contracts?view=summary", nil))
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != summary || response.Header().Get("Link") != "" {
+			t.Fatalf("default summary catalog returned %d %s %q", response.Code, response.Body, response.Header().Get("Link"))
+		}
+	})
 	t.Run("catalog-bad-query", func(t *testing.T) {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Errorf("invalid catalog query reached %s", r.URL.Path)

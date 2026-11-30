@@ -130,7 +130,9 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid IDE contract list query"})
 		return
 	}
-	if params.Has("limit") || params.Has("after") || params.Has("name") || params.Has("namePrefix") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
+	summaryView := params.Get("view") == consensus.IDEContractSummaryView
+	if summaryView || params.Has("limit") || params.Has("after") || params.Has("name") ||
+		params.Has("namePrefix") || params.Has("prefix") || params.Has("deployer") || params.Has("includeDeployer") {
 		rawAfter := params.Get("after")
 		query := consensus.IDEContractPageQuery{
 			Limit: 50,
@@ -186,7 +188,7 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "after must be a canonical contract address"})
 			return
 		}
-		g.handleIDEContractPage(w, r, query)
+		g.handleIDEContractPage(w, r, query, summaryView)
 		return
 	}
 
@@ -207,7 +209,7 @@ func (g *Gateway) handleIDEContractList(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, contracts)
 }
 
-func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, query consensus.IDEContractPageQuery) {
+func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, query consensus.IDEContractPageQuery, summaryView bool) {
 	data, _ := json.Marshal(query)
 	var page consensus.IDEContractPage
 	if err := g.queryABCIJSONWithData(r.Context(), "/ide/contracts", data, &page); err != nil {
@@ -249,6 +251,9 @@ func (g *Gateway) handleIDEContractPage(w http.ResponseWriter, r *http.Request, 
 		}
 		if query.IncludeDeployer {
 			next.Set("includeDeployer", "true")
+		}
+		if summaryView {
+			next.Set("view", consensus.IDEContractSummaryView)
 		}
 		w.Header().Set("Link", `</ide/contracts?`+next.Encode()+`>; rel="next"`)
 	}
