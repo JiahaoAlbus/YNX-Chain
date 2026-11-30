@@ -6,8 +6,10 @@ const { createTsOperationJournal } = require('./ts-operation-journal.cjs');
 // The supervisor owns the actual compiler child. A missing supervisor or
 // spawn error leaves UNKNOWN; only that child's close event can record exit.
 async function main(request, env = process.env) {
-  const journal = createTsOperationJournal(env), { capability, intent } = journal.claim(request);
+  // Install this before the durable claim is visible: once claimed, a lost
+  // parent must not interrupt the owner before it starts the original child.
   process.on('SIGHUP', () => {});
+  const journal = createTsOperationJournal(env), { capability, intent } = journal.claim(request);
   const version = intent.sourceVersion;
   const child = spawn(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), intent.workspace, intent.source, intent.output, String(intent.outputDevice), String(intent.outputInode), String(intent.sourceDevice), String(intent.sourceInode), ...(version ? [version.size, version.mtimeNs, version.ctimeNs] : [])], {
     cwd: intent.workspace, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],

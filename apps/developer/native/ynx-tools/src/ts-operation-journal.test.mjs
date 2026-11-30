@@ -109,6 +109,19 @@ test('the separate original owner persists its real child exit while the workspa
   if(movedWorkspace)await fs.rename(moved,f.workspace);
  }
 }));
+test('the original owner survives SIGHUP between durable claim and compiler spawn',{skip:posixOnly,timeout:10000},()=>fixture(async f=>{
+ const id=randomUUID(),extension=path.join(f.base,'extension'),ready=path.join(f.base,'claimed');await fs.mkdir(extension);f.journal.prepare(id,f.output,f.source);
+ await fs.copyFile(new URL('./ts-operation-owner.cjs',import.meta.url),path.join(extension,'ts-operation-owner.cjs'));await fs.copyFile(new URL('./ts-operation-journal.cjs',import.meta.url),path.join(extension,'journal-real.cjs'));
+ // TEST_ONLY delays the return of the real durable claim so the signal lands
+ // after owner.json exists and before the owner's next JavaScript statement.
+ await fs.writeFile(path.join(extension,'ts-operation-journal.cjs'),"const fs=require('node:fs'),real=require('./journal-real.cjs');exports.createTsOperationJournal=(...args)=>{const j=real.createTsOperationJournal(...args),claim=j.claim;j.claim=(...input)=>{const result=claim(...input);fs.writeFileSync(process.env.YNX_TEST_CLAIMED,'ready');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,400);return result;};return j;};");
+ await fs.writeFile(path.join(extension,'ts-compile.cjs'),'process.exitCode=0;');const owner=spawn(process.execPath,[path.join(extension,'ts-operation-owner.cjs'),id],{env:{...process.env,...f.env,YNX_TEST_CLAIMED:ready},stdio:'ignore'}),exited=once(owner,'exit');
+ try{
+  let claimed=false;for(let i=0;i<500;i++){try{await fs.access(ready);claimed=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,5));}assert.equal(claimed,true);
+  const ownerRecord=JSON.parse(await fs.readFile(path.join(f.profile,'ynx-ts-operations-v1','active','owner.json'),'utf8'));assert.equal(ownerRecord.pid,owner.pid);assert.equal(owner.kill('SIGHUP'),true);
+  const [code,signal]=await exited;assert.equal(signal,null);assert.equal(code,0);const proof=f.journal.readRequest(id);assert.equal(proof.state,'exited');assert.equal(proof.end.code,0);assert.equal(proof.outputState,'same');await fs.access(f.output);
+ }finally{if(owner.exitCode===null&&owner.signalCode===null){owner.kill('SIGTERM');await exited.catch(()=>{});}}
+}));
 test('confirmed completion archives original identity without deleting output or allowing request reuse',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID();f.journal.prepare(id,f.output,f.source);assert.throws(()=>f.journal.archiveExited(id),/unresolved/);
  const owner=f.journal.claim(id);f.journal.recordObservedExit(id,owner.capability,0,null);f.journal.archiveExited(id);
