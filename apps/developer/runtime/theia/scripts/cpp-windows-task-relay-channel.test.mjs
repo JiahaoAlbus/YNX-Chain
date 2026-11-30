@@ -51,6 +51,21 @@ test('an incomplete original task snapshot cannot release queued input',async()=
   assert.equal((await first).sent,true);assert.equal((await second).sent,false);assert.deepEqual(seen.map(frame=>frame.op),['inspect']);
  } finally {channel.close();}
 });
+test('a rejected read-only inspection retains the channel and blocks input until a fresh snapshot',async()=>{
+ const seen=[],request='12345678-1234-1234-1234-123456789abc';let output;
+ const {channel}=fixture((frame,out)=>{seen.push(frame);output=out;});
+ const first=channel.call({op:'inspect',request,cursor:0}).catch(error=>error),queued=channel.call({op:'input',request,data:'must not send'}).catch(error=>error);
+ try {
+  await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify({op:'error',message:'Original task control was not accepted; the original record was retained.'})+'\n');
+  assert.equal((await first).sent,true);assert.equal((await queued).sent,false);assert.deepEqual(seen.map(frame=>frame.op),['inspect']);
+  assert.equal((await channel.call({op:'input',request,data:'still blocked'}).catch(error=>error)).sent,false);
+  const retry=channel.call({op:'inspect',request,cursor:0});await new Promise(resolve=>setImmediate(resolve));
+  output.write(JSON.stringify({op:'snapshot',request,first:0,next:0,gap:false,ended:false,unknown:false,outputUnavailable:false,draining:false,output:[]})+'\n');
+  assert.equal((await retry).unknown,false);
+  const input=channel.call({op:'input',request,data:'new input'});await new Promise(resolve=>setImmediate(resolve));output.write(JSON.stringify({op:'control-accepted',request})+'\n');await input;
+  assert.deepEqual(seen.map(frame=>frame.op),['inspect','inspect','input']);
+ } finally {channel.close();}
+});
 test('an unknown original snapshot rejects queued input until a new ready snapshot',async()=>{
  const seen=[],request='12345678-1234-1234-1234-123456789abc';let output;
  const {channel}=fixture((frame,out)=>{seen.push(frame);output=out;});

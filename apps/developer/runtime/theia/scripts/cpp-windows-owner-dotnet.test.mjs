@@ -19,17 +19,19 @@ test('portable Windows original-task failure contract runs on the configured SDK
  const build=await run(dotnet,['build',project,'--configuration','Release','-p:BaseOutputPath='+join(root,'bin')+sep,'-p:BaseIntermediateOutputPath='+join(root,'obj')+sep,'-clp:ErrorsOnly'],env,process.cwd());assert.equal(build.code,0,build.output);
  const dll=join(root,'bin','Release','net8.0','TaskPipe.Tests.dll');
  const result=await run(dotnet,[dll,'--portable-journal-failure'],env,process.cwd());assert.equal(result.code,0,result.output);assert.match(result.output,/Portable original task journal, supervisor and response contract passed/);
- const request=randomUUID(),child=spawn(dotnet,[dll,'--portable-failure-bridge',request],{env,stdio:['pipe','pipe','pipe']});
+ const request=randomUUID(),child=spawn(dotnet,[dll,'--portable-failure-bridge-retry',request],{env,stdio:['pipe','pipe','pipe']});
  let errors='';child.stderr.on('data',data=>errors+=data);const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
  const relay=createTaskRelayClient(Duplex.from({writable:child.stdin,readable:child.stdout}));const calls=[];const channel={call(frame){calls.push(frame);return relay.call(frame);}};
  let visible='';class Emitter{constructor(){this.listeners=[];this.event=fn=>{this.listeners.push(fn);return {dispose(){}};};}fire(value){for(const listener of this.listeners)listener(value);}dispose(){this.listeners=[];}}
  const vscode={EventEmitter:Emitter,env:{language:'en'},window:{createTerminal({pty}){pty.onDidWrite(value=>visible+=value);return {show(){pty.open();}};}}};let view;
  try {
+  const denied=await channel.call({op:'inspect',request,cursor:0}).catch(error=>error);assert.equal(denied.sent,true);
+  const blocked=await channel.call({op:'input',request,data:'must not dispatch'}).catch(error=>error);assert.equal(blocked.sent,false);
   const listed=await channel.call({op:'list'});assert.equal(listed.active,request);
   view=createWindowsRecoveredTerminal(vscode,channel,request,{intervalMs:10000});
   const deadline=Date.now()+5000;while(!visible.includes('original portable bridge failure')&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
   assert.match(visible,/Original task first failure: original portable bridge failure/);assert.match(visible,/outcome remains unknown/);
-  view.pty.handleInput('must not dispatch');assert.equal(await view.acknowledge(),false);assert.equal(calls.some(frame=>frame.op==='input'||frame.op==='ack'),false);
+  view.pty.handleInput('must not dispatch');assert.equal(await view.acknowledge(),false);assert.equal(calls.filter(frame=>frame.op==='input').length,1);assert.equal(calls.some(frame=>frame.op==='ack'),false);
   view.pty.close();child.stdin.end();const end=await exited;assert.equal(end.code,0,errors);success=true;
  } finally {view?.pty.close();if(child.exitCode===null&&child.signalCode===null){child.kill();await exited.catch(()=>{});}}
 });

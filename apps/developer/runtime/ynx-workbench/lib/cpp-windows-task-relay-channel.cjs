@@ -40,6 +40,17 @@ function createTaskRelayClient(stream) {
     const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
     if (!active || buffer) return close();
     let result; try { result = JSON.parse(line); } catch { return close(); }
+    // A complete, explicit rejection of a read-only inspection does not make
+    // the stream ambiguous. Keep controls closed until a fresh snapshot proves
+    // readiness, while allowing the same original task to be inspected again.
+    if (active.requestFrame.op === 'inspect' && uuid(active.requestFrame.request) && result?.op === 'error' && result.message === 'Original task control was not accepted; the original record was retained.' && Object.keys(result).sort().join(',') === 'message,op') {
+      const request = active.requestFrame.request;
+      if (!unavailable.has(request) && unavailable.size >= 8192) return close();
+      unavailable.add(request);
+      const row = active; active = undefined; clearTimeout(row.timer);
+      row.reject(failure('The original task inspection was rejected; its record was retained.', true));
+      pump(); return;
+    }
     if (!validReply(active.requestFrame, result)) return close();
     if (active.requestFrame.op === 'inspect') {
       if (result.ended || result.unknown || result.outputUnavailable || result.draining) {
