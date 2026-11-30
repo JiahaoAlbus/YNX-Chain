@@ -34,11 +34,11 @@ func decodeEVMInput(value string, scratch []byte) ([]byte, error) {
 	return scratch[:n], err
 }
 
-func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string]string, allowBitwiseNot bool) (evmStaticResult, error) {
-	return runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex, storage, nil, allowBitwiseNot)
+func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string]string, allowIDEOpcodes bool) (evmStaticResult, error) {
+	return runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex, storage, nil, allowIDEOpcodes)
 }
 
-func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int, allowBitwiseNot bool) (evmStaticResult, error) {
+func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int, allowIDEOpcodes bool) (evmStaticResult, error) {
 	var codeBuffer [512]byte
 	code, err := decodeEVMInput(deployedBytecode, codeBuffer[:])
 	if err != nil {
@@ -57,7 +57,7 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 		stack:           make([]*big.Int, 0, 8),
 		caller:          caller,
 		readOnly:        true,
-		allowBitwiseNot: allowBitwiseNot,
+		allowIDEOpcodes: allowIDEOpcodes,
 	}
 	return vm.run(code, callData)
 }
@@ -108,7 +108,7 @@ type evmSubsetVM struct {
 	pc              int
 	steps           int
 	readOnly        bool
-	allowBitwiseNot bool // Enabled only for IDE static calls.
+	allowIDEOpcodes bool // Enabled only for IDE static calls.
 	storageWrites   []StorageWrite
 	executionLogs   []ExecutionLog
 }
@@ -140,6 +140,25 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.pushArithmetic(new(big.Int).Sub(a, b))
+		case op == 0x0b && vm.allowIDEOpcodes: // SIGNEXTEND
+			index, value, err := vm.pop2()
+			if err != nil {
+				return evmStaticResult{}, err
+			}
+			if index.IsUint64() && index.Uint64() < 31 {
+				var word [32]byte
+				value.FillBytes(word[:])
+				sign := len(word) - 1 - int(index.Uint64())
+				padding := byte(0)
+				if word[sign]&0x80 != 0 {
+					padding = 0xff
+				}
+				for i := range word[:sign] {
+					word[i] = padding
+				}
+				value = new(big.Int).SetBytes(word[:])
+			}
+			vm.stack = append(vm.stack, value)
 		case op == 0x10: // LT
 			a, b, err := vm.pop2()
 			if err != nil {
@@ -182,7 +201,7 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			vm.stack = append(vm.stack, new(big.Int).And(a, b))
-		case op == 0x19 && vm.allowBitwiseNot: // NOT
+		case op == 0x19 && vm.allowIDEOpcodes: // NOT
 			value, err := vm.pop()
 			if err != nil {
 				return evmStaticResult{}, err

@@ -125,6 +125,100 @@ func TestContractABIDynamicReturn(t *testing.T) {
 	})
 }
 
+func TestIDECompiledSignedGetter(t *testing.T) {
+	const artifactPath = "ide-signed-getter.json"
+	const signature = "sample(int8)"
+	fixture, err := os.ReadFile("testdata/" + artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		MethodIdentifiers map[string]string
+	}
+	if err := json.Unmarshal(fixture, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	selector := compiled.MethodIdentifiers[signature]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for " + signature)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(contractCompilerConfigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const address = "0x0000000000000000000000000000000000000001"
+	devnet := NewDevnet(DefaultNetworkConfig("devnet"))
+	devnet.contracts[address] = ContractArtifact{
+		Address: address, ArtifactKind: contractPinnedArtifactKind,
+		CompilerArtifact: &ContractCompilerArtifact{ArtifactPath: artifactPath},
+		Functions: []ContractFunctionABI{{
+			Name: "sample", Signature: signature, Selector: "0x" + selector,
+			StateMutability: "pure", BytecodeSelectorMatched: true,
+			Inputs: []ContractEventInput{{Name: "value", Type: "int8"}}, Outputs: []string{"int8"},
+		}},
+	}
+	for _, tc := range []struct{ decimal, word string }{
+		{"-128", strings.Repeat("ff", 31) + "80"},
+		{"-1", strings.Repeat("ff", 32)},
+		{"0", strings.Repeat("00", 32)},
+		{"127", strings.Repeat("00", 31) + "7f"},
+	} {
+		t.Run(tc.decimal, func(t *testing.T) {
+			got, err := devnet.CallContract(address, "0x"+selector+tc.word)
+			if err != nil || got.ReturnValue != tc.decimal || got.EncodedResult != "0x"+tc.word ||
+				got.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled call returned %+v (%v), want %s in ABI word %s", got, err, tc.decimal, tc.word)
+			}
+		})
+	}
+	t.Run("noncanonical-calldata", func(t *testing.T) {
+		_, err := devnet.CallContract(address, "0x"+selector+strings.Repeat("00", 31)+"ff")
+		if err == nil || !strings.Contains(err.Error(), "execution reverted") {
+			t.Fatalf("expected compiler ABI validation to revert, got %v", err)
+		}
+	})
+}
+
+func TestIDEStaticSignExtend(t *testing.T) {
+	const selector = "0x12345678"
+	const returnWord = "60005260206000f3"
+	prefix := strings.Repeat("ab", 30)
+	for _, tc := range []struct{ name, indexPush, suffix, want string }{
+		{"positive-byte", "5f", "ff7f", strings.Repeat("00", 31) + "7f"},
+		{"negative-byte", "5f", "0080", strings.Repeat("ff", 31) + "80"},
+		{"negative-two-bytes", "6001", "8001", strings.Repeat("ff", 30) + "8001"},
+		{"last-byte-index", "601f", "8080", prefix + "8080"},
+		{"outside-word", "6020", "0001", prefix + "0001"},
+		{"wide-index", "68010000000000000000", "0080", prefix + "0080"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "0x7f" + prefix + tc.suffix + tc.indexPush + "0b" + returnWord
+			got, err := runStaticEVMSubset(code, selector, nil, true)
+			if err != nil || got.EncodedResult != "0x"+tc.want || got.StepCount != 8 {
+				t.Fatalf("SIGNEXTEND returned %+v (%v), want %s in eight steps", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := runStaticEVMSubset("0x5f0b", selector, nil, true); err == nil || err.Error() != "stack underflow" {
+		t.Fatalf("short SIGNEXTEND stack returned %v", err)
+	}
+	const code = "0x5f5f0b" + returnWord
+	const unsupported = "unsupported opcode 0x0b in local EVM subset"
+	if _, _, err := CallBoundedContract(code, selector, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("ordinary static call returned %v", err)
+	}
+	const caller = "0x0000000000000000000000000000000000000001"
+	if _, _, err := CallBoundedContractAs(code, selector, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("static call with caller returned %v", err)
+	}
+	if _, err := runStatefulEVMSubset(code, selector, caller, nil); err == nil || err.Error() != unsupported {
+		t.Errorf("stateful runtime returned %v", err)
+	}
+}
+
 func TestIDECompiledStringReturn(t *testing.T) {
 	const artifactPath = "ide-literal-strings.json"
 	// Runtime bytecode and selectors come from the pinned Solidity compiler.
