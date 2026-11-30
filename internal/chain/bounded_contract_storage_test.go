@@ -264,8 +264,8 @@ func TestEVMArithmeticPreservesWordSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stack := evmSubsetVM{code: code, readOnly: true}
-	if result, err := stack.run(); err != nil || result.StepCount != 12 {
+	stack := evmSubsetVM{readOnly: true}
+	if result, err := stack.run(code, nil); err != nil || result.StepCount != 12 {
 		t.Fatalf("stack fixture failed: %+v (%v)", result, err)
 	}
 	want := []string{word("0"), word("1"), word("1"), max, word("1"), word("0")}
@@ -313,6 +313,49 @@ func TestEVMWordLoadsPreservePadding(t *testing.T) {
 			}
 		})
 	}
+	t.Run("call-input-size-and-prefix", func(t *testing.T) {
+		const load = "5f35" + returnWord
+		caller := "0x" + strings.Repeat("1", 40)
+		for _, tc := range []struct {
+			name, code, calldata string
+		}{
+			{"bare-hex", load, fullWord},
+			{"code-and-calldata-fit-exactly", "0x" + load + strings.Repeat("00", 512-len(load)/2), "0x" + fullWord + strings.Repeat("ef", 96)},
+			{"long-code", "0x" + load + strings.Repeat("00", 513-len(load)/2), "0x" + fullWord},
+			{"long-calldata", "0x" + load, "0x" + fullWord + strings.Repeat("ef", 97)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				want := "0x" + fullWord
+				value, steps, err := CallBoundedContract(tc.code, tc.calldata, nil)
+				if err != nil || value != want || steps != 7 {
+					t.Fatalf("static read returned %q in %d steps (%v), want %q in 7", value, steps, err, want)
+				}
+				result, err := ExecuteBoundedContract(tc.code, tc.calldata, caller, nil)
+				if err != nil || result.EncodedResult != want || result.StepCount != 7 ||
+					result.Storage == nil || len(result.Storage) != 0 || len(result.StorageWrites) != 0 || len(result.Logs) != 0 {
+					t.Fatalf("write-capable runtime returned %+v (%v), want %q in 7 without any writes or logs", result, err, want)
+				}
+			})
+		}
+	})
+	t.Run("call-input-errors-in-original-order", func(t *testing.T) {
+		caller := "0x" + strings.Repeat("1", 40)
+		for _, tc := range []struct {
+			code, calldata, staticError, statefulError string
+		}{
+			{"0x0", "0x0", "decode deployed bytecode: ", "decode deployed bytecode: "},
+			{"0x00", "0x0", "decode calldata: ", "decode calldata: "},
+			{"0x00", "0x000000", "local EVM subset requires at least a 4-byte staticcall selector", "local EVM subset requires at least a 4-byte transaction selector"},
+		} {
+			if _, _, err := CallBoundedContract(tc.code, tc.calldata, nil); err == nil || !strings.HasPrefix(err.Error(), tc.staticError) {
+				t.Fatalf("static runtime got %v, want %q", err, tc.staticError)
+			}
+			if _, err := ExecuteBoundedContract(tc.code, tc.calldata, caller, nil); err == nil || !strings.HasPrefix(err.Error(), tc.statefulError) {
+				t.Fatalf("write-capable runtime got %v, want %q", err, tc.statefulError)
+			}
+		}
+	})
+
 }
 
 func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {

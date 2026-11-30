@@ -23,16 +23,28 @@ type evmStateTransitionResult struct {
 	Storage       map[string]string
 }
 
+// decodeEVMInput uses the caller's scratch buffer for common inputs.
+func decodeEVMInput(value string, scratch []byte) ([]byte, error) {
+	digits := strings.TrimPrefix(value, "0x")
+	if hex.DecodedLen(len(digits)) > len(scratch) {
+		return hex.DecodeString(digits)
+	}
+	n, err := hex.Decode(scratch, []byte(digits))
+	return scratch[:n], err
+}
+
 func runStaticEVMSubset(deployedBytecode, callDataHex string, storage map[string]string) (evmStaticResult, error) {
 	return runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex, storage, nil)
 }
 
 func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage map[string]string, caller *big.Int) (evmStaticResult, error) {
-	code, err := hex.DecodeString(strings.TrimPrefix(deployedBytecode, "0x"))
+	var codeBuffer [512]byte
+	code, err := decodeEVMInput(deployedBytecode, codeBuffer[:])
 	if err != nil {
 		return evmStaticResult{}, fmt.Errorf("decode deployed bytecode: %w", err)
 	}
-	callData, err := hex.DecodeString(strings.TrimPrefix(callDataHex, "0x"))
+	var calldataBuffer [128]byte
+	callData, err := decodeEVMInput(callDataHex, calldataBuffer[:])
 	if err != nil {
 		return evmStaticResult{}, fmt.Errorf("decode calldata: %w", err)
 	}
@@ -40,22 +52,22 @@ func runStaticEVMSubsetWithCaller(deployedBytecode, callDataHex string, storage 
 		return evmStaticResult{}, errors.New("local EVM subset requires at least a 4-byte staticcall selector")
 	}
 	vm := evmSubsetVM{
-		code:     code,
-		calldata: callData,
 		storage:  storage,
 		memory:   make([]byte, 0, 256),
 		caller:   caller,
 		readOnly: true,
 	}
-	return vm.run()
+	return vm.run(code, callData)
 }
 
 func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage map[string]string) (evmStateTransitionResult, error) {
-	code, err := hex.DecodeString(strings.TrimPrefix(deployedBytecode, "0x"))
+	var codeBuffer [512]byte
+	code, err := decodeEVMInput(deployedBytecode, codeBuffer[:])
 	if err != nil {
 		return evmStateTransitionResult{}, fmt.Errorf("decode deployed bytecode: %w", err)
 	}
-	callData, err := hex.DecodeString(strings.TrimPrefix(callDataHex, "0x"))
+	var calldataBuffer [128]byte
+	callData, err := decodeEVMInput(callDataHex, calldataBuffer[:])
 	if err != nil {
 		return evmStateTransitionResult{}, fmt.Errorf("decode calldata: %w", err)
 	}
@@ -63,14 +75,12 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 		return evmStateTransitionResult{}, errors.New("local EVM subset requires at least a 4-byte transaction selector")
 	}
 	vm := evmSubsetVM{
-		code:     code,
-		calldata: callData,
 		storage:  storage,
 		memory:   make([]byte, 0, 256),
 		caller:   evmAddressInt(caller),
 		readOnly: false,
 	}
-	result, err := vm.run()
+	result, err := vm.run(code, callData)
 	if err != nil {
 		return evmStateTransitionResult{}, err
 	}
@@ -89,8 +99,6 @@ func runStatefulEVMSubset(deployedBytecode, callDataHex, caller string, storage 
 }
 
 type evmSubsetVM struct {
-	code          []byte
-	calldata      []byte
 	storage       map[string]string
 	memory        []byte
 	stack         []*big.Int
@@ -106,13 +114,13 @@ const maxEVMSubsetSteps = 2048
 
 var uint256Mod = new(big.Int).Lsh(big.NewInt(1), 256)
 
-func (vm *evmSubsetVM) run() (evmStaticResult, error) {
-	for vm.pc < len(vm.code) {
+func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
+	for vm.pc < len(code) {
 		vm.steps++
 		if vm.steps > maxEVMSubsetSteps {
 			return evmStaticResult{}, errors.New("local EVM subset exceeded step limit")
 		}
-		op := vm.code[vm.pc]
+		op := code[vm.pc]
 		vm.pc++
 		switch {
 		case op == 0x00: // STOP
@@ -209,9 +217,9 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			vm.stack = append(vm.stack, loadEVMWord(vm.calldata, offset))
+			vm.stack = append(vm.stack, loadEVMWord(calldata, offset))
 		case op == 0x36: // CALLDATASIZE
-			vm.push(big.NewInt(int64(len(vm.calldata))))
+			vm.push(big.NewInt(int64(len(calldata))))
 		case op == 0x50: // POP
 			if _, err := vm.pop(); err != nil {
 				return evmStaticResult{}, err
@@ -260,7 +268,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			if err != nil {
 				return evmStaticResult{}, err
 			}
-			if err := vm.jump(dest); err != nil {
+			if err := vm.jump(code, dest); err != nil {
 				return evmStaticResult{}, err
 			}
 		case op == 0x57: // JUMPI
@@ -269,7 +277,7 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 				return evmStaticResult{}, err
 			}
 			if condition.Sign() != 0 {
-				if err := vm.jump(dest); err != nil {
+				if err := vm.jump(code, dest); err != nil {
 					return evmStaticResult{}, err
 				}
 			}
@@ -278,11 +286,11 @@ func (vm *evmSubsetVM) run() (evmStaticResult, error) {
 			vm.stack = append(vm.stack, new(big.Int))
 		case op >= 0x60 && op <= 0x7f:
 			size := int(op - 0x5f)
-			if vm.pc+size > len(vm.code) {
+			if vm.pc+size > len(code) {
 				return evmStaticResult{}, errors.New("truncated PUSH data in deployed bytecode")
 			}
 			// PUSH owns its immediate value, which is at most 32 bytes.
-			vm.stack = append(vm.stack, new(big.Int).SetBytes(vm.code[vm.pc:vm.pc+size]))
+			vm.stack = append(vm.stack, new(big.Int).SetBytes(code[vm.pc:vm.pc+size]))
 			vm.pc += size
 		case op >= 0x80 && op <= 0x8f:
 			depth := int(op - 0x7f)
@@ -368,12 +376,12 @@ func (vm *evmSubsetVM) pop2() (*big.Int, *big.Int, error) {
 	return a, b, nil
 }
 
-func (vm *evmSubsetVM) jump(dest *big.Int) error {
+func (vm *evmSubsetVM) jump(code []byte, dest *big.Int) error {
 	if !dest.IsUint64() {
 		return errors.New("jump destination exceeds local EVM subset bounds")
 	}
 	next := int(dest.Uint64())
-	if next < 0 || next >= len(vm.code) || vm.code[next] != 0x5b {
+	if next < 0 || next >= len(code) || code[next] != 0x5b {
 		return fmt.Errorf("invalid jump destination %d", next)
 	}
 	vm.pc = next
