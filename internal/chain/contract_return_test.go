@@ -674,6 +674,24 @@ func testIDECompiledBytesEcho(t *testing.T, artifactPath string) {
 	})
 }
 
+func TestIDEStaticDupPreservesOperands(t *testing.T) {
+	// Duplicate seven, transform the copy, and return both words.
+	// The arithmetic result occupies offset zero and the original occupies offset 32.
+	const returnBoth = "5f5260205260405ff3"
+	for _, tc := range []struct{ name, opcodes, firstWord string }{
+		{"add", "600780600301", fmt.Sprintf("%064x", 10)},
+		{"not", "60078019", strings.Repeat("f", 63) + "8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runStaticEVMSubset("0x"+tc.opcodes+returnBoth, "0x12345678", nil, true)
+			want := "0x" + tc.firstWord + fmt.Sprintf("%064x", 7)
+			if err != nil || got.EncodedResult != want {
+				t.Fatalf("DUP followed by %s returned %+v (%v), want %s", tc.name, got, err, want)
+			}
+		})
+	}
+}
+
 func TestIDEStaticMemoryCopy(t *testing.T) {
 	const calldata = "0x12345678"
 	const caller = "0x0000000000000000000000000000000000000001"

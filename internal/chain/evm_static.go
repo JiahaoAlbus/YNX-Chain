@@ -502,7 +502,14 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if len(vm.stack) < depth {
 				return evmStaticResult{}, errors.New("stack underflow on DUP")
 			}
-			vm.push(vm.stack[len(vm.stack)-depth])
+			word := vm.stack[len(vm.stack)-depth]
+			if vm.allowIDEOpcodes {
+				// Stack words are immutable. Arithmetic writes to a new result,
+				// so both entries can refer to the same normalized word.
+				vm.stack = append(vm.stack, word)
+			} else {
+				vm.push(word)
+			}
 		case op >= 0x90 && op <= 0x9f:
 			depth := int(op - 0x8f)
 			if len(vm.stack) < depth+1 {
