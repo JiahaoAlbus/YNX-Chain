@@ -20,8 +20,19 @@ async function createBackendLiveness(journal, ipc) {
       heartbeat = setInterval(() => { if (!connection.destroyed) connection.write('.\n'); }, 2000); heartbeat.unref();
     });
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.removeListener('error', reject); resolve(); }); });
-  function close() { if (closed) return; closed = true; for (const connection of connections) connection.destroy(); server.close(); }
+  await new Promise((resolve, reject) => {
+    let listening = false;
+    server.on('error', error => {
+      if (!listening) { reject(error); return; }
+      // A failed witness is not proof that the task ended. Disconnect the
+      // supervisor so it can retain the original PTY for recovery; do not let
+      // an unhandled server error take down the entire workbench backend.
+      try { console.error('Original C/C++ backend liveness failed:', error); } catch {}
+      close();
+    });
+    server.listen(socket, () => { listening = true; resolve(); });
+  });
+  function close() { if (closed) return; closed = true; for (const connection of connections) connection.destroy(); if (server.listening) server.close(); }
   return { socket, token, close };
 }
 module.exports = { createBackendLiveness };
