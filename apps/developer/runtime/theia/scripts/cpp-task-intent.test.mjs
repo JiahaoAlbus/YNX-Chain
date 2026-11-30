@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { mkdtemp, mkdir, writeFile, rm, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,16 @@ for(const missing of ['marker','input directory'])test('missing '+missing+' neve
  const env=await fixture(t),request=randomUUID(),journal=createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
  const root=join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1'),path=missing==='marker'?join(root,'terminal-input-journals',request+'.json'):join(root,'terminal-input',request);
  await rm(path,{recursive:true});assert.throws(()=>createCppTaskIntent(env).terminalAcknowledged(request),/input journal is unavailable/i);assert.throws(()=>createCppTaskIntent(env).assertClear(),/unresolved/i);
+});
+test('terminal input capacity is checked before a new original input is recorded',async t=>{
+ const source=(await readFile(modulePath,'utf8')).replace('const MAX_TERMINAL_INPUT_RECORDS = 65536;','const MAX_TERMINAL_INPUT_RECORDS = 2;');
+ assert.match(source,/MAX_TERMINAL_INPUT_RECORDS = 2;/);const injected=new Module(modulePath);injected.filename=modulePath;injected.paths=Module._nodeModulePaths(dirname(modulePath));injected._compile(source,modulePath);
+ const env=await fixture(t),request=randomUUID(),ids=[randomUUID(),randomUUID(),randomUUID()],journal=injected.exports.createCppTaskIntent(env);journal.prepare(request);journal.claimSupervisor(request);journal.initializeTerminalInputJournal(request);
+ for(const id of ids.slice(0,2)){journal.terminalInputRecord(request,id,false);journal.terminalInputRecord(request,id,true);}
+ assert.throws(()=>journal.terminalInputRecord(request,ids[0],false),/identity was reused/i);
+ assert.throws(()=>journal.terminalInputRecord(request,ids[2],false),/input was not sent/i);
+ assert.deepEqual(new Set(await readdir(join(env.YNX_LOCAL_PROFILE,'ynx-cpp-task-intent-v1','terminal-input',request))),new Set(ids.slice(0,2).map(id=>id+'.json')));
+ journal.terminalAcknowledged(request);assert.equal(journal.finish(request),true);
 });
 test('a partial or damaged record remains blocked and is never inferred complete',async t=>{
  const env=await fixture(t),journal=createCppTaskIntent(env),request=randomUUID();journal.prepare(request);

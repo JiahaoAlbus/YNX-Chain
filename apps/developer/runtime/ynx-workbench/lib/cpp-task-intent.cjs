@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { join, isAbsolute, resolve, relative, dirname, basename } = require('node:path');
 const { createHash } = require('node:crypto');
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const MAX_TERMINAL_INPUT_RECORDS = 65536;
 const retained = message => Error(message + ' The original C/C++ task record was retained.');
 const outside = path => path === '..' || path.startsWith('../') || isAbsolute(path);
 
@@ -15,7 +16,7 @@ function createCppTaskIntent(env) {
   const profile = local ? env.YNX_LOCAL_PROFILE : env.THEIA_CONFIG_DIR;
   const session = env.YNX_CORE_SESSION_ID;
   const projectId = local ? env.YNX_LOCAL_PROJECT_ID : createHash('sha256').update(JSON.stringify([workspace, profile])).digest('hex');
-  let identities;
+  let identities; const terminalInputIds = new Map();
   function privateDirectory(path) {
     const stat = fs.lstatSync(path);
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || fs.realpathSync(path) !== path) throw retained('Unsafe project task storage.');
@@ -219,6 +220,9 @@ function createCppTaskIntent(env) {
       try { fs.mkdirSync(path, { mode: 0o700 }); syncDirectory(parent); } catch (error) { if (error.code !== 'EEXIST') throw error; }
       privateDirectory(path);
     }
+    const names = fs.readdirSync(inputs);
+    if (names.length > MAX_TERMINAL_INPUT_RECORDS || names.some(name => !name.endsWith('.json') || !UUID.test(name.slice(0, -5)))) throw retained('Terminal input history is invalid or exceeds the recovery limit.');
+    terminalInputIds.set(request, new Set(names.map(name => name.slice(0, -5))));
     archive('terminal-input-journals', request + '.json', { version: 1, projectId, workspace, request, inputJournalVersion: 1 });
   }
   function terminalInputRecord(request, id, confirmed) {
@@ -226,6 +230,9 @@ function createCppTaskIntent(env) {
     const dir = terminalInputOwner(request), marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json'));
     if (!matches(marker, request) || marker.inputJournalVersion !== 1) throw retained('Original terminal input journal is unavailable.');
     privateDirectory(join(dir, 'terminal-input')); privateDirectory(join(dir, 'terminal-input', request));
+    const ids = terminalInputIds.get(request);
+    if (!ids) throw retained('Original terminal input journal was not initialized by this supervisor.');
+    if (!confirmed && (ids.has(id) || ids.size >= MAX_TERMINAL_INPUT_RECORDS)) throw retained('Terminal input history is full or its identity was reused; the input was not sent.');
     const value = { version: 1, projectId, workspace, request, inputId: id };
     if (confirmed) {
       const original = readPrivate(join(dir, 'terminal-input', request, `${id}.json`));
@@ -235,6 +242,7 @@ function createCppTaskIntent(env) {
     try { fs.mkdirSync(root, { mode: 0o700 }); syncDirectory(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
     privateDirectory(root);
     archive(`${folder}/${request}`, `${id}.json`, value);
+    if (!confirmed) ids.add(id);
   }
   function assertTerminalInputSettled(request) {
     if (!UUID.test(request || '')) throw retained('Invalid original C/C++ terminal.');
@@ -242,7 +250,7 @@ function createCppTaskIntent(env) {
     try { privateDirectory(join(dir, 'terminal-input-journals')); marker = readPrivate(join(dir, 'terminal-input-journals', request + '.json')); privateDirectory(root); privateDirectory(inputs); names = fs.readdirSync(inputs); }
     catch (error) { if (error.code === 'ENOENT') throw retained('Original terminal input journal is unavailable.'); throw error; }
     if (!matches(marker, request) || marker.inputJournalVersion !== 1) throw retained('Original terminal input journal is unavailable.');
-    if (names.length > 65536) throw retained('Terminal input history exceeds the recovery limit.');
+    if (names.length > MAX_TERMINAL_INPUT_RECORDS) throw retained('Terminal input history exceeds the recovery limit.');
     for (const name of names) {
       const id = name.slice(0, -5);
       if (!name.endsWith('.json') || !UUID.test(id)) throw retained('Original terminal input history is invalid.');
