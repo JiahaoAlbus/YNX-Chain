@@ -131,6 +131,6 @@ function createPtyOwner({ pty, command, args, cwd, env, request, token, socket, 
     try { platform === 'win32' ? child.kill() : child.kill('SIGTERM'); }
     catch (error) { failControl(error); }
   }
-  return { start, shutdown, cancel, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
+  return { start, shutdown, cancel, get hasSpawned() { return child !== undefined && child !== null; }, get pid() { return child?.pid; }, get exited() { return exited; }, get attached() { return !!controller; }, get offset() { return offset; } };
 }
 module.exports = { createPtyOwner };

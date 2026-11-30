@@ -132,7 +132,7 @@ test('an uncertain terminal retirement is never repeated after reconnect',{timeo
 });
 test('an unobserved ConPTY identity cannot publish a completed task',{skip:process.platform==='win32'},async t=>{
  const dir=await mkdtemp('/private/tmp/ynxpty-windows-unknown-');t.after(()=>rm(dir,{recursive:true,force:true}));let onExit,completed=false;const terminal={pid:0,onData(){},onExit(fn){onExit=fn;},write(){},resize(){},kill(){}};
- const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),platform:'win32',onExit(){completed=true;}});await owner.start();onExit({exitCode:0});assert.equal(completed,false);assert.match(owner.exited.recoveryError,/identity was not observed/);await owner.shutdown();
+ const owner=createPtyOwner({pty:{spawn:()=>terminal},command:'fixture.exe',args:[],cwd:dir,env:{},request:randomUUID(),token:randomBytes(32).toString('hex'),socket:join(dir,'task.sock'),platform:'win32',onExit(){completed=true;}});assert.equal(owner.hasSpawned,false);await owner.start();assert.equal(owner.hasSpawned,true);assert.equal(owner.pid,0);onExit({exitCode:0});assert.equal(completed,false);assert.match(owner.exited.recoveryError,/identity was not observed/);await owner.shutdown();
 });
 test('the pinned ConPTY terminal accepts queued input and cancellation without waiting for output',async()=>{
  const vendor=require.resolve('node-pty/lib/windowsTerminal'),source=await readFile(vendor,'utf8'),{transformConptyReady}=await import('./cpp-conpty-ready.mjs');assert.throws(()=>transformConptyReady(source+'\n'),/source changed/);const log=[];let agent;

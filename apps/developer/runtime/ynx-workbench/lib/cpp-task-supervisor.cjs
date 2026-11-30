@@ -143,7 +143,10 @@ async function superviseReconnectable({ binding, request, command, args, targetE
   } catch (error) {
     // Once the child exists, a failed outer PTY must not strand the control
     // socket or tear down its witness. Its output remains recoverable.
-    if (owner?.pid) { detach(); backendConnection?.destroy(); return; }
+    if (owner?.hasSpawned || owner?.pid) {
+      try { journal.recordBackendFailure(request, error); } catch {}
+      detach(); backendConnection?.destroy(); return;
+    }
     try { fs.closeSync(lease); } catch {}
     backendConnection?.destroy();
     runtime.removeListener('SIGHUP', hangup); runtime.removeListener('SIGTERM', terminate);
