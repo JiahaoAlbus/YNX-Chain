@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, realpath } from 'node:fs/promises';
+import { mkdtemp, realpath, open } from 'node:fs/promises';
 const require = createRequire(import.meta.url);
 const { CppDebugTerminalContribution } = require('../../ynx-workbench/lib/cpp-debug-terminal');
 const { createCppTerminalDevice } = require('../../ynx-workbench/lib/cpp-terminal-device');
@@ -46,10 +46,14 @@ test('the actual Theia process manager resolves the genuine C++ holder PTY', {sk
  require('reflect-metadata');const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
  const workspace=await realpath(await mkdtemp('/private/tmp/ynx-cpp-live-device-')),logger={debug(){},warn(){},error(){}},manager=new ProcessManager(logger),ring=new MultiRingBuffer({size:4096});
  const terminal=new TerminalProcess({command:'/usr/bin/tail',args:['-f','/dev/null'],options:{cwd:workspace,env:{...process.env,YNX_CPP_DEBUG_TERMINAL:id},cols:80,rows:24}},manager,ring,logger);
- const exited=new Promise(resolve=>terminal.terminal.onExit(resolve));
+ const exited=new Promise(resolve=>terminal.terminal.onExit(resolve));let stopped=false;
  try{const api=createCppTerminalDevice(manager,TerminalProcess,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});const result=await api(terminal.id,id,workspace);
   assert.equal(result.device,terminal.terminal.ptsName);assert.match(result.device,/^\/dev\/ttys[0-9]+$/);assert.ok(terminal.pid>1);
- }finally{terminal.kill();await exited;terminal.outputStream.destroy();terminal.inputStream.destroy();}
+  let output='';const received=new Promise(resolve=>terminal.outputStream.on('data',chunk=>{output+=chunk;if(output.includes('YNX_CPP_DEVICE_OUTPUT'))resolve();}));
+  const slave=await open(result.device,'w');try{await slave.writeFile('YNX_CPP_DEVICE_OUTPUT\n');}finally{await slave.close();}let timer;
+  try{await Promise.race([received,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original PTY output was not received.')),3000);})]);}finally{clearTimeout(timer);}
+  terminal.kill();await exited;stopped=true;await assert.rejects(api(terminal.id,id,workspace),/terminal.*(owned|ended)/i);
+ }finally{if(!stopped){terminal.kill();await exited;}terminal.outputStream.destroy();terminal.inputStream.destroy();}
 });
 test('pending terminal creation cancellation closes eventual PTY without opening or resurrecting request', async () => {
   const h=setup(); let resolve,entered;const started=new Promise(r=>entered=r);h.terminals.newTerminal = () => { entered(); return new Promise(r => resolve = r); };
