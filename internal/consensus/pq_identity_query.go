@@ -62,20 +62,8 @@ func queryPQIdentity(response *abci.ResponseQuery, req *abci.RequestQuery, s Com
 		fail(errors.New("identity query supports only exact current state without proof/data"))
 		return true
 	}
-	if b == nil {
-		fail(errors.New("independent consensus bootstrap identity is unavailable"))
-		return true
-	}
-	if !s.Initialized || s.Height <= 0 {
-		fail(errors.New("initialized nonzero committed identity checkpoint is unavailable"))
-		return true
-	}
-	if b.record.OriginalGenesisHash != m.OriginalGenesisHash || b.record.MigrationStateHash != m.StateHash || s.MigrationStateHash != m.StateHash || s.ChainID != m.Network.ChainID {
-		fail(errors.New("identity differs from original configured migration"))
-		return true
-	}
-	v := PQWalletIdentityView{Version: PQWalletIdentityVersion, Source: "configured-abci-bootstrap", RecordsView: "committed", HashAlgorithm: "sha256", NativeChainID: s.ChainID, NativeGenesisHash: m.OriginalGenesisHash, CometChainID: b.record.ChainID, CometGenesisSHA256: b.record.CometGenesisSHA256, MigrationStateHash: m.StateHash, MigrationHeight: m.Height, InitialHeight: b.record.InitialHeight, CurrentStateHeight: s.Height, CurrentStateAppHash: s.AppHash}
-	if err := ValidatePQWalletIdentityView(v, response.Height); err != nil {
+	v, err := committedPQWalletIdentity(s, m, b, response.Height)
+	if err != nil {
 		fail(err)
 		return true
 	}
@@ -86,4 +74,18 @@ func queryPQIdentity(response *abci.ResponseQuery, req *abci.RequestQuery, s Com
 	}
 	response.Value = raw
 	return true
+}
+
+func committedPQWalletIdentity(s CommittedState, m chain.ConsensusMigrationState, b *ConsensusBootstrap, queryHeight int64) (PQWalletIdentityView, error) {
+	if b == nil {
+		return PQWalletIdentityView{}, errors.New("independent consensus bootstrap identity is unavailable")
+	}
+	if !s.Initialized || s.Height <= 0 {
+		return PQWalletIdentityView{}, errors.New("initialized nonzero committed identity checkpoint is unavailable")
+	}
+	if b.record.OriginalGenesisHash != m.OriginalGenesisHash || b.record.MigrationStateHash != m.StateHash || s.MigrationStateHash != m.StateHash || s.ChainID != m.Network.ChainID {
+		return PQWalletIdentityView{}, errors.New("identity differs from original configured migration")
+	}
+	v := PQWalletIdentityView{Version: PQWalletIdentityVersion, Source: "configured-abci-bootstrap", RecordsView: "committed", HashAlgorithm: "sha256", NativeChainID: s.ChainID, NativeGenesisHash: m.OriginalGenesisHash, CometChainID: b.record.ChainID, CometGenesisSHA256: b.record.CometGenesisSHA256, MigrationStateHash: m.StateHash, MigrationHeight: m.Height, InitialHeight: b.record.InitialHeight, CurrentStateHeight: s.Height, CurrentStateAppHash: s.AppHash}
+	return v, ValidatePQWalletIdentityView(v, queryHeight)
 }

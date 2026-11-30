@@ -413,6 +413,9 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 	if queryPQIdentity(response, req, a.committed, a.migration, a.bootstrap) {
 		return response, nil
 	}
+	if queryPQWalletNativeAccount(response, req, a.committed, a.migration, a.bootstrap) {
+		return response, nil
+	}
 	if queryEthereumOriginalCapability(response, req, a.committed, a.migration, a.bootstrap) {
 		return response, nil
 	}

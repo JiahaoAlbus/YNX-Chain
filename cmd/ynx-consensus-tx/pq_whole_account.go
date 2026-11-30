@@ -14,7 +14,6 @@ import (
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
-	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	jsonrpcclient "github.com/cometbft/cometbft/rpc/jsonrpc/client"
 )
@@ -133,32 +132,30 @@ func observeWholeOwnerAccount(endpoint, owner, nativeGenesis string) (*pqWholeAc
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	identity, err := readWholeRPCIdentity(ctx, client, nativeGenesis)
+	result, err := client.ABCIQuery(ctx, consensus.PQWalletNativeAccountPath+owner, nil)
 	if err != nil {
-		return nil, err
-	}
-	result, err := client.ABCIQueryWithOptions(ctx, "/accounts/"+owner, nil, rpcclient.ABCIQueryOptions{Height: identity.CurrentStateHeight})
-	if err != nil {
-		return nil, fmt.Errorf("read original Whole owner account: %w", err)
+		return nil, fmt.Errorf("read original Whole owner account snapshot: %w", err)
 	}
 	response := result.Response
 	if response.Code != 0 {
-		return nil, fmt.Errorf("read original Whole owner account: ABCI code %d: %s", response.Code, response.Log)
+		return nil, fmt.Errorf("read original Whole owner account snapshot: ABCI code %d: %s", response.Code, response.Log)
 	}
-	var account struct {
-		Address string
-		Balance *int64
-		Nonce   *uint64
+	if len(response.Value) > consensus.MaxPQWalletNativeAccountBytes {
+		return nil, errors.New("original Whole owner account snapshot exceeds its protocol size limit")
 	}
+	var account consensus.PQWalletNativeAccountView
 	if err := json.Unmarshal(response.Value, &account); err != nil {
-		return nil, fmt.Errorf("decode original Whole owner account: %w", err)
+		return nil, fmt.Errorf("decode original Whole owner account snapshot: %w", err)
 	}
-	if response.Height != identity.CurrentStateHeight {
-		return nil, fmt.Errorf("account height %d differs from the observed network identity height %d", response.Height, identity.CurrentStateHeight)
+	if err := consensus.ValidatePQWalletIdentityView(account.Identity, response.Height); err != nil {
+		return nil, fmt.Errorf("validate original Whole owner account snapshot identity: %w", err)
 	}
-	if string(response.Key) != owner || account.Address != owner || account.Balance == nil || *account.Balance < 0 || account.Nonce == nil {
+	if account.Identity.NativeGenesisHash != nativeGenesis {
+		return nil, errors.New("account snapshot identity does not match the signed Whole's original native genesis")
+	}
+	if string(response.Key) != owner || account.Owner != owner || account.Balance == nil || *account.Balance < 0 || account.Nonce == nil {
 		return nil, errors.New("account query did not return the original Whole owner and a committed snapshot")
 	}
-	return &pqWholeAccountSnapshot{Height: response.Height, AppHash: identity.CurrentStateAppHash,
+	return &pqWholeAccountSnapshot{Height: response.Height, AppHash: account.Identity.CurrentStateAppHash,
 		Balance: *account.Balance, Nonce: *account.Nonce}, nil
 }

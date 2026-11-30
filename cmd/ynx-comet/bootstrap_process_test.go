@@ -24,6 +24,7 @@ import (
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxbatch"
 	cmtconfig "github.com/cometbft/cometbft/config"
+	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -250,6 +251,11 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 	var proofBytes, wholeAccountBytes []byte
 	if accountPQ {
 		wholeAccountBytes = readWholeAccount("observed", checkpoint.applicationHeight, checkpoint.appHash, wantNonce, wantBalance)
+		old, err := client.ABCIQueryWithOptions(ctx, consensus.PQWalletNativeAccountPath+f.owner, nil,
+			rpcclient.ABCIQueryOptions{Height: checkpoint.applicationHeight - 1})
+		if err != nil || old.Response.Code == 0 || len(old.Response.Value) != 0 {
+			t.Fatalf("native account query accepted a stale height: %+v %v", old, err)
+		}
 		proofBytes = readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)
 	}
 	stop()
@@ -283,7 +289,7 @@ func testBootstrapCometProcess(t *testing.T, binary, txTool string) {
 		if err != nil || !bytes.Equal(wholeWire, originalWire) {
 			t.Fatalf("client changed the original signed wire: %v", err)
 		}
-		t.Logf("Whole account CLI observed nonce=1 then nonce=2, unknown during shutdown, original snapshot restored after cold startup")
+		t.Logf("Whole account CLI observed nonce=1 then nonce=2 in single snapshots, stale height refused, original snapshot restored after cold startup")
 		if !bytes.Equal(proofBytes, readLoopbackCometWhole(t, ctx, client, wholeWire, payload, checkpoint.blockHeight)) {
 			t.Fatal("cold process changed the committed Whole proof and partial results")
 		}

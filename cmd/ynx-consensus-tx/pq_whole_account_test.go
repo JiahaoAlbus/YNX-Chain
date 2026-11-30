@@ -33,12 +33,13 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 	for _, tc := range []struct {
 		name, genesis, accountAddress, wantError string
 		accountHeight                            int64
-		wantQueries                              int32
 	}{
-		{"matching", strings.Repeat("37", 32), owner, "", height, 2},
-		{"different-chain", strings.Repeat("38", 32), owner, "does not match", height, 1},
-		{"different-owner", strings.Repeat("37", 32), "0x0000000000000000000000000000000000000002", "original Whole owner", height, 2},
-		{"advanced-height", strings.Repeat("37", 32), owner, "differs from", height + 1, 2},
+		{"matching", strings.Repeat("37", 32), owner, "", height},
+		{"different-chain", strings.Repeat("38", 32), owner, "does not match", height},
+		{"different-owner", strings.Repeat("37", 32), "0x0000000000000000000000000000000000000002", "original Whole owner", height},
+		{"advanced-height", strings.Repeat("37", 32), owner, "invalid pinned identity", height + 1},
+		{"missing-nonce", strings.Repeat("37", 32), owner, "committed snapshot", height},
+		{"legacy-split-snapshot", strings.Repeat("37", 32), owner, "ABCI code 1", height},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := consensus.PQWalletIdentityView{
@@ -51,7 +52,12 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			accountJSON, err := json.Marshal(map[string]any{"address": tc.accountAddress, "balance": 991, "nonce": 2})
+			balance, nonce := int64(991), uint64(2)
+			account := consensus.PQWalletNativeAccountView{Identity: identity, Owner: tc.accountAddress, Balance: &balance, Nonce: &nonce}
+			if tc.name == "missing-nonce" {
+				account.Nonce = nil
+			}
+			accountJSON, err := json.Marshal(account)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,10 +76,17 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 				}
 				var response abci.ResponseQuery
 				switch {
-				case count == 1 && request.Params.Path == consensus.PQWalletIdentityPath:
-					response = abci.ResponseQuery{Height: height, Value: identityJSON}
-				case count == 2 && request.Params.Path == "/accounts/"+owner:
+				case request.Params.Path == consensus.PQWalletNativeAccountPath+owner:
 					response = abci.ResponseQuery{Height: tc.accountHeight, Key: []byte(owner), Value: accountJSON}
+					if tc.name == "legacy-split-snapshot" {
+						response = abci.ResponseQuery{Height: height, Code: 1, Log: "supported query paths include migration, state, accounts"}
+					}
+				case tc.name == "legacy-split-snapshot" && request.Params.Path == consensus.PQWalletIdentityPath:
+					response = abci.ResponseQuery{Height: height, Value: identityJSON}
+				case tc.name == "legacy-split-snapshot" && request.Params.Path == "/accounts/"+owner:
+					// The legacy pair can serve replies from different snapshots at the same height.
+					legacyJSON, _ := json.Marshal(map[string]any{"address": owner, "balance": 770, "nonce": 6})
+					response = abci.ResponseQuery{Height: height, Key: []byte(owner), Value: legacyJSON}
 				default:
 					t.Errorf("unexpected query %d to %q", count, request.Params.Path)
 					http.Error(w, "unexpected path", http.StatusBadRequest)
@@ -97,12 +110,12 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 				t.Fatalf("decode account observation: %v, command: %v", decodeErr, err)
 			}
 			if observation.Owner != owner || observation.BatchHash != consensus.SignedTransactionHash(wire) ||
-				observation.ABCITransactionHash != consensus.SignedTransactionHash(payload) || calls.Load() != tc.wantQueries {
+				observation.ABCITransactionHash != consensus.SignedTransactionHash(payload) || calls.Load() != 1 {
 				t.Fatal("read-only command changed original identities or made unexpected requests")
 			}
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || observation.Status != "unknown" || observation.Account != nil {
-					t.Fatalf("unbound observation was accepted: %+v %v", observation, err)
+					t.Fatalf("unbound observation was accepted: JSON=%s error=%v", output.Bytes(), err)
 				}
 				return
 			}
