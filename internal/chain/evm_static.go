@@ -575,12 +575,17 @@ func decodeStorageValue(storage map[string]string, slot *big.Int, raw string, ok
 }
 
 func evmAddressInt(value string) *big.Int {
-	address := strings.TrimPrefix(evmAddressForLog(value), "0x")
-	decoded, err := hex.DecodeString(address)
-	if err != nil {
-		return big.NewInt(0)
+	value = strings.ToLower(strings.TrimSpace(value))
+	var decoded [20]byte
+	if len(value) == 42 && strings.HasPrefix(value, "0x") {
+		if _, err := hex.Decode(decoded[:], []byte(value[2:])); err == nil {
+			return new(big.Int).SetBytes(decoded[:])
+		}
 	}
-	return new(big.Int).SetBytes(decoded)
+	// Use the same fallback as the address recorded in logs.
+	digits := legacyEVMAddressDigits(value)
+	_, _ = hex.Decode(decoded[:], []byte(digits))
+	return new(big.Int).SetBytes(decoded[:])
 }
 
 func intFromBig(value *big.Int) int {

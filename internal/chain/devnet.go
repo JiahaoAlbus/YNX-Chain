@@ -4876,7 +4876,12 @@ func evmAddressForLog(value string) string {
 			return value
 		}
 	}
-	return "0x" + hashParts("evm-address", value)[:40]
+	return "0x" + legacyEVMAddressDigits(value)
+}
+
+// legacyEVMAddressDigits receives a normalized address or account name.
+func legacyEVMAddressDigits(value string) string {
+	return hashParts("evm-address", value)[:40]
 }
 
 func evmTopic(value string) string {
