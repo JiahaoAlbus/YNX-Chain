@@ -13,7 +13,9 @@ func TestFeeEventQueryPreservesCommittedDetail(t *testing.T) {
 	const lookup = "fee_000000000000000000000002"
 	first := BFTFeeEvent{ID: "fee_000000000000000000000001", GrossFeeYNXT: 1}
 	want := BFTFeeEvent{ID: lookup, GrossFeeYNXT: 7, RecordedAt: time.Unix(100, 0).UTC()}
-	app := &Application{committed: CommittedState{Height: 42, FeeEvents: []BFTFeeEvent{first, want}}}
+	duplicate := want
+	duplicate.GrossFeeYNXT++
+	app := &Application{committed: CommittedState{Height: 42, FeeEvents: []BFTFeeEvent{first, want, duplicate}}}
 	response, err := app.Query(t.Context(), &abci.RequestQuery{Path: "/economics/fees/ " + lookup + " "})
 	if err != nil {
 		t.Fatal(err)

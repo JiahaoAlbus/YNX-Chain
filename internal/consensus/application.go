@@ -396,12 +396,17 @@ func (a *Application) InitChain(_ context.Context, req *abcitypes.RequestInitCha
 }
 
 func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*abcitypes.ResponseQuery, error) {
-	if req.Path == "/economics/fees" {
+	feeID, feeDetail := strings.CutPrefix(req.Path, "/economics/fees/")
+	if feeDetail || req.Path == "/economics/fees" {
 		// Committing replaces the fee slice with the journal's owned copy.
-		// Capture the height and immutable records together before encoding.
+		// Capture the height and immutable records together before searching or encoding.
 		a.mu.RLock()
 		height, events := a.committed.Height, a.committed.FeeEvents
 		a.mu.RUnlock()
+		if feeDetail {
+			response := &abcitypes.ResponseQuery{Code: abcitypes.CodeTypeOK, Height: height}
+			return queryFeeEvent(response, strings.TrimSpace(feeID), events)
+		}
 		return queryFeeHistory(height, events, req.Data)
 	}
 	a.mu.RLock()
@@ -510,8 +515,6 @@ func (a *Application) Query(_ context.Context, req *abcitypes.RequestQuery) (*ab
 		}
 		response.Value = payload
 		return response, nil
-	case strings.HasPrefix(req.Path, "/economics/fees/"):
-		return queryFeeEvent(response, strings.TrimSpace(strings.TrimPrefix(req.Path, "/economics/fees/")), a.committed.FeeEvents)
 	case req.Path == "/quant/mandates":
 		response.Value, _ = json.Marshal(a.committed.StrategyMandates)
 		return response, nil

@@ -38,14 +38,44 @@ func TestFeeHistoryPageKeepsCommittedHeightDuringWrites(t *testing.T) {
 	if _, err := app.InitChain(t.Context(), &abci.RequestInitChain{ChainId: "ynx_6423-1", InitialHeight: baseHeight + 1}); err != nil {
 		t.Fatal(err)
 	}
+	sign := func(nonce int64) []byte {
+		t.Helper()
+		tx, err := NewSignedTransfer(key, migration.Network.ChainID, recipient, 2, uint64(nonce))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := EncodeSignedTransaction(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	first := sign(1)
+	firstFee := newCurrentFeeEvent(SignedTransactionHash(first), SignedTransactionType, payer, app.feeRecipient, SignedTransactionFeeYNXT, baseHeight+1, time.Unix(101, 0))
+	detail := &abci.RequestQuery{Path: "/economics/fees/ " + firstFee.ID + " "}
 	queries := []*abci.RequestQuery{
 		{Path: "/economics/fees"},
 		{Path: "/economics/fees", Data: []byte(`{"payer":"` + payer + `","limit":2,"cursor":true}`)},
+		detail,
 	}
 	check := func(ctx context.Context, app *Application, req *abci.RequestQuery) (*abci.ResponseQuery, error) {
 		response, err := app.Query(ctx, req)
 		if err != nil {
 			return nil, err
+		}
+		if req == detail {
+			if response.Height == baseHeight {
+				if response.Code == 1 && response.Log == "Fee event not found" && len(response.Key) == 0 && len(response.Value) == 0 {
+					return response, nil
+				}
+				return nil, fmt.Errorf("uncommitted detail visible at height %d: %+v", response.Height, response)
+			}
+			var event BFTFeeEvent
+			if response.Height < baseHeight || response.Code != 0 || string(response.Key) != firstFee.ID ||
+				json.Unmarshal(response.Value, &event) != nil || event != firstFee {
+				return nil, fmt.Errorf("wrong detail at height %d: %+v", response.Height, response)
+			}
+			return response, nil
 		}
 		if response.Code != 0 {
 			return nil, fmt.Errorf("fee read rejected at height %d: %s", response.Height, response.Log)
@@ -98,13 +128,9 @@ func TestFeeHistoryPageKeepsCommittedHeightDuringWrites(t *testing.T) {
 		<-ready
 	}
 	for i := int64(1); i <= 6; i++ {
-		tx, err := NewSignedTransfer(key, migration.Network.ChainID, recipient, 2, uint64(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire, err := EncodeSignedTransaction(tx)
-		if err != nil {
-			t.Fatal(err)
+		wire := first
+		if i > 1 {
+			wire = sign(i)
 		}
 		height := baseHeight + i
 		block, err := app.FinalizeBlock(t.Context(), &abci.RequestFinalizeBlock{
@@ -117,6 +143,9 @@ func TestFeeHistoryPageKeepsCommittedHeightDuringWrites(t *testing.T) {
 			t.Fatalf("pending fees became visible: %v (%v)", response, err)
 		}
 		if i == 1 {
+			if response, err := check(t.Context(), app, detail); err != nil || response.Height != baseHeight {
+				t.Fatalf("pending fee detail became visible: %v (%v)", response, err)
+			}
 			blocker := filepath.Join(t.TempDir(), "regular-file")
 			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -132,6 +161,9 @@ func TestFeeHistoryPageKeepsCommittedHeightDuringWrites(t *testing.T) {
 			app.mu.Unlock()
 			if response, err := check(t.Context(), app, queries[0]); err != nil || response.Height != height-1 {
 				t.Fatalf("failed commit exposed fees: %v (%v)", response, err)
+			}
+			if response, err := check(t.Context(), app, detail); err != nil || response.Height != baseHeight {
+				t.Fatalf("failed commit exposed fee detail: %v (%v)", response, err)
 			}
 		}
 		if _, err := app.Commit(t.Context(), &abci.RequestCommit{}); err != nil {

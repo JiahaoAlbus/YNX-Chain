@@ -155,9 +155,9 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 	newer, newest := submit(0), submit(0)
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
-	get := func(query string, wantStatus int) []byte {
+	getPath := func(path string, wantStatus int) []byte {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gatewayURL+"/economics/fees?"+query, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gatewayURL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,6 +171,10 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 			t.Fatalf("fees HTTP %d (expected %d): %s (%v)", resp.StatusCode, wantStatus, raw, err)
 		}
 		return raw
+	}
+	get := func(query string, wantStatus int) []byte {
+		t.Helper()
+		return getPath("/economics/fees?"+query, wantStatus)
 	}
 	type feePage struct {
 		Events     []consensus.BFTFeeEvent
@@ -214,8 +218,19 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 	}
 	get(filter+"&before="+url.QueryEscape(otherPage.Events[0].ID), http.StatusBadRequest)
 	recentPage := get(filter, http.StatusOK)
+	detailPath := "/economics/fees/" + first.Events[0].ID
+	detail := getPath(detailPath, http.StatusOK)
+	var reply struct {
+		Event consensus.BFTFeeEvent
+	}
+	if err := json.Unmarshal(detail, &reply); err != nil || reply.Event != first.Events[0] {
+		t.Fatalf("fee detail did not match the committed page: %s (%v)", detail, err)
+	}
+	const missingPath = "/economics/fees/fee_ffffffffffffffffffffffff"
+	getPath(missingPath, http.StatusNotFound)
 	lastHeight, _ := waitLoopbackCometInitialCommit(t, ctx, rpc, initialHeight)
 	stopComet()
+	getPath(detailPath, http.StatusBadGateway)
 	var unavailable struct {
 		Error   string
 		Source  string
@@ -234,6 +249,10 @@ func TestFeePageAcrossExternalABCIColdRestart(t *testing.T) {
 		!bytes.Equal(oldPage, get(continuation, http.StatusOK)) {
 		t.Fatal("cold restart changed the fee page or continuation response")
 	}
+	if !bytes.Equal(detail, getPath(detailPath, http.StatusOK)) {
+		t.Fatal("cold restart changed the fee detail response")
+	}
+	getPath(missingPath, http.StatusNotFound)
 	stopGateway()
 	stopComet()
 	stopABCI()
