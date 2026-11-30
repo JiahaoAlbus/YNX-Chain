@@ -2,7 +2,7 @@ import { createServer } from 'node:net';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { lstat, realpath, readFile, chmod, unlink } from 'node:fs/promises';
 import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { promisify, TextDecoder } from 'node:util';
 import { createRequire } from 'node:module';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -220,7 +220,7 @@ export function debugSessionPolicy(base, ports, bootstrap) {
     ports.map(p => `\n(allow network-bind (local ip "localhost:${p}"))\n(allow network-inbound (local ip "localhost:${p}"))\n(allow network-outbound (remote ip "localhost:${p}"))`).join('');
 }
 export function dapDecoder(receive) {
-  let buffer = Buffer.alloc(0);
+  let buffer = Buffer.alloc(0); const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   return data => {
     buffer = Buffer.concat([buffer, data]);
     while (buffer.length) {
@@ -239,7 +239,9 @@ export function dapDecoder(receive) {
       const size = Number(matches[0][1]);
       if (size < 1 || size > MAX_FRAME) throw Error('DAP message exceeds session bound');
       if (buffer.length < end + 4 + size) return;
-      const message = JSON.parse(buffer.subarray(end + 4, end + 4 + size).toString('utf8'));
+      let body; try { body = utf8.decode(buffer.subarray(end + 4, end + 4 + size)); }
+      catch (error) { throw Error('Invalid UTF-8 in debug adapter message.', { cause: error }); }
+      const message = JSON.parse(body);
       buffer = buffer.subarray(end + 4 + size); receive(message);
     }
   };

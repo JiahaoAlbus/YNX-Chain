@@ -9,6 +9,14 @@ import { once } from 'node:events';
 import * as supervisor from './local-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('debug protocol preserves split Unicode and rejects corrupted UTF-8 without publishing it',()=>{
+ const received=[],decode=dapDecoder(message=>received.push(message)),body=Buffer.from(JSON.stringify({value:'调试🙂'})),frame=Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`),body]);
+ for(const byte of frame)decode(Buffer.from([byte]));
+ assert.deepEqual(received,[{value:'调试🙂'}]);
+ const invalid=Buffer.concat([Buffer.from('{"value":"'),Buffer.from([0xff]),Buffer.from('"}')]);
+ assert.throws(()=>decode(Buffer.concat([Buffer.from(`Content-Length: ${invalid.length}\r\n\r\n`),invalid])),/UTF-8/i);
+ assert.deepEqual(received,[{value:'调试🙂'}]);
+});
 test('a closed adapter input reports the real pipe failure without crashing the host', {timeout:3000},async()=>{
  const child=spawn('/bin/sh',['-c','exec 0<&-; printf ready; exec sleep 2'],{stdio:['pipe','pipe','ignore']});
  const closed=once(child,'close');
