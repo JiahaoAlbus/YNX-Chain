@@ -35,6 +35,23 @@ test('a not-sent result for another task remains an unknown input outcome',async
  try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('first');await waitFor(()=>viewUi.text().includes('outcome is unknown'));view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,20));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['first']);}
  finally {view.pty.close();}
 });
+test('input during the first Windows recovery inspection waits for the same ready task',async()=>{
+ const request=randomUUID(),calls=[];let release;const gate=new Promise(resolve=>release=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){await gate;return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:10000});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));view.pty.handleInput('early');assert.equal(calls.some(frame=>frame.op==='input'),false);release();await waitFor(()=>calls.some(frame=>frame.op==='input'));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['early']);assert.doesNotMatch(viewUi.text(),/input was not sent/i);}
+ finally {release();view.pty.close();}
+});
+for(const kind of ['unknown','ended','failure']) test(`initial ${kind} inspection never replays queued Windows input`,async()=>{
+ const request=randomUUID(),calls=[];let release,polls=0;const gate=new Promise(resolve=>release=resolve);
+ const channel={async call(frame){calls.push(frame);if(frame.op==='inspect'){if(++polls===1){await gate;if(kind==='failure')throw Error('unavailable');return{op:'snapshot',request,first:0,next:0,output:[],ended:kind==='ended',code:kind==='ended'?0:null,unknown:kind==='unknown',outputUnavailable:false};}return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:false,outputUnavailable:false};}return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:20});
+ try {await waitFor(()=>calls.some(frame=>frame.op==='inspect'));view.pty.handleInput('early');release();await waitFor(()=>viewUi.text().includes('input was not sent'));if(kind!=='ended')await waitFor(()=>polls>=2);view.pty.handleInput('later');await new Promise(resolve=>setTimeout(resolve,30));assert.equal(calls.some(frame=>frame.op==='input'),false);}
+ finally {release();view.pty.close();}
+});
+test('an empty input event while unknown does not block later confirmed input',async()=>{
+ const request=randomUUID(),calls=[];let ready=false;const channel={async call(frame){calls.push(frame);if(frame.op==='inspect')return{op:'snapshot',request,first:0,next:0,output:[],ended:false,unknown:!ready,outputUnavailable:false};return{op:'control-accepted',request};}},viewUi=ui(),view=createWindowsRecoveredTerminal(viewUi.vscode,channel,request,{intervalMs:20});
+ try {await waitFor(()=>viewUi.text().includes('outcome remains unknown'));view.pty.handleInput('');ready=true;await waitFor(()=>calls.filter(frame=>frame.op==='inspect').length>=2);await new Promise(resolve=>setImmediate(resolve));view.pty.handleInput('new');await waitFor(()=>calls.some(frame=>frame.op==='input'));assert.deepEqual(calls.filter(frame=>frame.op==='input').map(frame=>frame.data),['new']);}
+ finally {view.pty.close();}
+});
 function emitter(){const listeners=new Set();return{event:fn=>(listeners.add(fn),{dispose:()=>listeners.delete(fn)}),fire:value=>{for(const fn of listeners)fn(value);},dispose:()=>listeners.clear()};}
 async function waitFor(check){const until=Date.now()+3000;for(;;){if(check())return;if(Date.now()>until)throw Error('Original terminal did not update');await new Promise(resolve=>setTimeout(resolve,10));}}
 function ui(){let text='';const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){pty.open({columns:80,rows:24});}};}}};return{vscode,text:()=>text};}

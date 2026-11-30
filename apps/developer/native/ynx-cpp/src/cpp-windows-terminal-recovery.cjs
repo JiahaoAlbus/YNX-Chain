@@ -5,7 +5,7 @@ const { StringDecoder } = require('node:string_decoder');
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set();
-  let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
+  let cursor = 0, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '';
   const write = value => { if (!closed) output.fire(value); };
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
   function rpc(frame, requireOpen = false, onReply) {
@@ -29,6 +29,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   function warning(value) { if (!warnings.has(value)) { warnings.add(value); write('\r\n[' + value + ']\r\n'); } }
   async function poll() {
     if (closed || acknowledged) return;
+    inspecting = true;
     try {
       await rpc({ op: 'inspect', request, cursor }, false, state => {
       if (closed) return;
@@ -59,6 +60,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; if (!control({ op: 'resize', request, cols: value.columns, rows: value.rows })) dimensions = value; }
       });
     } catch { ready = false; pendingHigh = ''; warning('Original task recovery is unavailable; its record was retained.'); }
+    finally { inspecting = false; }
     if (!closed && !ended) { timer = setTimeout(poll, options.intervalMs || 500); timer.unref?.(); }
   }
   function control(frame) {
@@ -70,7 +72,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     pending++; inputBytes += bytes;
     const result = queue.then(async () => {
       for (const data of chunks) {
-        if (closed || ended || !ready || unknown || inputUncertain || inputOverflow) throw Error('Original terminal control was not sent.');
+        if (closed || ended || !ready || unknown || inputUncertain || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
         try {
           const reply = await channel.call({ op: 'input', request, data });
           if (notSent(reply)) { inputOverflow = true; ready = false; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
@@ -87,9 +89,9 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     onDidWrite: output.event, onDidClose: closedEvent.event,
     open(dimensions) { if (dimensions) this.setDimensions(dimensions); void poll(); },
     handleInput(value) {
-      if (typeof value !== 'string') return;
+      if (typeof value !== 'string' || !value.length) return;
       if (inputOverflow) return;
-      if (closed || ended || !ready || unknown || inputUncertain) { pendingHigh = ''; warning('Original task input was not sent.'); return; }
+      if (closed || ended || unknown || inputUncertain || !ready && !inspecting) { pendingHigh = ''; if (!closed && !ended && !inputUncertain) inputOverflow = true; warning('Original task input was not sent.'); return; }
       if (pending >= 32) { inputOverflow = true; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
       value = pendingHigh + value; pendingHigh = '';
       let high = '';
