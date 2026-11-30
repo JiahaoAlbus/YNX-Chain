@@ -4,8 +4,37 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer, createConnection } from 'node:net';
+import { once } from 'node:events';
 import * as supervisor from './local-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
+
+test('a failed debug RPC never dispatches later frames queued on the same connection',async()=>{
+ let failed=false;const received=[],errors=[];
+ const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message);},()=>failed,error=>{failed=true;errors.push(error);});
+ const first=enqueue('{malformed'),second=enqueue('{"op":"start"}');await Promise.all([first,second]);
+ assert.equal(errors.length,1);assert.deepEqual(received,[]);await enqueue('{"op":"start"}');assert.deepEqual(received,[]);
+});
+test('an asynchronous debug RPC failure stops queued operations and preserves the original error',async()=>{
+ let failed=false,entered,release;const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),received=[],failure=Error('original debug failure'),errors=[];
+ const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='first'){entered();await gate;throw failure;}},()=>failed,error=>{failed=true;errors.push(error);});
+ const first=enqueue('{"op":"first"}');await waiting;const second=enqueue('{"op":"second"}');release();await Promise.all([first,second]);
+ assert.deepEqual(received,['first']);assert.deepEqual(errors,[failure]);
+});
+test('debug RPC messages remain ordered during asynchronous admission',async()=>{
+ let entered,release;const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),received=[];
+ const enqueue=supervisor.createDebugRpcQueue(async message=>{received.push(message.op);if(message.op==='start'){entered();await gate;}},()=>false,error=>assert.fail(error));
+ const first=enqueue('{"op":"start"}');await waiting;const second=enqueue('{"op":"dap"}');assert.deepEqual(received,['start']);release();await Promise.all([first,second]);assert.deepEqual(received,['start','dap']);
+});
+test('a real socket with an invalid frame followed by start closes without dispatch',async()=>{
+ let starts=0,failures=0;const server=createServer(socket=>{
+  let buffer='',failed=false;const enqueue=supervisor.createDebugRpcQueue(async message=>{if(message.op==='start')starts++;},()=>failed||socket.destroyed||socket.writableEnded,()=>{failed=true;failures++;socket.end();});
+  socket.setEncoding('utf8');socket.on('data',chunk=>{buffer+=chunk;for(let index;(index=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,index);buffer=buffer.slice(index+1);enqueue(line);}});
+ });
+ server.listen(0,'127.0.0.1');await once(server,'listening');const socket=createConnection({host:'127.0.0.1',port:server.address().port});
+ try{await once(socket,'connect');socket.end('{bad json\n{"op":"start"}\n');await once(socket,'close');assert.equal(failures,1);assert.equal(starts,0);}
+ finally{socket.destroy();await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+});
 
 test('Python terminal is not spawned when its session closes during path verification',async()=>{
  let release,entered,live=true,spawned=0;

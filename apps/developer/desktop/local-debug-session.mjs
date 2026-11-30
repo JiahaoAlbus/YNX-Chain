@@ -39,6 +39,13 @@ export function forwardDebugTerminalControl(message, terminal, ended) {
   }
   return false;
 }
+export function createDebugRpcQueue(receive, isClosed, fail) {
+  let queue = Promise.resolve();
+  return line => {
+    queue = queue.then(async () => { if (!isClosed()) await receive(JSON.parse(line)); }).catch(fail);
+    return queue;
+  };
+}
 export const DEBUGPY_PINS = Object.freeze({
   'adapter/__main__.py': 'ce6d475e0a1e5dce3cc79b51c254561a8031041b31f1d11904a53dad4e5a095f',
   'adapter/clients.py': '92df10a72a3c013f55b856e56236649b2f9dfbc5d056735ce2e525fbaea2db7c',
@@ -223,10 +230,10 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     return { command, flags: args.slice(0, index), debugpy, args: tail, cwd, env: environment(env, request.options?.env) };
   }
   const server = createServer(socket => {
-    sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false;
+    sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
     const send = message => { if (!socket.destroyed) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
-    const fail = error => { send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
+    const fail = error => { if (failed) return; failed = true; send({ kind: 'error', message: error.message }); socket.end(); session?.stop().catch(error => send({ kind: 'warning', message: error.message })); };
     async function start(request) {
       if (stopped || faulted || expired || opening || session || sessions.size + preparing >= maxSessions || request.credential !== credential || request.projectId !== context.id || !/^[a-f0-9-]{36}$/.test(request.requestId || '') || seen.has(request.requestId) || seen.size >= 4096) throw Error('Debug session admission refused');
       opening = true; seen.add(request.requestId); clearTimeout(handshake);
@@ -333,12 +340,15 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
         send({ kind: 'ready', sessionId: session.id, ports: allocation.ports });
       } catch (error) { await allocation.release().catch(() => {}); await stop(); throw error; }
     }
-    let queue = Promise.resolve();
+    const enqueue = createDebugRpcQueue(async message => {
+      if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); await start(message); }
+      else await session.receive(message);
+    }, () => failed || stopped || socket.destroyed || socket.writableEnded, fail);
     socket.on('data', chunk => {
       buffer += chunk.toString('utf8'); if (Buffer.byteLength(buffer) > MAX_FRAME) { fail(Error('Debug RPC exceeded size bound')); return; }
       for (let index; (index = buffer.indexOf('\n')) >= 0;) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
-        queue = queue.then(async () => { const message = JSON.parse(line); if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); await start(message); } else await session.receive(message); }).catch(fail);
+        enqueue(line);
       }
     });
     socket.on('error', () => {});
