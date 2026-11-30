@@ -193,7 +193,17 @@ test('Go build saves an open go:embed input before dispatch',async()=>{
 test('a changing embed listing prevents Go build dispatch',async()=>{
  const f=await requestFixture();try{
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'old');let calls=0;
-  f.hooks.embedInputs=()=>++calls===1?[asset]:[];await assert.rejects(f.workflow.build(),/save the go sources/i);assert.deepEqual(f.executions,[]);
+  f.hooks.embedInputs=()=>++calls===1?[asset]:[];await assert.rejects(f.workflow.build(),/embedded resource changed/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('an embedded resource changed during Go build prevents program launch',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');f.hooks.embedInputs=()=>[asset];
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);
+   await writeFile(asset,'changed during build');setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/embedded resource changed/i);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(asset,'utf8'),'changed during build');
  }finally{await f.close();}
 });
 for(const phase of [1,2])test(`cancelling Go embed discovery ${phase} reports cancellation without starting a build`,async()=>{
@@ -272,7 +282,20 @@ test('Go embed input listing uses the admitted toolchain for build and test reso
   const {listGoEmbedInputs}=createRequire(import.meta.url)('./go-embed-inputs.cjs'),env={GO111MODULE:'off',GOWORK:'off',GOTOOLCHAIN:'local',GOENV:'off',GOPROXY:'off',GOSUMDB:'off',CGO_ENABLED:'0'};
   assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[join(root,'main.txt')]);
   assert.deepEqual(await listGoEmbedInputs(go,root,env,root,true),[join(root,'main.txt'),join(root,'test.txt')]);
+  await rm(join(root,'test.txt'));assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[join(root,'main.txt')]);
+  await assert.rejects(listGoEmbedInputs(go,root,env,root,true),/embedded resources.*unavailable/i);
   await rm(join(root,'main.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),/embedded resources.*unavailable/i);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('Go embed input listing follows local package dependencies and retains their missing-resource error',{skip:!process.env.YNX_TEST_REAL_GO_ROOT},async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-embed-deps-'))),go=join(await realpath(process.env.YNX_TEST_REAL_GO_ROOT),'bin','go');
+ try{
+  await mkdir(join(root,'sub'));await writeFile(join(root,'go.mod'),'module example.test/fixture\n\ngo 1.25\n');
+  await writeFile(join(root,'main.go'),'package main\nimport "example.test/fixture/sub"\nfunc main(){println(sub.Message)}\n');
+  await writeFile(join(root,'sub','sub.go'),'package sub\nimport _ "embed"\n//go:embed content.txt\nvar Message string\n');await writeFile(join(root,'sub','content.txt'),'original');
+  const {listGoEmbedInputs}=createRequire(import.meta.url)('./go-embed-inputs.cjs'),env={GO111MODULE:'on',GOWORK:'off',GOTOOLCHAIN:'local',GOENV:'off',GOPROXY:'off',GOSUMDB:'off',CGO_ENABLED:'0'};
+  assert.deepEqual(await listGoEmbedInputs(go,root,env,root,false),[join(root,'sub','content.txt')]);
+  await rm(join(root,'sub','content.txt'));await assert.rejects(listGoEmbedInputs(go,root,env,root,false),/embedded resources.*unavailable/i);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 test('admitted Go task saves a real listed embed resource before build dispatch',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
@@ -283,6 +306,18 @@ test('admitted Go task saves a real listed embed resource before build dispatch'
   let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
   const note={uri:{scheme:'file',fsPath:join(f.environment.YNX_LOCAL_WORKSPACE,'new-notes.md')},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('unrelated document must remain unsaved')};
   f.api.workspace.textDocuments=[f.document,document,note];assert.equal((await f.workflow.build()).exitCode,0);
+  assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('admitted Go task saves an embedded input in a local dependency before build dispatch',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ try{
+  const workspace=f.environment.YNX_LOCAL_WORKSPACE,sub=join(workspace,'sub'),asset=join(sub,'content.txt');await mkdir(sub);
+  await writeFile(join(workspace,'go.mod'),'module example.test/fixture\n\ngo 1.25\n');
+  await writeFile(f.document.uri.fsPath,'package main\nimport "example.test/fixture/sub"\nfunc main(){println(sub.Message)}\n');
+  await writeFile(join(sub,'sub.go'),'package sub\nimport _ "embed"\n//go:embed content.txt\nvar Message string\n');await writeFile(asset,'old');
+  let saves=0;const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(asset,'new');document.isDirty=false;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];assert.equal((await f.workflow.build()).exitCode,0);
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
@@ -1160,6 +1195,13 @@ test('Go fallback command failure is localized by the shipped Chinese bundle',as
  const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8')),errors=[];
  const commands=await commandFixture({run:async()=>{throw undefined;}},{showErrorMessage:message=>errors.push(message)},{t:message=>bundle[message]||message});
  await commands.get('ynx.go.run')();assert.deepEqual(errors,['Go 命令失败。请检查任务终端和项目配置，然后重试。']);
+});
+test('Go embedded-resource failures reach the command user in Chinese',async()=>{
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ for(const message of ['Go embedded resource changed. Review it and run again.','Go embedded resources are unavailable. Save the original resource files before running.','Go embedded resource discovery is unavailable.','Earlier Go embedded resource discovery is still pending. Wait before retrying.','Save new project files before running a package with embedded resources.','The Go embedded resource has multiple open editors. Review them before running.','Invalid Go embedded resource listing.']){
+  const errors=[];const commands=await commandFixture({build:async()=>{throw Error(message);}},{showErrorMessage:value=>errors.push(value)},{t:value=>bundle[value]||value});
+  await commands.get('ynx.go.build')();assert.ok(bundle[message],message);assert.deepEqual(errors,[bundle[message]]);
+ }
 });
 
 test('saved first Go configuration continues when its completion notification is disposed',async()=>{

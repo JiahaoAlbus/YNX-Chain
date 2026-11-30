@@ -285,19 +285,22 @@ function createGoTasks(api,context,environment,t=text=>text) {
     binding.assertCurrent();
     assertNoRecoveredTasks();
     if(active!==operation || operation.cancelled || !allowEditorSwitch && api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
-    for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t('Save the Go sources before running.'));
+    for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t(operation.embedInputs?.has(saved.path)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
     // model has not crossed this request's save RPC, even if its dirty mirror
     // still says clean. Let a fresh request save it instead of chasing edits.
     if(operation.sourcesSaved)for(const document of api.workspace.textDocuments||[]) {
      if(document.isClosed || document.uri?.scheme!=='file' || (!document.uri.fsPath.endsWith('.go') && !operation.inputDescriptors?.has(document.uri.fsPath)) || operation.savedSources.some(saved=>saved.document===document))continue;
      const relative=path.relative(binding.root,document.uri.fsPath);
-     if(relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))throw Error(t('Save the Go sources before running.'));
+     if(relative && relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative))throw Error(t(operation.embedInputs?.has(document.uri.fsPath)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     }
    };
    operation.verify=async(allowEditorSwitch=false)=>{
     await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
-    for(const [file,identity] of operation.descriptorProofs)if(await descriptorIdentity(file,identity==='absent')!==identity)throw Error(t('Save the Go sources before running.'));
+    for(const [file,identity] of operation.descriptorProofs) {
+     let current;try{current=await descriptorIdentity(file,identity==='absent');}catch(error){if(operation.embedInputs?.has(file))throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});throw error;}
+     if(current!==identity)throw Error(t(operation.embedInputs?.has(file)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
+    }
     await resolveForeignScopes(operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
@@ -356,6 +359,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const goCommand=prepared.build.execution.process ?? prepared.build.execution.command;
    const embedInputs=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
    await operation.verify();
+   operation.embedInputs=new Set(embedInputs);
    // go list cannot enumerate an editor buffer which does not yet exist on
    // disk. Do not silently compile a partial wildcard match in that case.
    for(const document of api.workspace.textDocuments||[]) {
@@ -385,7 +389,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    operation.sourcesSaved=true;
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const currentEmbedInputs=await discoverEmbedInputs(goCommand,prepared.cwd,prepared.build.execution.options.env,binding.root,kind==='test',operation.cancelController.signal);
-   if(currentEmbedInputs.length!==embedInputs.length || currentEmbedInputs.some((file,index)=>file!==embedInputs[index]))throw Error(t('Save the Go sources before running.'));
+   if(currentEmbedInputs.length!==embedInputs.length || currentEmbedInputs.some((file,index)=>file!==embedInputs[index]))throw Error(t('Go embedded resource changed. Review it and run again.'));
    await operation.verify();
    const savedDescriptors=await moduleInputs(binding,prepared.cwd);
    await operation.verify();
@@ -453,7 +457,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const owner={binding,configuration};
    const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}
-    catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:error?.message || 'Go build failed.'};}
+    catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:t(error?.message || 'Go build failed.')};}
    },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
    owner.confirmOriginalExit=code=>terminal.confirmOriginalExit(code);
    const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);
