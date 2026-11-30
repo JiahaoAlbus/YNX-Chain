@@ -1,7 +1,7 @@
 'use strict';
 const { realpath } = require('node:fs/promises');
 const { isAbsolute } = require('node:path');
-const pendingBarriers = new WeakMap();
+const pendingBarriers = new WeakMap(), pendingScopeResolutions = new WeakMap();
 // The original Theia task handles and their request markers are the only
 // authority for restored tasks. Never stop a task merely because it looks like
 // a build, and never turn an empty, uninitialized snapshot into readiness.
@@ -27,6 +27,17 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
   const same = (snapshot, executions) => Array.isArray(executions) && snapshot.length===executions.length && snapshot.every((item,index) => {
     const current=observe(executions[index]); return item.every((value,field)=>Object.is(value,current[field]));
   });
+  async function resolveScope(path) {
+    const commands=vscode.commands;let pending=pendingScopeResolutions.get(commands);
+    if(!pending){pending=new Set();pendingScopeResolutions.set(commands,pending);}
+    // A foreign project's filesystem may stall. Read-only lookups can be
+    // retired, but a late result must never authorize this or a later run.
+    if(pending.size>=2)throw unavailable();
+    const original=Promise.resolve().then(()=>canonical(path));pending.add(original);
+    void original.then(()=>pending.delete(original),()=>pending.delete(original));
+    let timer;try{return await Promise.race([original,new Promise((_,reject)=>{timer=setTimeout(()=>reject(unavailable()),options.scopeTimeoutMs??5000);})]);}
+    finally{clearTimeout(timer);}
+  }
   async function barrier() {
     if (typeof vscode.commands?.executeCommand !== 'function') throw unavailable();
     const commands=vscode.commands;let pending=pendingBarriers.get(commands);
@@ -59,7 +70,7 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
           seenOwned.add(request); continue;
         }
         if (scheme === 'file' && typeof path === 'string' && isAbsolute(path)) {
-          let actual; try { actual = await canonical(path); } catch { throw unavailable(); }
+          let actual; try { actual = await resolveScope(path); } catch { throw unavailable(); }
           if (actual !== root) continue;
         }
         throw Error(messages.previous);

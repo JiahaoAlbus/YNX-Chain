@@ -18,6 +18,15 @@ test('stalled restoration barriers fail closed, bound pending reads and ignore l
   releases[0](99);await new Promise(resolve=>setImmediate(resolve));await guard.verify();guard.assertCurrent();assert.equal(calls,4);
  }finally{for(const release of releases)release(99);}
 });
+test('a stalled foreign task path cannot hang or authorize C++ dispatch',async()=>{
+ const f=fixture(),releases=[];let calls=0;f.set([marked('foreign','/other')]);
+ const options={scopeTimeoutMs:20,realpath:()=>{calls++;if(calls<=2)return new Promise(resolve=>releases.push(resolve));return Promise.resolve('/other');}},guard=createCppRestorationGuard(f.vscode,'/project',new Set(),options);
+ try{
+  const result=await Promise.race([guard.verify().then(()=>null,error=>error),new Promise(resolve=>setTimeout(()=>resolve('stalled'),120))]);assert.notEqual(result,'stalled');assert.match(result?.message||'',/unavailable/);assert.throws(()=>guard.assertCurrent(),/changed/);
+  await assert.rejects(guard.verify(),/unavailable/);const other=createCppRestorationGuard(f.vscode,'/project',new Set(),options);await assert.rejects(other.verify(),/unavailable/);assert.equal(calls,2);
+  releases[0]('/other');await new Promise(resolve=>setImmediate(resolve));await guard.verify();guard.assertCurrent();assert.equal(calls,3);releases[1]('/project');await new Promise(resolve=>setImmediate(resolve));guard.assertCurrent();
+ }finally{for(const release of releases)release('/other');}
+});
 test('blocks same-project and ambiguous ownership while leaving unrelated project tasks alone',async()=>{
  const f=fixture(),guard=createCppRestorationGuard(f.vscode,'/project',new Set(),{realpath:async path=>path});
  f.set([marked('old','/other')]);await guard.verify();f.set([marked('old','/project')]);await assert.rejects(guard.verify(),/previous C\/C\+\+ task/);
@@ -60,7 +69,7 @@ async function admissionFixture(t,options={}){
  const {mkdtemp,realpath,writeFile,rm,mkdir}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os'),vm=await import('node:vm'),{readFileSync}=await import('node:fs');
  const base=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-admission-'))),root=join(base,'workspace');await mkdir(root,{mode:0o700});t.after(()=>rm(base,{recursive:true,force:true}));const file=join(root,'main.cpp');await writeFile(file,'int main(){}');
  const cppPath=new URL('../../../native/ynx-cpp/src/cpp-run.cjs',import.meta.url),cppRequire=createRequire(cppPath),module={exports:{}};
- vm.runInNewContext(readFileSync(cppPath,'utf8'),{module,require:name=>name==='./build-tasks.cjs'?(options.buildTasks||{}):name==='node:fs/promises'&&options.realpath?{...cppRequire(name),realpath:options.realpath}:cppRequire(name),process,setTimeout,clearTimeout,Promise,Error,Map,Set,console});
+ vm.runInNewContext(readFileSync(cppPath,'utf8'),{module,require:name=>name==='./build-tasks.cjs'?(options.buildTasks||{}):name==='./cpp-task-restoration.cjs'&&options.guardOptions?{createCppRestorationGuard:(api,root,requests,original)=>createCppRestorationGuard(api,root,requests,{...original,...options.guardOptions})}:name==='node:fs/promises'&&options.realpath?{...cppRequire(name),realpath:options.realpath}:cppRequire(name),process,setTimeout,clearTimeout,Promise,Error,Map,Set,console});
  const commands=new Map(),messages=[],errors=[],folder={uri:{scheme:'file',fsPath:root}},document={uri:{scheme:'file',fsPath:file},languageId:'cpp',version:1,isDirty:false,async save(){return false;}};
  const profile=join(base,'profile');await mkdir(profile,{mode:0o700});const projectId='12345678-1234-1234-1234-123456789abc';
  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId}),{mode:0o600});
@@ -88,6 +97,11 @@ test('normal C++ run fails closed when its restoration acknowledgement stalls',{
  f.document.save=async()=>{saves++;return true;};f.vscode.commands.executeCommand=()=>{entered();return new Promise(resolve=>release=resolve);};
  const pending=f.commands.get('ynx.cpp.runActive')();await waiting;await pending;assert.equal(saves,0);assert.equal(f.state.active.size,0);assert.equal(f.errors.length,1);assert.match(f.errors[0],/restoration is unavailable/);
  release(1);await new Promise(resolve=>setImmediate(resolve));assert.equal(saves,0);assert.equal(f.state.active.size,0);
+});
+test('normal C++ run does not save after a foreign task path stalls or returns late',async t=>{
+ let release,entered,saves=0;const waiting=new Promise(resolve=>entered=resolve),f=await admissionFixture(t,{guardOptions:{scopeTimeoutMs:20,realpath:()=>{entered();return new Promise(resolve=>release=resolve);}}});
+ f.vscode.tasks.taskExecutions=[marked('foreign','/other')];f.document.save=async()=>{saves++;return true;};const pending=f.commands.get('ynx.cpp.runActive')();await waiting;await pending;
+ assert.equal(saves,0);assert.equal(f.state.active.size,0);assert.match(f.errors[0],/restoration is unavailable/);release('/other');await new Promise(resolve=>setImmediate(resolve));assert.equal(saves,0);assert.equal(f.state.active.size,0);
 });
 test('switching projects during path resolution prevents the original source save',async t=>{
  const realpath=require('node:fs/promises').realpath;let hold,entered,first=true;
