@@ -1020,12 +1020,15 @@ test('unknown Go task result is returned while warning remains open',async()=>{
  const outcome=await Promise.race([commands.get('ynx.go.test')(),new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]);
  assert.equal(outcome,result);assert.equal(notices,1);
 });
+test('a Go run cancelled before its first task returns an explicit unsuccessful result',async()=>{
+ const commands=await commandFixture({run:async()=>undefined},{});assert.equal(await commands.get('ynx.go.run')(),false);
+});
 test('Go command preserves failure presentation for falsy and unreadable causes without secondary rejection',async()=>{
  const fallback='The Go command failed. Check the task terminal and project configuration, then retry.';
  for(const cause of [undefined,null,false,0,'PUBLIC failure',Object.defineProperty({},'message',{get(){throw Error('unreadable');}})]){
   const errors=[];const commands=await commandFixture({run:async()=>{throw cause;}},{showErrorMessage:message=>{errors.push(message);return new Promise(()=>{});}});
   const outcome=await Promise.race([commands.get('ynx.go.run')(),new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]);
-  assert.equal(outcome,undefined);assert.deepEqual(errors,[fallback]);
+  assert.equal(outcome,false);assert.deepEqual(errors,[fallback]);
  }
 });
 test('Go notification transport throws or rejects without changing the original command result',async()=>{

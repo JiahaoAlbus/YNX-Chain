@@ -15,7 +15,7 @@ function activate(context) {
    const result=await workflow[method]();
    if(result?.unknown)notice('showWarningMessage','Go task ended without a process result. Check its task terminal before running again.');
    else if(Number.isInteger(result?.exitCode) && result.exitCode!==0)notice('showWarningMessage',method==='test'?'Go tests failed with code {0}. See its task terminal output.':method==='build'?'Go build failed with code {0}. See its task terminal output.':'Go program exited with code {0}. See its task terminal output.',result.exitCode);
-   return result;
+   return method==='run' && result===undefined ? false : result;
   }catch(error){
    let message='The Go command failed. Check the task terminal and project configuration, then retry.';
    try {if(typeof error?.message==='string'&&error.message)message=error.message;}catch{}
@@ -23,6 +23,7 @@ function activate(context) {
    // Preserve a real process exit without presenting it as a verified test
    // outcome when its inputs could not be reconciled after execution.
    try {if(method==='test' && error?.code==='YNX_GO_TEST_UNVERIFIED' && Number.isInteger(error.exitCode))return {inputUnverified:true,observedExitCode:error.exitCode};} catch {}
+   if(method==='run')return false;
   }
  }));
 }

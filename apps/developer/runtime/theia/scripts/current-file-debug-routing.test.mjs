@@ -30,6 +30,13 @@ test('native C++ run reports an unsuccessful runner outcome',async()=>{
  const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
  try{assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,false);assert.equal(notice,'Original compile failure');}finally{native.onStop();}
 });
+for(const result of [{cancelled:true},{unknown:true}])test(`native Go run does not accept ${Object.keys(result)[0]} as a confirmed start`,async()=>{
+ const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands'),registry=new CommandRegistry({getContributions:()=>[]});
+ registry.registerCommand({id:'ynx.go.run'},{execute:async()=>result});const uri={scheme:'file'},document={languageId:'go'};
+ new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ try{assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,false);}finally{native.onStop();}
+});
 test('Theia debug command retains an ambiguous JavaScript launch after an early session exit',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
  try {
