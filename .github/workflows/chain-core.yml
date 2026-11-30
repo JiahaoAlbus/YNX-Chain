@@ -12,6 +12,7 @@ on:
       - "scripts/verify/pq-selected-frame-safe-check.py"
       - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
+      - "scripts/verify/verify_normal_comet_startup_bundle.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -68,6 +69,7 @@ on:
       - "scripts/verify/pq-selected-frame-safe-check.py"
       - "scripts/verify/test_pq_selected_frame_safe_ci.py"
       - "scripts/verify/chain_query_detach_check.py"
+      - "scripts/verify/verify_normal_comet_startup_bundle.py"
       - "scripts/ops/test_chain_query_detach_ci.py"
       - "scripts/verify/wallet_gateway_fixture_artifact.py"
       - "scripts/verify/test_wallet_gateway_fixture_artifact.py"
@@ -211,6 +213,9 @@ jobs:
               ynx-comet ynx-consensus-tx source.txt target.json buildinfo.txt \
               ynx-consensus-tx-events.jsonl ynx-comet-process-recovery.jsonl SHA256SUMS
           )
+          python3 -B scripts/verify/verify_normal_comet_startup_bundle.py "$RUNNER_TEMP/ynx-normal-comet-startup.tar.gz" \
+            --commit "$GITHUB_SHA" --tree "$(git rev-parse 'HEAD^{tree}')" \
+            --goos "$(go env GOOS)" --goarch "$(go env GOARCH)"
       - name: Retain verified Comet single-node integration bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
