@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { runtimeHealth } from "../runtime/client";
 import { createDebugGeneration } from "./session-generation";
 import { debugConfigurationComplete, debugResponseFailure } from "./response";
+import { createDebugInspection } from "./inspection";
 
 type DapMessage = {
   seq?: number;
@@ -43,12 +44,14 @@ export function DebugPanel({
 }) {
   const socket = useRef<WebSocket | null>(null),
     generation = useRef(createDebugGeneration()),
+    inspection = useRef(createDebugInspection()),
     sequence = useRef(1),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
       "idle" | "connecting" | "running" | "stopped" | "ended" | "error"
     >("idle"),
     [frames, setFrames] = useState<Frame[]>([]),
+    [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [variables, setVariables] = useState<Variable[]>([]),
     [log, setLog] = useState("");
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
@@ -62,6 +65,7 @@ export function DebugPanel({
       setState("idle"); setFrames([]); setVariables([]); thread.current = undefined;
       return () => {
         generation.current.invalidate();
+        inspection.current.reset();
         socket.current?.close();
         socket.current = null;
         onStoppedLine();
@@ -85,6 +89,7 @@ export function DebugPanel({
     socket.current?.close();
     socket.current = null;
     thread.current = undefined;
+    inspection.current.reset(); setSelectedFrame(undefined);
     setState("connecting");
     setFrames([]);
     setVariables([]);
@@ -113,7 +118,7 @@ export function DebugPanel({
         if (current() && socket.current === ws) handle(JSON.parse(String(event.data)));
       });
       ws.addEventListener("close", () => {
-        if (current() && socket.current === ws) setState((state) => (state === "error" ? state : "ended"));
+        if (current() && socket.current === ws) { inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState((state) => (state === "error" ? state : "ended")); }
       });
       ws.addEventListener("error", () => {
         if (!current() || socket.current !== ws) return;
@@ -128,6 +133,12 @@ export function DebugPanel({
           `${value}${error instanceof Error ? error.message : "Debug start failed."}\n`,
       );
     }
+  };
+  const inspectFrame = (frame: Frame) => {
+    inspection.current.reset();
+    setSelectedFrame(frame.id); setVariables([]);
+    onStoppedLine(frame.line, frame.source?.workspacePath);
+    inspection.current.track(request("scopes", { frameId: frame.id }));
   };
   const handle = (envelope: any) => {
     if (envelope.type === "ready") {
@@ -160,6 +171,7 @@ export function DebugPanel({
     }
     if (envelope.type !== "dap") return;
     const message: DapMessage = envelope.message;
+    if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
     if (failure) {
       setState("error");
@@ -199,8 +211,13 @@ export function DebugPanel({
     }
     if (message.type === "event" && message.event === "stopped") {
       setState("stopped");
+      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       thread.current = message.body?.threadId;
-      request("threads");
+      inspection.current.track(request("threads"));
+      return;
+    }
+    if (message.type === "event" && message.event === "continued") {
+      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
       return;
     }
     if (
@@ -211,7 +228,7 @@ export function DebugPanel({
       const id = thread.current || message.body?.threads?.[0]?.id;
       if (id) {
         thread.current = id;
-        request("stackTrace", { threadId: id, startFrame: 0, levels: 50 });
+        inspection.current.track(request("stackTrace", { threadId: id, startFrame: 0, levels: 50 }));
       }
       return;
     }
@@ -222,8 +239,7 @@ export function DebugPanel({
     ) {
       const next: Frame[] = message.body?.stackFrames || [];
       setFrames(next);
-      onStoppedLine(next[0]?.line, next[0]?.source?.workspacePath);
-      if (next[0]) request("scopes", { frameId: next[0].id });
+      if (next[0]) inspectFrame(next[0]); else onStoppedLine();
       return;
     }
     if (
@@ -234,11 +250,11 @@ export function DebugPanel({
       setVariables([]);
       for (const scope of message.body?.scopes || [])
         if (scope.variablesReference)
-          request("variables", {
+          inspection.current.track(request("variables", {
             variablesReference: scope.variablesReference,
             start: 0,
             count: 200,
-          });
+          }));
       return;
     }
     if (
@@ -257,12 +273,14 @@ export function DebugPanel({
       message.type === "event" &&
       (message.event === "terminated" || message.event === "exited")
     ) {
+      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       setState("ended");
       onStoppedLine();
     }
   };
   const control = (command: string) => {
     if (command === "disconnect") {
+      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       if (socket.current?.readyState === WebSocket.OPEN) request(command, { terminateDebuggee: true });
       generation.current.invalidate();
       socket.current?.close();
@@ -273,6 +291,7 @@ export function DebugPanel({
     }
     const threadId = thread.current;
     if (!threadId) return;
+    inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
     request(command, { threadId });
     setState("running");
     onStoppedLine();
@@ -359,13 +378,13 @@ export function DebugPanel({
       <DebugSection title="CALL STACK">
         {frames.length ? (
           frames.map((frame) => (
-            <div key={frame.id} className="debug-row">
+            <button type="button" key={frame.id} className="debug-row" aria-pressed={selectedFrame === frame.id} disabled={state !== "stopped"} onClick={() => inspectFrame(frame)}>
               <strong>{frame.name}</strong>
               <span>
                 {frame.source?.name || frame.source?.path?.split("/").pop()}:
                 {frame.line}
               </span>
-            </div>
+            </button>
           ))
         ) : (
           <small>No paused stack.</small>
