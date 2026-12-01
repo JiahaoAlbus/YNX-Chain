@@ -6,7 +6,16 @@ const { StringDecoder } = require('node:string_decoder');
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
   let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '', firstFailureSeen;
+  let scopeInvalid = false;
   const write = value => { if (!closed) output.fire(value); };
+  function ensureCurrent() {
+    if (scopeInvalid) return false;
+    let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
+    if (current) return true;
+    scopeInvalid = true; ready = false; pendingHigh = ''; clearTimeout(timer);
+    warning('The original project changed; reopen recovery in the original project.');
+    return false;
+  }
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
   async function inspect(frame) {
     // Inspection is read-only; a late result cannot update this view after a
@@ -21,9 +30,11 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   }
   function rpc(frame, requireOpen = false, onReply, ticket) {
     const result = queue.then(async () => {
+      if (!ensureCurrent()) throw Error('Original terminal project changed.');
       if (requireOpen && (closed || ticket?.cancelled || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
         const reply = await (frame.op === 'inspect' ? inspect(frame) : channel.call(frame));
+        if (!ensureCurrent()) throw Error('Original terminal project changed while the request was pending.');
         if (frame.op === 'resize' && notSent(reply)) { ready = false; losePartialInput(); dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
         if ((frame.op === 'input' || frame.op === 'resize') && (reply?.op !== 'control-accepted' || reply.request !== request)) throw Error('Invalid original control acknowledgement.');
         if (frame.op === 'resize' && dimensions?.columns === frame.cols && dimensions?.rows === frame.rows) dimensions = undefined;
@@ -40,7 +51,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   function warning(value) { if (!warnings.has(value)) { warnings.add(value); write('\r\n[' + value + ']\r\n'); } }
   function losePartialInput() { if (pendingHigh) { pendingHigh = ''; inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } }
   async function poll() {
-    if (closed || acknowledged) return;
+    if (closed || acknowledged || !ensureCurrent()) return;
     inspecting = true;
     try {
       await rpc({ op: 'inspect', request, cursor }, false, state => {
@@ -76,10 +87,10 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       });
     } catch { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
     finally { inspecting = false; }
-    if (!closed && !ended) { timer = setTimeout(poll, options.intervalMs || 500); timer.unref?.(); }
+    if (!closed && !ended && !scopeInvalid) { timer = setTimeout(poll, options.intervalMs || 500); timer.unref?.(); }
   }
   function control(frame) {
-    if (closed || ended || !ready || unknown || pending >= 32) { warning('Original task input was not sent.'); return false; }
+    if (closed || !ensureCurrent() || ended || !ready || unknown || pending >= 32) { warning('Original task input was not sent.'); return false; }
     pending++; void rpc(frame, true).catch(() => {}).finally(() => { pending--; });
     return true;
   }
@@ -87,9 +98,10 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     pending++; inputBytes += bytes;
     const result = queue.then(async () => {
       for (const data of chunks) {
-        if (closed || ended || !ready || unknown || inputUncertain || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
+        if (closed || !ensureCurrent() || ended || !ready || unknown || inputUncertain || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
         try {
           const reply = await channel.call({ op: 'input', request, data });
+          if (!ensureCurrent()) throw Error('Original terminal project changed while input was pending.');
           if (notSent(reply)) { inputOverflow = true; ready = false; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
           if (reply?.op !== 'control-accepted' || reply.request !== request) throw Error('Invalid original control acknowledgement.');
         } catch (error) {
@@ -105,6 +117,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     open(dimensions) { if (closed) return; if (dimensions) this.setDimensions(dimensions); if (!opened) { opened = true; void poll(); } },
     handleInput(value) {
       if (typeof value !== 'string' || !value.length) return;
+      if (!ensureCurrent()) return;
       if (inputOverflow) return;
       if (closed || ended || unknown || inputUncertain || !ready && !inspecting) { pendingHigh = ''; if (!closed && !ended && !inputUncertain) inputOverflow = true; warning('Original task input was not sent.'); return; }
       if (pending >= 32) { inputOverflow = true; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
@@ -121,15 +134,14 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       pendingHigh = high;
       if (chunks.length) inputBatch(chunks, bytes);
     },
-    setDimensions(value) { if (Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};dimensions = size;if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); } },
+    setDimensions(value) { if (!closed && ensureCurrent() && Number.isInteger(value?.columns) && value.columns >= 1 && Number.isInteger(value?.rows) && value.rows >= 1) { const size={columns:Math.min(value.columns,1000),rows:Math.min(value.rows,1000)};dimensions = size;if (ready) control({ op: 'resize', request, cols: size.columns, rows: size.rows }); } },
     close() { if (closed) return; closed = true; pendingHigh = ''; clearTimeout(timer); options.onClose?.(); output.dispose(); closedEvent.dispose(); },
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
-  return { terminal, pty, get ended() { return ended && !unknown; }, get canAcknowledge() {
-    let current; try { current = !options.isCurrent || options.isCurrent() === true; } catch { current = false; }
-    return Boolean(current && !closed && ended && !unknown && !acknowledged && !ackRequested);
+  return { terminal, pty, get ended() { return ended && !unknown && ensureCurrent(); }, get canAcknowledge() {
+    return Boolean(ensureCurrent() && !closed && ended && !unknown && !acknowledged && !ackRequested);
   }, async acknowledge() {
-    if (!ended || unknown || acknowledged || ackRequested || closed) return false;
+    if (!ensureCurrent() || !ended || unknown || acknowledged || ackRequested || closed) return false;
     ackRequested = true; const ticket = { cancelled: false }; let timer;
     const original = rpc({ op: 'ack', request }, true, undefined, ticket).then(result => {
       if (result?.op !== 'acknowledged' || result.request !== request) throw Error('Invalid original acknowledgement.');
