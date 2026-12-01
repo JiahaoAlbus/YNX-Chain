@@ -47,6 +47,12 @@ test('debug RPC socket does not dispatch a path containing invalid UTF-8', {time
   assert.deepEqual(dispatched, []); assert.equal(errors.length, 1); assert.match(errors[0].message, /Invalid UTF-8/);
  } finally { client.destroy(); await new Promise(resolve => server.close(resolve)); }
 });
+test('debug RPC preserves the original receiver error and stops receiving', async () => {
+ const input = new PassThrough(), original = Error('original receiver failure'), errors = []; let calls = 0;
+ supervisor.observeDebugRpcInput(input, () => { calls++; throw original; }, error => errors.push(error));
+ input.write('first'); input.write('second'); input.end(); await once(input, 'end');
+ assert.equal(calls, 1); assert.deepEqual(errors, [original]);
+});
 
 test('JavaScript output failure reaches the original client before transport closes', {timeout:3000},async()=>{
  const server=createServer(socket=>notifyJsDebugOutputFailure(socket));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

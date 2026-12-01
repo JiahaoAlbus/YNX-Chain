@@ -24,8 +24,11 @@ export function observeDebugRpcInput(stream, receive, fail) {
   let failed = false;
   const decode = (bytes, options) => {
     if (failed) return;
-    try { const text = utf8.decode(bytes, options); if (text) receive(text); }
-    catch (error) { failed = true; fail(Error('Invalid UTF-8 in debug RPC.', { cause: error })); }
+    let text;
+    try { text = utf8.decode(bytes, options); }
+    catch (error) { failed = true; fail(Error('Invalid UTF-8 in debug RPC.', { cause: error })); return; }
+    try { if (text) receive(text); }
+    catch (error) { failed = true; fail(error); }
   };
   stream.on('data', bytes => decode(bytes, { stream: true }));
   stream.once('end', () => decode());
