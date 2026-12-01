@@ -3197,6 +3197,31 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("line-continuation", func(t *testing.T) {
+		for _, tc := range []struct{ name, literal, text string }{
+			{"lf", "\"left\\\nright\"", "leftright"},
+			{"crlf", "\"left\\\r\nright\"", "leftright"},
+			{"bare-cr", "\"left\\\rright\"", "leftright"},
+			{"adjacent-unicode", "unicode\"你\\\n\" unicode\"好\"", "你好"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := "pragma solidity ^0.8.24; contract Continuation { function text() external pure returns (string memory) { return " + tc.literal + "; } }"
+				artifact := AnalyzeContractSource("Continuation", source)
+				artifact.Address = address
+				d := NewDevnet(DefaultNetworkConfig("devnet"))
+				d.contracts[address] = artifact
+				got, err := d.CallContract(address, "text")
+				want := encodeABIDynamicBytes([]byte(tc.text))
+				if err != nil || got.ReturnValue != tc.text || got.EncodedResult != want ||
+					got.ExecutionStatus != "source_analyzer_literal_return" {
+					t.Fatalf("source call = %+v (%v), want %q and ABI bytes %s", got, err, tc.text, want)
+				}
+			})
+		}
+		if value, ok := simpleSolidityStringLiteral("\"left\nright\""); ok {
+			t.Errorf("unexpectedly accepted raw newline as %q", value)
+		}
+	})
 	t.Run("fallback", func(t *testing.T) {
 		for _, value := range []string{`unicode"你" "hi"`, `"hi" unicode"你"`, `"left" + "right"`, `"\xff"`, `"\x4"`, `"\uD800"`, `"\u12g4"`} {
 			if got, ok := simpleSolidityStringLiteral(value); ok {

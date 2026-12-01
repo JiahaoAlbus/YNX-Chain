@@ -5221,6 +5221,12 @@ func takeSolidityPreviewString(value string, unicodeLiteral bool) (string, strin
 		}
 		decoded.WriteString(segment)
 		switch escape := text[offset]; escape {
+		case '\n':
+			// An escaped line break continues the literal without adding text.
+		case '\r':
+			if offset+1 < len(text) && text[offset+1] == '\n' {
+				offset++
+			}
 		case 'n':
 			decoded.WriteByte('\n')
 		case 'r':
