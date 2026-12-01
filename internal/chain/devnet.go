@@ -2926,15 +2926,26 @@ func ideCalldataSelector(digits string) string {
 }
 
 func (d *Devnet) CallContract(address, function string) (ContractCallResult, error) {
-	return d.callContract(address, function, nil)
+	return d.callContract(address, function, nil, true)
 }
 
 // CallContractAs runs a local read with an explicit, simulated EVM caller.
 func (d *Devnet) CallContractAs(address, function string, caller [20]byte) (ContractCallResult, error) {
-	return d.callContract(address, function, new(big.Int).SetBytes(caller[:]))
+	return d.callContract(address, function, new(big.Int).SetBytes(caller[:]), true)
 }
 
-func (d *Devnet) callContract(address, function string, caller *big.Int) (ContractCallResult, error) {
+// CallContractABI returns the encoded result of the local read without formatting
+// an IDE preview. A nil caller leaves the simulated caller unspecified.
+func (d *Devnet) CallContractABI(address, calldata string, caller *[20]byte) (string, error) {
+	var callerWord *big.Int
+	if caller != nil {
+		callerWord = new(big.Int).SetBytes(caller[:])
+	}
+	result, err := d.callContract(address, calldata, callerWord, false)
+	return result.EncodedResult, err
+}
+
+func (d *Devnet) callContract(address, function string, caller *big.Int, includePreview bool) (ContractCallResult, error) {
 	d.mu.RLock()
 	artifact, ok := d.contracts[address]
 	if !ok {
@@ -3033,6 +3044,9 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 					}
 					staticResult, err := vm.runStatic(runtime.bytecode, callData)
 					if err == nil {
+						if !includePreview {
+							return ContractCallResult{EncodedResult: staticResult.EncodedResult}, nil
+						}
 						// The IDE has a single display field. Keep the full ABI data
 						// when it represents multiple outputs.
 						returnValue := staticResult.EncodedResult
@@ -3085,15 +3099,18 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 					return ContractCallResult{}, errors.New("local deployed bytecode artifact is unavailable")
 				}
 			}
-			executionStatus := "source_analyzer_literal_return"
-			if artifact.ArtifactKind == contractPinnedArtifactKind {
-				executionStatus = "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset"
-			}
 			if candidate.SourceStringLiteral && artifact.ArtifactKind == contractArtifactKind &&
 				len(candidate.Outputs) == 1 && candidate.Outputs[0] == "string" {
 				encodedResult = encodeABIDynamicBytes([]byte(candidate.ReturnValue))
 			} else if encodedResult == "" {
 				encodedResult = encodeContractReturn(candidate.ReturnValue, candidate.Outputs)
+			}
+			if !includePreview {
+				return ContractCallResult{EncodedResult: encodedResult}, nil
+			}
+			executionStatus := "source_analyzer_literal_return"
+			if artifact.ArtifactKind == contractPinnedArtifactKind {
+				executionStatus = "hardhat_abi_selector_matched_deployed_bytecode_staticcall_subset"
 			}
 			return ContractCallResult{
 				Address:                 artifact.Address,

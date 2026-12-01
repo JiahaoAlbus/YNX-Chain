@@ -2106,17 +2106,10 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			}
 			to = address
 		}
-		var result chain.ContractCallResult
-		var err error
 		if hasCaller {
-			result, err = s.devnet.CallContractAs(to, data, caller)
-		} else {
-			result, err = s.devnet.CallContract(to, data)
+			return s.devnet.CallContractABI(to, data, &caller)
 		}
-		if err != nil {
-			return nil, err
-		}
-		return result.EncodedResult, nil
+		return s.devnet.CallContractABI(to, data, nil)
 	case "eth_getLogs":
 		filter, err := parseEVMLogFilter(params, s.devnet.LatestHeight())
 		if err != nil {
