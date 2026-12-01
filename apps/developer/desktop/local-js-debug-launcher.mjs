@@ -59,7 +59,8 @@ if (env.YNX_WORKSPACE_MODE !== 'local' || !/^[a-f0-9]{64}$/.test(env.YNX_JS_DEBU
     !env.YNX_JS_DEBUG_SOCKET?.startsWith('/private/tmp/yi-') || Object.keys(env).some(key => key.startsWith('YNX_CORE_'))) {
   process.stderr.write('A current supervised local JavaScript launch is required.\n'); process.exit(64);
 }
-const socket = connect(env.YNX_JS_DEBUG_SOCKET);socket.setEncoding('utf8');
+const socket = connect(env.YNX_JS_DEBUG_SOCKET);
+let responseDecoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 let buffer = '', finished = false, admitted = false, stopping = false, protocolFailed = false, outputBroken = false, inputMode, killTimer, waitingDrain = false, inputReceipts = false, inputSequence = 0, inputPending, inputEofPending = false;
 const send = message => { if (!socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
 function stop() {
@@ -120,9 +121,12 @@ function processFrames() {
   }
 }
 socket.on('data', chunk => {
-  buffer += chunk;if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { protocolFailed=true;process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
+  try { buffer += responseDecoder.decode(chunk,{stream:true}); }
+  catch { buffer='';responseDecoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});protocolFailed=true;process.stderr.write('Invalid UTF-8 in JavaScript supervisor response.\n');stop();return; }
+  if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) { protocolFailed=true;process.stderr.write('JavaScript supervisor frame exceeded its bound.\n');stop();return; }
   processFrames();
 });
+socket.on('end',()=>{try{buffer+=responseDecoder.decode();if(buffer&&!finished&&!waitingDrain)throw Error('truncated response');}catch{if(!finished){protocolFailed=true;process.stderr.write('Invalid or truncated JavaScript supervisor response.\n');stop();}}});
 socket.on('error', error => { if (!finished) { process.stderr.write('Local JavaScript supervisor: '+error.message+'\n');process.exitCode = 1; }dispose(); });
 socket.on('close', () => { if (!finished) { process.exitCode = 1;if (admitted) process.stderr.write('JavaScript supervisor closed before target exit.\n'); }dispose(); });
 
