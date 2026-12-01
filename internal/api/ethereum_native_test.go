@@ -628,3 +628,58 @@ func BenchmarkEthereumNativeBlockBloom(b *testing.B) {
 		})
 	}
 }
+
+func TestEVMBlockTransactionCount(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native-transfers-%t", enabled), func(t *testing.T) {
+			d, block := nativeProjectionFixture(t, 3)
+			empty := d.ProduceBlock()
+			if _, err := d.Faucet("0x0000000000000000000000000000000000000200", 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetEthereumNativeTransfers(enabled); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(NewServer(d))
+			defer server.Close()
+
+			const byNumber = "eth_getBlockTransactionCountByNumber"
+			const byHash = "eth_getBlockTransactionCountByHash"
+			for _, tc := range []struct {
+				name, method string
+				params       []any
+				want         any
+				errorCode    int
+			}{
+				{"number", byNumber, []any{"0x1"}, "0x3", 0},
+				{"hash", byHash, []any{evmHash(block.Hash)}, "0x3", 0},
+				{"empty-hash", byHash, []any{evmHash(empty.Hash)}, "0x0", 0},
+				{"latest", byNumber, []any{"latest"}, "0x0", 0},
+				{"earliest", byNumber, []any{"earliest"}, "0x0", 0},
+				{"pending", byNumber, []any{"pending"}, nil, 0},
+				{"future", byNumber, []any{"0xffffffffffffffff"}, nil, 0},
+				{"absent-hash", byHash, []any{"0x" + strings.Repeat("0", 64)}, nil, 0},
+				{"safe", byNumber, []any{"safe"}, nil, -39001},
+				{"finalized", byNumber, []any{"finalized"}, nil, -39001},
+				{"noncanonical-height", byNumber, []any{"0x01"}, nil, -32602},
+				{"noncanonical-hash", byHash, []any{"0x" + strings.Repeat("A", 64)}, nil, -32602},
+				{"wrong-type", byNumber, []any{1}, nil, -32602},
+				{"missing-parameter", byHash, nil, nil, -32602},
+				{"extra-parameter", byHash, []any{evmHash(block.Hash), false}, nil, -32602},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var response map[string]any
+					doRPC(t, server.URL, tc.method, tc.params, &response)
+					if tc.errorCode != 0 {
+						assertRPCErrorCode(t, response, float64(tc.errorCode))
+						return
+					}
+					result, present := response["result"]
+					if !present || result != tc.want || response["error"] != nil {
+						t.Fatalf("expected result %v, got %+v", tc.want, response)
+					}
+				})
+			}
+		})
+	}
+}

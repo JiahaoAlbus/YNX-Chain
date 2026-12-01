@@ -1995,6 +1995,8 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			return hexQuantity(acct.Nonce), nil
 		}
 		return hexQuantity(uint64(acct.Balance)), nil
+	case "eth_getBlockTransactionCountByNumber", "eth_getBlockTransactionCountByHash":
+		return s.evmBlockTransactionCount(method, params)
 	case "eth_getBlockByNumber":
 		block, full, found, err := s.evmBlockByNumber(params)
 		if err != nil {
@@ -2190,6 +2192,49 @@ func (s *Server) faucetModel(params []any) (any, error) {
 		"authority": s.faucetAuthorityModel(),
 		"batching":  map[string]any{"maxBatchSize": chain.MaxFaucetBatchSize, "maxQueuedRequests": faucetQueueCapacity, "collectionWindowMs": 25, "acceptance": "after-durable-shared-checkpoint", "statusPath": "/v1/native-transactions/{hash}"},
 	}, nil
+}
+
+func (s *Server) evmBlockTransactionCount(method string, params []any) (any, error) {
+	if len(params) != 1 {
+		return nil, rpcInvalidParams(method + " requires one block identifier")
+	}
+	identifier, ok := params[0].(string)
+	if !ok {
+		return nil, rpcInvalidParams(method + " block identifier must be a string")
+	}
+	if method == "eth_getBlockTransactionCountByHash" {
+		if !isCanonicalData(identifier, 32) {
+			return nil, rpcInvalidParams(method + " requires a 32-byte block hash")
+		}
+		count, found := s.devnet.BlockTransactionCountByHash(identifier)
+		if !found {
+			return nil, nil
+		}
+		return hexQuantity(count), nil
+	}
+
+	var height uint64
+	switch identifier {
+	case "latest":
+		return hexQuantity(s.devnet.LatestBlockTransactionCount()), nil
+	case "pending":
+		return nil, nil
+	case "earliest":
+		height = 0
+	case "safe", "finalized":
+		return nil, &rpcMethodError{code: -39001, message: "Unknown block"}
+	default:
+		var err error
+		height, err = parseCanonicalQuantity(identifier)
+		if err != nil {
+			return nil, rpcInvalidParams(method + " requires a block tag or a canonical quantity")
+		}
+	}
+	count, found := s.devnet.BlockTransactionCountByHeight(height)
+	if !found {
+		return nil, nil
+	}
+	return hexQuantity(count), nil
 }
 
 func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error) {

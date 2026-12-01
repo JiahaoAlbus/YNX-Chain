@@ -667,6 +667,31 @@ func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 	return cloneReadBlock(block), found
 }
 
+// LatestBlockTransactionCount returns the transaction count of the current tip.
+func (d *Devnet) LatestBlockTransactionCount() uint64 {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return uint64(len(d.blocks[len(d.blocks)-1].Transactions))
+}
+
+// BlockTransactionCountByHeight reads the count without copying transactions.
+func (d *Devnet) BlockTransactionCountByHeight(height uint64) (uint64, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if height >= uint64(len(d.blocks)) {
+		return 0, false
+	}
+	return uint64(len(d.blocks[height].Transactions)), true
+}
+
+// BlockTransactionCountByHash reads the count without copying transactions.
+func (d *Devnet) BlockTransactionCountByHash(hash string) (uint64, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	block, found := d.blockByHashLocked(hash)
+	return uint64(len(block.Transactions)), found
+}
+
 func (d *Devnet) blockByHashLocked(hash string) (Block, bool) {
 	hasPrefix := strings.HasPrefix(hash, "0x") || strings.HasPrefix(hash, "0X")
 	for _, block := range d.blocks {
