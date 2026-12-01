@@ -2076,14 +2076,18 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			}
 			data = strings.TrimSpace(data)
 		}
+		calldataChecked := false
 		if rawInput, present := call["input"]; present {
 			input, _ := rawInput.(string)
 			input = strings.TrimSpace(input)
 			if input == "" {
 				return nil, rpcInvalidParams("eth_call input must be a non-empty string")
 			}
-			if data != "" && data != input && !sameIDEHexCalldata(data, input) {
-				return nil, rpcInvalidParams("eth_call data and input differ")
+			if data != "" && data != input {
+				if !sameIDEHexCalldata(data, input) {
+					return nil, rpcInvalidParams("eth_call data and input differ")
+				}
+				calldataChecked = true
 			}
 			data = input
 		}
@@ -2091,7 +2095,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			return nil, rpcInvalidParams("eth_call requires data or input")
 		}
 		digits := stripIDECalldataPrefix(data)
-		if !validIDECalldataDigits(digits) {
+		if !calldataChecked && !validIDECalldataDigits(digits) {
 			return nil, rpcInvalidParams("eth_call calldata must be hex bytes including a 4-byte selector")
 		}
 		// A bare selector is still calldata, even if a function has that name.
@@ -2258,7 +2262,17 @@ func stripIDECalldataPrefix(data string) string {
 // digit case or the optional prefix accepted by the local RPC.
 func sameIDEHexCalldata(a, b string) bool {
 	a, b = stripIDECalldataPrefix(a), stripIDECalldataPrefix(b)
-	return len(a) == len(b) && strings.EqualFold(a, b) && validIDECalldataDigits(a)
+	const selectorDigits = 2 * 4
+	if len(a) != len(b) || len(a) < selectorDigits || len(a)%2 != 0 {
+		return false
+	}
+	for i := range len(a) {
+		digit := a[i] | 0x20
+		if digit != b[i]|0x20 || (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validIDECalldataDigits(digits string) bool {
