@@ -2026,7 +2026,7 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		tx, ok := s.devnet.Transaction(hash)
+		tx, _, ok := s.devnet.TransactionFieldsWithIndex(hash)
 		if !ok {
 			return nil, nil
 		}

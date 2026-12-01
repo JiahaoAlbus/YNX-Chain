@@ -107,7 +107,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		if err != nil {
 			return respond(nil, err)
 		}
-		tx, index, found := s.devnet.TransactionWithIndex(hash)
+		tx, index, found := s.devnet.TransactionFieldsWithIndex(hash)
 		if !found {
 			return respond(nil, nil)
 		}

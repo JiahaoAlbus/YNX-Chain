@@ -414,6 +414,28 @@ func TestTransactionWithIndexReturnsDetachedLedgerRow(t *testing.T) {
 	}
 }
 
+func TestTransactionFieldsWithIndexMatchesFullLookup(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	for _, address := range []string{"ynx_fields_alice", "ynx_fields_bob"} {
+		if _, err := d.Faucet(address, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block := d.ProduceBlock()
+	pending, err := d.Faucet("ynx_fields_cora", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range []string{block.Transactions[0].Hash, block.Transactions[1].Hash, pending.Hash, "missing"} {
+		want, wantIndex, wantFound := d.TransactionWithIndex(hash)
+		want.LotFlows, want.Logs = nil, nil
+		got, index, found := d.TransactionFieldsWithIndex(hash)
+		if index != wantIndex || found != wantFound || !reflect.DeepEqual(got, want) {
+			t.Fatalf("field lookup differs for %q: row %+v index %d found %t", hash, got, index, found)
+		}
+	}
+}
+
 func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
 	d := NewDevnet(DefaultNetworkConfig("devnet"))
 	const raw = "ab0102"

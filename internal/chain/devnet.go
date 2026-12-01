@@ -827,6 +827,22 @@ func (d *Devnet) Transaction(hash string) (Transaction, bool) {
 func (d *Devnet) TransactionWithIndex(hash string) (Transaction, uint64, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
+	tx, index, found := d.transactionWithIndexLocked(hash)
+	return cloneReadTransaction(tx), index, found
+}
+
+// TransactionFieldsWithIndex reads the same row and index as TransactionWithIndex.
+// Lot flows and logs are omitted for callers that only project scalar fields.
+func (d *Devnet) TransactionFieldsWithIndex(hash string) (Transaction, uint64, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	tx, index, found := d.transactionWithIndexLocked(hash)
+	tx.LotFlows = nil
+	tx.Logs = nil
+	return tx, index, found
+}
+
+func (d *Devnet) transactionWithIndexLocked(hash string) (Transaction, uint64, bool) {
 	for height, block := range d.blocks {
 		for index := range block.Transactions {
 			if block.Transactions[index].Hash != hash {
@@ -834,15 +850,15 @@ func (d *Devnet) TransactionWithIndex(hash string) (Transaction, uint64, bool) {
 			}
 			tx := block.Transactions[index]
 			if tx.BlockNum == uint64(height) {
-				return cloneReadTransaction(tx), uint64(index), true
+				return tx, uint64(index), true
 			}
-			return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
+			return tx, d.transactionIndexAtHeightLocked(tx), true
 		}
 	}
 	for index := range d.pending {
 		if d.pending[index].Hash == hash {
 			tx := d.pending[index]
-			return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
+			return tx, d.transactionIndexAtHeightLocked(tx), true
 		}
 	}
 	return Transaction{}, 0, false
