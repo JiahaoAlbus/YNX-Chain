@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInThisContext } from 'node:vm';
+import { transformSync } from 'esbuild';
+
+for (const trigger of ['stop', 'error', 'workspace-sync-conflict', 'exit']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+  const hooks = [], effects = []; let index = 0;
+  const react = {
+    useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
+    useState(initial) { const i = index++; if (!(i in hooks)) hooks[i] = initial; return [hooks[i], value => { hooks[i] = typeof value === 'function' ? value(hooks[i]) : value; }]; },
+    useEffect(callback, deps) { const i = index++, prior = hooks[i]; if (!prior || deps.some((value, n) => !Object.is(value, prior.deps[n]))) effects.push(() => { prior?.cleanup?.(); hooks[i] = { deps, cleanup: callback() }; }); },
+  };
+  const jsx = (type, props) => { if (props?.ref) props.ref.current = {}; return { type, props: props || {} }; };
+  class FakeTerminal {
+    constructor(options) { this.options = options; this.cols = 80; this.rows = 24; FakeTerminal.instance = this; }
+    loadAddon() {} open() {} write() {} writeln() {} dispose() {}
+    onData(fn) { this.input = fn; return { dispose() {} }; }
+  }
+  class FakeSocket {
+    constructor() { this.readyState = 1; this.sent = []; this.listeners = {}; FakeSocket.instance = this; }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.readyState = 3; }
+    emit(value) { this.listeners.message({ data: JSON.stringify(value) }); }
+  }
+  class Storage {
+    values = new Map();
+    getItem(key) { return this.values.get(key) ?? null; }
+    setItem(key, value) { this.values.set(key, String(value)); }
+    removeItem(key) { this.values.delete(key); }
+    key(i) { return [...this.values.keys()][i] ?? null; }
+    get length() { return this.values.size; }
+  }
+  const old = Object.fromEntries(['WebSocket', 'ResizeObserver', 'location', 'localStorage', 'sessionStorage'].map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, { WebSocket: FakeSocket, ResizeObserver: class { observe() {} disconnect() {} }, location: { protocol: 'http:', host: 'localhost' }, localStorage: new Storage(), sessionStorage: new Storage() });
+  t.after(() => { for (const hook of hooks) hook?.cleanup?.(); Object.assign(globalThis, old); });
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../src/terminal'), cache = new Map();
+  function load(path) {
+    if (cache.has(path)) return cache.get(path).exports;
+    const module = { exports: {} }; cache.set(path, module);
+    const source = transformSync(readFileSync(path, 'utf8'), { loader: path.endsWith('.tsx') ? 'tsx' : 'ts', format: 'cjs', target: 'node22', jsx: 'automatic' }).code;
+    const requireMock = name => {
+      if (name === 'react') return react;
+      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+      if (name === '@xterm/xterm') return { Terminal: FakeTerminal };
+      if (name === '@xterm/addon-fit') return { FitAddon: class { fit() {} } };
+      if (name === '../runtime/client') return { runtimeHealth: async () => ({}), stopTerminalSession: () => new Promise(() => {}), loadWorkspace: async () => ({}) };
+      if (name.startsWith('./')) return load(resolve(dirname(path), `${name}.ts`));
+      throw Error(`Unexpected import ${name}`);
+    };
+    runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: path })(requireMock, module, module.exports);
+    return module.exports;
+  }
+  const { InteractiveTerminal } = load(resolve(root, 'TerminalPanel.tsx'));
+  const props = { projectId: 'p', onWorkspaceSync() {}, onActive() {}, onVerifiedStopped() {}, completedSession: { current: new Set() } };
+  function render() { index = 0; const tree = InteractiveTerminal(props); while (effects.length) effects.shift()(); return tree; }
+  function find(node, predicate) { if (!node || typeof node !== 'object') return; if (predicate(node)) return node; for (const child of [node.props?.children].flat(Infinity)) { const found = find(child, predicate); if (found) return found; } }
+  render(); await Promise.resolve(); let tree = render();
+  const socket = FakeSocket.instance, terminal = FakeTerminal.instance, id = '12345678-1234-1234-1234-123456789abc';
+  const ready = { type: 'ready', sessionId: id, inputReceipts: true, sandbox: { kind: 'fixture' } };
+  socket.emit(ready); tree = render(); assert.equal(terminal.options.disableStdin, false);
+  terminal.input('first'); assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
+  if (trigger === 'stop') find(tree, node => node.type === 'button' && node.props.children === 'Stop').props.onClick();
+  else socket.emit({ type: trigger, code: 'fixture', message: 'fixture failure' });
+  assert.equal(terminal.options.disableStdin, true);
+  socket.emit(ready); assert.equal(terminal.options.disableStdin, true);
+  terminal.input('must not send');
+  assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
+  assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id);
+  assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
+});
