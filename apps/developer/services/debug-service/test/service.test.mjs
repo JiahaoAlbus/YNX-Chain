@@ -445,11 +445,13 @@ test("authenticated container bridge fixes Python, Rust, Go and Node adapter lau
   nodeSocket.close();
 });
 
-for (const [label, sourcePath] of [
+for (const [label, sourcePath, cleanupFailure] of [
   ["installed debugpy stops a real Python process and exposes local variables", "src/main.py"],
   ["installed debugpy debugs a real Python file with spaces and URL characters", "src/space + @/my script.py"],
   ["installed debugpy debugs a real Python file with a Unicode path", "src/项目 甲/程序.py"],
+  ["installed debugpy retains recovery when workspace cleanup fails", "src/main.py", true],
 ]) test(label, async (t) => {
+  if (cleanupFailure && (process.platform === "win32" || process.getuid?.() === 0)) { t.skip("An unprivileged POSIX process is required for this permission failure case"); return; }
   const pythonRoot =
       process.env.YNX_CODE_TEST_DEBUGPY_ROOT ||
       fileURLToPath(new URL("../../../.ynx-debugpy", import.meta.url)),
@@ -495,9 +497,14 @@ for (const [label, sourcePath] of [
   server.on("upgrade", debug.handleUpgrade);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
-    await debug.close();
-    await new Promise((resolve) => server.close(resolve));
-    store.close();
+    if (cleanupFailure) await chmod(join(root, "sessions"), 0o700).catch(() => {});
+    try {
+      if (cleanupFailure) await assert.rejects(debug.close(), { code: "interactive_cleanup_failed" });
+      else await debug.close();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      store.close();
+    }
   });
   const address = server.address(),
     base = `http://127.0.0.1:${address.port}`,
@@ -617,10 +624,18 @@ for (const [label, sourcePath] of [
   const outerVariables = request("variables", { variablesReference: outerLocals.variablesReference, start: 0, count: 200 });
   await waitFor(() => response(messages, outerVariables)?.success === true);
   assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
+  if (cleanupFailure) await chmod(join(root, "sessions"), 0o500);
   websocket.send(JSON.stringify({ type: "stop" }));
-  await waitFor(() => messages.some(value => value.type === "exit"), 10_000);
-  assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
-  assert.deepEqual(await readdir(join(root, "sessions")), []);
+  if (cleanupFailure) {
+    await waitFor(() => messages.some(value => value.code === "debug_recovery_required"), 10_000);
+    assert.equal(messages.some(value => value.type === "exit"), false);
+    assert.equal(debug.status().recoveryRequired, 1);
+    assert.equal((await readdir(join(root, "sessions"))).length, 1);
+  } else {
+    await waitFor(() => messages.some(value => value.type === "exit"), 10_000);
+    assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
+    assert.deepEqual(await readdir(join(root, "sessions")), []);
+  }
   websocket.close();
 });
 
