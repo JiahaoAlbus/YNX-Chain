@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { createTerminalService } from '../src/service.mjs';
+import { createWorkspaceStore } from '../../workspace-manager/src/store.mjs';
 
 for (const globalLimit of [false, true]) test(`a pending terminal startup counts against the ${globalLimit ? 'global' : 'owner'} admission limit`, { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-start-admission-'));
@@ -72,5 +73,38 @@ test('disconnect before remote startup finishes does not launch an unreachable t
   } finally {
     proceed(); socket.terminate(); await terminal.close().catch(() => {});
     await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a save during remote preparation prevents a terminal from starting on the stale snapshot', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-stale-start-'));
+  const store = createWorkspaceStore({ filename: join(root, 'workspace.sqlite') });
+  const workspace = { name: 'Fixture', files: { 'main.js': 'old' }, folders: [], open: ['main.js'], active: 'main.js' };
+  store.put('owner-a', 'project', { expectedRevision: 0, idempotencyKey: 'initial-save-001', payload: workspace });
+  let proceed, started = 0, released = 0;
+  const gate = new Promise(resolve => { proceed = resolve; });
+  const terminal = createTerminalService({ root: join(root, 'scratch'), workspaceStore: store, ownerForRequest: () => 'owner-a',
+    containerTerminalBroker: { async openTerminal() { started++; await gate; return {
+      launch: { command: process.execPath, args: ['-e', 'setTimeout(()=>process.exit(0),1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } },
+      assertStopped: async () => {}, collect: async () => ({ files: workspace.files, folders: [] }), release: async () => { released++; },
+    }; } } });
+  const server = createServer(); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, messages = [];
+  const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+  socket.on('message', raw => messages.push(JSON.parse(String(raw)))); socket.on('error', () => {});
+  try {
+    for (let n = 0; !started && n < 300; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(started, 1);
+    store.put('owner-a', 'project', { expectedRevision: 1, idempotencyKey: 'newer-save-0001', payload: { ...workspace, files: { 'main.js': 'new' } } });
+    proceed();
+    for (let n = 0; !messages.some(value => value.type === 'ready' || value.type === 'error') && n < 300; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(messages.some(value => value.type === 'ready'), false);
+    assert.equal(messages.find(value => value.type === 'error')?.code, 'revision_conflict');
+    assert.equal(store.get('owner-a', 'project').files['main.js'], 'new');
+    assert.equal(released, 1);
+  } finally {
+    proceed(); socket.terminate(); await terminal.close().catch(() => {}); await new Promise(resolve => server.close(resolve));
+    store.close(); await rm(root, { recursive: true, force: true });
   }
 });

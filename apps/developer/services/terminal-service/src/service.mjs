@@ -184,6 +184,9 @@ export function createTerminalService(options) {
       await ensurePtyHelper();
       assertConnected();
       workspaceStore.assertWritable?.(owner, projectId);
+      const current = workspaceStore.get(owner, projectId);
+      if (!current || current.revision !== snapshot.revision)
+        throw fault("The workspace changed while terminal startup was being prepared. Start the terminal again to use the current version.", "revision_conflict");
       const launch =
           remote?.launch ||
           sandboxLaunch({
