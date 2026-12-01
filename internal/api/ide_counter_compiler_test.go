@@ -357,6 +357,56 @@ func TestIDEDevnetEthCallUsesCaller(t *testing.T) {
 
 }
 
+func TestIDEDevnetReadWithCalldata(t *testing.T) {
+	d, artifact, methods := registerIDEReadFixture(t, "ide-caller-context.json", "PreviewCaller")
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const caller = "0x000102030405060708090a0b0c0d0e0f10111213"
+	selector := methods["currentCaller()"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for currentCaller()")
+	}
+	calldata := "0x" + selector
+	var want chain.ContractCallResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+		"address": artifact.Address, "function": calldata, "caller": caller,
+	}, http.StatusOK, &want)
+	for _, input := range []string{calldata, strings.ToUpper(selector)} {
+		var got chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "calldata": input, "caller": caller,
+		}, http.StatusOK, &got)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("calldata preview differs from function preview: %+v vs %+v", got, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		calldata any
+		function string
+		message  string
+	}{
+		{"conflicting-inputs", calldata, "currentCaller", "IDE call accepts either function or calldata"},
+		{"short", "0xab", "", "IDE call calldata must be hex bytes including a 4-byte selector"},
+		{"odd-length", calldata + "f", "", "IDE call calldata must be hex bytes including a 4-byte selector"},
+		{"non-hex", "0x1234567z", "", "IDE call calldata must be hex bytes including a 4-byte selector"},
+		{"null", nil, "", "IDE call calldata must be hex bytes including a 4-byte selector"},
+		{"number", 7, "", "IDE call calldata must be hex bytes including a 4-byte selector"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response map[string]string
+			doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]any{
+				"address": artifact.Address, "calldata": tc.calldata, "function": tc.function,
+			}, http.StatusBadRequest, &response)
+			if len(response) != 1 || response["error"] != tc.message {
+				t.Fatalf("unexpected calldata error: %v", response)
+			}
+		})
+	}
+}
+
 func TestIDEDevnetReadUsesCaller(t *testing.T) {
 	d, artifact, methods := registerIDEReadFixture(t, "ide-caller-context.json", "PreviewCaller")
 	server := httptest.NewServer(NewServer(d))
