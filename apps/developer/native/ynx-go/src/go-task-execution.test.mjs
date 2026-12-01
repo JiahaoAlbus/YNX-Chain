@@ -1795,3 +1795,12 @@ test('local Go tests use the host target while standalone build keeps its existi
   await f.workflow.build();const build=f.submitted.at(-1).execution.options.env;assert.equal(Object.hasOwn(build,'GOOS'),false);assert.equal(Object.hasOwn(build,'GOARCH'),false);
  }finally{await f.close();}
 });
+
+test('local Go test runs on the host despite an inherited cross-compilation target',{skip:!process.env.YNX_TEST_REAL_GO_ROOT||process.platform!=='darwin',timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';const oldOS=process.env.GOOS,oldArch=process.env.GOARCH;
+ try{
+  process.env.GOOS='linux';process.env.GOARCH='amd64';await writeFile(f.document.uri.fsPath,'package main\nfunc Value() int { return 42 }\nfunc main() {}\n');await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != 42 { t.Fatal("wrong value") } }\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  const result=await f.workflow.test();assert.equal(result.exitCode,0,output);assert.match(output,/PASS/);assert.deepEqual(f.executions,['test']);assert.equal(f.submitted[0].execution.options.env.GOOS,'darwin');assert.equal(f.submitted[0].execution.options.env.GOARCH,process.arch==='x64'?'amd64':process.arch);
+ }finally{if(oldOS===undefined)delete process.env.GOOS;else process.env.GOOS=oldOS;if(oldArch===undefined)delete process.env.GOARCH;else process.env.GOARCH=oldArch;await f.close();}
+});
