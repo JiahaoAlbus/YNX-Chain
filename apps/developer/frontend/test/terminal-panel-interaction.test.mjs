@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInThisContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-seal-unconfirmed', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'planned-reconnect', 'planned-reconnect-pending', 'reconnected-without-receipts', 'reconnected-with-stale-clean-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-seal-unconfirmed', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'planned-reconnect', 'planned-reconnect-pending', 'planned-reconnect-late', 'reconnected-without-receipts', 'reconnected-with-stale-clean-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
   const hooks = [], effects = []; let index = 0;
   const react = {
     useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
@@ -22,7 +22,7 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-se
   class FakeSocket {
     constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.listeners = {}; FakeSocket.instance = this; }
     addEventListener(name, fn) { this.listeners[name] = fn; }
-    send(data) { this.sent.push(JSON.parse(data)); }
+    send(data) { const value = JSON.parse(data); this.sent.push(value); if (trigger === 'planned-reconnect-late' && value.type === 'prepare-reattach' && !this.failed) { this.failed = true; throw Error('send outcome unknown'); } }
     close() { this.readyState = 3; }
     emit(value) { this.listeners.message({ data: JSON.stringify(value) }); }
   }
@@ -81,7 +81,10 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-se
     find(tree, node => node.type === 'button' && node.props.children === 'Reconnect').props.onClick();
     assert.equal(socket.sent.at(-1).type, 'prepare-reattach');
     const handoff = '10000000-0000-4000-8000-000000000001';
-    socket.emit({ type: 'reattach-prepared', sessionId: id, handoff }); await new Promise(resolve => setImmediate(resolve));
+    if (trigger === 'planned-reconnect-late') { await new Promise(resolve => setImmediate(resolve)); tree = render(); }
+    socket.emit({ type: 'reattach-prepared', sessionId: id, handoff });
+    if (trigger === 'planned-reconnect-late') { tree = render(); find(tree, node => node.type === 'button' && node.props.children === 'Reconnect').props.onClick(); }
+    await new Promise(resolve => setImmediate(resolve));
     tree = render(); await Promise.resolve(); const next = FakeSocket.instance;
     assert.notEqual(next, socket); assert.match(next.url, new RegExp(`handoff=${handoff}`));
     next.emit({ ...ready, historyContinued: true }); tree = render();

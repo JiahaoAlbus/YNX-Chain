@@ -142,7 +142,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
   };
   const reconnect = async () => {
     if (connection === "stopped") { try { assertTerminalIdentity(localStorage, storageKey, null); } catch { setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln("Another terminal identity is present or unavailable; recovery is retained."); return; } }
-    if (connection === "connected") {
+    if (connection === "connected" || liveChannel.current?.canRetryReattach()) {
       const channel = liveChannel.current, id = connectedIdentity.current;
       if (!channel || !id || reattachInFlight.current) return;
       if (!channel.supportsHandoff()) { terminal.current?.writeln("This service cannot verify reattachment; prior input history will remain unconfirmed."); setGeneration(value => value + 1); return; }
@@ -156,7 +156,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
         if (prior !== null && prior !== handoff) throw new Error("A different original terminal handoff is retained.");
         sessionStorage.setItem(key, handoff);
         if (sessionStorage.getItem(key) !== handoff) throw new Error("The original terminal handoff could not be retained.");
-      } catch (error) { reattachInFlight.current = false; suspendTerminalInput(channel, terminal.current); setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln(error instanceof Error ? error.message : "Terminal reattachment is unconfirmed."); return; }
+      } catch (error) { reattachInFlight.current = false; if (!channel.canRetryReattach()) suspendTerminalInput(channel, terminal.current); setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln(error instanceof Error ? error.message : "Terminal reattachment is unconfirmed."); return; }
     }
     setGeneration(value => value + 1);
   };

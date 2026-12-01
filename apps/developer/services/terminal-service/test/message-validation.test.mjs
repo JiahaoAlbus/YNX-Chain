@@ -108,6 +108,9 @@ test('a prepared reattachment transfers input continuity exactly once', { timeou
     await until(() => first.some(value => value.type === 'reattach-prepared'));
     const prepared = first.find(value => value.type === 'reattach-prepared');
     assert.ok(first.findIndex(value => value.type === 'input-accepted') < first.indexOf(prepared));
+    socket.send(JSON.stringify({ type: 'prepare-reattach' }));
+    await until(() => first.filter(value => value.type === 'reattach-prepared').length === 2);
+    assert.equal(first.filter(value => value.type === 'reattach-prepared')[1].handoff, prepared.handoff);
     socket.send(JSON.stringify({ type: 'input', inputId: 2, data: 'after\n' }));
     await until(() => first.some(value => value.code === 'terminal_input_sealed'));
     assert.equal(first.some(value => value.type === 'input-accepted' && value.inputId === 2), false);

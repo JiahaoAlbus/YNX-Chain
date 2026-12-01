@@ -59,6 +59,18 @@ test('reattachment requires acknowledged input and freezes further writes', asyn
   await assert.rejects(bad, /identity is invalid/);
 });
 
+test('an unconfirmed reattachment can reuse a late original response on the same socket', async () => {
+  let attempts = 0;
+  const socket = { readyState: 1, send() { if (++attempts === 1) throw Error('write outcome unknown'); } }, channel = createTerminalChannel(socket);
+  const session = '00000000-0000-4000-8000-000000000001', token = '10000000-0000-4000-8000-000000000001';
+  channel.admit(true, undefined, true, true);
+  await assert.rejects(channel.prepareReattach(session), /unconfirmed/);
+  assert.equal(channel.canRetryReattach(), true); assert.equal(channel.input('not resent'), false);
+  assert.equal(channel.reattachPrepared(session, token), true);
+  assert.equal(await channel.prepareReattach(session), token); assert.equal(attempts, 1);
+  channel.detach(); assert.equal(channel.canRetryReattach(), false);
+});
+
 test('independent stop requires an existing clean receipt record for the original session', () => {
   const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const key = 'ynx-code-terminal:project:local', session = '00000000-0000-4000-8000-000000000001';
