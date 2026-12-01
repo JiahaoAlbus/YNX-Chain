@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -607,6 +608,15 @@ func BenchmarkEVMLogQueryDenseResponse(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestHexQuantityMatchesPreviousEncoding(t *testing.T) {
+	for _, value := range []uint64{0, 1, 15, 16, 255, 256, 4095, 4096, 1 << 63, math.MaxUint64} {
+		want := "0x" + strconv.FormatUint(value, 16)
+		if got := hexQuantity(value); got != want {
+			t.Errorf("hexQuantity(%d) = %q, want %q", value, got, want)
+		}
 	}
 }
 

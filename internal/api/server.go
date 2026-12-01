@@ -2635,7 +2635,11 @@ func evmLogs(logs []chain.EVMLog) []evmLogResponse {
 	}
 	return out
 }
-func hexQuantity(v uint64) string { return "0x" + strconv.FormatUint(v, 16) }
+func hexQuantity(v uint64) string {
+	var buffer [2 + 16]byte
+	buffer[0], buffer[1] = '0', 'x'
+	return string(strconv.AppendUint(buffer[:2], v, 16))
+}
 
 type evmLogQuery struct {
 	chain.EVMLogFilter
