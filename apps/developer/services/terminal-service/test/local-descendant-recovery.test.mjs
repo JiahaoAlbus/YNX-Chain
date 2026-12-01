@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -25,7 +25,10 @@ test('local terminal cannot claim cleanup while a detached descendant may surviv
     await until(() => { const text = frames.filter(value => value.type === 'output').map(value => value.data).join(''); const match = text.match(/FIXTURE_CHILD:(\d+)/); if (match) fixturePid = Number(match[1]); return Boolean(fixturePid); });
     const id = frames.find(value => value.type === 'ready').sessionId;
     const response = await fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' });
-    assert.equal(response.status, 503); assert.equal((await response.json()).code, 'terminal_descendant_unconfirmed');
+    assert.equal(response.status, 503);
+    const failure = await response.json();
+    assert.equal(failure.code, 'terminal_descendant_unconfirmed');
+    assert.match(failure.error, /original workspace is retained/i);
     await until(() => frames.some(value => value.type === 'workspace-sync-conflict'));
     const conflict = frames.find(value => value.type === 'workspace-sync-conflict');
     assert.equal(conflict.code, 'terminal_descendant_unconfirmed');
@@ -34,7 +37,13 @@ test('local terminal cannot claim cleanup while a detached descendant may surviv
     assert.doesNotThrow(() => process.kill(fixturePid, 0));
     assert.equal(store.get('owner-a', 'project').revision, 1);
     assert.equal(store.nativeJournalDatabase().prepare('SELECT COUNT(*) AS n FROM terminal_stop_receipts WHERE session_id=?').get(id).n, 0);
-    assert.ok((await readdir(join(root, 'sessions'))).some(name => name.startsWith('terminal-')));
+    const recoveryFiles = await readdir(join(root, 'sessions', '.recovery'));
+    assert.equal(recoveryFiles.length, 1);
+    const recovery = JSON.parse(await readFile(join(root, 'sessions', '.recovery', recoveryFiles[0]), 'utf8'));
+    assert.equal(recovery.sessionId, id);
+    assert.equal(recovery.payload, null);
+    assert.match(recovery.workspaceDirectory, /^terminal-/);
+    assert.ok((await readdir(join(root, 'sessions'))).includes(recovery.workspaceDirectory));
   } finally {
     if (fixturePid) { try { process.kill(fixturePid, 'SIGKILL'); } catch {} }
     socket.terminate(); await service.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); store.close(); await rm(root, { recursive: true, force: true });

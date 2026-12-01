@@ -4,7 +4,7 @@ import { closeWebSockets, waitForExit } from "../../workspace-agent/src/session-
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { spawn as spawnPty } from "node-pty";
 import { WebSocketServer } from "ws";
@@ -90,7 +90,9 @@ export function createTerminalService(options) {
       const result = await finish(state, { exitCode: 130, signal: 15, reason: "api_stop" });
       if (!result.ok) return json(response, 503, {
         code: result.error.code || "terminal_cleanup_failed", stopped: false,
-        error: "Terminal shutdown or workspace synchronization was not completed. Recovery data is retained; inspect it before restarting this runtime.",
+        error: result.error.code === "terminal_descendant_unconfirmed"
+          ? "Terminal descendants could not be verified. The original workspace is retained; its processes and changes require recovery before restarting this runtime."
+          : "Terminal shutdown or workspace synchronization was not completed. Recovery data is retained; inspect it before restarting this runtime.",
       });
       return json(response, 200, {
         protocolVersion: PROTOCOL,
@@ -431,7 +433,7 @@ export function createTerminalService(options) {
       const recoveryRoot = join(root, ".recovery");
       await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
       const recovery = await open(join(recoveryRoot, `${state.sessionId}-${randomUUID()}.json`), "wx", 0o600);
-      try { await recovery.writeFile(JSON.stringify({ owner: state.owner, projectId: state.projectId, runtimeId: state.runtimeId, expectedRevision: state.snapshot.revision, sessionId: state.sessionId, payload: recoveryPayload || null, reason: error.code || "workspace_sync_failed", stage })); await recovery.sync(); }
+      try { await recovery.writeFile(JSON.stringify({ owner: state.owner, projectId: state.projectId, runtimeId: state.runtimeId, expectedRevision: state.snapshot.revision, sessionId: state.sessionId, workspaceDirectory: basename(state.workspace), payload: recoveryPayload || null, reason: error.code || "workspace_sync_failed", stage })); await recovery.sync(); }
       finally { await recovery.close(); }
       const directory = await open(recoveryRoot, "r");
       try { await directory.sync(); } finally { await directory.close(); }
