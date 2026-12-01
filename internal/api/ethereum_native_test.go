@@ -862,16 +862,18 @@ func TestNativeBlockLogsBloomAcrossTransactions(t *testing.T) {
 
 func TestEthereumNativeTransactionValueProjection(t *testing.T) {
 	s := newServerWithConfig(chain.NewDevnet(chain.DefaultNetworkConfig("devnet")), ServerConfig{})
-	for _, amount := range []int64{0, 1, 19, math.MaxInt64, math.MinInt64, 1} {
-		tx := chain.Transaction{Amount: amount, Fee: 1}
-		got, err := s.ethereumTransaction(tx, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Value != ethnative.Quantity(ethnative.Wei(amount)) ||
-			got.GasPrice != ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)) ||
-			got.Gas != hexQuantity(ethnative.TransferGas) {
-			t.Errorf("unexpected projection for amount %d: %v", amount, got)
+	for _, amount := range []int64{0, 1, 19, -1, math.MaxInt64, math.MinInt64} {
+		for _, fee := range []int64{0, 1, 2, -1, math.MaxInt64, math.MinInt64} {
+			tx := chain.Transaction{Amount: amount, Fee: fee}
+			got, err := s.ethereumTransaction(tx, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Value != ethnative.Quantity(ethnative.Wei(amount)) ||
+				got.GasPrice != ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)) ||
+				got.Gas != ethnative.Quantity(nativeFeeGas(fee)) {
+				t.Errorf("unexpected projection for amount %d and fee %d: %v", amount, fee, got)
+			}
 		}
 	}
 }
