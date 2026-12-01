@@ -530,7 +530,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
+        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\n    after_inner = outer_marker + 1\nouter()\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -652,6 +652,14 @@ for (const [label, sourcePath, cleanupFailure] of [
   const outerVariables = request("variables", { variablesReference: outerLocals.variablesReference, start: 0, count: 200 });
   await waitFor(() => response(messages, outerVariables)?.success === true);
   assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
+  const changedBreakpoints = request("setBreakpoints", { source: { path: sourcePath }, breakpoints: [{ line: 9 }] });
+  await waitFor(() => response(messages, changedBreakpoints)?.success === true);
+  assert.equal(response(messages, changedBreakpoints).body.breakpoints[0].verified, true);
+  request("continue", { threadId });
+  await waitFor(() => messages.filter(value => value.type === "dap" && value.message.type === "event" && value.message.event === "stopped").length >= 2, 10_000);
+  const laterStack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
+  await waitFor(() => response(messages, laterStack)?.success === true);
+  assert.equal(response(messages, laterStack).body.stackFrames[0].line, 9);
   if (cleanupFailure) await chmod(join(root, "sessions"), 0o500);
   const originalSession = messages.find(value => value.type === "ready").sessionId;
   const recoveryStop = await fetch(`${base}/runtime/debug/recovery/stop?projectId=debugpy-project&sessionId=${originalSession}`, { method: "POST", headers: { cookie, origin: base } });

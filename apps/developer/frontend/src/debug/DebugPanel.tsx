@@ -4,6 +4,7 @@ import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from "./response";
 import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, variableRequestArguments } from "./inspection";
+import { createBreakpointSync } from "./breakpoint-sync";
 
 type DapMessage = {
   seq?: number;
@@ -47,6 +48,8 @@ export function DebugPanel({
   const socket = useRef<WebSocket | null>(null),
     generation = useRef(createDebugGeneration()),
     inspection = useRef(createDebugInspection()),
+    breakpointSync = useRef(createBreakpointSync()),
+    desiredBreakpointFiles = useRef(new Map<string, number[]>()),
     variableRequests = useRef(createVariableRequests()),
     rootVariableCount = useRef(0),
     scopePending = useRef(new Set<number>()),
@@ -61,6 +64,7 @@ export function DebugPanel({
     >("idle"),
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
+    [breakpointReady, setBreakpointReady] = useState(false),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
     [scopeMore, setScopeMore] = useState<Record<number, number>>({}),
@@ -72,6 +76,8 @@ export function DebugPanel({
     [recoveryBusy, setRecoveryBusy] = useState(false),
     [log, setLog] = useState("");
   currentProject.current = projectId;
+  desiredBreakpointFiles.current.set(activePath, [...breakpoints]);
+  const breakpointKey = JSON.stringify([activePath, breakpoints]);
   const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
@@ -84,6 +90,7 @@ export function DebugPanel({
       setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); thread.current = undefined;
       return () => {
         generation.current.invalidate();
+        breakpointSync.current.reset();
         inspection.current.reset();
         variableRequests.current.reset();
         socket.current?.close();
@@ -98,6 +105,10 @@ export function DebugPanel({
     const timer = setTimeout(() => { setState("recovery"); setLog(value => appendDebugLog(value, "Debug cleanup is unconfirmed; the original session remains protected.\n")); }, 15_000);
     return () => clearTimeout(timer);
   }, [state]);
+  useEffect(() => {
+    if (!breakpointReady || !["connecting", "running", "stopped"].includes(state) || socket.current?.readyState !== WebSocket.OPEN || stopInFlight.current) return;
+    for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+  }, [breakpointReady, breakpointKey, state]);
   useEffect(() => {
     if (state !== "connecting") return;
     const timer = setTimeout(() => {
@@ -116,12 +127,18 @@ export function DebugPanel({
     );
     return id;
   };
+  const sendBreakpoints = (path: string, lines: number[]) => {
+    const id = request("setBreakpoints", { source: { path }, breakpoints: lines.map(line => ({ line })) });
+    breakpointSync.current.markSent(path, lines); breakpointSync.current.track(id); return id;
+  };
   const start = async () => {
     if (!supported || (containerRequired && !runtimeId)) return;
     const current = generation.current.begin();
     socket.current?.close();
     socket.current = null;
     stopInFlight.current = false;
+    breakpointSync.current.reset(); setBreakpointReady(false);
+    desiredBreakpointFiles.current = new Map([[activePath, [...breakpoints]]]);
     thread.current = undefined;
     resetInspection(); setSelectedFrame(undefined);
     setState("connecting");
@@ -288,20 +305,21 @@ export function DebugPanel({
       message.command === "initialize" &&
       message.success
     ) {
-      request("launch", { args: [], stopOnEntry: breakpoints.length === 0 });
+      request("launch", { args: [], stopOnEntry: (desiredBreakpointFiles.current.get(activePath) || []).length === 0 });
       return;
     }
     if (message.type === "event" && message.event === "initialized") {
-      request("setBreakpoints", {
-        source: { path: activePath },
-        breakpoints: breakpoints.map((line) => ({ line })),
-      });
+      if (!breakpointSync.current.initialize()) return;
+      sendBreakpoints(activePath, desiredBreakpointFiles.current.get(activePath) || []);
+      for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+      breakpointSync.current.markInitial();
+      setBreakpointReady(true);
       return;
     }
     if (
       message.type === "response" &&
       message.command === "setBreakpoints" &&
-      message.success
+      message.success && breakpointSync.current.finishRequest(message.request_seq)
     ) {
       request("configurationDone");
       return;
