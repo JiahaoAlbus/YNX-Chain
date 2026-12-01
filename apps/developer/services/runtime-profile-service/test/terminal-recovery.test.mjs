@@ -75,7 +75,7 @@ for (const kind of ["lxd", "ssh", "language", "debug"]) test(`${kind} restart re
   assert.deepEqual(events, ["prepare"]);
 });
 
-test("new LXD session identity resumes after restart, denies another owner and preserves legacy protection", async t => {
+for (const throughBroker of [false, true]) test(`new LXD session identity resumes after restart through ${throughBroker ? 'the terminal broker' : 'the direct runtime'} and denies another owner`, async t => {
   const root = await mkdtemp(join(tmpdir(), "lxd-stop-restart-")), filename = join(root, "runtime.sqlite"), events = [];
   const options = { filename, ownerForRequest: () => "owner-a", lxd: {
     inventory: async () => ({ ready: true }), create: async () => ({}),
@@ -90,7 +90,8 @@ test("new LXD session identity resumes after restart, denies another owner and p
   const response = await fetch(`http://127.0.0.1:${server.address().port}/runtime/profiles/lxd/leases`, { method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({protocolVersion:"ynx-code-runtime/v1",approval:"create-container-once",projectId:"project",image:"ubuntu-24.04"}) });
   const {runtime} = await response.json(); assert.equal(response.status,201);
   const sessionId="00000000-0000-4000-8000-000000000001",snapshot={name:"Project",revision:2,files:{"main.js":"before"},folders:[],open:["main.js"],active:"main.js"};
-  await service.openContainerTerminal({owner:"owner-a",runtimeId:runtime.runtimeId,projectId:"project",sessionId,snapshot});
+  await (throughBroker ? service.openTerminal : service.openContainerTerminal)({owner:"owner-a",runtimeId:runtime.runtimeId,projectId:"project",sessionId,snapshot});
+  assert.equal(events[0][1].sessionId, sessionId);
   service.close();service=createRuntimeProfileService(options);
   assert.equal(service.recoverableTerminals("owner-a")[0].sessionId,sessionId);assert.deepEqual(service.recoverableTerminals("owner-b"),[]);
   assert.equal(await service.resumeContainerTerminal({owner:"owner-b",sessionId}),null);
