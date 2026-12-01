@@ -3,7 +3,8 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles, type StaleSaveIssue } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles, type StaleSaveIssue } from "../editor/editor-content";
+import { flushSync } from "react-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -937,8 +938,15 @@ export function Workbench() {
     if (matched && (session.runtimeId || undefined) === selectedRuntimeRef.current) setTerminalActive(false);
   }, [project.id, releaseKnownTerminal]);
   const verifiedInteractiveStop = useCallback((sessionId: string, runtimeId?: string) => releaseKnownTerminal({ sessionId, runtimeId }), [releaseKnownTerminal]);
-  const applyCollaborativeFiles = useCallback((files: Record<string, string>) => {
-    setProject(current => workspaceVisitRef.current.generation === workspaceVisit ? updateCollaborationFiles(current, project.id, files, foldersFromFiles) : current);
+  const applyCollaborativeFiles = useCallback((files: Record<string, string>, base: Record<string, string> | null): boolean => {
+    if (workspaceProjectRef.current !== project.id || workspaceVisitRef.current.generation !== workspaceVisit) return false;
+    const local = mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current);
+    const merged = mergeCollaborationUpdate(base, local.files, files);
+    if (!merged) return false;
+    // Commit the received model before another browser input event can stage
+    // edits based on the previous editor contents.
+    flushSync(() => setProject(current => workspaceVisitRef.current.generation === workspaceVisit ? updateCollaborationFiles(current, project.id, merged, foldersFromFiles) : current));
+    return true;
   }, [project.id, workspaceVisit]);
   const leaveCollaboration = useCallback(async () => {
     const visit = workspaceVisitRef.current.generation;

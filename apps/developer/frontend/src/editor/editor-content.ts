@@ -1,5 +1,17 @@
 type EditableProject = { id: string; revision: number; files: Record<string, string> };
 
+export function mergeCollaborationUpdate(base: Record<string, string> | null, local: Record<string, string>, remote: Record<string, string>): Record<string, string> | null {
+  const paths = new Set([...Object.keys(base || {}), ...Object.keys(local), ...Object.keys(remote)]), merged: Record<string, string> = {};
+  for (const path of paths) {
+    const before = base && Object.hasOwn(base, path) ? base[path] : undefined;
+    const ours = Object.hasOwn(local, path) ? local[path] : undefined, theirs = Object.hasOwn(remote, path) ? remote[path] : undefined;
+    if (base === null ? ours !== theirs : ours !== before && theirs !== before && ours !== theirs) return null;
+    const value = base === null || ours === before ? theirs : ours;
+    if (value !== undefined) Object.defineProperty(merged, path, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return merged;
+}
+
 export function updateCollaborationFiles<T extends EditableProject & { folders: string[]; active: string; open: string[] }>(current: T, projectId: string, files: Record<string, string>, foldersFromFiles: (paths: string[]) => string[]): T {
   if (current.id !== projectId || JSON.stringify(current.files) === JSON.stringify(files)) return current;
   const paths = Object.keys(files), active = files[current.active] !== undefined ? current.active : paths[0] || "";

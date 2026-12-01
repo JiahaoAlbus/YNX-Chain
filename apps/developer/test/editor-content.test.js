@@ -1,7 +1,35 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
+import * as Y from 'yjs';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
+
+test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {
+ const base = { 'a.txt': 'base', 'b.txt': 'base' }, local = { ...base, 'a.txt': 'local' };
+ assert.deepEqual(mergeCollaborationUpdate(base, local, { ...base, 'b.txt': 'remote' }), { 'a.txt': 'local', 'b.txt': 'remote' });
+ assert.equal(mergeCollaborationUpdate(base, local, { ...base, 'a.txt': 'remote' }), null);
+ assert.equal(mergeCollaborationUpdate(null, local, base), null);
+ assert.deepEqual(mergeCollaborationUpdate(null, local, local), local);
+ assert.equal(mergeCollaborationUpdate(base, { 'b.txt': 'base' }, { ...base, 'a.txt': 'remote' }), null);
+});
+
+test('a real Yjs remote update cannot replace an uncommitted local editor event', () => {
+ const source = new Y.Doc(), receiver = new Y.Doc();
+ source.getText('file:a.txt').insert(0, 'base');
+ Y.applyUpdate(receiver, Y.encodeStateAsUpdate(source));
+ const pending = { projectId: 'one', files: new Map() };
+ const project = { id: 'one', revision: 1, files: { 'a.txt': 'base' } };
+ stageEditorContent(pending, 'one', 'a.txt', 'local');
+ let remoteUpdate; source.once('update', update => { remoteUpdate = update; });
+ source.transact(() => { const text = source.getText('file:a.txt'); text.delete(0, text.length); text.insert(0, 'remote'); });
+ const before = { 'a.txt': receiver.getText('file:a.txt').toString() };
+ Y.applyUpdate(receiver, remoteUpdate);
+ const after = { 'a.txt': receiver.getText('file:a.txt').toString() };
+ assert.equal(mergeCollaborationUpdate(before, mergePendingEditorContent(project, pending).files, after), null);
+ assert.equal(pending.files.get('a.txt'), 'local');
+ assert.equal(after['a.txt'], 'remote');
+ source.destroy(); receiver.destroy();
+});
 
 test('a collaboration update from an old project cannot change the current project', () => {
  const current = { id: 'new', revision: 7, files: { 'main.py': 'new edits' }, folders: [], active: 'main.py', open: ['main.py'] };

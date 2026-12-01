@@ -24,7 +24,7 @@ type Props = {
   projectId: string;
   files: Record<string, string>;
   cursor: Cursor;
-  onRemoteFiles: (files: Record<string, string>) => void;
+  onRemoteFiles: (files: Record<string, string>, base: Record<string, string> | null) => boolean;
   onCheckpoint: (revision: number) => void;
   onAccessChange: (role: CollaborationRole | undefined) => void;
   onSessionChange: (active: boolean) => void;
@@ -56,10 +56,13 @@ export function CollaborationPanel({
     [chat, setChat] = useState<Chat[]>([]),
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
+    [conflictFiles, setConflictFiles] = useState<Record<string, string> | null>(null),
+    [syncEpoch, setSyncEpoch] = useState(0),
     [reconnectTick, setReconnectTick] = useState(0);
   const socket = useRef<WebSocket | null>(null),
     document = useRef<Y.Doc | null>(null),
     connected = useRef(false),
+    conflict = useRef(false),
     remoteCallback = useRef(onRemoteFiles),
     checkpointCallback = useRef(onCheckpoint),
     accessCallback = useRef(onAccessChange),
@@ -128,7 +131,11 @@ export function CollaborationPanel({
             setStatus("connected");
             setError("");
             connected.current = true;
-            remoteCallback.current(readFiles(doc));
+            const remoteFiles = readFiles(doc);
+            const wasConflicted = conflict.current; conflict.current = true;
+            if (wasConflicted || !remoteCallback.current(remoteFiles, null)) {
+              conflict.current = true; setConflictFiles(remoteFiles);
+            } else { conflict.current = false; setSyncEpoch(value => value + 1); }
             if (cursorRef.current.path)
               ws.send(
                 JSON.stringify({
@@ -141,8 +148,13 @@ export function CollaborationPanel({
             setError("Your collaboration access was revoked.");
             setRoomId("");
           } else if (value.type === "update") {
+            const base = readFiles(doc);
             Y.applyUpdate(doc, fromBase64(value.update), "remote");
-            remoteCallback.current(readFiles(doc));
+            const remoteFiles = readFiles(doc);
+            const wasConflicted = conflict.current; conflict.current = true;
+            if (wasConflicted || !remoteCallback.current(remoteFiles, base)) {
+              conflict.current = true; setConflictFiles(remoteFiles);
+            } else { conflict.current = false; setSyncEpoch(value => value + 1); }
           } else if (value.type === "presence") {
             setParticipants((current) =>
               value.action === "leave"
@@ -220,7 +232,7 @@ export function CollaborationPanel({
   }, [roomId, reconnectTick]);
   useEffect(() => {
     const doc = document.current;
-    if (!doc || !connected.current || !role || !WRITERS.has(role)) return;
+    if (!doc || !connected.current || conflict.current || !role || !WRITERS.has(role)) return;
     doc.transact(() => {
       const paths = doc.getMap<boolean>("paths"),
         next = new Set(Object.keys(files));
@@ -235,7 +247,7 @@ export function CollaborationPanel({
         }
       }
     }, "local-ui");
-  }, [files, role]);
+  }, [files, role, syncEpoch]);
   useEffect(() => {
     if (socket.current?.readyState === WebSocket.OPEN && cursor.path)
       socket.current.send(
@@ -317,6 +329,7 @@ export function CollaborationPanel({
       socket.current?.send(JSON.stringify({ type: "checkpoint" })),
     leave = async () => {
       try {
+        if (conflict.current) throw new Error("Resolve the local and shared file differences before leaving. Both copies remain open.");
         await onLeave();
         socket.current?.close();
         setRoomId("");
@@ -465,12 +478,21 @@ export function CollaborationPanel({
             </form>
           </div>
           {role && WRITERS.has(role) && (
-            <Button variant="default" onClick={checkpoint}>
+            <Button variant="default" onClick={checkpoint} disabled={Boolean(conflictFiles)}>
               Checkpoint shared changes
             </Button>
           )}
         </>
       )}
+      {conflictFiles && <div role="alert" className="collab-error">
+        Local and shared files differ. Automatic sharing and checkpointing are paused; local edits remain in the editor.
+        <details><summary>View shared files</summary>{Object.entries(conflictFiles).map(([path, content]) => <section key={path}><strong>{path}</strong><pre>{content}</pre></section>)}</details>
+        <Button onClick={() => {
+          const remote = document.current && readFiles(document.current);
+          if (remote && remoteCallback.current(remote, null)) { conflict.current = false; setConflictFiles(null); setError(""); setSyncEpoch(value => value + 1); }
+          else setError("The editor and shared files still differ. Reconcile them before resuming.");
+        }}>Resume when files match</Button>
+      </div>}
       {error && <div className="collab-error">{error}</div>}
       <div className="honest-boundary">
         Text updates are CRDT merged. Presence is ephemeral. Disconnected rooms
