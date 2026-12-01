@@ -639,8 +639,8 @@ func (d *Devnet) ExplorerSummary() ExplorerSummary {
 	defer d.mu.RUnlock()
 	latest := d.blocks[len(d.blocks)-1]
 	totalTxs := len(d.pending)
-	for _, block := range d.blocks {
-		totalTxs += len(block.Transactions)
+	for i := range d.blocks {
+		totalTxs += len(d.blocks[i].Transactions)
 	}
 	return ExplorerSummary{Network: d.cfg, Height: latest.Height, LatestBlockHash: latest.Hash, LatestBlockTime: latest.Time, TotalBlocks: len(d.blocks), TotalTransactions: totalTxs, KnownAccounts: len(d.accounts), ValidatorCount: len(d.validators), PendingTxCount: len(d.pending), PayIntentCount: len(d.payIntents), InvoiceCount: len(d.invoices), TrustEvidenceCount: len(d.evidencePackets), GovernanceRequests: len(d.governanceRequests), AppealCount: len(d.trustAppeals), TransparencyCount: len(d.transparencyEntries), ContractCount: len(d.contracts), PersistenceEnabled: d.dataDir != "", PersistenceError: d.lastPersistenceError, TruthfulStatus: TruthfulStatus(d.cfg)}
 }
