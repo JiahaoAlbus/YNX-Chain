@@ -2418,10 +2418,11 @@ func evmTx(tx chain.Transaction) evmTransactionResponse {
 func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string) evmTransactionResponse {
 	from, fromSystem := projectNativeEVMIdentity(tx.From)
 	to, toSystem := projectNativeEVMRecipient(tx.To)
+	native := nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem)
 	result := evmTransactionResponse{
 		Hash: tx.Hash, From: from, To: to,
-		YnxNativeTransaction: nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),
-		Value:                value, Nonce: hexQuantity(tx.Nonce),
+		YnxNativeTransaction: native,
+		Value:                value, Nonce: native.Nonce,
 		Gas: gas, GasPrice: gasPrice, Input: "0x",
 	}
 	if tx.BlockNum != 0 && tx.BlockHash != "" {
