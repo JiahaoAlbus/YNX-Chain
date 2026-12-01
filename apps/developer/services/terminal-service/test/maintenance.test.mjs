@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -135,6 +135,33 @@ test("normal DELETE retries a failed remote proof, retains the first recovery re
   const files=await readdir(join(root,".recovery"));assert.equal(files.length,1);const first=await readFile(join(root,".recovery",files[0]),"utf8");
   verified=true;assert.equal((await stop("owner-a")).status,200);assert.deepEqual(events,["verify","verify","collect","persist","ack","release"]);
   assert.equal(await readFile(join(root,".recovery",files[0]),"utf8"),first);assert.equal(terminal.status().cleanupFailures,0);assert.equal(terminal.status().recoveryRequired,0);
+  const replay = await stop("owner-a"); assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { protocolVersion: "ynx-code-terminal-v1", stopped: sessionId });
+  assert.equal((await stop("owner-b")).status, 404);
+  assert.deepEqual(events,["verify","verify","collect","persist","ack","release"]);
+});
+
+test("cleanup failure cannot emit a successful exit or a completed stop receipt", async t => {
+  const root = await mkdtemp(join(tmpdir(), "terminal-cleanup-failure-"));
+  const terminal = createTerminalService({ root, ownerForRequest: () => "owner-a", workspaceStore: {
+    get: () => ({ name: "Fixture", revision: 1, folders: [], files: {}, open: [], active: "" }), put: () => ({ revision: 2 }),
+  }, containerTerminalBroker: { openTerminal: async () => ({
+    launch: { command: process.execPath, args: ["-e", "setInterval(()=>{},1000)"], cwd: root, env: process.env, sandbox: { kind: "fixture" } },
+    assertStopped: async () => {}, collect: async () => ({ files: {}, folders: [] }), release: async () => {},
+  }) } });
+  const server = createServer((req,res) => terminal.handler(req,res)); server.on("upgrade",terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve)); const address = `127.0.0.1:${server.address().port}`, messages = [];
+  const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`,"ynx-code-terminal-v1",{headers:{origin:`http://${address}`}});
+  socket.on("message", value => messages.push(JSON.parse(value))); socket.on("error", () => {});
+  t.after(async () => { await chmod(root,0o700); socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root,{recursive:true,force:true}); });
+  await until(() => messages.some(value => value.type === "ready")); const id = messages.find(value => value.type === "ready").sessionId;
+  await chmod(root,0o500);
+  const response = await fetch(`http://${address}/runtime/terminals/${id}`,{method:"DELETE"}); assert.equal(response.status,503);
+  await until(() => messages.some(value => value.type === "error" || value.type === "exit"));
+  assert.equal(messages.some(value => value.type === "exit"),false);
+  assert.equal(messages.find(value => value.type === "error")?.code,"terminal_cleanup_failed");
+  assert.throws(() => terminal.assertProjectQuiescent("owner-a", "project"), { code: "core_project_busy" });
+  assert.equal((await fetch(`http://${address}/runtime/terminals/${id}`,{method:"DELETE"})).status,503);
 });
 
 test("cold recovery scratch failure acquires no remote lock and same-owner Stop retries after storage repair", async t => {

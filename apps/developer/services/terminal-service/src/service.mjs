@@ -32,7 +32,7 @@ export function createTerminalService(options) {
       clearTimeout,
     },
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT }),
-    sessions = new Map(), startingByOwner = new Map(), startingByProject = new Map();
+    sessions = new Map(), completedStops = new Map(), startingByOwner = new Map(), startingByProject = new Map();
   let pendingStarts = 0;
   async function handler(request, response) {
     const url = new URL(request.url, `http://${request.headers.host || "127.0.0.1"}`),
@@ -57,6 +57,9 @@ export function createTerminalService(options) {
     }
     if (stopMatch && request.method === "DELETE") {
       let state = sessions.get(stopMatch[1]);
+      const completed = completedStops.get(stopMatch[1]);
+      if (!state && completed?.owner === owner)
+        return json(response, 200, { protocolVersion: PROTOCOL, stopped: stopMatch[1] });
       if (!state && containerTerminalBroker?.resumeContainerTerminal && containerTerminalBroker.recoverableTerminals?.(owner).some(value => value.sessionId === stopMatch[1])) {
         let workspace;
         try {
@@ -415,18 +418,23 @@ export function createTerminalService(options) {
     if (state.remote && !recoveryPayload) throw syncError;
     await state.remote?.release();
     state.released = true;
-    send(state.websocket, {
-      type: "exit",
-      code: result.exitCode,
-      signal: result.signal,
-      reason: result.reason,
-    });
-    try {
-      state.websocket?.close(1000, "Terminal exited");
-    } catch {}
-    if (syncError) throw syncError; // Retain private workspace and recovery payload.
-    await rm(state.workspace, { recursive: true, force: true });
+    const emitExit = () => {
+      send(state.websocket, { type: "exit", code: result.exitCode, signal: result.signal, reason: result.reason });
+      try { state.websocket?.close(1000, "Terminal exited"); } catch {}
+    };
+    if (syncError) { emitExit(); throw syncError; } // Retain private workspace and recovery payload.
+    try { await rm(state.workspace, { recursive: true, force: true }); }
+    catch (cause) {
+      send(state.websocket, { type: "error", code: "terminal_cleanup_failed", message: "Terminal cleanup is unconfirmed. The original session remains in recovery." });
+      try { state.websocket?.close(1011, "Terminal cleanup failed"); } catch {}
+      throw Object.assign(new Error("Terminal cleanup is unconfirmed.", { cause }), { code: "terminal_cleanup_failed" });
+    }
     sessions.delete(state.sessionId);
+    // This bounded receipt exists only in this running service. A missing
+    // receipt after restart or eviction remains unknown, never proof of stop.
+    completedStops.set(state.sessionId, { owner: state.owner });
+    if (completedStops.size > 256) completedStops.delete(completedStops.keys().next().value);
+    emitExit();
   }
   function remember(state, data) {
     let value = data,
@@ -460,7 +468,7 @@ export function createTerminalService(options) {
     handleUpgrade,
     close,
     assertProjectQuiescent(owner, projectId) {
-      if (startingByProject.has(JSON.stringify([owner, projectId])) || [...sessions.values()].some(state => state.owner === owner && state.projectId === projectId && !state.released))
+      if (startingByProject.has(JSON.stringify([owner, projectId])) || [...sessions.values()].some(state => state.owner === owner && state.projectId === projectId))
         throw Object.assign(new Error("Stop and synchronize this project's terminal before launching the native IDE."), { code: "core_project_busy", status: 409 });
       containerTerminalBroker?.assertProjectQuiescent?.(owner, projectId);
     },
