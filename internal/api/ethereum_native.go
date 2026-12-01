@@ -375,7 +375,10 @@ func (b *nativeLogBloom) encode() string {
 	if b.hasher == nil {
 		return emptyNativeLogBloom
 	}
-	return "0x" + hex.EncodeToString(b.bits[:])
+	var encoded [2 + 2*nativeLogBloomBytes]byte
+	encoded[0], encoded[1] = '0', 'x'
+	hex.Encode(encoded[2:], b.bits[:])
+	return string(encoded[:])
 }
 
 func nativeBlockLogsBloom(transactions []chain.Transaction) (string, error) {

@@ -98,8 +98,13 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	blockResult := block.(map[string]any)
+	receiptBloom, ok := r["logsBloom"].(string)
+	if !ok || receiptBloom == emptyNativeLogBloom || receiptBloom != blockResult["logsBloom"] {
+		t.Fatalf("receipt/block log bloom mismatch: %v / %v", r["logsBloom"], blockResult["logsBloom"])
+	}
 	found := false
-	for _, v := range block.(map[string]any)["transactions"].([]any) {
+	for _, v := range blockResult["transactions"].([]any) {
 		item := v.(evmTransactionResponse)
 		if item.Hash == tx.Hash {
 			found = true
