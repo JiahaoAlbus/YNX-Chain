@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
-import { readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
+import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
 import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
 
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {
@@ -70,6 +70,30 @@ test('a Yjs remote change merges with a separate pending editor change in the sa
  const after = { 'a.txt': receiver.getText('file:a.txt').toString() };
  assert.deepEqual(mergeCollaborationUpdate(before, mergePendingEditorContent(project, pending).files, after), { 'a.txt': 'abXcdeYf' });
  source.destroy(); receiver.destroy();
+});
+
+test('two Yjs clients retain independent edits without duplicating the whole file', () => {
+ const first = new Y.Doc(), second = new Y.Doc();
+ first.getMap('paths').set('a.txt', true); first.getText('file:a.txt').insert(0, 'abcdef');
+ Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+ let firstUpdate, secondUpdate;
+ first.once('update', update => { firstUpdate = update; }); second.once('update', update => { secondUpdate = update; });
+ applyLocalCollaborationFiles(first, { 'a.txt': 'abXcdef' });
+ applyLocalCollaborationFiles(second, { 'a.txt': 'abcdeYf' });
+ Y.applyUpdate(first, secondUpdate); Y.applyUpdate(second, firstUpdate);
+ assert.equal(readCollaborationFiles(first)['a.txt'], 'abXcdeYf');
+ assert.deepEqual(readCollaborationFiles(first), readCollaborationFiles(second));
+ first.destroy(); second.destroy();
+});
+
+test('Yjs local edits preserve Unicode boundaries and avoid spurious updates', () => {
+ const doc = new Y.Doc(); doc.getMap('paths').set('a.txt', true); doc.getText('file:a.txt').insert(0, 'a🙂b🚀c');
+ let updates = 0; doc.on('update', () => updates++);
+ applyLocalCollaborationFiles(doc, { 'a.txt': 'a🙂b🚀c' }); assert.equal(updates, 0);
+ applyLocalCollaborationFiles(doc, { 'a.txt': 'a😃b🛠c' });
+ assert.equal(readCollaborationFiles(doc)['a.txt'], 'a😃b🛠c'); assert.equal(updates, 1);
+ applyLocalCollaborationFiles(doc, { 'a.txt': '😃🛠' }); assert.equal(readCollaborationFiles(doc)['a.txt'], '😃🛠');
+ doc.destroy();
 });
 
 test('a collaboration update from an old project cannot change the current project', () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
-import { readCollaborationFiles as readFiles } from "./document";
+import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
@@ -234,20 +234,7 @@ export function CollaborationPanel({
   useEffect(() => {
     const doc = document.current;
     if (!doc || !connected.current || conflict.current || !role || !WRITERS.has(role)) return;
-    doc.transact(() => {
-      const paths = doc.getMap<boolean>("paths"),
-        next = new Set(Object.keys(files));
-      for (const path of [...paths.keys()])
-        if (!next.has(path)) paths.delete(path);
-      for (const [path, content] of Object.entries(files)) {
-        paths.set(path, true);
-        const text = doc.getText(`file:${path}`);
-        if (text.toString() !== content) {
-          text.delete(0, text.length);
-          text.insert(0, content);
-        }
-      }
-    }, "local-ui");
+    applyLocalCollaborationFiles(doc, files);
   }, [files, role, syncEpoch]);
   useEffect(() => {
     if (socket.current?.readyState === WebSocket.OPEN && cursor.path)
