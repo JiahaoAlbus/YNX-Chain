@@ -13,17 +13,17 @@ export function inspectCollaborationCheckpoint(id: string, value: unknown): Coll
 }
 
 export async function inspectCollaborationUpdates(
-  pending: { id: string; update: Uint8Array }[],
+  pending: { id: string; update: Uint8Array | null; digest?: string }[],
   lookup: (id: string) => Promise<unknown>,
   digest: (update: Uint8Array) => Promise<string>,
 ): Promise<CollaborationUpdateReceipt[]> {
   const results: CollaborationUpdateReceipt[] = [];
   for (const entry of pending) {
     try {
-      const [value, expected] = await Promise.all([lookup(entry.id), digest(entry.update)]);
+      const [value, expected] = await Promise.all([lookup(entry.id), entry.update ? digest(entry.update) : Promise.resolve(entry.digest)]);
       if (!value || typeof value !== "object" || !("status" in value) || value.status !== "confirmed") { results.push({ id: entry.id, status: "unknown" }); continue; }
       const receipt = value as { operationId?: unknown; updateSha256?: unknown };
-      results.push({ id: entry.id, status: receipt.operationId === entry.id && receipt.updateSha256 === expected ? "confirmed" : "mismatch" });
+      results.push({ id: entry.id, status: typeof expected === "string" && receipt.operationId === entry.id && receipt.updateSha256 === expected ? "confirmed" : "mismatch" });
     } catch { results.push({ id: entry.id, status: "unknown" }); }
   }
   return results;
@@ -32,7 +32,7 @@ export async function inspectCollaborationUpdates(
 // Updates are kept until the original connection acknowledges them. This is
 // intentionally an in-memory guard, not a durable recovery journal.
 export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 * 1024 * 1024) {
-  const pending: { id: string; update: Uint8Array }[] = [];
+  const pending: { id: string; update: Uint8Array | null; digest?: string }[] = [];
   let paused = false, unreconciledProtocol = false, bytes = 0, checkpointPending: string | null = null;
   const verified = (updates: CollaborationUpdateReceipt[], checkpoint?: CollaborationCheckpointReceipt) =>
     paused && !unreconciledProtocol && Boolean(pending.length || checkpointPending) && updates.length === pending.length &&
@@ -48,7 +48,7 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
       if (paused) return false;
       const entry = pending[0];
       if (!entry || entry.id !== id) { paused = true; unreconciledProtocol = true; return false; }
-      pending.shift(); bytes -= entry.update.byteLength; return true;
+      pending.shift(); bytes -= entry.update?.byteLength || 0; return true;
     },
     pause() { paused = true; },
     beginCheckpoint(id: string): boolean {
@@ -65,7 +65,15 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
     isPaused() { return paused; },
     pendingCount() { return pending.length; },
     pendingBytes() { return bytes; },
-    snapshot() { return pending.map(entry => ({ id: entry.id, update: entry.update.slice() })); },
+    snapshot() { return pending.map(entry => ({ id: entry.id, update: entry.update?.slice() || null, ...(entry.digest ? { digest: entry.digest } : {}) })); },
+    restoreIntents(entries: { id: string; digest: string }[]): boolean {
+      if (paused || pending.length || checkpointPending || !entries.length || entries.length > maxUpdates ||
+          entries.some(entry => !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.id) || !/^[0-9a-f]{64}$/.test(entry.digest)) || new Set(entries.map(entry => entry.id)).size !== entries.length) {
+        paused = true; unreconciledProtocol = true; return false;
+      }
+      for (const entry of entries) pending.push({ id: entry.id, update: null, digest: entry.digest });
+      paused = true; return true;
+    },
     canResumeVerified: verified,
     resumeVerified(updates: CollaborationUpdateReceipt[], checkpoint?: CollaborationCheckpointReceipt): boolean {
       if (!verified(updates, checkpoint)) return false;

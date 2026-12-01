@@ -11,6 +11,7 @@ import { createWorkspaceStore } from '../services/workspace-manager/src/store.mj
 import { createCollaborationService } from '../services/collaboration-service/src/service.mjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
 import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
+import { parseCollaborationUpdateIntents } from '../frontend/src/collaboration/update-intent.ts';
 
 function inbox(socket) {
   const queued = [], waiters = [];
@@ -51,10 +52,15 @@ test('two real collaboration clients converge on concurrent incremental edits an
   first.doc.once('update', update => { firstUpdate = update; }); second.doc.once('update', update => { secondUpdate = update; });
   applyLocalCollaborationFiles(first.doc, { 'src/main.ts': 'abXcdef' });
   applyLocalCollaborationFiles(second.doc, { 'src/main.ts': 'abcdeYf' });
-  for (const [peer, update] of [[first, firstUpdate], [second, secondUpdate]]) {
-    peer.operationId = randomUUID(); assert.equal(peer.ledger.stage(update, peer.operationId), true); peer.socket.send(JSON.stringify({ type: 'update', operationId: peer.operationId, update: Buffer.from(update).toString('base64') }));
+  async function prepare(operationId, update) {
+    const updateSha256 = createHash('sha256').update(update).digest('hex');
+    const response = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/update-intents`, { method: 'POST', headers: { 'x-owner': 'owner-a', 'content-type': 'application/json' }, body: JSON.stringify({ operationId, updateSha256 }) });
+    assert.equal(response.status, 201); assert.equal((await response.json()).updateSha256, updateSha256);
   }
-  for (const peer of [first, second]) { const ack = await peer.next(value => value.type === 'ack' || value.type === 'error'); assert.equal(ack.type, 'ack'); assert.equal(ack.operationId, peer.operationId); assert.equal(peer.ledger.acknowledge(ack.operationId), true); }
+  for (const [peer, update] of [[first, firstUpdate], [second, secondUpdate]]) {
+    peer.operationId = randomUUID(); assert.equal(peer.ledger.stage(update, peer.operationId), true); await prepare(peer.operationId, update); peer.socket.send(JSON.stringify({ type: 'update', operationId: peer.operationId, update: Buffer.from(update).toString('base64') }));
+  }
+  for (const peer of [first, second]) { const ack = await peer.next(value => value.type === 'ack' || value.type === 'error'); assert.equal(ack.type, 'ack'); assert.equal(ack.operationId, peer.operationId); assert.equal(peer.ledger.acknowledge(ack.operationId), true); peer.socket.send(JSON.stringify({ type: 'ack-receipt', operationId: ack.operationId })); assert.equal((await peer.next(value => value.type === 'receipt-ack' || value.type === 'error')).type, 'receipt-ack'); }
   for (const peer of [first, second]) Y.applyUpdate(peer.doc, Buffer.from((await peer.next(value => value.type === 'update')).update, 'base64'));
   assert.equal(readCollaborationFiles(first.doc)['src/main.ts'], 'abXcdeYf');
   assert.deepEqual(readCollaborationFiles(first.doc), readCollaborationFiles(second.doc));
@@ -67,6 +73,7 @@ test('two real collaboration clients converge on concurrent incremental edits an
   let lastUpdate; first.doc.once('update', update => { lastUpdate = update; });
   applyLocalCollaborationFiles(first.doc, { 'src/main.ts': 'abXcdeYf!' });
   const lastId = randomUUID(); assert.equal(first.ledger.stage(lastUpdate, lastId), true);
+  await prepare(lastId, lastUpdate);
   first.socket.send(JSON.stringify({ type: 'update', operationId: lastId, update: Buffer.from(lastUpdate).toString('base64') }));
   await second.next(value => value.type === 'update'); first.ledger.pause();
   const inspected = await inspectCollaborationUpdates(first.ledger.snapshot(), async id => {
@@ -75,7 +82,15 @@ test('two real collaboration clients converge on concurrent incremental edits an
   }, async bytes => createHash('sha256').update(bytes).digest('hex'));
   assert.deepEqual(inspected, [{ id: lastId, status: 'confirmed' }]);
   assert.equal(first.ledger.pendingCount(), 1); assert.equal(first.ledger.isPaused(), true);
+  const reopenedList = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/update-intents`, { headers: { 'x-owner': 'owner-a' } });
+  const reopened = createCollaborationUpdateLedger(); assert.equal(reopened.restoreIntents(parseCollaborationUpdateIntents(await reopenedList.json())), true);
+  const reopenedResult = await inspectCollaborationUpdates(reopened.snapshot(), async id => (await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/operations/${id}`, { headers: { 'x-owner': 'owner-a' } })).json(), async () => { throw Error('no original bytes in reopened client'); });
+  assert.deepEqual(reopenedResult, [{ id: lastId, status: 'confirmed' }]);
+  const acknowledged = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/update-intents/${lastId}/acknowledge`, { method: 'POST', headers: { 'x-owner': 'owner-a', 'content-type': 'application/json' }, body: JSON.stringify({ updateSha256: createHash('sha256').update(lastUpdate).digest('hex') }) });
+  assert.equal(acknowledged.status, 200); assert.equal((await acknowledged.json()).status, 'acknowledged');
+  const outstanding = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/update-intents`, { headers: { 'x-owner': 'owner-a' } }); assert.deepEqual((await outstanding.json()).operations, []);
   assert.equal(first.ledger.resumeVerified(inspected), true); first.socket.close();
+  assert.equal(reopened.resumeVerified(reopenedResult), true);
   const reconnected = await connect();
   assert.equal(readCollaborationFiles(reconnected.doc)['src/main.ts'], 'abXcdeYf!');
   assert.equal(first.ledger.pendingCount(), 0);

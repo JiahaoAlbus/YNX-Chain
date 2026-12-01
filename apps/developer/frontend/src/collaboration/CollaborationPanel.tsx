@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
 import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates, type CollaborationCheckpointReceipt, type CollaborationUpdateReceipt } from "./update-ledger";
+import { acknowledgeCollaborationUpdate, parseCollaborationUpdateIntents, prepareCollaborationUpdate } from "./update-intent";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
@@ -9,6 +10,7 @@ import {
   collaborationAccess,
   lookupCollaborationCheckpoint,
   lookupCollaborationUpdate,
+  listCollaborationUpdateIntents,
   recoverCollaborationCheckpoint,
   redeemCollaborationInvite,
   revokeCollaborationMember,
@@ -79,6 +81,8 @@ export function CollaborationPanel({
     updateLedger = useRef(createCollaborationUpdateLedger()),
     resumeProof = useRef<{ updates: CollaborationUpdateReceipt[]; checkpoint?: CollaborationCheckpointReceipt } | null>(null),
     checkpointRecoveryStarted = useRef(false),
+    resumeAcknowledgementStarted = useRef(false),
+    acknowledgedIntents = useRef(new Set<string>()),
     clientId = useRef<string | null>(null),
     remoteCallback = useRef(onRemoteFiles),
     checkpointCallback = useRef(onCheckpoint),
@@ -118,6 +122,7 @@ export function CollaborationPanel({
     }
     let disposed = false,
       retry: ReturnType<typeof setTimeout> | undefined;
+    let dispatchQueue = Promise.resolve();
     restarting.current = false;
     const doc = new Y.Doc();
     document.current = doc;
@@ -127,8 +132,17 @@ export function CollaborationPanel({
         const operationId = crypto.randomUUID();
         if (!updateLedger.current.stage(update, operationId)) { pauseSharing(); return; }
         setPendingUpdates(updateLedger.current.pendingCount());
-        if (socket.current?.readyState !== WebSocket.OPEN) { pauseSharing(); return; }
-        socket.current.send(JSON.stringify({ type: "update", operationId, update: toBase64(update) }));
+        const originalSocket = socket.current, originalUpdate = update.slice();
+        if (originalSocket?.readyState !== WebSocket.OPEN) { pauseSharing(); return; }
+        dispatchQueue = dispatchQueue.then(async () => {
+          if (disposed || updateLedger.current.isPaused() || socket.current !== originalSocket || originalSocket.readyState !== WebSocket.OPEN) { if (!disposed) pauseSharing(); return; }
+          const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(originalUpdate));
+          const updateSha256 = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, "0")).join("");
+          if (disposed || updateLedger.current.isPaused() || socket.current !== originalSocket || originalSocket.readyState !== WebSocket.OPEN) { if (!disposed) pauseSharing(); return; }
+          await prepareCollaborationUpdate(roomId, operationId, updateSha256);
+          if (disposed || updateLedger.current.isPaused() || socket.current !== originalSocket || originalSocket.readyState !== WebSocket.OPEN) { if (!disposed) pauseSharing(); return; }
+          originalSocket.send(JSON.stringify({ type: "update", operationId, update: toBase64(originalUpdate) }));
+        }).catch(() => { if (!disposed) pauseSharing(); });
       }
       catch { pauseSharing(); }
     };
@@ -140,6 +154,14 @@ export function CollaborationPanel({
         if (disposed) return;
         setRole(access.role);
         setMembers(access.members || []);
+        const originalIntents = parseCollaborationUpdateIntents(await listCollaborationUpdateIntents(roomId));
+        if (disposed) return;
+        if (!originalIntents) { pauseSharing(); setError("Original collaboration updates could not be listed safely."); return; }
+        if (originalIntents.length) {
+          if (!updateLedger.current.isPaused()) updateLedger.current.restoreIntents(originalIntents);
+          setPendingUpdates(updateLedger.current.pendingCount()); pauseSharing();
+          setError("Original collaboration updates need confirmation before reconnecting."); return;
+        }
         const scheme = location.protocol === "https:" ? "wss" : "ws",
           ws = new WebSocket(
             `${scheme}://${location.host}/runtime/collaboration?roomId=${encodeURIComponent(roomId)}`,
@@ -207,6 +229,7 @@ export function CollaborationPanel({
             setChat((current) => [...current, value].slice(-100));
           else if (value.type === "ack" && value.operation === "update") {
             if (!updateLedger.current.acknowledge(value.operationId)) pauseSharing();
+            else if (socket.current?.readyState === WebSocket.OPEN) try { socket.current.send(JSON.stringify({ type: "ack-receipt", operationId: value.operationId })); } catch { /* The server retains an unresolved intent. */ }
             setPendingUpdates(updateLedger.current.pendingCount());
           } else if (value.type === "checkpoint") {
             if (!updateLedger.current.isPaused()) {
@@ -401,8 +424,22 @@ export function CollaborationPanel({
         if (roomIdRef.current === originalRoom) setError(value instanceof Error ? value.message : "Checkpoint recovery remains unconfirmed.");
       } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
     },
-    resumeSharing = () => {
-      if (receiptBusy || conflict.current || resumeProof.current || !updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt)) return;
+    resumeSharing = async () => {
+      if (receiptBusy || conflict.current || resumeProof.current || resumeAcknowledgementStarted.current || !updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt)) return;
+      resumeAcknowledgementStarted.current = true; setReceiptBusy(true);
+      try {
+        for (const entry of updateLedger.current.snapshot()) {
+          const acknowledgedKey = `${roomId}:${entry.id}`;
+          if (acknowledgedIntents.current.has(acknowledgedKey)) continue;
+          const expected = entry.digest || (entry.update && Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(entry.update))), value => value.toString(16).padStart(2, "0")).join(""));
+          if (!expected) throw new Error("Original update digest is unavailable.");
+          await acknowledgeCollaborationUpdate(roomId, entry.id, expected);
+          acknowledgedIntents.current.add(acknowledgedKey);
+        }
+      } catch (value) {
+        setReceiptBusy(false); setError(value instanceof Error ? value.message : "Update acknowledgement remains unconfirmed."); return;
+      }
+      resumeAcknowledgementStarted.current = false; setReceiptBusy(false);
       // Retain the original ledger until the new connection is actually ready.
       // It then performs the normal local/shared comparison before publishing.
       resumeProof.current = { updates: receiptResults, checkpoint: checkpointReceipt };
@@ -574,7 +611,7 @@ export function CollaborationPanel({
         {checkpointPending && <div>{checkpointReceipt ? checkpointReceipt.status === "confirmed" ? "The original checkpoint is confirmed." : checkpointReceipt.status === "workspace-confirmed-room-unknown" ? "Workspace checkpoint is confirmed; collaboration room completion remains unknown." : checkpointReceipt.status === "mismatch" ? "The checkpoint receipt does not match." : "The checkpoint remains unknown." : "The checkpoint remains unconfirmed."}</div>}
         {checkpointReceipt?.status === "workspace-confirmed-room-unknown" && !checkpointRecoveryUnconfirmed && <Button onClick={() => { void completeCheckpoint(); }} disabled={receiptBusy}>Complete original checkpoint</Button>}
         {checkpointRecoveryUnconfirmed && <div>Checkpoint completion is unconfirmed; check its original status before taking further action.</div>}
-        {!conflictFiles && updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt) && <Button onClick={resumeSharing} disabled={receiptBusy}>Reconnect after confirmation</Button>}
+        {!conflictFiles && updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt) && <Button onClick={() => { void resumeSharing(); }} disabled={receiptBusy || resumeAcknowledgementStarted.current}>Reconnect after confirmation</Button>}
       </div>}
       {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">
@@ -588,7 +625,7 @@ export function CollaborationPanel({
       </div>}
       {error && <div className="collab-error">{error}</div>}
       <div className="honest-boundary">
-        Text updates are CRDT merged. Presence is ephemeral. Disconnected rooms
+        Text updates are CRDT merged. Earlier clients may have unrecorded operations. Presence is ephemeral. Disconnected rooms
         retry after 1.5 seconds and revalidate durable access first. Terminal
         input remains separately permissioned and off by default.
       </div>

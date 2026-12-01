@@ -125,6 +125,43 @@ test("an update receipt remains queryable by original identity after a lost resp
   doc.destroy();
 });
 
+test("a write-ahead update identity survives a service reopen without implying dispatch", async t => {
+  const { base, collaborationFile, workspaceStore } = await fixture(t);
+  const created = await request(base, 'owner-a', '/runtime/collaboration/rooms', { projectId: 'shared-project' });
+  const peer = await connect(base, 'owner-a', created.value.roomId); t.after(() => peer.websocket.close());
+  const ready = await peer.inbox(value => value.type === 'ready'), doc = new Y.Doc(); Y.applyUpdate(doc, Buffer.from(ready.update, 'base64'));
+  let update; doc.once('update', value => { update = value; }); doc.getText('file:src/main.ts').insert(0, 'pending ');
+  const operationId = randomUUID(), updateSha256 = createHash('sha256').update(update).digest('hex'), path = `/runtime/collaboration/rooms/${created.value.roomId}/update-intents`;
+  const prepared = await request(base, 'owner-a', path, { operationId, updateSha256 }); assert.equal(prepared.response.status, 201);
+  const recovered = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers['x-owner'] || null });
+  const server = createServer((request, response) => recovered.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`, listed = await request(origin, 'owner-a', path, undefined, 'GET');
+  assert.deepEqual(listed.value.operations.map(value => ({ operationId: value.operationId, status: value.status, updateSha256: value.updateSha256 })), [{ operationId, status: 'unknown', updateSha256 }]);
+  const lookup = await request(origin, 'owner-a', `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`, undefined, 'GET'); assert.equal(lookup.value.status, 'unknown');
+  peer.websocket.send(JSON.stringify({ type: 'update', operationId, update: Buffer.from(update).toString('base64') }));
+  const ack = await peer.inbox(value => value.type === 'ack' || value.type === 'error'); assert.equal(ack.type, 'ack'); assert.equal(ack.operationId, operationId);
+  const completed = await request(origin, 'owner-a', `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`, undefined, 'GET'); assert.equal(completed.value.status, 'confirmed'); assert.equal(completed.value.updateSha256, updateSha256);
+  const awaitingReceipt = await request(origin, 'owner-a', path, undefined, 'GET'); assert.equal(awaitingReceipt.value.operations.length, 1);
+  peer.websocket.send(JSON.stringify({ type: 'ack-receipt', operationId }));
+  const received = await peer.inbox(value => value.type === 'receipt-ack' || value.type === 'error'); assert.equal(received.type, 'receipt-ack'); assert.equal(received.operationId, operationId);
+  const reconciled = await request(origin, 'owner-a', path, undefined, 'GET'); assert.deepEqual(reconciled.value.operations, []); assert.equal(reconciled.value.completeForLegacyOperations, false);
+  doc.destroy();
+});
+
+test("a dispatched update cannot replace its original write-ahead digest", async t => {
+  const { base } = await fixture(t), created = await request(base, 'owner-a', '/runtime/collaboration/rooms', { projectId: 'shared-project' });
+  const peer = await connect(base, 'owner-a', created.value.roomId); t.after(() => peer.websocket.close());
+  const ready = await peer.inbox(value => value.type === 'ready'), doc = new Y.Doc(); Y.applyUpdate(doc, Buffer.from(ready.update, 'base64'));
+  let update; doc.once('update', value => { update = value; }); doc.getText('file:src/main.ts').insert(0, 'edited ');
+  const operationId = randomUUID(), path = `/runtime/collaboration/rooms/${created.value.roomId}/update-intents`;
+  assert.equal((await request(base, 'owner-a', path, { operationId, updateSha256: '0'.repeat(64) })).response.status, 201);
+  peer.websocket.send(JSON.stringify({ type: 'update', operationId, update: Buffer.from(update).toString('base64') }));
+  const result = await peer.inbox(value => value.type === 'ack' || value.type === 'error'); assert.equal(result.type, 'error');
+  const lookup = await request(base, 'owner-a', `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`, undefined, 'GET'); assert.equal(lookup.value.status, 'unknown');
+  const retained = await request(base, 'owner-a', path, undefined, 'GET'); assert.equal(retained.value.operations[0].updateSha256, '0'.repeat(64)); doc.destroy();
+});
+
 test("a stale service instance cannot replace a newer durable collaboration document", async t => {
   const { base, collaborationFile, workspaceStore } = await fixture(t);
   const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
