@@ -305,9 +305,13 @@ func nativeFeeGas(fee int64) *big.Int {
 	return new(big.Int).Mul(big.NewInt(fee), new(big.Int).SetUint64(ethnative.TransferGas))
 }
 
+const nativeLogBloomBytes = 256
+
+var emptyNativeLogBloom = "0x" + strings.Repeat("0", 2*nativeLogBloomBytes)
+
 type nativeLogBloom struct {
 	hasher      hash.Hash
-	bits        [256]byte
+	bits        [nativeLogBloomBytes]byte
 	decoded     [32]byte
 	digest      [32]byte
 	lastAddress string
@@ -333,6 +337,12 @@ func (b *nativeLogBloom) add(value string, size int) bool {
 }
 
 func (b *nativeLogBloom) addLogs(logs []chain.EVMLog) error {
+	if len(logs) == 0 {
+		return nil
+	}
+	if b.hasher == nil {
+		b.hasher = sha3.NewLegacyKeccak256()
+	}
 	// Track only the last validated value in each position.
 	for _, log := range logs {
 		if log.Address == "" || log.Address != b.lastAddress {
@@ -356,22 +366,29 @@ func (b *nativeLogBloom) addLogs(logs []chain.EVMLog) error {
 	return nil
 }
 
+func (b *nativeLogBloom) encode() string {
+	if b.hasher == nil {
+		return emptyNativeLogBloom
+	}
+	return "0x" + hex.EncodeToString(b.bits[:])
+}
+
 func nativeBlockLogsBloom(transactions []chain.Transaction) (string, error) {
-	bloom := nativeLogBloom{hasher: sha3.NewLegacyKeccak256()}
+	var bloom nativeLogBloom
 	for i := range transactions {
 		if err := bloom.addLogs(transactions[i].Logs); err != nil {
 			return "", err
 		}
 	}
-	return "0x" + hex.EncodeToString(bloom.bits[:]), nil
+	return bloom.encode(), nil
 }
 
 func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
-	bloom := nativeLogBloom{hasher: sha3.NewLegacyKeccak256()}
+	var bloom nativeLogBloom
 	if err := bloom.addLogs(logs); err != nil {
 		return "", err
 	}
-	return "0x" + hex.EncodeToString(bloom.bits[:]), nil
+	return bloom.encode(), nil
 }
 
 // The projection uses this fixed scale only as a read-only multiplier.
