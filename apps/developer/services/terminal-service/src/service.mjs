@@ -1,4 +1,5 @@
 import { createTerminalLifecycle } from "./lifecycle.mjs";
+import { createTerminalStopReceipts } from "./stop-receipts.mjs";
 import { closeWebSockets, waitForExit } from "../../workspace-agent/src/session-lifecycle.mjs";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm, open } from "node:fs/promises";
@@ -31,6 +32,7 @@ export function createTerminalService(options) {
       setTimeout,
       clearTimeout,
     },
+    stopReceipts = typeof workspaceStore.nativeJournalDatabase === "function" ? createTerminalStopReceipts(workspaceStore.nativeJournalDatabase()) : undefined,
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT }),
     sessions = new Map(), completedStops = new Map(), startingByOwner = new Map(), startingByProject = new Map();
   let pendingStarts = 0;
@@ -58,6 +60,10 @@ export function createTerminalService(options) {
     if (stopMatch && request.method === "DELETE") {
       let state = sessions.get(stopMatch[1]);
       const completed = completedStops.get(stopMatch[1]);
+      let durable;
+      try { durable = !state ? stopReceipts?.find(owner, stopMatch[1]) : undefined; }
+      catch { return json(response, 503, { code: "terminal_stop_receipt_invalid", stopped: false, error: "The original terminal stop receipt is unreadable and remains retained." }); }
+      if (durable) return json(response, 200, { protocolVersion: PROTOCOL, stopped: durable.session, workspaceRevision: durable.revision, durable: true, ...(durable.seal ? { inputSeal: durable.seal } : {}) });
       if (!state && completed?.owner === owner)
         return json(response, 200, { protocolVersion: PROTOCOL, stopped: stopMatch[1], ...(completed.inputSeal ? { inputSeal: completed.inputSeal } : {}) });
       if (!state && containerTerminalBroker?.resumeContainerTerminal && containerTerminalBroker.recoverableTerminals?.(owner).some(value => value.sessionId === stopMatch[1])) {
@@ -381,7 +387,7 @@ export function createTerminalService(options) {
     // node-pty signals the numeric PID directly. Once its exit event has
     // arrived, that PID is no longer evidence of this original process.
     if (!state.processExited) await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
-    let recoveryPayload, syncError, stage = "stop";
+    let recoveryPayload, syncError, savedRevision, stage = "stop";
     try {
       // A reaped SSH/LXD client is not evidence that detached remote writers
       // have stopped. Do not acknowledge or overwrite a partial snapshot.
@@ -409,6 +415,8 @@ export function createTerminalService(options) {
         idempotencyKey: `terminal-${state.sessionId}`,
         payload,
       });
+      if (!Number.isSafeInteger(saved.revision) || saved.revision < 1) throw fault("Terminal snapshot revision is invalid.", "workspace_sync_failed");
+      savedRevision = saved.revision;
       await state.remote?.acknowledgeSnapshot?.();
       send(state.websocket, {
         type: "workspace-synced",
@@ -451,6 +459,7 @@ export function createTerminalService(options) {
       try { state.websocket?.close(1011, "Terminal cleanup failed"); } catch {}
       throw Object.assign(new Error("Terminal cleanup is unconfirmed.", { cause }), { code: "terminal_cleanup_failed" });
     }
+    if (stopReceipts) stopReceipts.record(state.owner, state.projectId, state.sessionId, savedRevision, state.inputSeal?.token);
     sessions.delete(state.sessionId);
     // This bounded receipt exists only in this running service. A missing
     // receipt after restart or eviction remains unknown, never proof of stop.
