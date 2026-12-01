@@ -114,16 +114,13 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		result, err := s.ethereumTransaction(tx, index)
 		return respond(result, err)
 	case "eth_getBlockByNumber", "eth_getBlockByHash":
-		var block chain.Block
-		var full, found bool
-		var err error
-		if method == "eth_getBlockByNumber" {
-			block, full, found, err = s.evmBlockByNumber(params)
-		} else {
-			block, full, found, err = s.evmBlockByHash(params)
-		}
-		if err != nil || !found {
+		lookup, full, err := parseEVMBlockLookup(method, params)
+		if err != nil {
 			return respond(nil, err)
+		}
+		block, found := lookup.block(s.devnet)
+		if !found {
+			return respond(nil, nil)
 		}
 		// Native block production has no EVM gas scheduler. Preserve its history
 		// and reject blocks outside this adapter's fee-equivalent projection
@@ -166,7 +163,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		} else {
 			transactions = evmBlockTransactionHashes(block)
 		}
-		result := evmBlockProjection(block, transactions, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
+		result := evmBlockProjection(block, transactions, len(block.Transactions), ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
 		result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
 		bloom, err := nativeBlockLogsBloom(block.Transactions)
 		if err != nil {

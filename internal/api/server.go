@@ -2003,24 +2003,24 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		return s.evmTransactionByBlockIndex(method, params)
 	case "eth_getBlockTransactionCountByNumber", "eth_getBlockTransactionCountByHash":
 		return s.evmBlockTransactionCount(method, params)
-	case "eth_getBlockByNumber":
-		block, full, found, err := s.evmBlockByNumber(params)
+	case "eth_getBlockByNumber", "eth_getBlockByHash":
+		lookup, full, err := parseEVMBlockLookup(method, params)
 		if err != nil {
 			return nil, err
 		}
+		if !full {
+			block, hashes, found := lookup.transactionHashes(s.devnet)
+			if !found {
+				return nil, nil
+			}
+			count := len(hashes)
+			return evmBlockProjection(block, hashes, count, hexQuantity(uint64(count)*21_000), "0x1c9c380"), nil
+		}
+		block, found := lookup.block(s.devnet)
 		if !found {
 			return nil, nil
 		}
-		return evmBlock(block, full), nil
-	case "eth_getBlockByHash":
-		block, full, found, err := s.evmBlockByHash(params)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			return nil, nil
-		}
-		return evmBlock(block, full), nil
+		return evmBlock(block), nil
 	case "eth_getTransactionByHash":
 		hash, err := rpcTransactionHash(params)
 		if err != nil {
@@ -2295,62 +2295,84 @@ func (s *Server) evmTransactionByBlockIndex(method string, params []any) (any, e
 	return result, nil
 }
 
-func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error) {
+type evmBlockLookup struct {
+	height uint64
+	hash   string
+	latest bool
+}
+
+func parseEVMBlockLookup(method string, params []any) (evmBlockLookup, bool, error) {
+	if method == "eth_getBlockByHash" {
+		const invalidHash = "eth_getBlockByHash requires a 32-byte hash and full-transaction boolean"
+		if len(params) != 2 {
+			return evmBlockLookup{}, false, rpcInvalidParams(invalidHash)
+		}
+		hash, ok := params[0].(string)
+		if !ok || !isCanonicalData(hash, 32) {
+			return evmBlockLookup{}, false, rpcInvalidParams(invalidHash)
+		}
+		full, ok := params[1].(bool)
+		if !ok {
+			return evmBlockLookup{}, false, rpcInvalidParams("eth_getBlockByHash full-transaction parameter must be boolean")
+		}
+		return evmBlockLookup{hash: hash}, full, nil
+	}
+
 	if len(params) != 2 {
-		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByNumber requires a block tag and full-transaction boolean")
+		return evmBlockLookup{}, false, rpcInvalidParams("eth_getBlockByNumber requires a block tag and full-transaction boolean")
 	}
 	full, ok := params[1].(bool)
 	if !ok {
-		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByNumber full-transaction parameter must be boolean")
+		return evmBlockLookup{}, false, rpcInvalidParams("eth_getBlockByNumber full-transaction parameter must be boolean")
 	}
 	tag, ok := params[0].(string)
 	if !ok {
-		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByNumber block tag must be a string")
+		return evmBlockLookup{}, false, rpcInvalidParams("eth_getBlockByNumber block tag must be a string")
 	}
-	var height uint64
 	switch tag {
 	case "latest", "pending":
-		return s.devnet.LatestBlock(), full, true, nil
+		return evmBlockLookup{latest: true}, full, nil
 	case "earliest":
-		height = 0
+		return evmBlockLookup{}, full, nil
 	default:
-		var err error
-		height, err = parseCanonicalQuantity(tag)
+		height, err := parseCanonicalQuantity(tag)
 		if err != nil {
-			return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByNumber requires latest, pending, earliest, or a canonical quantity")
+			return evmBlockLookup{}, false, rpcInvalidParams("eth_getBlockByNumber requires latest, pending, earliest, or a canonical quantity")
 		}
+		return evmBlockLookup{height: height}, full, nil
 	}
-	block, found := s.devnet.BlockByHeight(height)
-	return block, full, found, nil
 }
 
-func (s *Server) evmBlockByHash(params []any) (chain.Block, bool, bool, error) {
-	const invalidHash = "eth_getBlockByHash requires a 32-byte hash and full-transaction boolean"
-	if len(params) != 2 {
-		return chain.Block{}, false, false, rpcInvalidParams(invalidHash)
+func (lookup evmBlockLookup) block(devnet *chain.Devnet) (chain.Block, bool) {
+	switch {
+	case lookup.latest:
+		return devnet.LatestBlock(), true
+	case lookup.hash != "":
+		return devnet.BlockByHash(lookup.hash)
+	default:
+		return devnet.BlockByHeight(lookup.height)
 	}
-	hash, ok := params[0].(string)
-	if !ok || !isCanonicalData(hash, 32) {
-		return chain.Block{}, false, false, rpcInvalidParams(invalidHash)
-	}
-	full, ok := params[1].(bool)
-	if !ok {
-		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByHash full-transaction parameter must be boolean")
-	}
-	block, found := s.devnet.BlockByHash(hash)
-	return block, full, found, nil
 }
 
-func evmBlock(block chain.Block, full bool) map[string]any {
-	gasUsed := hexQuantity(uint64(len(block.Transactions)) * 21_000)
-	if !full {
-		return evmBlockProjection(block, evmBlockTransactionHashes(block), gasUsed, "0x1c9c380")
+func (lookup evmBlockLookup) transactionHashes(devnet *chain.Devnet) (chain.Block, []string, bool) {
+	switch {
+	case lookup.latest:
+		block, hashes := devnet.LatestBlockTransactionHashes()
+		return block, hashes, true
+	case lookup.hash != "":
+		return devnet.BlockTransactionHashesByHash(lookup.hash)
+	default:
+		return devnet.BlockTransactionHashesByHeight(lookup.height)
 	}
-	transactions := make([]evmTransactionResponse, len(block.Transactions))
+}
+
+func evmBlock(block chain.Block) map[string]any {
+	count := len(block.Transactions)
+	transactions := make([]evmTransactionResponse, count)
 	for i := range block.Transactions {
 		transactions[i] = evmTx(block.Transactions[i])
 	}
-	return evmBlockProjection(block, transactions, gasUsed, "0x1c9c380")
+	return evmBlockProjection(block, transactions, count, hexQuantity(uint64(count)*21_000), "0x1c9c380")
 }
 
 func evmBlockTransactionHashes(block chain.Block) []string {
@@ -2363,14 +2385,14 @@ func evmBlockTransactionHashes(block chain.Block) []string {
 
 const evmZeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000"
 
-func evmBlockProjection(block chain.Block, transactions any, gasUsed, gasLimit string) map[string]any {
+func evmBlockProjection(block chain.Block, transactions any, transactionCount int, gasUsed, gasLimit string) map[string]any {
 	return map[string]any{
 		"number": hexQuantity(block.Height), "hash": evmHash(block.Hash), "parentHash": evmHash(block.ParentHash),
 		"timestamp": hexQuantity(uint64(block.Time.Unix())), "transactions": transactions,
 		"transactionsRoot": evmZeroHash, "stateRoot": evmZeroHash,
 		"receiptsRoot": evmZeroHash, "miner": "0x0000000000000000000000000000000000000000",
 		"gasUsed": gasUsed, "gasLimit": gasLimit,
-		"transactionCount": len(block.Transactions),
+		"transactionCount": transactionCount,
 	}
 }
 

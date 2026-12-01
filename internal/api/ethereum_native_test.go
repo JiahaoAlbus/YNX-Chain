@@ -254,6 +254,51 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 	}
 }
 
+func TestLegacyEVMHashOnlyBlockMatchesFullBlock(t *testing.T) {
+	d, block := nativeProjectionFixture(t, 3)
+	if err := d.SetEthereumNativeTransfers(false); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	for _, request := range []struct {
+		method, identifier string
+		count              int
+	}{
+		{"eth_getBlockByNumber", "latest", len(block.Transactions)},
+		{"eth_getBlockByNumber", "pending", len(block.Transactions)},
+		{"eth_getBlockByNumber", hexQuantity(block.Height), len(block.Transactions)},
+		{"eth_getBlockByHash", evmHash(block.Hash), len(block.Transactions)},
+		{"eth_getBlockByNumber", "earliest", 0},
+	} {
+		query := func(full bool) map[string]any {
+			t.Helper()
+			var response map[string]any
+			doRPC(t, server.URL, request.method, []any{request.identifier, full}, &response)
+			result, ok := response["result"].(map[string]any)
+			if response["error"] != nil || !ok {
+				t.Fatalf("%s %s: unexpected response %v", request.method, request.identifier, response)
+			}
+			return result
+		}
+		full, short := query(true), query(false)
+		rows := full["transactions"].([]any)
+		want := make([]any, len(rows))
+		for i, row := range rows {
+			want[i] = row.(map[string]any)["hash"]
+		}
+		if len(want) != request.count || !reflect.DeepEqual(short["transactions"], want) {
+			t.Fatalf("%s %s: unexpected transaction hashes %v", request.method, request.identifier, short)
+		}
+		delete(full, "transactions")
+		delete(short, "transactions")
+		if !reflect.DeepEqual(full, short) {
+			t.Fatalf("%s %s: block metadata changed: %v / %v", request.method, request.identifier, full, short)
+		}
+	}
+}
+
 func TestNativeBlockFeeGasMatchesPerTransactionSum(t *testing.T) {
 	for _, fees := range [][]int64{
 		nil, {0}, {1, 0, 1}, {1200}, {1201},

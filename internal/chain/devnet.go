@@ -667,6 +667,46 @@ func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 	return cloneReadBlock(block), found
 }
 
+// LatestBlockTransactionHashes returns the tip metadata and ordered hashes from
+// one ledger view, without copying transaction details.
+func (d *Devnet) LatestBlockTransactionHashes() (Block, []string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return blockWithTransactionHashes(d.blocks[len(d.blocks)-1])
+}
+
+// BlockTransactionHashesByHeight reads block metadata and ordered hashes.
+func (d *Devnet) BlockTransactionHashesByHeight(height uint64) (Block, []string, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if height >= uint64(len(d.blocks)) {
+		return Block{}, nil, false
+	}
+	block, hashes := blockWithTransactionHashes(d.blocks[height])
+	return block, hashes, true
+}
+
+// BlockTransactionHashesByHash reads block metadata and ordered hashes.
+func (d *Devnet) BlockTransactionHashesByHash(hash string) (Block, []string, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	block, found := d.blockByHashLocked(hash)
+	if !found {
+		return Block{}, nil, false
+	}
+	block, hashes := blockWithTransactionHashes(block)
+	return block, hashes, true
+}
+
+func blockWithTransactionHashes(block Block) (Block, []string) {
+	hashes := make([]string, len(block.Transactions))
+	for i := range block.Transactions {
+		hashes[i] = block.Transactions[i].Hash
+	}
+	block.Transactions = nil
+	return block, hashes
+}
+
 // LatestBlockTransactionCount returns the transaction count of the current tip.
 func (d *Devnet) LatestBlockTransactionCount() uint64 {
 	d.mu.RLock()
