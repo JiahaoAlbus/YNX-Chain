@@ -17,6 +17,19 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // A pipe may fail asynchronously after write() returns. Keep the original
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
+// A malformed RPC must not silently become a different valid project path or
+// terminal input. Streaming decoding still admits split multibyte characters.
+export function observeDebugRpcInput(stream, receive, fail) {
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let failed = false;
+  const decode = (bytes, options) => {
+    if (failed) return;
+    try { const text = utf8.decode(bytes, options); if (text) receive(text); }
+    catch (error) { failed = true; fail(Error('Invalid UTF-8 in debug RPC.', { cause: error })); }
+  };
+  stream.on('data', bytes => decode(bytes, { stream: true }));
+  stream.once('end', () => decode());
+}
 export function observeDebugAdapterOutput(stream, decode, fail) {
   let ended = false, failed = false;
   const report = error => { if (!failed) { failed = true; fail(error); } };
@@ -358,7 +371,7 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
     return { command, flags: args.slice(0, index), debugpy, args: tail, cwd, env: environment(env, request.options?.env) };
   }
   const server = createServer(socket => {
-    sockets.add(socket); socket.setEncoding('utf8'); let session, opening = false, buffer = '', expired = false, failed = false, stopRequested = false;
+    sockets.add(socket); let session, opening = false, buffer = '', expired = false, failed = false, stopRequested = false;
     const handshake = setTimeout(() => { expired = true; socket.destroy(); }, 5000);
     const send = message => { if (!socket.destroyed && !socket.writableEnded) { if (socket.writableLength > MAX_FRAME) socket.destroy(); else socket.write(JSON.stringify(message) + '\n'); } };
     const fail = error => { if (failed) return; failed = true; void finishPythonDebugFailure(error, session ? () => session.stop() : undefined, send, () => socket.end()).catch(reportCleanup); };
@@ -487,14 +500,14 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
       if (!session) { if (message.op !== 'start') throw Error('Debug handshake required'); try { await preparations.track(start(message)); } catch (error) { if (stopRequested && error?.code === 'YNX_DEBUG_CANCELLED_BEFORE_SPAWN') { send({ kind: 'stop-result' }); socket.end(); return; } throw error; } }
       else await session.receive(message);
     }, () => failed || stopped || socket.destroyed || socket.writableEnded, fail);
-    socket.on('data', chunk => {
-      buffer += chunk.toString('utf8'); if (Buffer.byteLength(buffer) > MAX_FRAME) { fail(Error('Debug RPC exceeded size bound')); return; }
+    observeDebugRpcInput(socket, chunk => {
+      buffer += chunk; if (Buffer.byteLength(buffer) > MAX_FRAME) { fail(Error('Debug RPC exceeded size bound')); return; }
       for (let index; (index = buffer.indexOf('\n')) >= 0;) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
         try { if (JSON.parse(line)?.op === 'stop') stopRequested = true; } catch {}
         enqueue(line);
       }
-    });
+    }, fail);
     socket.on('error', () => {});
     socket.once('close', () => { clearTimeout(handshake); sockets.delete(socket); session?.stop().catch(reportCleanup); });
   });

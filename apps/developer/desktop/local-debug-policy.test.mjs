@@ -11,6 +11,43 @@ import * as supervisor from './local-debug-session.mjs';
 import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
+test('debug RPC preserves split Unicode and rejects malformed input without dispatching it', async () => {
+ const input = new PassThrough(), received = [], failures = [];
+ supervisor.observeDebugRpcInput(input, text => received.push(text), error => failures.push(error));
+ const bytes = Buffer.from('{"path":"项目/调试.py"}\n');
+ for (const byte of bytes) input.write(Buffer.from([byte]));
+ assert.equal(received.join(''), '{"path":"项目/调试.py"}\n');
+ const before = received.join('');
+ input.write(Buffer.from([0xff]));
+ input.write(Buffer.from('{"op":"stop"}\n'));
+ input.end(); await once(input, 'end');
+ assert.equal(received.join(''), before);
+ assert.equal(failures.length, 1); assert.match(failures[0].message, /Invalid UTF-8/);
+ const truncated = new PassThrough(), errors = [];
+ supervisor.observeDebugRpcInput(truncated, () => assert.fail('partial character must not be dispatched'), error => errors.push(error));
+ truncated.end(Buffer.from([0xe9, 0xa1])); await once(truncated, 'end');
+ assert.equal(errors.length, 1); assert.match(errors[0].message, /Invalid UTF-8/);
+});
+test('debug RPC socket does not dispatch a path containing invalid UTF-8', {timeout:3000}, async () => {
+ const dispatched = [], errors = [];
+ const server = createServer(socket => {
+  let buffer = '';
+  const enqueue = supervisor.createDebugRpcQueue(message => dispatched.push(message), () => socket.destroyed, error => { errors.push(error); socket.end(); });
+  supervisor.observeDebugRpcInput(socket, text => {
+   buffer += text;
+   for (let end; (end = buffer.indexOf('\n')) >= 0;) { enqueue(buffer.slice(0,end)); buffer = buffer.slice(end+1); }
+  }, error => { errors.push(error); socket.end(); });
+ });
+ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+ const client = createConnection(server.address().port, '127.0.0.1');
+ try {
+  await once(client, 'connect');
+  client.write(Buffer.concat([Buffer.from('{"path":"'), Buffer.from([0xff]), Buffer.from('.py"}\n')]));
+  await once(client, 'end');
+  assert.deepEqual(dispatched, []); assert.equal(errors.length, 1); assert.match(errors[0].message, /Invalid UTF-8/);
+ } finally { client.destroy(); await new Promise(resolve => server.close(resolve)); }
+});
+
 test('JavaScript output failure reaches the original client before transport closes', {timeout:3000},async()=>{
  const server=createServer(socket=>notifyJsDebugOutputFailure(socket));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const client=createConnection(server.address().port,'127.0.0.1');let output='';client.setEncoding('utf8');client.on('data',data=>output+=data);
