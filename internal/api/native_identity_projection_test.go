@@ -25,10 +25,11 @@ func TestNativeIdentityProjectionPreservesAccountsAndSeparatesSystems(t *testing
 	if got, system := projectNativeEVMIdentity(invalidAddress); !system || got == invalidAddress {
 		t.Fatal("invalid hex identity must use the system projection")
 	}
+	const wantFaucet = "0x1199a4d2de49f3bb37ecccb9a7af0011e857b144"
 	faucet, faucetIsSystem := projectNativeEVMIdentity("ynx_faucet")
 	faucetWithSpace, _ := projectNativeEVMIdentity("ynx_faucet ")
 	rewards, _ := projectNativeEVMIdentity("ynx_rewards")
-	if !faucetIsSystem || !accountaddress.IsCanonical(faucet) || faucet == faucetWithSpace || faucet == rewards {
+	if !faucetIsSystem || faucet != wantFaucet || faucet == faucetWithSpace || faucet == rewards {
 		t.Fatal("system identity domain is not exact or distinct")
 	}
 	tx := chain.Transaction{From: "ynx_faucet", To: alias}

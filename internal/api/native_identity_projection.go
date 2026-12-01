@@ -11,18 +11,27 @@ import (
 
 const nativeIdentityProjectionVersion = "ynx-native-identity-projection-v1"
 
+var nativeFaucetDisplayAddress = nativeSystemDisplayAddress(chain.FaucetAddress)
+
 // projectNativeEVMIdentity preserves real account payloads. Native system identifiers
 // have no Ethereum signing key; their stable domain-separated digest is a
 // display-only address, never an account alias accepted by the ledger.
 func projectNativeEVMIdentity(identity string) (address string, system bool) {
+	if identity == chain.FaucetAddress {
+		return nativeFaucetDisplayAddress, true
+	}
 	if accountaddress.IsCanonical(identity) {
 		return identity, false
 	}
 	if address, err := accountaddress.Normalize(identity); err == nil {
 		return address, false
 	}
+	return nativeSystemDisplayAddress(identity), true
+}
+
+func nativeSystemDisplayAddress(identity string) string {
 	digest := sha256.Sum256([]byte("YNX_NATIVE_IDENTITY_PROJECTION_V1\x00" + identity))
-	return "0x" + hex.EncodeToString(digest[12:]), true
+	return "0x" + hex.EncodeToString(digest[12:])
 }
 
 func projectNativeEVMRecipient(identity string) (address any, system bool) {
