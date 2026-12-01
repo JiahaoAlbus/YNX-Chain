@@ -126,16 +126,36 @@ test("native relaunch restores the same project and edits with a completely empt
   assert.deepEqual(secondLaunch.loadProject(), snapshot());
 });
 
-test("same-origin reload keeps acknowledged newer edits while another project's cache cannot replace the native identity", async () => {
-  const stored = snapshot();
+test("same-origin reload keeps acknowledged newer edits and retains an unrelated cache conflict", async () => {
+  const stored = snapshot(); let disk = stored;
   globalThis.localStorage = browserStorage();
-  globalThis.window = { ynxDesktopWorkspace: { initialProject: stored, saveProject: async () => {} } };
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: stored, saveProject: async value => { disk = structuredClone(value); } } };
   const workspace = await loadModule();
   const edited = { ...stored, revision: 8, files: { ...stored.files, "draft.txt": "offline edit" } };
   await workspace.saveProject(edited);
   assert.deepEqual(workspace.loadProject(), edited);
-  localStorage.setItem("ynx-code-project-v1", JSON.stringify({ ...edited, id: "unrelated-port-cache", revision: 100 }));
-  assert.deepEqual(workspace.loadProject(), stored);
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: disk, saveProject: async value => { disk = structuredClone(value); } } };
+  const reloaded = await loadModule();
+  assert.equal(reloaded.workspaceRecoveryProblem(), null); assert.deepEqual(reloaded.loadProject(), edited);
+  const unrelated = JSON.stringify({ ...edited, id: "unrelated-port-cache", revision: 100 });
+  localStorage.setItem("ynx-code-project-v1", unrelated);
+  assert.deepEqual(reloaded.workspaceRecoveryProblem(), { kind: 'conflict', raw: unrelated });
+  assert.throws(() => reloaded.loadProject(), /conflict/i);
+  assert.equal(localStorage.getItem('ynx-code-project-v1'), unrelated); assert.deepEqual(disk, edited);
+});
+
+test('divergent snapshots at different revisions require recovery without writing either', async () => {
+  const native = snapshot();
+  for (const revision of [native.revision - 1, native.revision + 1]) {
+    const browser = { ...native, revision, files: { ...native.files, 'src/proof.cpp': `branch at ${revision}` } }, raw = JSON.stringify(browser);
+    let writes = 0; globalThis.localStorage = browserStorage(); localStorage.setItem('ynx-code-project-v1', raw);
+    globalThis.window = { ynxDesktopWorkspace: { initialProject: native, saveProject: async () => { writes++; } } };
+    const workspace = await loadModule();
+    assert.deepEqual(workspace.workspaceRecoveryProblem(), { kind: 'conflict', raw });
+    assert.throws(() => workspace.loadProject(), /conflict/i);
+    await assert.rejects(workspace.saveProject(browser), /recovery/i);
+    assert.equal(writes, 0); assert.equal(localStorage.getItem('ynx-code-project-v1'), raw);
+  }
 });
 
 test('divergent native and browser snapshots at the same revision remain untouched', async () => {

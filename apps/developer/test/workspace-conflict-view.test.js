@@ -16,7 +16,7 @@ test('conflicting workspace copies can be inspected without choosing or writing 
     const requireMock = name => {
       if (name === 'react') return { useState: value => [typeof value === 'function' ? value() : value, () => {}] };
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
-      if (name === '../state/workspace') return { workspaceRecoveryProblem: () => ({ kind: 'conflict', raw }), restoreProject: value => value, backupRecoveryAndStartNew: () => { throw Error('unexpected write'); } };
+      if (name === '../state/workspace') return { workspaceRecoveryProblem: () => ({ kind: 'conflict', raw }), nativeRecoverySnapshot: () => native, restoreProject: value => value, backupRecoveryAndStartNew: () => { throw Error('unexpected write'); } };
       throw Error(`Unexpected import ${name}`);
     };
     runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: path })(requireMock, module, module.exports);

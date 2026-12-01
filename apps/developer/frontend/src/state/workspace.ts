@@ -8,8 +8,15 @@ type DesktopWorkspace = {
 declare global { interface Window { ynxDesktopWorkspace?: DesktopWorkspace; __ynxFlushWorkspace?: () => Promise<void> } }
 const KEY="ynx-code-project-v1";
 export type WorkspaceRecoveryProblem = { kind: "invalid" | "conflict"; raw: string } | { kind: "unreadable"; raw: null };
-function sameRevisionConflict(native: ProjectState | null, local: ProjectState | null): boolean {
-  if (!native || !local || native.id !== local.id || native.revision !== local.revision) return false;
+let lastNativeAcknowledgement: { host: DesktopWorkspace; snapshot: ProjectState } | undefined;
+export function nativeRecoverySnapshot(): ProjectState | null {
+  const host = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
+  if (!host) return null;
+  return restoreProject(lastNativeAcknowledgement?.host === host ? lastNativeAcknowledgement.snapshot : host.initialProject);
+}
+function workspaceCopiesConflict(native: ProjectState | null, local: ProjectState | null): boolean {
+  if (!native || !local) return false;
+  if (native.id !== local.id) return true;
   const content = (value: ProjectState) => JSON.stringify({ name: value.name, folders: [...value.folders].sort(), files: Object.keys(value.files).sort().map(path => [path, value.files[path]]) });
   return content(native) !== content(local);
 }
@@ -36,8 +43,7 @@ export function workspaceRecoveryProblem(): WorkspaceRecoveryProblem | null {
   try {
     const local = restoreProject(JSON.parse(raw));
     if (local) {
-      const native = typeof window !== "undefined" ? restoreProject(window.ynxDesktopWorkspace?.initialProject) : null;
-      return sameRevisionConflict(native, local) ? { kind: "conflict", raw } : null;
+      return workspaceCopiesConflict(nativeRecoverySnapshot(), local) ? { kind: "conflict", raw } : null;
     }
   } catch { /* Preserve the original bytes for recovery. */ }
   return { kind: "invalid", raw };
@@ -74,11 +80,10 @@ export function restoreProject(value: unknown): ProjectState | null {
     remoteRevision: Number.isSafeInteger(project.remoteRevision) && Number(project.remoteRevision) >= 0 ? Number(project.remoteRevision) : 0 };
 }
 export function loadProject(): ProjectState {
-  const native = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
-  const restored = restoreProject(native?.initialProject);
+  const restored = nativeRecoverySnapshot();
   let local: ProjectState | null = null;
   try { local = restoreProject(JSON.parse(localStorage.getItem(KEY) || "null")); } catch { /* Recover from the app snapshot when browser storage is unavailable. */ }
-  if (sameRevisionConflict(restored, local)) throw new Error("Workspace recovery conflict: both snapshots are retained.");
+  if (workspaceCopiesConflict(restored, local)) throw new Error("Workspace recovery conflict: both snapshots are retained.");
   if (restored) return local?.id === restored.id && local.revision >= restored.revision ? local : restored;
   return local || initial;
 }
@@ -90,7 +95,10 @@ export function saveProject(project: ProjectState): Promise<void> {
     if (workspaceRecoveryProblem()) throw new Error("Saved workspace data needs recovery before it can be replaced.");
     const native = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
     // Native acknowledgement is required before the UI reports a durable save.
-    if (native) await native.saveProject(snapshot);
+    if (native) {
+      await native.saveProject(snapshot);
+      lastNativeAcknowledgement = { host: native, snapshot };
+    }
     try { localStorage.setItem(KEY, JSON.stringify(snapshot)); } catch (error) { if (!native) throw error; }
     void identityActivity.savedTrustedEdit().catch(() => {});
   });
