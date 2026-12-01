@@ -33,12 +33,15 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
-export async function acknowledgeJsDebugResult(entry,socket) {
+export async function acknowledgeJsDebugResult(entry,socket,timeoutMs=5000) {
   entry.resultReceiptPending=true;
-  await new Promise((resolve,reject)=>{
-    if(socket.destroyed||socket.writableEnded)return reject(Error('Original JavaScript result receipt was lost'));
-    socket.write(JSON.stringify({kind:'result-received',launchId:entry.id})+'\n',error=>error?reject(error):resolve());
-  });
+  let timer;
+  try {
+    await Promise.race([new Promise((resolve,reject)=>{
+      if(socket.destroyed||socket.writableEnded)return reject(Error('Original JavaScript result receipt was lost'));
+      socket.write(JSON.stringify({kind:'result-received',launchId:entry.id})+'\n',error=>error?reject(error):resolve());
+    }),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original JavaScript result receipt is unconfirmed')),timeoutMs);})]);
+  } finally {clearTimeout(timer);}
   entry.resultReceiptPending=false;
 }
 // Shutdown must observe requests already in flight. A timeout

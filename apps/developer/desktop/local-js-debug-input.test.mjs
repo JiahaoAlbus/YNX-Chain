@@ -104,6 +104,13 @@ test('JavaScript result acknowledgement remains pending until its original write
  const closed=new Writable({write(_chunk,_encoding,callback){callback();}});closed.destroy();const unresolved={id:'unconfirmed'};
  await assert.rejects(acknowledgeJsDebugResult(unresolved,closed),/receipt was lost/);assert.equal(unresolved.resultReceiptPending,true);
 });
+test('a stalled result acknowledgement remains unconfirmed after timeout and late completion',async()=>{
+ let release,released=false;const stream=new Writable({write(_chunk,_encoding,callback){release=()=>{if(!released){released=true;callback();}};}}),entry={id:'stalled'};
+ const original=acknowledgeJsDebugResult(entry,stream,20).then(()=>null,error=>error);
+ const outcome=await Promise.race([original,new Promise(resolve=>setTimeout(()=>resolve('still-pending'),100))]);
+ try{assert.notEqual(outcome,'still-pending');assert.match(outcome.message,/receipt.*unconfirmed/i);assert.equal(entry.resultReceiptPending,true);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(entry.resultReceiptPending,true);}
+ finally{release?.();stream.destroy();}
+});
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;
  const pending=withJsPreparationIdentity(id,launches,retired,preparing,async()=>{await new Promise(resolve=>finish=resolve);throw Error('preflight disconnected');});
