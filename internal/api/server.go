@@ -2321,14 +2321,19 @@ func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error)
 }
 
 func (s *Server) evmBlockByHash(params []any) (chain.Block, bool, bool, error) {
-	if len(params) != 2 || !isCanonicalData(fmt.Sprint(params[0]), 32) {
-		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByHash requires a 32-byte hash and full-transaction boolean")
+	const invalidHash = "eth_getBlockByHash requires a 32-byte hash and full-transaction boolean"
+	if len(params) != 2 {
+		return chain.Block{}, false, false, rpcInvalidParams(invalidHash)
+	}
+	hash, ok := params[0].(string)
+	if !ok || !isCanonicalData(hash, 32) {
+		return chain.Block{}, false, false, rpcInvalidParams(invalidHash)
 	}
 	full, ok := params[1].(bool)
 	if !ok {
 		return chain.Block{}, false, false, rpcInvalidParams("eth_getBlockByHash full-transaction parameter must be boolean")
 	}
-	block, found := s.devnet.BlockByHash(fmt.Sprint(params[0]))
+	block, found := s.devnet.BlockByHash(hash)
 	return block, full, found, nil
 }
 
