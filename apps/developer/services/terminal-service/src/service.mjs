@@ -59,7 +59,7 @@ export function createTerminalService(options) {
       let state = sessions.get(stopMatch[1]);
       const completed = completedStops.get(stopMatch[1]);
       if (!state && completed?.owner === owner)
-        return json(response, 200, { protocolVersion: PROTOCOL, stopped: stopMatch[1] });
+        return json(response, 200, { protocolVersion: PROTOCOL, stopped: stopMatch[1], ...(completed.inputSeal ? { inputSeal: completed.inputSeal } : {}) });
       if (!state && containerTerminalBroker?.resumeContainerTerminal && containerTerminalBroker.recoverableTerminals?.(owner).some(value => value.sessionId === stopMatch[1])) {
         let workspace;
         try {
@@ -89,6 +89,7 @@ export function createTerminalService(options) {
       return json(response, 200, {
         protocolVersion: PROTOCOL,
         stopped: stopMatch[1],
+        ...(state.inputSeal ? { inputSeal: state.inputSeal.token } : {}),
       });
     }
     return json(response, 405, {
@@ -281,6 +282,7 @@ export function createTerminalService(options) {
       sessionId: state.sessionId,
       reconnected,
       inputReceipts: true,
+      inputSealed: Boolean(state.inputSeal),
       cwd: "/workspace",
       sandbox: state.remote?.launch.sandbox || {
         kind: sandbox.kind,
@@ -324,7 +326,14 @@ export function createTerminalService(options) {
         code: "invalid_terminal_message",
         message: "Terminal messages must be JSON objects.",
       });
+    if (value.type === "seal-input" && Object.keys(value).length === 1) {
+      if (state.inputSeal && state.inputSeal.websocket !== websocket)
+        return send(websocket, { type: "error", code: "terminal_input_sealed", message: "The original terminal input is already sealed by another connection." });
+      state.inputSeal ||= { token: randomUUID(), websocket };
+      return send(websocket, { type: "input-sealed", sessionId: state.sessionId, inputSeal: state.inputSeal.token });
+    }
     if (value.type === "input" && typeof value.data === "string" && Buffer.byteLength(value.data) <= MAX_INPUT && (value.inputId === undefined || Number.isSafeInteger(value.inputId) && value.inputId > 0)) {
+      if (state.inputSeal) return send(websocket, { type: "error", code: "terminal_input_sealed", message: "Terminal input is sealed for stopping." });
       try { state.terminal.write(value.data); }
       catch {
         return send(state.websocket, { type: "error", code: "terminal_input_unknown", message: "Terminal input could not be confirmed. Inspect the original session before sending it again." });
@@ -432,7 +441,7 @@ export function createTerminalService(options) {
     sessions.delete(state.sessionId);
     // This bounded receipt exists only in this running service. A missing
     // receipt after restart or eviction remains unknown, never proof of stop.
-    completedStops.set(state.sessionId, { owner: state.owner });
+    completedStops.set(state.sessionId, { owner: state.owner, ...(state.inputSeal ? { inputSeal: state.inputSeal.token } : {}) });
     if (completedStops.size > 256) completedStops.delete(completedStops.keys().next().value);
     emitExit();
   }
