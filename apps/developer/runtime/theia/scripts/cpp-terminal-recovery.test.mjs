@@ -373,3 +373,10 @@ test('real recovered PTY rejects input at journal capacity and can retire its or
   await writeFile(release,'go');await waitFor(()=>view.ended);assert.equal(await readFile(received,'utf8'),'first\nsecond\n');assert.equal(await view.acknowledge(),true);await waitFor(()=>journal.listTerminals().length===0);journal.assertClear();
  }finally{view?.pty.close();if(!owner.exited){owner.cancel();await waitFor(()=>owner.exited);}await owner.shutdown();}
 });
+test('recovered terminal renders error metadata without terminal control sequences',{timeout:5000},async t=>{
+ const base=await mkdtemp('/private/tmp/ynxpty-safe-error-'),socketPath=join(base,'original.sock'),server=createServer();await new Promise((resolve,reject)=>server.listen(socketPath,resolve).once('error',reject));
+ const socket=new EventEmitter();socket.destroyed=false;socket.writableLength=0;socket.setEncoding=()=>socket;socket.write=()=>true;socket.end=()=>{};socket.destroy=()=>{socket.destroyed=true;};let text='';
+ const vscode={env:{language:'en'},EventEmitter:function(){return emitter();},window:{createTerminal({pty}){pty.onDidWrite(value=>text+=value);return{show(){}};}}};const view=createRecoveredTerminal(vscode,{terminalLocation:()=>socketPath},{ipc:base,socketName:'original.sock',request:randomUUID(),token:randomBytes(32).toString('hex')},{connect:()=>socket});
+ t.after(async()=>{view.pty.close();await new Promise(resolve=>server.close(resolve));await rm(base,{recursive:true,force:true});});view.pty.open();socket.emit('connect');socket.emit('data',JSON.stringify({op:'attached',first:0,next:0})+'\n'+JSON.stringify({op:'error',message:'failed\u001b]0;unsafe\u0007\nnext'})+'\n'+JSON.stringify({op:'exit',code:0,signal:null,recoveryError:'exit\u001b[2J\nfailed'})+'\n');
+ assert.match(text,/failed.*unsafe.*next/);assert.match(text,/exit.*failed/);assert.equal(text.includes('\u001b'),false);assert.equal(text.includes('\u0007'),false);assert.equal(view.ended,false);assert.equal(view.canAcknowledge,false);
+});

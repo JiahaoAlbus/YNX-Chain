@@ -5,6 +5,7 @@ const { StringDecoder } = require('node:string_decoder');
 const hasRecoveryFailure = value => !!value && (Object.hasOwn(value, 'recoveryError') || Object.hasOwn(value, 'unknownSignal') ||
   !(Number.isSafeInteger(value.code) && value.code >= 0 && value.code <= 0xffffffff && value.signal === null ||
     value.code === null && typeof value.signal === 'string' && /^SIG[A-Z0-9]+$/.test(value.signal)));
+const safeStatus = value => String(value).slice(0, 2048).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 
 // Attach only to the authenticated original owner. Input is never queued or
 // replayed while the channel is unavailable.
@@ -95,7 +96,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
           if (bytes.toString('base64') !== frame.data || !Number.isSafeInteger(cursor + bytes.length)) { socket.destroy(); return; }
           cursor += bytes.length; write(decoder.write(bytes)); sendNextInput(bytes.length > 0);
         }
-        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; const incomplete = !!pendingHigh; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length || incomplete) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(hasRecoveryFailure(frame) ? '\r\n[Original task recovery is unconfirmed: ' + (frame.recoveryError || 'completion unavailable') + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
+        else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && !ended) { ended = frame; exitSeen = true; const incomplete = !!pendingHigh; pendingHigh = ''; clearTimeout(replayTimer); replayTimer = undefined; if (inputQueue.length || incomplete) { inputQueue.length = 0; inputBytes = inputPending?.bytes || 0; write('\r\n[The remaining terminal input was not sent.]\r\n'); } write(decoder.end()); write(hasRecoveryFailure(frame) ? '\r\n[Original task recovery is unconfirmed: ' + safeStatus(frame.recoveryError || 'completion unavailable') + ']\r\n' : '\r\n[Original C/C++ task ended. Close this terminal after review.]\r\n'); }
         else if (frame?.op === 'exit' && attached && cursor >= replayFirst && cursor >= replayEnd && ended) {
           if (frame.code !== ended.code || frame.signal !== ended.signal || hasRecoveryFailure(frame) !== hasRecoveryFailure(ended) || frame.recoveryError !== ended.recoveryError || frame.unknownSignal !== ended.unknownSignal) {
             retirementUncertain = true; write('\r\n[Original task exit changed; its record is retained for review.]\r\n'); socket.destroy(); return;
@@ -106,7 +107,7 @@ function createRecoveredTerminal(vscode, journal, control, options = {}) {
         else if (frame?.op === 'input-confirmed' && attached && inputPending?.phase === 'confirmation' && frame.sequence === inputPending.sequence) { clearTimeout(inputTimer); inputTimer = undefined; inputBytes -= inputPending.bytes; inputPending = undefined; sendNextInput(); }
         else if (frame?.op === 'input-rejected' && attached && inputPending?.phase === 'accepted' && frame.sequence === inputPending.sequence && frame.reason === 'capacity') { clearTimeout(inputTimer); inputTimer = undefined; inputPending = undefined; inputQueue.length = 0; inputBytes = 0; pendingHigh = ''; inputOverflow = true; write('\r\n[Terminal input history is full; the rejected and queued input was not sent.]\r\n'); }
         else if (frame?.op === 'acknowledged' && ended && ackRequested) { acknowledged = true; settleAck(true); write('\r\n[Original task terminal acknowledged.]\r\n'); socket.end(); }
-        else if (frame?.op === 'error' && attached) { if(frame.controlUnknown===true)markInputUnknown();if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + String(frame.message || 'unavailable') + ']\r\n'); }
+        else if (frame?.op === 'error' && attached) { if(frame.controlUnknown===true)markInputUnknown();if(frame.retirementUnknown===true)retirementUncertain=true;write('\r\n[Original terminal recovery: ' + safeStatus(frame.message || 'unavailable') + ']\r\n'); }
         else { socket.destroy(); return; }
       }
       if (Buffer.byteLength(buffer) > 256 * 1024) socket.destroy();
