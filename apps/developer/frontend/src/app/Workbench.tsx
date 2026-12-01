@@ -266,7 +266,7 @@ export function Workbench() {
   useEffect(() => {
     const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit && workspaceKeyRef.current === workspaceKey;
     void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveProject(project), () => {},
-      () => { recordSaveIssue('local', project); setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); }, currentVisit,
+      () => { recordSaveIssue('local', project); setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); }, currentVisit,
       () => recordSaveIssue('local', project));
   }, [project, workspaceKey, workspaceVisit]);
   useLayoutEffect(() => {
@@ -517,7 +517,7 @@ export function Workbench() {
     if (!currentVisit()) return { saved: false, localSaved: false, remoteSaved: false };
     if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
     try { await saveProject(project); }
-    catch { recordSaveIssue('local', project); if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
+    catch { recordSaveIssue('local', project); if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
     if (!currentVisit() || hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked || runtimeStopBlocked || knownTerminalBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(current => dirtyAfterSavedWorkspace(current, currentVisit(), hasPendingEdits(), project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current));
@@ -1169,7 +1169,7 @@ export function Workbench() {
           </button>
         </div>
         {staleSaveIssues.map(issue => <div role="alert" className="save-recovery-status" key={`${issue.projectId}:${issue.kind}`}>
-          {issue.kind === 'local' ? `A local recovery save for ${issue.name} failed. Its edits may not be saved.` : `A remote save for ${issue.name} failed. Review that project's sync state.`}
+          {issue.kind === 'local' ? `A local recovery save for ${issue.name} could not be confirmed. Its edits may not be saved, and later recovery saves may be paused.` : `A remote save for ${issue.name} failed. Review that project's sync state.`}
           <button type="button" onClick={() => setStaleSaveIssues(current => current.filter(value => value.projectId !== issue.projectId || value.kind !== issue.kind))}>Dismiss</button>
         </div>)}
         {saveRecovery?.projectId === project.id && <div role="status" className="save-recovery-status">
