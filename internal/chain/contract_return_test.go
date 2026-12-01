@@ -1720,6 +1720,9 @@ func TestIDEStaticStackConstants(t *testing.T) {
 		{"false-not", "5f60011519", strings.Repeat("f", 64), fmt.Sprintf("%064x", 0)},
 		{"true-add", "60015f15600101", fmt.Sprintf("%064x", 2), fmt.Sprintf("%064x", 1)},
 		{"max-push1-not", "60ff8019", strings.Repeat("f", 62) + "00", fmt.Sprintf("%064x", 255)},
+		{"push2-zero", "6100008019", strings.Repeat("f", 64), fmt.Sprintf("%064x", 0)},
+		{"push2-last-shared-word", "6100ff8019", strings.Repeat("f", 62) + "00", fmt.Sprintf("%064x", 255)},
+		{"push2-first-wide-word", "6101008019", strings.Repeat("f", 61) + "eff", fmt.Sprintf("%064x", 256)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

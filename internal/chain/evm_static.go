@@ -791,10 +791,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if vm.pc+size > len(code) {
 				return evmStaticResult{}, errors.New("truncated PUSH data in deployed bytecode")
 			}
-			if vm.allowIDEOpcodes && size == 1 {
-				vm.stack = append(vm.stack, &ideSmallStackWords[code[vm.pc]])
+			immediate := code[vm.pc : vm.pc+size]
+			// Solidity commonly emits PUSH2 for small jump destinations.
+			if vm.allowIDEOpcodes && (size == 1 || size == 2 && immediate[0] == 0) {
+				vm.stack = append(vm.stack, &ideSmallStackWords[immediate[size-1]])
 			} else {
-				vm.stack = append(vm.stack, new(big.Int).SetBytes(code[vm.pc:vm.pc+size]))
+				vm.stack = append(vm.stack, new(big.Int).SetBytes(immediate))
 			}
 			vm.pc += size
 		case op >= 0x80 && op <= 0x8f:
