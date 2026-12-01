@@ -2234,12 +2234,16 @@ func evmBlock(block chain.Block, full bool) map[string]any {
 			transactions = append(transactions, tx.Hash)
 		}
 	}
+	return evmBlockProjection(block, transactions, hexQuantity(uint64(len(block.Transactions))*21_000), "0x1c9c380")
+}
+
+func evmBlockProjection(block chain.Block, transactions []any, gasUsed, gasLimit string) map[string]any {
 	return map[string]any{
 		"number": hexQuantity(block.Height), "hash": evmHash(block.Hash), "parentHash": evmHash(block.ParentHash),
 		"timestamp": hexQuantity(uint64(block.Time.Unix())), "transactions": transactions,
 		"transactionsRoot": "0x" + strings.Repeat("0", 64), "stateRoot": "0x" + strings.Repeat("0", 64),
 		"receiptsRoot": "0x" + strings.Repeat("0", 64), "miner": "0x0000000000000000000000000000000000000000",
-		"gasUsed": hexQuantity(uint64(len(block.Transactions)) * 21_000), "gasLimit": "0x1c9c380",
+		"gasUsed": gasUsed, "gasLimit": gasLimit,
 		"transactionCount": len(block.Transactions),
 	}
 }

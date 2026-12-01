@@ -121,10 +121,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		// Native block production has no EVM gas scheduler. Preserve its history
 		// and reject blocks outside this adapter's fee-equivalent projection
 		// instead of returning gasUsed above gasLimit or inventing a higher cap.
-		gas := new(big.Int)
-		for _, tx := range block.Transactions {
-			gas.Add(gas, nativeFeeGas(tx.Fee))
-		}
+		gas := nativeBlockFeeGas(block.Transactions)
 		if gas.Cmp(new(big.Int).SetUint64(ethnative.MaxGasLimit)) > 0 {
 			return respond(nil, &rpcMethodError{
 				code:    -32004,
@@ -138,8 +135,6 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 				},
 			})
 		}
-		result := evmBlock(block, false)
-		result["gasLimit"] = hexQuantity(ethnative.MaxGasLimit)
 		logs := []chain.EVMLog{}
 		txs := make([]any, 0, len(block.Transactions))
 		var firstPosition map[string]uint64
@@ -168,7 +163,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 				txs = append(txs, tx.Hash)
 			}
 		}
-		result["transactions"], result["gasUsed"] = txs, ethnative.Quantity(gas)
+		result := evmBlockProjection(block, txs, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
 		result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
 		bloom, err := nativeLogsBloom(logs)
 		if err != nil {
@@ -294,6 +289,15 @@ func (s *Server) estimateEthereumNative(params []any) error {
 		}
 	}
 	return nil
+}
+
+func nativeBlockFeeGas(transactions []chain.Transaction) *big.Int {
+	var fee big.Int
+	total := new(big.Int)
+	for _, tx := range transactions {
+		total.Add(total, fee.SetInt64(tx.Fee))
+	}
+	return total.Mul(total, fee.SetUint64(ethnative.TransferGas))
 }
 
 func nativeFeeGas(fee int64) *big.Int {

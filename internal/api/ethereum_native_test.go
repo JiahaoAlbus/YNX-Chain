@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -246,6 +247,24 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 	}
 	if result := query("eth_getBlockByNumber", "0x2", true); result != nil {
 		t.Fatalf("missing block returned %v", result)
+	}
+}
+
+func TestNativeBlockFeeGasMatchesPerTransactionSum(t *testing.T) {
+	for _, fees := range [][]int64{
+		nil, {0}, {1, 0, 1}, {1200}, {1201},
+		{math.MaxInt64, math.MaxInt64}, {math.MinInt64, math.MinInt64},
+		{math.MaxInt64, 2, math.MinInt64},
+	} {
+		var transactions []chain.Transaction
+		want := new(big.Int)
+		for _, fee := range fees {
+			transactions = append(transactions, chain.Transaction{Fee: fee})
+			want.Add(want, nativeFeeGas(fee))
+		}
+		if got := nativeBlockFeeGas(transactions); got.Cmp(want) != 0 {
+			t.Errorf("fees %v: gas = %s, want %s", fees, got, want)
+		}
 	}
 }
 
