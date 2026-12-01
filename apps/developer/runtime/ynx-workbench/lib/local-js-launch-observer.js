@@ -24,6 +24,7 @@ exports.observeLocalJsLaunch = function(environment, launchId, onEnd) {
       for (let end; (end = buffer.indexOf('\n')) >= 0;) {
         const raw = buffer.slice(0, end); buffer = buffer.slice(end + 1);
         let value; try { value = JSON.parse(raw); } catch { return finish({ error: 'Invalid JavaScript observation response' }); }
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return finish({ error: 'Invalid JavaScript observation response' });
         if (value.kind === 'observing' && !acknowledged) {
           acknowledged = true; clearTimeout(timer); resolve({ dispose });
         } else if (value.kind === 'ended' && acknowledged && (value.code === null || Number.isInteger(value.code) && value.code >= 0 && value.code <= 255) && (value.signal == null || typeof value.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(value.signal)) && typeof value.cancelled === 'boolean') {

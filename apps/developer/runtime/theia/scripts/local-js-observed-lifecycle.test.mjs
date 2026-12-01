@@ -31,6 +31,11 @@ test('cancel before late result cannot restart or stop another session; observer
  const b=await f.configure();f.onStart({id:'disconnected',configuration:b});f.observed.get(b.__ynxJsLaunch).destroy();await until(()=>f.stops.length===1);assert.deepEqual(f.stops,['disconnected']);assert.ok(f.messages.some(x=>x.includes('disconnected')));
 }));
 test('prepare expiry or failed start ends Running session and reports failure',()=>fixture(async f=>{const a=await f.configure();f.onStart({id:'not-started',configuration:a});f.observed.get(a.__ynxJsLaunch).end('{"kind":"ended","code":null,"cancelled":true}\n');await until(()=>f.stops.length===1);assert.deepEqual(f.stops,['not-started']);assert.ok(f.messages.some(x=>x.includes('did not complete')));}));
+test('a null observer response retires only the original session and reports the invalid response',()=>fixture(async f=>{
+ const original=await f.configure(),other=await f.configure();f.onStart({id:'invalid-observer',configuration:original});f.onStart({id:'other-observer',configuration:other});
+ f.observed.get(original.__ynxJsLaunch).end('null\n');await until(()=>f.stops.length===1);
+ assert.deepEqual(f.stops,['invalid-observer']);assert.ok(f.messages.some(message=>message.includes('Invalid JavaScript observation response')));assert.ok(!f.cancelled.includes(other.__ynxJsLaunch));
+}));
 test('signal termination and an unknown old-host exit are not presented as successful runs',()=>fixture(async f=>{
  for(const [id,result,expected] of [['signal',{kind:'ended',code:null,signal:'SIGTERM',cancelled:false},'SIGTERM'],['unknown',{kind:'ended',code:null,cancelled:false},'unknown']]){
   const a=await f.configure();f.onStart({id,configuration:a});f.observed.get(a.__ynxJsLaunch).end(JSON.stringify(result)+'\n');
