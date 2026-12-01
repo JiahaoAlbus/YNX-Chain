@@ -1808,18 +1808,22 @@ const (
 )
 
 func (r rpcResponse) MarshalJSON() ([]byte, error) {
+	return json.Marshal(r.wireValue())
+}
+
+func (r rpcResponse) wireValue() any {
 	if r.Error != nil {
-		return json.Marshal(struct {
+		return struct {
 			JSONRPC string `json:"jsonrpc"`
 			ID      any    `json:"id"`
 			Error   any    `json:"error"`
-		}{JSONRPC: r.JSONRPC, ID: r.ID, Error: r.Error})
+		}{JSONRPC: r.JSONRPC, ID: r.ID, Error: r.Error}
 	}
-	return json.Marshal(struct {
+	return struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      any    `json:"id"`
 		Result  any    `json:"result"`
-	}{JSONRPC: r.JSONRPC, ID: r.ID, Result: r.Result})
+	}{JSONRPC: r.JSONRPC, ID: r.ID, Result: r.Result}
 }
 
 func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
@@ -1850,9 +1854,9 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("JSON-RPC batch must contain 1..%d requests", maxRPCBatchSize))
 			return
 		}
-		responses := make([]rpcResponse, 0, len(requests))
-		for _, req := range requests {
-			responses = append(responses, s.rpcWireResponse(req))
+		responses := make([]any, len(requests))
+		for i, req := range requests {
+			responses[i] = s.rpcWireResponse(req).wireValue()
 		}
 		writeJSON(w, http.StatusOK, responses)
 		return
