@@ -180,7 +180,7 @@ export function createTerminalService(options) {
       workspace = await realpath(sessionRoot);
     await mkdir(join(workspace, ".tmp"), { mode: 0o700 });
     await mkdir(join(workspace, ".ynx-build"), { mode: 0o700 });
-    let remote;
+    let remote, launched, state;
     try {
       const resolvedEnvironment = environmentService ? await environmentService.resolve(owner, projectId) : { revision: 0, environment: {} };
       assertConnected();
@@ -225,7 +225,8 @@ export function createTerminalService(options) {
             COLORTERM: "truecolor",
           },
         });
-      const state = {
+      launched = terminal;
+      state = {
         owner,
         projectId,
         runtimeId,
@@ -245,7 +246,12 @@ export function createTerminalService(options) {
         closed: false,
       };
       sessions.set(sessionId, state);
-      attach(state, websocket, false);
+      let resolveExit;
+      state.exited = new Promise(resolve => { resolveExit = resolve; });
+      terminal.onExit(({ exitCode, signal }) => {
+        state.processExited = true;
+        resolveExit(); finish(state, { exitCode, signal });
+      });
       terminal.onData((data) => {
         remember(state, data);
         send(state.websocket, {
@@ -254,10 +260,6 @@ export function createTerminalService(options) {
           data,
         });
       });
-      state.exited = new Promise(resolve => terminal.onExit(({ exitCode, signal }) => {
-        state.processExited = true;
-        resolve(); finish(state, { exitCode, signal });
-      }));
       state.idle = clock.setInterval(
         () => {
           if (clock.now() - state.lastInput > idleMs)
@@ -278,7 +280,21 @@ export function createTerminalService(options) {
           }),
         hardMs,
       );
+      if (state.closed) {
+        clock.clearInterval(state.idle); clock.clearTimeout(state.hard);
+        throw fault("Terminal exited before startup completed.", "terminal_start_exited");
+      }
+      attach(state, websocket, false);
     } catch (error) {
+      // Once a PTY exists, neither its workspace nor a remote runtime can be
+      // discarded merely because later initialization failed.
+      if (launched) {
+        if (state?.exited) {
+          const stopped = await finish(state, { exitCode: 1, reason: "startup_failure" });
+          if (stopped.ok) throw error;
+        }
+        throw Object.assign(new Error("Terminal startup failed after the process was launched. Its workspace requires recovery.", { cause: error }), { code: "interactive_cleanup_failed" });
+      }
       try { await remote?.release(); }
       catch (cleanupError) { throw Object.assign(cleanupError, { code: "interactive_cleanup_failed" }); }
       await rm(workspace, { recursive: true, force: true });
