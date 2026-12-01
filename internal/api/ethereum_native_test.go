@@ -274,6 +274,22 @@ func TestNativeBlockFeeGasMatchesPerTransactionSum(t *testing.T) {
 	}
 }
 
+func TestNativeCumulativeReceiptGasMatchesPerTransactionSum(t *testing.T) {
+	for _, fees := range [][]int64{
+		nil, {0}, {0, 1, 0, 2},
+		{math.MaxInt64, math.MaxInt64}, {math.MinInt64, math.MinInt64},
+		{math.MaxInt64, 1, math.MinInt64, 1},
+	} {
+		want := new(big.Int)
+		for _, fee := range fees {
+			want.Add(want, nativeFeeGas(fee))
+		}
+		if got := nativeCumulativeReceiptGas(fees); got.Cmp(want) != 0 {
+			t.Errorf("fees %v: gas = %s, want %s", fees, got, want)
+		}
+	}
+}
+
 func BenchmarkEthereumNativeFullBlockProjection(b *testing.B) {
 	for _, count := range []int{32, 256, 1200} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {

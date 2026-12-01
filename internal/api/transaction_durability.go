@@ -65,10 +65,7 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		"ynxNativeTransaction": nativeTransactionProjection(tx),
 	}
 	if nativeFees {
-		cumulative := new(big.Int)
-		for _, fee := range state.FeesThroughTransaction {
-			cumulative.Add(cumulative, nativeFeeGas(fee))
-		}
+		cumulative := nativeCumulativeReceiptGas(state.FeesThroughTransaction)
 		result["gasUsed"], result["cumulativeGasUsed"] = ethnative.Quantity(nativeFeeGas(tx.Fee)), ethnative.Quantity(cumulative)
 		bloom, err := nativeLogsBloom(tx.Logs)
 		if err != nil {
@@ -79,4 +76,13 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		result["ynxFeeWei"] = ethnative.Quantity(ethnative.Wei(tx.Fee))
 	}
 	return result, nil
+}
+
+func nativeCumulativeReceiptGas(fees []int64) *big.Int {
+	total := new(big.Int)
+	var amount big.Int
+	for _, fee := range fees {
+		total.Add(total, amount.SetInt64(fee))
+	}
+	return total.Mul(total, amount.SetUint64(ethnative.TransferGas))
 }
