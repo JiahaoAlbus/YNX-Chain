@@ -2384,9 +2384,13 @@ type evmTransactionResponse struct {
 	YnxTransactionEncoding string                    `json:"ynxTransactionEncoding,omitempty"`
 }
 
+func evmTx(tx chain.Transaction) evmTransactionResponse {
+	return evmTxWithValueAndGas(tx, hexQuantity(uint64(tx.Amount)), "0x5208", "0x1")
+}
+
 // A nil interface omits the index in legacy responses. A typed nil emits null
 // for a pending transaction in the Ethereum adapter.
-func evmTx(tx chain.Transaction) evmTransactionResponse {
+func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string) evmTransactionResponse {
 	from, fromSystem := projectNativeEVMIdentity(tx.From)
 	var to any
 	var toSystem bool
@@ -2398,8 +2402,8 @@ func evmTx(tx chain.Transaction) evmTransactionResponse {
 	result := evmTransactionResponse{
 		Hash: tx.Hash, From: from, To: to,
 		YnxNativeTransaction: nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),
-		Value:                hexQuantity(uint64(tx.Amount)), Nonce: hexQuantity(tx.Nonce),
-		Gas: "0x5208", GasPrice: "0x1", Input: "0x",
+		Value:                value, Nonce: hexQuantity(tx.Nonce),
+		Gas: gas, GasPrice: gasPrice, Input: "0x",
 	}
 	if tx.BlockNum != 0 && tx.BlockHash != "" {
 		result.BlockHash = evmHash(tx.BlockHash)

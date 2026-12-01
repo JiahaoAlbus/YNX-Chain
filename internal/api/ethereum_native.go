@@ -400,9 +400,11 @@ func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
 var nativeTransactionWeiScale = ethnative.WeiPerYNXT()
 
 func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (evmTransactionResponse, error) {
-	result := evmTx(tx)
 	value := new(big.Int).Mul(big.NewInt(tx.Amount), nativeTransactionWeiScale)
-	result.Value, result.Gas, result.GasPrice, result.Type = ethnative.Quantity(value), ethnative.Quantity(nativeFeeGas(tx.Fee)), hexQuantity(uint64(ethnative.GasPriceWei)), "0x0"
+	gas := ethnative.Quantity(nativeFeeGas(tx.Fee))
+	gasPrice := hexQuantity(uint64(ethnative.GasPriceWei))
+	result := evmTxWithValueAndGas(tx, ethnative.Quantity(value), gas, gasPrice)
+	result.Type = "0x0"
 	result.TransactionIndex = (*string)(nil)
 	if tx.BlockNum > 0 {
 		result.TransactionIndex = hexQuantity(index)
