@@ -19,7 +19,7 @@ if (process.argv[2] === '--ynx-watchdog') {
 } else if (process.argv[2] === '--ynx-guardian') {
   const { spawn } = await import('node:child_process');
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>{});
-  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});let buffer='',target,targetOffered=false,targetStopRequested=false,protocolFailed=false;
+  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});let buffer='',target,targetOffered=false,targetCompleted=false,targetStopRequested=false,protocolFailed=false;
   const send=value=>{if(!channel.destroyed)channel.write(JSON.stringify(value)+'\n');};
   channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid,outputFenceVersion:1}));
   const stopOriginalTarget=()=>{if(target&&!targetStopRequested&&target.exitCode===null&&target.signalCode===null){targetStopRequested=true;target.kill('SIGTERM');}};
@@ -37,6 +37,7 @@ if (process.argv[2] === '--ynx-watchdog') {
     let pendingTimer;target.once('error',error=>{targetError=error;});
     if(fence)target.once('exit',()=>{pendingTimer=setTimeout(()=>send({op:'target-output-pending'}),2000);pendingTimer.unref?.();});
     target.once('close',(code,signal)=>{
+      targetCompleted=true;
       clearTimeout(pendingTimer);
       const result={op:'target-exit',code,signal,...(targetError?{error:targetError.message}:{})};
       if(!fence){send(result);return;}
@@ -44,7 +45,7 @@ if (process.argv[2] === '--ynx-watchdog') {
       Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>send(result),error=>send({...result,error:error.message||'Output fence failed'}));
     });
   }}catch{failGuardian();}});
-  channel.on('end',()=>{try{buffer+=decoder.decode();if(buffer.length||!targetOffered)failGuardian();}catch{failGuardian();}});
+  channel.on('end',()=>{try{buffer+=decoder.decode();if(buffer.length||!targetOffered)failGuardian();else if(target&&!targetCompleted)failGuardian('Original JavaScript supervisor disconnected before target completion.');}catch{failGuardian();}});
   channel.on('close',stopOriginalTarget);
 } else {
 const args = process.argv.slice(2);

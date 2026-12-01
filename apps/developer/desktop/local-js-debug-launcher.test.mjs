@@ -161,6 +161,14 @@ test('guardian fails when the original supervisor socket is unavailable',{skip:p
  try{assert.deepEqual(await done,{code:1,signal:null});}
  finally{if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await rm(root,{recursive:true,force:true});}
 });
+test('guardian reports supervisor disconnect before the original target completes',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'disconnect.sock'),started=join(root,'started'),stopped=join(root,'stopped'),sockets=new Set();let guardian;
+ const target=`const fs=require('node:fs');process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(stopped)},'stopped');process.exit(0)});fs.writeFileSync(${JSON.stringify(started)},'started');setTimeout(()=>process.exit(0),3000);`;
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));socket.once('data',()=>socket.write(JSON.stringify({kind:'target',executable:process.execPath,args:['-e',target],cwd:root,env:{PATH:'/usr/bin:/bin'}})+'\n'));});
+ await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',(code,signal)=>resolve({code,signal})));
+ try{for(let i=0;i<100;i++){try{await readFile(started);break;}catch(error){if(error.code!=='ENOENT')throw error;await new Promise(resolve=>setTimeout(resolve,10));}}await readFile(started);[...sockets][0].end();assert.deepEqual(await done,{code:1,signal:null});assert.equal(await readFile(stopped,'utf8'),'stopped');}
+ finally{for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
 test('guardian preserves Unicode arguments in a fragmented target response',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'unicode.sock'),marker=join(root,'result'),sockets=new Set();let guardian;
  const target=`require('node:fs').writeFileSync(${JSON.stringify(marker)},process.argv[1])`,frame=Buffer.from(JSON.stringify({kind:'target',executable:process.execPath,args:['-e',target,'调试🙂'],cwd:root,env:{PATH:'/usr/bin:/bin'}})+'\n');
