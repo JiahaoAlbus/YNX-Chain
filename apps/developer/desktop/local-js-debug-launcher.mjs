@@ -92,7 +92,7 @@ function processFrames() {
     const line = buffer.slice(0,end);buffer = buffer.slice(end+1);
     try {
       const message = JSON.parse(line);
-      if (message.kind === 'ready' && !stopping) { admitted = true;inputMode=message.inputMode;inputReceipts=inputMode==='internalConsole'&&message.inputReceipts===true;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
+      if (message.kind === 'ready' && !stopping) { if(admitted)throw Error('Duplicate JavaScript session readiness');admitted = true;inputMode=message.inputMode;inputReceipts=inputMode==='internalConsole'&&message.inputReceipts===true;process.stdin.on('data',input);process.stdin.once('end',inputEnded);process.stdin.resume();process.stdout.on('resize',resize);resize(); }
       else if (message.kind === 'input-accepted') { if(!inputReceipts||!inputPending||message.sequence!==inputPending)throw Error('Invalid JavaScript input acknowledgement');inputPending=undefined;if(!stopping){if(inputEofPending){inputEofPending=false;send({op:'eof'});}else process.stdin.resume();} }
       else if (message.kind === 'notice') { if(typeof message.message!=='string'||message.message.length>1024)throw Error('Invalid JavaScript session notice');process.stderr.write(message.message+'\n'); }
       else if (message.kind === 'output') {

@@ -293,3 +293,14 @@ test('launcher rejects corrupt UTF-8 in a supervisor response and stops the orig
  try{assert.deepEqual(await done,{code:1,signal:null});assert.equal(ops.filter(op=>op==='stop').length,1);}
  finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
 });
+test('duplicate readiness cannot attach the original input stream twice',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'duplicate-ready.sock'),sockets=new Set(),ops=[];let sendInput,exitScheduled=false;
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let buffer='';socket.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);ops.push(message.op);
+  if(message.op==='start'){socket.write('{"kind":"ready","inputMode":"internalConsole"}\n{"kind":"ready","inputMode":"internalConsole"}\n');sendInput();}
+  if(message.op==='input'&&!exitScheduled){exitScheduled=true;setTimeout(()=>{if(!socket.destroyed&&!socket.writableEnded)socket.end('{"kind":"exit","code":0}\n');},20);}
+  if(message.op==='stop')socket.end('{"kind":"exit","code":0}\n');
+ }});});await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url))],{env:{...process.env,YNX_WORKSPACE_MODE:'local',YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['pipe','pipe','pipe']});child.stdout.resume();child.stderr.resume();const done=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));sendInput=()=>setTimeout(()=>{if(!child.stdin.destroyed)child.stdin.write('once');},30);
+ try{assert.deepEqual(await done,{code:1,signal:null});assert.equal(ops.filter(op=>op==='stop').length,1);assert.ok(ops.filter(op=>op==='input').length<=1);}
+ finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');for(const socket of sockets)socket.destroy();await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
