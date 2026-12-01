@@ -148,6 +148,13 @@ test('guardian rejects malformed UTF-8 before starting the target',{skip:process
  try{assert.deepEqual(await done,{code:1,signal:null});await assert.rejects(readFile(marker),error=>error.code==='ENOENT');}
  finally{for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
 });
+test('guardian reports a truncated target response as failure',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'truncated.sock'),sockets=new Set();let guardian;
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));socket.once('data',()=>socket.end('{"kind":"target"'));});
+ await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',(code,signal)=>resolve({code,signal})));
+ try{assert.deepEqual(await done,{code:1,signal:null});}
+ finally{for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
 test('guardian preserves Unicode arguments in a fragmented target response',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'unicode.sock'),marker=join(root,'result'),sockets=new Set();let guardian;
  const target=`require('node:fs').writeFileSync(${JSON.stringify(marker)},process.argv[1])`,frame=Buffer.from(JSON.stringify({kind:'target',executable:process.execPath,args:['-e',target,'调试🙂'],cwd:root,env:{PATH:'/usr/bin:/bin'}})+'\n');

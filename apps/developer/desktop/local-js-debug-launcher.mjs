@@ -44,7 +44,7 @@ if (process.argv[2] === '--ynx-watchdog') {
       Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>send(result),error=>send({...result,error:error.message||'Output fence failed'}));
     });
   }}catch{failGuardian();}});
-  channel.on('end',()=>{try{decoder.decode();}catch{failGuardian();}});
+  channel.on('end',()=>{try{buffer+=decoder.decode();if(buffer.length||!targetOffered)failGuardian();}catch{failGuardian();}});
   channel.on('close',stopOriginalTarget);
 } else {
 const args = process.argv.slice(2);
