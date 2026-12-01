@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDebugInspection, createVariableRequests } from '../src/debug/inspection.ts';
+import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, variableRequestArguments } from '../src/debug/inspection.ts';
 
 test('switching stack frames and resuming discard late inspection replies', () => {
   const inspection = createDebugInspection();
@@ -14,12 +14,22 @@ test('switching stack frames and resuming discard late inspection replies', () =
   assert.equal(inspection.accept(4), false);
 });
 
+test('paging is selected from per-variable or scope counts, not adapter initialize response', () => {
+  assert.equal(hasVariablePagingCounts({ indexedVariables: 250 }), true);
+  assert.equal(hasVariablePagingCounts({ namedVariables: 0 }), true);
+  assert.equal(hasVariablePagingCounts({}), false);
+  assert.equal(hasVariablePagingCounts({ indexedVariables: -1 }), false);
+  assert.equal(hasVariablePagingCounts({ indexedVariables: 1.5 }), false);
+  assert.deepEqual(variableRequestArguments(42, true, 200), { variablesReference: 42, start: 200, count: 200 });
+  assert.deepEqual(variableRequestArguments(42, false, 200), { variablesReference: 42 });
+});
+
 test('nested variable responses stay bound to their requested reference and frame', () => {
   const requests = createVariableRequests();
-  requests.track(10, null); requests.track(11, 100, 200); requests.track(12, 200);
+  requests.track(10, null, 200, 77); requests.track(11, 100, 200); requests.track(12, 200);
   assert.equal(requests.hasPending(100), true);
   assert.deepEqual(requests.take(12), { reference: 200, offset: 0 });
-  assert.deepEqual(requests.take(10), { reference: null, offset: 0 });
+  assert.deepEqual(requests.take(10), { reference: null, offset: 200, scopeReference: 77 });
   assert.equal(requests.hasPending(100), true);
   assert.deepEqual(requests.take(11), { reference: 100, offset: 200 });
   requests.track(13, 100, 400);

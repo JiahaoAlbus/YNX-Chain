@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from "./response";
-import { createDebugInspection, createVariableRequests } from "./inspection";
+import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, variableRequestArguments } from "./inspection";
 
 type DapMessage = {
   seq?: number;
@@ -27,6 +27,8 @@ type Variable = {
   value: string;
   type?: string;
   variablesReference: number;
+  namedVariables?: number;
+  indexedVariables?: number;
 };
 
 export function DebugPanel({
@@ -47,8 +49,10 @@ export function DebugPanel({
     inspection = useRef(createDebugInspection()),
     variableRequests = useRef(createVariableRequests()),
     rootVariableCount = useRef(0),
+    scopePending = useRef(new Set<number>()),
+    scopeNames = useRef(new Map<number, string>()),
     stopInFlight = useRef(false),
-    variablePaging = useRef(false),
+    pagedReferences = useRef(new Set<number>()),
     sequence = useRef(1),
     currentProject = useRef(projectId),
     thread = useRef<number | undefined>(undefined),
@@ -59,13 +63,14 @@ export function DebugPanel({
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
+    [scopeMore, setScopeMore] = useState<Record<number, number>>({}),
     [variableChildren, setVariableChildren] = useState<Record<number, Variable[]>>({}),
     [variableMore, setVariableMore] = useState<Record<number, boolean>>({}),
     [variableLimited, setVariableLimited] = useState<Record<number, boolean>>({}),
     [expandedVariables, setExpandedVariables] = useState<Set<number>>(new Set()),
     [log, setLog] = useState("");
   currentProject.current = projectId;
-  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); rootVariableCount.current = 0; setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
+  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -115,7 +120,6 @@ export function DebugPanel({
     socket.current?.close();
     socket.current = null;
     stopInFlight.current = false;
-    variablePaging.current = false;
     thread.current = undefined;
     resetInspection(); setSelectedFrame(undefined);
     setState("connecting");
@@ -170,16 +174,22 @@ export function DebugPanel({
     inspection.current.track(request("scopes", { frameId: frame.id }));
   };
   const requestVariables = (reference: number, root: boolean, offset = 0) => {
-    const id = request("variables", variablePaging.current ? { variablesReference: reference, start: offset, count: 200 } : { variablesReference: reference });
-    inspection.current.track(id); variableRequests.current.track(id, root ? null : reference, offset);
+    const id = request("variables", variableRequestArguments(reference, pagedReferences.current.has(reference), offset));
+    inspection.current.track(id); variableRequests.current.track(id, root ? null : reference, offset, root ? reference : undefined);
+    if (root) scopePending.current.add(reference);
   };
   const loadMoreVariables = (reference: number) => {
     if (state !== "stopped" || !variableMore[reference] || variableRequests.current.hasPending(reference)) return;
     requestVariables(reference, false, variableChildren[reference]?.length || 0);
   };
-  const toggleVariable = (reference: number) => {
+  const loadMoreScope = (reference: number, offset: number) => {
+    if (state !== "stopped" || scopePending.current.has(reference)) return;
+    requestVariables(reference, true, offset);
+  };
+  const toggleVariable = (reference: number, paged: boolean) => {
     if (!Number.isSafeInteger(reference) || reference <= 0 || state !== "stopped") return;
     const opening = !expandedVariables.has(reference);
+    if (paged) pagedReferences.current.add(reference);
     setExpandedVariables(current => { const next = new Set(current); if (opening) next.add(reference); else next.delete(reference); return next; });
     if (opening && !Object.hasOwn(variableChildren, reference) && !variableRequests.current.hasPending(reference)) requestVariables(reference, false);
   };
@@ -259,7 +269,6 @@ export function DebugPanel({
       message.command === "initialize" &&
       message.success
     ) {
-      variablePaging.current = message.body?.supportsVariablePaging === true;
       request("launch", { args: [], stopOnEntry: breakpoints.length === 0 });
       return;
     }
@@ -326,8 +335,11 @@ export function DebugPanel({
     ) {
       setVariables([]);
       for (const scope of message.body?.scopes || [])
-        if (scope.variablesReference)
+        if (scope.variablesReference) {
+          scopeNames.current.set(scope.variablesReference, typeof scope.name === "string" ? scope.name : "scope");
+          if (hasVariablePagingCounts(scope)) pagedReferences.current.add(scope.variablesReference);
           requestVariables(scope.variablesReference, true);
+        }
       return;
     }
     if (
@@ -339,15 +351,18 @@ export function DebugPanel({
       if (!item) return;
       const received: Variable[] = Array.isArray(message.body?.variables) ? message.body.variables.slice(0, 200) : [];
       if (item.reference === null) {
+        const reference = item.scopeReference;
+        if (reference !== undefined) scopePending.current.delete(reference);
         rootVariableCount.current += received.length;
-        if (received.length === 200 || rootVariableCount.current > 500 || (Array.isArray(message.body?.variables) && message.body.variables.length > 200)) setRootVariablesLimited(true);
-        setVariables(current => [...current, ...received].slice(0, 500));
+        if (rootVariableCount.current > 5000 || (rootVariableCount.current === 5000 && received.length === 200) || (reference !== undefined && !pagedReferences.current.has(reference) && Array.isArray(message.body?.variables) && message.body.variables.length > 200)) setRootVariablesLimited(true);
+        setVariables(current => [...current, ...received].slice(0, 5000));
+        if (reference !== undefined) setScopeMore(current => { const next = { ...current }; if (pagedReferences.current.has(reference) && received.length === 200 && rootVariableCount.current < 5000) next[reference] = item.offset + received.length; else delete next[reference]; return next; });
       }
       else {
         const reference = item.reference;
         setVariableChildren(current => ({ ...current, [reference]: item.offset === 0 ? received : [...(current[reference] || []), ...received] }));
-        setVariableMore(current => ({ ...current, [reference]: variablePaging.current && received.length === 200 }));
-        setVariableLimited(current => ({ ...current, [reference]: !variablePaging.current && Array.isArray(message.body?.variables) && message.body.variables.length > 200 }));
+        setVariableMore(current => ({ ...current, [reference]: pagedReferences.current.has(reference) && received.length === 200 }));
+        setVariableLimited(current => ({ ...current, [reference]: !pagedReferences.current.has(reference) && Array.isArray(message.body?.variables) && message.body.variables.length > 200 }));
       }
       return;
     }
@@ -485,20 +500,21 @@ export function DebugPanel({
         ) : (
           <small>No paused variables.</small>
         )}
+        {Object.entries(scopeMore).map(([reference, offset]) => <button type="button" key={reference} onClick={() => loadMoreScope(Number(reference), offset)}>Load more {scopeNames.current.get(Number(reference)) || "scope"}</button>)}
       </DebugSection>
       {log && <pre className="debug-log">{log}</pre>}
     </section>
   );
 }
-function DebugVariables({ variables, childrenByReference, more, limited, expanded, toggle, loadMore, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; more: Record<number, boolean>; limited: Record<number, boolean>; expanded: Set<number>; toggle: (reference: number) => void; loadMore: (reference: number) => void; depth?: number }) {
+function DebugVariables({ variables, childrenByReference, more, limited, expanded, toggle, loadMore, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; more: Record<number, boolean>; limited: Record<number, boolean>; expanded: Set<number>; toggle: (reference: number, paged: boolean) => void; loadMore: (reference: number) => void; depth?: number }) {
   return <>{variables.map((variable, index) => {
     const reference = variable.variablesReference, canExpand = Number.isSafeInteger(reference) && reference > 0 && depth < 8, open = canExpand && expanded.has(reference);
     return <div key={`${variable.name}:${index}`}>
       <div className="debug-variable" style={{ paddingLeft: `${depth * 12}px` }}>
-        {canExpand && <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${variable.name}`} onClick={() => toggle(reference)}>{open ? "▾" : "▸"}</button>}
+        {canExpand && <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${variable.name}`} onClick={() => toggle(reference, hasVariablePagingCounts(variable))}>{open ? "▾" : "▸"}</button>}
         <strong>{variable.name}</strong><span>{variable.value}</span><em>{variable.type}</em>
       </div>
-      {open && (Object.hasOwn(childrenByReference, reference) ? <><DebugVariables variables={childrenByReference[reference]} childrenByReference={childrenByReference} more={more} limited={limited} expanded={expanded} toggle={toggle} loadMore={loadMore} depth={depth + 1} />{more[reference] && <button type="button" onClick={() => loadMore(reference)}>Load more {variable.name}</button>}{limited[reference] && <small>Only the first 200 entries are shown; this adapter did not declare paging support.</small>}</> : <small>Loading…</small>)}
+      {open && (Object.hasOwn(childrenByReference, reference) ? <><DebugVariables variables={childrenByReference[reference]} childrenByReference={childrenByReference} more={more} limited={limited} expanded={expanded} toggle={toggle} loadMore={loadMore} depth={depth + 1} />{more[reference] && <button type="button" onClick={() => loadMore(reference)}>Load more {variable.name}</button>}{limited[reference] && <small>Only the first 200 entries are shown; paging counts were not provided.</small>}</> : <small>Loading…</small>)}
     </div>;
   })}</>;
 }

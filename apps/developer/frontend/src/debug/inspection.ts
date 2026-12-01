@@ -12,11 +12,21 @@ export function createDebugInspection() {
 }
 
 export function createVariableRequests() {
-  const requests = new Map<number, { reference: number | null; offset: number }>(), pending = new Set<number>();
+  const requests = new Map<number, { reference: number | null; offset: number; scopeReference?: number }>(), pending = new Set<number>();
   return {
     reset() { requests.clear(); pending.clear(); },
     hasPending(reference: number) { return pending.has(reference); },
-    track(id: number, reference: number | null, offset = 0) { requests.set(id, { reference, offset }); if (reference !== null) pending.add(reference); },
+    track(id: number, reference: number | null, offset = 0, scopeReference?: number) { requests.set(id, { reference, offset, ...(scopeReference === undefined ? {} : { scopeReference }) }); if (reference !== null) pending.add(reference); },
     take(id: number) { const item = requests.get(id); requests.delete(id); if (item?.reference != null) pending.delete(item.reference); return item; },
   };
+}
+
+// DAP advertises paging on the client; the adapter supplies per-reference
+// child counts when that specific scope or variable supports paged retrieval.
+export function hasVariablePagingCounts(value: { namedVariables?: unknown; indexedVariables?: unknown }): boolean {
+  return [value.namedVariables, value.indexedVariables].some(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
+}
+
+export function variableRequestArguments(reference: number, paged: boolean, offset: number) {
+  return paged ? { variablesReference: reference, start: offset, count: 200 } : { variablesReference: reference };
 }
