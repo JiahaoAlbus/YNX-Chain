@@ -1805,6 +1805,37 @@ contract Draft {
 			})
 		}
 	})
+	t.Run("array-brackets", func(t *testing.T) {
+		const prefix = "pragma solidity ^0.8.24; "
+		for _, tc := range []struct{ name, target, fragment string }{
+			{"array-type", "Draft", "uint256[2 values;"},
+			{"array-index", "", "uint256[2] values; function read() external view returns (uint256) { return values[0; }"},
+			{"unmatched-close", "Draft", "uint256[2]] values;"},
+			{"crossed-delimiters", "Draft", "uint256[2] values; function read() external view returns (uint256) { return (values[0)]; }"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": tc.target, "source": prefix + "contract Draft {" + tc.fragment + "}",
+				}, http.StatusBadRequest, &result)
+				if result.OK || !reflect.DeepEqual(result.Errors, []string{"source has unbalanced Solidity square brackets"}) ||
+					result.SourceHash != "" || result.CompilerArtifact != nil {
+					t.Fatalf("invalid array syntax returned %+v", result)
+				}
+			})
+		}
+		const source = prefix + `contract Draft {
+			string private constant Label = "[";
+			uint256[2][3] values; /* unmatched ] in a comment */
+			function read() external view returns (uint256) { return (values[0][1]); }
+		}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"source": source}, http.StatusOK, &result)
+		if !result.OK || result.Name != "Draft" || len(result.Warnings) != 0 ||
+			result.SourceHash != chain.AnalyzeContractSource("Draft", source).SourceHash {
+			t.Fatalf("valid array syntax returned %+v", result)
+		}
+	})
 	t.Run("declaration-body", func(t *testing.T) {
 		const pragma = "pragma solidity ^0.8.24; "
 		for _, tc := range []struct {
