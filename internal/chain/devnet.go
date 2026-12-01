@@ -5163,7 +5163,7 @@ func sourceReturnValue(value string, outputs []string) string {
 
 func simpleSolidityStringLiteral(expression string) (string, bool) {
 	value, unicodeLiteral := strings.CutPrefix(expression, "unicode")
-	first, rest, ok := takeUnescapedSolidityString(value, unicodeLiteral)
+	first, rest, ok := takeSolidityPreviewString(value, unicodeLiteral)
 	if !ok || rest == "" {
 		return first, ok
 	}
@@ -5176,7 +5176,7 @@ func simpleSolidityStringLiteral(expression string) (string, bool) {
 			return "", false
 		}
 		var literal string
-		literal, rest, ok = takeUnescapedSolidityString(value, unicodeLiteral)
+		literal, rest, ok = takeSolidityPreviewString(value, unicodeLiteral)
 		if !ok {
 			return "", false
 		}
@@ -5185,20 +5185,63 @@ func simpleSolidityStringLiteral(expression string) (string, bool) {
 	return joined.String(), true
 }
 
-func takeUnescapedSolidityString(value string, unicodeLiteral bool) (string, string, bool) {
+func takeSolidityPreviewString(value string, unicodeLiteral bool) (string, string, bool) {
 	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') {
 		return "", "", false
 	}
-	text, rest, closed := strings.Cut(value[1:], value[:1])
-	if !closed || !utf8.ValidString(text) {
-		return "", "", false
-	}
-	for _, char := range text {
-		if char == '\\' || char < ' ' || char == 0x7f || (!unicodeLiteral && char > 0x7f) {
+	quote, text := value[0], value[1:]
+	segmentStart := 0
+	var decoded strings.Builder
+	for offset := 0; offset < len(text); offset++ {
+		token := text[offset]
+		if token != quote && token != '\\' {
+			continue
+		}
+		segment := text[segmentStart:offset]
+		if !validSolidityPreviewText(segment, unicodeLiteral) {
 			return "", "", false
 		}
+		if token == quote {
+			rest := strings.TrimLeft(text[offset+1:], " \t\r\n")
+			if segmentStart == 0 {
+				return segment, rest, true
+			}
+			decoded.WriteString(segment)
+			return decoded.String(), rest, true
+		}
+
+		offset++
+		if offset == len(text) {
+			return "", "", false
+		}
+		decoded.WriteString(segment)
+		switch escape := text[offset]; escape {
+		case 'n':
+			decoded.WriteByte('\n')
+		case 'r':
+			decoded.WriteByte('\r')
+		case 't':
+			decoded.WriteByte('\t')
+		case '\\', '"', '\'':
+			decoded.WriteByte(escape)
+		default:
+			return "", "", false
+		}
+		segmentStart = offset + 1
 	}
-	return text, strings.TrimLeft(rest, " \t\r\n"), true
+	return "", "", false
+}
+
+func validSolidityPreviewText(text string, unicodeLiteral bool) bool {
+	if !utf8.ValidString(text) {
+		return false
+	}
+	for _, char := range text {
+		if char < ' ' || char == 0x7f || (!unicodeLiteral && char > 0x7f) {
+			return false
+		}
+	}
+	return true
 }
 
 func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {

@@ -3162,6 +3162,8 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 		function adjacentUnicode() external pure returns (string memory) { return unicode"你" unicode'好'; }
 		function adjacentThroughComment() external pure returns (string memory) { return "" /* join */ 'mid' ""; }
 		function adjacentEscaped() external pure returns (string memory) { return "left\n" "right"; }
+		function quoted() external pure returns (string memory) { return unicode"你\"好\"\t\r\\" unicode'\''; }
+		function hexEscaped() external pure returns (string memory) { return "\x41"; }
 	}`
 	const address = "0x0000000000000000000000000000000000000001"
 	artifact := AnalyzeContractSource("LiteralStrings", source)
@@ -3179,6 +3181,8 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"plain", "hello"}, {"empty", ""}, {"single", "left; right"}, {"unicodeText", "你好"},
 		{"adjacent", "leftright"}, {"adjacentUnicode", "你好"}, {"adjacentThroughComment", "mid"},
+		{"escaped", "left\nright"}, {"adjacentEscaped", "left\nright"},
+		{"quoted", "你\"好\"\t\r\\'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
@@ -3197,7 +3201,7 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 			}
 		}
 		for _, tc := range []struct{ name, value string }{
-			{"expression", "text"}, {"escaped", `left\nright`}, {"adjacentEscaped", `left\n" "right`},
+			{"expression", "text"}, {"hexEscaped", `\x41`},
 		} {
 			got, err := devnet.CallContract(address, tc.name)
 			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != evmHexData(tc.value) {
