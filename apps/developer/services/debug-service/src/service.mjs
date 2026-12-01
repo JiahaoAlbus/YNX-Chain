@@ -313,6 +313,9 @@ export function createDebugService(options) {
       });
     const next = structuredClone(message);
     if (next.command === "launch") {
+      // The adapter may create independently sessioned descendants before it
+      // returns a DAP response. A missing response is not evidence of no launch.
+      state.targetMayHaveStarted = true;
       const shared = {
         program: state.program,
         cwd: state.visibleRoot,
@@ -429,6 +432,9 @@ export function createDebugService(options) {
         // leader. Reap that client as well before releasing its runtime lease.
         try { state.child.kill(signal); } catch {}
       });
+      if (state.workspace && state.sandboxKind === "macos-sandbox-exec" && state.adapterId === "lldb-dap" && state.targetMayHaveStarted) {
+        throw fault("The original LLDB descendant lifecycle is unconfirmed.", "debug_descendant_unconfirmed");
+      }
       await state.cleanup?.();
       if (state.workspace) await rm(state.workspace, { recursive: true, force: true });
     }

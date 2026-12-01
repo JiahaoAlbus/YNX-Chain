@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { chmod, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import WebSocket from "ws";
 import { createDebugService, isMacSdkPath } from "../src/service.mjs";
@@ -10,6 +13,31 @@ test("macOS SDK accepts the system toolchain locations without traversal", () =>
   assert.equal(isMacSdkPath("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"), true);
   assert.equal(isMacSdkPath("/Applications/Xcode.app/Contents/Developer/../../private/SDK.sdk"), false);
   assert.equal(isMacSdkPath("/Users/example/SDK.sdk"), false);
+});
+
+test("a launched macOS LLDB session retains its workspace without descendant proof", async t => {
+  const root = await mkdtemp(join(tmpdir(), "ynx-lldb-unconfirmed-")), compiler = join(root, "compiler"), adapter = join(root, "adapter");
+  await writeFile(compiler, "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = '-o' ]; then shift; printf '#!/bin/sh\\n' > \"$1\"; exit 0; fi; shift; done\nexit 1\n");
+  await writeFile(adapter, "#!/usr/bin/env node\nprocess.stdin.resume();setInterval(()=>{},1000);\n");
+  await chmod(compiler, 0o755); await chmod(adapter, 0o755);
+  const debug = createDebugService({ root: join(root, "sessions"), compilerPath: compiler, adapterPath: adapter,
+    sandbox: { kind: "macos-sandbox-exec", ready: true }, ownerForRequest: () => "owner",
+    workspaceStore: { get: () => ({ files: { "main.cpp": "int main(){return 0;}\n" } }) },
+    createLaunch: ({ workspace, command, args }) => ({ command, args, cwd: workspace, env: process.env }) });
+  const server = createServer(); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = `127.0.0.1:${server.address().port}`, messages = [];
+  const socket = new WebSocket(`ws://${address}/runtime/debug?projectId=project&activePath=main.cpp`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  socket.on("error", () => {}); socket.on("message", raw => messages.push(JSON.parse(raw)));
+  t.after(async () => { socket.terminate(); await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
+  for (let i = 0; i < 300 && !messages.some(value => value.type === "ready"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(messages.some(value => value.type === "ready"));
+  socket.send(JSON.stringify({ type: "dap", message: { seq: 1, type: "request", command: "launch", arguments: {} } }));
+  socket.send(JSON.stringify({ type: "stop" }));
+  for (let i = 0; i < 300 && !messages.some(value => value.code === "debug_recovery_required"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(messages.some(value => value.code === "debug_recovery_required"));
+  assert.equal(messages.some(value => value.type === "exit"), false);
+  assert.equal(debug.status().recoveryRequired, 1);
+  assert.equal((await readdir(join(root, "sessions"))).length, 1);
 });
 
 test("a pending adapter startup occupies the debug session quota", async t => {
