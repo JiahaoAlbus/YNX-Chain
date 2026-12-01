@@ -416,15 +416,18 @@ export function createDebugService(options) {
   }
   async function performFinish(state, result) {
     clearInterval(state.timer);
-    await waitForExit(state.exited, signal => {
-      try {
-        if (state.child.pid && process.platform !== "win32") process.kill(-state.child.pid, signal);
-      } catch {}
-      // Container/SSH brokers may return a child that is not a process-group
-      // leader. Reap that client as well before releasing its runtime lease.
-      try { state.child.kill(signal); } catch {}
-    });
-    try { await state.cleanup?.(); }
+    try {
+      await waitForExit(state.exited, signal => {
+        try {
+          if (state.child.pid && process.platform !== "win32") process.kill(-state.child.pid, signal);
+        } catch {}
+        // Container/SSH brokers may return a child that is not a process-group
+        // leader. Reap that client as well before releasing its runtime lease.
+        try { state.child.kill(signal); } catch {}
+      });
+      await state.cleanup?.();
+      if (state.workspace) await rm(state.workspace, { recursive: true, force: true });
+    }
     catch (error) {
       send(state.websocket, { type: "error", code: "debug_recovery_required", message: "Debug cleanup could not be verified. The runtime remains protected; recover it before starting new work." });
       try { state.websocket.close(1011, "Debug recovery required"); } catch {}
@@ -434,8 +437,6 @@ export function createDebugService(options) {
     try {
       state.websocket.close(1000, "Debug session ended");
     } catch {}
-    if (state.workspace)
-      await rm(state.workspace, { recursive: true, force: true });
     sessions.delete(state.sessionId);
   }
   function close() {

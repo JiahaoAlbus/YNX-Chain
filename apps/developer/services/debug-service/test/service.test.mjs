@@ -4,6 +4,7 @@ import {
   access,
   chmod,
   mkdtemp,
+  readdir,
   realpath,
   rm,
   writeFile,
@@ -619,6 +620,7 @@ for (const [label, sourcePath] of [
   websocket.send(JSON.stringify({ type: "stop" }));
   await waitFor(() => messages.some(value => value.type === "exit"), 10_000);
   assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
+  assert.deepEqual(await readdir(join(root, "sessions")), []);
   websocket.close();
 });
 
