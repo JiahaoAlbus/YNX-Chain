@@ -16,6 +16,17 @@ test('closing a connection does not hide an earlier recovery error', () => {
   assert.equal(createTerminalConnectionState().closed(), 'detached');
 });
 
+test('disconnect cannot turn a pending or completed stop back into a detached session', () => {
+  const state = createTerminalConnectionState();
+  assert.equal(state.canCompleteFromExit(), true);
+  assert.equal(state.beginStop(), 'stopping'); assert.equal(state.beginStop(), null); assert.equal(state.closed(), 'stopping'); assert.equal(state.canCompleteFromExit(), false);
+  assert.equal(state.completed(), 'stopped'); assert.equal(state.canCompleteFromExit(), false); assert.equal(state.closed(), 'stopped');
+  const failed = createTerminalConnectionState(); failed.beginStop();
+  assert.equal(failed.requireRecovery(), 'stopping'); assert.equal(failed.beginStop(), null);
+  assert.equal(failed.stopFailed(), 'recovery'); assert.equal(failed.closed(), 'recovery'); assert.equal(failed.canCompleteFromExit(), false);
+  assert.equal(failed.beginStop(), 'stopping');
+});
+
 test('a real recovering terminal stays in recovery after its reconnect socket closes', { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-recovery-state-'));
   const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a',
@@ -44,6 +55,36 @@ test('a real recovering terminal stays in recovery after its reconnect socket cl
     assert.equal(status, 'recovery'); assert.equal(terminal.status().recoveryRequired, 1);
   } finally {
     socket.terminate(); reconnect?.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a real pending stop stays pending across disconnect until synchronization completes', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-stop-state-')); let proceed, collecting = false;
+  const gate = new Promise(resolve => { proceed = resolve; });
+  const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a',
+    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => ({ revision: 2 }) },
+    containerTerminalBroker: { async openTerminal() { return {
+      launch: { command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } },
+      assertStopped: async () => {}, collect: async () => { collecting = true; await gate; return { files: {}, folders: [] }; }, release: async () => {},
+    }; } } });
+  const server = createServer((request, response) => { void terminal.handler(request, response); }); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, frames = [], state = createTerminalConnectionState();
+  const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+  socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
+  const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal stop timed out'); };
+  try {
+    await until(() => frames.some(frame => frame.type === 'ready'));
+    const id = frames.find(frame => frame.type === 'ready').sessionId;
+    assert.equal(state.beginStop(), 'stopping');
+    const stopping = fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' });
+    await until(() => collecting); socket.terminate(); await until(() => socket.readyState === WebSocket.CLOSED);
+    assert.equal(state.closed(), 'stopping'); assert.equal(state.beginStop(), null);
+    proceed(); const response = await stopping; assert.equal(response.status, 200);
+    assert.equal(state.completed(), 'stopped'); assert.equal(state.closed(), 'stopped');
+  } finally {
+    proceed(); socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
     await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
   }
 });

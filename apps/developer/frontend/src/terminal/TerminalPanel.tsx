@@ -56,10 +56,10 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
           }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { recordTerminalSyncEvent(synchronization, value); setConnection(state.requireRecovery()); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
-          else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); setConnection("stopped"); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection("recovery"); instance.writeln(String(error)); } }); }
+          else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
           else if (value.type === "error") { if (value.code === "terminal_input_unknown") { channel?.detach(); instance.options.disableStdin = true; } setConnection(state.requireRecovery()); instance.writeln(value.message); }
         });
-        ws.addEventListener("close", event => { const pending = channel?.detach() || 0; if (socket.current === ws) socket.current = null; if (disposed) return; instance.options.disableStdin = true; if (pending) instance.writeln("\r\nSome input has no handoff receipt. Inspect the session before entering it again."); if (exited) return; setConnection(state.closed()); instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
+        ws.addEventListener("close", event => { const pending = channel?.detach() || 0; if (socket.current === ws) socket.current = null; if (disposed) return; instance.options.disableStdin = true; if (pending) instance.writeln("\r\nSome input has no handoff receipt. Inspect the session before entering it again."); if (exited) return; const next = state.closed(); setConnection(next); if (next === "detached" || next === "recovery") instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
       } catch (error) { if (!disposed) { setConnection("detached"); instance.writeln(error instanceof Error ? error.message : "Terminal connection failed."); } }
     };
     void connect();
@@ -73,14 +73,19 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
     return () => { disposed = true; channel?.detach(); observer.disconnect(); input.dispose(); ws?.close(); instance.dispose(); terminal.current = null; if (socket.current === ws) socket.current = null; };
   }, [projectId, runtimeId, generation, onWorkspaceSync, onActive, storageKey]);
   const stop = async () => {
-    const id = localStorage.getItem(storageKey);
-    if (!id) { setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln("No admitted session identity. Retry workspace admission or use Remote Explorer."); return; }
-    setConnection("stopping");
+    const state = connectionState.current;
+    const transition = state.beginStop(); if (!transition) return;
+    let id: string | null;
+    try { id = localStorage.getItem(storageKey); }
+    catch { setConnection(state.stopFailed()); terminal.current?.writeln("Terminal session identity is unavailable. Recovery is retained."); return; }
+    if (!id) { setConnection(state.stopFailed()); terminal.current?.writeln("No admitted session identity. Retry workspace admission or use Remote Explorer."); return; }
+    setConnection(transition);
     try {
       await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession));
-      setConnection("stopped"); onActive(false);
+      if (connectionState.current !== state) return;
+      setConnection(state.completed()); onActive(false);
       terminal.current?.writeln("\r\nTerminal stopped and synchronized.");
-    } catch (error) { setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln(error instanceof Error ? error.message : "Stop failed; recovery remains protected."); }
+    } catch (error) { if (connectionState.current !== state) return; setConnection(state.stopFailed()); terminal.current?.writeln(error instanceof Error ? error.message : "Stop failed; recovery remains protected."); }
   };
   return <div className="relative h-full min-h-0 w-full bg-[#101114]"><div className="absolute right-3 top-2 z-10 flex gap-1"><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white" disabled={connection === "connecting" || connection === "stopping"} onClick={() => { if (connection === "stopped") localStorage.removeItem(storageKey); setGeneration(value => value + 1); }}>{connection === "stopped" ? "New terminal" : "Reconnect"}</button><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white disabled:opacity-40" disabled={connection === "connecting" || connection === "stopped" || connection === "stopping"} onClick={() => void stop()}>{connection === "stopping" ? "Stopping…" : connection === "recovery" ? "Retry Stop" : "Stop"}</button></div><div ref={host} className="h-full min-h-0 w-full p-2" aria-label="Interactive isolated workspace terminal" /></div>;
 }

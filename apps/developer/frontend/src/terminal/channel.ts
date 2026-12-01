@@ -6,10 +6,15 @@ type TerminalSocket = { readonly readyState: number; send(data: string): void };
 const INPUT_CHUNK_UNITS = 8192;
 
 export function createTerminalConnectionState() {
-  let recovery = false;
+  let phase: 'active' | 'recovery' | 'stopping' | 'stopped' = 'active';
+  let stopInFlight = false;
   return {
-    requireRecovery: () => { recovery = true; return 'recovery' as const; },
-    closed: () => recovery ? 'recovery' as const : 'detached' as const,
+    requireRecovery: () => { phase = 'recovery'; return stopInFlight ? 'stopping' as const : 'recovery' as const; },
+    beginStop: () => { if (stopInFlight || phase === 'stopped') return null; stopInFlight = true; phase = 'stopping'; return 'stopping' as const; },
+    canCompleteFromExit: () => !stopInFlight && phase === 'active',
+    stopFailed: () => { stopInFlight = false; phase = 'recovery'; return 'recovery' as const; },
+    completed: () => { stopInFlight = false; phase = 'stopped'; return 'stopped' as const; },
+    closed: () => stopInFlight ? 'stopping' as const : phase === 'active' ? 'detached' as const : phase,
   };
 }
 
