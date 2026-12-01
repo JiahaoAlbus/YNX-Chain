@@ -42,7 +42,10 @@ export function sandboxLaunch({
   memoryBytes = 1073741824,
   addressSpaceBytes = memoryBytes,
   environment = {},
+  denyProcessFork = false,
 }) {
+  if (typeof denyProcessFork !== 'boolean' || (denyProcessFork && sandbox.kind !== 'macos-sandbox-exec'))
+    throw Object.assign(new Error('The requested process creation restriction is unavailable.'), { status: 500, code: 'sandbox_process_restriction_unavailable' });
   if (!Number.isInteger(memoryBytes) || memoryBytes < 268435456 || memoryBytes > 4294967296)
     throw Object.assign(new Error("Invalid sandbox memory limit."), { status: 500, code: "invalid_sandbox_limit" });
   if (addressSpaceBytes !== null && (!Number.isInteger(addressSpaceBytes) || addressSpaceBytes < 268435456 || addressSpaceBytes > 4294967296))
@@ -101,7 +104,7 @@ export function sandboxLaunch({
       ].join("\n") : '',
       privateReads = (sandbox.protectedReadRoots || [])
         .map(path => `(deny file-read* (subpath "${escape(path)}"))`).join("\n"),
-      profile = `(version 1)\n(allow default)\n(deny network*)\n${projectReads}\n(deny file-read* (subpath "${escape(originalHome)}"))\n${privateReads}\n(allow file-read* (subpath "${escape(workspace)}"))\n${extraReads}\n(deny file-write*)\n(allow file-write* (subpath "${escape(workspace)}") (subpath "/private/tmp") (subpath "/dev"))\n${extraWrites}`;
+      profile = `(version 1)\n(allow default)\n(deny network*)\n${denyProcessFork ? '(deny process-fork)' : ''}\n${projectReads}\n(deny file-read* (subpath "${escape(originalHome)}"))\n${privateReads}\n(allow file-read* (subpath "${escape(workspace)}"))\n${extraReads}\n(deny file-write*)\n(allow file-write* (subpath "${escape(workspace)}") (subpath "/private/tmp") (subpath "/dev"))\n${extraWrites}`;
     return {
       command: "/usr/bin/sandbox-exec",
       args: ["-p", `${profile}\n${toolMetadata}\n${toolReads}`, command, ...args],
