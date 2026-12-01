@@ -262,10 +262,11 @@ export type TerminalSession = {
   projectId: string;
   runtimeId?: string;
   status: "attached" | "detached" | "recovery";
-  startedAt: string;
-  lastActivityAt: string;
+  startedAt: string | null;
+  lastActivityAt: string | null;
   replayBytes: number;
-  environmentRevision: number;
+  environmentRevision: number | null;
+  originalUnavailable?: boolean;
 };
 export type TaskActivity = {
   taskId: string;

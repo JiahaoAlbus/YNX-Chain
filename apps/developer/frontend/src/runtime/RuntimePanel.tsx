@@ -331,14 +331,14 @@ function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPen
             <span>
               <b>{terminal.status}</b>
               <small>
-                {terminal.runtimeId ? (terminal.runtimeId.startsWith("ssh-") ? "Remote SSH" : "LXD container") : "Local sandbox"} · env r{terminal.environmentRevision}
+                {terminal.runtimeId ? (terminal.runtimeId.startsWith("ssh-") ? "Remote SSH" : "LXD container") : "Local sandbox"}{terminal.environmentRevision !== null && <> · env r{terminal.environmentRevision}</>}
                 <br />
-                started {new Date(terminal.startedAt).toLocaleTimeString()} · replay {Math.ceil(terminal.replayBytes / 1024)} KiB
+                {terminal.originalUnavailable ? "Original session unavailable; workspace recovery is required." : <>started {terminal.startedAt ? new Date(terminal.startedAt).toLocaleTimeString() : "unknown"} · replay {Math.ceil(terminal.replayBytes / 1024)} KiB</>}
               </small>
             </span>
             <Button
               variant="ghost"
-              disabled={busy}
+              disabled={busy || terminal.originalUnavailable}
               onClick={() => void stopTerminal(terminal)}
             >
               Stop

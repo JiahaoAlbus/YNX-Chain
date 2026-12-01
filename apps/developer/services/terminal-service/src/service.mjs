@@ -57,7 +57,10 @@ export function createTerminalService(options) {
           code: "invalid_project_id",
         });
       const recovered = (containerTerminalBroker?.recoverableTerminals?.(owner) || []).filter(value => !sessions.has(value.sessionId) && (!projectId || value.projectId === projectId));
-      const terminals = [...sessions.values()].filter((state) => state.owner === owner && (!projectId || state.projectId === projectId)).map(publicSession).concat(recovered);
+      let local;
+      try { local = (localReservations?.list(owner) || []).filter(value => !sessions.has(value.sessionId) && (!projectId || value.projectId === projectId)); }
+      catch { return json(response, 503, { code: 'terminal_recovery_invalid', error: 'The local terminal recovery record is unreadable and remains retained.' }); }
+      const terminals = [...sessions.values()].filter((state) => state.owner === owner && (!projectId || state.projectId === projectId)).map(publicSession).concat(recovered, local);
       return json(response, 200, { protocolVersion: PROTOCOL, terminals });
     }
     if (stopMatch && request.method === "DELETE") {
@@ -69,6 +72,11 @@ export function createTerminalService(options) {
       if (durable) return json(response, 200, { protocolVersion: PROTOCOL, stopped: durable.session, workspaceRevision: durable.revision, durable: true, ...(durable.seal ? { inputSeal: durable.seal } : {}) });
       if (!state && completed?.owner === owner)
         return json(response, 200, { protocolVersion: PROTOCOL, stopped: stopMatch[1], ...(completed.inputSeal ? { inputSeal: completed.inputSeal } : {}) });
+      if (!state) {
+        try {
+          if (localReservations?.hasSession(owner, stopMatch[1])) return json(response, 503, { code: 'terminal_original_unavailable', stopped: false, error: 'The original local terminal is unavailable. Its workspace location and unconfirmed operation remain recorded for recovery.' });
+        } catch { return json(response, 503, { code: 'terminal_recovery_invalid', stopped: false, error: 'The local terminal recovery record is unreadable and remains retained.' }); }
+      }
       if (!state && containerTerminalBroker?.resumeContainerTerminal && containerTerminalBroker.recoverableTerminals?.(owner).some(value => value.sessionId === stopMatch[1])) {
         let workspace;
         try {
