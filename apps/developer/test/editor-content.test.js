@@ -14,6 +14,17 @@ test('collaboration reconciliation preserves pending edits and rejects simultane
  assert.equal(mergeCollaborationUpdate(base, { 'b.txt': 'base' }, { ...base, 'a.txt': 'remote' }), null);
 });
 
+test('same-file edits merge only when their ranges are independently identifiable', () => {
+ const merge = (base, local, remote) => mergeCollaborationUpdate({ x: base }, { x: local }, { x: remote });
+ assert.deepEqual(merge('abcdef', 'abXcdef', 'abcdeYf'), { x: 'abXcdeYf' });
+ assert.deepEqual(merge('a🙂bc🚀d', 'a🙂Bbc🚀d', 'a🙂bc🚀D'), { x: 'a🙂Bbc🚀D' });
+ assert.equal(merge('abcd', 'aXbcd', 'aYbcd'), null);
+ assert.equal(merge('abcdef', 'abXef', 'abcYf'), null);
+ assert.equal(merge('abcdef', 'abXcdef', 'abZef'), null);
+ assert.equal(merge('aaaa', 'aaa', 'Xaaa'), null);
+ assert.equal(merge('x'.repeat(200001), 'a' + 'x'.repeat(200001), 'x'.repeat(200001) + 'b'), null);
+});
+
 test('shared files retain prototype-named paths in a real Yjs document', () => {
  const doc = new Y.Doc();
  for (const name of ['__proto__', 'constructor', 'toString']) {
@@ -46,6 +57,18 @@ test('a real Yjs remote update cannot replace an uncommitted local editor event'
  assert.equal(mergeCollaborationUpdate(before, mergePendingEditorContent(project, pending).files, after), null);
  assert.equal(pending.files.get('a.txt'), 'local');
  assert.equal(after['a.txt'], 'remote');
+ source.destroy(); receiver.destroy();
+});
+
+test('a Yjs remote change merges with a separate pending editor change in the same file', () => {
+ const source = new Y.Doc(), receiver = new Y.Doc();
+ source.getText('file:a.txt').insert(0, 'abcdef'); Y.applyUpdate(receiver, Y.encodeStateAsUpdate(source));
+ const project = { id: 'one', revision: 1, files: { 'a.txt': 'abcdef' } }, pending = { projectId: 'one', files: new Map() };
+ stageEditorContent(pending, 'one', 'a.txt', 'abXcdef');
+ let update; source.once('update', value => { update = value; }); source.getText('file:a.txt').insert(5, 'Y');
+ const before = { 'a.txt': receiver.getText('file:a.txt').toString() }; Y.applyUpdate(receiver, update);
+ const after = { 'a.txt': receiver.getText('file:a.txt').toString() };
+ assert.deepEqual(mergeCollaborationUpdate(before, mergePendingEditorContent(project, pending).files, after), { 'a.txt': 'abXcdeYf' });
  source.destroy(); receiver.destroy();
 });
 

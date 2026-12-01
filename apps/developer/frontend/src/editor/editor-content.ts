@@ -1,12 +1,41 @@
 type EditableProject = { id: string; revision: number; files: Record<string, string> };
 
+function mergeSeparatedTextEdits(base: string, local: string, remote: string): string | null {
+  // Bound allocation and compare whole Unicode code points, not UTF-16 halves.
+  if (Math.max(base.length, local.length, remote.length) > 200000) return null;
+  const original = Array.from(base), ours = Array.from(local), theirs = Array.from(remote);
+  const change = (next: string[]) => {
+    let start = 0, suffix = 0;
+    const shorter = Math.min(original.length, next.length);
+    while (start < shorter && original[start] === next[start]) start++;
+    while (suffix < shorter && original[original.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
+    // Repeated text can make a deletion or insertion's position ambiguous.
+    if (start + suffix > shorter) return null;
+    const end = original.length - suffix, nextEnd = next.length - suffix;
+    return { start, end, insert: next.slice(start, nextEnd) };
+  };
+  const left = change(ours), right = change(theirs);
+  if (!left || !right) return null;
+  const touches = (insertion: typeof left, other: typeof left) => insertion.start === insertion.end && insertion.start >= other.start && insertion.start <= other.end;
+  if (touches(left, right) || touches(right, left) || left.start < right.end && right.start < left.end) return null;
+  let result = original;
+  for (const edit of [left, right].sort((a, b) => b.start - a.start)) result = result.slice(0, edit.start).concat(edit.insert, result.slice(edit.end));
+  return result.join("");
+}
+
 export function mergeCollaborationUpdate(base: Record<string, string> | null, local: Record<string, string>, remote: Record<string, string>): Record<string, string> | null {
   const paths = new Set([...Object.keys(base || {}), ...Object.keys(local), ...Object.keys(remote)]), merged: Record<string, string> = {};
   for (const path of paths) {
     const before = base && Object.hasOwn(base, path) ? base[path] : undefined;
     const ours = Object.hasOwn(local, path) ? local[path] : undefined, theirs = Object.hasOwn(remote, path) ? remote[path] : undefined;
-    if (base === null ? ours !== theirs : ours !== before && theirs !== before && ours !== theirs) return null;
-    const value = base === null || ours === before ? theirs : ours;
+    if (base === null && ours !== theirs) return null;
+    let value = base === null || ours === before ? theirs : ours;
+    if (base !== null && ours !== before && theirs !== before && ours !== theirs) {
+      if (typeof before !== "string" || typeof ours !== "string" || typeof theirs !== "string") return null;
+      const combined = mergeSeparatedTextEdits(before, ours, theirs);
+      if (combined === null) return null;
+      value = combined;
+    }
     if (value !== undefined) Object.defineProperty(merged, path, { value, enumerable: true, writable: true, configurable: true });
   }
   return merged;
