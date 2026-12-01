@@ -53,7 +53,7 @@ export function createDebugService(options) {
     maxSessions = bounded(options.maxSessions, 8, 1, 64),
     maxOwnerSessions = bounded(options.maxOwnerSessions, 2, 1, 8),
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE }),
-    sessions = new Map();
+    sessions = new Map(), admissions = new Map();
   const lifecycle = createSessionLifecycle();
   function handleUpgrade(request, socket, head) {
     const url = new URL(
@@ -80,21 +80,23 @@ export function createDebugService(options) {
       (!sandbox.ready &&
         !(containerDebugLanguage(language) && options.containerDebugBroker)) ||
       [...sessions.values()].some(value => value.owner === owner && value.projectId === projectId && value.closed) ||
-      sessions.size >= maxSessions ||
-      [...sessions.values()].filter((value) => value.owner === owner).length >=
+      sessions.size + admissions.size >= maxSessions ||
+      [...sessions.values(), ...admissions.values()].filter((value) => value.owner === owner).length >=
         maxOwnerSessions
     ) {
       reject(socket);
       return true;
     }
-    wss.handleUpgrade(request, socket, head, (websocket) =>
-      wss.emit("connection", websocket, request, {
-        owner,
-        projectId,
-        activePath,
-        runtimeId,
-      }),
-    );
+    const reservation = Symbol("debug admission");
+    admissions.set(reservation, { owner });
+    const abandoned = () => admissions.delete(reservation);
+    socket.once("close", abandoned);
+    try {
+      wss.handleUpgrade(request, socket, head, (websocket) => {
+        socket.removeListener("close", abandoned);
+        wss.emit("connection", websocket, request, { owner, projectId, activePath, runtimeId, reservation });
+      });
+    } catch (error) { abandoned(); throw error; }
     return true;
   }
   wss.on("connection", (websocket, _request, identity) =>
@@ -108,7 +110,7 @@ export function createDebugService(options) {
           "Debug session could not start.",
       });
       websocket.close(1011, "Debug start failed");
-    }),
+    }).finally(() => admissions.delete(identity.reservation)),
   );
   async function start(websocket, { owner, projectId, activePath, runtimeId }) {
     const snapshot = workspaceStore.get(owner, projectId);
@@ -274,6 +276,7 @@ export function createDebugService(options) {
     websocket.on("error", () =>
       finish(state, { code: 130, reason: "client_error" }),
     );
+    if (websocket.readyState !== 1) void finish(state, { code: 130, reason: "client_close_during_start" });
     state.timer = setInterval(() => {
       if (Date.now() - state.lastActivity > 30 * 60_000)
         finish(state, { code: 124, reason: "idle_timeout" });

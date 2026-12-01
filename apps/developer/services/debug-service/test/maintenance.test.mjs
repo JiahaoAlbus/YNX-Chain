@@ -5,6 +5,65 @@ import test from "node:test";
 import WebSocket from "ws";
 import { createDebugService } from "../src/service.mjs";
 
+test("a pending adapter startup occupies the debug session quota", async t => {
+  let release, entered, starts = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const debug = createDebugService({ maxSessions: 1, ownerForRequest: () => "owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
+    containerDebugBroker: { openContainerDebugProcess: async () => {
+      starts++; entered(); await gate;
+      return { child: spawn(process.execPath, ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], { stdio: ["pipe", "pipe", "pipe"] }),
+        program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => {} };
+    } } });
+  const server = createServer(); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = `127.0.0.1:${server.address().port}`;
+  const open = project => new WebSocket(`ws://${address}/runtime/debug?projectId=${project}&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  const first = open("first"), messages = []; first.on("error", () => {}); first.on("message", raw => messages.push(JSON.parse(raw)));
+  t.after(async () => { release(); first.terminate(); await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
+  await started;
+  const second = open("second");
+  const result = await new Promise((resolve, reject) => {
+    second.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });
+    second.once("open", () => { second.terminate(); resolve("opened"); });
+    second.once("error", reject);
+  });
+  assert.equal(result, 403);
+  assert.equal(starts, 1);
+  release();
+  for (let i = 0; i < 300 && !messages.some(value => value.type === "ready"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(messages.some(value => value.type === "ready"));
+  first.send(JSON.stringify({ type: "stop" }));
+  for (let i = 0; i < 300 && !messages.some(value => value.type === "exit"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(messages.some(value => value.type === "exit"));
+});
+
+test("disconnect during startup retains quota until the original child is cleaned", async t => {
+  let release, entered, cleaned = 0;
+  const gate = new Promise(resolve => { release = resolve; }), started = new Promise(resolve => { entered = resolve; });
+  const debug = createDebugService({ maxSessions: 1, ownerForRequest: () => "owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
+    containerDebugBroker: { openContainerDebugProcess: async () => {
+      entered(); await gate;
+      return { child: spawn(process.execPath, ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], { stdio: ["pipe", "pipe", "pipe"] }),
+        program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => { cleaned++; } };
+    } } });
+  const server = createServer(); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = `127.0.0.1:${server.address().port}`;
+  const open = project => new WebSocket(`ws://${address}/runtime/debug?projectId=${project}&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  const first = open("first"); first.on("error", () => {});
+  t.after(async () => { release(); first.terminate(); await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
+  await started;
+  const closed = new Promise(resolve => first.once("close", resolve)); first.terminate(); await closed;
+  const second = open("second");
+  const result = await new Promise((resolve, reject) => {
+    second.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });
+    second.once("open", () => { second.terminate(); resolve("opened"); }); second.once("error", reject);
+  });
+  assert.equal(result, 403);
+  release();
+  for (let i = 0; i < 300 && cleaned === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(cleaned, 1);
+});
+
 test("unverified remote debug cleanup reports recovery instead of a successful exit", async t => {
   let child, starts = 0;
   const debug = createDebugService({ ownerForRequest: () => "synthetic-owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
