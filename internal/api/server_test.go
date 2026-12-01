@@ -598,6 +598,35 @@ func TestEVMRPCSubset(t *testing.T) {
 	if block.Height == 0 {
 		t.Fatal("expected produced block")
 	}
+	for _, lookup := range []struct {
+		method     string
+		identifier string
+	}{
+		{"eth_getBlockByNumber", "latest"},
+		{"eth_getBlockByHash", evmHash(block.Hash)},
+		{"eth_getBlockByNumber", "earliest"},
+	} {
+		var response map[string]any
+		doRPC(t, server.URL, lookup.method, []any{lookup.identifier, true}, &response)
+		result, ok := response["result"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s %s did not return a block: %v", lookup.method, lookup.identifier, response)
+		}
+		rows, ok := result["transactions"].([]any)
+		want := block.Transactions
+		if lookup.identifier == "earliest" {
+			want = nil
+		}
+		if !ok || len(rows) != len(want) {
+			t.Fatalf("%s %s returned unexpected transactions: %v", lookup.method, lookup.identifier, result["transactions"])
+		}
+		for i, tx := range want {
+			row, ok := rows[i].(map[string]any)
+			if !ok || row["hash"] != tx.Hash || row["blockHash"] != evmHash(block.Hash) {
+				t.Fatalf("%s %s transaction %d: %v", lookup.method, lookup.identifier, i, rows[i])
+			}
+		}
+	}
 	doJSON(t, http.MethodPost, server.URL+"/evm", map[string]any{"jsonrpc": "2.0", "id": 3, "method": "eth_getTransactionReceipt", "params": []any{transfer.Hash}}, http.StatusOK, &out)
 	receipt := out["result"].(map[string]any)
 	logs := receipt["logs"].([]any)

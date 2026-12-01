@@ -2337,9 +2337,9 @@ func evmBlock(block chain.Block, full bool) map[string]any {
 	if !full {
 		return evmBlockProjection(block, evmBlockTransactionHashes(block), gasUsed, "0x1c9c380")
 	}
-	transactions := make([]any, len(block.Transactions))
-	for i, tx := range block.Transactions {
-		transactions[i] = evmTx(tx)
+	transactions := make([]evmTransactionResponse, len(block.Transactions))
+	for i := range block.Transactions {
+		transactions[i] = evmTx(block.Transactions[i])
 	}
 	return evmBlockProjection(block, transactions, gasUsed, "0x1c9c380")
 }
