@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
+import { readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
 import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
 
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {
@@ -11,6 +12,23 @@ test('collaboration reconciliation preserves pending edits and rejects simultane
  assert.equal(mergeCollaborationUpdate(null, local, base), null);
  assert.deepEqual(mergeCollaborationUpdate(null, local, local), local);
  assert.equal(mergeCollaborationUpdate(base, { 'b.txt': 'base' }, { ...base, 'a.txt': 'remote' }), null);
+});
+
+test('shared files retain prototype-named paths in a real Yjs document', () => {
+ const doc = new Y.Doc();
+ for (const name of ['__proto__', 'constructor', 'toString']) {
+   doc.getMap('paths').set(name, true); doc.getText(`file:${name}`).insert(0, `content:${name}`);
+ }
+ const files = readCollaborationFiles(doc);
+ for (const name of ['__proto__', 'constructor', 'toString']) {
+   assert.equal(Object.hasOwn(files, name), true); assert.equal(files[name], `content:${name}`);
+ }
+ assert.equal(Object.getPrototypeOf(files), Object.prototype);
+ assert.equal(JSON.parse(JSON.stringify(files)).__proto__, 'content:__proto__');
+ const stale = { id: 'p', revision: 2, files, folders: [], active: 'constructor', open: ['constructor'] };
+ const updated = updateCollaborationFiles(stale, 'p', { 'normal.txt': 'new' }, () => []);
+ assert.equal(updated.active, 'normal.txt'); assert.deepEqual(updated.open, ['normal.txt']);
+ doc.destroy();
 });
 
 test('a real Yjs remote update cannot replace an uncommitted local editor event', () => {

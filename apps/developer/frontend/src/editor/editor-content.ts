@@ -14,8 +14,8 @@ export function mergeCollaborationUpdate(base: Record<string, string> | null, lo
 
 export function updateCollaborationFiles<T extends EditableProject & { folders: string[]; active: string; open: string[] }>(current: T, projectId: string, files: Record<string, string>, foldersFromFiles: (paths: string[]) => string[]): T {
   if (current.id !== projectId || JSON.stringify(current.files) === JSON.stringify(files)) return current;
-  const paths = Object.keys(files), active = files[current.active] !== undefined ? current.active : paths[0] || "";
-  const open = current.open.filter(path => files[path] !== undefined);
+  const paths = Object.keys(files), active = Object.hasOwn(files, current.active) ? current.active : paths[0] || "";
+  const open = current.open.filter(path => Object.hasOwn(files, path));
   return { ...current, files, folders: foldersFromFiles(paths), active, open: active && !open.includes(active) ? [...open, active] : open, revision: current.revision + 1 };
 }
 

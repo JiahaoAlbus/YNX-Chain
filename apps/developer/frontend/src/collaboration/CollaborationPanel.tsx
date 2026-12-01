@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
+import { readCollaborationFiles as readFiles } from "./document";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
@@ -503,13 +504,6 @@ export function CollaborationPanel({
   );
 }
 
-function readFiles(document: Y.Doc) {
-  const output: Record<string, string> = {};
-  for (const [path, active] of document.getMap<boolean>("paths"))
-    if (active === true)
-      output[path] = document.getText(`file:${path}`).toString();
-  return output;
-}
 function upsert(values: Participant[], next: Participant) {
   const index = values.findIndex((item) => item.clientId === next.clientId);
   return index < 0
