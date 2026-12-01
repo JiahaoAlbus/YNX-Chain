@@ -609,6 +609,9 @@ for (const [label, sourcePath, cleanupFailure] of [
   const top = response(messages, stack).body.stackFrames[0];
   assert.equal(top.line, 7);
   assert.equal(top.source.workspacePath, sourcePath);
+  const evaluation = request("evaluate", { expression: "value + 1", frameId: top.id, context: "watch" });
+  await waitFor(() => response(messages, evaluation)?.success === true);
+  assert.equal(response(messages, evaluation).body.result, "8");
   const scopes = request("scopes", { frameId: top.id });
   await waitFor(() => response(messages, scopes)?.success === true);
   const localScope = response(messages, scopes).body.scopes.find(

@@ -72,6 +72,9 @@ export function DebugPanel({
     [breakpointFailed, setBreakpointFailed] = useState(false),
     [breakpointStatus, setBreakpointStatus] = useState<Record<string, { requested: number[]; values: BreakpointStatus[] }>>({}),
     [inspectionFailed, setInspectionFailed] = useState(false),
+    [expression, setExpression] = useState(""),
+    [evaluation, setEvaluation] = useState<string | undefined>(undefined),
+    [evaluationPending, setEvaluationPending] = useState(false),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
     [scopeMore, setScopeMore] = useState<Record<number, number>>({}),
@@ -85,7 +88,7 @@ export function DebugPanel({
   currentProject.current = projectId;
   desiredBreakpointFiles.current.set(activePath, [...breakpoints]);
   const breakpointKey = JSON.stringify([activePath, breakpoints]);
-  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setInspectionFailed(false); setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
+  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setInspectionFailed(false); setEvaluation(undefined); setEvaluationPending(false); setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -94,7 +97,7 @@ export function DebugPanel({
     containerRequired = python || rust || go || node;
   useEffect(
     () => {
-      setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); setBreakpointStatus({}); setBreakpointReady(false); setBreakpointFailed(false); thread.current = undefined;
+      setState("idle"); setFrames([]); setVariables([]); setExpression(""); setEvaluation(undefined); setEvaluationPending(false); setRecoverySession(undefined); setRecoveryBusy(false); setBreakpointStatus({}); setBreakpointReady(false); setBreakpointFailed(false); thread.current = undefined;
       return () => {
         generation.current.invalidate();
         controlRequest.current.reset();
@@ -218,6 +221,11 @@ export function DebugPanel({
     resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine();
     inspection.current.track(request("threads"));
   };
+  const evaluate = () => {
+    if (state !== "stopped" || selectedFrame === undefined || evaluationPending || !expression.trim() || expression.length > 4096 || socket.current?.readyState !== WebSocket.OPEN) return;
+    setEvaluation(undefined); setEvaluationPending(true);
+    inspection.current.track(request("evaluate", { expression, frameId: selectedFrame, context: "watch" }));
+  };
   const requestVariables = (reference: number, root: boolean, offset = 0) => {
     const id = request("variables", variableRequestArguments(reference, pagedReferences.current.has(reference), offset));
     inspection.current.track(id); variableRequests.current.track(id, root ? null : reference, offset, root ? reference : undefined);
@@ -340,8 +348,13 @@ export function DebugPanel({
       }
       return;
     }
-    if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
+    if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables", "evaluate"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
+    if (message.type === "response" && message.command === "evaluate") {
+      setEvaluationPending(false);
+      setEvaluation(failure || (typeof message.body?.result === "string" ? message.body.result.slice(0, 10000) : "The adapter returned no expression result."));
+      return;
+    }
     if (message.type === "response" && ["continue", "next", "stepIn", "stepOut"].includes(message.command || "")) {
       const current = controlRequest.current.settle(message.request_seq);
       if (failure) {
@@ -644,6 +657,14 @@ export function DebugPanel({
           <small>No paused variables.</small>
         )}
         {rootVariableCount.current < 5000 && Object.entries(scopeMore).map(([reference, offset]) => <button type="button" key={reference} onClick={() => loadMoreScope(Number(reference), offset)}>Load more {scopeNames.current.get(Number(reference)) || "scope"}</button>)}
+      </DebugSection>
+      <DebugSection title="EVALUATE">
+        <form onSubmit={event => { event.preventDefault(); evaluate(); }}>
+          <label>Expression <input value={expression} maxLength={4096} onChange={event => setExpression(event.target.value)} disabled={state !== "stopped"} /></label>
+          <button type="submit" disabled={state !== "stopped" || selectedFrame === undefined || evaluationPending || !expression.trim()}>{evaluationPending ? "Evaluating…" : "Evaluate"}</button>
+        </form>
+        <small>Expressions run in the selected frame and may change program state.</small>
+        {evaluation !== undefined && <pre>{evaluation}</pre>}
       </DebugSection>
       {log && <pre className="debug-log">{log}</pre>}
     </section>
