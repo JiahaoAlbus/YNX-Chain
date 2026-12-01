@@ -18,6 +18,7 @@ import { loadTerminalSessions, stopTerminalSession, installContainerPackage, ins
 import { installWorkspaceFlush, loadProject, foldersFromFiles, saveProject, validPath, type ProjectState } from "../state/workspace";
 import { SourceControlPanel } from "../scm/SourceControlPanel";
 import { InteractiveTerminal, TerminalPanel } from "../terminal/TerminalPanel";
+import { retainTerminalDock } from "../terminal/dock-lifecycle";
 import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal } from "../terminal/input-receipts";
 import { prepareRuntimeTerminalStop } from "../terminal/stop-registry";
 import { PortPreviewDialog } from "../runtime/PortPreviewDialog";
@@ -222,6 +223,12 @@ export function Workbench() {
   const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
   const terminalSyncInFlight = useRef<{ projectId: string; revision: number; promise: Promise<void> } | null>(null);
   const terminalCompletedSession = useRef<Set<string>>(new Set());
+  const terminalOwner = useRef<{ projectId: string; runtimeId?: string } | undefined>(undefined);
+  const updateTerminalActive = useCallback((active: boolean) => {
+    if (active) terminalOwner.current = { projectId: project.id, runtimeId: selectedRuntime };
+    else if (terminalOwner.current?.projectId === project.id && terminalOwner.current.runtimeId === selectedRuntime) terminalOwner.current = undefined;
+    setTerminalActive(active);
+  }, [project.id, selectedRuntime]);
   const selectedRuntimeRef = useRef(selectedRuntime); selectedRuntimeRef.current = selectedRuntime;
   const runtimeStopPending = useRef<{ projectId: string; ids: Set<string> }>({ projectId: project.id, ids: new Set() });
   const knownTerminalPending = useRef<{ projectId: string; entries: Map<string, { sessionId: string; runtimeId?: string | null } | null> }>({ projectId: project.id, entries: new Map() });
@@ -1122,6 +1129,9 @@ export function Workbench() {
       if (id && knownTerminals.some(value => (value.runtimeId || undefined) === selectedRuntime && value.sessionId === id)) requiredOriginalSession = id;
     } catch { /* A missing identity never authorizes a new terminal. */ }
   }
+  const terminalAdmitted = workspaceAdmitted && !packageBusy && !runtimeStopBlocked && (!knownTerminalBlocked || Boolean(requiredOriginalSession));
+  const terminalRetained = retainTerminalDock(terminalActive, terminalOwner.current, { projectId: project.id, runtimeId: selectedRuntime }, !workspaceAdmitted || packageBusy || runtimeStopBlocked || (knownTerminalBlocked && !requiredOriginalSession));
+  const terminalMounted = (bottom === "terminal" && terminalAdmitted) || terminalRetained;
   return (
     <div className="workbench">
       <header className="titlebar">
@@ -1300,7 +1310,12 @@ export function Workbench() {
             <span className="spacer" />
             {bottom === "task" && <button onClick={() => setOutput("YNX Code task output\n")}>Clear</button>}
           </div>
-          <div className="bottom-body">{bottom === "task" ? <TerminalPanel output={output} running={running} /> : bottom === "terminal" ? (workspaceAdmitted && !packageBusy && !runtimeStopBlocked && (!knownTerminalBlocked || requiredOriginalSession) ? <InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} requiredOriginalSession={requiredOriginalSession} onWorkspaceSync={refreshTerminalWorkspace} onActive={setTerminalActive} onVerifiedStopped={verifiedInteractiveStop} completedSession={terminalCompletedSession} /> : <div className="empty-state">{runtimeStopBlocked || knownTerminalBlocked ? "Resolve the original terminal recovery in Remote Explorer before opening a new terminal." : packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>) : problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>}</div>
+          <div className="bottom-body">
+            {bottom === "task" && <TerminalPanel output={output} running={running} />}
+            {bottom === "problems" && (problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>)}
+            {terminalMounted && <div hidden={bottom !== "terminal"} className="h-full min-h-0 w-full"><InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} requiredOriginalSession={requiredOriginalSession} onWorkspaceSync={refreshTerminalWorkspace} onActive={updateTerminalActive} onVerifiedStopped={verifiedInteractiveStop} completedSession={terminalCompletedSession} /></div>}
+            {bottom === "terminal" && !terminalMounted && <div className="empty-state">{runtimeStopBlocked || knownTerminalBlocked ? "Resolve the original terminal recovery in Remote Explorer before opening a new terminal." : packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>}
+          </div>
         </section>
         <footer className="statusbar">
           <span>

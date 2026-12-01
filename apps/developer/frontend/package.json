@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 4186",
     "build": "tsc -b && vite build",
     "check": "tsc -b --pretty false",
-    "test:terminal-channel": "node --experimental-strip-types --test test/terminal-channel.test.mjs test/terminal-admission.test.mjs test/task-terminal-output.test.mjs test/terminal-panel-interaction.test.mjs test/terminal-stop-registry.test.mjs",
+    "test:terminal-channel": "node --experimental-strip-types --test test/terminal-channel.test.mjs test/terminal-admission.test.mjs test/task-terminal-output.test.mjs test/terminal-panel-interaction.test.mjs test/terminal-stop-registry.test.mjs test/terminal-dock-lifecycle.test.mjs",
     "test:debug-session": "node --experimental-strip-types --test test/debug-session-generation.test.mjs test/debug-inspection.test.mjs test/debug-breakpoint-sync.test.mjs test/debug-control-request.test.mjs test/debug-panel-interaction.test.mjs"
   },
   "dependencies": {
