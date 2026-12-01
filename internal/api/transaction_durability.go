@@ -62,7 +62,6 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		"transactionHash": tx.Hash, "transactionIndex": hexQuantity(index), "status": "0x1",
 		"blockHash": evmHash(tx.BlockHash), "blockNumber": hexQuantity(tx.BlockNum),
 		"from": from, "to": to, "contractAddress": nil,
-		"gasUsed": hexQuantity(21_000), "cumulativeGasUsed": hexQuantity((index + 1) * 21_000),
 		"logs": evmLogs(tx.Logs), "ynxDurability": proof,
 		"ynxNativeTransaction": nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),
 	}
@@ -76,6 +75,9 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		result["effectiveGasPrice"], result["type"], result["logsBloom"] = ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)), "0x0", bloom
 		result["ynxLogSemantics"] = "native provenance events; no EVM execution"
 		result["ynxFeeWei"] = ethnative.Quantity(ethnative.Wei(tx.Fee))
+	} else {
+		result["gasUsed"] = hexQuantity(21_000)
+		result["cumulativeGasUsed"] = hexQuantity((index + 1) * 21_000)
 	}
 	return result, nil
 }
