@@ -60,6 +60,9 @@ export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) 
 type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
 type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 type RuntimeStopIntent = { version: 1; projectId: string; sessionId: string; runtimeId: string | null };
+export function assertTerminalIdentity(storage: Pick<Storage, 'getItem'>, key: string, expected: string | null): void {
+  if (storage.getItem(key) !== expected) throw Error('Terminal session identity changed; recovery is retained.');
+}
 export function knownTerminalIdentities(storage: Pick<Storage, 'length' | 'key' | 'getItem'>, projectId: string): RuntimeStopSession[] {
   if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId)) throw Error('Terminal recovery project is invalid.');
   const prefix = `ynx-code-terminal:${projectId}:`, result: RuntimeStopSession[] = [];

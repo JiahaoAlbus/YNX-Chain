@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { runtimeHealth, stopTerminalSession, loadWorkspace } from "../runtime/client";
-import { createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
+import { assertTerminalIdentity, createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
 import { createTerminalChannel, createTerminalConnectionState } from "./channel";
 import { createInputReceiptStore } from "./input-receipts";
 
@@ -16,11 +16,13 @@ export function TerminalPanel({ output, running }:{output:string;running:boolean
 export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSession, onWorkspaceSync, onActive, onVerifiedStopped, completedSession }: { projectId: string; runtimeId?: string; requiredOriginalSession?: string; onWorkspaceSync: (revision: number) => void | Promise<void>; onActive: (active: boolean) => void; onVerifiedStopped: (sessionId: string, runtimeId?: string) => void; completedSession: { current: Set<string> } }) {
   const host = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), socket = useRef<WebSocket | null>(null);
   const connectionState = useRef(createTerminalConnectionState());
+  const connectedIdentity = useRef<string | undefined>(undefined);
   const [generation, setGeneration] = useState(0), [connection, setConnection] = useState<"connecting" | "connected" | "detached" | "stopping" | "stopped" | "recovery">("connecting");
   const storageKey = `ynx-code-terminal:${projectId}:${runtimeId || "local"}`;
   useEffect(() => {
     if (!host.current) return;
     const state = createTerminalConnectionState(); connectionState.current = state;
+    connectedIdentity.current = undefined;
     onActive(true);
     const instance = new Terminal({ convertEol: false, fontFamily: "'SFMono-Regular',Consolas,'Liberation Mono',monospace", fontSize: 12, lineHeight: 1.35, theme: { background: "#101114", foreground: "#d6d9df", cursor: "#5f8cff", selectionBackground: "#315db480" }, scrollback: 5000, cursorBlink: true, disableStdin: true });
     const fit = new FitAddon(); instance.loadAddon(fit); instance.open(host.current); fit.fit(); terminal.current = instance;
@@ -42,9 +44,11 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
           const value = JSON.parse(String(event.data));
           if (value.type === "output" || value.type === "replay") { if (value.type === "replay" && value.truncated === true) instance.writeln("\r\nEarlier terminal output is no longer available in this replay.\r\n"); instance.write(value.data); }
           else if (value.type === "ready") {
-            if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId) || requiredOriginalSession && value.sessionId !== requiredOriginalSession) { synchronization.conflict(); setConnection(state.requireRecovery()); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; }
+            if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId) || (resumeId && value.sessionId !== resumeId) || (requiredOriginalSession && value.sessionId !== requiredOriginalSession)) { synchronization.conflict(); setConnection(state.requireRecovery()); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; }
             sessionId = value.sessionId;
+            connectedIdentity.current = value.sessionId;
             try {
+              assertTerminalIdentity(localStorage, storageKey, resumeId);
               localStorage.setItem(storageKey, value.sessionId);
               const receipts = createInputReceiptStore(sessionStorage, `${storageKey}:input:${value.sessionId}`, value.sessionId);
               const pending = channel?.admit(value.inputReceipts === true, receipts) || 0;
@@ -78,10 +82,10 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
   const stop = async () => {
     const state = connectionState.current;
     const transition = state.beginStop(); if (!transition) return;
-    let id: string | null;
-    try { id = localStorage.getItem(storageKey); }
-    catch { setConnection(state.stopFailed()); terminal.current?.writeln("Terminal session identity is unavailable. Recovery is retained."); return; }
+    const id = connectedIdentity.current;
     if (!id) { setConnection(state.stopFailed()); terminal.current?.writeln("No admitted session identity. Retry workspace admission or use Remote Explorer."); return; }
+    try { assertTerminalIdentity(localStorage, storageKey, id); }
+    catch { setConnection(state.stopFailed()); terminal.current?.writeln("Terminal session identity changed or is unavailable. Recovery is retained."); return; }
     setConnection(transition);
     try {
       await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => { forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
@@ -90,5 +94,5 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
       terminal.current?.writeln("\r\nTerminal stopped and synchronized.");
     } catch (error) { if (connectionState.current !== state) return; setConnection(state.stopFailed()); terminal.current?.writeln(error instanceof Error ? error.message : "Stop failed; recovery remains protected."); }
   };
-  return <div className="relative h-full min-h-0 w-full bg-[#101114]"><div className="absolute right-3 top-2 z-10 flex gap-1"><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white" disabled={connection === "connecting" || connection === "stopping"} onClick={() => { if (connection === "stopped") localStorage.removeItem(storageKey); setGeneration(value => value + 1); }}>{connection === "stopped" ? "New terminal" : "Reconnect"}</button><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white disabled:opacity-40" disabled={connection === "connecting" || connection === "stopped" || connection === "stopping"} onClick={() => void stop()}>{connection === "stopping" ? "Stopping…" : connection === "recovery" ? "Retry Stop" : "Stop"}</button></div><div ref={host} className="h-full min-h-0 w-full p-2" aria-label="Interactive isolated workspace terminal" /></div>;
+  return <div className="relative h-full min-h-0 w-full bg-[#101114]"><div className="absolute right-3 top-2 z-10 flex gap-1"><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white" disabled={connection === "connecting" || connection === "stopping"} onClick={() => { if (connection === "stopped") { try { assertTerminalIdentity(localStorage, storageKey, null); } catch { setConnection(connectionState.current.requireRecovery()); terminal.current?.writeln("Another terminal identity is present or unavailable; recovery is retained."); return; } } setGeneration(value => value + 1); }}>{connection === "stopped" ? "New terminal" : "Reconnect"}</button><button className="rounded border border-white/20 bg-[#20242b] px-2 py-1 text-[11px] text-white disabled:opacity-40" disabled={connection === "connecting" || connection === "stopped" || connection === "stopping"} onClick={() => void stop()}>{connection === "stopping" ? "Stopping…" : connection === "recovery" ? "Retry Stop" : "Stop"}</button></div><div ref={host} className="h-full min-h-0 w-full p-2" aria-label="Interactive isolated workspace terminal" /></div>;
 }

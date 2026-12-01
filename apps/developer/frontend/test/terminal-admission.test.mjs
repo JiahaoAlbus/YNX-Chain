@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
@@ -134,6 +134,19 @@ test('known terminal identities survive loss of tab-local stop records and remai
   assert.throws(() => knownTerminalIdentities(storage, 'project'), /invalid/i);
   assert.equal(values.get('ynx-code-terminal:project:local'), 'invalid');
   assert.equal(knownTerminalIdentities(storage, 'other')[0].runtimeId, null);
+});
+
+test('a replacement terminal in another tab is never treated as the stopped original or cleared for a new terminal', () => {
+  const key = 'ynx-code-terminal:project:local', original = '00000000-0000-4000-8000-000000000001', replacement = '00000000-0000-4000-8000-000000000002';
+  const values = new Map([[key, original]]), storage = { getItem: key => values.get(key) ?? null };
+  assert.doesNotThrow(() => assertTerminalIdentity(storage, key, original));
+  values.set(key, replacement);
+  assert.throws(() => assertTerminalIdentity(storage, key, original), /identity changed/);
+  assert.throws(() => assertTerminalIdentity(storage, key, null), /identity changed/);
+  assert.equal(values.get(key), replacement);
+  assert.throws(() => assertTerminalIdentity({ getItem() { throw Error('unavailable'); } }, key, null), /unavailable/);
+  values.delete(key);
+  assert.doesNotThrow(() => assertTerminalIdentity(storage, key, null));
 });
 
 test('late terminal snapshot cannot be used for a different project', async () => {
