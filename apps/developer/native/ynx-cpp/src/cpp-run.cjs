@@ -253,7 +253,7 @@ async function createDebugBuildTarget(env, request) {
   } };
 }
 function registerCppRun(vscode, context, env) {
-  const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map();
+  const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map(), recoveredControls = new Map();
   let workspaceEpoch = 0, disposed = false;
   context.subscriptions.push({ dispose() { disposed = true; } });
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { workspaceEpoch++; }));
@@ -289,7 +289,13 @@ function registerCppRun(vscode, context, env) {
         assertCurrent();
         return reply;
       } };
-      for (const request of requests) { assertCurrent(); if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, recoveryChannel, request, { onClose, isCurrent: current }))) opened++; }
+      for (const request of requests) {
+        assertCurrent();
+        const key = JSON.stringify([root, projectId, profile, request]);
+        if (!recoveredControls.has(key)) recoveredControls.set(key, { uncertain: false, pending: 0 });
+        const controlState = recoveredControls.get(key);
+        if (openRecovered(request, onClose => require('./cpp-windows-terminal-recovery.cjs').createWindowsRecoveredTerminal(vscode, recoveryChannel, request, { onClose, isCurrent: current, controlState }))) opened++;
+      }
       if (!quiet && !opened && !recovered.size) void vscode.window.showInformationMessage(t('noRecovered')); return;
     }
     if (!existsSync(join(env.YNX_LOCAL_PROFILE, 'ynx-cpp-task-intent-v1', 'terminals'))) { if (!quiet) void vscode.window.showInformationMessage(t('noRecovered')); return; }

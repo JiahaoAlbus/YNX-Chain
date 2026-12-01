@@ -5,8 +5,10 @@ const { StringDecoder } = require('node:string_decoder');
 // not launch a task or replay input after a disconnected control call.
 function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) {
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
+  const controlState = options.controlState || { uncertain: false, pending: 0 };
   let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '', firstFailureSeen;
-  let scopeInvalid = false;
+  let scopeInvalid = false, ownControls = 0;
+  const foreignControlPending = () => controlState.pending > ownControls;
   const write = value => { if (!closed) output.fire(value); };
   function ensureCurrent() {
     if (scopeInvalid) return false;
@@ -31,7 +33,9 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   function rpc(frame, requireOpen = false, onReply, ticket) {
     const result = queue.then(async () => {
       if (!ensureCurrent()) throw Error('Original terminal project changed.');
-      if (requireOpen && (closed || ticket?.cancelled || frame.op === 'ack' && (inputUncertain || pending > 0) || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
+      if (requireOpen && (closed || ticket?.cancelled || frame.op === 'ack' && (inputUncertain || controlState.uncertain || controlState.pending > 0 || pending > 0) || frame.op !== 'ack' && (inputUncertain || controlState.uncertain || foreignControlPending() || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
+      const controlCall = frame.op === 'input' || frame.op === 'resize';
+      if (controlCall) { controlState.pending++; ownControls++; }
       try {
         const reply = await (frame.op === 'inspect' ? inspect(frame) : channel.call(frame));
         if (!ensureCurrent()) throw Error('Original terminal project changed while the request was pending.');
@@ -41,10 +45,10 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         onReply?.(reply);
         return reply;
       } catch (error) {
-        if (frame.op === 'input' || frame.op === 'resize') { inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); }
+        if (controlCall) { controlState.uncertain = true; inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); }
         if (frame.op === 'inspect') { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
         throw error;
-      }
+      } finally { if (controlCall) { controlState.pending--; ownControls--; } }
     });
     queue = result.catch(() => {}); return result;
   }
@@ -71,7 +75,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         pieces.push(bytes);
       }
       if (nextCursor !== state.next) throw Error('Incomplete original task output.');
-      unknown = state.unknown; ready = !inputUncertain && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
+      unknown = state.unknown; ready = !inputUncertain && !controlState.uncertain && !controlState.pending && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) losePartialInput();
       if (ready) warnings.clear();
       if (state.firstFailure != null && firstFailureSeen === undefined) { firstFailureSeen = state.firstFailure; warning('Original task first failure: ' + state.firstFailure.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')); }
@@ -82,7 +86,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       // An owner can retain an exit code while its completion or cleanup is
       // still unknown. Do not advertise review or stop polling until both
       // the original end and its certainty are confirmed.
-      if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + (inputUncertain ? '. Its input outcome is unknown; the record is retained for review.]\r\n' : '. Acknowledge it after review.]\r\n')); }
+      if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + (inputUncertain || controlState.uncertain || controlState.pending ? '. Its input outcome is unresolved; the record is retained for review.]\r\n' : '. Acknowledge it after review.]\r\n')); }
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; if (!control({ op: 'resize', request, cols: value.columns, rows: value.rows })) dimensions = value; }
       });
     } catch { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
@@ -98,15 +102,16 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     pending++; inputBytes += bytes;
     const result = queue.then(async () => {
       for (const data of chunks) {
-        if (closed || !ensureCurrent() || ended || !ready || unknown || inputUncertain || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
+        if (closed || !ensureCurrent() || ended || !ready || unknown || inputUncertain || controlState.uncertain || foreignControlPending() || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
+        controlState.pending++; ownControls++;
         try {
           const reply = await channel.call({ op: 'input', request, data });
           if (!ensureCurrent()) throw Error('Original terminal project changed while input was pending.');
           if (notSent(reply)) { inputOverflow = true; ready = false; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
           if (reply?.op !== 'control-accepted' || reply.request !== request) throw Error('Invalid original control acknowledgement.');
         } catch (error) {
-          inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); throw error;
-        }
+          controlState.uncertain = true; inputUncertain = true; ready = false; pendingHigh = ''; warning('Original task input or control outcome is unknown.'); throw error;
+        } finally { controlState.pending--; ownControls--; }
       }
     });
     queue = result.catch(() => {});
@@ -119,7 +124,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       if (typeof value !== 'string' || !value.length) return;
       if (!ensureCurrent()) return;
       if (inputOverflow) return;
-      if (closed || ended || unknown || inputUncertain || !ready && !inspecting) { pendingHigh = ''; if (!closed && !ended && !inputUncertain) inputOverflow = true; warning('Original task input was not sent.'); return; }
+      if (closed || ended || unknown || inputUncertain || controlState.uncertain || foreignControlPending() || !ready && !inspecting) { pendingHigh = ''; if (!closed && !ended && !inputUncertain) inputOverflow = true; warning('Original task input was not sent.'); return; }
       if (pending >= 32) { inputOverflow = true; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
       value = pendingHigh + value; pendingHigh = '';
       let high = '';
@@ -139,9 +144,9 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return ended && !unknown && ensureCurrent(); }, get canAcknowledge() {
-    return Boolean(ensureCurrent() && !closed && ended && !unknown && !inputUncertain && pending === 0 && !acknowledged && !ackRequested);
+    return Boolean(ensureCurrent() && !closed && ended && !unknown && !inputUncertain && !controlState.uncertain && !controlState.pending && pending === 0 && !acknowledged && !ackRequested);
   }, async acknowledge() {
-    if (!ensureCurrent() || !ended || unknown || inputUncertain || pending > 0 || acknowledged || ackRequested || closed) return false;
+    if (!ensureCurrent() || !ended || unknown || inputUncertain || controlState.uncertain || controlState.pending || pending > 0 || acknowledged || ackRequested || closed) return false;
     ackRequested = true; const ticket = { cancelled: false }; let timer;
     const original = rpc({ op: 'ack', request }, true, undefined, ticket).then(result => {
       if (result?.op !== 'acknowledged' || result.request !== request) throw Error('Invalid original acknowledgement.');
