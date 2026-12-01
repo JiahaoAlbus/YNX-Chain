@@ -455,3 +455,59 @@ func BenchmarkEVMLogQueryBlockRange(b *testing.B) {
 		})
 	}
 }
+
+func TestEVMLogQueryBlockHash(t *testing.T) {
+	d, first := nativeProjectionFixture(t, 1)
+	if _, err := d.Faucet("0x0000000000000000000000000000000000000200", 1); err != nil {
+		t.Fatal(err)
+	}
+	second := d.ProduceBlock()
+	empty := d.ProduceBlock()
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	firstHash, secondHash := evmHash(first.Hash), evmHash(second.Hash)
+	unknown := "0x" + strings.Repeat("0", 64)
+	log := second.Transactions[0].Logs[0]
+	for _, tc := range []struct {
+		name   string
+		filter map[string]any
+		want   []string
+		code   int
+	}{
+		{"first", map[string]any{"blockHash": firstHash}, []string{first.Transactions[0].Hash}, 0},
+		{"second-with-topic", map[string]any{"blockHash": secondHash, "address": log.Address, "topics": []any{nil, nil, log.Topics[2]}}, []string{log.TransactionHash}, 0},
+		{"no-topic-match", map[string]any{"blockHash": secondHash, "topics": []any{unknown}}, nil, 0},
+		{"empty-block", map[string]any{"blockHash": evmHash(empty.Hash)}, nil, 0},
+		{"unknown-block", map[string]any{"blockHash": unknown}, nil, -32000},
+		{"from-conflict", map[string]any{"blockHash": secondHash, "fromBlock": "0x1"}, nil, -32602},
+		{"to-conflict", map[string]any{"blockHash": secondHash, "toBlock": nil}, nil, -32602},
+		{"invalid-type", map[string]any{"blockHash": 123}, nil, -32602},
+		{"invalid-length", map[string]any{"blockHash": "0x01"}, nil, -32602},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response map[string]any
+			doRPC(t, server.URL, "eth_getLogs", []any{tc.filter}, &response)
+			if tc.code != 0 {
+				assertRPCErrorCode(t, response, float64(tc.code))
+				if _, present := response["result"]; present {
+					t.Fatalf("error included a result: %+v", response)
+				}
+				if tc.code == -32000 && response["error"].(map[string]any)["data"] != unknown {
+					t.Fatalf("missing error data for requested block: %+v", response)
+				}
+				return
+			}
+			logs, ok := response["result"].([]any)
+			if response["error"] != nil || !ok || len(logs) != len(tc.want) {
+				t.Fatalf("unexpected response %+v", response)
+			}
+			for i, raw := range logs {
+				log := raw.(map[string]any)
+				if log["transactionHash"] != tc.want[i] || log["blockHash"] != tc.filter["blockHash"] {
+					t.Errorf("log %d has the wrong transaction or block: %+v", i, log)
+				}
+			}
+		})
+	}
+}

@@ -2164,7 +2164,14 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		if err != nil {
 			return nil, rpcInvalidParams(err.Error())
 		}
-		return evmLogs(s.devnet.EVMLogs(filter)), nil
+		if filter.blockHash != "" {
+			logs, found := s.devnet.EVMLogsByBlockHash(filter.blockHash, filter.EVMLogFilter)
+			if !found {
+				return nil, &rpcMethodError{code: -32000, message: "Block not found.", data: filter.blockHash}
+			}
+			return evmLogs(logs), nil
+		}
+		return evmLogs(s.devnet.EVMLogs(filter.EVMLogFilter)), nil
 	default:
 		return nil, rpcMethodNotFound(fmt.Sprintf("method %s is not implemented by the local YNX devnet RPC", method))
 	}
@@ -2441,15 +2448,33 @@ func evmLogs(logs []chain.EVMLog) []any {
 	return out
 }
 func hexQuantity(v uint64) string { return "0x" + strconv.FormatUint(v, 16) }
-func parseEVMLogFilter(params []any, latestHeight uint64) (chain.EVMLogFilter, error) {
+
+type evmLogQuery struct {
+	chain.EVMLogFilter
+	blockHash string
+}
+
+func parseEVMLogFilter(params []any, latestHeight uint64) (evmLogQuery, error) {
 	if len(params) == 0 || params[0] == nil {
-		return chain.EVMLogFilter{}, nil
+		return evmLogQuery{}, nil
 	}
 	raw, ok := params[0].(map[string]any)
 	if !ok {
-		return chain.EVMLogFilter{}, fmt.Errorf("eth_getLogs filter must be an object")
+		return evmLogQuery{}, fmt.Errorf("eth_getLogs filter must be an object")
 	}
-	filter := chain.EVMLogFilter{}
+	filter := evmLogQuery{}
+	if value, present := raw["blockHash"]; present {
+		hash, ok := value.(string)
+		if !ok || !isCanonicalData(hash, 32) {
+			return filter, fmt.Errorf("eth_getLogs blockHash must be a 32-byte hash")
+		}
+		_, hasFrom := raw["fromBlock"]
+		_, hasTo := raw["toBlock"]
+		if hasFrom || hasTo {
+			return filter, fmt.Errorf("eth_getLogs blockHash cannot be combined with fromBlock or toBlock")
+		}
+		filter.blockHash = hash
+	}
 	if value, ok := raw["fromBlock"]; ok {
 		height, err := parseBlockTag(value, latestHeight)
 		if err != nil {
