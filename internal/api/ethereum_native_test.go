@@ -611,6 +611,31 @@ func BenchmarkEVMLogQueryDenseResponse(b *testing.B) {
 	}
 }
 
+func TestEVMBlockLocationReusePreservesRecordedTransactionLocation(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	block := chain.Block{Height: 4, Hash: hash}
+	location := newEVMBlockLocation(block)
+	s := newServerWithConfig(chain.NewDevnet(chain.DefaultNetworkConfig("devnet")), ServerConfig{})
+	for _, tx := range []chain.Transaction{
+		{BlockNum: 4, BlockHash: hash},
+		{BlockNum: 5, BlockHash: hash},
+		{BlockNum: 4, BlockHash: strings.Repeat("cd", 32)},
+		{BlockNum: 4, BlockHash: strings.ToUpper(hash)},
+		{BlockHash: hash},
+		{BlockNum: 4},
+	} {
+		legacy := evmTxWithValueAndGas(tx, "0x0", "0x5208", "0x1", &location)
+		if want := evmTx(tx); !reflect.DeepEqual(legacy, want) {
+			t.Errorf("legacy projection at %d/%q: got %+v, want %+v", tx.BlockNum, tx.BlockHash, legacy, want)
+		}
+		got, err := s.ethereumTransactionAtLocation(tx, 2, &location)
+		want, wantErr := s.ethereumTransaction(tx, 2)
+		if err != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("native projection at %d/%q: got %+v (%v), want %+v (%v)", tx.BlockNum, tx.BlockHash, got, err, want, wantErr)
+		}
+	}
+}
+
 func TestHexQuantityMatchesPreviousEncoding(t *testing.T) {
 	for _, value := range []uint64{0, 1, 15, 16, 255, 256, 4095, 4096, 1 << 63, math.MaxUint64} {
 		want := "0x" + strconv.FormatUint(value, 16)

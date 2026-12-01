@@ -132,6 +132,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		}
 		txs := make([]evmTransactionResponse, len(block.Transactions))
 		firstPosition := make(map[string]uint64, len(block.Transactions))
+		location := newEVMBlockLocation(block)
 		for i, tx := range block.Transactions {
 			index, exists := firstPosition[tx.Hash]
 			if !exists {
@@ -142,7 +143,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 			if tx.BlockNum > 0 && tx.BlockNum != block.Height {
 				index = transactionIndex(s.devnet, tx)
 			}
-			item, err := s.ethereumTransaction(tx, index)
+			item, err := s.ethereumTransactionAtLocation(tx, index, &location)
 			if err != nil {
 				return respond(nil, err)
 			}
@@ -439,6 +440,10 @@ func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
 var nativeTransactionWeiScale = ethnative.WeiPerYNXT()
 
 func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (evmTransactionResponse, error) {
+	return s.ethereumTransactionAtLocation(tx, index, nil)
+}
+
+func (s *Server) ethereumTransactionAtLocation(tx chain.Transaction, index uint64, location *evmBlockLocation) (evmTransactionResponse, error) {
 	value := "0x0"
 	switch tx.Amount {
 	case 0:
@@ -456,7 +461,7 @@ func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (evmTra
 	default:
 		gas = ethnative.Quantity(nativeFeeGas(tx.Fee))
 	}
-	result := evmTxWithValueAndGas(tx, value, gas, nativeGasPriceQuantity)
+	result := evmTxWithValueAndGas(tx, value, gas, nativeGasPriceQuantity, location)
 	result.Type = "0x0"
 	result.TransactionIndex = (*string)(nil)
 	if tx.BlockNum > 0 {

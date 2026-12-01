@@ -2369,8 +2369,9 @@ func (lookup evmBlockLookup) transactionHashes(devnet *chain.Devnet) (chain.Bloc
 func evmBlock(block chain.Block) map[string]any {
 	count := len(block.Transactions)
 	transactions := make([]evmTransactionResponse, count)
-	for i := range block.Transactions {
-		transactions[i] = evmTx(block.Transactions[i])
+	location := newEVMBlockLocation(block)
+	for i, tx := range block.Transactions {
+		transactions[i] = evmTxWithValueAndGas(tx, hexQuantity(uint64(tx.Amount)), "0x5208", "0x1", &location)
 	}
 	return evmBlockProjection(block, transactions, count, hexQuantity(uint64(count)*21_000), "0x1c9c380")
 }
@@ -2409,13 +2410,29 @@ type evmTransactionResponse struct {
 	YnxTransactionEncoding string                    `json:"ynxTransactionEncoding,omitempty"`
 }
 
+// evmBlockLocation holds the encoded location shared by rows that reference
+// the enclosing block. Rows with other recorded locations use their own fields.
+type evmBlockLocation struct {
+	hash   string
+	height uint64
+	number any
+	digest any
+}
+
+func newEVMBlockLocation(block chain.Block) evmBlockLocation {
+	return evmBlockLocation{
+		hash: block.Hash, height: block.Height,
+		digest: evmHash(block.Hash), number: hexQuantity(block.Height),
+	}
+}
+
 func evmTx(tx chain.Transaction) evmTransactionResponse {
-	return evmTxWithValueAndGas(tx, hexQuantity(uint64(tx.Amount)), "0x5208", "0x1")
+	return evmTxWithValueAndGas(tx, hexQuantity(uint64(tx.Amount)), "0x5208", "0x1", nil)
 }
 
 // A nil interface omits the index in legacy responses. A typed nil emits null
 // for a pending transaction in the Ethereum adapter.
-func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string) evmTransactionResponse {
+func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string, location *evmBlockLocation) evmTransactionResponse {
 	from, fromSystem := projectNativeEVMIdentity(tx.From)
 	to, toSystem := projectNativeEVMRecipient(tx.To)
 	native := nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem)
@@ -2426,8 +2443,11 @@ func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string) evm
 		Gas: gas, GasPrice: gasPrice, Input: "0x",
 	}
 	if tx.BlockNum != 0 && tx.BlockHash != "" {
-		result.BlockHash = evmHash(tx.BlockHash)
-		result.BlockNumber = hexQuantity(tx.BlockNum)
+		if location != nil && tx.BlockNum == location.height && tx.BlockHash == location.hash {
+			result.BlockHash, result.BlockNumber = location.digest, location.number
+		} else {
+			result.BlockHash, result.BlockNumber = evmHash(tx.BlockHash), hexQuantity(tx.BlockNum)
+		}
 	}
 	return result
 }
