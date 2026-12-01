@@ -728,10 +728,21 @@ func blockTransactionAt(block Block, index uint64) (Transaction, bool) {
 }
 
 func (d *Devnet) blockByHashLocked(hash string) (Block, bool) {
-	hasPrefix := strings.HasPrefix(hash, "0x") || strings.HasPrefix(hash, "0X")
+	if !strings.HasPrefix(hash, "0x") && !strings.HasPrefix(hash, "0X") {
+		for _, block := range d.blocks {
+			if strings.EqualFold(block.Hash, hash) {
+				return block, true
+			}
+		}
+		return Block{}, false
+	}
+
+	suffix := hash[2:]
 	for _, block := range d.blocks {
-		if strings.EqualFold(block.Hash, hash) ||
-			(hasPrefix && strings.EqualFold(strings.TrimPrefix(block.Hash, "0x"), hash[2:])) {
+		// Only a lowercase stored prefix is stripped by the alias. An uppercase
+		// stored prefix can also match the complete query under case folding.
+		if strings.EqualFold(strings.TrimPrefix(block.Hash, "0x"), suffix) ||
+			(strings.HasPrefix(block.Hash, "0X") && strings.EqualFold(block.Hash[2:], suffix)) {
 			return block, true
 		}
 	}

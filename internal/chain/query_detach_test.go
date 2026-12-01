@@ -369,7 +369,13 @@ func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
 	if block, ok := d.BlockByHash("0XAB0304"); !ok || block.Height != 3 {
 		t.Fatalf("stored prefix lookup returned height %d, found %v", block.Height, ok)
 	}
-	for _, hash := range []string{"", "0", "0x", "ab0304", "0xab9999", " 0x" + raw} {
+	d.blocks = append(d.blocks, Block{Height: 4, Hash: "0Xab0506"})
+	for _, hash := range []string{"0xAB0506", "0x0xAB0506"} {
+		if block, ok := d.BlockByHash(hash); !ok || block.Height != 4 {
+			t.Errorf("BlockByHash(%q) returned height %d, found %v", hash, block.Height, ok)
+		}
+	}
+	for _, hash := range []string{"", "0", "0x", "ab0304", "0xab9999", " 0x" + raw, "0x0xab0304", "ab0506"} {
 		if block, ok := d.BlockByHash(hash); ok {
 			t.Errorf("BlockByHash(%q) unexpectedly returned %+v", hash, block)
 		}
