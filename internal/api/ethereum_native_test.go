@@ -760,3 +760,23 @@ func TestEVMTransactionByBlockIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeBlockLogsBloomAcrossTransactions(t *testing.T) {
+	_, block := nativeProjectionFixture(t, 3)
+	var logs []chain.EVMLog
+	for _, tx := range block.Transactions {
+		logs = append(logs, tx.Logs...)
+	}
+	want, err := nativeLogsBloom(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block.Transactions = append(block.Transactions, chain.Transaction{})
+	if got, err := nativeBlockLogsBloom(block.Transactions); err != nil || got != want {
+		t.Fatalf("block bloom = %s (%v), want %s", got, err, want)
+	}
+	block.Transactions[len(block.Transactions)-1].Logs = []chain.EVMLog{{Address: ""}}
+	if got, err := nativeBlockLogsBloom(block.Transactions); err == nil || got != "" {
+		t.Fatalf("invalid later log returned %q (%v)", got, err)
+	}
+}

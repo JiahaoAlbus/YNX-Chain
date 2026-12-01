@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"math/big"
 	"strings"
 
@@ -134,7 +135,6 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 				},
 			})
 		}
-		logs := []chain.EVMLog{}
 		var txs []any
 		var firstPosition map[string]uint64
 		if full {
@@ -147,7 +147,6 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 			}
 		}
 		for _, tx := range block.Transactions {
-			logs = append(logs, tx.Logs...)
 			if full {
 				index := firstPosition[tx.Hash]
 				// Keep the historical lookup for a row whose recorded height differs.
@@ -167,7 +166,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		}
 		result := evmBlockProjection(block, transactions, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
 		result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
-		bloom, err := nativeLogsBloom(logs)
+		bloom, err := nativeBlockLogsBloom(block.Transactions)
 		if err != nil {
 			return respond(nil, err)
 		}
@@ -306,51 +305,73 @@ func nativeFeeGas(fee int64) *big.Int {
 	return new(big.Int).Mul(big.NewInt(fee), new(big.Int).SetUint64(ethnative.TransferGas))
 }
 
-func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
-	var bloom [256]byte
-	var decoded, digest [32]byte
-	hasher := sha3.NewLegacyKeccak256()
-	add := func(value string, size int) bool {
-		if len(value) != 2+size*2 || !strings.HasPrefix(value, "0x") ||
-			strings.ContainsAny(value[2:], "ABCDEF") {
-			return false
-		}
-		if _, err := hex.Decode(decoded[:size], []byte(value[2:])); err != nil {
-			return false
-		}
-		hasher.Reset()
-		_, _ = hasher.Write(decoded[:size])
-		sum := hasher.Sum(digest[:0])
-		for i := 0; i < 6; i += 2 {
-			bit := (int(sum[i])<<8 | int(sum[i+1])) & 2047
-			bloom[255-bit/8] |= 1 << uint(bit%8)
-		}
-		return true
+type nativeLogBloom struct {
+	hasher      hash.Hash
+	bits        [256]byte
+	decoded     [32]byte
+	digest      [32]byte
+	lastAddress string
+	lastTopics  [4]string
+}
+
+func (b *nativeLogBloom) add(value string, size int) bool {
+	if len(value) != 2+size*2 || !strings.HasPrefix(value, "0x") ||
+		strings.ContainsAny(value[2:], "ABCDEF") {
+		return false
 	}
-	// Repeated values already have their bits set. Track only the last
-	// validated address and topic per common position to bound memory use.
-	var lastAddress string
-	var lastTopics [4]string
+	if _, err := hex.Decode(b.decoded[:size], []byte(value[2:])); err != nil {
+		return false
+	}
+	b.hasher.Reset()
+	_, _ = b.hasher.Write(b.decoded[:size])
+	sum := b.hasher.Sum(b.digest[:0])
+	for i := 0; i < 6; i += 2 {
+		bit := (int(sum[i])<<8 | int(sum[i+1])) & 2047
+		b.bits[255-bit/8] |= 1 << uint(bit%8)
+	}
+	return true
+}
+
+func (b *nativeLogBloom) addLogs(logs []chain.EVMLog) error {
+	// Track only the last validated value in each position.
 	for _, log := range logs {
-		if log.Address == "" || log.Address != lastAddress {
-			if !add(log.Address, 20) {
-				return "", errors.New("native event is not representable as Ethereum log data")
+		if log.Address == "" || log.Address != b.lastAddress {
+			if !b.add(log.Address, 20) {
+				return errors.New("native event is not representable as Ethereum log data")
 			}
-			lastAddress = log.Address
+			b.lastAddress = log.Address
 		}
 		for i, topic := range log.Topics {
-			if i < len(lastTopics) && topic != "" && topic == lastTopics[i] {
+			if i < len(b.lastTopics) && topic != "" && topic == b.lastTopics[i] {
 				continue
 			}
-			if !add(topic, 32) {
-				return "", errors.New("native event is not representable as Ethereum log data")
+			if !b.add(topic, 32) {
+				return errors.New("native event is not representable as Ethereum log data")
 			}
-			if i < len(lastTopics) {
-				lastTopics[i] = topic
+			if i < len(b.lastTopics) {
+				b.lastTopics[i] = topic
 			}
 		}
 	}
-	return "0x" + hex.EncodeToString(bloom[:]), nil
+	return nil
+}
+
+func nativeBlockLogsBloom(transactions []chain.Transaction) (string, error) {
+	bloom := nativeLogBloom{hasher: sha3.NewLegacyKeccak256()}
+	for i := range transactions {
+		if err := bloom.addLogs(transactions[i].Logs); err != nil {
+			return "", err
+		}
+	}
+	return "0x" + hex.EncodeToString(bloom.bits[:]), nil
+}
+
+func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
+	bloom := nativeLogBloom{hasher: sha3.NewLegacyKeccak256()}
+	if err := bloom.addLogs(logs); err != nil {
+		return "", err
+	}
+	return "0x" + hex.EncodeToString(bloom.bits[:]), nil
 }
 
 func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (map[string]any, error) {
