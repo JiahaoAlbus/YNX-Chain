@@ -69,6 +69,9 @@ test('a terminal input seal is ordered, survives reattachment and is bound to th
     const accepted = messages.findIndex(value => value.type === 'input-accepted' && value.inputId === 1), sealed = messages.find(value => value.type === 'input-sealed');
     assert.ok(accepted >= 0 && accepted < messages.indexOf(sealed)); assert.equal(sealed.sessionId, id);
     assert.match(sealed.inputSeal, /^[0-9a-f-]{36}$/);
+    socket.send(JSON.stringify({ type: 'seal-input' }));
+    await until(() => messages.filter(value => value.type === 'input-sealed').length === 2);
+    assert.equal(messages.filter(value => value.type === 'input-sealed')[1].inputSeal, sealed.inputSeal);
     socket.send(JSON.stringify({ type: 'input', inputId: 2, data: 'AFTER\n' }));
     await until(() => messages.some(value => value.code === 'terminal_input_sealed'));
     assert.equal(messages.some(value => value.type === 'input-accepted' && value.inputId === 2), false);

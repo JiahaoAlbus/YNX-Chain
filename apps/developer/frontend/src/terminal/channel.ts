@@ -33,7 +33,7 @@ export function assertTerminalInputHandoff(channel: { detach(): number } | undef
 export function createTerminalChannel(socket: TerminalSocket) {
   let ready = false;
   let receiptSupport = false, unconfirmedLegacyInput = false;
-  let sealSupport = false, handoffSupport = false, sealToken: string | undefined;
+  let sealSupport = false, handoffSupport = false, sealSession: string | undefined, sealToken: string | undefined;
   let sealWait: { sessionId: string; resolve: (token: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
   let handoffWait: { sessionId: string; resolve: (token: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
   let handoffSession: string | undefined, handoffToken: string | undefined;
@@ -79,8 +79,9 @@ export function createTerminalChannel(socket: TerminalSocket) {
     canPrepareReattach: () => handoffSupport && (ready || Boolean(handoffSession)) && socket.readyState === 1 && !sealWait && !handoffWait && pendingInputs.size === 0 && !unconfirmedLegacyInput,
     canRetryReattach: () => Boolean(handoffSession) && socket.readyState === 1 && !handoffWait,
     seal: (sessionId: string): Promise<string> => {
-      if (sealToken) return Promise.resolve(sealToken);
-      if (!sealSupport || !ready || socket.readyState !== 1 || sealWait) return Promise.reject(new Error('Terminal input seal is unavailable.'));
+      if (sealToken && sealSession === sessionId) return Promise.resolve(sealToken);
+      if (!sealSupport || (!ready && sealSession !== sessionId) || socket.readyState !== 1 || sealWait || handoffWait || handoffSession) return Promise.reject(new Error('Terminal input seal is unavailable.'));
+      sealSession = sessionId;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { sealWait = undefined; reject(new Error('Terminal input seal is unconfirmed.')); }, 15000);
         sealWait = { sessionId, resolve, reject, timer };
@@ -89,10 +90,13 @@ export function createTerminalChannel(socket: TerminalSocket) {
       });
     },
     sealed: (sessionId: unknown, token: unknown) => {
-      if (!sealWait) return false;
-      const waiting = sealWait; sealWait = undefined; clearTimeout(waiting.timer);
-      if (sessionId !== waiting.sessionId || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) { waiting.reject(new Error('Terminal input seal identity is invalid.')); return false; }
-      sealToken = token; waiting.resolve(token); return true;
+      if (!sealSession || sessionId !== sealSession || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token) || (sealToken && sealToken !== token)) {
+        if (sealWait) { clearTimeout(sealWait.timer); sealWait.reject(new Error('Terminal input seal identity is invalid.')); sealWait = undefined; }
+        return false;
+      }
+      sealToken = token;
+      if (sealWait) { const waiting = sealWait; sealWait = undefined; clearTimeout(waiting.timer); waiting.resolve(token); }
+      return true;
     },
     prepareReattach: (sessionId: string): Promise<string> => {
       if (handoffToken && handoffSession === sessionId) return Promise.resolve(handoffToken);

@@ -46,6 +46,17 @@ test('input seal blocks new frames and requires the original session identity', 
   await assert.rejects(invalid, /identity is invalid/);
 });
 
+test('an uncertain input seal can accept its late receipt and retry without input replay', async () => {
+  let attempts = 0;
+  const socket = { readyState: 1, send() { if (++attempts === 1) throw Error('send outcome unknown'); } }, channel = createTerminalChannel(socket);
+  const session = '00000000-0000-4000-8000-000000000001', token = '10000000-0000-4000-8000-000000000001';
+  channel.admit(true, undefined, true);
+  await assert.rejects(channel.seal(session), /unconfirmed/);
+  assert.equal(channel.input('not resent'), false); assert.equal(channel.sealed(session, token), true);
+  assert.equal(await channel.seal(session), token); assert.equal(attempts, 1);
+  await assert.rejects(channel.seal('different'), /unavailable/);
+});
+
 test('reattachment requires acknowledged input and freezes further writes', async () => {
   const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) }, channel = createTerminalChannel(socket);
   const session = '00000000-0000-4000-8000-000000000001', token = '10000000-0000-4000-8000-000000000001';
