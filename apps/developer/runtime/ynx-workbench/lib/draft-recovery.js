@@ -86,7 +86,12 @@ class DraftRecoveryContribution {
           // a confirmed prewrite failure; unknown writes and conflicts stay.
           for(const [uri,entries] of this.detachedCheckpoints) {
             const captured=[...entries];
-            if(this.tracked.has(uri)||!captured.length||!this.prewriteErrors.has(uri)||captured.some(entry=>entry.state!=='retry'||entry.monitor||isConflictError(entry.error)||entry.text!==captured[0].text))continue;
+            if(!captured.length||!this.prewriteErrors.has(uri)||captured.some(entry=>entry.state!=='retry'||entry.monitor||isConflictError(entry.error)||entry.text!==captured[0].text))continue;
+            const current=this.tracked.get(uri);
+            if(current) {
+              try { if(current.document.dirty || current.document.getText()!==captured[0].text)continue; }
+              catch { continue; }
+            }
             this.checkpointDetached(uri,captured[captured.length-1]);
           }
           for(const monitor of this.separateCopies.values()) {
