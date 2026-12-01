@@ -672,21 +672,43 @@ func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 }
 
 func (d *Devnet) Transaction(hash string) (Transaction, bool) {
+	tx, _, found := d.TransactionWithIndex(hash)
+	return tx, found
+}
+
+// TransactionWithIndex reads the first matching transaction and its block index
+// from the same ledger view. Pending transactions have a zero index.
+func (d *Devnet) TransactionWithIndex(hash string) (Transaction, uint64, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	for _, block := range d.blocks {
-		for _, tx := range block.Transactions {
+	for height, block := range d.blocks {
+		for index, tx := range block.Transactions {
 			if tx.Hash == hash {
-				return cloneReadTransaction(tx), true
+				if tx.BlockNum == uint64(height) {
+					return cloneReadTransaction(tx), uint64(index), true
+				}
+				return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
 			}
 		}
 	}
 	for _, tx := range d.pending {
 		if tx.Hash == hash {
-			return cloneReadTransaction(tx), true
+			return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
 		}
 	}
-	return Transaction{}, false
+	return Transaction{}, 0, false
+}
+
+func (d *Devnet) transactionIndexAtHeightLocked(tx Transaction) uint64 {
+	if tx.BlockNum == 0 || tx.BlockNum >= uint64(len(d.blocks)) {
+		return 0
+	}
+	for index, candidate := range d.blocks[tx.BlockNum].Transactions {
+		if candidate.Hash == tx.Hash {
+			return uint64(index)
+		}
+	}
+	return 0
 }
 
 func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {

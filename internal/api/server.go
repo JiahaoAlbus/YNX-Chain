@@ -2014,10 +2014,11 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 		}
 		return evmBlock(block, full), nil
 	case "eth_getTransactionByHash":
-		if len(params) != 1 || !isCanonicalData(fmt.Sprint(params[0]), 32) {
-			return nil, rpcInvalidParams("eth_getTransactionByHash requires one 32-byte transaction hash")
+		hash, err := rpcTransactionHash(params)
+		if err != nil {
+			return nil, err
 		}
-		tx, ok := s.devnet.Transaction(fmt.Sprint(params[0]))
+		tx, ok := s.devnet.Transaction(hash)
 		if !ok {
 			return nil, nil
 		}
@@ -2389,6 +2390,16 @@ func decodeRPCData(value string, maximumBytes int) ([]byte, error) {
 		return nil, errors.New("signed transaction data must be hexadecimal")
 	}
 	return payload, nil
+}
+
+func rpcTransactionHash(params []any) (string, error) {
+	if len(params) == 1 {
+		hash := fmt.Sprint(params[0])
+		if isCanonicalData(hash, 32) {
+			return hash, nil
+		}
+	}
+	return "", rpcInvalidParams("eth_getTransactionByHash requires one 32-byte transaction hash")
 }
 
 func transactionIndex(devnet *chain.Devnet, tx chain.Transaction) uint64 {

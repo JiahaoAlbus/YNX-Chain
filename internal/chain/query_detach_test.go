@@ -324,3 +324,33 @@ func TestLatestBlockPositionMatchesCommitted(t *testing.T) {
 	}
 	<-done
 }
+
+func TestTransactionWithIndexReturnsDetachedLedgerRow(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	for _, address := range []string{"ynx_lookup_alice", "ynx_lookup_bob"} {
+		if _, err := d.Faucet(address, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block := d.ProduceBlock()
+	want := block.Transactions[1]
+	tx, index, found := d.TransactionWithIndex(want.Hash)
+	if !found || index != 1 || !reflect.DeepEqual(tx, want) {
+		t.Fatalf("mined index %d, found %v, row %+v", index, found, tx)
+	}
+	tx.LotFlows[0].Amount++
+	tx.Logs[0].Topics[0] = "changed"
+	if again, index, ok := d.TransactionWithIndex(want.Hash); !ok || index != 1 || !reflect.DeepEqual(again, want) {
+		t.Fatalf("modified result changed the original row: %+v", again)
+	}
+	pending, err := d.Faucet("ynx_lookup_cora", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx, index, ok := d.TransactionWithIndex(pending.Hash); !ok || tx.BlockNum != 0 || index != 0 || !reflect.DeepEqual(tx, pending) {
+		t.Fatalf("pending index %d, found %v, row %+v", index, ok, tx)
+	}
+	if tx, index, ok := d.TransactionWithIndex("missing"); ok || index != 0 || !reflect.DeepEqual(tx, Transaction{}) {
+		t.Fatalf("missing index %d, found %v, row %+v", index, ok, tx)
+	}
+}

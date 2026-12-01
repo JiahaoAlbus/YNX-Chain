@@ -95,14 +95,13 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		result, err := s.transactionReceiptResult(params, true)
 		return respond(result, err)
 	case "eth_getTransactionByHash":
-		original, err := s.legacyEVMResult(method, params)
-		if err != nil || original == nil {
-			return respond(original, err)
+		hash, err := rpcTransactionHash(params)
+		if err != nil {
+			return respond(nil, err)
 		}
-		tx, _ := s.devnet.Transaction(params[0].(string))
-		var index uint64
-		if tx.BlockNum > 0 {
-			index = transactionIndex(s.devnet, tx)
+		tx, index, found := s.devnet.TransactionWithIndex(hash)
+		if !found {
+			return respond(nil, nil)
 		}
 		result, err := s.ethereumTransaction(tx, index)
 		return respond(result, err)

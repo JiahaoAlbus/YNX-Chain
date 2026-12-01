@@ -245,6 +245,9 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 	if result := query("eth_getTransactionByHash", pending.Hash).(map[string]any); result["transactionIndex"] != nil {
 		t.Fatalf("pending ledger row has a transaction index: %v", result)
 	}
+	if result := query("eth_getTransactionByHash", "0x"+strings.Repeat("0", 64)); result != nil {
+		t.Fatalf("missing transaction returned %v", result)
+	}
 	if result := query("eth_getBlockByNumber", "0x2", true); result != nil {
 		t.Fatalf("missing block returned %v", result)
 	}
@@ -313,5 +316,26 @@ func TestNativeLogsBloomCanonicalValues(t *testing.T) {
 		if got != "" || err == nil || err.Error() != "native event is not representable as Ethereum log data" {
 			t.Fatalf("invalid log %+v: got %q, error %v", log, got, err)
 		}
+	}
+}
+
+func BenchmarkEthereumNativeTransactionLookup(b *testing.B) {
+	for _, count := range []int{32, 256, 1200} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, block := nativeProjectionFixture(b, count)
+			tx := block.Transactions[count-1]
+			s := NewServer(d)
+			payload := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"eth_getTransactionByHash","params":[%q]}`, tx.Hash))
+			want := []byte(fmt.Sprintf(`"transactionIndex":%q`, hexQuantity(uint64(count-1))))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				s.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || !bytes.Contains(out.Body.Bytes(), want) {
+					b.Fatalf("transaction lookup: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
 	}
 }
