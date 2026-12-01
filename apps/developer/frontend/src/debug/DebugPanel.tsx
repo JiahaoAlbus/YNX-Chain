@@ -1,6 +1,7 @@
 import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeHealth } from "../runtime/client";
+import { createDebugGeneration } from "./session-generation";
 
 type DapMessage = {
   seq?: number;
@@ -39,6 +40,7 @@ export function DebugPanel({
   onStoppedLine: (line?: number) => void;
 }) {
   const socket = useRef<WebSocket | null>(null),
+    generation = useRef(createDebugGeneration()),
     sequence = useRef(1),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
@@ -54,11 +56,15 @@ export function DebugPanel({
     node = /\.(js|mjs|cjs)$/i.test(activePath),
     containerRequired = python || rust || go || node;
   useEffect(
-    () => () => {
-      socket.current?.close();
-      socket.current = null;
+    () => {
+      setState("idle"); setFrames([]); setVariables([]); thread.current = undefined;
+      return () => {
+        generation.current.invalidate();
+        socket.current?.close();
+        socket.current = null;
+      };
     },
-    [],
+    [projectId, runtimeId],
   );
   const request = (command: string, args: Record<string, unknown> = {}) => {
     const id = sequence.current++;
@@ -72,7 +78,10 @@ export function DebugPanel({
   };
   const start = async () => {
     if (!supported || (containerRequired && !runtimeId)) return;
+    const current = generation.current.begin();
     socket.current?.close();
+    socket.current = null;
+    thread.current = undefined;
     setState("connecting");
     setFrames([]);
     setVariables([]);
@@ -90,23 +99,26 @@ export function DebugPanel({
     onStoppedLine();
     try {
       await runtimeHealth();
+      if (!current()) return;
       const scheme = location.protocol === "https:" ? "wss" : "ws",
         ws = new WebSocket(
           `${scheme}://${location.host}/runtime/debug?projectId=${encodeURIComponent(projectId)}&activePath=${encodeURIComponent(activePath)}${runtimeId ? `&runtimeId=${encodeURIComponent(runtimeId)}` : ""}`,
           "ynx-code-dap-v1",
         );
       socket.current = ws;
-      ws.addEventListener("message", (event) =>
-        handle(JSON.parse(String(event.data))),
-      );
-      ws.addEventListener("close", () =>
-        setState((current) => (current === "error" ? current : "ended")),
-      );
+      ws.addEventListener("message", (event) => {
+        if (current() && socket.current === ws) handle(JSON.parse(String(event.data)));
+      });
+      ws.addEventListener("close", () => {
+        if (current() && socket.current === ws) setState((state) => (state === "error" ? state : "ended"));
+      });
       ws.addEventListener("error", () => {
+        if (!current() || socket.current !== ws) return;
         setState("error");
         setLog((value) => `${value}Debug transport failed.\n`);
       });
     } catch (error) {
+      if (!current()) return;
       setState("error");
       setLog(
         (value) =>
@@ -242,8 +254,10 @@ export function DebugPanel({
   };
   const control = (command: string) => {
     if (command === "disconnect") {
-      request(command, { terminateDebuggee: true });
+      if (socket.current?.readyState === WebSocket.OPEN) request(command, { terminateDebuggee: true });
+      generation.current.invalidate();
       socket.current?.close();
+      socket.current = null;
       setState("ended");
       onStoppedLine();
       return;
@@ -267,7 +281,8 @@ export function DebugPanel({
             !supported ||
             (containerRequired && !runtimeId) ||
             state === "connecting" ||
-            state === "running"
+            state === "running" ||
+            state === "stopped"
           }
           title="Start debugging"
         >
