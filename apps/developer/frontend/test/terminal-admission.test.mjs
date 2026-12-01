@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, retainUnconfirmedTerminalRecovery, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from "../src/terminal/input-receipts.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -87,6 +87,16 @@ test('runtime stop is not dispatched or recorded until the original input is sea
   const store = createInputReceiptStore(storage, `${key}:input:${session.sessionId}`, session.sessionId), initial = store.read(); store.write(initial, initial);
   await assert.rejects(run(), /input seal is unavailable/); assert.equal(calls, 0); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
   recordTerminalInputSeal(storage, key, session.sessionId, seal); await run(); assert.equal(calls, 1);
+});
+
+test('explicit unverified stop synchronizes but retains the original recovery', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, events = [];
+  storage.setItem('ynx-code-terminal:project:local', session.sessionId);
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, (id, pending) => events.push([id, pending]), async id => { events.push('stop'); return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; }, async () => ({ revision: 2 }), async () => { events.push('sync'); }, retainUnconfirmedTerminalRecovery), /input handoff is unconfirmed/);
+  assert.deepEqual(events, [[session.sessionId, true], 'stop', 'sync']);
+  assert.equal(storage.getItem('ynx-code-terminal:project:local'), session.sessionId);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
 });
 
 test('runtime stop storage failure prevents dispatch and preserves conflicting records', async () => {

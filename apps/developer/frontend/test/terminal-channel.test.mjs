@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
 import { assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from '../src/terminal/input-receipts.ts';
-import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
+import { pendingRuntimeTerminalStops, retainUnconfirmedTerminalRecovery, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
 test('closing a connection does not hide an earlier recovery error', () => {
@@ -148,6 +148,30 @@ test('a real recovering terminal stays in recovery after its reconnect socket cl
     assert.equal(status, 'recovery'); assert.equal(terminal.status().recoveryRequired, 1);
   } finally {
     socket.terminate(); reconnect?.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('explicit unverified stop ends the real terminal but retains its original recovery', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-retained-stop-')); let released = false;
+  const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a', workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => ({ revision: 2 }) },
+    containerTerminalBroker: { async openTerminal() { return { launch: { command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } }, assertStopped: async () => {}, collect: async () => ({ files: {}, folders: [] }), release: async () => { released = true; } }; } } });
+  const server = createServer((request, response) => { void terminal.handler(request, response); }); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, frames = [], socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+  socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal stop timed out'); };
+  try {
+    await until(() => frames.some(value => value.type === 'ready'));
+    const session = { sessionId: frames.find(value => value.type === 'ready').sessionId, runtimeId: '0123456789abcdef01234567' };
+    storage.setItem(`ynx-code-terminal:project:${session.runtimeId}`, session.sessionId);
+    await assert.rejects(stopRuntimeTerminal(storage, 'project', session, () => {}, async id => { const response = await fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' }); assert.equal(response.status, 200); return response.json(); }, async () => ({ revision: 2 }), async () => {}, retainUnconfirmedTerminalRecovery), /handoff is unconfirmed/);
+    assert.equal(released, true); assert.equal(terminal.status().active, 0);
+    assert.equal(storage.getItem(`ynx-code-terminal:project:${session.runtimeId}`), session.sessionId);
+    assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
+  } finally {
+    socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
     await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
   }
 });

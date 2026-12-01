@@ -118,6 +118,9 @@ export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId
     });
   } finally { runtimeStopsInFlight.delete(key); }
 }
+export function retainUnconfirmedTerminalRecovery(): never {
+  throw new Error('Terminal stopped and workspace synchronized; input handoff is unconfirmed and the original recovery is retained.');
+}
 export function forgetSynchronizedTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, key: string, id: string, completed: { current: Set<string> }): void {
   const identity = JSON.stringify([key, id]);
   const current = storage.getItem(key);
