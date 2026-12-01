@@ -511,3 +511,36 @@ func TestEVMLogQueryBlockHash(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkEVMLogQueryDenseResponse(b *testing.B) {
+	for _, count := range []int{32, 256, 1200} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, block := nativeProjectionFixture(b, count)
+			handler := NewServer(d)
+			payload := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"blockHash":%q}]}`, evmHash(block.Hash)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || bytes.Count(out.Body.Bytes(), []byte(`"transactionHash":`)) != count {
+					b.Fatalf("log query failed: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestEVMLogResponsePreservesWireEncoding(t *testing.T) {
+	logs := []chain.EVMLog{
+		{Address: "<a>", BlockHash: "block", BlockNumber: 16, Data: "0xab", LogIndex: 3, Removed: true, TransactionHash: "tx", TransactionIndex: 1},
+		{Topics: []string{}},
+	}
+	want := `[{"address":"\u003ca\u003e","blockHash":"block","blockNumber":"0x10","data":"0xab","logIndex":"0x3","removed":true,"topics":null,"transactionHash":"tx","transactionIndex":"0x1"},{"address":"","blockHash":"","blockNumber":"0x0","data":"","logIndex":"0x0","removed":false,"topics":[],"transactionHash":"","transactionIndex":"0x0"}]`
+	if got, err := json.Marshal(evmLogs(logs)); err != nil || string(got) != want {
+		t.Fatalf("unexpected log encoding: %s (%v)", got, err)
+	}
+	if got, err := json.Marshal(evmLogs(nil)); err != nil || string(got) != "[]" {
+		t.Fatalf("unexpected empty log encoding: %s (%v)", got, err)
+	}
+}

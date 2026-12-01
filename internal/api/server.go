@@ -2430,20 +2430,32 @@ func evmHash(value string) string {
 	return "0x" + value
 }
 
-func evmLogs(logs []chain.EVMLog) []any {
-	out := make([]any, 0, len(logs))
-	for _, log := range logs {
-		out = append(out, map[string]any{
-			"address":          log.Address,
-			"topics":           log.Topics,
-			"data":             log.Data,
-			"blockHash":        log.BlockHash,
-			"blockNumber":      hexQuantity(log.BlockNumber),
-			"transactionHash":  log.TransactionHash,
-			"transactionIndex": hexQuantity(log.TransactionIndex),
-			"logIndex":         hexQuantity(log.LogIndex),
-			"removed":          log.Removed,
-		})
+type evmLogResponse struct {
+	Address          string   `json:"address"`
+	BlockHash        string   `json:"blockHash"`
+	BlockNumber      string   `json:"blockNumber"`
+	Data             string   `json:"data"`
+	LogIndex         string   `json:"logIndex"`
+	Removed          bool     `json:"removed"`
+	Topics           []string `json:"topics"`
+	TransactionHash  string   `json:"transactionHash"`
+	TransactionIndex string   `json:"transactionIndex"`
+}
+
+func evmLogs(logs []chain.EVMLog) []evmLogResponse {
+	out := make([]evmLogResponse, len(logs))
+	for i, log := range logs {
+		out[i] = evmLogResponse{
+			Address:          log.Address,
+			BlockHash:        log.BlockHash,
+			BlockNumber:      hexQuantity(log.BlockNumber),
+			Data:             log.Data,
+			LogIndex:         hexQuantity(log.LogIndex),
+			Removed:          log.Removed,
+			Topics:           log.Topics,
+			TransactionHash:  log.TransactionHash,
+			TransactionIndex: hexQuantity(log.TransactionIndex),
+		}
 	}
 	return out
 }
