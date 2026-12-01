@@ -307,6 +307,12 @@ export function createTerminalService(options) {
         message: "Terminal messages must be JSON.",
       });
     }
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return send(state.websocket, {
+        type: "error",
+        code: "invalid_terminal_message",
+        message: "Terminal messages must be JSON objects.",
+      });
     if (value.type === "input" && typeof value.data === "string" && Buffer.byteLength(value.data) <= MAX_INPUT) state.terminal.write(value.data);
     else if (value.type === "resize" && Number.isInteger(value.cols) && Number.isInteger(value.rows) && value.cols >= 20 && value.cols <= 400 && value.rows >= 5 && value.rows <= 200) state.terminal.resize(value.cols, value.rows);
     else if (value.type === "close") finish(state, { exitCode: 130, signal: 15, reason: "client_close" });
