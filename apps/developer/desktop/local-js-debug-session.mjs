@@ -59,6 +59,11 @@ export async function reserveJsDebugPort(allocate, unavailable, release, create 
   if (unavailable()) { release(port); throw Error('JavaScript debug session admission is unavailable'); }
   return create(port);
 }
+export function beginJsDebugPreparation({stopped,faulted,launches,preparing,leased,consoleMode},markDispatched) {
+  if(stopped||faulted||launches+preparing>=8||leased>=32)throw Error('JavaScript debug session admission is unavailable');
+  if(!['internalConsole','integratedTerminal'].includes(consoleMode))throw Error('External JavaScript terminals are not supported by the local sandbox');
+  markDispatched();
+}
 export function assertJsDebugLaunchActive(isClosed, entry, unavailable = () => false) {
   if (isClosed() || entry.stopping) throw Error('JavaScript debug connection closed before target launch');
   if (unavailable()) throw Error('JavaScript debug session admission is unavailable');
@@ -234,9 +239,8 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     })();return entry.stopping;
   }
   const preparingIds=new Set();
-  function prepare(consoleMode,noDebug,id) {
-    if(stopped||faulted||launches.size+preparing>=8||leased.size>=32)throw Error('JavaScript debug session admission is unavailable');
-    if(!['internalConsole','integratedTerminal'].includes(consoleMode))throw Error('External JavaScript terminals are not supported by the local sandbox');
+  function prepare(consoleMode,noDebug,id,markDispatched) {
+    beginJsDebugPreparation({stopped,faulted,launches:launches.size,preparing,leased:leased.size,consoleMode},markDispatched);
     preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
       const entry={id,port,consoleMode,noDebug:noDebug===true,phase:'prepared'};entry.timer=setTimeout(()=>retire(entry).catch(warn),30000);entry.timer.unref();launches.set(entry.id,entry);return entry;
     }).finally(()=>{preparing--;});
@@ -273,7 +277,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
               if(source.dev!==canonicalSource.dev||source.ino!==canonicalSource.ino)throw Error('JavaScript entry source alias changed');
               await assertWorkspacePathIdentity(workspaceProof);
             }
-            const prepared=await prepareConnectedJsLaunch(isClosed,()=>{markDispatched();return prepare(message.console,message.noDebug,id);},retire);
+            const prepared=await prepareConnectedJsLaunch(isClosed,()=>prepare(message.console,message.noDebug,id,markDispatched),retire);
             if(!prepared)return;
             reply({kind:'prepared',launchId:prepared.id,sourceMapping});
             });

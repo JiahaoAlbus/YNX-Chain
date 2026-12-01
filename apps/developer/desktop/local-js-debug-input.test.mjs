@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,createJsPreparationTracker,withJsPreparationIdentity,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -104,6 +104,14 @@ test('JavaScript preparation reserves identity during preflight and only confirm
  finish();await assert.rejects(pending,/preflight disconnected/);assert.equal(preparing.has(id),false);assert.equal(retired.has(id),true);
  await assert.rejects(withJsPreparationIdentity(later,launches,retired,preparing,async(_id,dispatch)=>{dispatch();throw Error('allocation lost');}),/allocation lost/);
  assert.equal(retired.has(later),false);assert.equal(preparing.has(later),false);
+});
+test('a rejected console can be retired before allocation; a dispatched preparation remains unknown',async()=>{
+ const launches=new Map(),retired=new Set(),preparing=new Set(),id='12345678-abcd-4abc-8abc-123456789abc',next='12345678-abcd-4abc-8abc-123456789abd';
+ const admission={stopped:false,faulted:false,launches:0,preparing:0,leased:0,consoleMode:'externalTerminal'};let allocations=0;
+ await assert.rejects(withJsPreparationIdentity(id,launches,retired,preparing,async(_id,mark)=>{beginJsDebugPreparation(admission,mark);allocations++;}),/External JavaScript terminals/);
+ assert.equal(allocations,0);assert.equal(retired.has(id),true);
+ await assert.rejects(withJsPreparationIdentity(next,launches,retired,preparing,async(_id,mark)=>{beginJsDebugPreparation({...admission,consoleMode:'integratedTerminal'},mark);allocations++;throw Error('allocation reply lost');}),/allocation reply lost/);
+ assert.equal(allocations,1);assert.equal(retired.has(next),false);
 });
 test('JavaScript shutdown waits for original preparation and reports an unconfirmed timeout',async()=>{
  const tracker=createJsPreparationTracker();let finish,settled=false;
