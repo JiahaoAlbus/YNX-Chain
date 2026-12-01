@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInThisContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-for (const trigger of ['stop', 'error', 'workspace-sync-conflict', 'exit']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+for (const trigger of ['stop', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
   const hooks = [], effects = []; let index = 0;
   const react = {
     useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
@@ -55,7 +55,8 @@ for (const trigger of ['stop', 'error', 'workspace-sync-conflict', 'exit']) test
     return module.exports;
   }
   const { InteractiveTerminal } = load(resolve(root, 'TerminalPanel.tsx'));
-  const props = { projectId: 'p', onWorkspaceSync() {}, onActive() {}, onVerifiedStopped() {}, completedSession: { current: new Set() } };
+  let verified = 0;
+  const props = { projectId: 'p', onWorkspaceSync() {}, onActive() {}, onVerifiedStopped() { verified++; }, completedSession: { current: new Set() } };
   function render() { index = 0; const tree = InteractiveTerminal(props); while (effects.length) effects.shift()(); return tree; }
   function find(node, predicate) { if (!node || typeof node !== 'object') return; if (predicate(node)) return node; for (const child of [node.props?.children].flat(Infinity)) { const found = find(child, predicate); if (found) return found; } }
   render(); await Promise.resolve(); let tree = render();
@@ -64,11 +65,14 @@ for (const trigger of ['stop', 'error', 'workspace-sync-conflict', 'exit']) test
   socket.emit(ready); tree = render(); assert.equal(terminal.options.disableStdin, false);
   terminal.input('first'); assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
   if (trigger === 'stop') find(tree, node => node.type === 'button' && node.props.children === 'Stop').props.onClick();
+  else if (trigger === 'exit-synced' || trigger === 'exit-confirmed') { if (trigger === 'exit-confirmed') socket.emit({ type: 'input-accepted', inputId: 1 }); socket.emit({ type: 'workspace-synced', revision: 2 }); socket.emit({ type: 'exit' }); await new Promise(resolve => setImmediate(resolve)); }
   else socket.emit({ type: trigger, code: 'fixture', message: 'fixture failure' });
   assert.equal(terminal.options.disableStdin, true);
   socket.emit(ready); assert.equal(terminal.options.disableStdin, true);
+  if (trigger === 'exit-confirmed') { assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), null); assert.equal(verified, 1); return; }
   terminal.input('must not send');
   assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
   assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id);
+  assert.equal(verified, 0);
   assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
 });

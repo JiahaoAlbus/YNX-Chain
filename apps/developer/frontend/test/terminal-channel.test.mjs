@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
+import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
 import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
 import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
@@ -27,6 +27,9 @@ test('stopping or recovery suspends input and prevents late admission', () => {
   assert.equal(channel.input('must not send'), false);
   assert.equal(state.canAdmitInput(), false);
   assert.equal(state.stopFailed(), 'recovery'); assert.equal(state.canAdmitInput(), false);
+  assert.throws(() => assertTerminalInputHandoff(channel), /handoff is unconfirmed/);
+  assert.throws(() => assertTerminalInputHandoff(null), /handoff is unconfirmed/);
+  assert.equal(channel.accepted(1), true); assert.doesNotThrow(() => assertTerminalInputHandoff(channel));
   assert.deepEqual(frames.map(value => value.data), ['once']);
 });
 

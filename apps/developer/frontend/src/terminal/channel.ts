@@ -25,6 +25,10 @@ export function suspendTerminalInput(channel: { detach(): number } | undefined |
   return pending;
 }
 
+export function assertTerminalInputHandoff(channel: { detach(): number } | undefined | null): void {
+  if (!channel || channel.detach() > 0) throw new Error('Terminal input handoff is unconfirmed. The original session identity and input receipts are retained.');
+}
+
 // An open WebSocket does not yet mean that the server has attached the PTY.
 export function createTerminalChannel(socket: TerminalSocket) {
   let ready = false;

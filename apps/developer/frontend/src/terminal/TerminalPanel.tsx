@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { runtimeHealth, stopTerminalSession, loadWorkspace } from "../runtime/client";
 import { assertTerminalIdentity, createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
-import { createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from "./channel";
+import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from "./channel";
 import { createInputReceiptStore } from "./input-receipts";
 import { updateTaskOutput } from "./task-output";
 
@@ -65,7 +65,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
           }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { suspendTerminalInput(channel, instance); recordTerminalSyncEvent(synchronization, value); setConnection(state.requireRecovery()); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
-          else if (value.type === "exit") { suspendTerminalInput(channel, instance); exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); onVerifiedStopped(sessionId, runtimeId); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
+          else if (value.type === "exit") { suspendTerminalInput(channel, instance); exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); assertTerminalInputHandoff(channel); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); onVerifiedStopped(sessionId, runtimeId); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
           else if (value.type === "error") { suspendTerminalInput(channel, instance); setConnection(state.requireRecovery()); instance.writeln(value.message); }
         });
         ws.addEventListener("close", event => { const pending = channel?.detach() || 0; if (socket.current === ws) socket.current = null; if (disposed) return; instance.options.disableStdin = true; if (pending) instance.writeln("\r\nSome input has no handoff receipt. Inspect the session before entering it again."); if (exited) return; const next = state.closed(); setConnection(next); if (next === "detached" || next === "recovery") instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
@@ -93,7 +93,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
     catch { setConnection(state.stopFailed()); terminal.current?.writeln("Terminal session identity changed or is unavailable. Recovery is retained."); return; }
     setConnection(transition);
     try {
-      await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => { forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
+      await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => { assertTerminalInputHandoff(liveChannel.current); forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
       if (connectionState.current !== state) return;
       setConnection(state.completed()); onActive(false);
       terminal.current?.writeln("\r\nTerminal stopped and synchronized.");
