@@ -159,8 +159,8 @@ export function createDebugService(options) {
       if (!toolchain) throw fault(language === "python" ? "The reviewed Python debugpy adapter is unavailable." : "The reviewed C/C++ compiler or LLDB DAP adapter is unavailable.", "debug_adapter_unavailable");
     }
     const sessionId = randomUUID();
-    journal.begin(owner, projectId, sessionId);
     if (containerDebugLanguage(language) && options.containerDebugBroker) {
+      journal.begin(owner, projectId, sessionId);
       const handle =
         await options.containerDebugBroker.openContainerDebugProcess({
           owner,
@@ -194,6 +194,9 @@ export function createDebugService(options) {
       await mkdir(join(workspace, ".tmp"), { mode: 0o700 });
       await mkdir(join(workspace, ".ynx-build"), { mode: 0o700 });
       await materializeSnapshot(workspace, snapshot);
+      // No compiler or adapter has been dispatched during workspace setup.
+      // Persist immediately before entering the external execution path.
+      journal.begin(owner, projectId, sessionId);
     } catch (error) {
       await rm(workspace, { recursive: true, force: true });
       throw error;
