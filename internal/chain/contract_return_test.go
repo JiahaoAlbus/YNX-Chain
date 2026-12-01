@@ -3163,7 +3163,9 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 		function adjacentThroughComment() external pure returns (string memory) { return "" /* join */ 'mid' ""; }
 		function adjacentEscaped() external pure returns (string memory) { return "left\n" "right"; }
 		function quoted() external pure returns (string memory) { return unicode"你\"好\"\t\r\\" unicode'\''; }
-		function hexEscaped() external pure returns (string memory) { return "\x41"; }
+		function hexEscaped() external pure returns (string memory) { return "A\x00\x42"; }
+		function unicodeEscaped() external pure returns (string memory) { return "hello \u4F60\u597d"; }
+		function splitUTF8() external pure returns (string memory) { return "\xE4" "\xB8\xAD"; }
 	}`
 	const address = "0x0000000000000000000000000000000000000001"
 	artifact := AnalyzeContractSource("LiteralStrings", source)
@@ -3183,6 +3185,7 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 		{"adjacent", "leftright"}, {"adjacentUnicode", "你好"}, {"adjacentThroughComment", "mid"},
 		{"escaped", "left\nright"}, {"adjacentEscaped", "left\nright"},
 		{"quoted", "你\"好\"\t\r\\'"},
+		{"hexEscaped", "A\x00B"}, {"unicodeEscaped", "hello 你好"}, {"splitUTF8", "中"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
@@ -3195,13 +3198,13 @@ func TestContractSourceStringLiteralReturn(t *testing.T) {
 		})
 	}
 	t.Run("fallback", func(t *testing.T) {
-		for _, value := range []string{`unicode"你" "hi"`, `"hi" unicode"你"`, `"left" + "right"`} {
+		for _, value := range []string{`unicode"你" "hi"`, `"hi" unicode"你"`, `"left" + "right"`, `"\xff"`, `"\x4"`, `"\uD800"`, `"\u12g4"`} {
 			if got, ok := simpleSolidityStringLiteral(value); ok {
 				t.Errorf("incorrectly decoded %q as %q", value, got)
 			}
 		}
 		for _, tc := range []struct{ name, value string }{
-			{"expression", "text"}, {"hexEscaped", `\x41`},
+			{"expression", "text"},
 		} {
 			got, err := devnet.CallContract(address, tc.name)
 			if err != nil || got.ReturnValue != tc.value || got.EncodedResult != evmHexData(tc.value) {

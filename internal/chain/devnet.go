@@ -5164,8 +5164,11 @@ func sourceReturnValue(value string, outputs []string) string {
 func simpleSolidityStringLiteral(expression string) (string, bool) {
 	value, unicodeLiteral := strings.CutPrefix(expression, "unicode")
 	first, rest, ok := takeSolidityPreviewString(value, unicodeLiteral)
-	if !ok || rest == "" {
-		return first, ok
+	if !ok {
+		return "", false
+	}
+	if rest == "" {
+		return first, utf8.ValidString(first)
 	}
 
 	var joined strings.Builder
@@ -5182,7 +5185,9 @@ func simpleSolidityStringLiteral(expression string) (string, bool) {
 		}
 		joined.WriteString(literal)
 	}
-	return joined.String(), true
+	// A character encoded with byte escapes can span adjacent literals.
+	text := joined.String()
+	return text, utf8.ValidString(text)
 }
 
 func takeSolidityPreviewString(value string, unicodeLiteral bool) (string, string, bool) {
@@ -5224,6 +5229,28 @@ func takeSolidityPreviewString(value string, unicodeLiteral bool) (string, strin
 			decoded.WriteByte('\t')
 		case '\\', '"', '\'':
 			decoded.WriteByte(escape)
+		case 'x', 'u':
+			count := 2
+			if escape == 'u' {
+				count = 4
+			}
+			if len(text)-offset-1 < count {
+				return "", "", false
+			}
+			var encoded [2]byte
+			if _, err := hex.Decode(encoded[:], []byte(text[offset+1:offset+1+count])); err != nil {
+				return "", "", false
+			}
+			if escape == 'x' {
+				decoded.WriteByte(encoded[0])
+			} else {
+				r := rune(binary.BigEndian.Uint16(encoded[:]))
+				if !utf8.ValidRune(r) {
+					return "", "", false
+				}
+				decoded.WriteRune(r)
+			}
+			offset += count
 		default:
 			return "", "", false
 		}
