@@ -26,3 +26,11 @@ export function createInputReceiptStore(storage: ReceiptStorage, key: string, se
   };
 }
 export type InputReceiptStore = ReturnType<typeof createInputReceiptStore>;
+
+// A missing record is not proof that a separately stopped terminal had no input.
+export function assertStoredTerminalInputHandoff(storage: ReceiptStorage, terminalKey: string, sessionId: string): void {
+  const key = `${terminalKey}:input:${sessionId}`;
+  if (storage.getItem(key) === null) throw Error('Terminal input handoff is unknown. The original session identity is retained.');
+  const state = createInputReceiptStore(storage, key, sessionId).read();
+  if (state.pending.length || state.legacyUnknown) throw Error('Terminal input handoff is unconfirmed. The original session identity is retained.');
+}

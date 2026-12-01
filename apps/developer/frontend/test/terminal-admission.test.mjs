@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
+import { assertStoredTerminalInputHandoff, createInputReceiptStore } from "../src/terminal/input-receipts.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
 test('terminal exit requires a successful observed workspace commit', async () => {
@@ -52,6 +53,17 @@ test('runtime panel stop retains its original identity until receipt and workspa
   await stopRuntimeTerminal(storage, 'project', session, pending, receipt, async () => ({ revision: 2 }), async revision => events.push(['synced', revision]));
   assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
   assert.deepEqual(events.at(-2), ['synced', 2]); assert.deepEqual(events.at(-1), [session.sessionId, false]);
+});
+
+test('runtime stop keeps its original stop intent when input handoff is unconfirmed', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, terminalKey = 'ynx-code-terminal:project:local';
+  const receipts = createInputReceiptStore(storage, `${terminalKey}:input:${session.sessionId}`, session.sessionId), initial = receipts.read();
+  receipts.write({ ...initial, nextInputId: 2, pending: [1] }, initial);
+  let released = false;
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, () => {}, async id => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: id }), async () => ({ revision: 2 }), async () => {}, () => { assertStoredTerminalInputHandoff(storage, terminalKey, session.sessionId); released = true; }), /unconfirmed/);
+  assert.equal(released, false);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
 });
 
 test('runtime stop storage failure prevents dispatch and preserves conflicting records', async () => {

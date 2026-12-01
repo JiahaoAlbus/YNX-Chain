@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
-import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
+import { assertStoredTerminalInputHandoff, createInputReceiptStore } from '../src/terminal/input-receipts.ts';
 import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
@@ -31,6 +31,22 @@ test('stopping or recovery suspends input and prevents late admission', () => {
   assert.throws(() => assertTerminalInputHandoff(null), /handoff is unconfirmed/);
   assert.equal(channel.accepted(1), true); assert.doesNotThrow(() => assertTerminalInputHandoff(channel));
   assert.deepEqual(frames.map(value => value.data), ['once']);
+});
+
+test('independent stop requires an existing clean receipt record for the original session', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const key = 'ynx-code-terminal:project:local', session = '00000000-0000-4000-8000-000000000001';
+  const record = `${key}:input:${session}`, receipts = createInputReceiptStore(storage, record, session);
+  assert.throws(() => assertStoredTerminalInputHandoff(storage, key, session), /unknown/);
+  const initial = receipts.read(); receipts.write(initial, initial);
+  assert.doesNotThrow(() => assertStoredTerminalInputHandoff(storage, key, session));
+  const pending = { ...initial, nextInputId: 2, pending: [1] }; receipts.write(pending, initial);
+  assert.throws(() => assertStoredTerminalInputHandoff(storage, key, session), /unconfirmed/);
+  assert.throws(() => assertStoredTerminalInputHandoff(storage, key, '00000000-0000-4000-8000-000000000002'), /unknown/);
+  receipts.write({ ...pending, pending: [] }, pending);
+  assert.doesNotThrow(() => assertStoredTerminalInputHandoff(storage, key, session));
+  storage.setItem(record, '{'); assert.throws(() => assertStoredTerminalInputHandoff(storage, key, session), /invalid/);
+  assert.equal(storage.getItem(record), '{');
 });
 
 test('disconnect cannot turn a pending or completed stop back into a detached session', () => {
