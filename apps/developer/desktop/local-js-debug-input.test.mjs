@@ -125,6 +125,19 @@ test('lost guardian receipt confirmation retains its timeout cause and never ret
  try{await once(client,'connect');client.write('result');const closed=await Promise.race([once(client,'close').then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),150))]);assert.equal(closed,true);assert.equal(handlerError,undefined);assert.equal(retired,0);assert.equal(entry.resultReceiptPending,true);assert.match(entry.resultReceiptFailure?.message||'',/confirmation.*timed out/i);assert.throws(()=>confirmJsDebugResultReceipt(entry,'original'),/confirmation is invalid/);assert.equal(entry.resultReceiptPending,true);}
  finally{clearTimeout(entry.resultReceiptTimer);client.destroy();for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}
 });
+test('legacy guardian spawn error waits for the original close and preserves its first cause',async()=>{
+ const entry={id:'legacy'},socket=new PassThrough();socket.resume();let retired=0;
+ await receiveJsGuardianResult(entry,{op:'target-exit',error:'spawn ENOENT'},socket,async()=>{retired++;});
+ assert.equal(retired,0);assert.equal(entry.targetExit,undefined);assert.equal(entry.targetFailure,'spawn ENOENT');
+ await assert.rejects(receiveJsGuardianResult(entry,{op:'target-exit'},socket,async()=>{retired++;}),/exit code/);assert.equal(retired,0);
+ await receiveJsGuardianResult(entry,{op:'target-exit',code:-2,signal:null},socket,async()=>{retired++;});
+ assert.equal(retired,1);assert.deepEqual(entry.targetExit,{code:null,signal:null,error:true});assert.equal(entry.targetFailure,'spawn ENOENT');socket.destroy();
+});
+test('current guardian spawn failure normalizes its negative OS code without hiding the cause',async()=>{
+ const entry={id:'current'},socket=new PassThrough();socket.resume();let retired=0;
+ await receiveJsGuardianResult(entry,{op:'target-exit',code:-2,signal:null,error:'spawn ENOENT'},socket,async()=>{retired++;});
+ assert.equal(retired,1);assert.deepEqual(entry.targetExit,{code:null,signal:null,error:true});assert.equal(entry.targetFailure,'spawn ENOENT');socket.destroy();
+});
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;
  const pending=withJsPreparationIdentity(id,launches,retired,preparing,async()=>{await new Promise(resolve=>finish=resolve);throw Error('preflight disconnected');});
