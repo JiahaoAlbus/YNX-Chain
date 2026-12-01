@@ -58,14 +58,29 @@ export function createDebugService(options) {
   const lifecycle = createSessionLifecycle();
   function handler(request, response) {
     const url = new URL(request.url, `http://${request.headers.host || "127.0.0.1"}`);
-    if (url.pathname !== "/runtime/debug/recovery") return false;
+    if (url.pathname !== "/runtime/debug/recovery" && url.pathname !== "/runtime/debug/recovery/stop") return false;
     const owner = ownerForRequest(request), projectId = url.searchParams.get("projectId");
     const reply = (status, value) => { response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify(value)); return true; };
     if (!owner) return reply(401, { code: "workspace_session_required" });
-    if (request.method !== "GET") return reply(405, { code: "method_not_allowed" });
+    const stopping = url.pathname.endsWith("/stop");
+    if (request.method !== (stopping ? "POST" : "GET")) return reply(405, { code: "method_not_allowed" });
     if (!validId(projectId)) return reply(400, { code: "invalid_project_id" });
     const requestedSessionId = url.searchParams.get("sessionId");
     if (requestedSessionId !== null && !/^[0-9a-f-]{36}$/.test(requestedSessionId)) return reply(400, { code: "invalid_session_id" });
+    if (stopping) {
+      if (!sameOrigin(request)) return reply(403, { code: "invalid_origin" });
+      if (!requestedSessionId) return reply(400, { code: "invalid_session_id" });
+      if (!lifecycle.accepting()) return reply(503, { code: "service_maintenance" });
+      if (journal.hasReceipt(owner, projectId, requestedSessionId)) return reply(200, { protocolVersion: PROTOCOL, projectId, sessionId: requestedSessionId, receipt: "cleanup_recorded" });
+      const original = sessions.get(requestedSessionId);
+      if (journal.pending(owner, projectId) !== requestedSessionId || !original || original.owner !== owner || original.projectId !== projectId)
+        return reply(409, { code: "debug_recovery_unknown", message: "The original debug session cannot be safely located; its record remains protected." });
+      void finish(original, { code: 0, reason: "recovery_stop" }).then(result => {
+        if (!result.ok) return reply(409, { code: "debug_recovery_required", message: "Original debug cleanup remains unconfirmed." });
+        return reply(200, { protocolVersion: PROTOCOL, projectId, sessionId: requestedSessionId, receipt: "cleanup_recorded" });
+      }).catch(() => reply(503, { code: "debug_recovery_required", message: "Original debug cleanup remains unconfirmed." }));
+      return true;
+    }
     const sessionId = journal.pending(owner, projectId) || null;
     const result = { protocolVersion: PROTOCOL, projectId, state: sessionId ? "unconfirmed" : "not_recorded", sessionId };
     if (requestedSessionId !== null) { result.requestedSessionId = requestedSessionId; result.receipt = journal.hasReceipt(owner, projectId, requestedSessionId) ? "cleanup_recorded" : "unknown"; }

@@ -68,6 +68,8 @@ export function DebugPanel({
     [variableMore, setVariableMore] = useState<Record<number, boolean>>({}),
     [variableLimited, setVariableLimited] = useState<Record<number, boolean>>({}),
     [expandedVariables, setExpandedVariables] = useState<Set<number>>(new Set()),
+    [recoverySession, setRecoverySession] = useState<string | undefined>(undefined),
+    [recoveryBusy, setRecoveryBusy] = useState(false),
     [log, setLog] = useState("");
   currentProject.current = projectId;
   const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
@@ -79,7 +81,7 @@ export function DebugPanel({
     containerRequired = python || rust || go || node;
   useEffect(
     () => {
-      setState("idle"); setFrames([]); setVariables([]); thread.current = undefined;
+      setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); thread.current = undefined;
       return () => {
         generation.current.invalidate();
         inspection.current.reset();
@@ -206,10 +208,27 @@ export function DebugPanel({
       if (result.state === "unconfirmed" && (typeof result.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(result.sessionId))) throw new Error("Invalid original debug session identity.");
       if (result.state === "not_recorded" && result.sessionId !== null) throw new Error("Invalid recovery response.");
       if (remembered && (result.requestedSessionId !== remembered || !["cleanup_recorded", "unknown"].includes(result.receipt))) throw new Error("Invalid original-session receipt.");
+      setRecoverySession(result.state === "unconfirmed" ? result.sessionId : undefined);
       const pending = result.state === "unconfirmed" ? `Original session ${result.sessionId} remains unconfirmed.` : "No active session is recorded; older session status is unknown.";
       const receipt = remembered && result.receipt === "cleanup_recorded" ? ` Service cleanup was recorded for session ${remembered}.` : "";
       setLog(value => appendDebugLog(value, `${pending}${receipt}\n`));
     } catch (error) { if (currentProject.current === projectId) setLog(value => appendDebugLog(value, `${error instanceof Error ? error.message : "Recovery lookup failed."}\n`)); }
+  };
+  const stopOriginal = async () => {
+    const original = recoverySession;
+    if (!original || recoveryBusy) return;
+    setRecoveryBusy(true);
+    try {
+      const query = new URLSearchParams({ projectId, sessionId: original });
+      const response = await fetch(`/runtime/debug/recovery/stop?${query}`, { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(15_000) });
+      const value = await response.json();
+      if (currentProject.current !== projectId) return;
+      if (!response.ok) throw new Error(value.message || "The original session cannot be safely stopped; recovery is retained.");
+      if (value.protocolVersion !== "ynx-code-dap-v1" || value.projectId !== projectId || value.sessionId !== original || value.receipt !== "cleanup_recorded") throw new Error("The original cleanup receipt is invalid; recovery is retained.");
+      setRecoverySession(current => current === original ? undefined : current);
+      setLog(current => appendDebugLog(current, `Service cleanup was recorded for session ${original}.\n`));
+    } catch (error) { if (currentProject.current === projectId) setLog(current => appendDebugLog(current, `${error instanceof Error ? error.message : "Original stop is unconfirmed."}\n`)); }
+    finally { if (currentProject.current === projectId) setRecoveryBusy(false); }
   };
   const handle = (envelope: any) => {
     if (envelope.type === "ready") {
@@ -404,6 +423,7 @@ export function DebugPanel({
       </header>
       <div className="debug-controls">
         <button type="button" onClick={() => void checkRecovery()} title="Check original debug recovery">Check recovery</button>
+        {recoverySession && <button type="button" disabled={recoveryBusy} onClick={() => void stopOriginal()} title="Stop the recorded original debug session">{recoveryBusy ? "Stopping original…" : "Stop original session"}</button>}
         <button
           onClick={start}
           disabled={

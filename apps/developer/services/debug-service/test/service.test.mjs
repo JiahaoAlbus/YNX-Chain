@@ -653,7 +653,11 @@ for (const [label, sourcePath, cleanupFailure] of [
   await waitFor(() => response(messages, outerVariables)?.success === true);
   assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
   if (cleanupFailure) await chmod(join(root, "sessions"), 0o500);
-  websocket.send(JSON.stringify({ type: "stop" }));
+  const originalSession = messages.find(value => value.type === "ready").sessionId;
+  const recoveryStop = await fetch(`${base}/runtime/debug/recovery/stop?projectId=debugpy-project&sessionId=${originalSession}`, { method: "POST", headers: { cookie, origin: base } });
+  assert.equal(recoveryStop.status, cleanupFailure ? 409 : 200);
+  const stopResult = await recoveryStop.json();
+  assert.equal(cleanupFailure ? stopResult.code : stopResult.receipt, cleanupFailure ? "debug_recovery_required" : "cleanup_recorded");
   if (cleanupFailure) {
     await waitFor(() => messages.some(value => value.code === "debug_recovery_required"), 10_000);
     assert.equal(messages.some(value => value.type === "exit"), false);
@@ -664,7 +668,6 @@ for (const [label, sourcePath, cleanupFailure] of [
     assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
     assert.deepEqual(await readdir(join(root, "sessions")), []);
   }
-  const originalSession = messages.find(value => value.type === "ready").sessionId;
   const lookup = await fetch(`${base}/runtime/debug/recovery?projectId=debugpy-project&sessionId=${originalSession}`, { headers: { cookie } }).then(value => value.json());
   assert.equal(lookup.receipt, cleanupFailure ? "unknown" : "cleanup_recorded");
   assert.equal(lookup.state, cleanupFailure ? "unconfirmed" : "not_recorded");

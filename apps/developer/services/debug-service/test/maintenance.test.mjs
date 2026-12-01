@@ -40,6 +40,8 @@ test("ambiguous debug startup remains blocked after a new service instance opens
   assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=project`)).status, 401);
   assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=project`, { method: "POST", headers: { "x-owner": "owner" } })).status, 405);
   assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=invalid%2Fpath`, { headers: { "x-owner": "owner" } })).status, 400);
+  const unresolved = await fetch(`http://${address}/runtime/debug/recovery/stop?projectId=project&sessionId=${recorded.sessionId}`, { method: "POST", headers: { "x-owner": "owner", origin: `http://${address}` } });
+  assert.equal(unresolved.status, 409); assert.equal((await unresolved.json()).code, "debug_recovery_unknown");
   const second = open();
   const status = await new Promise((resolve, reject) => {
     second.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });
@@ -74,14 +76,14 @@ test("a launched macOS LLDB session retains its workspace without descendant pro
 });
 
 test("a pending adapter startup occupies the debug session quota", async t => {
-  let release, entered, starts = 0;
+  let release, entered, starts = 0, stops = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   const debug = createDebugService({ maxSessions: 1, ownerForRequest: request => request.headers["x-owner"], workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
     containerDebugBroker: { openContainerDebugProcess: async () => {
       starts++; entered(); await gate;
       return { child: spawn(process.execPath, ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], { stdio: ["pipe", "pipe", "pipe"] }),
-        program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => {} };
+        program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => { stops++; } };
     } } });
   const server = createServer((req, res) => { if (!debug.handler(req, res)) res.writeHead(404).end(); }); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = `127.0.0.1:${server.address().port}`;
@@ -100,10 +102,18 @@ test("a pending adapter startup occupies the debug session quota", async t => {
   release();
   for (let i = 0; i < 300 && !messages.some(value => value.type === "ready"); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(messages.some(value => value.type === "ready"));
-  first.send(JSON.stringify({ type: "stop" }));
+  const sessionId = messages.find(value => value.type === "ready").sessionId;
+  const stopUrl = `http://${address}/runtime/debug/recovery/stop?projectId=first&sessionId=${sessionId}`;
+  const stop = (owner, origin = `http://${address}`) => fetch(stopUrl, { method: "POST", headers: { "x-owner": owner, origin } });
+  assert.equal((await stop("other")).status, 409);
+  assert.equal((await stop("owner", "http://example.invalid")).status, 403);
+  const [left, right] = await Promise.all([stop("owner"), stop("owner")]);
+  assert.equal(left.status, 200); assert.equal(right.status, 200);
+  assert.equal((await left.json()).sessionId, sessionId);
+  assert.equal(stops, 1);
   for (let i = 0; i < 300 && !messages.some(value => value.type === "exit"); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(messages.some(value => value.type === "exit"));
-  const sessionId = messages.find(value => value.type === "ready").sessionId;
+  assert.equal((await stop("owner")).status, 200); assert.equal(stops, 1);
   const receipt = await fetch(`http://${address}/runtime/debug/recovery?projectId=first&sessionId=${sessionId}`, { headers: { "x-owner": "owner" } }).then(value => value.json());
   assert.equal(receipt.receipt, "cleanup_recorded"); assert.equal(receipt.requestedSessionId, sessionId);
   const other = await fetch(`http://${address}/runtime/debug/recovery?projectId=first&sessionId=${sessionId}`, { headers: { "x-owner": "other" } }).then(value => value.json());
