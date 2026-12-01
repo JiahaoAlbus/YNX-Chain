@@ -81,6 +81,14 @@ class DraftRecoveryContribution {
         // settle before reconsidering each still-open independent model.
         const prior=this.serial;
         void prior.then(()=>{
+          // A closed dirty model can have been blocked before its first write
+          // by the unavailable restoration. Retry only matching captures with
+          // a confirmed prewrite failure; unknown writes and conflicts stay.
+          for(const [uri,entries] of this.detachedCheckpoints) {
+            const captured=[...entries];
+            if(this.tracked.has(uri)||!captured.length||!this.prewriteErrors.has(uri)||captured.some(entry=>entry.state!=='retry'||entry.monitor||isConflictError(entry.error)||entry.text!==captured[0].text))continue;
+            this.checkpointDetached(uri,captured[captured.length-1]);
+          }
           for(const monitor of this.separateCopies.values()) {
             if(!monitor.live || this.errors.has(monitor.uri) && !isRetryableError(this.errors.get(monitor.uri)) && !this.prewriteErrors.has(monitor.uri))continue;
             if(!monitor.document.dirty) {
@@ -325,7 +333,7 @@ class DraftRecoveryContribution {
       }
     }, () => prewriteFailed);
     void queued.then(() => {
-      if (entry.state === 'pending') { entry.state = 'blocked'; entry.hasError = this.errors.has(uri); entry.error = this.errors.get(uri); }
+      if (entry.state === 'pending') { entry.state = this.prewriteErrors.has(uri) ? 'retry' : 'blocked'; entry.hasError = this.errors.has(uri); entry.error = this.errors.get(uri); }
     });
   }
   track(widget) {
