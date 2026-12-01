@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+
+test('a collaboration checkpoint must match local content before its revision can authorize sync', () => {
+ const remote = { name: 'Project', folders: ['b', 'a'], files: { 'a/x': 'same', 'b/y': 'remote' } };
+ const same = { name: 'Project', folders: ['a', 'b'], files: { 'b/y': 'remote', 'a/x': 'same' }, active: 'a/x' };
+ assert.equal(collaborationCheckpointMatches(same, remote), true);
+ assert.equal(collaborationCheckpointMatches({ ...same, files: { ...same.files, 'b/y': 'local' } }, remote), false);
+ assert.equal(collaborationCheckpointMatches({ ...same, files: { 'a/x': 'same' } }, remote), false);
+ assert.equal(collaborationCheckpointMatches({ ...same, name: 'Other' }, remote), false);
+});
 
 test('leaving collaboration adopts only the checkpoint revision and keeps intervening edits', () => {
   const current = { id: 'one', remoteRevision: 3, revision: 8, files: { 'main.py': 'new local edit' }, active: 'main.py' };

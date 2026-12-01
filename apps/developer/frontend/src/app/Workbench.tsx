@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -958,6 +958,8 @@ export function Workbench() {
     const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
     if (!remote || workspaceVisitRef.current.generation !== visit) throw new Error("The collaboration checkpoint is unavailable or the project changed; local edits are retained.");
     if (projectSourceRef.current.remoteRevision > remote.revision) throw new Error("The collaboration checkpoint is older than the current workspace; local edits are retained.");
+    const local = mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current);
+    if (!collaborationCheckpointMatches(local, remote)) throw new Error("Local edits differ from the collaboration checkpoint. Create a checkpoint and reconcile the changes before leaving; both copies are retained.");
     lastSynced.current = JSON.stringify({
       name: remote.name,
       folders: remote.folders,
@@ -966,7 +968,7 @@ export function Workbench() {
       active: remote.active,
     });
     // Do not replace the editor model: input can arrive while the checkpoint
-    // is loading, and local content may differ from the last checkpoint.
+    // is loading. Newer input remains local and will synchronize normally.
     setProject(current => workspaceVisitRef.current.generation === visit ? retainLocalCheckpoint(current, project.id, remote.revision) : current);
   }, [project.id]);
   const results = useMemo(() => {

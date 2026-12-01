@@ -1,5 +1,10 @@
 type EditableProject = { id: string; revision: number; files: Record<string, string> };
 
+export function collaborationCheckpointMatches(local: { name: string; folders: string[]; files: Record<string, string> }, remote: { name: string; folders: string[]; files: Record<string, string> }): boolean {
+  const content = (value: typeof local) => JSON.stringify({ name: value.name, folders: [...value.folders].sort(), files: Object.keys(value.files).sort().map(path => [path, value.files[path]]) });
+  return content(local) === content(remote);
+}
+
 export function retainLocalCheckpoint<T extends { id: string; remoteRevision: number }>(current: T, projectId: string, revision: number): T {
   if (current.id !== projectId || current.remoteRevision > revision) return current;
   return { ...current, remoteRevision: revision };
