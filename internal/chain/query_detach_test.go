@@ -218,6 +218,35 @@ func TestQueryClonePreservesNilAndTime(t *testing.T) {
 	}
 }
 
+func TestBlockClonePreservesShapesAndIsolatesAdjacentSlices(t *testing.T) {
+	original := Block{Transactions: []Transaction{
+		{LotFlows: []LotFlow{{Amount: 1}}, Logs: []EVMLog{{Topics: []string{"first"}}, {Topics: []string{"second"}}}},
+		{LotFlows: []LotFlow{{Amount: 2}}, Logs: []EVMLog{{Topics: []string{"third"}}}},
+		{LotFlows: []LotFlow{}, Logs: []EVMLog{{Topics: []string{}}, {Topics: nil}}},
+		{Logs: []EVMLog{}},
+		{},
+	}}
+	got := cloneReadBlock(original)
+	if !reflect.DeepEqual(got, original) {
+		t.Fatalf("block clone changed nested values or nil shapes: %#v", got)
+	}
+
+	first, second := &got.Transactions[0], &got.Transactions[1]
+	first.LotFlows = append(first.LotFlows, LotFlow{Amount: 42})
+	first.Logs[0].Topics = append(first.Logs[0].Topics, "caller")
+	first.Logs = append(first.Logs, EVMLog{Data: "caller"})
+	if second.LotFlows[0].Amount != 2 || first.Logs[1].Topics[0] != "second" || second.Logs[0].Topics[0] != "third" {
+		t.Fatal("appending to one row changed adjacent values")
+	}
+	first.LotFlows[0].Amount++
+	first.Logs[1].Topics[0] = "changed"
+	second.Logs[0].Data = "changed"
+	if original.Transactions[0].LotFlows[0].Amount != 1 ||
+		original.Transactions[0].Logs[1].Topics[0] != "second" || original.Transactions[1].Logs[0].Data != "" {
+		t.Fatal("changing returned values modified the source block")
+	}
+}
+
 func TestMutationResultsDoNotAliasLedger(t *testing.T) {
 	for _, kind := range []string{"faucet", "faucet_replay", "faucet_batch", "transfer", "signed", "signed_replay"} {
 		t.Run(kind, func(t *testing.T) {

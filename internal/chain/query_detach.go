@@ -57,12 +57,56 @@ func cloneReadBlockLogs(block Block) []EVMLog {
 }
 
 func cloneReadBlock(block Block) Block {
-	if block.Transactions != nil {
-		txs := make([]Transaction, len(block.Transactions))
-		for i, tx := range block.Transactions {
-			txs[i] = cloneReadTransaction(tx)
-		}
-		block.Transactions = txs
+	if block.Transactions == nil {
+		return block
 	}
+
+	var flowCount, logCount, topicCount int
+	for i := range block.Transactions {
+		tx := &block.Transactions[i]
+		flowCount += len(tx.LotFlows)
+		logCount += len(tx.Logs)
+		for j := range tx.Logs {
+			topicCount += len(tx.Logs[j].Topics)
+		}
+	}
+
+	flows := make([]LotFlow, flowCount)
+	logs := make([]EVMLog, logCount)
+	topics := make([]string, topicCount)
+	txs := make([]Transaction, len(block.Transactions))
+	copy(txs, block.Transactions)
+	for i := range txs {
+		tx := &txs[i]
+		// Limit each slice's capacity so appending cannot overwrite a neighbor.
+		if count := len(tx.LotFlows); count > 0 {
+			detached := flows[:count:count]
+			copy(detached, tx.LotFlows)
+			tx.LotFlows = detached
+			flows = flows[count:]
+		} else if tx.LotFlows != nil {
+			tx.LotFlows = []LotFlow{}
+		}
+		if count := len(tx.Logs); count > 0 {
+			detached := logs[:count:count]
+			copy(detached, tx.Logs)
+			tx.Logs = detached
+			logs = logs[count:]
+		} else if tx.Logs != nil {
+			tx.Logs = []EVMLog{}
+		}
+		for j := range tx.Logs {
+			log := &tx.Logs[j]
+			if count := len(log.Topics); count > 0 {
+				detached := topics[:count:count]
+				copy(detached, log.Topics)
+				log.Topics = detached
+				topics = topics[count:]
+			} else if log.Topics != nil {
+				log.Topics = []string{}
+			}
+		}
+	}
+	block.Transactions = txs
 	return block
 }
