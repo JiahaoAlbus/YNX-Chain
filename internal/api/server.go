@@ -2533,6 +2533,7 @@ type solidityDeclarations struct {
 	unbalancedBraces     bool
 	unterminatedToken    string
 	missingBody          string
+	duplicateDeclaration string
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
@@ -2541,6 +2542,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 	var braceDepth, headerParens int
 	var pendingDeclaration string
 	var pendingAbstract bool
+	completedDeclarations := make(map[string]struct{})
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
@@ -2597,15 +2599,22 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			case '{':
 				// An inheritance argument can contain braces inside parentheses.
 				if braceDepth == 0 && headerParens == 0 && pendingDeclaration != "" {
-					if !checkTarget && declarations.firstContract == "" {
-						declarations.firstContract = pendingDeclaration
-					}
-					if !checkTarget && pendingDeclaration == requestedName {
-						if declarations.hasRequestedName {
-							declarations.duplicateTarget = true
-						} else {
-							declarations.hasRequestedName = true
-							declarations.requestedAbstract = pendingAbstract
+					if checkTarget {
+						if _, seen := completedDeclarations[pendingDeclaration]; seen && declarations.duplicateDeclaration == "" {
+							declarations.duplicateDeclaration = pendingDeclaration
+						}
+						completedDeclarations[pendingDeclaration] = struct{}{}
+					} else {
+						if declarations.firstContract == "" {
+							declarations.firstContract = pendingDeclaration
+						}
+						if pendingDeclaration == requestedName {
+							if declarations.hasRequestedName {
+								declarations.duplicateTarget = true
+							} else {
+								declarations.hasRequestedName = true
+								declarations.requestedAbstract = pendingAbstract
+							}
 						}
 					}
 					pendingDeclaration = ""
@@ -2715,6 +2724,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source has unbalanced Solidity braces"}
 	case declarations.missingBody != "":
 		result.Errors = []string{"Solidity declaration " + declarations.missingBody + " requires a body"}
+	case declarations.duplicateDeclaration != "":
+		result.Errors = []string{"source declares more than one Solidity declaration named " + declarations.duplicateDeclaration}
 	}
 	if len(result.Errors) != 0 {
 		result.Compiler = chain.SolidityCompilerConfig()

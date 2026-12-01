@@ -1804,6 +1804,44 @@ contract Draft {
 		}
 	})
 
+	t.Run("duplicate-declaration", func(t *testing.T) {
+		const pragma = "pragma solidity ^0.8.24; "
+		for _, tc := range []struct {
+			name, target, declarations string
+		}{
+			{"named-contract", "Draft", "contract Draft {} contract Draft {}"},
+			{"inferred-contract", "", "contract Draft {} contract Draft {}"},
+			{"contract-and-interface", "Draft", "interface Draft {} contract Draft {}"},
+			{"unselected-library", "Selected", "library Draft {} contract Selected {} library Draft {}"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var rejected compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": tc.target, "source": pragma + tc.declarations,
+				}, http.StatusBadRequest, &rejected)
+				want := "source declares more than one Solidity declaration named Draft"
+				if rejected.OK || !reflect.DeepEqual(rejected.Errors, []string{want}) ||
+					rejected.SourceHash != "" || rejected.CompilerArtifact != nil {
+					t.Fatalf("duplicate declaration returned %+v, want %q", rejected, want)
+				}
+			})
+		}
+		t.Run("distinct-case-sensitive-names", func(t *testing.T) {
+			const source = pragma + `interface draft {} contract Draft {
+				string private constant Label = "library Draft {}";
+				/* contract Draft {} */
+			} library Helpers {}`
+			var result compileResult
+			doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+				"name": "Draft", "source": source,
+			}, http.StatusOK, &result)
+			if !result.OK || result.Name != "Draft" || len(result.Warnings) != 0 ||
+				result.SourceHash != chain.AnalyzeContractSource("Draft", source).SourceHash {
+				t.Fatalf("valid declarations returned %+v", result)
+			}
+		})
+	})
+
 }
 
 func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
