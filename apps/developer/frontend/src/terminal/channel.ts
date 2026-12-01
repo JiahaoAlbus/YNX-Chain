@@ -15,7 +15,7 @@ export function createTerminalChannel(socket: TerminalSocket) {
   const persist = (next: number, pending: number[], legacy: boolean) => {
     if (!receiptStore || !receiptState) return;
     const updated = { ...receiptState, nextInputId: next, pending, legacyUnknown: legacy };
-    receiptStore.write(updated);
+    receiptStore.write(updated, receiptState);
     receiptState = updated;
   };
   const send = (frame: object) => {

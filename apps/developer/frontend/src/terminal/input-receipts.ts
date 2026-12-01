@@ -9,13 +9,20 @@ export function createInputReceiptStore(storage: ReceiptStorage, key: string, se
       new Set(value.pending).size !== value.pending.length || typeof value.legacyUnknown !== 'boolean') throw Error('Terminal input receipt record is invalid; original input remains unconfirmed.');
     return value;
   };
+  const read = (): InputReceiptState => {
+    const raw = storage.getItem(key);
+    if (raw === null) return { version: 1, sessionId, nextInputId: 1, pending: [], legacyUnknown: false };
+    try { return validate(JSON.parse(raw)); } catch { throw Error('Terminal input receipt record is invalid; original input remains unconfirmed.'); }
+  };
   return {
-    read(): InputReceiptState {
-      const raw = storage.getItem(key);
-      if (raw === null) return { version: 1, sessionId, nextInputId: 1, pending: [], legacyUnknown: false };
-      try { return validate(JSON.parse(raw)); } catch { throw Error('Terminal input receipt record is invalid; original input remains unconfirmed.'); }
+    read,
+    write(value: InputReceiptState, previous: InputReceiptState) {
+      const current = read(); validate(previous); validate(value);
+      if (current.nextInputId !== previous.nextInputId || current.legacyUnknown !== previous.legacyUnknown ||
+        current.pending.length !== previous.pending.length || current.pending.some((id, index) => id !== previous.pending[index]))
+        throw Error('Terminal input receipt record changed; original input remains unconfirmed.');
+      storage.setItem(key, JSON.stringify(value));
     },
-    write(value: InputReceiptState) { storage.setItem(key, JSON.stringify(validate(value))); },
   };
 }
 export type InputReceiptStore = ReturnType<typeof createInputReceiptStore>;

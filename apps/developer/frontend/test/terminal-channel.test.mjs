@@ -98,6 +98,31 @@ test('failed or invalid receipt storage cannot send input or erase unknown recei
   const invalid = createTerminalChannel(socket); assert.throws(() => invalid.admit(true, store), /invalid/); assert.equal(invalid.input('not sent'), false);
 });
 
+test('a stale channel cannot overwrite another channel\'s unconfirmed input', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const store = () => createInputReceiptStore(storage, 'per-tab-record', 'original-session');
+  const firstFrames = [], secondFrames = [];
+  const first = createTerminalChannel({ readyState: 1, send: frame => firstFrames.push(frame) });
+  const second = createTerminalChannel({ readyState: 1, send: frame => secondFrames.push(frame) });
+  first.admit(true, store()); second.admit(true, store());
+  assert.equal(first.input('original'), true); const original = values.get('per-tab-record');
+  assert.throws(() => second.input('replacement'), /changed/i);
+  assert.equal(secondFrames.length, 0); assert.equal(values.get('per-tab-record'), original);
+  assert.deepEqual(store().read().pending, [1]);
+});
+
+test('a late receipt cannot erase another channel\'s newer pending input', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const store = () => createInputReceiptStore(storage, 'per-tab-record', 'original-session');
+  const socket = { readyState: 1, send() {} }, first = createTerminalChannel(socket), second = createTerminalChannel(socket);
+  first.admit(true, store()); first.input('first');
+  second.admit(true, store()); second.input('second');
+  assert.throws(() => first.accepted(1), /changed/i);
+  assert.deepEqual(store().read().pending, [1, 2]);
+  assert.equal(second.accepted(2), true);
+  assert.deepEqual(store().read().pending, [1]);
+});
+
 test('a delayed real WebSocket terminal receives input only after ready', { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-channel-')); let proceed, started = 0;
   const gate = new Promise(resolve => { proceed = resolve; });
