@@ -286,3 +286,32 @@ func BenchmarkEthereumNativeFullBlockProjection(b *testing.B) {
 		})
 	}
 }
+
+func TestNativeLogsBloomCanonicalValues(t *testing.T) {
+	address := "0x0000000000000000000000000000000000000100"
+	topic := "0x" + strings.Repeat("ab", 32)
+	logs := []chain.EVMLog{
+		{Address: address, Topics: []string{topic}},
+		{Address: address},
+	}
+	want := "0x" + strings.Repeat("00", 256)
+	if got, err := nativeLogsBloom(nil); err != nil || got != want {
+		t.Fatalf("empty bloom: got %s, error %v", got, err)
+	}
+	want = "0x00000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000100000000000000000000"
+	if got, err := nativeLogsBloom(logs); err != nil || got != want {
+		t.Fatalf("canonical logs: got %s, error %v", got, err)
+	}
+	for _, log := range []chain.EVMLog{
+		{Address: "0X" + address[2:]},
+		{Address: address + "00"},
+		{Address: address, Topics: []string{"0xAB" + topic[4:]}},
+		{Address: address, Topics: []string{"0xgg" + topic[4:]}},
+		{Address: address, Topics: []string{address}},
+	} {
+		got, err := nativeLogsBloom(append(logs, log))
+		if got != "" || err == nil || err.Error() != "native event is not representable as Ethereum log data" {
+			t.Fatalf("invalid log %+v: got %q, error %v", log, got, err)
+		}
+	}
+}

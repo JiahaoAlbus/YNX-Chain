@@ -305,28 +305,37 @@ func nativeFeeGas(fee int64) *big.Int {
 }
 
 func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
-	bloom := make([]byte, 256)
+	var bloom [256]byte
+	var decoded, digest [32]byte
+	hasher := sha3.NewLegacyKeccak256()
+	add := func(value string, size int) bool {
+		if len(value) != 2+size*2 || !strings.HasPrefix(value, "0x") ||
+			strings.ContainsAny(value[2:], "ABCDEF") {
+			return false
+		}
+		if _, err := hex.Decode(decoded[:size], []byte(value[2:])); err != nil {
+			return false
+		}
+		hasher.Reset()
+		_, _ = hasher.Write(decoded[:size])
+		sum := hasher.Sum(digest[:0])
+		for i := 0; i < 6; i += 2 {
+			bit := (int(sum[i])<<8 | int(sum[i+1])) & 2047
+			bloom[255-bit/8] |= 1 << uint(bit%8)
+		}
+		return true
+	}
 	for _, log := range logs {
-		values := append([]string{log.Address}, log.Topics...)
-		for i, value := range values {
-			length := 32
-			if i == 0 {
-				length = 20
-			}
-			if !isCanonicalData(value, length) {
+		if !add(log.Address, 20) {
+			return "", errors.New("native event is not representable as Ethereum log data")
+		}
+		for _, topic := range log.Topics {
+			if !add(topic, 32) {
 				return "", errors.New("native event is not representable as Ethereum log data")
-			}
-			data, _ := hex.DecodeString(value[2:])
-			h := sha3.NewLegacyKeccak256()
-			_, _ = h.Write(data)
-			digest := h.Sum(nil)
-			for j := 0; j < 6; j += 2 {
-				bit := (int(digest[j])<<8 | int(digest[j+1])) & 2047
-				bloom[255-bit/8] |= 1 << uint(bit%8)
 			}
 		}
 	}
-	return "0x" + hex.EncodeToString(bloom), nil
+	return "0x" + hex.EncodeToString(bloom[:]), nil
 }
 
 func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (map[string]any, error) {
