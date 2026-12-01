@@ -2654,10 +2654,6 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			}
 		}
 		declarations.hasPragma = declarations.hasPragma || previous == "pragma" && word == "solidity"
-		targetResolved := declarations.hasRequestedName || requestedName == "" && declarations.multipleContracts
-		if checkTarget && declarations.firstContract != "" && declarations.hasPragma && targetResolved {
-			return declarations
-		}
 		abstractContract = previous == "abstract" && word == "contract"
 		previous, source = word, source[end:]
 	}
@@ -2700,9 +2696,9 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source declares more than one contract named " + name}
 	case !checkTarget && declarations.requestedAbstract:
 		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
-	case !checkTarget && declarations.unterminatedToken != "":
+	case declarations.unterminatedToken != "":
 		result.Errors = []string{"source has an unterminated Solidity " + declarations.unterminatedToken}
-	case !checkTarget && declarations.unbalancedBraces:
+	case declarations.unbalancedBraces:
 		result.Errors = []string{"source has unbalanced Solidity braces"}
 	}
 	if len(result.Errors) != 0 {

@@ -1721,6 +1721,55 @@ func TestIDECounterCompileRequiresShanghai(t *testing.T) {
 	}
 }
 
+func TestIDECompileRejectsIncompleteSolidity(t *testing.T) {
+	t.Chdir(t.TempDir())
+	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
+	defer server.Close()
+	const source = `pragma solidity ^0.8.24;
+contract Draft {
+    string private constant Label = "brace } and escaped \" quote";
+    /* this brace is not structural: { */
+    function value() external pure returns (uint256) { return 7; }
+}`
+	for _, target := range []struct{ name, input string }{
+		{"named", "Draft"}, {"inferred", ""},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			request := map[string]string{"source": source}
+			if target.input != "" {
+				request["name"] = target.input
+			}
+			for _, draft := range []struct{ name, source, want string }{
+				{"missing-close", strings.TrimSuffix(source, "}"), "source has unbalanced Solidity braces"},
+				{"extra-close", source + "}", "source has unbalanced Solidity braces"},
+				{"open-comment", source + " /* unfinished", "source has an unterminated Solidity block comment"},
+				{"open-string", strings.TrimSuffix(source, "}") + `string constant Incomplete = "not yet`, "source has an unterminated Solidity string"},
+			} {
+				t.Run(draft.name, func(t *testing.T) {
+					request["source"] = draft.source
+					var result compileResult
+					doJSON(t, http.MethodPost, server.URL+"/ide/compile", request, http.StatusBadRequest, &result)
+					if result.OK || !reflect.DeepEqual(result.Errors, []string{draft.want}) ||
+						result.SourceHash != "" || result.CompilerArtifact != nil ||
+						!reflect.DeepEqual(result.Compiler, chain.SolidityCompilerConfig()) {
+						t.Fatalf("unexpected draft diagnostic: %+v", result)
+					}
+				})
+			}
+			t.Run("corrected", func(t *testing.T) {
+				request["source"] = source + "\n// unmatched text: }"
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", request, http.StatusOK, &result)
+				want := chain.AnalyzeContractSource("Draft", request["source"])
+				if !result.OK || result.Name != "Draft" || len(result.Warnings) != 0 ||
+					result.SourceHash != want.SourceHash || result.ArtifactKind != "source-analyzer-artifact" {
+					t.Fatalf("unexpected corrected preflight: %+v", result)
+				}
+			})
+		})
+	}
+}
+
 func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {
 	t.Chdir(t.TempDir())
 	devnet := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
