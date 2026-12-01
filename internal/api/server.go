@@ -2520,6 +2520,7 @@ type solidityDeclarations struct {
 	hasPragma            bool
 	hasRequestedName     bool
 	requestedAbstract    bool
+	duplicateTarget      bool
 	unbalancedBraces     bool
 	unterminatedToken    string
 }
@@ -2583,8 +2584,12 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 						declarations.firstContract = pendingContract
 					}
 					if pendingContract == requestedName {
-						declarations.hasRequestedName = true
-						declarations.requestedAbstract = pendingAbstract
+						if declarations.hasRequestedName {
+							declarations.duplicateTarget = true
+						} else {
+							declarations.hasRequestedName = true
+							declarations.requestedAbstract = pendingAbstract
+						}
 					}
 					pendingContract = ""
 				}
@@ -2682,6 +2687,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source must contain a Solidity contract declaration"}
 	case !checkTarget && name != "" && !declarations.hasRequestedName:
 		result.Errors = []string{"source does not declare the requested contract " + name}
+	case !checkTarget && declarations.duplicateTarget:
+		result.Errors = []string{"source declares more than one contract named " + name}
 	case !checkTarget && declarations.requestedAbstract:
 		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
 	case !checkTarget && declarations.unterminatedToken != "":

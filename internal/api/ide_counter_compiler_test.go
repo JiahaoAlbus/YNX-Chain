@@ -732,6 +732,47 @@ contract Draft {
 	}
 }
 
+func TestIDEDevnetDeployRejectsDuplicateContractTarget(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const valid = "pragma solidity ^0.8.24; contract Draft { function value() external pure returns (uint256) { return 7; } }"
+	for _, tc := range []struct{ name, source string }{
+		{"concrete", valid + " contract Draft {}"},
+		{"abstract-first", "abstract contract Draft {} " + valid},
+		{"abstract-last", valid + " abstract contract Draft {}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployer := "ynx_test_unique_contract_" + tc.name
+			if _, err := d.Faucet(deployer, 10); err != nil {
+				t.Fatal(err)
+			}
+			request := map[string]string{"name": "Draft", "source": tc.source, "deployer": deployer}
+			t.Run("duplicate", func(t *testing.T) {
+				var rejected compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/deploy", request, http.StatusBadRequest, &rejected)
+				if rejected.OK || !reflect.DeepEqual(rejected.Errors, []string{"source declares more than one contract named Draft"}) {
+					t.Fatalf("unexpected duplicate declaration response: %+v", rejected)
+				}
+			})
+			t.Run("corrected", func(t *testing.T) {
+				request["source"] = valid + " contract Other {}"
+				var deployed struct{ Contract chain.ContractArtifact }
+				doJSON(t, http.MethodPost, server.URL+"/ide/deploy", request, http.StatusCreated, &deployed)
+				var read chain.ContractCallResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+					"address": deployed.Contract.Address, "function": "value",
+				}, http.StatusOK, &read)
+				if deployed.Contract.Name != "Draft" || read.ReturnValue != "7" {
+					t.Fatalf("unexpected corrected deployment or preview: %q %+v", deployed.Contract.Name, read)
+				}
+			})
+		})
+	}
+}
+
 func TestIDEDevnetDeployRequiresContractBody(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
