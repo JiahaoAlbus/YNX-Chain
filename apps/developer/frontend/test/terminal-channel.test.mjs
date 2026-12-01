@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { createTerminalChannel, createTerminalConnectionState } from '../src/terminal/channel.ts';
 import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
+import { stopAndSynchronizeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
 test('closing a connection does not hide an earlier recovery error', () => {
@@ -78,10 +79,14 @@ test('a real pending stop stays pending across disconnect until synchronization 
     await until(() => frames.some(frame => frame.type === 'ready'));
     const id = frames.find(frame => frame.type === 'ready').sessionId;
     assert.equal(state.beginStop(), 'stopping');
-    const stopping = fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' });
+    let forgotten = false;
+    const stopping = stopAndSynchronizeTerminal(id, async original => {
+      const response = await fetch(`http://${address}/runtime/terminals/${original}`, { method: 'DELETE' });
+      if (!response.ok) throw Error('stop failed'); return response.json();
+    }, async () => ({ revision: 2 }), async () => {}, () => { forgotten = true; });
     await until(() => collecting); socket.terminate(); await until(() => socket.readyState === WebSocket.CLOSED);
-    assert.equal(state.closed(), 'stopping'); assert.equal(state.beginStop(), null);
-    proceed(); const response = await stopping; assert.equal(response.status, 200);
+    assert.equal(state.closed(), 'stopping'); assert.equal(state.beginStop(), null); assert.equal(forgotten, false);
+    proceed(); await stopping; assert.equal(forgotten, true);
     assert.equal(state.completed(), 'stopped'); assert.equal(state.closed(), 'stopped');
   } finally {
     proceed(); socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();

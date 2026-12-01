@@ -19,13 +19,23 @@ test('terminal exit requires a successful observed workspace commit', async () =
 
 test('terminal stop retains its identity until the exact workspace sync succeeds', async () => {
   const events = [], commit = deferred();
-  const stopping = stopAndSynchronizeTerminal('session-a', async id => { events.push(`stop:${id}`); }, async () => ({ revision: 2 }), async revision => { events.push(`sync:${revision}`); await commit.promise; }, id => events.push(`forget:${id}`));
+  const stopping = stopAndSynchronizeTerminal('session-a', async id => { events.push(`stop:${id}`); return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; }, async () => ({ revision: 2 }), async revision => { events.push(`sync:${revision}`); await commit.promise; }, id => events.push(`forget:${id}`));
   await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(events, ['stop:session-a', 'sync:2']);
   commit.resolve(); await stopping; assert.deepEqual(events, ['stop:session-a', 'sync:2', 'forget:session-a']);
   let forgotten = false;
-  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => {}, async () => null, async () => {}, () => { forgotten = true; }), /unconfirmed/);
-  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => {}, async () => ({ revision: 3 }), async () => { throw Error('merge conflict'); }, () => { forgotten = true; }), /merge conflict/);
+  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: 'session-b' }), async () => null, async () => {}, () => { forgotten = true; }), /unconfirmed/);
+  await assert.rejects(stopAndSynchronizeTerminal('session-b', async () => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: 'session-b' }), async () => ({ revision: 3 }), async () => { throw Error('merge conflict'); }, () => { forgotten = true; }), /merge conflict/);
   assert.equal(forgotten, false);
+});
+
+test('terminal stop needs an exact original-session receipt before loading or forgetting', async () => {
+  for (const receipt of [undefined, null, { error: 'invalid response' }, { stopped: false },
+    { protocolVersion: 'ynx-code-terminal-v1', stopped: 'other-session' },
+    { protocolVersion: 'different-protocol', stopped: 'session-a' }]) {
+    let loaded = false, forgotten = false;
+    await assert.rejects(stopAndSynchronizeTerminal('session-a', async () => receipt, async () => { loaded = true; return { revision: 2 }; }, async () => {}, () => { forgotten = true; }), /unconfirmed/);
+    assert.equal(loaded, false); assert.equal(forgotten, false);
+  }
 });
 
 test('duplicate completion is harmless but cannot forget a replacement terminal', () => {

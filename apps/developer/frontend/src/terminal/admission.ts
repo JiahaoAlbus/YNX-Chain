@@ -45,7 +45,11 @@ export function recordTerminalSyncEvent(tracker: ReturnType<typeof createTermina
   else if (event.type === 'workspace-sync-conflict') tracker.conflict();
 }
 export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
-  await stop(id);
+  const receipt = await stop(id);
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+    !('protocolVersion' in receipt) || receipt.protocolVersion !== 'ynx-code-terminal-v1' ||
+    !('stopped' in receipt) || receipt.stopped !== id)
+    throw new Error('Terminal stop is unconfirmed. The original session identity is retained.');
   const remote = await load();
   if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
   await sync(remote.revision);
