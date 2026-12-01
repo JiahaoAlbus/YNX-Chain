@@ -169,6 +169,7 @@ export function createDebugService(options) {
           files: snapshot.files,
           activePath,
           language,
+          sessionId,
         });
       attach(websocket, {
         sessionId,

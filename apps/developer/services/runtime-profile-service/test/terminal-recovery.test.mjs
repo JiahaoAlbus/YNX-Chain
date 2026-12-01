@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createTerminalRecoveryJournal } from "../src/terminal-recovery.mjs";
-import { createRuntimeProfileService } from "../src/service.mjs";
+import { debugRecoveryOperation } from "../src/debug-recovery-identity.mjs";
+import { terminalIdentity } from "../src/lxd-terminal-session.mjs";
+import { createLxdAdapter, createRuntimeProfileService } from "../src/service.mjs";
 
 test("durable terminal guards isolate owners and stale acknowledgments cannot clear a newer session", async t => {
   const root = await mkdtemp(join(tmpdir(), "terminal-journal-")), path = join(root, "journal.sqlite");
@@ -26,21 +28,30 @@ test("durable terminal guards isolate owners and stale acknowledgments cannot cl
 
 test("pending debug dispatch is protected in a second service before its launch receipt", async t => {
   const root = await mkdtemp(join(tmpdir(), "debug-pending-restart-")), filename = join(root, "profiles.sqlite"), runtimeId = "0123456789abcdef01234567";
-  let enter, release, calls = 0;
+  let enter, release, calls = 0, dispatched, copied;
   const entered = new Promise(resolve => { enter = resolve; }), gate = new Promise(resolve => { release = resolve; });
   const options = { filename, ownerForRequest: () => "owner-a", lxd: {
     inventory: async () => ({ ready: true }),
-    openDebugProcess: async () => { calls++; enter(); await gate; throw Error("synthetic launch outcome unavailable"); },
+    openDebugProcess: async value => { calls++; dispatched = value; enter(); await gate; throw Error("synthetic launch outcome unavailable"); },
+    readRecoverySnapshot: async value => { copied = value; return { files: { "main.py": "print(1)" }, folders: [], omitted: {} }; },
   } };
   const first = createRuntimeProfileService(options);
   const db = new DatabaseSync(filename);
   db.prepare("INSERT INTO runtime_leases(owner_id,runtime_id,project_id,container_name,image,status,created_at) VALUES(?,?,?,?,?,?,?)").run("owner-a", runtimeId, "project", "synthetic-container", "ubuntu:24.04", "running", "2026-01-01T00:00:00Z");
   db.close();
-  let second, third, firstClosed = false, secondClosed = false;
-  t.after(async () => { release(); third?.close(); if (!secondClosed) second?.close(); if (!firstClosed) first.close(); await rm(root, { recursive: true, force: true }); });
-  const request = { owner: "owner-a", runtimeId, projectId: "project", files: { "main.py": "print(1)" }, activePath: "main.py", language: "python" };
+  let second, third, recoveryServer, firstClosed = false, secondClosed = false;
+  t.after(async () => { release(); if (recoveryServer) { recoveryServer.closeAllConnections(); await new Promise(resolve => recoveryServer.close(resolve)); } third?.close(); if (!secondClosed) second?.close(); if (!firstClosed) first.close(); await rm(root, { recursive: true, force: true }); });
+  const request = { owner: "owner-a", runtimeId, projectId: "project", sessionId: "00000000-0000-4000-8000-000000000001", files: { "main.py": "print(1)" }, activePath: "main.py", language: "python" };
   const pending = first.openContainerDebugProcess(request);
   await entered;
+  assert.match(dispatched.operationId, /^[a-f0-9]{24}$/);
+  const recordedDb = new DatabaseSync(filename);
+  const recorded = recordedDb.prepare("SELECT token,terminal_context FROM terminal_recovery WHERE owner_id=? AND runtime_id=?").get("owner-a", runtimeId);
+  const context = JSON.parse(recorded.terminal_context);
+  recordedDb.close();
+  assert.equal(context.kind, "debug"); assert.equal(context.operationId, dispatched.operationId);
+  assert.equal(context.sessionId, request.sessionId);
+  assert.equal(context.containerName, "synthetic-container"); assert.equal(context.projectId, "project");
   second = createRuntimeProfileService(options);
   await assert.rejects(second.openContainerDebugProcess(request), { code: "terminal_recovery_required" });
   assert.equal(calls, 1);
@@ -53,6 +64,46 @@ test("pending debug dispatch is protected in a second service before its launch 
   third = createRuntimeProfileService(options);
   await assert.rejects(third.openContainerDebugProcess(request), { code: "terminal_recovery_required" });
   assert.equal(calls, 1);
+  recoveryServer = createServer((req, res) => third.handler(req, res));
+  await new Promise(resolve => recoveryServer.listen(0, "127.0.0.1", resolve));
+  const copy = await fetch(`http://127.0.0.1:${recoveryServer.address().port}/runtime/profiles/recovery/${runtimeId}/copies`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ protocolVersion: "ynx-code-recovery/v1", approval: "collect-recovery-copy-once", recoveryId: recorded.token }) });
+  assert.equal(copy.status, 201); assert.equal(copied.debugOperationId, dispatched.operationId);
+  assert.equal((await copy.json()).copy.consistency, "unverified-live-copy");
+});
+
+test("debug recovery directory is bound to the stored runtime and project", async () => {
+  const context = { version: 1, kind: "debug", sessionId: "00000000-0000-4000-8000-000000000001", operationId: "0123456789abcdef01234567", containerName: "container", projectId: "project", runtimeId: "runtime", activePath: "main.py", language: "python" };
+  const record = { project_id: "project", terminal_context: JSON.stringify(context) }, lease = { container_name: "container" };
+  assert.equal(debugRecoveryOperation(record, lease, "runtime"), context.operationId);
+  assert.throws(() => debugRecoveryOperation(record, { container_name: "replacement" }, "runtime"), /identity changed/);
+  assert.throws(() => debugRecoveryOperation({ ...record, terminal_context: "{" }, lease, "runtime"), /invalid/);
+  assert.throws(() => debugRecoveryOperation({ ...record, terminal_context: JSON.stringify({ ...context, operationId: "../bad" }) }, lease, "runtime"), /identity changed/);
+  const runtimeId = "0123456789abcdef01234567", sessionId = "00000000-0000-4000-8000-000000000001";
+  const identity = terminalIdentity({ owner: "owner", runtimeId, projectId: "project", sessionId });
+  const terminal = { project_id: "project", terminal_context: JSON.stringify({ projectId: "project", containerName: "container", sessionId, terminalIdentity: identity }) };
+  assert.equal(debugRecoveryOperation(terminal, lease, runtimeId, "owner"), undefined);
+  assert.throws(() => debugRecoveryOperation(terminal, lease, runtimeId, "other"), /invalid/);
+  assert.throws(() => debugRecoveryOperation({ ...terminal, terminal_context: "{}" }, lease, runtimeId, "owner"), /invalid/);
+});
+
+test("uncertain debug preparation retains remote material and rejects an invalid operation identity", async () => {
+  const calls = [];
+  const lxd = createLxdAdapter({ run: async (command, args) => {
+    calls.push({ command, args });
+    if (args[0] === "file") throw Error("synthetic push outcome unknown");
+    return { stdout: "", stderr: "" };
+  } });
+  const value = { containerName: "synthetic-container", projectId: "project", files: { "main.py": "print(1)" }, activePath: "main.py", language: "python", operationId: "0123456789abcdef01234567" };
+  await assert.rejects(lxd.openDebugProcess({ ...value, operationId: "../bad" }), { code: "invalid_debug_identity" });
+  assert.equal(calls.length, 0);
+  await assert.rejects(lxd.openDebugProcess(value));
+  assert.ok(calls.some(call => call.args.includes(`/workspaces/project/.ynx-debug/${value.operationId}/.tmp`)));
+  assert.equal(calls.some(call => call.args.includes("rm")), false);
+  const reads = [], reader = createLxdAdapter({ run: async (command, args) => { reads.push({ command, args }); return { stdout: JSON.stringify({ files: {}, folders: [], omitted: {} }), stderr: "" }; } });
+  await reader.readRecoverySnapshot({ containerName: "ynx-0123456789-0123456789abcdef01234567", projectId: "project", debugOperationId: value.operationId });
+  assert.equal(reads[0].args.at(-1), `/workspaces/project/.ynx-debug/${value.operationId}`);
+  await assert.rejects(reader.readRecoverySnapshot({ containerName: "ynx-0123456789-0123456789abcdef01234567", projectId: "project", debugOperationId: "../bad" }));
+  assert.equal(reads.length, 1);
 });
 
 for (const kind of ["lxd", "ssh", "language", "debug"]) test(`${kind} restart refuses preparation and deletion of the only remote copy, with owner-scoped metadata`, async t => {

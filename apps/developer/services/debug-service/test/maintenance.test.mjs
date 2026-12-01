@@ -76,12 +76,12 @@ test("a launched macOS LLDB session retains its workspace without descendant pro
 });
 
 test("a pending adapter startup occupies the debug session quota", async t => {
-  let release, entered, starts = 0, stops = 0;
+  let release, entered, starts = 0, stops = 0, dispatchedSession;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   const debug = createDebugService({ maxSessions: 1, ownerForRequest: request => request.headers["x-owner"], workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
-    containerDebugBroker: { openContainerDebugProcess: async () => {
-      starts++; entered(); await gate;
+    containerDebugBroker: { openContainerDebugProcess: async value => {
+      starts++; dispatchedSession = value.sessionId; entered(); await gate;
       return { child: spawn(process.execPath, ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], { stdio: ["pipe", "pipe", "pipe"] }),
         program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => { stops++; } };
     } } });
@@ -103,6 +103,7 @@ test("a pending adapter startup occupies the debug session quota", async t => {
   for (let i = 0; i < 300 && !messages.some(value => value.type === "ready"); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(messages.some(value => value.type === "ready"));
   const sessionId = messages.find(value => value.type === "ready").sessionId;
+  assert.equal(dispatchedSession, sessionId);
   const stopUrl = `http://${address}/runtime/debug/recovery/stop?projectId=first&sessionId=${sessionId}`;
   const stop = (owner, origin = `http://${address}`) => fetch(stopUrl, { method: "POST", headers: { "x-owner": owner, origin } });
   assert.equal((await stop("other")).status, 409);
