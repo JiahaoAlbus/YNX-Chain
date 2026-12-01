@@ -1,7 +1,7 @@
 import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeHealth } from "../runtime/client";
-import { createDebugGeneration } from "./session-generation";
+import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { debugConfigurationComplete, debugResponseFailure } from "./response";
 import { createDebugInspection } from "./inspection";
 
@@ -77,6 +77,14 @@ export function DebugPanel({
   useEffect(() => {
     if (state !== "stopping") return;
     const timer = setTimeout(() => { setState("recovery"); setLog(value => `${value}Debug cleanup is unconfirmed; the original session remains protected.\n`); }, 15_000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  useEffect(() => {
+    if (state !== "connecting") return;
+    const timer = setTimeout(() => {
+      const message = debugStartTimedOut(socket.current !== null, () => generation.current.invalidate());
+      setState("error"); setLog(value => `${value}${message}\n`);
+    }, 60_000);
     return () => clearTimeout(timer);
   }, [state]);
   const request = (command: string, args: Record<string, unknown> = {}) => {
@@ -328,7 +336,7 @@ export function DebugPanel({
             state === "stopped" ||
             state === "stopping" ||
             state === "recovery" ||
-            (state === "error" && socket.current?.readyState === WebSocket.OPEN)
+            (state === "error" && socket.current !== null)
           }
           title="Start debugging"
         >

@@ -6,3 +6,11 @@ export function createDebugGeneration() {
     invalidate() { generation++; },
   };
 }
+
+export function debugStartTimedOut(hasSocket: boolean, invalidate: () => void): string {
+  if (!hasSocket) {
+    invalidate();
+    return 'Debug startup timed out before a session was opened. You can retry.';
+  }
+  return 'Debug startup timed out. Stop the original session and wait for cleanup before retrying.';
+}

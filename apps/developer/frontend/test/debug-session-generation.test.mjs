@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDebugGeneration } from '../src/debug/session-generation.ts';
+import { createDebugGeneration, debugStartTimedOut } from '../src/debug/session-generation.ts';
 import { debugConfigurationComplete, debugResponseFailure } from '../src/debug/response.ts';
 
 test('a delayed debug start or event cannot act after project change or a newer session', async () => {
@@ -17,6 +17,16 @@ test('a delayed debug start or event cannot act after project change or a newer 
   assert.equal(current(), true);
   generation.invalidate();
   assert.equal(current(), false);
+});
+
+test('startup timeout cancels a pending health check but retains an opened session for stopping', () => {
+  const generation = createDebugGeneration();
+  const pending = generation.begin();
+  assert.match(debugStartTimedOut(false, () => generation.invalidate()), /before a session was opened/);
+  assert.equal(pending(), false);
+  const active = generation.begin();
+  assert.match(debugStartTimedOut(true, () => generation.invalidate()), /Stop the original session/);
+  assert.equal(active(), true);
 });
 
 test('failed adapter responses expose the failed command and original reason', () => {
