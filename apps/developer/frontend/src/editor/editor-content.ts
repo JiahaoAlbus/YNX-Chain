@@ -13,13 +13,18 @@ export function dirtyAfterSavedWorkspace<T>(dirty: Set<T>, visitCurrent: boolean
   return visitCurrent && !pendingEdits && savedWorkspaceIsCurrent(savedProjectId, savedKey, currentProjectId, currentKey) ? new Set<T>() : dirty;
 }
 
-export async function settleProjectSave<T>(projectId: string, currentProjectId: () => string, request: () => Promise<T>, success: (value: T) => void, failure: (error: unknown) => void, currentVisit: () => boolean = () => true): Promise<void> {
+export async function settleProjectSave<T>(projectId: string, currentProjectId: () => string, request: () => Promise<T>, success: (value: T) => void, failure: (error: unknown) => void, currentVisit: () => boolean = () => true, staleFailure: (error: unknown) => void = () => {}): Promise<void> {
   try {
     const value = await request();
     if (currentProjectId() === projectId && currentVisit()) success(value);
   } catch (error) {
-    if (currentProjectId() === projectId && currentVisit()) failure(error);
+    if (currentProjectId() === projectId && currentVisit()) failure(error); else staleFailure(error);
   }
+}
+
+export type StaleSaveIssue = { projectId: string; name: string; kind: 'local' | 'remote' };
+export function addStaleSaveIssue(issues: StaleSaveIssue[], issue: StaleSaveIssue): StaleSaveIssue[] {
+  return issues.some(value => value.projectId === issue.projectId && value.kind === issue.kind) ? issues : [...issues, issue];
 }
 
 export type PendingEditorContent = { projectId: string; files: Map<string, string> };

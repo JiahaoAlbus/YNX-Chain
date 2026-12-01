@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -171,6 +171,7 @@ export function Workbench() {
   const [selectedRuntime, setSelectedRuntime] = useState<string | undefined>(() => localStorage.getItem(`ynx-code-runtime:${project.id}`) || undefined);
   const [saveRecovery, setSaveRecovery] = useState<{ projectId: string; result: CoordinatedRecovery }>();
   const [saveRecoveryBusy, setSaveRecoveryBusy] = useState(false);
+  const [staleSaveIssues, setStaleSaveIssues] = useState<StaleSaveIssue[]>([]);
   const [workspaceBaselineCommit, setWorkspaceBaselineCommit] = useState<{ projectId: string; revision: number; appliedKey: string; baselineKey: string; terminal: boolean; resolve?: () => void; reject?: (error: Error) => void }>();
   const saveCoordinator = useMemo(() => createWorkspaceSaveCoordinator(project.id), [project.id]);
   const saveRecoveryGeneration = useRef(0);
@@ -222,6 +223,7 @@ export function Workbench() {
   const workspaceVisitRef = useRef({ projectId: project.id, generation: 0 });
   if (workspaceVisitRef.current.projectId !== project.id) workspaceVisitRef.current = { projectId: project.id, generation: workspaceVisitRef.current.generation + 1 };
   const workspaceVisit = workspaceVisitRef.current.generation;
+  const recordSaveIssue = (kind: StaleSaveIssue['kind'], source: ProjectState) => setStaleSaveIssues(current => addStaleSaveIssue(current, { projectId: source.id, name: source.name, kind }));
   const projectSourceRef = useRef(project); projectSourceRef.current = project;
   const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
   const terminalSyncInFlight = useRef<{ projectId: string; revision: number; promise: Promise<void> } | null>(null);
@@ -264,7 +266,8 @@ export function Workbench() {
   useEffect(() => {
     const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit && workspaceKeyRef.current === workspaceKey;
     void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveProject(project), () => {},
-      () => setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current), currentVisit);
+      () => { recordSaveIssue('local', project); setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); }, currentVisit,
+      () => recordSaveIssue('local', project));
   }, [project, workspaceKey, workspaceVisit]);
   useLayoutEffect(() => {
     if (!window.ynxDesktopWorkspace) return;
@@ -420,7 +423,8 @@ export function Workbench() {
           setWorkspaceAdmitted(current => currentVisit() ? true : current);
           setProject((current) => currentVisit() && current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
         },
-        (error) => setRuntime(current => currentVisit() ? ((error as { code?: string })?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current), currentVisit);
+        (error) => { recordSaveIssue('remote', project); setRuntime(current => currentVisit() ? ((error as { code?: string })?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current); }, currentVisit,
+        () => recordSaveIssue('remote', project));
     }, editorPreferences.autoSaveDelay);
     return () => clearTimeout(timer);
   }, [nativeReadOnly, terminalActive, terminalSyncBlocked, runtimeStopBlocked, knownTerminalBlocked, packageBusy, collaborationSession, editorPreferences.autoSave, editorPreferences.autoSaveDelay, hydrated, project.id, workspaceVisit, project.remoteRevision, workspace, workspaceKey]);
@@ -513,7 +517,7 @@ export function Workbench() {
     if (!currentVisit()) return { saved: false, localSaved: false, remoteSaved: false };
     if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
     try { await saveProject(project); }
-    catch { if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
+    catch { recordSaveIssue('local', project); if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
     if (!currentVisit() || hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked || runtimeStopBlocked || knownTerminalBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(current => dirtyAfterSavedWorkspace(current, currentVisit(), hasPendingEdits(), project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current));
@@ -527,7 +531,7 @@ export function Workbench() {
         const unchanged = !hasPendingEdits() && savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current);
         if (unchanged) clearSavedDirty();
         return { saved: unchanged, localSaved: true, remoteSaved: true };
-      } catch (error) { if (currentVisit()) setRuntime(current => currentVisit() ? ((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current); return { saved: false, localSaved: true, remoteSaved: false }; }
+      } catch (error) { recordSaveIssue('remote', project); if (currentVisit()) setRuntime(current => currentVisit() ? ((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current); return { saved: false, localSaved: true, remoteSaved: false }; }
     }
     clearSavedDirty();
     return { saved: true, localSaved: true, remoteSaved: workspaceKey === lastSynced.current };
@@ -1164,6 +1168,10 @@ export function Workbench() {
             {connectionBusy ? "Connecting" : "Reconnect"}
           </button>
         </div>
+        {staleSaveIssues.map(issue => <div role="alert" className="save-recovery-status" key={`${issue.projectId}:${issue.kind}`}>
+          {issue.kind === 'local' ? `A local recovery save for ${issue.name} failed. Its edits may not be saved.` : `A remote save for ${issue.name} failed. Review that project's sync state.`}
+          <button type="button" onClick={() => setStaleSaveIssues(current => current.filter(value => value.projectId !== issue.projectId || value.kind !== issue.kind))}>Dismiss</button>
+        </div>)}
         {saveRecovery?.projectId === project.id && <div role="status" className="save-recovery-status">
         {saveRecovery.result.state === 'idle' ? 'No current save record was found. Older unresolved saves cannot be ruled out.' :
           saveRecovery.result.state === 'recovered' ? 'An earlier save completed. Current local edits are retained.' :

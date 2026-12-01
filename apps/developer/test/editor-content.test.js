@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
 
 test('queued edits update their original file even after the active tab changes', () => {
   const project = { id: 'one', active: 'b.ts', revision: 4, files: { 'a.ts': 'a', 'b.ts': 'b' } };
@@ -41,11 +41,14 @@ test('an earlier visit cannot update the same project after switching away and b
 });
 
 test('a local save failure for an older snapshot does not replace the current status', async () => {
-  let key = 'old', reject; const seen = [];
+  let key = 'old', reject, issues = []; const seen = [];
   const captured = key;
-  const completed = settleProjectSave('one', () => 'one', () => new Promise((_resolve, fail) => { reject = fail; }), () => seen.push('success'), error => seen.push(error), () => key === captured);
+  const completed = settleProjectSave('one', () => 'one', () => new Promise((_resolve, fail) => { reject = fail; }), () => seen.push('success'), error => seen.push(error), () => key === captured, () => { issues = addStaleSaveIssue(issues, { projectId: 'one', name: 'First', kind: 'local' }); });
   key = 'new'; reject(new Error('old snapshot failed')); await completed;
   assert.deepEqual(seen, []);
+  assert.deepEqual(issues, [{ projectId: 'one', name: 'First', kind: 'local' }]);
+  assert.equal(addStaleSaveIssue(issues, { projectId: 'one', name: 'First', kind: 'local' }), issues);
+  assert.equal(addStaleSaveIssue(issues, { projectId: 'one', name: 'First', kind: 'remote' }).length, 2);
 });
 
 test('autosave completion and failure cannot update a different project', async () => {
