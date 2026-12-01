@@ -262,8 +262,10 @@ export function Workbench() {
     [extensions],
   );
   useEffect(() => {
-    void saveProject(project).catch(() => setRuntime("Workspace recovery could not be saved"));
-  }, [project]);
+    const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit && workspaceKeyRef.current === workspaceKey;
+    void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveProject(project), () => {},
+      () => setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current), currentVisit);
+  }, [project, workspaceKey, workspaceVisit]);
   useLayoutEffect(() => {
     if (!window.ynxDesktopWorkspace) return;
     return installWorkspaceFlush(window, () => mergePendingEditorContent(projectSourceRef.current, pendingEditorContent.current));

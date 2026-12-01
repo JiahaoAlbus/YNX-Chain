@@ -40,6 +40,14 @@ test('an earlier visit cannot update the same project after switching away and b
   assert.deepEqual(seen, []);
 });
 
+test('a local save failure for an older snapshot does not replace the current status', async () => {
+  let key = 'old', reject; const seen = [];
+  const captured = key;
+  const completed = settleProjectSave('one', () => 'one', () => new Promise((_resolve, fail) => { reject = fail; }), () => seen.push('success'), error => seen.push(error), () => key === captured);
+  key = 'new'; reject(new Error('old snapshot failed')); await completed;
+  assert.deepEqual(seen, []);
+});
+
 test('autosave completion and failure cannot update a different project', async () => {
   let current = 'one', resolve, reject; const seen = [];
   const request = () => new Promise((yes, no) => { resolve = yes; reject = no; });
