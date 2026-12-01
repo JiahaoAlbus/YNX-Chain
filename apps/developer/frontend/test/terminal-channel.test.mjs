@@ -26,6 +26,15 @@ test('terminal input and dimensions wait for the original session to be admitted
   assert.equal(frames.length, 2);
 });
 
+test('terminal dimensions stay within the service limits', () => {
+  const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) };
+  const channel = createTerminalChannel(socket); channel.admit();
+  assert.equal(channel.resize(5, 3), true);
+  assert.equal(channel.resize(900, 500), true);
+  assert.equal(channel.resize(NaN, 10), false);
+  assert.deepEqual(frames, [{ type: 'resize', cols: 20, rows: 5 }, { type: 'resize', cols: 400, rows: 200 }]);
+});
+
 test('a delayed real WebSocket terminal receives input only after ready', { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-channel-')); let proceed, started = 0;
   const gate = new Promise(resolve => { proceed = resolve; });
@@ -45,9 +54,10 @@ test('a delayed real WebSocket terminal receives input only after ready', { time
     await until(() => started === 1 && socket.readyState === WebSocket.OPEN);
     assert.equal(channel.input('EARLY\n'), false); assert.equal(channel.resize(120, 35), false);
     proceed(); await until(() => frames.some(frame => frame.type === 'ready'));
-    channel.admit(); assert.equal(channel.resize(120, 35), true); assert.equal(channel.input('AFTER\n'), true);
+    channel.admit(); assert.equal(channel.resize(5, 3), true); assert.equal(channel.resize(900, 500), true); assert.equal(channel.resize(120, 35), true); assert.equal(channel.input('AFTER\n'), true);
     await until(() => frames.some(frame => frame.type === 'output' && frame.data.includes('INPUT:AFTER')));
     assert.equal(frames.some(frame => frame.type === 'output' && frame.data.includes('EARLY')), false);
+    assert.equal(frames.some(frame => frame.code === 'invalid_terminal_message'), false);
     socket.send(JSON.stringify({ type: 'close' })); await until(() => frames.some(frame => frame.type === 'exit'));
     assert.ok(frames.some(frame => frame.type === 'workspace-synced'));
   } finally {

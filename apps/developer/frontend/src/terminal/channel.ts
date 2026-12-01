@@ -12,6 +12,8 @@ export function createTerminalChannel(socket: TerminalSocket) {
     admit: () => { ready = true; },
     detach: () => { ready = false; },
     input: (data: string) => send({ type: 'input', data }),
-    resize: (cols: number, rows: number) => send({ type: 'resize', cols, rows }),
+    resize: (cols: number, rows: number) => Number.isInteger(cols) && Number.isInteger(rows)
+      ? send({ type: 'resize', cols: Math.max(20, Math.min(cols, 400)), rows: Math.max(5, Math.min(rows, 200)) })
+      : false,
   };
 }
