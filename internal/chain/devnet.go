@@ -828,17 +828,20 @@ func (d *Devnet) TransactionWithIndex(hash string) (Transaction, uint64, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	for height, block := range d.blocks {
-		for index, tx := range block.Transactions {
-			if tx.Hash == hash {
-				if tx.BlockNum == uint64(height) {
-					return cloneReadTransaction(tx), uint64(index), true
-				}
-				return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
+		for index := range block.Transactions {
+			if block.Transactions[index].Hash != hash {
+				continue
 			}
+			tx := block.Transactions[index]
+			if tx.BlockNum == uint64(height) {
+				return cloneReadTransaction(tx), uint64(index), true
+			}
+			return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
 		}
 	}
-	for _, tx := range d.pending {
-		if tx.Hash == hash {
+	for index := range d.pending {
+		if d.pending[index].Hash == hash {
+			tx := d.pending[index]
 			return cloneReadTransaction(tx), d.transactionIndexAtHeightLocked(tx), true
 		}
 	}
@@ -849,8 +852,9 @@ func (d *Devnet) transactionIndexAtHeightLocked(tx Transaction) uint64 {
 	if tx.BlockNum == 0 || tx.BlockNum >= uint64(len(d.blocks)) {
 		return 0
 	}
-	for index, candidate := range d.blocks[tx.BlockNum].Transactions {
-		if candidate.Hash == tx.Hash {
+	rows := d.blocks[tx.BlockNum].Transactions
+	for index := range rows {
+		if rows[index].Hash == tx.Hash {
 			return uint64(index)
 		}
 	}
