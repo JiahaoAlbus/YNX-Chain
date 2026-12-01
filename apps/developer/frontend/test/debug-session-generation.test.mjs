@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDebugGeneration, debugStartTimedOut } from '../src/debug/session-generation.ts';
-import { debugConfigurationComplete, debugResponseFailure } from '../src/debug/response.ts';
+import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from '../src/debug/response.ts';
 
 test('a delayed debug start or event cannot act after project change or a newer session', async () => {
   const generation = createDebugGeneration();
@@ -39,4 +39,13 @@ test('failed adapter responses expose the failed command and original reason', (
 test('a late configuration response does not hide an already paused or ended debuggee', () => {
   assert.equal(debugConfigurationComplete('connecting'), 'running');
   for (const state of ['stopped', 'ended', 'error', 'running']) assert.equal(debugConfigurationComplete(state), state);
+});
+
+test('bounded debug logs preserve the first failure and the latest diagnostic', () => {
+  let output = appendDebugLog('', 'first failure\n' + 'a'.repeat(300), 128);
+  output = appendDebugLog(output, 'b'.repeat(300) + '\nlatest failure', 128);
+  assert.equal(output.length, 128);
+  assert.match(output, /^first failure/);
+  assert.match(output, /truncated/);
+  assert.match(output, /latest failure$/);
 });

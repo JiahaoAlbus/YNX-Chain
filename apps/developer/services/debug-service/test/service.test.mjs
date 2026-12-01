@@ -31,7 +31,7 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   await chmod(compiler, 0o755);
   await writeFile(
     adapter,
-    `#!/usr/bin/env node\nlet b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:{receivedPath:q.arguments?.source?.path}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
+    `#!/usr/bin/env node\nprocess.stderr.write('synthetic adapter diagnostic\\n');let b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:{receivedPath:q.arguments?.source?.path}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
   );
   await chmod(adapter, 0o755);
   const store = createWorkspaceStore({
@@ -98,6 +98,7 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   websocket.on("message", (raw) => messages.push(JSON.parse(String(raw))));
   await waitFor(() => messages.some((value) => value.type === "ready"));
   assert.equal(messages.find((value) => value.type === "ready").language, "c");
+  await waitFor(() => messages.some(value => value.type === "adapter-stderr" && value.data.includes("synthetic adapter diagnostic")));
   websocket.send(
     JSON.stringify({
       type: "dap",

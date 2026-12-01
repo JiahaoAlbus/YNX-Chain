@@ -2,7 +2,7 @@ import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
-import { debugConfigurationComplete, debugResponseFailure } from "./response";
+import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from "./response";
 import { createDebugInspection, createVariableRequests } from "./inspection";
 
 type DapMessage = {
@@ -83,14 +83,14 @@ export function DebugPanel({
   );
   useEffect(() => {
     if (state !== "stopping") return;
-    const timer = setTimeout(() => { setState("recovery"); setLog(value => `${value}Debug cleanup is unconfirmed; the original session remains protected.\n`); }, 15_000);
+    const timer = setTimeout(() => { setState("recovery"); setLog(value => appendDebugLog(value, "Debug cleanup is unconfirmed; the original session remains protected.\n")); }, 15_000);
     return () => clearTimeout(timer);
   }, [state]);
   useEffect(() => {
     if (state !== "connecting") return;
     const timer = setTimeout(() => {
       const message = debugStartTimedOut(socket.current !== null, () => generation.current.invalidate());
-      setState("error"); setLog(value => `${value}${message}\n`);
+      setState("error"); setLog(value => appendDebugLog(value, `${message}\n`));
     }, 60_000);
     return () => clearTimeout(timer);
   }, [state]);
@@ -141,19 +141,19 @@ export function DebugPanel({
         if (current() && socket.current === ws) { const envelope = JSON.parse(String(event.data)); if (envelope.type === "exit") cleanupAcknowledged = true; handle(envelope); }
       });
       ws.addEventListener("close", () => {
-        if (current() && socket.current === ws) { resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); if (!cleanupAcknowledged) { setState("recovery"); setLog(value => `${value}Debug connection closed before cleanup was confirmed.\n`); } }
+        if (current() && socket.current === ws) { resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); if (!cleanupAcknowledged) { setState("recovery"); setLog(value => appendDebugLog(value, "Debug connection closed before cleanup was confirmed.\n")); } }
       });
       ws.addEventListener("error", () => {
         if (!current() || socket.current !== ws) return;
         setState("recovery");
-        setLog((value) => `${value}Debug transport failed.\n`);
+        setLog((value) => appendDebugLog(value, "Debug transport failed.\n"));
       });
     } catch (error) {
       if (!current()) return;
       setState("error");
       setLog(
         (value) =>
-          `${value}${error instanceof Error ? error.message : "Debug start failed."}\n`,
+          appendDebugLog(value, `${error instanceof Error ? error.message : "Debug start failed."}\n`),
       );
     }
   };
@@ -188,18 +188,18 @@ export function DebugPanel({
       if (remembered && (result.requestedSessionId !== remembered || !["cleanup_recorded", "unknown"].includes(result.receipt))) throw new Error("Invalid original-session receipt.");
       const pending = result.state === "unconfirmed" ? `Original session ${result.sessionId} remains unconfirmed.` : "No active session is recorded; older session status is unknown.";
       const receipt = remembered && result.receipt === "cleanup_recorded" ? ` Service cleanup was recorded for session ${remembered}.` : "";
-      setLog(value => `${value}${pending}${receipt}\n`);
-    } catch (error) { if (currentProject.current === projectId) setLog(value => `${value}${error instanceof Error ? error.message : "Recovery lookup failed."}\n`); }
+      setLog(value => appendDebugLog(value, `${pending}${receipt}\n`));
+    } catch (error) { if (currentProject.current === projectId) setLog(value => appendDebugLog(value, `${error instanceof Error ? error.message : "Recovery lookup failed."}\n`)); }
   };
   const handle = (envelope: any) => {
     if (envelope.type === "ready") {
       if (typeof envelope.sessionId === "string" && /^[0-9a-f-]{36}$/.test(envelope.sessionId)) {
         try { localStorage.setItem(`ynx-code-debug:${projectId}`, envelope.sessionId); }
-        catch { setLog(value => `${value}The debug identity could not be stored in this browser.\n`); }
+        catch { setLog(value => appendDebugLog(value, "The debug identity could not be stored in this browser.\n")); }
       }
       setLog(
         (value) =>
-          `${value}${envelope.adapter} ready · ${envelope.sandbox.kind} · network disabled\n`,
+          appendDebugLog(value, `${envelope.adapter} ready · ${envelope.sandbox.kind} · network disabled\n`),
       );
       request("initialize", {
         clientID: "ynx-code",
@@ -219,9 +219,13 @@ export function DebugPanel({
       });
       return;
     }
+    if (envelope.type === "adapter-stderr") {
+      if (typeof envelope.data === "string") setLog(value => appendDebugLog(value, envelope.data));
+      return;
+    }
     if (envelope.type === "error") {
       setState(envelope.code === "debug_recovery_required" ? "recovery" : "error");
-      setLog((value) => `${value}${envelope.message}\n`);
+      setLog((value) => appendDebugLog(value, `${envelope.message}\n`));
       return;
     }
     if (envelope.type === "exit") {
@@ -236,7 +240,7 @@ export function DebugPanel({
     const failure = debugResponseFailure(message);
     if (failure) {
       setState("error");
-      setLog((value) => `${value}${failure}\n`);
+      setLog((value) => appendDebugLog(value, `${failure}\n`));
       return;
     }
     if (
@@ -327,7 +331,7 @@ export function DebugPanel({
       return;
     }
     if (message.type === "event" && message.event === "output")
-      setLog((value) => `${value}${message.body?.output || ""}`);
+      setLog((value) => appendDebugLog(value, typeof message.body?.output === "string" ? message.body.output : ""));
     if (
       message.type === "event" &&
       (message.event === "terminated" || message.event === "exited")
@@ -345,7 +349,7 @@ export function DebugPanel({
       stopInFlight.current = true;
       if (socket.current?.readyState === WebSocket.OPEN) { socket.current.send(JSON.stringify({ type: "stop" })); setState("stopping"); }
       else if (!socket.current) { generation.current.invalidate(); setState("ended"); }
-      else { socket.current.close(); setState("recovery"); setLog(value => `${value}Debug cleanup is unconfirmed.\n`); }
+      else { socket.current.close(); setState("recovery"); setLog(value => appendDebugLog(value, "Debug cleanup is unconfirmed.\n")); }
       onStoppedLine();
       return;
     }
