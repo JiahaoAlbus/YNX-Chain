@@ -7,7 +7,12 @@ type DesktopWorkspace = {
 };
 declare global { interface Window { ynxDesktopWorkspace?: DesktopWorkspace; __ynxFlushWorkspace?: () => Promise<void> } }
 const KEY="ynx-code-project-v1";
-export type WorkspaceRecoveryProblem = { kind: "invalid"; raw: string } | { kind: "unreadable"; raw: null };
+export type WorkspaceRecoveryProblem = { kind: "invalid" | "conflict"; raw: string } | { kind: "unreadable"; raw: null };
+function sameRevisionConflict(native: ProjectState | null, local: ProjectState | null): boolean {
+  if (!native || !local || native.id !== local.id || native.revision !== local.revision) return false;
+  const content = (value: ProjectState) => JSON.stringify({ name: value.name, folders: [...value.folders].sort(), files: Object.keys(value.files).sort().map(path => [path, value.files[path]]) });
+  return content(native) !== content(local);
+}
 export function installWorkspaceFlush(target: Window, currentProject: () => ProjectState): () => void {
   const flush = async () => {
     for (;;) {
@@ -28,7 +33,13 @@ export function workspaceRecoveryProblem(): WorkspaceRecoveryProblem | null {
     return { kind: "unreadable", raw: null };
   }
   if (raw === null) return null;
-  try { if (restoreProject(JSON.parse(raw))) return null; } catch { /* Preserve the original bytes for recovery. */ }
+  try {
+    const local = restoreProject(JSON.parse(raw));
+    if (local) {
+      const native = typeof window !== "undefined" ? restoreProject(window.ynxDesktopWorkspace?.initialProject) : null;
+      return sameRevisionConflict(native, local) ? { kind: "conflict", raw } : null;
+    }
+  } catch { /* Preserve the original bytes for recovery. */ }
   return { kind: "invalid", raw };
 }
 export function backupRecoveryAndStartNew(expectedRaw: string): void {
@@ -67,6 +78,7 @@ export function loadProject(): ProjectState {
   const restored = restoreProject(native?.initialProject);
   let local: ProjectState | null = null;
   try { local = restoreProject(JSON.parse(localStorage.getItem(KEY) || "null")); } catch { /* Recover from the app snapshot when browser storage is unavailable. */ }
+  if (sameRevisionConflict(restored, local)) throw new Error("Workspace recovery conflict: both snapshots are retained.");
   if (restored) return local?.id === restored.id && local.revision >= restored.revision ? local : restored;
   return local || initial;
 }

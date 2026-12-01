@@ -138,6 +138,29 @@ test("same-origin reload keeps acknowledged newer edits while another project's 
   assert.deepEqual(workspace.loadProject(), stored);
 });
 
+test('divergent native and browser snapshots at the same revision remain untouched', async () => {
+  const native = snapshot(), browser = { ...native, files: { ...native.files, 'src/proof.cpp': 'different local content' } };
+  const raw = JSON.stringify(browser); let writes = 0;
+  globalThis.localStorage = browserStorage(); localStorage.setItem('ynx-code-project-v1', raw);
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: native, saveProject: async () => { writes++; } } };
+  const workspace = await loadModule();
+  assert.deepEqual(workspace.workspaceRecoveryProblem(), { kind: 'conflict', raw });
+  assert.throws(() => workspace.loadProject(), /conflict/i);
+  await assert.rejects(workspace.saveProject(browser), /recovery/i);
+  assert.equal(writes, 0); assert.equal(localStorage.getItem('ynx-code-project-v1'), raw);
+  assert.equal(window.ynxDesktopWorkspace.initialProject.files['src/proof.cpp'], native.files['src/proof.cpp']);
+});
+
+test('same content with different editor layout does not create a content conflict', async () => {
+  const base = snapshot(), native = { ...base, folders: ['src', 'docs'], files: { ...base.files, 'docs/note.txt': 'same content' } };
+  const browser = { ...native, files: Object.fromEntries(Object.entries(native.files).reverse()), folders: [...native.folders].reverse(), open: [], active: '', remoteRevision: native.remoteRevision + 1 };
+  globalThis.localStorage = browserStorage(); localStorage.setItem('ynx-code-project-v1', JSON.stringify(browser));
+  globalThis.window = { ynxDesktopWorkspace: { initialProject: native, saveProject: async () => {} } };
+  const workspace = await loadModule();
+  assert.equal(workspace.workspaceRecoveryProblem(), null);
+  assert.deepEqual(workspace.loadProject(), browser);
+});
+
 test("native persistence failure rejects save, and persisted snapshots exclude unrelated credentials", async () => {
   globalThis.localStorage = browserStorage();
   let written;
