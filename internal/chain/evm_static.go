@@ -1113,6 +1113,14 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 		return "0x"
 	}
 	const smallOutputBytes = 64
+	start := intFromBig(offset)
+	if vm.allowIDEOpcodes && size > smallOutputBytes {
+		var data []byte
+		if start < len(vm.memory) {
+			data = vm.memory[start : start+min(size, len(vm.memory)-start)]
+		}
+		return encodeLargeIDEHexReturn(data, size)
+	}
 	var scratch [2 + smallOutputBytes*2]byte
 	length := 2 + hex.EncodedLen(size)
 	var encoded []byte
@@ -1122,7 +1130,6 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 		encoded = make([]byte, length)
 	}
 	encoded[0], encoded[1] = '0', 'x'
-	start := intFromBig(offset)
 	written := 2
 	if start < len(vm.memory) {
 		end := start + min(size, len(vm.memory)-start)
@@ -1133,6 +1140,34 @@ func (vm *evmSubsetVM) encodeMemoryRange(offset *big.Int, size int) string {
 		encoded[i] = '0'
 	}
 	return string(encoded)
+}
+
+// encodeLargeIDEHexReturn encodes directly into the returned string's backing buffer.
+func encodeLargeIDEHexReturn(data []byte, size int) string {
+	var result strings.Builder
+	result.Grow(2 + hex.EncodedLen(size))
+	result.WriteString("0x")
+
+	var chunk [512]byte
+	padding := hex.EncodedLen(size - len(data))
+	for len(data) != 0 {
+		n := min(len(data), len(chunk)/2)
+		written := hex.Encode(chunk[:], data[:n])
+		result.Write(chunk[:written])
+		data = data[n:]
+	}
+	if padding > 0 {
+		zeros := chunk[:min(padding, len(chunk))]
+		for i := range zeros {
+			zeros[i] = '0'
+		}
+		for padding > 0 {
+			n := min(padding, len(zeros))
+			result.Write(zeros[:n])
+			padding -= n
+		}
+	}
+	return result.String()
 }
 
 func (vm *evmSubsetVM) storeMemoryWord(offset, value *big.Int) {

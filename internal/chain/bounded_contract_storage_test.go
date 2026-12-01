@@ -406,6 +406,27 @@ func TestEVMMemoryByteRangesPreserveEncoding(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ide-return-chunk-boundaries", func(t *testing.T) {
+		memory := bytes.Repeat([]byte{0x80, 0x01, 0xfe}, 174)
+		for _, tc := range []struct{ offset, size int }{
+			{0, 64}, {0, 65}, {0, 255}, {0, 256}, {0, 257},
+			{1, 511}, {1, 512}, {1, 513},
+			{10, 515}, {520, 513}, {522, 513}, {523, 513},
+		} {
+			data := make([]byte, tc.size)
+			if tc.offset < len(memory) {
+				copy(data, memory[tc.offset:])
+			}
+			want := "0x" + hex.EncodeToString(data)
+			offset := big.NewInt(int64(tc.offset))
+			for _, ide := range []bool{false, true} {
+				vm := evmSubsetVM{memory: memory, allowIDEOpcodes: ide}
+				if got := vm.encodeMemoryRange(offset, tc.size); got != want {
+					t.Errorf("IDE=%t offset=%d size=%d: got %s, want %s", ide, tc.offset, tc.size, got, want)
+				}
+			}
+		}
+	})
 	t.Run("sha3-padding-capacity-boundary", func(t *testing.T) {
 		for _, size := range []int{0, 1, 4, 63, 64, 65, 137, 256} {
 			for _, start := range []int{0, 30, 32, 33} {

@@ -1342,6 +1342,13 @@ func TestIDEDevnetReadSelfCodeSize(t *testing.T) {
 		if got.EncodedResult != abi {
 			t.Fatal("preview did not retain the complete ABI encoding")
 		}
+		var rawPreview chain.ContractCallResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+			"address": artifact.Address, "calldata": "0x" + selector,
+		}, http.StatusOK, &rawPreview)
+		if !reflect.DeepEqual(rawPreview, got) {
+			t.Fatal("explicit calldata preview differed from the named preview")
+		}
 		assertRPCResultValue(t, server.URL, "eth_call", []any{map[string]string{
 			"to": artifact.Address, "data": "0x" + selector,
 		}, "latest"}, abi)
