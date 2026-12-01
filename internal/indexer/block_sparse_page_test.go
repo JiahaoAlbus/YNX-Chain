@@ -71,7 +71,7 @@ func originalBlocksPageSmall(db Database, limit int, after string) ([]chain.Bloc
 		next = strconv.FormatUint(blocks[len(blocks)-1].Height, 10)
 	}
 	for i := range blocks {
-		blocks[i] = cloneBlockForRead(blocks[i])
+		blocks[i] = blocks[i].DetachedCopy()
 	}
 	return blocks, next, nil
 }

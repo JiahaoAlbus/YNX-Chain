@@ -77,7 +77,9 @@ func blockTransactionProjection(block Block) BlockTransactionProjection {
 	return BlockTransactionProjection{Block: block, Hashes: hashes, Fees: fees, Logs: logs}
 }
 
-func cloneReadBlock(block Block) Block {
+// DetachedCopy returns a block whose transaction details are owned by the caller.
+// The caller must hold the source's read lock or own the original block.
+func (block Block) DetachedCopy() Block {
 	if block.Transactions == nil {
 		return block
 	}

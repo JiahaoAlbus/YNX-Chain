@@ -1227,7 +1227,7 @@ func LatestBlocksPage(db Database, limit int, after string) ([]chain.Block, stri
 	// Blocks in the map own nested transaction slices. Return detached values
 	// while the caller still holds any Store read lock.
 	for i := range blocks {
-		blocks[i] = cloneBlockForRead(blocks[i])
+		blocks[i] = blocks[i].DetachedCopy()
 	}
 	return blocks, nextAfter, nil
 }
@@ -1455,17 +1455,6 @@ func cloneTransactionForRead(transaction chain.Transaction) chain.Transaction {
 	for position, log := range transaction.Logs {
 		if log.Topics != nil && len(log.Topics) == 0 {
 			next.Logs[position].Topics = []string{}
-		}
-	}
-	return next
-}
-
-func cloneBlockForRead(block chain.Block) chain.Block {
-	next := block
-	if block.Transactions != nil {
-		next.Transactions = make([]chain.Transaction, len(block.Transactions))
-		for position, transaction := range block.Transactions {
-			next.Transactions[position] = cloneTransactionForRead(transaction)
 		}
 	}
 	return next

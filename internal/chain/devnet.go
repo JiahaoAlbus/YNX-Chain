@@ -648,7 +648,7 @@ func (d *Devnet) ExplorerSummary() ExplorerSummary {
 func (d *Devnet) LatestBlock() Block {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return cloneReadBlock(d.blocks[len(d.blocks)-1])
+	return d.blocks[len(d.blocks)-1].DetachedCopy()
 }
 
 func (d *Devnet) BlockByHeight(height uint64) (Block, bool) {
@@ -657,14 +657,14 @@ func (d *Devnet) BlockByHeight(height uint64) (Block, bool) {
 	if height >= uint64(len(d.blocks)) {
 		return Block{}, false
 	}
-	return cloneReadBlock(d.blocks[height]), true
+	return d.blocks[height].DetachedCopy(), true
 }
 
 func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	block, found := d.blockByHashLocked(hash)
-	return cloneReadBlock(block), found
+	return block.DetachedCopy(), found
 }
 
 // LatestBlockTransactionHashes returns the tip metadata and ordered hashes from
@@ -3556,7 +3556,7 @@ func (d *Devnet) ProduceBlock() Block {
 	}
 	d.blocks = append(d.blocks, block)
 	d.markValidatorProducedBlockLocked(validator, block.Height, block.Time)
-	result := cloneReadBlock(block)
+	result := block.DetachedCopy()
 	d.mu.Unlock()
 
 	// The block is committed in memory before the durable full-state checkpoint.

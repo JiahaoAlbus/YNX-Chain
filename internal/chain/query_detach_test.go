@@ -208,7 +208,7 @@ func TestQueryClonePreservesNilAndTime(t *testing.T) {
 		}
 	}
 	for _, original := range []Block{{}, {Transactions: []Transaction{}}} {
-		if got := cloneReadBlock(original); !reflect.DeepEqual(original, got) {
+		if got := original.DetachedCopy(); !reflect.DeepEqual(original, got) {
 			t.Fatalf("block shape changed: %#v / %#v", original, got)
 		}
 	}
@@ -226,7 +226,7 @@ func TestBlockClonePreservesShapesAndIsolatesAdjacentSlices(t *testing.T) {
 		{Logs: []EVMLog{}},
 		{},
 	}}
-	got := cloneReadBlock(original)
+	got := original.DetachedCopy()
 	if !reflect.DeepEqual(got, original) {
 		t.Fatalf("block clone changed nested values or nil shapes: %#v", got)
 	}

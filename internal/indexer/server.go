@@ -393,7 +393,7 @@ func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 	err := s.indexer.Store().View(func(db Database) error {
 		block, ok = db.Blocks[r.PathValue("height")]
 		if ok {
-			block = cloneBlockForRead(block)
+			block = block.DetachedCopy()
 		}
 		return nil
 	})
