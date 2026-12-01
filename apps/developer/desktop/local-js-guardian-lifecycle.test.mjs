@@ -66,3 +66,23 @@ test('missing close or a possible guardian pid never proves a failed spawn retir
   assert.equal(await confirmUnspawnedJsGuardian({ child: { pid: 123 }, spawnError: Error('failed'), closed: true }, 10), false);
   assert.equal(await confirmUnspawnedJsGuardian({ child: { pid: undefined }, closed: true }, 10), false);
 });
+
+test('cancellation waits for the original guardian admission before deciding cleanup', async () => {
+  const { waitForJsGuardianAdmission } = await import('./local-js-debug-session.mjs');
+  const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const entry = { child, guardianSpawned: false };
+  let admitted;
+  entry.guardianStart = new Promise(resolve => { admitted = resolve; });
+  const closed = new Promise((resolve, reject) => observeJsGuardianProcess(child, reject, resolve, () => { entry.guardianSpawned = true; admitted(); }));
+  assert.equal(await waitForJsGuardianAdmission(entry, 1000), true);
+  assert.ok(entry.guardianSpawned);
+  assert.ok(child.pid > 0);
+  await closed;
+});
+
+test('cancellation retains a guardian whose admission remains unknown', async () => {
+  const { waitForJsGuardianAdmission } = await import('./local-js-debug-session.mjs');
+  const entry = { child: { pid: undefined }, guardianStart: new Promise(() => {}) };
+  assert.equal(await waitForJsGuardianAdmission(entry, 10), false);
+  assert.equal(entry.child.pid, undefined);
+});

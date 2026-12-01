@@ -217,6 +217,14 @@ export async function confirmUnspawnedJsGuardian(entry, timeoutMs = 1000) {
   }
   return !!entry.closed && !entry.guardianSpawned && entry.child?.pid == null;
 }
+export async function waitForJsGuardianAdmission(entry, timeoutMs = 1000) {
+  if (!entry.guardianSpawned && !entry.spawnError && !entry.closed && entry.guardianStart) {
+    let timer;
+    try { await Promise.race([entry.guardianStart, new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })]); }
+    finally { clearTimeout(timer); }
+  }
+  return !!(entry.guardianSpawned || entry.spawnError || entry.closed);
+}
 export function notifyJsDebugOutputFailure(socket) {
   if(socket.destroyed || socket.writableEnded)return;
   const timer=setTimeout(()=>socket.destroy(),1000);timer.unref?.();
@@ -295,7 +303,14 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     entry.stopping=(async()=>{
       clearTimeout(entry.timer);clearTimeout(entry.resultReceiptTimer);let failure=entry.resultReceiptFailure|| (entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):entry.resultReceiptPending?Error('Original JavaScript result receipt remains unconfirmed'):undefined);
       if(entry.child && !entry.closed) {
-        if(entry.spawnError && !entry.guardianSpawned && entry.child.pid == null) {
+        const admissionKnown = !entry.guardianStart || await waitForJsGuardianAdmission(entry);
+        if(!admissionKnown) {
+          failure ||= Error('JavaScript guardian admission is unconfirmed');
+        } else if(entry.closed) {
+          // An already-started guardian may have left descendants; closing
+          // before the identity snapshot is not proof that they retired.
+          if(!entry.spawnError || entry.guardianSpawned || entry.child.pid != null)failure ||= Error('JavaScript guardian closed before its cleanup snapshot');
+        } else if(entry.spawnError && !entry.guardianSpawned && entry.child.pid == null) {
           if(!await confirmUnspawnedJsGuardian(entry))failure ||= Error('JavaScript guardian spawn failure has not closed');
         } else {
           try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=failure?new AggregateError([failure,error],'JavaScript process cleanup is unverified',{cause:failure}):error;}
@@ -394,7 +409,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           const ended=(code,signal)=>{if(entry.closed)return;if(!entry.stopping&&Number.isSafeInteger(entry.child?.pid)&&entry.child.pid>0)entry.guardianLost=true;entry.closed=true;resolveDone();void reportJsDebugExit(entry.targetExit,()=>retire(entry),reply).catch(warn);};
           const ready=()=>{if(!isClosed()&&!entry.stopping)reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});};
           if(entry.consoleMode==='integratedTerminal') {entry.child=pty.spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,cols:80,rows:24,name:'xterm-256color'});entry.data=entry.child.onData(data=>output('stdout',data));entry.exit=entry.child.onExit(event=>ended(event.exitCode,event.signal));ready();}
-          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));observeJsDebugOutputFailure(entry,()=>{notifyJsDebugOutputFailure(socket);void retire(entry).catch(warn);});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));observeJsGuardianProcess(entry.child,error=>{if(!entry.guardianSpawned && entry.child.pid==null)entry.spawnError=error;reply({kind:'error',message:error.message});},ended,()=>{entry.guardianSpawned=true;ready();});}
+          else {entry.child=spawn('/usr/bin/sandbox-exec',argv,{cwd,env:guardianEnv,detached:true,stdio:['pipe','pipe','pipe']});let settleAdmission;entry.guardianStart=new Promise(resolve=>{settleAdmission=resolve;});observeJsDebugInputFailure(entry,error=>reply({kind:'error',message:'JavaScript target input failed: '+error.message}));observeJsDebugOutputFailure(entry,()=>{notifyJsDebugOutputFailure(socket);void retire(entry).catch(warn);});entry.child.stdout.on('data',data=>output('stdout',data));entry.child.stderr.on('data',data=>output('stderr',data));observeJsGuardianProcess(entry.child,error=>{if(!entry.guardianSpawned && entry.child.pid==null)entry.spawnError=error;settleAdmission();reply({kind:'error',message:error.message});},ended,()=>{entry.guardianSpawned=true;settleAdmission();ready();});}
           return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
