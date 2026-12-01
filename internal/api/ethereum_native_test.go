@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -170,5 +173,97 @@ func TestEthereumFeesRemainReadableOnFrozenFollower(t *testing.T) {
 	handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", strings.NewReader(body)))
 	if out.Code != 503 {
 		t.Fatal("mixed write batch passed freeze")
+	}
+}
+
+func nativeProjectionFixture(t testing.TB, count int) (*chain.Devnet, chain.Block) {
+	t.Helper()
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	if err := d.SetEthereumNativeTransfers(true); err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		address := fmt.Sprintf("0x%040x", 0x100+i)
+		if _, err := d.Faucet(address, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d, d.ProduceBlock()
+}
+
+func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
+	d, block := nativeProjectionFixture(t, 3)
+	pending, err := d.Faucet("0x0000000000000000000000000000000000000200", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	query := func(method string, params ...any) any {
+		t.Helper()
+		var response map[string]any
+		doRPC(t, server.URL, method, params, &response)
+		result, ok := response["result"]
+		if response["error"] != nil || !ok {
+			t.Fatalf("%s: unexpected response %+v", method, response)
+		}
+		return result
+	}
+	wantRows := make([]any, len(block.Transactions))
+	for i, tx := range block.Transactions {
+		result := query("eth_getTransactionByHash", tx.Hash).(map[string]any)
+		if result["transactionIndex"] != hexQuantity(uint64(i)) || result["hash"] != tx.Hash {
+			t.Fatalf("transaction %d: %v", i, result)
+		}
+		wantRows[i] = result
+	}
+	for _, req := range []struct{ method, identifier string }{
+		{"eth_getBlockByNumber", "latest"},
+		{"eth_getBlockByNumber", hexQuantity(block.Height)},
+		{"eth_getBlockByHash", evmHash(block.Hash)},
+	} {
+		full := query(req.method, req.identifier, true).(map[string]any)
+		short := query(req.method, req.identifier, false).(map[string]any)
+		if full["hash"] != evmHash(block.Hash) || !reflect.DeepEqual(full["transactions"], wantRows) {
+			t.Fatalf("%s %s full projection changed transaction rows: %v", req.method, req.identifier, full["transactions"])
+		}
+		hashes := make([]any, len(block.Transactions))
+		for i, tx := range block.Transactions {
+			hashes[i] = tx.Hash
+		}
+		if !reflect.DeepEqual(short["transactions"], hashes) {
+			t.Fatalf("%s %s hash-only order changed: %v", req.method, req.identifier, short["transactions"])
+		}
+		delete(full, "transactions")
+		delete(short, "transactions")
+		if !reflect.DeepEqual(full, short) {
+			t.Fatalf("%s %s projection changed block metadata", req.method, req.identifier)
+		}
+	}
+	if result := query("eth_getTransactionByHash", pending.Hash).(map[string]any); result["transactionIndex"] != nil {
+		t.Fatalf("pending ledger row has a transaction index: %v", result)
+	}
+	if result := query("eth_getBlockByNumber", "0x2", true); result != nil {
+		t.Fatalf("missing block returned %v", result)
+	}
+}
+
+func BenchmarkEthereumNativeFullBlockProjection(b *testing.B) {
+	for _, count := range []int{32, 256, 1200} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, _ := nativeProjectionFixture(b, count)
+			s := NewServer(d)
+			payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["latest",true]}`)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				s.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || !bytes.Contains(out.Body.Bytes(), []byte(`"transactions":`)) {
+					b.Fatalf("full block query failed: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
 	}
 }

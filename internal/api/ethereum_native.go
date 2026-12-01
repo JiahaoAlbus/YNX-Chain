@@ -100,7 +100,11 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 			return respond(original, err)
 		}
 		tx, _ := s.devnet.Transaction(params[0].(string))
-		result, err := s.ethereumTransaction(tx)
+		var index uint64
+		if tx.BlockNum > 0 {
+			index = transactionIndex(s.devnet, tx)
+		}
+		result, err := s.ethereumTransaction(tx, index)
 		return respond(result, err)
 	case "eth_getBlockByNumber", "eth_getBlockByHash":
 		var block chain.Block
@@ -138,10 +142,24 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		result["gasLimit"] = hexQuantity(ethnative.MaxGasLimit)
 		logs := []chain.EVMLog{}
 		txs := make([]any, 0, len(block.Transactions))
+		var firstPosition map[string]uint64
+		if full {
+			firstPosition = make(map[string]uint64, len(block.Transactions))
+			for i, tx := range block.Transactions {
+				if _, exists := firstPosition[tx.Hash]; !exists {
+					firstPosition[tx.Hash] = uint64(i)
+				}
+			}
+		}
 		for _, tx := range block.Transactions {
 			logs = append(logs, tx.Logs...)
 			if full {
-				item, err := s.ethereumTransaction(tx)
+				index := firstPosition[tx.Hash]
+				// Keep the historical lookup for a row whose recorded height differs.
+				if tx.BlockNum > 0 && tx.BlockNum != block.Height {
+					index = transactionIndex(s.devnet, tx)
+				}
+				item, err := s.ethereumTransaction(tx, index)
 				if err != nil {
 					return respond(nil, err)
 				}
@@ -307,12 +325,12 @@ func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
 	return "0x" + hex.EncodeToString(bloom), nil
 }
 
-func (s *Server) ethereumTransaction(tx chain.Transaction) (map[string]any, error) {
+func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (map[string]any, error) {
 	result := evmTx(tx)
 	result["value"], result["gas"], result["gasPrice"], result["type"] = ethnative.Quantity(ethnative.Wei(tx.Amount)), ethnative.Quantity(nativeFeeGas(tx.Fee)), ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)), "0x0"
 	result["transactionIndex"] = nil
 	if tx.BlockNum > 0 {
-		result["transactionIndex"] = hexQuantity(transactionIndex(s.devnet, tx))
+		result["transactionIndex"] = hexQuantity(index)
 	}
 	eth, present, err := ethnative.FromMemo(tx.Memo, s.networkConfig.ChainID)
 	if err != nil {
