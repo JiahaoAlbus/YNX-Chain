@@ -2522,24 +2522,25 @@ type compileResult struct {
 }
 
 type solidityDeclarations struct {
-	firstContract        string
-	firstNonContract     string
-	multipleContracts    bool
-	multipleNonContracts bool
-	hasPragma            bool
-	hasRequestedName     bool
-	requestedAbstract    bool
-	duplicateTarget      bool
-	unbalancedBraces     bool
-	unterminatedToken    string
-	missingBody          string
-	duplicateDeclaration string
+	firstContract         string
+	firstNonContract      string
+	multipleContracts     bool
+	multipleNonContracts  bool
+	hasPragma             bool
+	hasRequestedName      bool
+	requestedAbstract     bool
+	duplicateTarget       bool
+	unbalancedBraces      bool
+	unbalancedParentheses bool
+	unterminatedToken     string
+	missingBody           string
+	duplicateDeclaration  string
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
 	var abstractContract bool
-	var braceDepth, headerParens int
+	var braceDepth, headerParens, sourceParens int
 	var pendingDeclaration string
 	var pendingAbstract bool
 	completedDeclarations := make(map[string]struct{})
@@ -2548,6 +2549,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		if source == "" {
 			declarations.unbalancedBraces = declarations.unbalancedBraces || braceDepth != 0
 			if checkTarget {
+				declarations.unbalancedParentheses = declarations.unbalancedParentheses || sourceParens != 0
 				declarations.missingBody = pendingDeclaration
 			}
 			return declarations
@@ -2581,10 +2583,20 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		case !solidityIdentifierByte(source[0]):
 			switch source[0] {
 			case '(':
+				if checkTarget {
+					sourceParens++
+				}
 				if braceDepth == 0 && pendingDeclaration != "" {
 					headerParens++
 				}
 			case ')':
+				if checkTarget {
+					if sourceParens == 0 {
+						declarations.unbalancedParentheses = true
+					} else {
+						sourceParens--
+					}
+				}
 				if braceDepth == 0 && headerParens > 0 {
 					headerParens--
 				}
@@ -2722,6 +2734,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source has an unterminated Solidity " + declarations.unterminatedToken}
 	case declarations.unbalancedBraces:
 		result.Errors = []string{"source has unbalanced Solidity braces"}
+	case declarations.unbalancedParentheses:
+		result.Errors = []string{"source has unbalanced Solidity parentheses"}
 	case declarations.missingBody != "":
 		result.Errors = []string{"Solidity declaration " + declarations.missingBody + " requires a body"}
 	case declarations.duplicateDeclaration != "":

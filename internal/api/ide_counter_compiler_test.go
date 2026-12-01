@@ -1769,6 +1769,42 @@ contract Draft {
 		})
 	}
 
+	t.Run("parentheses", func(t *testing.T) {
+		const prefix = "pragma solidity ^0.8.24; "
+		for _, tc := range []struct {
+			name, target, source string
+			wantStatus           int
+		}{
+			{"unfinished-parameters", "Draft", "contract Draft { function value(uint256 a { return a; } }", http.StatusBadRequest},
+			{"unfinished-return-expression", "", "contract Draft { function value() external pure returns (uint256) { return (1 + 2; } }", http.StatusBadRequest},
+			{"unmatched-close", "Draft", "contract Draft { function value() external pure returns (uint256) { return 7); } }", http.StatusBadRequest},
+			{"unfinished-inheritance", "Draft", "contract Base { constructor(uint256 number) {} } contract Draft is Base((1+2) {}", http.StatusBadRequest},
+			{"repaired-with-comments", "", `contract Draft {
+				string private constant Label = "(";
+				/* extra ) */ function value() external pure returns (uint256) { return (1 + (2 * 3)); }
+			}`, http.StatusOK},
+			{"nested-inheritance", "Draft", "contract Base { constructor(uint256 number) {} } contract Draft is Base((1+2)) {}", http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := prefix + tc.source
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": tc.target, "source": source,
+				}, tc.wantStatus, &result)
+				if tc.wantStatus == http.StatusBadRequest {
+					if result.OK || !reflect.DeepEqual(result.Errors, []string{"source has unbalanced Solidity parentheses"}) ||
+						result.SourceHash != "" || result.CompilerArtifact != nil {
+						t.Fatalf("unbalanced parentheses returned %+v", result)
+					}
+					return
+				}
+				if !result.OK || result.Name != "Draft" || len(result.Warnings) != 0 ||
+					result.SourceHash != chain.AnalyzeContractSource("Draft", source).SourceHash {
+					t.Fatalf("balanced source returned %+v", result)
+				}
+			})
+		}
+	})
 	t.Run("declaration-body", func(t *testing.T) {
 		const pragma = "pragma solidity ^0.8.24; "
 		for _, tc := range []struct {
