@@ -5,6 +5,7 @@ import { createDebugGeneration, debugStartTimedOut } from "./session-generation"
 import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from "./response";
 import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, releaseFailedVariableRequest, variableRequestArguments } from "./inspection";
 import { createBreakpointSync } from "./breakpoint-sync";
+import { createControlRequest } from "./control-request";
 
 type DapMessage = {
   seq?: number;
@@ -49,6 +50,7 @@ export function DebugPanel({
     generation = useRef(createDebugGeneration()),
     inspection = useRef(createDebugInspection()),
     breakpointSync = useRef(createBreakpointSync()),
+    controlRequest = useRef(createControlRequest()),
     desiredBreakpointFiles = useRef(new Map<string, number[]>()),
     variableRequests = useRef(createVariableRequests()),
     rootVariableCount = useRef(0),
@@ -60,7 +62,7 @@ export function DebugPanel({
     currentProject = useRef(projectId),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
-      "idle" | "connecting" | "running" | "stopped" | "stopping" | "recovery" | "ended" | "error"
+      "idle" | "connecting" | "running" | "stopped" | "resuming" | "stopping" | "recovery" | "ended" | "error"
     >("idle"),
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
@@ -92,6 +94,7 @@ export function DebugPanel({
       setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); thread.current = undefined;
       return () => {
         generation.current.invalidate();
+        controlRequest.current.reset();
         breakpointSync.current.reset();
         inspection.current.reset();
         variableRequests.current.reset();
@@ -105,6 +108,11 @@ export function DebugPanel({
   useEffect(() => {
     if (state !== "stopping") return;
     const timer = setTimeout(() => { setState("recovery"); setLog(value => appendDebugLog(value, "Debug cleanup is unconfirmed; the original session remains protected.\n")); }, 15_000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  useEffect(() => {
+    if (state !== "resuming") return;
+    const timer = setTimeout(() => setLog(value => appendDebugLog(value, "The debug control result is unconfirmed. Stop the original session if it cannot be recovered.\n")), 15_000);
     return () => clearTimeout(timer);
   }, [state]);
   useEffect(() => {
@@ -143,6 +151,7 @@ export function DebugPanel({
     socket.current?.close();
     socket.current = null;
     stopInFlight.current = false;
+    controlRequest.current.reset();
     breakpointSync.current.reset(); setBreakpointReady(false); setBreakpointFailed(false);
     desiredBreakpointFiles.current = new Map([[activePath, [...breakpoints]]]);
     thread.current = undefined;
@@ -297,6 +306,7 @@ export function DebugPanel({
       return;
     }
     if (envelope.type === "exit") {
+      controlRequest.current.reset();
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       setState("ended"); onStoppedLine();
       return;
@@ -306,6 +316,16 @@ export function DebugPanel({
     if (stopInFlight.current) return;
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
+    if (message.type === "response" && ["continue", "next", "stepIn"].includes(message.command || "")) {
+      const current = controlRequest.current.settle(message.request_seq);
+      if (failure) {
+        setLog(value => appendDebugLog(value, `${failure}\n`));
+        if (current) setState("stopped");
+      } else if (current && message.success) {
+        resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
+      }
+      return;
+    }
     if (failure) {
       if (["threads", "stackTrace", "scopes", "variables"].includes(message.command || "")) {
         if (message.command === "variables") releaseFailedVariableRequest(message.request_seq, variableRequests.current, scopePending.current);
@@ -356,6 +376,7 @@ export function DebugPanel({
       return;
     }
     if (message.type === "event" && message.event === "stopped") {
+      controlRequest.current.observeEvent();
       setState("stopped");
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       thread.current = message.body?.threadId;
@@ -363,6 +384,7 @@ export function DebugPanel({
       return;
     }
     if (message.type === "event" && message.event === "continued") {
+      controlRequest.current.observeEvent();
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
       return;
     }
@@ -434,6 +456,7 @@ export function DebugPanel({
     ) {
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
+      controlRequest.current.reset();
       setState("stopping");
       if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: "stop" }));
       onStoppedLine();
@@ -441,6 +464,7 @@ export function DebugPanel({
   };
   const control = (command: string) => {
     if (command === "disconnect") {
+      controlRequest.current.reset();
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
       if (socket.current?.readyState === WebSocket.OPEN) { socket.current.send(JSON.stringify({ type: "stop" })); setState("stopping"); }
@@ -450,11 +474,10 @@ export function DebugPanel({
       return;
     }
     const threadId = thread.current;
-    if (!threadId) return;
-    resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
-    request(command, { threadId });
-    setState("running");
-    onStoppedLine();
+    if (!threadId || state !== "stopped" || controlRequest.current.hasPending() || socket.current?.readyState !== WebSocket.OPEN) return;
+    const id = request(command, { threadId });
+    controlRequest.current.begin(id);
+    setState("resuming");
   };
   return (
     <section className="debug-panel">
@@ -474,6 +497,7 @@ export function DebugPanel({
             state === "connecting" ||
             state === "running" ||
             state === "stopped" ||
+            state === "resuming" ||
             state === "stopping" ||
             state === "recovery" ||
             (state === "error" && socket.current !== null)
