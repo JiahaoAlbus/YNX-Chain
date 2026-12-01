@@ -2936,7 +2936,6 @@ func (d *Devnet) CallContractAs(address, function string, caller [20]byte) (Cont
 
 func (d *Devnet) callContract(address, function string, caller *big.Int) (ContractCallResult, error) {
 	d.mu.RLock()
-	defer d.mu.RUnlock()
 	artifact, ok := d.contracts[address]
 	if !ok {
 		// Clients can supply a mixed-case hexadecimal address. Preserve exact
@@ -2948,6 +2947,14 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 			}
 		}
 	}
+	// Runtime writes replace the published storage map. Capture the artifact
+	// and block context together before doing local compiler I/O.
+	chainID := d.cfg.ChainID
+	var blockTime time.Time
+	if len(d.blocks) != 0 {
+		blockTime = d.blocks[len(d.blocks)-1].Time
+	}
+	d.mu.RUnlock()
 	if !ok {
 		return ContractCallResult{}, errors.New("contract not found")
 	}
@@ -3020,11 +3027,9 @@ func (d *Devnet) callContract(address, function string, caller *big.Int) (Contra
 						storage:         artifact.RuntimeStorage,
 						caller:          caller,
 						contractAddress: artifact.Address,
-						chainID:         d.cfg.ChainID,
+						chainID:         chainID,
+						blockTime:       blockTime,
 						allowIDEOpcodes: true,
-					}
-					if len(d.blocks) != 0 {
-						vm.blockTime = d.blocks[len(d.blocks)-1].Time
 					}
 					staticResult, err := vm.runStatic(runtime.bytecode, callData)
 					if err == nil {
