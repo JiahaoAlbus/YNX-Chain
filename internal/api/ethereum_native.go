@@ -324,13 +324,26 @@ func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
 		}
 		return true
 	}
+	// Repeated values already have their bits set. Track only the last
+	// validated address and topic per common position to bound memory use.
+	var lastAddress string
+	var lastTopics [4]string
 	for _, log := range logs {
-		if !add(log.Address, 20) {
-			return "", errors.New("native event is not representable as Ethereum log data")
+		if log.Address == "" || log.Address != lastAddress {
+			if !add(log.Address, 20) {
+				return "", errors.New("native event is not representable as Ethereum log data")
+			}
+			lastAddress = log.Address
 		}
-		for _, topic := range log.Topics {
+		for i, topic := range log.Topics {
+			if i < len(lastTopics) && topic != "" && topic == lastTopics[i] {
+				continue
+			}
 			if !add(topic, 32) {
 				return "", errors.New("native event is not representable as Ethereum log data")
+			}
+			if i < len(lastTopics) {
+				lastTopics[i] = topic
 			}
 		}
 	}

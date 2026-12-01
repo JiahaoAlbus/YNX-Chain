@@ -586,3 +586,45 @@ func TestEVMLogQueryNullFilters(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeLogsBloomRepeatedPositions(t *testing.T) {
+	address := "0x0000000000000000000000000000000000000100"
+	topic := func(digits string) string { return "0x" + strings.Repeat(digits, 32) }
+	first := chain.EVMLog{Address: address, Topics: []string{topic("aa"), topic("bb"), topic("cc"), topic("dd"), topic("ee")}}
+	second := chain.EVMLog{Address: address, Topics: []string{topic("aa"), topic("ef")}}
+	third := chain.EVMLog{Address: "0x0000000000000000000000000000000000000200", Topics: first.Topics}
+	want, err := nativeLogsBloom([]chain.EVMLog{first, second, third})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := nativeLogsBloom([]chain.EVMLog{third, first, first, second, third, second}); err != nil || got != want {
+		t.Fatalf("repeat or order changed bloom: %s (%v), want %s", got, err, want)
+	}
+	for _, bad := range []chain.EVMLog{{}, {Address: address, Topics: []string{""}}, {
+		Address: address, Topics: []string{topic("aa"), topic("bb"), topic("cc"), topic("dd"), ""},
+	}} {
+		if got, err := nativeLogsBloom([]chain.EVMLog{first, first, bad}); err == nil || got != "" {
+			t.Fatalf("invalid value after repeated logs: %s (%v)", got, err)
+		}
+	}
+}
+
+func BenchmarkEthereumNativeBlockBloom(b *testing.B) {
+	for _, count := range []int{32, 256, 1200} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, block := nativeProjectionFixture(b, count)
+			handler := NewServer(d)
+			payload := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByHash","params":[%q,false]}`, evmHash(block.Hash)))
+			want := []byte(block.Transactions[count-1].Hash)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || !bytes.Contains(out.Body.Bytes(), want) || !bytes.Contains(out.Body.Bytes(), []byte(`"logsBloom":"0x`)) {
+					b.Fatalf("block query failed: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
+	}
+}
