@@ -20,10 +20,25 @@ internal static class WindowsTaskControlRaceTests
             try { await owner.ControlAsync(request, command); throw new Exception("Failed control was accepted."); } catch (IOException) { }
             var result = owner.Inspect(request, 0);
             if (!result.Unknown || result.FirstFailure != "Fixture control write failed." || worker?.Writes != 2 || journal.ActiveRequest() != request) throw new IOException("Control failure or original identity was not retained.");
+            await worker.EmitExitAsync();
+            while (true) { result = owner.Inspect(request, 0); if (result.Ended || result.Draining) break; if (DateTime.UtcNow > deadline) throw new IOException("Original fixture exit was not observed."); await Task.Delay(10); }
+            if (!result.Unknown || result.Ended || journal.ActiveRequest() != request || journal.UnreviewedExit(request) != null) throw new IOException("A later exit erased the original uncertain control.");
             var cold = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => throw new IOException("Must not start another worker."));
             if (!cold.Inspect(request, 0).Unknown || cold.Inspect(request, 0).FirstFailure != "Fixture control write failed.") throw new IOException("Cold inspection lost the original failure.");
         } finally { worker?.Dispose(); }
       }
+      var normalJournal = new FixtureJournal(); var normalRequest = Guid.NewGuid().ToString("D"); FaultWorker? normalWorker = null;
+      var normalOwner = WindowsTaskSupervisor.WithWorker(normalJournal, Environment.CurrentDirectory, _ => normalWorker = FaultWorker.Start(node), allowNewTasks: true);
+      try {
+        normalOwner.Prepare(normalRequest);
+        var start = JsonSerializer.Serialize(new { op = "start", request = normalRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await normalOwner.StartAsync(normalRequest, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (normalOwner.Inspect(normalRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Normal fixture did not become ready."); await Task.Delay(10); }
+        await normalWorker!.EmitExitAsync();
+        while (!normalOwner.Inspect(normalRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Normal fixture did not finish."); await Task.Delay(10); }
+        if (normalOwner.Inspect(normalRequest, 0).Unknown || normalJournal.UnreviewedExit(normalRequest) != 0) throw new IOException("Confirmed task exit lost its original completion.");
+        normalOwner.Acknowledge(normalRequest); normalWorker = null;
+      } finally { normalWorker?.Dispose(); }
     }
     internal static async Task RunAsync(string node)
     {
@@ -204,10 +219,11 @@ internal static class WindowsTaskControlRaceTests
         internal static FaultWorker Start(string node, bool failControl = true)
         {
             var start = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('READY').toString('base64')}));process.stdin.resume()});");
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add("process.stdin.once('data',()=>{console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('READY').toString('base64')}));process.stdin.resume()});process.stdin.on('data',data=>{if(data.toString().includes('fixture-finish')){console.log(JSON.stringify({op:'exit',code:0}));setTimeout(()=>process.exit(0),20)}});");
             return new FaultWorker(Process.Start(start) ?? throw new IOException("Fixture worker did not start."), failControl);
         }
         public StreamWriter StandardInput => input;
+        internal async Task EmitExitAsync() { await process.StandardInput.WriteLineAsync("fixture-finish"); await process.StandardInput.FlushAsync(); }
         public StreamReader StandardOutput => process.StandardOutput;
         public StreamReader StandardError => process.StandardError;
         public Task WaitForExitAsync() => process.WaitForExitAsync();

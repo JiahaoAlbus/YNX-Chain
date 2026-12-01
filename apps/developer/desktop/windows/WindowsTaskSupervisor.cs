@@ -226,7 +226,12 @@ internal sealed class WindowsTaskSupervisor
             else if (op == "exit")
             {
                 if (!state.TargetRecorded || !frame.GetProperty("code").TryGetUInt32(out var code)) throw new IOException("Original task exit is not proven.");
-                journal.Finish(state.Request, code); state.ExitObserved = true; state.Unknown = false; state.ExitCode = code;
+                // A target exit proves that process ended; it does not prove
+                // whether an earlier uncertain control reached that process.
+                // Leave the active journal intact so cold recovery cannot turn
+                // that uncertainty into an acknowledgeable completed task.
+                if (!state.Unknown) journal.Finish(state.Request, code);
+                state.ExitObserved = true; state.ExitCode = code;
                 state.Worker!.StandardInput.Close();
             }
             else if (op == "unknown" || op == "error") { state.Unknown = true; var reason = frame.TryGetProperty("reason", out var detail) && detail.ValueKind == JsonValueKind.String ? detail.GetString() : "Original worker reported an unresolved result."; journal.RecordFailure(state.Request, reason ?? "Original worker reported an unresolved result."); }
