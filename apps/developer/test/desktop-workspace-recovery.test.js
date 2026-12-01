@@ -49,8 +49,8 @@ test('lost native save reply retains the original operation and blocks later dis
   const workspace = await loadModule();
   const first = workspace.saveProject({ ...snapshot(), id: 'first' });
   const second = workspace.saveProject({ ...snapshot(), id: 'second' });
-  await assert.rejects(first, /reply lost/);
-  await assert.rejects(second, /unconfirmed/i);
+  await assert.rejects(first, error => error.code === 'native_save_unconfirmed' && /reply lost/.test(error.cause.message));
+  await assert.rejects(second, error => error.code === 'native_save_unconfirmed' && /unconfirmed/i.test(error.message));
   assert.equal(calls, 1);
   assert.equal(disk.id, 'first');
   assert.equal(localStorage.getItem('ynx-code-project-v1'), null);

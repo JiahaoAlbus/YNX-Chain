@@ -22,7 +22,10 @@ export async function settleProjectSave<T>(projectId: string, currentProjectId: 
   }
 }
 
-export type StaleSaveIssue = { projectId: string; name: string; kind: 'local' | 'remote' };
+export type StaleSaveIssue = { projectId: string; name: string; kind: 'local' | 'local-unconfirmed' | 'remote' };
+export function localSaveIssueKind(error: unknown): 'local' | 'local-unconfirmed' {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'native_save_unconfirmed' ? 'local-unconfirmed' : 'local';
+}
 export function addStaleSaveIssue(issues: StaleSaveIssue[], issue: StaleSaveIssue): StaleSaveIssue[] {
   return issues.some(value => value.projectId === issue.projectId && value.kind === issue.kind) ? issues : [...issues, issue];
 }

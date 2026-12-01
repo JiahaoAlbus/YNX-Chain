@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+
+test('unconfirmed native saves remain distinct from other local failures', () => {
+  assert.equal(localSaveIssueKind({ code: 'native_save_unconfirmed' }), 'local-unconfirmed');
+  assert.equal(localSaveIssueKind(new Error('storage unavailable')), 'local');
+  assert.equal(localSaveIssueKind(null), 'local');
+  const issue = { projectId: 'one', name: 'First', kind: 'local-unconfirmed' };
+  assert.deepEqual(addStaleSaveIssue([], issue), [issue]);
+});
 
 test('queued edits update their original file even after the active tab changes', () => {
   const project = { id: 'one', active: 'b.ts', revision: 4, files: { 'a.ts': 'a', 'b.ts': 'b' } };

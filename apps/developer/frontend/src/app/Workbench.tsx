@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -266,8 +266,8 @@ export function Workbench() {
   useEffect(() => {
     const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit && workspaceKeyRef.current === workspaceKey;
     void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveProject(project), () => {},
-      () => { recordSaveIssue('local', project); setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); }, currentVisit,
-      () => recordSaveIssue('local', project));
+      error => { recordSaveIssue(localSaveIssueKind(error), project); setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); }, currentVisit,
+      error => recordSaveIssue(localSaveIssueKind(error), project));
   }, [project, workspaceKey, workspaceVisit]);
   useLayoutEffect(() => {
     if (!window.ynxDesktopWorkspace) return;
@@ -517,7 +517,7 @@ export function Workbench() {
     if (!currentVisit()) return { saved: false, localSaved: false, remoteSaved: false };
     if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
     try { await saveProject(project); }
-    catch { recordSaveIssue('local', project); if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
+    catch (error) { recordSaveIssue(localSaveIssueKind(error), project); if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery save not confirmed" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
     if (!currentVisit() || hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked || runtimeStopBlocked || knownTerminalBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(current => dirtyAfterSavedWorkspace(current, currentVisit(), hasPendingEdits(), project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current));
@@ -1169,8 +1169,8 @@ export function Workbench() {
           </button>
         </div>
         {staleSaveIssues.map(issue => <div role="alert" className="save-recovery-status" key={`${issue.projectId}:${issue.kind}`}>
-          {issue.kind === 'local' ? `A local recovery save for ${issue.name} could not be confirmed. Its edits may not be saved, and later recovery saves may be paused.` : `A remote save for ${issue.name} failed. Review that project's sync state.`}
-          <button type="button" onClick={() => setStaleSaveIssues(current => current.filter(value => value.projectId !== issue.projectId || value.kind !== issue.kind))}>Dismiss</button>
+          {issue.kind === 'local-unconfirmed' ? `A native recovery save for ${issue.name} is unconfirmed. Later recovery saves are paused; keep this window open to preserve its current edits.` : issue.kind === 'local' ? `A local recovery save for ${issue.name} could not be confirmed. Its edits may not be saved.` : `A remote save for ${issue.name} failed. Review that project's sync state.`}
+          {issue.kind !== 'local-unconfirmed' && <button type="button" onClick={() => setStaleSaveIssues(current => current.filter(value => value.projectId !== issue.projectId || value.kind !== issue.kind))}>Dismiss</button>}
         </div>)}
         {saveRecovery?.projectId === project.id && <div role="status" className="save-recovery-status">
         {saveRecovery.result.state === 'idle' ? 'No current save record was found. Older unresolved saves cannot be ruled out.' :

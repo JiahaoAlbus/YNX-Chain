@@ -91,17 +91,21 @@ let pendingSave: Promise<void> = Promise.resolve();
 // A rejected bridge call may already have written the snapshot. Keep its input
 // until this page ends; a later save cannot safely stand in for its receipt.
 let unconfirmedNativeSave: { host: DesktopWorkspace; snapshot: ProjectState } | undefined;
+function nativeSaveUnconfirmed(cause?: unknown): Error & { code: string } {
+  const detail = cause instanceof Error && cause.message ? ` ${cause.message}` : "";
+  return Object.assign(new Error(`Native workspace save is unconfirmed; later saves are paused.${detail}`, { cause }), { code: "native_save_unconfirmed" });
+}
 export function saveProject(project: ProjectState): Promise<void> {
   const snapshot = restoreProject(project);
   if (!snapshot) return Promise.reject(new Error("Workspace exceeds its safe recovery limits."));
   const save = pendingSave.then(async () => {
-    if (unconfirmedNativeSave) throw new Error("A previous native workspace save is unconfirmed; later saves are paused.");
+    if (unconfirmedNativeSave) throw nativeSaveUnconfirmed();
     if (workspaceRecoveryProblem()) throw new Error("Saved workspace data needs recovery before it can be replaced.");
     const native = typeof window !== "undefined" ? window.ynxDesktopWorkspace : undefined;
     // Native acknowledgement is required before the UI reports a durable save.
     if (native) {
       try { await native.saveProject(snapshot); }
-      catch (error) { unconfirmedNativeSave = { host: native, snapshot }; throw error; }
+      catch (error) { unconfirmedNativeSave = { host: native, snapshot }; throw nativeSaveUnconfirmed(error); }
       lastNativeAcknowledgement = { host: native, snapshot };
     }
     try { localStorage.setItem(KEY, JSON.stringify(snapshot)); } catch (error) { if (!native) throw error; }
