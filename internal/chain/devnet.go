@@ -790,7 +790,7 @@ func (d *Devnet) transactionIndexAtHeightLocked(tx Transaction) uint64 {
 }
 
 func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
-	normalizedAddresses := normalizedEVMLogAddresses(filter)
+	addresses := evmLogFilterAddresses(filter.Addresses)
 
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -808,7 +808,7 @@ func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
 		return logs
 	}
 	for _, block := range d.blocks[start:end] {
-		logs = appendMatchingEVMLogs(logs, block, filter, normalizedAddresses)
+		logs = appendMatchingEVMLogs(logs, block, filter.Topics, addresses)
 	}
 	return logs
 }
@@ -816,28 +816,33 @@ func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
 // EVMLogsByBlockHash resolves the block and collects detached logs under the
 // same read lock. A known block without matching logs returns an empty slice.
 func (d *Devnet) EVMLogsByBlockHash(hash string, filter EVMLogFilter) ([]EVMLog, bool) {
-	normalizedAddresses := normalizedEVMLogAddresses(filter)
+	addresses := evmLogFilterAddresses(filter.Addresses)
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	block, found := d.blockByHashLocked(hash)
 	if !found {
 		return nil, false
 	}
-	return appendMatchingEVMLogs(make([]EVMLog, 0), block, filter, normalizedAddresses), true
+	return appendMatchingEVMLogs(make([]EVMLog, 0), block, filter.Topics, addresses), true
 }
 
-func normalizedEVMLogAddresses(filter EVMLogFilter) []string {
-	addresses := make([]string, len(filter.Addresses))
-	for i, address := range filter.Addresses {
-		addresses[i] = evmAddressForLog(address)
+func evmLogFilterAddresses(filter []string) []string {
+	addresses := make([]string, 0, 2*len(filter))
+	for _, address := range filter {
+		normalized := evmAddressForLog(address)
+		addresses = append(addresses, normalized)
+		// Keep distinct original aliases for matching older log rows.
+		if !strings.EqualFold(normalized, address) {
+			addresses = append(addresses, address)
+		}
 	}
 	return addresses
 }
 
-func appendMatchingEVMLogs(logs []EVMLog, block Block, filter EVMLogFilter, normalizedAddresses []string) []EVMLog {
+func appendMatchingEVMLogs(logs []EVMLog, block Block, topics [][]string, addresses []string) []EVMLog {
 	for _, tx := range block.Transactions {
 		for _, log := range tx.Logs {
-			if evmLogMatchesFilter(log, filter, normalizedAddresses) {
+			if evmLogMatchesFilter(log, topics, addresses) {
 				logs = append(logs, cloneReadLog(log))
 			}
 		}
@@ -5825,11 +5830,11 @@ func contractFunctionSignatures(functions []ContractFunctionABI) []string {
 	return signatures
 }
 
-func evmLogMatchesFilter(log EVMLog, filter EVMLogFilter, normalizedAddresses []string) bool {
-	if len(filter.Addresses) > 0 {
+func evmLogMatchesFilter(log EVMLog, topics [][]string, addresses []string) bool {
+	if len(addresses) > 0 {
 		matched := false
-		for i, address := range filter.Addresses {
-			if strings.EqualFold(log.Address, normalizedAddresses[i]) || strings.EqualFold(log.Address, address) {
+		for _, address := range addresses {
+			if strings.EqualFold(log.Address, address) {
 				matched = true
 				break
 			}
@@ -5838,7 +5843,7 @@ func evmLogMatchesFilter(log EVMLog, filter EVMLogFilter, normalizedAddresses []
 			return false
 		}
 	}
-	for i, accepted := range filter.Topics {
+	for i, accepted := range topics {
 		if len(accepted) == 0 {
 			continue
 		}
