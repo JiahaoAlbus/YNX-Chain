@@ -2333,18 +2333,26 @@ func (s *Server) evmBlockByHash(params []any) (chain.Block, bool, bool, error) {
 }
 
 func evmBlock(block chain.Block, full bool) map[string]any {
-	transactions := make([]any, 0, len(block.Transactions))
-	for _, tx := range block.Transactions {
-		if full {
-			transactions = append(transactions, evmTx(tx))
-		} else {
-			transactions = append(transactions, tx.Hash)
-		}
+	gasUsed := hexQuantity(uint64(len(block.Transactions)) * 21_000)
+	if !full {
+		return evmBlockProjection(block, evmBlockTransactionHashes(block), gasUsed, "0x1c9c380")
 	}
-	return evmBlockProjection(block, transactions, hexQuantity(uint64(len(block.Transactions))*21_000), "0x1c9c380")
+	transactions := make([]any, len(block.Transactions))
+	for i, tx := range block.Transactions {
+		transactions[i] = evmTx(tx)
+	}
+	return evmBlockProjection(block, transactions, gasUsed, "0x1c9c380")
 }
 
-func evmBlockProjection(block chain.Block, transactions []any, gasUsed, gasLimit string) map[string]any {
+func evmBlockTransactionHashes(block chain.Block) []string {
+	hashes := make([]string, len(block.Transactions))
+	for i := range block.Transactions {
+		hashes[i] = block.Transactions[i].Hash
+	}
+	return hashes
+}
+
+func evmBlockProjection(block chain.Block, transactions any, gasUsed, gasLimit string) map[string]any {
 	return map[string]any{
 		"number": hexQuantity(block.Height), "hash": evmHash(block.Hash), "parentHash": evmHash(block.ParentHash),
 		"timestamp": hexQuantity(uint64(block.Time.Unix())), "transactions": transactions,

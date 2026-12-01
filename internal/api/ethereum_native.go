@@ -135,9 +135,10 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 			})
 		}
 		logs := []chain.EVMLog{}
-		txs := make([]any, 0, len(block.Transactions))
+		var txs []any
 		var firstPosition map[string]uint64
 		if full {
+			txs = make([]any, 0, len(block.Transactions))
 			firstPosition = make(map[string]uint64, len(block.Transactions))
 			for i, tx := range block.Transactions {
 				if _, exists := firstPosition[tx.Hash]; !exists {
@@ -158,11 +159,13 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 					return respond(nil, err)
 				}
 				txs = append(txs, item)
-			} else {
-				txs = append(txs, tx.Hash)
 			}
 		}
-		result := evmBlockProjection(block, txs, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
+		var transactions any = txs
+		if !full {
+			transactions = evmBlockTransactionHashes(block)
+		}
+		result := evmBlockProjection(block, transactions, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
 		result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
 		bloom, err := nativeLogsBloom(logs)
 		if err != nil {
