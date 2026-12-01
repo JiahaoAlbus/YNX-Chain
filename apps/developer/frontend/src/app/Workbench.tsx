@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, applyEditorContent, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from "../editor/editor-content";
+import { acknowledgeEditorContent, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -219,6 +219,9 @@ export function Workbench() {
   workspaceKeyRef.current = workspaceKey;
   const workspaceProjectRef = useRef(project.id);
   workspaceProjectRef.current = project.id;
+  const workspaceVisitRef = useRef({ projectId: project.id, generation: 0 });
+  if (workspaceVisitRef.current.projectId !== project.id) workspaceVisitRef.current = { projectId: project.id, generation: workspaceVisitRef.current.generation + 1 };
+  const workspaceVisit = workspaceVisitRef.current.generation;
   const projectSourceRef = useRef(project); projectSourceRef.current = project;
   const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
   const terminalSyncInFlight = useRef<{ projectId: string; revision: number; promise: Promise<void> } | null>(null);
@@ -403,19 +406,22 @@ export function Workbench() {
   }, [project.id]);
   useEffect(() => {
     if (!hydrated || nativeReadOnly || terminalActive || terminalSyncBlocked || runtimeStopBlocked || knownTerminalBlocked || packageBusy || collaborationSession || !editorPreferences.autoSave || workspaceKey === lastSynced.current) return;
+    const visit = workspaceVisit;
+    const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === visit;
     const timer = setTimeout(() => {
+      if (!currentVisit()) return;
       if (runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) return;
       const expected = project.remoteRevision;
       void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveWorkspace(project.id, expected, workspace),
         (saved) => {
           lastSynced.current = workspaceKey;
-          setWorkspaceAdmitted(true);
-          setProject((current) => current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
+          setWorkspaceAdmitted(current => currentVisit() ? true : current);
+          setProject((current) => currentVisit() && current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
         },
-        (error) => setRuntime((error as { code?: string })?.code === "revision_conflict" ? "save conflict" : "save unavailable"));
+        (error) => setRuntime(current => currentVisit() ? ((error as { code?: string })?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current), currentVisit);
     }, editorPreferences.autoSaveDelay);
     return () => clearTimeout(timer);
-  }, [nativeReadOnly, terminalActive, terminalSyncBlocked, runtimeStopBlocked, knownTerminalBlocked, packageBusy, collaborationSession, editorPreferences.autoSave, editorPreferences.autoSaveDelay, hydrated, project.id, project.remoteRevision, workspace, workspaceKey]);
+  }, [nativeReadOnly, terminalActive, terminalSyncBlocked, runtimeStopBlocked, knownTerminalBlocked, packageBusy, collaborationSession, editorPreferences.autoSave, editorPreferences.autoSaveDelay, hydrated, project.id, workspaceVisit, project.remoteRevision, workspace, workspaceKey]);
   const collaborationReadOnly = nativeReadOnly || Boolean(collaborationRole && !["owner", "editor"].includes(collaborationRole));
   const activeContent = project.files[project.active] ?? "";
   const second = project.open.find((path) => path !== project.active);
@@ -499,24 +505,27 @@ export function Workbench() {
     finally { if (saveRecoveryGeneration.current === generation) setSaveRecoveryBusy(false); }
   };
   const save = async () => {
+    const visit = workspaceVisit;
+    const currentVisit = () => workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === visit;
     const hasPendingEdits = () => pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size > 0;
+    if (!currentVisit()) return { saved: false, localSaved: false, remoteSaved: false };
     if (hasPendingEdits()) return { saved: false, localSaved: false, remoteSaved: false };
     try { await saveProject(project); }
-    catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
-    if (hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
+    catch { if (currentVisit()) setRuntime(current => currentVisit() ? "Workspace recovery could not be saved" : current); return { saved: false, localSaved: false, remoteSaved: false }; }
+    if (!currentVisit() || hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
     if (terminalSyncBlocked || runtimeStopBlocked || knownTerminalBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) return { saved: false, localSaved: true, remoteSaved: false };
-    const clearSavedDirty = () => setDirty(new Set());
+    const clearSavedDirty = () => setDirty(current => dirtyAfterSavedWorkspace(current, currentVisit(), hasPendingEdits(), project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current));
     if (hydrated && !terminalActive && !packageBusy && !collaborationSession && workspaceKey !== lastSynced.current) {
       try {
         const saved = await saveWorkspace(project.id, project.remoteRevision, workspace);
-        if (workspaceProjectRef.current !== project.id) return { saved: false, localSaved: true, remoteSaved: true };
+        if (!currentVisit()) return { saved: false, localSaved: true, remoteSaved: true };
         lastSynced.current = workspaceKey;
-        setWorkspaceAdmitted(true);
-        setProject((current) => current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
+        setWorkspaceAdmitted(current => currentVisit() ? true : current);
+        setProject((current) => currentVisit() && current.id === project.id ? { ...current, remoteRevision: saved.revision } : current);
         const unchanged = !hasPendingEdits() && savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current);
         if (unchanged) clearSavedDirty();
         return { saved: unchanged, localSaved: true, remoteSaved: true };
-      } catch (error) { setRuntime((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable"); return { saved: false, localSaved: true, remoteSaved: false }; }
+      } catch (error) { if (currentVisit()) setRuntime(current => currentVisit() ? ((error as {code?:string})?.code === "revision_conflict" ? "save conflict" : "save unavailable") : current); return { saved: false, localSaved: true, remoteSaved: false }; }
     }
     clearSavedDirty();
     return { saved: true, localSaved: true, remoteSaved: workspaceKey === lastSynced.current };

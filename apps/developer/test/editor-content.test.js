@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, applyEditorContent, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, applyEditorContent, dirtyAfterSavedWorkspace, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
 
 test('queued edits update their original file even after the active tab changes', () => {
   const project = { id: 'one', active: 'b.ts', revision: 4, files: { 'a.ts': 'a', 'b.ts': 'b' } };
@@ -17,6 +17,27 @@ test('a save acknowledgement applies only to the same project and snapshot', () 
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'one', 'snapshot'), true);
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'two', 'snapshot'), false);
   assert.equal(savedWorkspaceIsCurrent('one', 'snapshot', 'one', 'edited'), false);
+});
+
+test('a delayed dirty-state update retains edits after a visit or snapshot changes', () => {
+  const dirty = new Set(['a.ts']);
+  assert.equal(dirtyAfterSavedWorkspace(dirty, false, false, 'one', 'snapshot', 'one', 'snapshot'), dirty);
+  assert.equal(dirtyAfterSavedWorkspace(dirty, true, true, 'one', 'snapshot', 'one', 'snapshot'), dirty);
+  assert.equal(dirtyAfterSavedWorkspace(dirty, true, false, 'one', 'snapshot', 'one', 'newer'), dirty);
+  assert.deepEqual([...dirtyAfterSavedWorkspace(dirty, true, false, 'one', 'snapshot', 'one', 'snapshot')], []);
+});
+
+test('an earlier visit cannot update the same project after switching away and back', async () => {
+  let current = 'one', visit = 1, resolve, reject; const seen = [];
+  const request = () => new Promise((yes, no) => { resolve = yes; reject = no; });
+  const capture = visit;
+  const completed = settleProjectSave('one', () => current, request, value => seen.push(value), error => seen.push(error), () => visit === capture);
+  current = 'two'; visit++; current = 'one'; visit++; resolve({ revision: 5 }); await completed;
+  assert.deepEqual(seen, []);
+  const second = visit;
+  const failed = settleProjectSave('one', () => current, request, value => seen.push(value), error => seen.push(error), () => visit === second);
+  current = 'two'; visit++; current = 'one'; visit++; reject(new Error('stale failure')); await failed;
+  assert.deepEqual(seen, []);
 });
 
 test('autosave completion and failure cannot update a different project', async () => {
@@ -57,6 +78,8 @@ test('main and split editor callbacks use the same file update and dirty trackin
   assert.match(source, /new Set\(current\)\.add\(path\)/);
   assert.match(source, /updateFile\(project\.active, value\)/);
   assert.match(source, /if \(second\) updateFile\(second, value\)/);
-  assert.match(source, /const clearSavedDirty = \(\) => setDirty\(new Set\(\)\)/);
-  assert.match(source, /if \(workspaceProjectRef\.current !== project\.id\) return \{ saved: false, localSaved: true, remoteSaved: true \}/);
+  assert.match(source, /const visit = workspaceVisit;/);
+  assert.match(source, /if \(!currentVisit\(\)\) return \{ saved: false, localSaved: false, remoteSaved: false \}/);
+  assert.match(source, /const clearSavedDirty = \(\) => setDirty\(current => dirtyAfterSavedWorkspace\(current, currentVisit\(\), hasPendingEdits\(\)/);
+  assert.match(source, /if \(!currentVisit\(\)\) return \{ saved: false, localSaved: true, remoteSaved: true \}/);
 });

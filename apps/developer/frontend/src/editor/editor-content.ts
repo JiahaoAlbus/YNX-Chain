@@ -9,12 +9,16 @@ export function savedWorkspaceIsCurrent(savedProjectId: string, savedKey: string
   return savedProjectId === currentProjectId && savedKey === currentKey;
 }
 
-export async function settleProjectSave<T>(projectId: string, currentProjectId: () => string, request: () => Promise<T>, success: (value: T) => void, failure: (error: unknown) => void): Promise<void> {
+export function dirtyAfterSavedWorkspace<T>(dirty: Set<T>, visitCurrent: boolean, pendingEdits: boolean, savedProjectId: string, savedKey: string, currentProjectId: string, currentKey: string): Set<T> {
+  return visitCurrent && !pendingEdits && savedWorkspaceIsCurrent(savedProjectId, savedKey, currentProjectId, currentKey) ? new Set<T>() : dirty;
+}
+
+export async function settleProjectSave<T>(projectId: string, currentProjectId: () => string, request: () => Promise<T>, success: (value: T) => void, failure: (error: unknown) => void, currentVisit: () => boolean = () => true): Promise<void> {
   try {
     const value = await request();
-    if (currentProjectId() === projectId) success(value);
+    if (currentProjectId() === projectId && currentVisit()) success(value);
   } catch (error) {
-    if (currentProjectId() === projectId) failure(error);
+    if (currentProjectId() === projectId && currentVisit()) failure(error);
   }
 }
 
