@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles, type StaleSaveIssue } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -861,15 +861,15 @@ export function Workbench() {
   };
   const refreshWorkspace = useCallback(
     async (revision: number) => {
-      if (packageSequence.current || terminalSyncInFlight.current) return;
+      if (workspaceVisitRef.current.generation !== workspaceVisit || packageSequence.current || terminalSyncInFlight.current) return;
       const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
-      if (remote === undefined || terminalSyncInFlight.current) return;
+      if (remote === undefined || workspaceVisitRef.current.generation !== workspaceVisit || terminalSyncInFlight.current) return;
       if (!remote || remote.revision !== revision) return;
       if (workspaceKeyRef.current !== lastSynced.current || (pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size)) { setRuntime("Terminal changes saved · local edits retained"); return; }
       const originalKey = workspaceKeyRef.current, originalRevision = projectSourceRef.current.remoteRevision;
       if (remote.revision < originalRevision) return;
       const remoteKey = terminalWorkspaceKey(remote);
-      setProject((current) => current.id !== project.id || current.remoteRevision !== originalRevision || lastSynced.current !== originalKey || terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) !== originalKey ? current : ({
+      setProject((current) => workspaceVisitRef.current.generation !== workspaceVisit || current.id !== project.id || current.remoteRevision !== originalRevision || lastSynced.current !== originalKey || terminalWorkspaceKey(mergePendingEditorContent(current, pendingEditorContent.current)) !== originalKey ? current : ({
         ...current,
         name: remote.name,
         folders: remote.folders,
@@ -881,7 +881,7 @@ export function Workbench() {
       }));
       setWorkspaceBaselineCommit({ projectId: project.id, revision: remote.revision, appliedKey: remoteKey, baselineKey: remoteKey, terminal: false });
     },
-    [project.id],
+    [project.id, workspaceVisit],
   );
   const refreshTerminalWorkspace = useCallback((revision: number): Promise<void> => {
     if (workspaceProjectRef.current !== project.id) return Promise.reject(new Error("The project changed; original terminal recovery is retained."));
@@ -938,21 +938,8 @@ export function Workbench() {
   }, [project.id, releaseKnownTerminal]);
   const verifiedInteractiveStop = useCallback((sessionId: string, runtimeId?: string) => releaseKnownTerminal({ sessionId, runtimeId }), [releaseKnownTerminal]);
   const applyCollaborativeFiles = useCallback((files: Record<string, string>) => {
-    setProject((current) => {
-      if (JSON.stringify(current.files) === JSON.stringify(files)) return current;
-      const paths = Object.keys(files),
-        active = files[current.active] !== undefined ? current.active : paths[0] || "",
-        open = current.open.filter((path) => files[path] !== undefined);
-      return {
-        ...current,
-        files,
-        folders: foldersFromFiles(paths),
-        active,
-        open: active && !open.includes(active) ? [...open, active] : open,
-        revision: current.revision + 1,
-      };
-    });
-  }, []);
+    setProject(current => workspaceVisitRef.current.generation === workspaceVisit ? updateCollaborationFiles(current, project.id, files, foldersFromFiles) : current);
+  }, [project.id, workspaceVisit]);
   const leaveCollaboration = useCallback(async () => {
     const visit = workspaceVisitRef.current.generation;
     const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
@@ -1232,7 +1219,7 @@ export function Workbench() {
         {collaborationMounted && (
           <div hidden={view !== "collaboration"} className="collaboration-host">
             <Suspense fallback={<div className="editor-loading">Loading collaboration engine…</div>}>
-              <CollaborationPanel projectId={project.id} files={project.files} cursor={collaborationCursor} onRemoteFiles={applyCollaborativeFiles} onCheckpoint={refreshWorkspace} onAccessChange={setCollaborationRole} onSessionChange={setCollaborationSession} onLeave={leaveCollaboration} />
+              <CollaborationPanel key={`${project.id}:${workspaceVisit}`} projectId={project.id} files={project.files} cursor={collaborationCursor} onRemoteFiles={applyCollaborativeFiles} onCheckpoint={refreshWorkspace} onAccessChange={role => { if (workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit) setCollaborationRole(role); }} onSessionChange={active => { if (workspaceProjectRef.current === project.id && workspaceVisitRef.current.generation === workspaceVisit) setCollaborationSession(active); }} onLeave={leaveCollaboration} />
             </Suspense>
           </div>
         )}

@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
+
+test('a collaboration update from an old project cannot change the current project', () => {
+ const current = { id: 'new', revision: 7, files: { 'main.py': 'new edits' }, folders: [], active: 'main.py', open: ['main.py'] };
+ const incoming = { 'other.py': 'old project update' };
+ const folders = paths => paths.some(path => path.startsWith('src/')) ? ['src'] : [];
+ assert.equal(updateCollaborationFiles(current, 'old', incoming, folders), current);
+ const same = updateCollaborationFiles(current, 'new', { 'main.py': 'new edits' }, folders);
+ assert.equal(same, current);
+ const accepted = updateCollaborationFiles(current, 'new', { 'src/main.py': 'shared update' }, folders);
+ assert.equal(accepted.files['src/main.py'], 'shared update'); assert.deepEqual(accepted.folders, ['src']);
+ assert.equal(accepted.active, 'src/main.py'); assert.equal(accepted.revision, 8);
+});
 
 test('a collaboration checkpoint must match local content before its revision can authorize sync', () => {
  const remote = { name: 'Project', folders: ['b', 'a'], files: { 'a/x': 'same', 'b/y': 'remote' } };

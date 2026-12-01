@@ -1,5 +1,12 @@
 type EditableProject = { id: string; revision: number; files: Record<string, string> };
 
+export function updateCollaborationFiles<T extends EditableProject & { folders: string[]; active: string; open: string[] }>(current: T, projectId: string, files: Record<string, string>, foldersFromFiles: (paths: string[]) => string[]): T {
+  if (current.id !== projectId || JSON.stringify(current.files) === JSON.stringify(files)) return current;
+  const paths = Object.keys(files), active = files[current.active] !== undefined ? current.active : paths[0] || "";
+  const open = current.open.filter(path => files[path] !== undefined);
+  return { ...current, files, folders: foldersFromFiles(paths), active, open: active && !open.includes(active) ? [...open, active] : open, revision: current.revision + 1 };
+}
+
 export function collaborationCheckpointMatches(local: { name: string; folders: string[]; files: Record<string, string> }, remote: { name: string; folders: string[]; files: Record<string, string> }): boolean {
   const content = (value: typeof local) => JSON.stringify({ name: value.name, folders: [...value.folders].sort(), files: Object.keys(value.files).sort().map(path => [path, value.files[path]]) });
   return content(local) === content(remote);
