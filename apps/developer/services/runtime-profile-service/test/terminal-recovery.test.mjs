@@ -24,6 +24,37 @@ test("durable terminal guards isolate owners and stale acknowledgments cannot cl
   assert.equal(journal.pending("owner-b", "runtime"), false); db.close();
 });
 
+test("pending debug dispatch is protected in a second service before its launch receipt", async t => {
+  const root = await mkdtemp(join(tmpdir(), "debug-pending-restart-")), filename = join(root, "profiles.sqlite"), runtimeId = "0123456789abcdef01234567";
+  let enter, release, calls = 0;
+  const entered = new Promise(resolve => { enter = resolve; }), gate = new Promise(resolve => { release = resolve; });
+  const options = { filename, ownerForRequest: () => "owner-a", lxd: {
+    inventory: async () => ({ ready: true }),
+    openDebugProcess: async () => { calls++; enter(); await gate; throw Error("synthetic launch outcome unavailable"); },
+  } };
+  const first = createRuntimeProfileService(options);
+  const db = new DatabaseSync(filename);
+  db.prepare("INSERT INTO runtime_leases(owner_id,runtime_id,project_id,container_name,image,status,created_at) VALUES(?,?,?,?,?,?,?)").run("owner-a", runtimeId, "project", "synthetic-container", "ubuntu:24.04", "running", "2026-01-01T00:00:00Z");
+  db.close();
+  let second, third, firstClosed = false, secondClosed = false;
+  t.after(async () => { release(); third?.close(); if (!secondClosed) second?.close(); if (!firstClosed) first.close(); await rm(root, { recursive: true, force: true }); });
+  const request = { owner: "owner-a", runtimeId, projectId: "project", files: { "main.py": "print(1)" }, activePath: "main.py", language: "python" };
+  const pending = first.openContainerDebugProcess(request);
+  await entered;
+  second = createRuntimeProfileService(options);
+  await assert.rejects(second.openContainerDebugProcess(request), { code: "terminal_recovery_required" });
+  assert.equal(calls, 1);
+  assert.throws(() => second.assertProjectQuiescent("owner-a", "project"), { code: "core_project_busy" });
+  release();
+  await assert.rejects(pending, /synthetic launch outcome unavailable/);
+  await assert.rejects(second.openContainerDebugProcess(request), { code: "terminal_recovery_required" });
+  assert.equal(calls, 1);
+  first.close(); firstClosed = true; second.close(); secondClosed = true;
+  third = createRuntimeProfileService(options);
+  await assert.rejects(third.openContainerDebugProcess(request), { code: "terminal_recovery_required" });
+  assert.equal(calls, 1);
+});
+
 for (const kind of ["lxd", "ssh", "language", "debug"]) test(`${kind} restart refuses preparation and deletion of the only remote copy, with owner-scoped metadata`, async t => {
   const root = await mkdtemp(join(tmpdir(), `terminal-${kind}-restart-`));
   const filename = join(root, "profiles.sqlite"), events = [], secret = "TEST-ONLY-NOT-A-KEY-" + "A".repeat(80);
