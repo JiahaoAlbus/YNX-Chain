@@ -1,4 +1,4 @@
-import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
+import { Bug, CircleStop, CornerUpLeft, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
@@ -316,7 +316,7 @@ export function DebugPanel({
     if (stopInFlight.current) return;
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
-    if (message.type === "response" && ["continue", "next", "stepIn"].includes(message.command || "")) {
+    if (message.type === "response" && ["continue", "next", "stepIn", "stepOut"].includes(message.command || "")) {
       const current = controlRequest.current.settle(message.request_seq);
       if (failure) {
         setLog(value => appendDebugLog(value, `${failure}\n`));
@@ -526,6 +526,9 @@ export function DebugPanel({
           title="Step into"
         >
           <Undo2 />
+        </button>
+        <button onClick={() => control("stepOut")} disabled={state !== "stopped"} title="Step out">
+          <CornerUpLeft />
         </button>
         <button
           onClick={() => control("disconnect")}
