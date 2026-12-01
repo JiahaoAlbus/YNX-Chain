@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInThisContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-seal-unconfirmed', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
   const hooks = [], effects = []; let index = 0;
   const react = {
     useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
@@ -75,9 +75,10 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-se
     const registry = load(resolve(root, 'stop-registry.ts')), receipts = load(resolve(root, 'input-receipts.ts'));
     const preparing = registry.prepareRuntimeTerminalStop('p', { sessionId: id }, () => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }));
     assert.equal(socket.sent.at(-1).type, 'seal-input');
-    socket.emit({ type: 'input-accepted', inputId: 1 }); socket.emit({ type: 'input-sealed', sessionId: id, inputSeal: '10000000-0000-4000-8000-000000000001' });
-    await preparing;
-    assert.doesNotThrow(() => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }));
+    if (trigger !== 'external-seal-unconfirmed') socket.emit({ type: 'input-accepted', inputId: 1 });
+    socket.emit({ type: 'input-sealed', sessionId: id, inputSeal: '10000000-0000-4000-8000-000000000001' });
+    if (trigger === 'external-seal-unconfirmed') await assert.rejects(preparing, /handoff is unconfirmed/); else await preparing;
+    if (trigger === 'external-seal-unconfirmed') assert.throws(() => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }), /unconfirmed/); else assert.doesNotThrow(() => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }));
     if (trigger.startsWith('external-stop')) {
       const admission = load(resolve(root, 'admission.ts'));
       const stop = admission.stopRuntimeTerminal(globalThis.sessionStorage, 'p', { sessionId: id }, () => {}, async original => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: original, inputSeal: trigger === 'external-stop' ? '10000000-0000-4000-8000-000000000001' : '20000000-0000-4000-8000-000000000001' }), async () => ({ revision: 2 }), async () => {}, (session, receipt) => { receipts.assertStoredTerminalInputSeal(globalThis.sessionStorage, 'ynx-code-terminal:p:local', session.sessionId, receipt); admission.completeSynchronizedRuntimeTerminal(globalThis.localStorage, 'p', session, props.completedSession); });
@@ -102,5 +103,5 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-se
   assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
   assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id);
   assert.equal(verified, 0);
-  if (trigger !== 'stop-seal-mismatch' && !trigger.startsWith('external-')) assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
+  if (trigger !== 'stop-seal-mismatch' && (!trigger.startsWith('external-') || trigger === 'external-seal-unconfirmed')) assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
 });

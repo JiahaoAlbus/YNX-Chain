@@ -830,7 +830,7 @@ export function Workbench() {
       }
       setPackageSpec("");
     } catch (error) {
-      setBottom("task");
+      setRuntime(error instanceof Error ? error.message : String(error));
       setOutput((current) => `${current}\x1b[31m${error instanceof Error ? error.message : String(error)}\x1b[0m\n`);
     } finally {
       packageSequence.current = false;
