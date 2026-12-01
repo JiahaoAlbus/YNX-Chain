@@ -19,6 +19,7 @@ import { installWorkspaceFlush, loadProject, foldersFromFiles, saveProject, vali
 import { SourceControlPanel } from "../scm/SourceControlPanel";
 import { InteractiveTerminal, TerminalPanel } from "../terminal/TerminalPanel";
 import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal } from "../terminal/input-receipts";
+import { prepareRuntimeTerminalStop } from "../terminal/stop-registry";
 import { PortPreviewDialog } from "../runtime/PortPreviewDialog";
 import { AgentPanel } from "../chat/AgentPanel";
 import { WorkspaceHistoryPanel } from "../history/WorkspaceHistoryPanel";
@@ -781,21 +782,22 @@ export function Workbench() {
   };
   const installDependency = async () => {
     const valid = packageEcosystem === "npm" ? exactPackageSpec.test(packageSpec) && packageManifestReview.valid : exactPythonPackageSpec.test(packageSpec);
-    if (!selectedRuntime || selectedRuntime.startsWith("ssh-") || !valid || collaborationReadOnly) return;
+    if (!selectedRuntime || selectedRuntime.startsWith("ssh-") || !valid || collaborationReadOnly || packageSequence.current) return;
     if (runtimeStopBlocked || knownTerminalBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current) || knownTerminalPending.current.projectId !== project.id || knownTerminalPending.current.entries.size) { setOutput(current => `${current}\nResolve the original terminal stop before installing packages.\n`); return; }
     setPackageReview(false);
-    setPackageBusy(true);
     packageSequence.current = true;
-    setBottom("task");
     setOutput((current) => `${current}\n$ ynx package install --ecosystem ${packageEcosystem} ${packageSpec}\n`);
     try {
       if (!lastSynced.current) throw new Error("Save the workspace before installing packages.");
       await stopSelectedTerminals(selectedRuntime, () => loadTerminalSessions(project.id), async sessionId => {
-        assertRuntimeTerminalStopPrepared(sessionStorage, project.id, { sessionId, runtimeId: selectedRuntime });
+        const original = { sessionId, runtimeId: selectedRuntime };
+        await prepareRuntimeTerminalStop(project.id, original, () => assertRuntimeTerminalStopPrepared(sessionStorage, project.id, original));
         await stopRuntimeTerminal(sessionStorage, project.id, { sessionId, runtimeId: selectedRuntime }, updateRuntimeStopPending,
           stopTerminalSession, () => loadWorkspace(project.id), refreshTerminalWorkspace, completeRuntimeTerminalStop);
         return { protocolVersion: "ynx-code-terminal-v1", stopped: sessionId };
       });
+      setPackageBusy(true);
+      setBottom("task");
       setTerminalActive(false);
       const localKey = workspaceKeyRef.current, base = JSON.parse(lastSynced.current || "null");
       if (!base) throw new Error("Save the workspace before installing packages.");
@@ -828,6 +830,7 @@ export function Workbench() {
       }
       setPackageSpec("");
     } catch (error) {
+      setBottom("task");
       setOutput((current) => `${current}\x1b[31m${error instanceof Error ? error.message : String(error)}\x1b[0m\n`);
     } finally {
       packageSequence.current = false;

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInThisContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
   const hooks = [], effects = []; let index = 0;
   const react = {
     useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
@@ -63,7 +63,7 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'error', 'wo
   if (trigger === 'reconnected-without-receipts') globalThis.localStorage.setItem('ynx-code-terminal:p:local', id);
   render(); await Promise.resolve(); let tree = render();
   const socket = FakeSocket.instance, terminal = FakeTerminal.instance;
-  const ready = { type: 'ready', sessionId: id, inputReceipts: true, inputSealSupported: trigger.startsWith('stop-seal'), sandbox: { kind: 'fixture' } };
+  const ready = { type: 'ready', sessionId: id, inputReceipts: true, inputSealSupported: trigger.startsWith('stop-seal') || trigger.startsWith('external-'), sandbox: { kind: 'fixture' } };
   socket.emit(ready); tree = render(); assert.equal(terminal.options.disableStdin, false);
   if (trigger === 'reconnected-without-receipts') {
     assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"legacyUnknown":true/);
@@ -71,7 +71,19 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'error', 'wo
     assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id); assert.equal(verified, 0); return;
   }
   terminal.input('first'); assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
-  if (trigger === 'stop' || trigger.startsWith('stop-seal')) {
+  if (trigger.startsWith('external-')) {
+    const registry = load(resolve(root, 'stop-registry.ts')), receipts = load(resolve(root, 'input-receipts.ts'));
+    const preparing = registry.prepareRuntimeTerminalStop('p', { sessionId: id }, () => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }));
+    assert.equal(socket.sent.at(-1).type, 'seal-input');
+    socket.emit({ type: 'input-accepted', inputId: 1 }); socket.emit({ type: 'input-sealed', sessionId: id, inputSeal: '10000000-0000-4000-8000-000000000001' });
+    await preparing;
+    assert.doesNotThrow(() => receipts.assertRuntimeTerminalStopPrepared(globalThis.sessionStorage, 'p', { sessionId: id }));
+    if (trigger.startsWith('external-stop')) {
+      const admission = load(resolve(root, 'admission.ts'));
+      const stop = admission.stopRuntimeTerminal(globalThis.sessionStorage, 'p', { sessionId: id }, () => {}, async original => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: original, inputSeal: trigger === 'external-stop' ? '10000000-0000-4000-8000-000000000001' : '20000000-0000-4000-8000-000000000001' }), async () => ({ revision: 2 }), async () => {}, (session, receipt) => { receipts.assertStoredTerminalInputSeal(globalThis.sessionStorage, 'ynx-code-terminal:p:local', session.sessionId, receipt); admission.completeSynchronizedRuntimeTerminal(globalThis.localStorage, 'p', session, props.completedSession); });
+      if (trigger === 'external-stop') await stop; else await assert.rejects(stop, /does not match/);
+    }
+  } else if (trigger === 'stop' || trigger.startsWith('stop-seal')) {
     find(tree, node => node.type === 'button' && node.props.children === 'Stop').props.onClick();
     if (trigger.startsWith('stop-seal')) {
       assert.equal(socket.sent.at(-1).type, 'seal-input');
@@ -84,10 +96,11 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'error', 'wo
   else socket.emit({ type: trigger, code: 'fixture', message: 'fixture failure' });
   assert.equal(terminal.options.disableStdin, true);
   socket.emit(ready); assert.equal(terminal.options.disableStdin, true);
+  if (trigger === 'external-stop') { assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), null); return; }
   if (trigger === 'exit-confirmed' || trigger === 'stop-sealed') { assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), null); assert.equal(verified, 1); return; }
   terminal.input('must not send');
   assert.equal(socket.sent.filter(value => value.type === 'input').length, 1);
   assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id);
   assert.equal(verified, 0);
-  if (trigger !== 'stop-seal-mismatch') assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
+  if (trigger !== 'stop-seal-mismatch' && !trigger.startsWith('external-')) assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"pending":\[1\]/);
 });
