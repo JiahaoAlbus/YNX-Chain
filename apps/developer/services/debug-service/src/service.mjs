@@ -227,11 +227,12 @@ export function createDebugService(options) {
       journal.begin(owner, projectId, sessionId);
       const compiled = await run(compileLaunch, 30_000);
       if (compiled.code !== 0) {
-        await rm(workspace, { recursive: true, force: true });
+        // The compiler's own exit does not prove that its descendants have
+        // stopped writing. Keep both workspace and original journal entry.
         throw Object.assign(
           fault("Debug build failed.", "debug_build_failed"),
           {
-            publicMessage: `Debug build failed:\n${compiled.output.slice(0, 32_000)}`,
+            publicMessage: `Debug build failed. The workspace is retained for recovery:\n${compiled.output.slice(0, 32_000)}`,
           },
         );
       }
