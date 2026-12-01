@@ -56,10 +56,12 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
               assertTerminalIdentity(localStorage, storageKey, resumeId);
               localStorage.setItem(storageKey, value.sessionId);
               const receiptKey = `${storageKey}:input:${value.sessionId}`;
-              const missingPriorReceipts = Boolean(resumeId) && sessionStorage.getItem(receiptKey) === null;
+              // A tab-local record may be a stale copy from before another
+              // attachment. It cannot prove the complete pre-reattach input history.
+              const priorHistoryUnconfirmed = Boolean(resumeId);
               const receipts = createInputReceiptStore(sessionStorage, receiptKey, value.sessionId);
               const initialReceipts = receipts.read();
-              receipts.write(missingPriorReceipts ? { ...initialReceipts, legacyUnknown: true } : initialReceipts, initialReceipts);
+              receipts.write(priorHistoryUnconfirmed ? { ...initialReceipts, legacyUnknown: true } : initialReceipts, initialReceipts);
               if (value.inputSealed === true) { suspendTerminalInput(channel, instance); setConnection(state.requireRecovery()); instance.writeln("Terminal input was sealed by the original connection. Recovery is retained."); return; }
               const pending = channel?.admit(value.inputReceipts === true, receipts, value.inputSealSupported === true) || 0;
               if (pending) instance.writeln("\r\nPrevious input has no handoff receipt. Inspect the session before entering it again.");

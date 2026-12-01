@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { runInThisContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-seal-unconfirmed', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
+for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-seal', 'external-seal-unconfirmed', 'external-stop', 'external-stop-mismatch', 'error', 'workspace-sync-conflict', 'exit', 'exit-synced', 'exit-confirmed', 'reconnected-without-receipts', 'reconnected-with-stale-clean-receipts']) test(`terminal panel blocks input after ${trigger} and ignores late ready`, async t => {
   const hooks = [], effects = []; let index = 0;
   const react = {
     useRef(initial) { const i = index++; return hooks[i] ||= { current: initial }; },
@@ -60,12 +60,13 @@ for (const trigger of ['stop', 'stop-sealed', 'stop-seal-mismatch', 'external-se
   function render() { index = 0; const tree = InteractiveTerminal(props); while (effects.length) effects.shift()(); return tree; }
   function find(node, predicate) { if (!node || typeof node !== 'object') return; if (predicate(node)) return node; for (const child of [node.props?.children].flat(Infinity)) { const found = find(child, predicate); if (found) return found; } }
   const id = '12345678-1234-1234-1234-123456789abc';
-  if (trigger === 'reconnected-without-receipts') globalThis.localStorage.setItem('ynx-code-terminal:p:local', id);
+  if (trigger.startsWith('reconnected-')) globalThis.localStorage.setItem('ynx-code-terminal:p:local', id);
+  if (trigger === 'reconnected-with-stale-clean-receipts') globalThis.sessionStorage.setItem(`ynx-code-terminal:p:local:input:${id}`, JSON.stringify({ version: 1, sessionId: id, nextInputId: 1, pending: [], legacyUnknown: false }));
   render(); await Promise.resolve(); let tree = render();
   const socket = FakeSocket.instance, terminal = FakeTerminal.instance;
   const ready = { type: 'ready', sessionId: id, inputReceipts: true, inputSealSupported: trigger.startsWith('stop-seal') || trigger.startsWith('external-'), sandbox: { kind: 'fixture' } };
   socket.emit(ready); tree = render(); assert.equal(terminal.options.disableStdin, false);
-  if (trigger === 'reconnected-without-receipts') {
+  if (trigger.startsWith('reconnected-')) {
     assert.match(globalThis.sessionStorage.getItem(`ynx-code-terminal:p:local:input:${id}`), /"legacyUnknown":true/);
     socket.emit({ type: 'workspace-synced', revision: 2 }); socket.emit({ type: 'exit' }); await new Promise(resolve => setImmediate(resolve));
     assert.equal(globalThis.localStorage.getItem('ynx-code-terminal:p:local'), id); assert.equal(verified, 0); return;
