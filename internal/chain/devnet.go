@@ -788,11 +788,52 @@ func (d *Devnet) BlockTransactionAtHash(hash string, index uint64) (Transaction,
 	return blockTransactionAt(block, index)
 }
 
+// LatestBlockTransactionFieldsAt returns the selected transaction without lot
+// flows or logs, for callers that only render scalar fields.
+func (d *Devnet) LatestBlockTransactionFieldsAt(index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return blockTransactionFieldsAt(d.blocks[len(d.blocks)-1], index)
+}
+
+// BlockTransactionFieldsAtHeight returns the selected transaction's scalar fields.
+func (d *Devnet) BlockTransactionFieldsAtHeight(height, index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if height >= uint64(len(d.blocks)) {
+		return Transaction{}, false
+	}
+	return blockTransactionFieldsAt(d.blocks[height], index)
+}
+
+// BlockTransactionFieldsAtHash returns the selected transaction's scalar fields.
+func (d *Devnet) BlockTransactionFieldsAtHash(hash string, index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	block, found := d.blockByHashLocked(hash)
+	if !found {
+		return Transaction{}, false
+	}
+	return blockTransactionFieldsAt(block, index)
+}
+
 func blockTransactionAt(block Block, index uint64) (Transaction, bool) {
+	tx, found := blockTransactionRow(block, index)
+	return cloneReadTransaction(tx), found
+}
+
+func blockTransactionFieldsAt(block Block, index uint64) (Transaction, bool) {
+	tx, found := blockTransactionRow(block, index)
+	return transactionScalarFields(tx), found
+}
+
+// blockTransactionRow returns a ledger-owned row and requires the caller to hold
+// the read lock and detach or omit mutable slices before returning.
+func blockTransactionRow(block Block, index uint64) (Transaction, bool) {
 	if index >= uint64(len(block.Transactions)) {
 		return Transaction{}, false
 	}
-	return cloneReadTransaction(block.Transactions[index]), true
+	return block.Transactions[index], true
 }
 
 func (d *Devnet) blockByHashLocked(hash string) (Block, bool) {
@@ -837,9 +878,13 @@ func (d *Devnet) TransactionFieldsWithIndex(hash string) (Transaction, uint64, b
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	tx, index, found := d.transactionWithIndexLocked(hash)
+	return transactionScalarFields(tx), index, found
+}
+
+func transactionScalarFields(tx Transaction) Transaction {
 	tx.LotFlows = nil
 	tx.Logs = nil
-	return tx, index, found
+	return tx
 }
 
 func (d *Devnet) transactionWithIndexLocked(hash string) (Transaction, uint64, bool) {

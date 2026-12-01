@@ -2274,15 +2274,15 @@ func (s *Server) evmTransactionByBlockIndex(method string, params []any) (any, e
 		if !isCanonicalData(identifier, 32) {
 			return nil, rpcInvalidParams(method + " requires a 32-byte block hash")
 		}
-		tx, found = s.devnet.BlockTransactionAtHash(identifier, index)
+		tx, found = s.devnet.BlockTransactionFieldsAtHash(identifier, index)
 	case identifier == "latest":
-		tx, found = s.devnet.LatestBlockTransactionAt(index)
+		tx, found = s.devnet.LatestBlockTransactionFieldsAt(index)
 	default:
 		height, selected, err := evmTransactionBlockHeight(method, identifier)
 		if err != nil || !selected {
 			return nil, err
 		}
-		tx, found = s.devnet.BlockTransactionAtHeight(height, index)
+		tx, found = s.devnet.BlockTransactionFieldsAtHeight(height, index)
 	}
 	if !found {
 		return nil, nil

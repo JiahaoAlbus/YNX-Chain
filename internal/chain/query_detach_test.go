@@ -436,6 +436,35 @@ func TestTransactionFieldsWithIndexMatchesFullLookup(t *testing.T) {
 	}
 }
 
+func TestIndexedTransactionFieldsMatchFullRows(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	for _, address := range []string{"ynx_index_alice", "ynx_index_bob"} {
+		if _, err := d.Faucet(address, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block := d.ProduceBlock()
+	for _, index := range []uint64{0, 1, 2, ^uint64(0)} {
+		want, wantFound := d.BlockTransactionAtHeight(block.Height, index)
+		if wantFound != (index < uint64(len(block.Transactions))) {
+			t.Fatalf("unexpected full row presence at index %d", index)
+		}
+		if wantFound && (len(want.LotFlows) == 0 || len(want.Logs) == 0) {
+			t.Fatalf("full row lost mutable details at index %d", index)
+		}
+		want.LotFlows, want.Logs = nil, nil
+		check := func(got Transaction, found bool) {
+			t.Helper()
+			if found != wantFound || !reflect.DeepEqual(got, want) {
+				t.Fatalf("indexed fields differ at %d: %+v, found %t", index, got, found)
+			}
+		}
+		check(d.LatestBlockTransactionFieldsAt(index))
+		check(d.BlockTransactionFieldsAtHeight(block.Height, index))
+		check(d.BlockTransactionFieldsAtHash(block.Hash, index))
+	}
+}
+
 func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
 	d := NewDevnet(DefaultNetworkConfig("devnet"))
 	const raw = "ab0102"
