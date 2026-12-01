@@ -76,7 +76,7 @@ class DraftRecoveryContribution {
     this.restoration=attempt;this.retryingRestoration=attempt;
     void attempt.then(status=>{
       if(status==='ready') {
-        for(const [uri,record] of this.tracked)if(record.document.dirty)this.checkpoint(uri,record);
+        for(const [uri,record] of this.tracked)if(record.document.dirty){clearTimeout(record.timer);record.timer=undefined;this.checkpoint(uri,record);}
         // Wait for work already queued against the original restoration to
         // settle before reconsidering each still-open independent model.
         const prior=this.serial;
