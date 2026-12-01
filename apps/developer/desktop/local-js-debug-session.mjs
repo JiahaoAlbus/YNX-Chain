@@ -7,6 +7,12 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { loadSealedDebugPty } from './local-debug-session.mjs';
+import { TextDecoder } from 'node:util';
+export function observeJsDebugRpcInput(stream,receive,fail){
+ const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});let failed=false;
+ const decode=(bytes,options)=>{if(failed)return;let text;try{text=decoder.decode(bytes,options);}catch(error){failed=true;fail(Error('Invalid UTF-8 in JavaScript debug RPC.',{cause:error}));return;}try{if(text)receive(text);}catch(error){failed=true;fail(error);}};
+ stream.on('data',bytes=>decode(bytes,{stream:true}));stream.once('end',()=>decode());
+}
 import { assertWorkspacePathIdentity } from './workspace-path-identity.mjs';
 const exec = promisify(execFile), MAX_FRAME = 1024 * 1024;
 export function createJsDebugRpcQueue(receive, isClosed, fail) {
@@ -214,7 +220,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     }).finally(()=>{preparing--;});
   }
   const server=createServer(socket=>{
-    connections.add(socket);socket.setEncoding('utf8');let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
+    connections.add(socket);let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
     const cleanup=()=>{connections.delete(socket);if(guard&&entry&&!entry.stopping)entry.guardianLost=true;if(entry)retire(entry).catch(warn);};socket.on('error',()=>{});socket.on('close',cleanup);
     const isClosed=()=>stopped||socket.destroyed||socket.writableEnded;
     const receive=async message=>{
@@ -307,9 +313,9 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         throw Error('Unsupported JavaScript debug request');
     };
     const enqueue=createJsDebugRpcQueue(receive,isClosed,error=>{reply({kind:'error',message:error.message});socket.end();});
-    socket.on('data',chunk=>{buffer+=chunk;if(Buffer.byteLength(buffer)>MAX_FRAME){socket.destroy();return;}
+    observeJsDebugRpcInput(socket,chunk=>{buffer+=chunk;if(Buffer.byteLength(buffer)>MAX_FRAME){socket.destroy();return;}
       for(let end;(end=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);enqueue(line);}
-    });
+    },error=>{reply({kind:'error',message:error.message});socket.end();});
   });
   await new Promise((ok,bad)=>{server.once('error',bad);server.listen(path,ok);});await chmod(path,0o600);
   return {path,credential,activeSessions:()=>launches.size,sessionStates:()=>[...launches.values()].map(entry=>({phase:entry.phase,pid:entry.child?.pid,closed:entry.closed,stopping:!!entry.stopping,targetExit:entry.targetExit})),async stop(){stopped=true;const results=await Promise.allSettled([...launches.values()].map(retire));for(const socket of connections)socket.destroy();await new Promise(ok=>server.close(ok));try{await unlink(path);}catch(error){if(error.code!=='ENOENT')throw error;}const errors=results.filter(x=>x.status==='rejected').map(x=>x.reason);if(errors.length)throw new AggregateError(errors,'JavaScript session cleanup failed');}};

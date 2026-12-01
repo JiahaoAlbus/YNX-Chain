@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -82,6 +82,15 @@ test('JavaScript debug socket rejects invalid input before any queued launch',as
  });server.listen(0,'127.0.0.1');await once(server,'listening');const socket=createConnection({host:'127.0.0.1',port:server.address().port});
  try{await once(socket,'connect');socket.end('{bad json\n{"op":"start"}\n');await once(socket,'close');assert.equal(failures,1);assert.equal(started,0);}
  finally{socket.destroy();await new Promise(resolve=>server.close(resolve));}
+});
+test('JavaScript debug socket preserves split UTF-8 and rejects corrupted paths', {timeout:3000}, async()=>{
+ const seen=[],errors=[];let received;const first=new Promise(resolve=>{received=resolve;});const server=createServer(socket=>{let buffer='';const enqueue=createJsDebugRpcQueue(message=>{seen.push(message);received();},()=>socket.destroyed||socket.writableEnded,error=>{errors.push(error);socket.end();});
+  observeJsDebugRpcInput(socket,text=>{buffer+=text;for(let at;(at=buffer.indexOf('\n'))>=0;){enqueue(buffer.slice(0,at));buffer=buffer.slice(at+1);}},error=>{errors.push(error);socket.end();});
+ });server.listen(0,'127.0.0.1');await once(server,'listening');const socket=createConnection({host:'127.0.0.1',port:server.address().port});
+ try{await once(socket,'connect');const valid=Buffer.from('{"path":"项目.js"}\n');for(const byte of valid)socket.write(Buffer.from([byte]));await first;
+  socket.write(Buffer.concat([Buffer.from('{"path":"'),Buffer.from([0xff]),Buffer.from('.js"}\n')]));await once(socket,'end');
+  assert.deepEqual(seen,[{path:'项目.js'}]);assert.equal(errors.length,1);assert.match(errors[0].message,/Invalid UTF-8/);
+ }finally{socket.destroy();await new Promise(resolve=>server.close(resolve));}
 });
 test('JavaScript debug connection loss retires pending preparation and prevents target launch',async()=>{
  let closed=false,release,retired=0;const original={id:'original'},pending=prepareConnectedJsLaunch(()=>closed,()=>new Promise(resolve=>release=()=>resolve(original)),async value=>{assert.equal(value,original);retired++;});
