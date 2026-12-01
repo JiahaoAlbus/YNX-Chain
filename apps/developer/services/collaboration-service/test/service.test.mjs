@@ -149,6 +149,25 @@ test("a write-ahead update identity survives a service reopen without implying d
   doc.destroy();
 });
 
+test("a prepared checkpoint survives a service reopen without claiming it ran", async t => {
+  const { base, collaborationFile, workspaceStore } = await fixture(t);
+  const created = await request(base, 'owner-a', '/runtime/collaboration/rooms', { projectId: 'shared-project' });
+  const operationId = randomUUID(), path = `/runtime/collaboration/rooms/${created.value.roomId}/checkpoint-preparations`;
+  assert.equal((await request(base, 'owner-a', path, { operationId })).response.status, 201);
+  const recovered = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers['x-owner'] || null });
+  const server = createServer((request, response) => recovered.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`, list = await request(origin, 'owner-a', path, undefined, 'GET');
+  assert.deepEqual(list.value.operations, [{ operationId, status: 'unknown' }]);
+  assert.equal((await request(origin, 'owner-a', `/runtime/collaboration/rooms/${created.value.roomId}/checkpoints/${operationId}`, undefined, 'GET')).value.status, 'unknown');
+  assert.equal(workspaceStore.get('owner-a', 'shared-project').revision, 1);
+  const peer = await connect(base, 'owner-a', created.value.roomId); t.after(() => peer.websocket.close()); await peer.inbox(value => value.type === 'ready');
+  peer.websocket.send(JSON.stringify({ type: 'checkpoint', operationId })); const checkpoint = await peer.inbox(value => value.type === 'checkpoint' || value.type === 'error'); assert.equal(checkpoint.type, 'checkpoint');
+  assert.equal((await request(origin, 'owner-a', path, undefined, 'GET')).value.operations.length, 1);
+  peer.websocket.send(JSON.stringify({ type: 'checkpoint-receipt', operationId })); const acknowledged = await peer.inbox(value => value.type === 'checkpoint-receipt-ack' || value.type === 'error'); assert.equal(acknowledged.type, 'checkpoint-receipt-ack');
+  assert.deepEqual((await request(origin, 'owner-a', path, undefined, 'GET')).value.operations, []);
+});
+
 test("a dispatched update cannot replace its original write-ahead digest", async t => {
   const { base } = await fixture(t), created = await request(base, 'owner-a', '/runtime/collaboration/rooms', { projectId: 'shared-project' });
   const peer = await connect(base, 'owner-a', created.value.roomId); t.after(() => peer.websocket.close());
@@ -209,7 +228,9 @@ test("a partially committed checkpoint is queryable without dispatching it again
   const peer = await connect(base, "owner-a", created.value.roomId); t.after(() => peer.websocket.close()); await peer.inbox(value => value.type === "ready");
   const injection = new DatabaseSync(collaborationFile);
   injection.exec("CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF revision ON collaboration_documents WHEN NEW.revision > OLD.revision BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END");
-  const operationId = randomUUID(); peer.websocket.send(JSON.stringify({ type: "checkpoint", operationId }));
+  const operationId = randomUUID(), preparations = `/runtime/collaboration/rooms/${created.value.roomId}/checkpoint-preparations`;
+  assert.equal((await request(base, "owner-a", preparations, { operationId })).response.status, 201);
+  peer.websocket.send(JSON.stringify({ type: "checkpoint", operationId }));
   const failure = await peer.inbox(value => value.type === "checkpoint" || value.type === "error"); assert.equal(failure.type, "error"); assert.equal(failure.code, "collaboration_storage_unconfirmed");
   assert.equal(workspaceStore.get("owner-a", "shared-project").revision, 2);
   const path = `/runtime/collaboration/rooms/${created.value.roomId}/checkpoints/${operationId}`;
@@ -222,6 +243,7 @@ test("a partially committed checkpoint is queryable without dispatching it again
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
   const origin = `http://127.0.0.1:${server.address().port}`, afterRestart = await request(origin, "owner-a", path, undefined, "GET");
   assert.equal(afterRestart.value.status, "workspace-confirmed-room-unknown");
+  assert.deepEqual((await request(origin, "owner-a", preparations, undefined, "GET")).value.operations, [{ operationId, status: "unknown" }]);
   const blocked = await connect(origin, "owner-a", created.value.roomId); t.after(() => blocked.websocket.close());
   const admission = await blocked.inbox(value => value.type === "ready" || value.type === "error"); assert.equal(admission.code, "collaboration_storage_unconfirmed");
   injection.exec("DROP TRIGGER fail_checkpoint");
@@ -229,6 +251,8 @@ test("a partially committed checkpoint is queryable without dispatching it again
   const completion = await request(origin, "owner-a", `${path}/recover`, {}, "POST");
   assert.equal(completion.response.status, 200); assert.equal(completion.value.status, "confirmed"); assert.equal(completion.value.revision, 2);
   assert.deepEqual(workspaceStore.get("owner-a", "shared-project"), before);
+  assert.equal((await request(origin, "owner-a", `${preparations}/${operationId}/acknowledge`, {}, "POST")).value.status, "acknowledged");
+  assert.deepEqual((await request(origin, "owner-a", preparations, undefined, "GET")).value.operations, []);
   const alreadyConfirmed = await request(origin, "owner-a", `${path}/recover`, {}, "POST");
   assert.equal(alreadyConfirmed.value.status, "confirmed"); assert.deepEqual(workspaceStore.get("owner-a", "shared-project"), before);
   const confirmed = await request(origin, "owner-a", path, undefined, "GET"); assert.equal(confirmed.value.status, "confirmed");

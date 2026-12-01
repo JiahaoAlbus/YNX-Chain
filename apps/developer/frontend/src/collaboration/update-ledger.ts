@@ -51,6 +51,7 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
       pending.shift(); bytes -= entry.update?.byteLength || 0; return true;
     },
     pause() { paused = true; },
+    invalidate() { paused = true; unreconciledProtocol = true; },
     beginCheckpoint(id: string): boolean {
       if (paused || pending.length || checkpointPending || !id) return false;
       checkpointPending = id; return true;
@@ -62,6 +63,10 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
     },
     hasCheckpoint() { return checkpointPending !== null; },
     checkpointId() { return checkpointPending; },
+    restoreCheckpoint(id: string): boolean {
+      if (checkpointPending || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) { paused = true; unreconciledProtocol = true; return false; }
+      checkpointPending = id; paused = true; return true;
+    },
     isPaused() { return paused; },
     pendingCount() { return pending.length; },
     pendingBytes() { return bytes; },

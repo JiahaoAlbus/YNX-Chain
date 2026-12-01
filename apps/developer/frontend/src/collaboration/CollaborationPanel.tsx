@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
 import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates, type CollaborationCheckpointReceipt, type CollaborationUpdateReceipt } from "./update-ledger";
 import { acknowledgeCollaborationUpdate, parseCollaborationUpdateIntents, prepareCollaborationUpdate } from "./update-intent";
+import { acknowledgeCollaborationCheckpoint, parseCheckpointPreparations, prepareCollaborationCheckpoint } from "./checkpoint-recovery";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
@@ -11,6 +12,7 @@ import {
   lookupCollaborationCheckpoint,
   lookupCollaborationUpdate,
   listCollaborationUpdateIntents,
+  listCollaborationCheckpointPreparations,
   recoverCollaborationCheckpoint,
   redeemCollaborationInvite,
   revokeCollaborationMember,
@@ -83,6 +85,7 @@ export function CollaborationPanel({
     checkpointRecoveryStarted = useRef(false),
     resumeAcknowledgementStarted = useRef(false),
     acknowledgedIntents = useRef(new Set<string>()),
+    acknowledgedCheckpoints = useRef(new Set<string>()),
     clientId = useRef<string | null>(null),
     remoteCallback = useRef(onRemoteFiles),
     checkpointCallback = useRef(onCheckpoint),
@@ -155,12 +158,19 @@ export function CollaborationPanel({
         setRole(access.role);
         setMembers(access.members || []);
         const originalIntents = parseCollaborationUpdateIntents(await listCollaborationUpdateIntents(roomId));
+        const originalCheckpoints = parseCheckpointPreparations(await listCollaborationCheckpointPreparations(roomId));
         if (disposed) return;
-        if (!originalIntents) { pauseSharing(); setError("Original collaboration updates could not be listed safely."); return; }
-        if (originalIntents.length) {
-          if (!updateLedger.current.isPaused()) updateLedger.current.restoreIntents(originalIntents);
-          setPendingUpdates(updateLedger.current.pendingCount()); pauseSharing();
-          setError("Original collaboration updates need confirmation before reconnecting."); return;
+        if (!originalIntents || !originalCheckpoints) { pauseSharing(); setError("Original collaboration operations could not be listed safely."); return; }
+        if (originalIntents.length || originalCheckpoints.length) {
+          if (!updateLedger.current.isPaused()) {
+            if (originalIntents.length) updateLedger.current.restoreIntents(originalIntents);
+            if (originalCheckpoints.length) updateLedger.current.restoreCheckpoint(originalCheckpoints[0]);
+          } else {
+            const known = new Set(updateLedger.current.snapshot().map(entry => entry.id));
+            if (originalIntents.some(entry => !known.has(entry.id)) || originalCheckpoints.some(id => id !== updateLedger.current.checkpointId())) updateLedger.current.invalidate();
+          }
+          setPendingUpdates(updateLedger.current.pendingCount()); setCheckpointPending(updateLedger.current.hasCheckpoint()); pauseSharing();
+          setError("Original collaboration operations need confirmation before reconnecting."); return;
         }
         const scheme = location.protocol === "https:" ? "wss" : "ws",
           ws = new WebSocket(
@@ -235,6 +245,7 @@ export function CollaborationPanel({
             if (!updateLedger.current.isPaused()) {
               if (value.clientId === clientId.current && updateLedger.current.hasCheckpoint()) {
                 if (!updateLedger.current.acknowledgeCheckpoint(value.operationId)) pauseSharing();
+                else if (socket.current?.readyState === WebSocket.OPEN) try { socket.current.send(JSON.stringify({ type: "checkpoint-receipt", operationId: value.operationId })); } catch { /* The server retains an unresolved preparation. */ }
                 setCheckpointPending(updateLedger.current.hasCheckpoint());
               }
               if (!updateLedger.current.isPaused()) { checkpointCallback.current(value.revision); setStatus(`checkpoint r${value.revision}`); }
@@ -381,12 +392,14 @@ export function CollaborationPanel({
       );
       setMessage("");
     },
-    checkpoint = () => {
+    checkpoint = async () => {
       if (conflict.current || socket.current?.readyState !== WebSocket.OPEN) return;
       try {
-        const operationId = crypto.randomUUID();
+        const operationId = crypto.randomUUID(), originalSocket = socket.current, originalRoom = roomId;
         if (!updateLedger.current.beginCheckpoint(operationId)) return;
-        setCheckpointPending(true); socket.current.send(JSON.stringify({ type: "checkpoint", operationId }));
+        setCheckpointPending(true); await prepareCollaborationCheckpoint(originalRoom, operationId);
+        if (roomIdRef.current !== originalRoom || updateLedger.current.isPaused() || socket.current !== originalSocket || originalSocket.readyState !== WebSocket.OPEN) { pauseSharing(); return; }
+        originalSocket.send(JSON.stringify({ type: "checkpoint", operationId }));
       } catch { pauseSharing(); }
     },
     inspectReceipts = async () => {
@@ -435,6 +448,10 @@ export function CollaborationPanel({
           if (!expected) throw new Error("Original update digest is unavailable.");
           await acknowledgeCollaborationUpdate(roomId, entry.id, expected);
           acknowledgedIntents.current.add(acknowledgedKey);
+        }
+        const checkpointId = updateLedger.current.checkpointId(), checkpointKey = `${roomId}:${checkpointId}`;
+        if (checkpointId && !acknowledgedCheckpoints.current.has(checkpointKey)) {
+          await acknowledgeCollaborationCheckpoint(roomId, checkpointId); acknowledgedCheckpoints.current.add(checkpointKey);
         }
       } catch (value) {
         setReceiptBusy(false); setError(value instanceof Error ? value.message : "Update acknowledgement remains unconfirmed."); return;
@@ -598,7 +615,7 @@ export function CollaborationPanel({
             </form>
           </div>
           {role && WRITERS.has(role) && (
-            <Button variant="default" onClick={checkpoint} disabled={Boolean(conflictFiles) || sharingUnconfirmed || pendingUpdates > 0 || checkpointPending}>
+            <Button variant="default" onClick={() => { void checkpoint(); }} disabled={Boolean(conflictFiles) || sharingUnconfirmed || pendingUpdates > 0 || checkpointPending}>
               Checkpoint shared changes
             </Button>
           )}

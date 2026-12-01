@@ -64,9 +64,12 @@ test('two real collaboration clients converge on concurrent incremental edits an
   for (const peer of [first, second]) Y.applyUpdate(peer.doc, Buffer.from((await peer.next(value => value.type === 'update')).update, 'base64'));
   assert.equal(readCollaborationFiles(first.doc)['src/main.ts'], 'abXcdeYf');
   assert.deepEqual(readCollaborationFiles(first.doc), readCollaborationFiles(second.doc));
-  const checkpointId = randomUUID(); assert.equal(first.ledger.beginCheckpoint(checkpointId), true); first.socket.send(JSON.stringify({ type: 'checkpoint', operationId: checkpointId }));
+  const checkpointId = randomUUID(); assert.equal(first.ledger.beginCheckpoint(checkpointId), true);
+  const preparedCheckpoint = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/checkpoint-preparations`, { method: 'POST', headers: { 'x-owner': 'owner-a', 'content-type': 'application/json' }, body: JSON.stringify({ operationId: checkpointId }) }); assert.equal(preparedCheckpoint.status, 201);
+  first.socket.send(JSON.stringify({ type: 'checkpoint', operationId: checkpointId }));
   const checkpoint = await first.next(value => value.type === 'checkpoint'); assert.equal(checkpoint.clientId, first.clientId);
   assert.equal(checkpoint.operationId, checkpointId); assert.equal(first.ledger.acknowledgeCheckpoint(checkpoint.operationId), true); assert.equal(first.ledger.hasCheckpoint(), false);
+  first.socket.send(JSON.stringify({ type: 'checkpoint-receipt', operationId: checkpointId })); assert.equal((await first.next(value => value.type === 'checkpoint-receipt-ack' || value.type === 'error')).type, 'checkpoint-receipt-ack');
   const checkpointReceipt = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/checkpoints/${checkpointId}`, { headers: { 'x-owner': 'owner-a' } });
   assert.equal(checkpointReceipt.status, 200); assert.equal(inspectCollaborationCheckpoint(checkpointId, await checkpointReceipt.json()).status, 'confirmed');
   assert.equal(workspaceStore.get('owner-a', 'project-a').files['src/main.ts'], 'abXcdeYf');

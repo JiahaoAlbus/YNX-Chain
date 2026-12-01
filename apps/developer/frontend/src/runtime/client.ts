@@ -1276,6 +1276,9 @@ export async function lookupCollaborationUpdate(roomId: string, operationId: str
 export async function listCollaborationUpdateIntents(roomId: string): Promise<unknown> {
   return collaborationFetch(`/runtime/collaboration/rooms/${encodeURIComponent(roomId)}/update-intents`);
 }
+export async function listCollaborationCheckpointPreparations(roomId: string): Promise<unknown> {
+  return collaborationFetch(`/runtime/collaboration/rooms/${encodeURIComponent(roomId)}/checkpoint-preparations`);
+}
 export async function lookupCollaborationCheckpoint(roomId: string, operationId: string): Promise<unknown> {
   return collaborationFetch(`/runtime/collaboration/rooms/${encodeURIComponent(roomId)}/checkpoints/${encodeURIComponent(operationId)}`);
 }

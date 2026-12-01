@@ -14,8 +14,10 @@ import * as intentApi from '../frontend/src/collaboration/update-intent.ts';
 // this is not a native GUI or a real multi-user session.
 test('component retains original receipt while reconnect fails, then resumes only after ready', async () => {
   const slots = [], queued = [], sockets = [], sentUpdates = []; let cursor = 0;
-  let allowPrepare, preparedSignal, acknowledgedSignal; const prepared = new Promise(resolve => { preparedSignal = resolve; }), acknowledged = new Promise(resolve => { acknowledgedSignal = resolve; });
+  let allowPrepare, preparedSignal, acknowledgedSignal, allowCheckpoint, checkpointPreparedSignal;
+  const prepared = new Promise(resolve => { preparedSignal = resolve; }), acknowledged = new Promise(resolve => { acknowledgedSignal = resolve; }), checkpointPrepared = new Promise(resolve => { checkpointPreparedSignal = resolve; });
   const intentApi = { prepareCollaborationUpdate: async () => { preparedSignal(); await new Promise(resolve => { allowPrepare = resolve; }); }, acknowledgeCollaborationUpdate: async () => { acknowledgedSignal(); }, parseCollaborationUpdateIntents: value => value.operations.map(item => ({ id: item.operationId, digest: item.updateSha256 })) };
+  const checkpointApi = { parseCheckpointPreparations: value => value.operations.map(item => item.operationId), prepareCollaborationCheckpoint: async () => { checkpointPreparedSignal(); await new Promise(resolve => { allowCheckpoint = resolve; }); } };
   const hooks = {
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial }; },
@@ -33,11 +35,12 @@ test('component retains original receipt while reconnect fails, then resumes onl
   const runtime = {
     runtimeHealth: async () => ({}), collaborationAccess: async () => ({ role: 'owner', members: [] }),
     listCollaborationUpdateIntents: async () => ({ operations: [], more: false, completeForLegacyOperations: false }),
+    listCollaborationCheckpointPreparations: async () => ({ operations: [], more: false, completeForLegacyOperations: false }),
     lookupCollaborationUpdate: async (_room, id) => { const value = sentUpdates.find(item => item.operationId === id); return { status: 'confirmed', operationId: id, updateSha256: createHash('sha256').update(Buffer.from(value.update, 'base64')).digest('hex') }; },
     lookupCollaborationCheckpoint: async () => ({ status: 'unknown' }),
   };
   const jsx = (type, props) => ({ type, props: props || {} });
-  const modules = { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' }, yjs: Y, './document': documentApi, './update-ledger': ledgerApi, './update-intent': intentApi, '../components/ui/button': { Button: 'button' }, '../runtime/client': runtime };
+  const modules = { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' }, yjs: Y, './document': documentApi, './update-ledger': ledgerApi, './update-intent': intentApi, './checkpoint-recovery': checkpointApi, '../components/ui/button': { Button: 'button' }, '../runtime/client': runtime };
   const path = fileURLToPath(new URL('../frontend/src/collaboration/CollaborationPanel.tsx', import.meta.url));
   const code = transformSync(readFileSync(path, 'utf8'), { loader: 'tsx', format: 'cjs', target: 'node22', jsx: 'automatic' }).code, module = { exports: {} };
   const storage = new Map([['ynx-code-room:project', 'room']]);
@@ -61,6 +64,11 @@ test('component retains original receipt while reconnect fails, then resumes onl
   assert.equal(files['a.txt'], 'edit'); assert.ok(findButton('Resume when files match')); assert.equal(sentUpdates.length, 1);
   files = { 'a.txt': 'server' }; render(); findButton('Resume when files match').props.onClick(); render();
   assert.equal(findButton('Reconnect after confirmation'), undefined); assert.equal(sentUpdates.length, 1);
+  findButton('Checkpoint shared changes').props.onClick(); await checkpointPrepared;
+  assert.equal(sockets[2].sent.some(value => value.type === 'checkpoint'), false); allowCheckpoint(); await tick();
+  const checkpoint = sockets[2].sent.find(value => value.type === 'checkpoint'); assert.ok(checkpoint);
+  sockets[2].message({ type: 'checkpoint', clientId: 'third', operationId: checkpoint.operationId, revision: 2 });
+  assert.equal(sockets[2].sent.some(value => value.type === 'checkpoint-receipt' && value.operationId === checkpoint.operationId), true);
   for (const slot of slots) slot?.cleanup?.();
 });
 
@@ -72,8 +80,9 @@ test('reopened component stops before connecting when the server retains an orig
   useEffect(effect, deps) { const i = cursor++, old = slots[i]; if (!old || !deps || deps.some((value, index) => !Object.is(value, old.deps?.[index]))) queued.push(() => { old?.cleanup?.(); slots[i] = { deps, cleanup: effect() }; }); },
  };
  const id = '12345678-1234-4234-8234-123456789abc', digest = 'a'.repeat(64);
- const runtime = { runtimeHealth: async () => ({}), collaborationAccess: async () => ({ role: 'owner', members: [] }), listCollaborationUpdateIntents: async () => ({ operations: [{ operationId: id, updateSha256: digest, status: 'unknown' }], more: false, completeForLegacyOperations: false }) };
- const jsx = (type, props) => ({ type, props: props || {} }), modules = { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' }, yjs: Y, './document': documentApi, './update-ledger': ledgerApi, './update-intent': intentApi, '../components/ui/button': { Button: 'button' }, '../runtime/client': runtime };
+ const checkpointId = 'abcdefab-1234-4234-8234-123456789abc';
+ const runtime = { runtimeHealth: async () => ({}), collaborationAccess: async () => ({ role: 'owner', members: [] }), listCollaborationUpdateIntents: async () => ({ operations: [{ operationId: id, updateSha256: digest, status: 'unknown' }], more: false, completeForLegacyOperations: false }), listCollaborationCheckpointPreparations: async () => ({ operations: [{ operationId: checkpointId, status: 'unknown' }], more: false, completeForLegacyOperations: false }) };
+ const jsx = (type, props) => ({ type, props: props || {} }), modules = { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' }, yjs: Y, './document': documentApi, './update-ledger': ledgerApi, './update-intent': intentApi, './checkpoint-recovery': { parseCheckpointPreparations: value => value.operations.map(item => item.operationId) }, '../components/ui/button': { Button: 'button' }, '../runtime/client': runtime };
  const path = fileURLToPath(new URL('../frontend/src/collaboration/CollaborationPanel.tsx', import.meta.url)), code = transformSync(readFileSync(path, 'utf8'), { loader: 'tsx', format: 'cjs', target: 'node22', jsx: 'automatic' }).code, module = { exports: {} };
  class Socket { static OPEN = 1; constructor() { sockets++; } }
  const localStorage = { getItem: () => 'room', setItem() {}, removeItem() {} };
@@ -82,5 +91,6 @@ test('reopened component stops before connecting when the server retains an orig
  render(); await new Promise(resolve => setImmediate(resolve)); render();
  const nodes = [], walk = node => { if (!node || typeof node !== 'object') return; nodes.push(node); for (const child of [node.props?.children].flat(Infinity)) walk(child); }; walk(tree);
  assert.equal(sockets, 0); assert.ok(nodes.some(node => node.type === 'button' && node.props?.children === 'Check confirmations'));
+ assert.ok(nodes.some(node => node.props?.children === 'The checkpoint remains unconfirmed.'));
  assert.ok(nodes.some(node => node.props?.role === 'alert')); for (const slot of slots) slot?.cleanup?.();
 });
