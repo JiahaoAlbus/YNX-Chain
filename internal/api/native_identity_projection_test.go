@@ -1,6 +1,7 @@
 package api
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -34,6 +35,26 @@ func TestNativeIdentityProjectionPreservesAccountsAndSeparatesSystems(t *testing
 	}
 	if nativeEVMRecipient("") != nil {
 		t.Fatal("empty recipient must remain null")
+	}
+}
+
+func TestNativeTransactionIdentityMetadataMatchesOriginal(t *testing.T) {
+	address := "0x1234567890123456789012345678901234567890"
+	alias, err := accountaddress.Encode(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tx := range []chain.Transaction{
+		{From: "ynx_faucet", To: alias},
+		{From: alias, To: "ynx_rewards"},
+		{From: strings.ToUpper(address)},
+		{},
+	} {
+		got := evmTx(tx)
+		if got["from"] != nativeEVMIdentity(tx.From) || got["to"] != nativeEVMRecipient(tx.To) ||
+			!reflect.DeepEqual(got["ynxNativeTransaction"], nativeTransactionProjection(tx)) {
+			t.Errorf("unexpected projection for %q to %q: %+v", tx.From, tx.To, got)
+		}
 	}
 }
 

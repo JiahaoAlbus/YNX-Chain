@@ -2363,7 +2363,15 @@ func evmBlockProjection(block chain.Block, transactions any, gasUsed, gasLimit s
 	}
 }
 func evmTx(tx chain.Transaction) map[string]any {
-	result := map[string]any{"hash": tx.Hash, "from": nativeEVMIdentity(tx.From), "to": nativeEVMRecipient(tx.To), "ynxNativeTransaction": nativeTransactionProjection(tx), "value": hexQuantity(uint64(tx.Amount)), "nonce": hexQuantity(tx.Nonce), "gas": "0x5208", "gasPrice": "0x1", "input": "0x"}
+	from, fromSystem := projectNativeEVMIdentity(tx.From)
+	var to any
+	var toSystem bool
+	if tx.To != "" {
+		var recipient string
+		recipient, toSystem = projectNativeEVMIdentity(tx.To)
+		to = recipient
+	}
+	result := map[string]any{"hash": tx.Hash, "from": from, "to": to, "ynxNativeTransaction": nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem), "value": hexQuantity(uint64(tx.Amount)), "nonce": hexQuantity(tx.Nonce), "gas": "0x5208", "gasPrice": "0x1", "input": "0x"}
 	if tx.BlockNum == 0 || tx.BlockHash == "" {
 		result["blockHash"] = nil
 		result["blockNumber"] = nil
