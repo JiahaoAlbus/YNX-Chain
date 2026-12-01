@@ -33,6 +33,19 @@ test('stopping or recovery suspends input and prevents late admission', () => {
   assert.deepEqual(frames.map(value => value.data), ['once']);
 });
 
+test('input seal blocks new frames and requires the original session identity', async () => {
+  const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) };
+  const channel = createTerminalChannel(socket), session = '00000000-0000-4000-8000-000000000001', token = '10000000-0000-4000-8000-000000000001';
+  channel.admit(true, undefined, true); channel.input('before');
+  const sealing = channel.seal(session);
+  assert.equal(channel.input('after'), false); assert.deepEqual(frames.map(value => value.type), ['input', 'seal-input']);
+  assert.equal(channel.accepted(1), true); assert.equal(channel.sealed(session, token), true);
+  assert.equal(await sealing, token); assert.doesNotThrow(() => assertTerminalInputHandoff(channel));
+  const other = createTerminalChannel(socket); other.admit(true, undefined, true);
+  const invalid = other.seal(session); assert.equal(other.sealed('different', token), false);
+  await assert.rejects(invalid, /identity is invalid/);
+});
+
 test('independent stop requires an existing clean receipt record for the original session', () => {
   const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const key = 'ynx-code-terminal:project:local', session = '00000000-0000-4000-8000-000000000001';
@@ -260,16 +273,20 @@ test('a delayed real WebSocket terminal receives input only after ready', { time
   const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
   socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
   const channel = createTerminalChannel(socket);
-  socket.on('message', raw => { const value = JSON.parse(String(raw)); if (value.type === 'input-accepted') channel.accepted(value.inputId); });
+  socket.on('message', raw => { const value = JSON.parse(String(raw)); if (value.type === 'input-accepted') channel.accepted(value.inputId); if (value.type === 'input-sealed') channel.sealed(value.sessionId, value.inputSeal); });
   const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal response timed out'); };
   try {
     await until(() => started === 1 && socket.readyState === WebSocket.OPEN);
     assert.equal(channel.input('EARLY\n'), false); assert.equal(channel.resize(120, 35), false);
     proceed(); await until(() => frames.some(frame => frame.type === 'ready'));
-    channel.admit(); assert.equal(channel.resize(5, 3), true); assert.equal(channel.resize(900, 500), true); assert.equal(channel.resize(120, 35), true); assert.equal(channel.input('AFTER\n'), true);
+    const ready = frames.find(frame => frame.type === 'ready');
+    assert.equal(ready.inputSealSupported, true);
+    channel.admit(true, undefined, true); assert.equal(channel.resize(5, 3), true); assert.equal(channel.resize(900, 500), true); assert.equal(channel.resize(120, 35), true); assert.equal(channel.input('AFTER\n'), true);
     await until(() => frames.some(frame => frame.type === 'output' && frame.data.includes('INPUT:AFTER')));
     assert.equal(frames.some(frame => frame.type === 'output' && frame.data.includes('EARLY')), false);
     assert.equal(frames.some(frame => frame.code === 'invalid_terminal_message'), false);
+    const seal = await channel.seal(ready.sessionId);
+    assert.match(seal, /^[0-9a-f-]{36}$/); assert.equal(channel.input('AFTER-SEAL\n'), false); assert.doesNotThrow(() => assertTerminalInputHandoff(channel));
     socket.send(JSON.stringify({ type: 'close' })); await until(() => frames.some(frame => frame.type === 'exit'));
     assert.ok(frames.some(frame => frame.type === 'workspace-synced'));
   } finally {

@@ -33,6 +33,8 @@ export function assertTerminalInputHandoff(channel: { detach(): number } | undef
 export function createTerminalChannel(socket: TerminalSocket) {
   let ready = false;
   let receiptSupport = false, unconfirmedLegacyInput = false;
+  let sealSupport = false, sealToken: string | undefined;
+  let sealWait: { sessionId: string; resolve: (token: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
   let nextInputId = 1;
   const pendingInputs = new Set<number>();
   let receiptStore: InputReceiptStore | undefined, receiptState: InputReceiptState | undefined;
@@ -59,17 +61,34 @@ export function createTerminalChannel(socket: TerminalSocket) {
     return true;
   };
   return {
-    admit: (supportsReceipts = false, store?: InputReceiptStore) => {
+    admit: (supportsReceipts = false, store?: InputReceiptStore, supportsSeal = false) => {
       const saved = store?.read();
       receiptStore = store; receiptState = saved;
       if (saved) {
         nextInputId = saved.nextInputId; unconfirmedLegacyInput = saved.legacyUnknown;
         pendingInputs.clear(); for (const id of saved.pending) pendingInputs.add(id);
       }
-      receiptSupport = supportsReceipts; ready = true;
+      receiptSupport = supportsReceipts; sealSupport = supportsSeal; ready = true;
       return pendingInputs.size + Number(unconfirmedLegacyInput);
     },
-    detach: () => { ready = false; return pendingInputs.size + Number(unconfirmedLegacyInput); },
+    detach: () => { ready = false; if (sealWait) { clearTimeout(sealWait.timer); sealWait.reject(new Error('Terminal input seal is unconfirmed.')); sealWait = undefined; } return pendingInputs.size + Number(unconfirmedLegacyInput); },
+    supportsSeal: () => sealSupport,
+    seal: (sessionId: string): Promise<string> => {
+      if (sealToken) return Promise.resolve(sealToken);
+      if (!sealSupport || !ready || socket.readyState !== 1 || sealWait) return Promise.reject(new Error('Terminal input seal is unavailable.'));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { sealWait = undefined; reject(new Error('Terminal input seal is unconfirmed.')); }, 15000);
+        sealWait = { sessionId, resolve, reject, timer };
+        try { socket.send(JSON.stringify({ type: 'seal-input' })); ready = false; }
+        catch { clearTimeout(timer); sealWait = undefined; ready = false; reject(new Error('Terminal input seal is unconfirmed.')); }
+      });
+    },
+    sealed: (sessionId: unknown, token: unknown) => {
+      if (!sealWait) return false;
+      const waiting = sealWait; sealWait = undefined; clearTimeout(waiting.timer);
+      if (sessionId !== waiting.sessionId || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) { waiting.reject(new Error('Terminal input seal identity is invalid.')); return false; }
+      sealToken = token; waiting.resolve(token); return true;
+    },
     accepted: (inputId: number) => {
       if (!pendingInputs.has(inputId)) return false;
       persist(nextInputId, [...pendingInputs].filter(id => id !== inputId), unconfirmedLegacyInput);

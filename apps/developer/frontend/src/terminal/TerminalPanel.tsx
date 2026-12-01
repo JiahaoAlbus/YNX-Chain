@@ -59,7 +59,8 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
               const receipts = createInputReceiptStore(sessionStorage, receiptKey, value.sessionId);
               const initialReceipts = receipts.read();
               receipts.write(missingPriorReceipts ? { ...initialReceipts, legacyUnknown: true } : initialReceipts, initialReceipts);
-              const pending = channel?.admit(value.inputReceipts === true, receipts) || 0;
+              if (value.inputSealed === true) { suspendTerminalInput(channel, instance); setConnection(state.requireRecovery()); instance.writeln("Terminal input was sealed by the original connection. Recovery is retained."); return; }
+              const pending = channel?.admit(value.inputReceipts === true, receipts, value.inputSealSupported === true) || 0;
               if (pending) instance.writeln("\r\nPrevious input has no handoff receipt. Inspect the session before entering it again.");
               instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`);
             } catch { channel?.detach(); instance.options.disableStdin = true; setConnection(state.requireRecovery()); instance.writeln("Terminal input recovery is unavailable. The original session remains open; inspect it before retrying."); }
@@ -67,6 +68,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
           else if (value.type === "input-accepted" && Number.isSafeInteger(value.inputId)) {
             try { channel?.accepted(value.inputId); } catch { channel?.detach(); instance.options.disableStdin = true; setConnection(state.requireRecovery()); instance.writeln("Terminal input receipt could not be retained. Inspect the original session before retrying."); }
           }
+          else if (value.type === "input-sealed") { if (!channel?.sealed(value.sessionId, value.inputSeal)) { suspendTerminalInput(channel, instance); setConnection(state.requireRecovery()); instance.writeln("Terminal input seal could not be verified."); } }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { suspendTerminalInput(channel, instance); recordTerminalSyncEvent(synchronization, value); setConnection(state.requireRecovery()); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
           else if (value.type === "exit") { suspendTerminalInput(channel, instance); exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); assertTerminalInputHandoff(channel); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); onVerifiedStopped(sessionId, runtimeId); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
@@ -90,14 +92,23 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
   const stop = async () => {
     const state = connectionState.current;
     const transition = state.beginStop(); if (!transition) return;
-    suspendTerminalInput(liveChannel.current, terminal.current);
+    if (terminal.current) terminal.current.options.disableStdin = true;
     const id = connectedIdentity.current;
     if (!id) { setConnection(state.stopFailed()); terminal.current?.writeln("No admitted session identity. Retry workspace admission or use Remote Explorer."); return; }
     try { assertTerminalIdentity(localStorage, storageKey, id); }
     catch { setConnection(state.stopFailed()); terminal.current?.writeln("Terminal session identity changed or is unavailable. Recovery is retained."); return; }
     setConnection(transition);
     try {
-      await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => { assertTerminalInputHandoff(liveChannel.current); forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
+      const channel = liveChannel.current;
+      const seal = channel?.supportsSeal() ? await channel.seal(id) : undefined;
+      if (connectionState.current !== state || liveChannel.current !== channel) throw new Error("The terminal connection changed; original recovery is retained.");
+      assertTerminalIdentity(localStorage, storageKey, id);
+      if (!seal) suspendTerminalInput(channel, terminal.current);
+      await stopAndSynchronizeTerminal(id, async original => {
+        const receipt = await stopTerminalSession(original);
+        if (seal && (!receipt || typeof receipt !== "object" || receipt.inputSeal !== seal)) throw new Error("The original terminal input seal is unconfirmed.");
+        return receipt;
+      }, () => loadWorkspace(projectId), onWorkspaceSync, original => { if (!seal) throw new Error("The original terminal input seal is unavailable; recovery is retained."); if (connectionState.current !== state || liveChannel.current !== channel) throw new Error("The terminal connection changed; original recovery is retained."); assertTerminalInputHandoff(channel); forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
       if (connectionState.current !== state) return;
       setConnection(state.completed()); onActive(false);
       terminal.current?.writeln("\r\nTerminal stopped and synchronized.");

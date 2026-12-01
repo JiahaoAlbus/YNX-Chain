@@ -282,6 +282,7 @@ export function createTerminalService(options) {
       sessionId: state.sessionId,
       reconnected,
       inputReceipts: true,
+      inputSealSupported: true,
       inputSealed: Boolean(state.inputSeal),
       cwd: "/workspace",
       sandbox: state.remote?.launch.sandbox || {
