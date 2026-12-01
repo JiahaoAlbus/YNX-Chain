@@ -44,6 +44,40 @@ test('debug protocol preserves split Unicode and rejects corrupted UTF-8 without
  assert.throws(()=>decode(Buffer.concat([Buffer.from(`Content-Length: ${invalid.length}\r\n\r\n`),invalid])),/UTF-8/i);
  assert.deepEqual(received,[{value:'调试🙂'}]);
 });
+test('debug protocol reports an incomplete final frame without publishing it', () => {
+ const received = [], decode = dapDecoder(message => received.push(message));
+ const first = Buffer.from('{"value":"完成"}'), incomplete = Buffer.from('{"value":"未完成"}');
+ decode(Buffer.concat([Buffer.from(`Content-Length: ${first.length}\r\n\r\n`), first,
+   Buffer.from(`Content-Length: ${incomplete.length}\r\n\r\n`), incomplete.subarray(0, incomplete.length - 2)]));
+ assert.throws(() => decode.finish(), /incomplete/i);
+ assert.deepEqual(received, [{ value: '完成' }]);
+ const headerOnly = dapDecoder(() => assert.fail('partial header must not be published'));
+ headerOnly(Buffer.from('Content-Length: 4\r\n'));
+ assert.throws(() => headerOnly.finish(), /incomplete/i);
+ const complete = dapDecoder(() => {}); complete(Buffer.from('Content-Length: 2\r\n\r\n{}'));
+ assert.doesNotThrow(() => complete.finish());
+});
+test('adapter output stream reports truncation and its original read failure', async () => {
+ const stream = new PassThrough(), failures = [], messages = [];
+ supervisor.observeDebugAdapterOutput(stream, dapDecoder(message => messages.push(message)), error => failures.push(error));
+ const ended = once(stream, 'end');
+ stream.end('Content-Length: 8\r\n\r\n{}');
+ await ended;
+ assert.equal(failures.length, 1); assert.match(failures[0].message, /incomplete/i); assert.deepEqual(messages, []);
+ const broken = new PassThrough(), original = Error('original stdout read failure'), observed = [];
+ supervisor.observeDebugAdapterOutput(broken, dapDecoder(() => {}), error => observed.push(error));
+ const closed = new Promise(resolve => broken.once('close', resolve)); broken.destroy(original); await closed;
+ assert.equal(observed[0], original);
+});
+test('an adapter output failure during explicit stop takes precedence over stop success', async () => {
+ let release, failed = false, closed = false; const messages = [];
+ const stop = new Promise(resolve => { release = resolve; });
+ const finishing = supervisor.finishExplicitPythonDebugStop(() => stop, () => !failed, message => messages.push(message), () => { closed = true; });
+ const stream = new PassThrough(), ended = once(stream, 'end');
+ supervisor.observeDebugAdapterOutput(stream, dapDecoder(() => {}), () => { failed = true; });
+ stream.end('Content-Length: 8\r\n\r\n{}'); await ended; release(); await finishing;
+ assert.equal(failed, true); assert.deepEqual(messages, []); assert.equal(closed, false);
+});
 test('a closed adapter input reports the real pipe failure without crashing the host', {timeout:3000},async()=>{
  const child=spawn('/bin/sh',['-c','exec 0<&-; printf ready; exec sleep 2'],{stdio:['pipe','pipe','ignore']});
  const closed=once(child,'close');

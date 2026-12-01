@@ -17,6 +17,11 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // A pipe may fail asynchronously after write() returns. Keep the original
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
+export function observeDebugAdapterOutput(stream, decode, fail) {
+  stream.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
+  stream.once('end', () => { try { decode.finish(); } catch (error) { fail(error); } });
+  stream.on('error', fail);
+}
 export function forwardDebugAdapterStderr(stream, send, fail = () => {}) {
   stream.setEncoding('utf8');
   stream.on('data', data => send({ kind: 'stderr', data }));
@@ -59,6 +64,10 @@ export async function finishPythonDebugFailure(error, stop, send, close) {
   try { if (stop) await stop(); }
   catch (cleanup) { message += '; debug cleanup is unconfirmed: ' + debugFailureMessage(cleanup, 'original cleanup outcome is unconfirmed'); }
   try { send({ kind: 'error', message }); } finally { close(); }
+}
+export async function finishExplicitPythonDebugStop(stop, shouldSend, send, close) {
+  await stop();
+  if (shouldSend()) { send({ kind: 'stop-result' }); close(); }
 }
 // A terminal exit can race already queued UI input/resize messages. Validate
 // their framing, but do not touch a PTY whose original exit is confirmed.
@@ -226,7 +235,7 @@ export function debugSessionPolicy(base, ports, bootstrap) {
 }
 export function dapDecoder(receive) {
   let buffer = Buffer.alloc(0); const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  return data => {
+  const decode = data => {
     buffer = Buffer.concat([buffer, data]);
     while (buffer.length) {
       const end = buffer.indexOf('\r\n\r\n');
@@ -250,6 +259,8 @@ export function dapDecoder(receive) {
       buffer = buffer.subarray(end + 4 + size); receive(message);
     }
   };
+  decode.finish = () => { if (buffer.length) throw Error('Incomplete debug adapter message at end of stream.'); };
+  return decode;
 }
 const encodeDap = message => { const body = JSON.stringify(message); return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`; };
 async function closeDebugEndpointServers(servers) {
@@ -403,11 +414,11 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           }
           send({ kind: 'dap', message });
         });
-        child.stdout.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
+        observeDebugAdapterOutput(child.stdout, decode, fail);
         forwardDebugAdapterStderr(child.stderr, send, fail);
         child.once('close', (code, signal) => { if (!terminated && Number.isSafeInteger(child?.pid) && child.pid > 0) adapterLost = true; if (!explicitStop && !failed) void finishPythonDebugAdapter(code, signal, stop, send, () => socket.end(), () => !failed).catch(reportCleanup); });
         session.receive = async message => {
-          if (message.op === 'stop') { explicitStop = true; await stop(); send({ kind: 'stop-result' }); socket.end(); return; }
+          if (message.op === 'stop') { explicitStop = true; await finishExplicitPythonDebugStop(stop, () => !failed, send, () => socket.end()); return; }
           if (stopRequested) return;
           if (terminated) throw Error('Debug session has ended');
           if (message.op === 'dap') {
