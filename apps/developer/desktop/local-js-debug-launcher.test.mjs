@@ -177,6 +177,16 @@ test('guardian reports disconnect before the original output fence is published'
  try{for(let i=0;i<100;i++){try{await readFile(pending);break;}catch(error){if(error.code!=='ENOENT')throw error;await new Promise(resolve=>setTimeout(resolve,10));}}await readFile(pending);[...sockets][0].end();assert.deepEqual(await done,{code:1,signal:null});}
  finally{for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
 });
+test('guardian distinguishes accepted results from a lost receipt',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),launchId='6b059717-80f9-4d94-83e7-af6cd017a063';
+ try{for(const accepted of [true,false,'wrong']){
+  const socketPath=join(root,`${accepted}.sock`),sockets=new Set();let offered;
+  const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));let pending='';socket.on('data',data=>{pending+=data;for(let end;(end=pending.indexOf('\n'))>=0;){const value=JSON.parse(pending.slice(0,end));pending=pending.slice(end+1);if(value.op==='guard'){offered=value.resultReceiptVersion;socket.write(JSON.stringify({kind:'target',executable:process.execPath,args:['-e','process.exit(0)'],cwd:root,env:{PATH:'/usr/bin:/bin'},resultReceiptVersion:1})+'\n');}else if(value.op==='target-exit'){if(accepted)socket.end(JSON.stringify({kind:'result-received',launchId:accepted==='wrong'?'ffffffff-ffff-4fff-8fff-ffffffffffff':launchId})+'\n');else socket.end();}}});});
+  await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});const guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:launchId},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',(code,signal)=>resolve({code,signal})));
+  try{assert.deepEqual(await done,{code:accepted===true?0:1,signal:null});assert.equal(offered,1);}
+  finally{for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));}
+ }}finally{await rm(root,{recursive:true,force:true});}
+});
 test('guardian preserves Unicode arguments in a fragmented target response',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'unicode.sock'),marker=join(root,'result'),sockets=new Set();let guardian;
  const target=`require('node:fs').writeFileSync(${JSON.stringify(marker)},process.argv[1])`,frame=Buffer.from(JSON.stringify({kind:'target',executable:process.execPath,args:['-e',target,'调试🙂'],cwd:root,env:{PATH:'/usr/bin:/bin'}})+'\n');

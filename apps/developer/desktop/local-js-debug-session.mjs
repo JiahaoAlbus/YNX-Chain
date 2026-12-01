@@ -33,6 +33,14 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
+export async function acknowledgeJsDebugResult(entry,socket) {
+  entry.resultReceiptPending=true;
+  await new Promise((resolve,reject)=>{
+    if(socket.destroyed||socket.writableEnded)return reject(Error('Original JavaScript result receipt was lost'));
+    socket.write(JSON.stringify({kind:'result-received',launchId:entry.id})+'\n',error=>error?reject(error):resolve());
+  });
+  entry.resultReceiptPending=false;
+}
 // Shutdown must observe requests already in flight. A timeout
 // is unconfirmed cleanup, not evidence that the operation stopped.
 export function createJsPreparationTracker() {
@@ -260,12 +268,13 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.credential!==credential||message.projectId!==context.id||stopped)throw Error('JavaScript debug project admission was refused');
           if(message.op==='guard'){
             entry=launches.get(message.launchId);if(!entry||entry.phase!=='running'||entry.guard||entry.child?.pid!==message.pid)throw Error('JavaScript guardian binding was refused');entry.guard=socket;guard=true;
+            if(message.resultReceiptVersion!==undefined&&message.resultReceiptVersion!==1)throw Error('Unsupported JavaScript result receipt');entry.resultReceipt=message.resultReceiptVersion===1;
             let outputFence;
             if(message.outputFenceVersion===1&&entry.consoleMode==='internalConsole'){
               outputFence=randomBytes(32).toString('hex');entry.outputFlow=createJsDebugOutputFlow(entry,entry.launchSocket);
-              entry.outputFence=createJsDebugOutputFence(outputFence,(stream,bytes)=>entry.outputFlow.write(stream,bytes),()=>{if(entry.targetExit){entry.outputFlow.releaseAfterFence();void retire(entry).catch(warn);}});
+              entry.outputFence=createJsDebugOutputFence(outputFence,(stream,bytes)=>entry.outputFlow.write(stream,bytes),()=>{if(entry.targetExit&&!entry.resultReceiptPending){entry.outputFlow.releaseAfterFence();void retire(entry).catch(warn);}});
             }
-            reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{})});return;
+            reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{}),...(entry.resultReceipt?{resultReceiptVersion:1}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
           if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
@@ -332,6 +341,9 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
           if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
           entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
+          // This receipt confirms only that this live supervisor accepted the
+          // original result; it is not a durable completion record.
+          if(entry.resultReceipt)await acknowledgeJsDebugResult(entry,socket);
           if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
           if(!entry.outputFence||entry.outputFence.complete()||message.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
         }

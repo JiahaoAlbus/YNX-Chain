@@ -5,13 +5,13 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createServer,createConnection} from 'node:net';
 import {once} from 'node:events';
 import {EventEmitter} from 'node:events';
-import {PassThrough} from 'node:stream';
+import {PassThrough,Writable} from 'node:stream';
 import {registerHooks} from 'node:module';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,acknowledgeJsDebugResult,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -96,6 +96,13 @@ test('JavaScript debug connection loss retires pending preparation and prevents 
  let closed=false,release,retired=0;const original={id:'original'},pending=prepareConnectedJsLaunch(()=>closed,()=>new Promise(resolve=>release=()=>resolve(original)),async value=>{assert.equal(value,original);retired++;});
  closed=true;release();assert.equal(await pending,undefined);assert.equal(retired,1);assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{}),/closed before target launch/);
  closed=false;assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{stopping:Promise.resolve()}),/closed before target launch/);assert.doesNotThrow(()=>assertJsDebugLaunchActive(()=>closed,{}));
+});
+test('JavaScript result acknowledgement remains pending until its original write completes',async()=>{
+ let release,frame;const stream=new Writable({write(chunk,_encoding,callback){frame=chunk.toString();release=callback;}}),entry={id:'original'};
+ const pending=acknowledgeJsDebugResult(entry,stream);assert.equal(entry.resultReceiptPending,true);assert.deepEqual(JSON.parse(frame),{kind:'result-received',launchId:'original'});
+ release();await pending;assert.equal(entry.resultReceiptPending,false);stream.destroy();
+ const closed=new Writable({write(_chunk,_encoding,callback){callback();}});closed.destroy();const unresolved={id:'unconfirmed'};
+ await assert.rejects(acknowledgeJsDebugResult(unresolved,closed),/receipt was lost/);assert.equal(unresolved.resultReceiptPending,true);
 });
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;
