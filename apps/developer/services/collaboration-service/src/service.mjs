@@ -142,13 +142,16 @@ export function createCollaborationService(options) {
       websocket.close(4003, "Collaboration access revoked");
       throw fault("Collaboration access was revoked.", "collaboration_access_revoked", 403);
     }
+    if (room.unconfirmed) throw storageUnconfirmed();
     let value;
     try { value = JSON.parse(String(raw)); } catch { throw fault("Collaboration messages must be JSON.", "invalid_collaboration_message", 400); }
     if (value.type === "update") {
       if (!WRITERS.has(websocket.role)) throw fault("This collaboration role cannot edit files.", "collaboration_read_only", 403);
       const update = decodeUpdate(value.update), candidate = new Y.Doc(); candidate.getMap("paths"); for (const path of room.paths) candidate.getText(`file:${path}`);
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.document)); Y.applyUpdate(candidate, update); materializeRootTypes(candidate); const nextPaths = validateDocument(candidate);
-      Y.applyUpdate(room.document, update); for (const path of nextPaths) room.document.getText(`file:${path}`); room.paths = nextPaths; persistRoom(room);
+      try { persistRoom({ ...room, document: candidate, paths: nextPaths }); }
+      catch (error) { room.unconfirmed = { kind: "update", document: candidate, paths: nextPaths, cause: error }; throw storageUnconfirmed(error); }
+      room.document = candidate; room.paths = nextPaths;
       broadcast(room, { type: "update", clientId: websocket.clientId, update: Buffer.from(update).toString("base64") }, websocket.clientId);
       return send(websocket, { type: "ack", operation: "update", stateVector: Buffer.from(Y.encodeStateVector(room.document)).toString("base64") });
     }
@@ -169,8 +172,12 @@ export function createCollaborationService(options) {
       payload.folders = foldersFromPaths([...room.paths]);
       payload.open = payload.open.filter(path => room.paths.has(path));
       if (!room.paths.has(payload.active)) payload.active = payload.open[0] || [...room.paths][0];
-      const saved = workspaceStore.put(room.ownerId, room.projectId, { expectedRevision: room.revision, idempotencyKey: `collab-${randomUUID()}`, payload });
-      room.revision = saved.revision; persistRoom(room);
+      let saved;
+      try { saved = workspaceStore.put(room.ownerId, room.projectId, { expectedRevision: room.revision, idempotencyKey: `collab-${randomUUID()}`, payload }); }
+      catch (error) { room.unconfirmed = { kind: "checkpoint", payload, cause: error }; throw storageUnconfirmed(error); }
+      try { persistRoom({ ...room, revision: saved.revision }); }
+      catch (error) { room.unconfirmed = { kind: "checkpoint", payload, saved, cause: error }; throw storageUnconfirmed(error); }
+      room.revision = saved.revision;
       broadcast(room, { type: "checkpoint", revision: room.revision, clientId: websocket.clientId });
       return;
     }
@@ -178,17 +185,20 @@ export function createCollaborationService(options) {
   }
 
   async function loadRoom(resource) {
-    if (rooms.has(resource.room_id)) return rooms.get(resource.room_id);
+    if (rooms.has(resource.room_id)) { const room = rooms.get(resource.room_id); if (room.unconfirmed) throw storageUnconfirmed(); return room; }
     const snapshot = workspaceStore.get(resource.owner_id, resource.project_id);
     if (!snapshot) throw fault("Workspace was not found.", "workspace_not_found", 404);
     const document = new Y.Doc(), persisted = statements.document.get(resource.room_id), paths = new Set(Object.keys(snapshot.files)); document.getMap("paths"); for (const path of paths) document.getText(`file:${path}`);
     if (persisted) {
+      if (Number(persisted.revision) !== snapshot.revision) throw fault("Collaboration and workspace revisions differ; both records are retained.", "collaboration_checkpoint_stale", 409);
       const savedPaths = JSON.parse(persisted.paths_json); if (!Array.isArray(savedPaths) || savedPaths.some(path => !paths.has(path))) throw fault("Collaboration checkpoint no longer matches the workspace.", "collaboration_checkpoint_stale", 409);
       Y.applyUpdate(document, new Uint8Array(persisted.state));
     } else { const pathMap = document.getMap("paths"); for (const [path, content] of Object.entries(snapshot.files)) { pathMap.set(path, true); document.getText(`file:${path}`).insert(0, content); } }
     materializeRootTypes(document); const activePaths = validateDocument(document);
     const room = { roomId: resource.room_id, ownerId: resource.owner_id, projectId: resource.project_id, revision: persisted ? Number(persisted.revision) : snapshot.revision, document, paths: activePaths, clients: new Map() };
-    rooms.set(room.roomId, room); persistRoom(room); return room;
+    rooms.set(room.roomId, room);
+    try { persistRoom(room); } catch (error) { room.unconfirmed = { kind: "load", document, cause: error }; throw storageUnconfirmed(error); }
+    return room;
   }
 
   function ensureResource(owner, projectId) {
@@ -201,6 +211,7 @@ export function createCollaborationService(options) {
   function members(roomId) { return statements.listAccess.all(roomId).map(row => ({ subjectId: row.subject_id, role: row.role, grantedAt: row.created_at })); }
   function disconnectSubject(roomId, subject) { const room = rooms.get(roomId); if (!room) return; for (const client of room.clients.values()) if (client.subject === subject) { send(client.websocket, { type: "access-revoked", roomId }); client.websocket.close(4003, "Collaboration access revoked"); } }
   function persistRoom(room) { statements.saveDocument.run(room.roomId, room.revision, JSON.stringify([...room.paths]), Buffer.from(Y.encodeStateAsUpdate(room.document)), new Date().toISOString()); }
+  function storageUnconfirmed(cause) { return Object.assign(fault("Collaboration storage is unconfirmed; the room is paused and its state retained.", "collaboration_storage_unconfirmed", 503), cause === undefined ? {} : { cause }); }
   function leave(room, clientId) { if (!room.clients.delete(clientId)) return; broadcast(room, { type: "presence", action: "leave", clientId }); }
   function broadcast(room, value, except) { for (const [clientId, client] of room.clients) if (clientId !== except) send(client.websocket, value); }
   function drain() { return lifecycle.drain(() => closeWebSockets(wss)); }
