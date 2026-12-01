@@ -16,12 +16,14 @@ test('switching stack frames and resuming discard late inspection replies', () =
 
 test('nested variable responses stay bound to their requested reference and frame', () => {
   const requests = createVariableRequests();
-  requests.track(10, null); requests.track(11, 100); requests.track(12, 200);
+  requests.track(10, null); requests.track(11, 100, 200); requests.track(12, 200);
   assert.equal(requests.hasPending(100), true);
-  assert.equal(requests.take(12), 200);
-  assert.equal(requests.take(10), null);
+  assert.deepEqual(requests.take(12), { reference: 200, offset: 0 });
+  assert.deepEqual(requests.take(10), { reference: null, offset: 0 });
   assert.equal(requests.hasPending(100), true);
+  assert.deepEqual(requests.take(11), { reference: 100, offset: 200 });
+  requests.track(13, 100, 400);
   requests.reset();
-  assert.equal(requests.take(11), undefined);
+  assert.equal(requests.take(13), undefined);
   assert.equal(requests.hasPending(100), false);
 });

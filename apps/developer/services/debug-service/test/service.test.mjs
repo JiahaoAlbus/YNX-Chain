@@ -522,7 +522,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
+        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -563,6 +563,7 @@ for (const [label, sourcePath, cleanupFailure] of [
     linesStartAt1: true,
     columnsStartAt1: true,
     pathFormat: "path",
+    supportsVariablePaging: true,
   });
   await waitFor(() => response(messages, initialize)?.success === true, 10_000);
   const launch = request("launch", { args: [] });
@@ -578,7 +579,7 @@ for (const [label, sourcePath, cleanupFailure] of [
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
     source: { path: sourcePath },
-    breakpoints: [{ line: 6 }],
+    breakpoints: [{ line: 7 }],
   });
   await waitFor(
     () => response(messages, breakpoints)?.success === true,
@@ -598,7 +599,7 @@ for (const [label, sourcePath, cleanupFailure] of [
     stack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, stack)?.success === true);
   const top = response(messages, stack).body.stackFrames[0];
-  assert.equal(top.line, 6);
+  assert.equal(top.line, 7);
   assert.equal(top.source.workspacePath, sourcePath);
   const scopes = request("scopes", { frameId: top.id });
   await waitFor(() => response(messages, scopes)?.success === true);
@@ -621,6 +622,18 @@ for (const [label, sourcePath, cleanupFailure] of [
   const children = request("variables", { variablesReference: details.variablesReference, start: 0, count: 200 });
   await waitFor(() => response(messages, children)?.success === true);
   assert.ok(response(messages, children).body.variables.some(value => /answer/.test(value.name) && value.value === "42"));
+  const items = response(messages, variables).body.variables.find(value => value.name === "items");
+  assert.ok(items?.variablesReference > 0);
+  let pageReference = items.variablesReference, foundTwoHundred = false;
+  for (let page = 0; page < 4 && !foundTwoHundred; page++) {
+    const pageRequest = request("variables", { variablesReference: pageReference });
+    await waitFor(() => response(messages, pageRequest)?.success === true);
+    const pageItems = response(messages, pageRequest).body.variables;
+    foundTwoHundred = pageItems.some(value => value.value === "200");
+    const more = pageItems.find(value => value.name === "more" && value.variablesReference > 0);
+    if (!foundTwoHundred) { assert.ok(more, "debugpy exposes the next range"); pageReference = more.variablesReference; }
+  }
+  assert.equal(foundTwoHundred, true);
   const outer = response(messages, stack).body.stackFrames.find(frame => frame.name === "outer");
   assert.ok(outer, "outer frame is available for selection");
   assert.equal(outer.source.workspacePath, sourcePath);

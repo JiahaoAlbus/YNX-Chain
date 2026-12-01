@@ -46,7 +46,9 @@ export function DebugPanel({
     generation = useRef(createDebugGeneration()),
     inspection = useRef(createDebugInspection()),
     variableRequests = useRef(createVariableRequests()),
+    rootVariableCount = useRef(0),
     stopInFlight = useRef(false),
+    variablePaging = useRef(false),
     sequence = useRef(1),
     currentProject = useRef(projectId),
     thread = useRef<number | undefined>(undefined),
@@ -56,11 +58,14 @@ export function DebugPanel({
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [variables, setVariables] = useState<Variable[]>([]),
+    [rootVariablesLimited, setRootVariablesLimited] = useState(false),
     [variableChildren, setVariableChildren] = useState<Record<number, Variable[]>>({}),
+    [variableMore, setVariableMore] = useState<Record<number, boolean>>({}),
+    [variableLimited, setVariableLimited] = useState<Record<number, boolean>>({}),
     [expandedVariables, setExpandedVariables] = useState<Set<number>>(new Set()),
     [log, setLog] = useState("");
   currentProject.current = projectId;
-  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); setVariableChildren({}); setExpandedVariables(new Set()); };
+  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); rootVariableCount.current = 0; setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -110,6 +115,7 @@ export function DebugPanel({
     socket.current?.close();
     socket.current = null;
     stopInFlight.current = false;
+    variablePaging.current = false;
     thread.current = undefined;
     resetInspection(); setSelectedFrame(undefined);
     setState("connecting");
@@ -163,9 +169,13 @@ export function DebugPanel({
     onStoppedLine(frame.line, frame.source?.workspacePath);
     inspection.current.track(request("scopes", { frameId: frame.id }));
   };
-  const requestVariables = (reference: number, root: boolean) => {
-    const id = request("variables", { variablesReference: reference, start: 0, count: 200 });
-    inspection.current.track(id); variableRequests.current.track(id, root ? null : reference);
+  const requestVariables = (reference: number, root: boolean, offset = 0) => {
+    const id = request("variables", variablePaging.current ? { variablesReference: reference, start: offset, count: 200 } : { variablesReference: reference });
+    inspection.current.track(id); variableRequests.current.track(id, root ? null : reference, offset);
+  };
+  const loadMoreVariables = (reference: number) => {
+    if (state !== "stopped" || !variableMore[reference] || variableRequests.current.hasPending(reference)) return;
+    requestVariables(reference, false, variableChildren[reference]?.length || 0);
   };
   const toggleVariable = (reference: number) => {
     if (!Number.isSafeInteger(reference) || reference <= 0 || state !== "stopped") return;
@@ -216,6 +226,7 @@ export function DebugPanel({
         columnsStartAt1: true,
         pathFormat: "path",
         supportsVariableType: true,
+        supportsVariablePaging: true,
       });
       return;
     }
@@ -248,6 +259,7 @@ export function DebugPanel({
       message.command === "initialize" &&
       message.success
     ) {
+      variablePaging.current = message.body?.supportsVariablePaging === true;
       request("launch", { args: [], stopOnEntry: breakpoints.length === 0 });
       return;
     }
@@ -323,11 +335,20 @@ export function DebugPanel({
       message.command === "variables" &&
       message.success
     ) {
-      const requestId = message.request_seq!, reference = variableRequests.current.take(requestId);
-      if (reference === undefined) return;
+      const requestId = message.request_seq!, item = variableRequests.current.take(requestId);
+      if (!item) return;
       const received: Variable[] = Array.isArray(message.body?.variables) ? message.body.variables.slice(0, 200) : [];
-      if (reference === null) setVariables(current => [...current, ...received].slice(0, 500));
-      else setVariableChildren(current => ({ ...current, [reference]: received }));
+      if (item.reference === null) {
+        rootVariableCount.current += received.length;
+        if (received.length === 200 || rootVariableCount.current > 500 || (Array.isArray(message.body?.variables) && message.body.variables.length > 200)) setRootVariablesLimited(true);
+        setVariables(current => [...current, ...received].slice(0, 500));
+      }
+      else {
+        const reference = item.reference;
+        setVariableChildren(current => ({ ...current, [reference]: item.offset === 0 ? received : [...(current[reference] || []), ...received] }));
+        setVariableMore(current => ({ ...current, [reference]: variablePaging.current && received.length === 200 }));
+        setVariableLimited(current => ({ ...current, [reference]: !variablePaging.current && Array.isArray(message.body?.variables) && message.body.variables.length > 200 }));
+      }
       return;
     }
     if (message.type === "event" && message.event === "output")
@@ -458,8 +479,9 @@ export function DebugPanel({
         )}
       </DebugSection>
       <DebugSection title="VARIABLES">
+        {rootVariablesLimited && <small>Only the first variables from one or more scopes are shown.</small>}
         {variables.length ? (
-          <DebugVariables variables={variables} childrenByReference={variableChildren} expanded={expandedVariables} toggle={toggleVariable} />
+          <DebugVariables variables={variables} childrenByReference={variableChildren} more={variableMore} limited={variableLimited} expanded={expandedVariables} toggle={toggleVariable} loadMore={loadMoreVariables} />
         ) : (
           <small>No paused variables.</small>
         )}
@@ -468,7 +490,7 @@ export function DebugPanel({
     </section>
   );
 }
-function DebugVariables({ variables, childrenByReference, expanded, toggle, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; expanded: Set<number>; toggle: (reference: number) => void; depth?: number }) {
+function DebugVariables({ variables, childrenByReference, more, limited, expanded, toggle, loadMore, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; more: Record<number, boolean>; limited: Record<number, boolean>; expanded: Set<number>; toggle: (reference: number) => void; loadMore: (reference: number) => void; depth?: number }) {
   return <>{variables.map((variable, index) => {
     const reference = variable.variablesReference, canExpand = Number.isSafeInteger(reference) && reference > 0 && depth < 8, open = canExpand && expanded.has(reference);
     return <div key={`${variable.name}:${index}`}>
@@ -476,7 +498,7 @@ function DebugVariables({ variables, childrenByReference, expanded, toggle, dept
         {canExpand && <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${variable.name}`} onClick={() => toggle(reference)}>{open ? "▾" : "▸"}</button>}
         <strong>{variable.name}</strong><span>{variable.value}</span><em>{variable.type}</em>
       </div>
-      {open && (Object.hasOwn(childrenByReference, reference) ? <DebugVariables variables={childrenByReference[reference]} childrenByReference={childrenByReference} expanded={expanded} toggle={toggle} depth={depth + 1} /> : <small>Loading…</small>)}
+      {open && (Object.hasOwn(childrenByReference, reference) ? <><DebugVariables variables={childrenByReference[reference]} childrenByReference={childrenByReference} more={more} limited={limited} expanded={expanded} toggle={toggle} loadMore={loadMore} depth={depth + 1} />{more[reference] && <button type="button" onClick={() => loadMore(reference)}>Load more {variable.name}</button>}{limited[reference] && <small>Only the first 200 entries are shown; this adapter did not declare paging support.</small>}</> : <small>Loading…</small>)}
     </div>;
   })}</>;
 }
