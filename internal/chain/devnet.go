@@ -692,6 +692,41 @@ func (d *Devnet) BlockTransactionCountByHash(hash string) (uint64, bool) {
 	return uint64(len(block.Transactions)), found
 }
 
+// LatestBlockTransactionAt returns a detached row from the current tip.
+func (d *Devnet) LatestBlockTransactionAt(index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return blockTransactionAt(d.blocks[len(d.blocks)-1], index)
+}
+
+// BlockTransactionAtHeight returns a detached transaction at the given position.
+func (d *Devnet) BlockTransactionAtHeight(height, index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if height >= uint64(len(d.blocks)) {
+		return Transaction{}, false
+	}
+	return blockTransactionAt(d.blocks[height], index)
+}
+
+// BlockTransactionAtHash locates the block and detaches just the requested row.
+func (d *Devnet) BlockTransactionAtHash(hash string, index uint64) (Transaction, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	block, found := d.blockByHashLocked(hash)
+	if !found {
+		return Transaction{}, false
+	}
+	return blockTransactionAt(block, index)
+}
+
+func blockTransactionAt(block Block, index uint64) (Transaction, bool) {
+	if index >= uint64(len(block.Transactions)) {
+		return Transaction{}, false
+	}
+	return cloneReadTransaction(block.Transactions[index]), true
+}
+
 func (d *Devnet) blockByHashLocked(hash string) (Block, bool) {
 	hasPrefix := strings.HasPrefix(hash, "0x") || strings.HasPrefix(hash, "0X")
 	for _, block := range d.blocks {

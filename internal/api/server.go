@@ -1995,6 +1995,8 @@ func (s *Server) legacyEVMResult(method string, params []any) (any, error) {
 			return hexQuantity(acct.Nonce), nil
 		}
 		return hexQuantity(uint64(acct.Balance)), nil
+	case "eth_getTransactionByBlockNumberAndIndex", "eth_getTransactionByBlockHashAndIndex":
+		return s.evmTransactionByBlockIndex(method, params)
 	case "eth_getBlockTransactionCountByNumber", "eth_getBlockTransactionCountByHash":
 		return s.evmBlockTransactionCount(method, params)
 	case "eth_getBlockByNumber":
@@ -2213,28 +2215,80 @@ func (s *Server) evmBlockTransactionCount(method string, params []any) (any, err
 		return hexQuantity(count), nil
 	}
 
-	var height uint64
-	switch identifier {
-	case "latest":
+	if identifier == "latest" {
 		return hexQuantity(s.devnet.LatestBlockTransactionCount()), nil
-	case "pending":
-		return nil, nil
-	case "earliest":
-		height = 0
-	case "safe", "finalized":
-		return nil, &rpcMethodError{code: -39001, message: "Unknown block"}
-	default:
-		var err error
-		height, err = parseCanonicalQuantity(identifier)
-		if err != nil {
-			return nil, rpcInvalidParams(method + " requires a block tag or a canonical quantity")
-		}
+	}
+	height, selected, err := evmTransactionBlockHeight(method, identifier)
+	if err != nil || !selected {
+		return nil, err
 	}
 	count, found := s.devnet.BlockTransactionCountByHeight(height)
 	if !found {
 		return nil, nil
 	}
 	return hexQuantity(count), nil
+}
+
+func evmTransactionBlockHeight(method, identifier string) (uint64, bool, error) {
+	switch identifier {
+	case "earliest":
+		return 0, true, nil
+	case "pending":
+		return 0, false, nil
+	case "safe", "finalized":
+		return 0, false, &rpcMethodError{code: -39001, message: "Unknown block"}
+	default:
+		height, err := parseCanonicalQuantity(identifier)
+		if err != nil {
+			return 0, false, rpcInvalidParams(method + " requires a block tag or a canonical quantity")
+		}
+		return height, true, nil
+	}
+}
+
+func (s *Server) evmTransactionByBlockIndex(method string, params []any) (any, error) {
+	if len(params) != 2 {
+		return nil, rpcInvalidParams(method + " requires a block identifier and transaction index")
+	}
+	identifier, ok := params[0].(string)
+	if !ok {
+		return nil, rpcInvalidParams(method + " block identifier must be a string")
+	}
+	indexText, ok := params[1].(string)
+	if !ok {
+		return nil, rpcInvalidParams(method + " transaction index must be a string")
+	}
+	index, err := parseCanonicalQuantity(indexText)
+	if err != nil {
+		return nil, rpcInvalidParams(method + " transaction index must be a canonical quantity")
+	}
+
+	var tx chain.Transaction
+	var found bool
+	switch {
+	case method == "eth_getTransactionByBlockHashAndIndex":
+		if !isCanonicalData(identifier, 32) {
+			return nil, rpcInvalidParams(method + " requires a 32-byte block hash")
+		}
+		tx, found = s.devnet.BlockTransactionAtHash(identifier, index)
+	case identifier == "latest":
+		tx, found = s.devnet.LatestBlockTransactionAt(index)
+	default:
+		height, selected, err := evmTransactionBlockHeight(method, identifier)
+		if err != nil || !selected {
+			return nil, err
+		}
+		tx, found = s.devnet.BlockTransactionAtHeight(height, index)
+	}
+	if !found {
+		return nil, nil
+	}
+	if s.devnet.EthereumNativeTransfersEnabled() {
+		return s.ethereumTransaction(tx, index)
+	}
+	result := evmTx(tx)
+	result["transactionIndex"] = hexQuantity(index)
+	return result, nil
 }
 
 func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error) {

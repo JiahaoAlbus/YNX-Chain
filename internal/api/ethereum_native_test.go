@@ -683,3 +683,80 @@ func TestEVMBlockTransactionCount(t *testing.T) {
 		})
 	}
 }
+
+func TestEVMTransactionByBlockIndex(t *testing.T) {
+	const byNumber = "eth_getTransactionByBlockNumberAndIndex"
+	const byHash = "eth_getTransactionByBlockHashAndIndex"
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native-%t", native), func(t *testing.T) {
+			d, block := nativeProjectionFixture(t, 3)
+			if _, err := d.Faucet("0x0000000000000000000000000000000000000200", 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetEthereumNativeTransfers(native); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(NewServer(d))
+			defer server.Close()
+			hash := evmHash(block.Hash)
+			for _, tc := range []struct {
+				name, method string
+				params       []any
+				index        int
+				code         int
+			}{
+				{"first", byNumber, []any{"0x1", "0x0"}, 0, 0},
+				{"middle", byHash, []any{hash, "0x1"}, 1, 0},
+				{"last", byNumber, []any{"latest", "0x2"}, 2, 0},
+				{"past-end", byHash, []any{hash, "0x3"}, -1, 0},
+				{"huge-index", byHash, []any{hash, "0xffffffffffffffff"}, -1, 0},
+				{"unknown-hash", byHash, []any{"0x" + strings.Repeat("0", 64), "0x0"}, -1, 0},
+				{"unknown-height", byNumber, []any{"0x2", "0x0"}, -1, 0},
+				{"pending", byNumber, []any{"pending", "0x0"}, -1, 0},
+				{"earliest", byNumber, []any{"earliest", "0x0"}, -1, 0},
+				{"finalized", byNumber, []any{"finalized", "0x0"}, -1, -39001},
+				{"safe", byNumber, []any{"safe", "0x0"}, -1, -39001},
+				{"wrong-index-type", byNumber, []any{"0x1", 1}, -1, -32602},
+				{"noncanonical-index", byHash, []any{hash, "0x01"}, -1, -32602},
+				{"overflow-index", byNumber, []any{"0x1", "0x10000000000000000"}, -1, -32602},
+				{"noncanonical-height", byNumber, []any{"0x01", "0x0"}, -1, -32602},
+				{"invalid-hash", byHash, []any{"0x01", "0x0"}, -1, -32602},
+				{"missing-index", byHash, []any{hash}, -1, -32602},
+				{"extra-arg", byNumber, []any{"0x1", "0x0", nil}, -1, -32602},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var response map[string]any
+					doRPC(t, server.URL, tc.method, tc.params, &response)
+					if tc.code != 0 {
+						assertRPCErrorCode(t, response, float64(tc.code))
+						return
+					}
+					result, present := response["result"]
+					if response["error"] != nil || !present {
+						t.Fatalf("unexpected response %+v", response)
+					}
+					if tc.index < 0 {
+						if result != nil {
+							t.Fatalf("expected null, got %+v", result)
+						}
+						return
+					}
+					tx := result.(map[string]any)
+					if tx["hash"] != block.Transactions[tc.index].Hash || tx["blockHash"] != hash ||
+						tx["blockNumber"] != "0x1" || tx["transactionIndex"] != hexQuantity(uint64(tc.index)) {
+						t.Fatalf("unexpected transaction location %+v", tx)
+					}
+					var byTransaction map[string]any
+					doRPC(t, server.URL, "eth_getTransactionByHash", []any{tx["hash"]}, &byTransaction)
+					expected := byTransaction["result"].(map[string]any)
+					if !native {
+						expected["transactionIndex"] = hexQuantity(uint64(tc.index))
+					}
+					if !reflect.DeepEqual(tx, expected) {
+						t.Fatalf("indexed transaction differs from hash lookup: %+v, want %+v", tx, expected)
+					}
+				})
+			}
+		})
+	}
+}
