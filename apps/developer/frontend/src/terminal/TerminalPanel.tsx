@@ -47,7 +47,12 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
       } catch (error) { if (!disposed) { setConnection("detached"); instance.writeln(error instanceof Error ? error.message : "Terminal connection failed."); } }
     };
     void connect();
-    const input = instance.onData(data => { channel?.input(data); });
+    const input = instance.onData(data => {
+      try { if (channel?.input(data)) return; } catch { /* Delivery may have stopped after a prefix. */ }
+      instance.options.disableStdin = true;
+      setConnection("recovery");
+      instance.writeln("\r\nTerminal input delivery is unconfirmed. Reconnect and inspect the session before entering it again.");
+    });
     const observer = new ResizeObserver(() => { fit.fit(); channel?.resize(instance.cols, instance.rows); }); observer.observe(host.current);
     return () => { disposed = true; channel?.detach(); observer.disconnect(); input.dispose(); ws?.close(); instance.dispose(); terminal.current = null; if (socket.current === ws) socket.current = null; };
   }, [projectId, runtimeId, generation, onWorkspaceSync, onActive, storageKey]);
