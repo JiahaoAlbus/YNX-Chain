@@ -2287,7 +2287,7 @@ func (s *Server) evmTransactionByBlockIndex(method string, params []any) (any, e
 		return s.ethereumTransaction(tx, index)
 	}
 	result := evmTx(tx)
-	result["transactionIndex"] = hexQuantity(index)
+	result.TransactionIndex = hexQuantity(index)
 	return result, nil
 }
 
@@ -2362,7 +2362,31 @@ func evmBlockProjection(block chain.Block, transactions any, gasUsed, gasLimit s
 		"transactionCount": len(block.Transactions),
 	}
 }
-func evmTx(tx chain.Transaction) map[string]any {
+
+type evmTransactionResponse struct {
+	BlockHash              any                       `json:"blockHash"`
+	BlockNumber            any                       `json:"blockNumber"`
+	ChainID                string                    `json:"chainId,omitempty"`
+	From                   string                    `json:"from"`
+	Gas                    string                    `json:"gas"`
+	GasPrice               string                    `json:"gasPrice"`
+	Hash                   string                    `json:"hash"`
+	Input                  string                    `json:"input"`
+	Nonce                  string                    `json:"nonce"`
+	R                      string                    `json:"r,omitempty"`
+	S                      string                    `json:"s,omitempty"`
+	To                     any                       `json:"to"`
+	TransactionIndex       any                       `json:"transactionIndex,omitzero"`
+	Type                   string                    `json:"type,omitempty"`
+	V                      string                    `json:"v,omitempty"`
+	Value                  string                    `json:"value"`
+	YnxNativeTransaction   nativeTransactionMetadata `json:"ynxNativeTransaction"`
+	YnxTransactionEncoding string                    `json:"ynxTransactionEncoding,omitempty"`
+}
+
+// A nil interface omits the index in legacy responses. A typed nil emits null
+// for a pending transaction in the Ethereum adapter.
+func evmTx(tx chain.Transaction) evmTransactionResponse {
 	from, fromSystem := projectNativeEVMIdentity(tx.From)
 	var to any
 	var toSystem bool
@@ -2371,13 +2395,15 @@ func evmTx(tx chain.Transaction) map[string]any {
 		recipient, toSystem = projectNativeEVMIdentity(tx.To)
 		to = recipient
 	}
-	result := map[string]any{"hash": tx.Hash, "from": from, "to": to, "ynxNativeTransaction": nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem), "value": hexQuantity(uint64(tx.Amount)), "nonce": hexQuantity(tx.Nonce), "gas": "0x5208", "gasPrice": "0x1", "input": "0x"}
-	if tx.BlockNum == 0 || tx.BlockHash == "" {
-		result["blockHash"] = nil
-		result["blockNumber"] = nil
-	} else {
-		result["blockHash"] = evmHash(tx.BlockHash)
-		result["blockNumber"] = hexQuantity(tx.BlockNum)
+	result := evmTransactionResponse{
+		Hash: tx.Hash, From: from, To: to,
+		YnxNativeTransaction: nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),
+		Value:                hexQuantity(uint64(tx.Amount)), Nonce: hexQuantity(tx.Nonce),
+		Gas: "0x5208", GasPrice: "0x1", Input: "0x",
+	}
+	if tx.BlockNum != 0 && tx.BlockHash != "" {
+		result.BlockHash = evmHash(tx.BlockHash)
+		result.BlockNumber = hexQuantity(tx.BlockNum)
 	}
 	return result
 }

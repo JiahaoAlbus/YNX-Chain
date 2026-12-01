@@ -27,10 +27,10 @@ func TestNativeIdentityProjectionPreservesAccountsAndSeparatesSystems(t *testing
 	}
 	tx := chain.Transaction{From: "ynx_faucet", To: alias}
 	projected := evmTx(tx)
-	if projected["from"] != faucet || projected["to"] != address {
+	if projected.From != faucet || projected.To != address {
 		t.Fatal("transaction identity mapping disagrees")
 	}
-	native := projected["ynxNativeTransaction"].(nativeTransactionMetadata)
+	native := projected.YnxNativeTransaction
 	if native.From != "ynx_faucet" || native.To != alias || tx.To != alias {
 		t.Fatal("native identity was lost or mutated")
 	}
@@ -52,8 +52,8 @@ func TestNativeTransactionIdentityMetadataMatchesOriginal(t *testing.T) {
 		{},
 	} {
 		got := evmTx(tx)
-		if got["from"] != nativeEVMIdentity(tx.From) || got["to"] != nativeEVMRecipient(tx.To) ||
-			!reflect.DeepEqual(got["ynxNativeTransaction"], nativeTransactionProjection(tx)) {
+		if got.From != nativeEVMIdentity(tx.From) || got.To != nativeEVMRecipient(tx.To) ||
+			!reflect.DeepEqual(got.YnxNativeTransaction, nativeTransactionProjection(tx)) {
 			t.Errorf("unexpected projection for %q to %q: %+v", tx.From, tx.To, got)
 		}
 	}
@@ -91,7 +91,7 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.(map[string]any)["from"] != r["from"] {
+	if got.(evmTransactionResponse).From != r["from"] {
 		t.Fatal("transaction/receipt mismatch")
 	}
 	block, _, err := s.ethereumNativeResult("eth_getBlockByNumber", []any{"latest", true})
@@ -100,10 +100,10 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 	}
 	found := false
 	for _, v := range block.(map[string]any)["transactions"].([]any) {
-		item := v.(map[string]any)
-		if item["hash"] == tx.Hash {
+		item := v.(evmTransactionResponse)
+		if item.Hash == tx.Hash {
 			found = true
-			if item["from"] != r["from"] {
+			if item.From != r["from"] {
 				t.Fatal("block/receipt mismatch")
 			}
 		}
@@ -127,7 +127,7 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 func TestNativeTransactionMetadataWireEncoding(t *testing.T) {
 	tx := chain.Transaction{Type: "transfer", From: "ynx_<source>", Amount: -2, Fee: 1, Nonce: 16}
 	want := `{"amountYNXT":"-2","feeYNXT":"1","from":"ynx_\u003csource\u003e","identityProjection":{"fromSystemIdentity":true,"systemAddressDomain":"YNX_NATIVE_IDENTITY_PROJECTION_V1","systemAddressScheme":"last-20-bytes-sha256-nul-domain-exact-native-identity","systemAddressesAreDisplayOnly":true,"toSystemIdentity":false,"version":"ynx-native-identity-projection-v1"},"nonce":"0x10","to":"","type":"transfer"}`
-	for _, projected := range []any{nativeTransactionProjection(tx), evmTx(tx)["ynxNativeTransaction"]} {
+	for _, projected := range []any{nativeTransactionProjection(tx), evmTx(tx).YnxNativeTransaction} {
 		got, err := json.Marshal(projected)
 		if err != nil || string(got) != want {
 			t.Fatalf("metadata bytes = %s (%v), want %s", got, err, want)

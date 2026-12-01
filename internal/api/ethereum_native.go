@@ -377,25 +377,25 @@ func nativeLogsBloom(logs []chain.EVMLog) (string, error) {
 // The projection uses this fixed scale only as a read-only multiplier.
 var nativeTransactionWeiScale = ethnative.WeiPerYNXT()
 
-func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (map[string]any, error) {
+func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (evmTransactionResponse, error) {
 	result := evmTx(tx)
 	value := new(big.Int).Mul(big.NewInt(tx.Amount), nativeTransactionWeiScale)
-	result["value"], result["gas"], result["gasPrice"], result["type"] = ethnative.Quantity(value), ethnative.Quantity(nativeFeeGas(tx.Fee)), hexQuantity(uint64(ethnative.GasPriceWei)), "0x0"
-	result["transactionIndex"] = nil
+	result.Value, result.Gas, result.GasPrice, result.Type = ethnative.Quantity(value), ethnative.Quantity(nativeFeeGas(tx.Fee)), hexQuantity(uint64(ethnative.GasPriceWei)), "0x0"
+	result.TransactionIndex = (*string)(nil)
 	if tx.BlockNum > 0 {
-		result["transactionIndex"] = hexQuantity(index)
+		result.TransactionIndex = hexQuantity(index)
 	}
 	eth, present, err := ethnative.FromMemo(tx.Memo, s.networkConfig.ChainID)
 	if err != nil {
-		return nil, err
+		return evmTransactionResponse{}, err
 	}
 	if present {
-		result["gas"], result["nonce"] = hexQuantity(eth.Gas), hexQuantity(eth.Nonce)
-		result["v"], result["r"], result["s"] = ethnative.Quantity(eth.V), fmt.Sprintf("0x%064x", eth.R), fmt.Sprintf("0x%064x", eth.S)
-		result["chainId"] = hexQuantity(uint64(s.networkConfig.ChainID))
-		result["ynxTransactionEncoding"] = "ethereum-legacy-eip155"
+		result.Gas, result.Nonce = hexQuantity(eth.Gas), hexQuantity(eth.Nonce)
+		result.V, result.R, result.S = ethnative.Quantity(eth.V), fmt.Sprintf("0x%064x", eth.R), fmt.Sprintf("0x%064x", eth.S)
+		result.ChainID = hexQuantity(uint64(s.networkConfig.ChainID))
+		result.YnxTransactionEncoding = "ethereum-legacy-eip155"
 	} else {
-		result["ynxTransactionEncoding"] = "ynx-native"
+		result.YnxTransactionEncoding = "ynx-native"
 	}
 	return result, nil
 }

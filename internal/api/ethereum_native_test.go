@@ -789,10 +789,48 @@ func TestEthereumNativeTransactionValueProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got["value"] != ethnative.Quantity(ethnative.Wei(amount)) ||
-			got["gasPrice"] != ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)) ||
-			got["gas"] != hexQuantity(ethnative.TransferGas) {
+		if got.Value != ethnative.Quantity(ethnative.Wei(amount)) ||
+			got.GasPrice != ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)) ||
+			got.Gas != hexQuantity(ethnative.TransferGas) {
 			t.Errorf("unexpected projection for amount %d: %v", amount, got)
 		}
+	}
+}
+
+func TestEVMTransactionIndexWirePresence(t *testing.T) {
+	d, block := nativeProjectionFixture(t, 1)
+	pending, err := d.Faucet("0x0000000000000000000000000000000000000200", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name         string
+		native       bool
+		hash         string
+		index        any
+		indexPresent bool
+	}{
+		{"legacy-pending", false, pending.Hash, nil, false},
+		{"legacy-mined", false, block.Transactions[0].Hash, nil, false},
+		{"native-pending", true, pending.Hash, nil, true},
+		{"native-mined", true, block.Transactions[0].Hash, "0x0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := d.SetEthereumNativeTransfers(tc.native); err != nil {
+				t.Fatal(err)
+			}
+			var response map[string]any
+			doRPC(t, server.URL, "eth_getTransactionByHash", []any{tc.hash}, &response)
+			tx, ok := response["result"].(map[string]any)
+			if !ok || tx["hash"] != tc.hash {
+				t.Fatalf("wrong transaction: %v", response)
+			}
+			index, present := tx["transactionIndex"]
+			if present != tc.indexPresent || index != tc.index {
+				t.Fatalf("transactionIndex = %v, present = %v, want %v, present = %v", index, present, tc.index, tc.indexPresent)
+			}
+		})
 	}
 }
