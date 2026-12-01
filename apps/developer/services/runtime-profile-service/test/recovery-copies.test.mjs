@@ -44,10 +44,12 @@ test('recovery copy survives restart, preserves protection and never crosses own
   const result = await call(f.service, request(`/runtime/profiles/recovery/${id}/copies`, collect(token)));
   assert.equal(result.status, 201); assert.equal(result.body.protectionRetained, true);
   assert.equal(result.body.copy.consistency, 'unverified-live-copy');
+  assert.equal(result.body.copy.sourceKind, 'unknown');
   f.reopen(); assert.equal(f.journal.count(), 1);
   const path = `/runtime/profiles/recovery/${id}/copies/${result.body.copy.copyId}`;
   const download = await call(f.service, request(path));
   assert.equal(download.status, 200); assert.deepEqual(download.body.files, snapshot.files);
+  assert.equal(download.body.sourceKind, 'unknown');
   assert.equal(createHash('sha256').update(download.raw).digest('hex'), result.body.copy.sha256);
   assert.equal(download.headers['cache-control'], 'no-store');
   assert.equal((await call(f.service, request(path), 'bob')).status, 404);
@@ -84,6 +86,7 @@ test('legacy copy migration preserves payload bytes and adds original project id
     createRecoveryService({ db, journal, readSnapshot: async () => snapshot });
     const row = db.prepare('SELECT * FROM recovery_copies').get();
     assert.equal(row.project_id, 'original-project'); assert.equal(row.payload, payload); assert.equal(row.recovery_id, 'old-session');
+    assert.equal(row.source_kind, 'unknown');
     assert.equal(row.sha256, createHash('sha256').update(row.payload).digest('hex'));
   } finally { db.close(); }
 });

@@ -66,9 +66,14 @@ test("pending debug dispatch is protected in a second service before its launch 
   assert.equal(calls, 1);
   recoveryServer = createServer((req, res) => third.handler(req, res));
   await new Promise(resolve => recoveryServer.listen(0, "127.0.0.1", resolve));
+  const entries = await fetch(`http://127.0.0.1:${recoveryServer.address().port}/runtime/profiles/recovery`).then(value => value.json());
+  assert.equal(entries.entries[0].sourceKind, "debug");
   const copy = await fetch(`http://127.0.0.1:${recoveryServer.address().port}/runtime/profiles/recovery/${runtimeId}/copies`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ protocolVersion: "ynx-code-recovery/v1", approval: "collect-recovery-copy-once", recoveryId: recorded.token }) });
   assert.equal(copy.status, 201); assert.equal(copied.debugOperationId, dispatched.operationId);
-  assert.equal((await copy.json()).copy.consistency, "unverified-live-copy");
+  const receipt = (await copy.json()).copy;
+  assert.equal(receipt.consistency, "unverified-live-copy"); assert.equal(receipt.sourceKind, "debug");
+  const downloaded = await fetch(`http://127.0.0.1:${recoveryServer.address().port}/runtime/profiles/recovery/${runtimeId}/copies/${receipt.copyId}`).then(value => value.json());
+  assert.equal(downloaded.sourceKind, "debug"); assert.equal(downloaded.files["main.py"], "print(1)");
 });
 
 test("debug recovery directory is bound to the stored runtime and project", async () => {

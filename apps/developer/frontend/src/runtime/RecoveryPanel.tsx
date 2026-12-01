@@ -63,20 +63,21 @@ export function RecoveryPanel({ projectId }: { projectId: string }) {
     {!entries.length && !error && <p>No protected workspace is recorded for this project.</p>}
     {entries.map(entry => <article className="recovery-entry" key={entry.recoveryId}>
       <strong>{entry.projectId}</strong>
-      <p>{entry.runtimeId.startsWith("ssh-") ? "Remote SSH" : "Cloud workspace"} · {entry.runtimeId.slice(-10)} · {entry.status === "active" ? "Session is still active" : "Original files are protected"}</p>
+      <p>{entry.sourceKind === "debug" ? "Debug workspace" : entry.runtimeId.startsWith("ssh-") ? "Remote SSH" : "Cloud workspace"} · {entry.runtimeId.slice(-10)} · {entry.status === "active" ? "Session is still active" : "Original files are protected"}</p>
+      {entry.sourceKind !== "debug" && <p>The source type was not recorded for this session.</p>}
       <p>A copy includes up to 256 text files and 2 MiB. Binary files and symbolic links are omitted. Downloading does not clear protection or prove the remote process stopped.</p>
       <Button className="recovery-control" disabled={busy || entry.status === "active" || entry.copies.length + entry.previousCopies.length >= 4} onClick={() => collect(entry)}>Collect a file copy</Button>
       {entry.status === "active" && <p>Stop the session under “Project processes”, then refresh this list.</p>}
       {entry.copies.length + entry.previousCopies.length >= 4 && <p>Four copies are already saved for this runtime. Download an existing copy below.</p>}
       {entry.copies.map(copy => <div className="recovery-copy" key={copy.copyId}>
-        <span>{new Date(copy.createdAt).toLocaleString()} · {copy.fileCount} files · {copy.bytes < 1024 ? `${copy.bytes} B` : `${(copy.bytes / 1024).toFixed(1)} KiB`}</span>
+        <span>{copy.sourceKind === "debug" ? "Debug copy · " : "Source unknown · "}{new Date(copy.createdAt).toLocaleString()} · {copy.fileCount} files · {copy.bytes < 1024 ? `${copy.bytes} B` : `${(copy.bytes / 1024).toFixed(1)} KiB`}</span>
         <Button className="recovery-control" disabled={busy} onClick={() => download(entry, copy)}>Download copy</Button>
       </div>)}
       {entry.previousCopies.length > 0 && <section aria-label="Earlier session copies">
         <strong>Earlier session copies</strong>
         <p>These belong to earlier sessions and may belong to another project.</p>
         {entry.previousCopies.map(copy => <div className="recovery-copy" key={copy.copyId}>
-          <span>{copy.projectId} · {new Date(copy.createdAt).toLocaleString()} · {copy.fileCount} files</span>
+          <span>{copy.sourceKind === "debug" ? "Debug copy · " : "Source unknown · "}{copy.projectId} · {new Date(copy.createdAt).toLocaleString()} · {copy.fileCount} files</span>
           <Button className="recovery-control" disabled={busy} onClick={() => download(entry, copy)}>Download earlier copy</Button>
         </div>)}
       </section>}

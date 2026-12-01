@@ -310,6 +310,7 @@ export type RecoveryCopy = {
   sha256: string;
   fileCount: number;
   bytes: number;
+  sourceKind?: "debug" | "unknown";
   consistency: "unverified-live-copy";
 };
 export type RuntimeRecovery = {
@@ -319,6 +320,7 @@ export type RuntimeRecovery = {
   openedAt: string;
   status: "active" | "protected";
   stopProof: "unavailable";
+  sourceKind?: "debug" | "unknown";
   copies: RecoveryCopy[];
   previousCopies: RecoveryCopy[];
 };
@@ -337,7 +339,7 @@ export async function downloadRuntimeRecovery(runtimeId: string, copy: RecoveryC
   const serialized = JSON.stringify(value);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serialized));
   const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  if (sha256 !== copy.sha256 || value.copyId !== copy.copyId || value.runtimeId !== runtimeId || value.projectId !== copy.projectId || value.recoveryId !== copy.recoveryId) throw new Error("The recovery download did not match its saved receipt. Reload the list and try again.");
+  if (sha256 !== copy.sha256 || value.copyId !== copy.copyId || value.runtimeId !== runtimeId || value.projectId !== copy.projectId || value.recoveryId !== copy.recoveryId || (value.sourceKind || "unknown") !== (copy.sourceKind || "unknown")) throw new Error("The recovery download did not match its saved receipt. Reload the list and try again.");
   return new Blob([serialized], { type: "application/json" });
 }
 export async function loadProjectEnvironment(projectId: string): Promise<ProjectEnvironment> {

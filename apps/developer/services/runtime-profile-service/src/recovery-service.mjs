@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecoverySnapshot } from "./recovery-snapshot.mjs";
 
-export function createRecoveryService({ db, journal, readSnapshot, isActive = () => false }) {
+export function createRecoveryService({ db, journal, readSnapshot, isActive = () => false, sourceKind = () => "unknown" }) {
   db.exec("CREATE TABLE IF NOT EXISTS recovery_copies(owner_id TEXT NOT NULL,runtime_id TEXT NOT NULL,recovery_id TEXT NOT NULL,copy_id TEXT NOT NULL,created_at TEXT NOT NULL,sha256 TEXT NOT NULL,file_count INTEGER NOT NULL,bytes INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(owner_id,copy_id))");
   if (!db.prepare("PRAGMA table_info(recovery_copies)").all().some(column => column.name === "project_id")) {
     db.exec("BEGIN IMMEDIATE");
@@ -16,18 +16,20 @@ export function createRecoveryService({ db, journal, readSnapshot, isActive = ()
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
-  const fields = "copy_id,created_at,sha256,file_count,bytes,recovery_id,project_id,runtime_id";
+  if (!db.prepare("PRAGMA table_info(recovery_copies)").all().some(column => column.name === "source_kind")) db.exec("ALTER TABLE recovery_copies ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'unknown'");
+  const fields = "copy_id,created_at,sha256,file_count,bytes,recovery_id,project_id,runtime_id,source_kind";
   const all = db.prepare(`SELECT ${fields} FROM recovery_copies WHERE owner_id=? AND runtime_id=? ORDER BY created_at DESC`);
   const currentCopies = db.prepare(`SELECT ${fields} FROM recovery_copies WHERE owner_id=? AND runtime_id=? AND recovery_id=? ORDER BY created_at DESC`);
   const read = db.prepare("SELECT payload FROM recovery_copies WHERE owner_id=? AND runtime_id=? AND copy_id=?");
   const count = db.prepare("SELECT COUNT(*) AS count FROM recovery_copies"), ownerCount = db.prepare("SELECT COUNT(*) AS count FROM recovery_copies WHERE owner_id=?");
-  const insert = db.prepare("INSERT INTO recovery_copies(owner_id,runtime_id,recovery_id,copy_id,created_at,sha256,file_count,bytes,payload,project_id) VALUES(?,?,?,?,?,?,?,?,?,?)"), collecting = new Set(), reservations = new Map();
+  const insert = db.prepare("INSERT INTO recovery_copies(owner_id,runtime_id,recovery_id,copy_id,created_at,sha256,file_count,bytes,payload,project_id,source_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)"), collecting = new Set(), reservations = new Map();
   const fault = (code, status, error) => Object.assign(new Error(error), { code, status });
   const send = (res, status, value, headers = {}) => {
     if (res.destroyed || res.writableEnded || res.headersSent) return;
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", ...headers }); res.end(JSON.stringify(value));
   };
-  function metadata(row) { return { copyId: row.copy_id, projectId: row.project_id, runtimeId: row.runtime_id, recoveryId: row.recovery_id, createdAt: row.created_at, sha256: row.sha256, fileCount: row.file_count, bytes: row.bytes, consistency: "unverified-live-copy" }; }
+  function metadata(row) { return { copyId: row.copy_id, projectId: row.project_id, runtimeId: row.runtime_id, recoveryId: row.recovery_id, createdAt: row.created_at, sha256: row.sha256, fileCount: row.file_count, bytes: row.bytes, sourceKind: row.source_kind === "debug" ? "debug" : "unknown", consistency: "unverified-live-copy" }; }
+  function kind(owner, runtimeId, record) { return sourceKind(owner, runtimeId, record) === "debug" ? "debug" : "unknown"; }
   function copies(owner, runtimeId, token) {
     return { copies: currentCopies.all(owner, runtimeId, token).map(metadata), previousCopies: all.all(owner, runtimeId).filter(row => row.recovery_id !== token).map(metadata) };
   }
@@ -42,7 +44,7 @@ export function createRecoveryService({ db, journal, readSnapshot, isActive = ()
     try {
       if (!match[1] && request.method === "GET") {
         send(response, 200, { entries: journal.list(owner).map(row => ({ runtimeId: row.runtime_id, projectId: row.project_id, recoveryId: row.token,
-          openedAt: row.opened_at, status: isActive(owner, row.runtime_id) ? "active" : "protected", stopProof: "unavailable", ...copies(owner, row.runtime_id, row.token) })) }); return true;
+          openedAt: row.opened_at, sourceKind: kind(owner, row.runtime_id, row), status: isActive(owner, row.runtime_id) ? "active" : "protected", stopProof: "unavailable", ...copies(owner, row.runtime_id, row.token) })) }); return true;
       }
       const runtimeId = match[1];
       if (match[2] && request.method === "GET") {
@@ -51,7 +53,7 @@ export function createRecoveryService({ db, journal, readSnapshot, isActive = ()
       }
       const record = current(owner, runtimeId);
       if (request.method === "GET") {
-        send(response, 200, { runtimeId, projectId: record.project_id, recoveryId: record.token, openedAt: record.opened_at,
+        send(response, 200, { runtimeId, projectId: record.project_id, recoveryId: record.token, openedAt: record.opened_at, sourceKind: kind(owner, runtimeId, record),
           status: isActive(owner, runtimeId) ? "active" : "protected", stopProof: "unavailable", canClearProtection: false,
           explanation: "The remote process group has no verified stop receipt. Files remain protected. You may collect a read-only recovery copy; it does not prove all writes have finished.", ...copies(owner, runtimeId, record.token) }); return true;
       }
@@ -73,11 +75,12 @@ export function createRecoveryService({ db, journal, readSnapshot, isActive = ()
         if (signal.aborted) throw fault("recovery_interrupted", 503, "Collection was interrupted. Existing copies and remote files remain retained.");
         if (current(owner, runtimeId).token !== record.token) throw fault("recovery_changed", 409, "The recovery changed during collection; its protection remains in place.");
         const copyId = randomUUID(), createdAt = new Date().toISOString();
-        const payload = { protocolVersion: "ynx-code-recovery/v1", projectId: record.project_id, runtimeId, recoveryId: record.token, copyId, createdAt,
+        const source = kind(owner, runtimeId, record);
+        const payload = { protocolVersion: "ynx-code-recovery/v1", projectId: record.project_id, runtimeId, recoveryId: record.token, copyId, createdAt, sourceKind: source,
           consistency: "unverified-live-copy", protectionRetained: true, ...snapshot };
         const serialized = JSON.stringify(payload), sha256 = createHash("sha256").update(serialized).digest("hex");
-        insert.run(owner, runtimeId, record.token, copyId, createdAt, sha256, snapshot.fileCount, snapshot.bytes, serialized, record.project_id);
-        send(response, 201, { copy: metadata({ copy_id: copyId, project_id: record.project_id, runtime_id: runtimeId, recovery_id: record.token, created_at: createdAt, sha256, file_count: snapshot.fileCount, bytes: snapshot.bytes }), protectionRetained: true });
+        insert.run(owner, runtimeId, record.token, copyId, createdAt, sha256, snapshot.fileCount, snapshot.bytes, serialized, record.project_id, source);
+        send(response, 201, { copy: metadata({ copy_id: copyId, project_id: record.project_id, runtime_id: runtimeId, recovery_id: record.token, created_at: createdAt, sha256, file_count: snapshot.fileCount, bytes: snapshot.bytes, source_kind: source }), protectionRetained: true });
       } finally {
         collecting.delete(identity); const left = reservations.get(owner) - 1; if (left) reservations.set(owner, left); else reservations.delete(owner);
       }
