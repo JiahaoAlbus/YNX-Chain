@@ -6,7 +6,7 @@ const { StringDecoder } = require('node:string_decoder');
 // the original ConPTY; reconnects inspect that same request and never resend
 // start or previously submitted input.
 async function bridge({ channel, request, command, args, cwd, env, input, output, intervalMs = 200, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, unknownWarned = false, outputGap = false;
+  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, controlReceiptUncertain = false, unknownWarned = false, outputGap = false;
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
@@ -47,7 +47,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     const result = queue.then(async () => {
       if (controlUncertain || !active || complete) { note('Original task input was not sent.'); return; }
       try { const reply = await channel.call(frame); if (reply.op !== 'control-accepted' || reply.request !== request) throw Error(); }
-      catch { controlUncertain = true; active = false; decoder = new StringDecoder('utf8'); note('Original task input or control outcome is unknown.'); }
+      catch { controlUncertain = true; controlReceiptUncertain = true; active = false; decoder = new StringDecoder('utf8'); note('Original task input or control outcome is unknown.'); }
     });
     queue = result.catch(() => {});
     void result.finally(() => { inFlight--; });
@@ -91,6 +91,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
         complete = true; active = false;
         if (!await flushOutput()) return 1;
         if (state.unknown) { note('Original task outcome is unknown; its record was retained for review.'); return 1; }
+        if (controlReceiptUncertain) { note('Original task input or control outcome is unknown; its record was retained for review.'); return state.code; }
         if (outputGap) { note('Original task record was retained for review in the recovery terminal.'); return state.code; }
         try { const ack = await rpc({ op: 'ack', request }); if (ack.op !== 'acknowledged' || ack.request !== request) throw Error(); }
         catch { note('Original task acknowledgement is unknown; its record was retained.'); }
