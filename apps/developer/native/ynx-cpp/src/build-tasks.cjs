@@ -96,7 +96,9 @@ async function readGeneratedTasks(root, path, tool, expectedDigest) {
   return { configuration, digest: snapshot.digest };
 }
 async function readConfigurationSnapshot(path, expectedDigest) {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // The configuration may be replaced after the path check. Opening a FIFO
+  // must not block the workbench before the descriptor can be checked.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await handle.stat();
     if (!before.isFile() || before.size > 65536) return undefined;
