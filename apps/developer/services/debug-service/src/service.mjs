@@ -19,6 +19,7 @@ import {
 } from "../../workspace-agent/src/workspace-files.mjs";
 import { isWorkspacePath } from "../../workspace-agent/src/workspace-path.mjs";
 import { createDebugRecoveryJournal } from "./recovery-journal.mjs";
+import { prepareRestrictedAppleBuild } from "./apple-restricted-build.mjs";
 
 const PROTOCOL = "ynx-code-dap-v1",
   MAX_MESSAGE = 1024 * 1024,
@@ -207,7 +208,13 @@ export function createDebugService(options) {
         sandbox.kind === "macos-sandbox-exec" ? workspace : "/workspace";
     if (language !== "python") {
       const platformArgs = await compilerPlatformArgs();
-      const compileLaunch = createLaunch({
+      const restrictedAppleBuild = process.platform === "darwin" && sandbox.kind === "macos-sandbox-exec" && !options.compilerPath && !options.createLaunch
+        ? await prepareRestrictedAppleBuild({ sandbox, workspace, language, source, program, platformArgs, createLaunch, run }) : null;
+      if (restrictedAppleBuild) {
+        journal.begin(owner, projectId, sessionId);
+        await restrictedAppleBuild();
+      } else {
+        const compileLaunch = createLaunch({
           sandbox,
           workspace,
           command: toolchain.compiler,
@@ -222,19 +229,20 @@ export function createDebugService(options) {
             program,
           ],
         });
-      // Reserve immediately before the first user-code execution. A failure
-      // while computing launch arguments has not dispatched the compiler.
-      journal.begin(owner, projectId, sessionId);
-      const compiled = await run(compileLaunch, 30_000);
-      if (compiled.code !== 0) {
-        // The compiler's own exit does not prove that its descendants have
-        // stopped writing. Keep both workspace and original journal entry.
-        throw Object.assign(
-          fault("Debug build failed.", "debug_build_failed"),
-          {
-            publicMessage: `Debug build failed. The workspace is retained for recovery:\n${compiled.output.slice(0, 32_000)}`,
-          },
-        );
+        // Reserve immediately before the first user-code execution. A failure
+        // while computing launch arguments has not dispatched the compiler.
+        journal.begin(owner, projectId, sessionId);
+        const compiled = await run(compileLaunch, 30_000);
+        if (compiled.code !== 0) {
+          // The compiler's own exit does not prove that its descendants have
+          // stopped writing. Keep both workspace and original journal entry.
+          throw Object.assign(
+            fault("Debug build failed.", "debug_build_failed"),
+            {
+              publicMessage: `Debug build failed. The workspace is retained for recovery:\n${compiled.output.slice(0, 32_000)}`,
+            },
+          );
+        }
       }
     }
     const adapterLaunch = createLaunch({
@@ -525,7 +533,7 @@ function run(launch, timeout) {
         else child.kill("SIGKILL");
       } catch {}
     }, timeout);
-    child.on("error", reject);
+    child.on("error", error => { clearTimeout(timer); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);
       resolveRun({ code: code ?? 124, output });
