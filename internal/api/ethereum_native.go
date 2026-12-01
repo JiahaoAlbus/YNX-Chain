@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"math"
 	"math/big"
 	"strings"
 
@@ -293,12 +294,21 @@ func (s *Server) estimateEthereumNative(params []any) error {
 }
 
 func nativeBlockFeeGas(transactions []chain.Transaction) *big.Int {
-	var fee big.Int
-	total := new(big.Int)
-	for _, tx := range transactions {
-		total.Add(total, fee.SetInt64(tx.Fee))
+	var sum int64
+	for i := range transactions {
+		fee := transactions[i].Fee
+		if (fee > 0 && sum > math.MaxInt64-fee) || (fee < 0 && sum < math.MinInt64-fee) {
+			// Keep the exact prefix and finish the remaining sum at full precision.
+			total := big.NewInt(sum)
+			var term big.Int
+			for j := i; j < len(transactions); j++ {
+				total.Add(total, term.SetInt64(transactions[j].Fee))
+			}
+			return total.Mul(total, term.SetUint64(ethnative.TransferGas))
+		}
+		sum += fee
 	}
-	return total.Mul(total, fee.SetUint64(ethnative.TransferGas))
+	return nativeFeeGas(sum)
 }
 
 func nativeFeeGas(fee int64) *big.Int {

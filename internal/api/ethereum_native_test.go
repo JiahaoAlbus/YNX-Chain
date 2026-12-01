@@ -259,6 +259,8 @@ func TestNativeBlockFeeGasMatchesPerTransactionSum(t *testing.T) {
 		nil, {0}, {1, 0, 1}, {1200}, {1201},
 		{math.MaxInt64, math.MaxInt64}, {math.MinInt64, math.MinInt64},
 		{math.MaxInt64, 2, math.MinInt64},
+		{math.MinInt64, -3, math.MaxInt64, 4},
+		{math.MaxInt64, 1, math.MinInt64, 1},
 	} {
 		var transactions []chain.Transaction
 		want := new(big.Int)
