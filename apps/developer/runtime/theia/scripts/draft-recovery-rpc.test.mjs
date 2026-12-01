@@ -14,6 +14,15 @@ const recoveryModule = { exports: {} }, recoveryRequire = name => name === './dr
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js', import.meta.url), 'utf8'), { module: recoveryModule, require: recoveryRequire, setTimeout, clearTimeout });
 const { DraftRecoveryContribution } = recoveryModule.exports;
 
+test('Theia RPC preserves a confirmed busy listing without reclassifying unknown failures',async()=>{
+ for(const [code,expected] of [['RECOVERY_BUSY',true],['PROJECT_WRITE_UNKNOWN',false]]){
+  const failure=Object.assign(Error(code),{code}),factory=new RpcProxyFactory(createDraftApi({async list(){throw failure;}}));
+  const wire=await factory.onRequest('list',{}).then(()=>{throw Error('expected rejection');},error=>error);
+  const decoded=factory.deserializeError(Error('remote request'),defaultMsgPack.decode(defaultMsgPack.encode(wire)));
+  assert.equal(isRetryableError(decoded),expected);assert.equal(decoded.message,code);
+ }
+});
+
 test('Theia RPC retains the confirmed prewrite capacity result and permits later cleanup', async () => {
  const failure = Object.assign(Error('draft capacity reached'), { code: 'RECOVERY_LIMIT' });
  const factory = new RpcProxyFactory(createDraftApi({ async upsertSnapshot() { throw failure; } }));

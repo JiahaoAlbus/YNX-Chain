@@ -16,7 +16,7 @@ function createDraftApi(store) {
       throw error;
     }
   };
-  return Object.freeze({ list: () => store.list(), getBaseline: (uri, text) => invoke(() => store.getBaseline(uri, text)),
+  return Object.freeze({ list: () => invoke(() => store.list()), getBaseline: (uri, text) => invoke(() => store.getBaseline(uri, text)),
     upsert: () => Promise.reject(Error('This workbench cannot safely update the original drafts. Existing backups were kept.')),
     upsertSnapshot: (entry, expected) => invoke(() => store.upsertSnapshot(entry, expected), true),
     upsertProjectRecoveryCopy: (entry, projectId) => invoke(() => {

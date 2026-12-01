@@ -602,7 +602,16 @@ class DraftRecoveryContribution {
     else widget.onDispose(capture);
   }
   async restore() {
-    const result = await this.service.list();
+    let result;
+    try { result = await this.service.list(); }
+    catch (error) {
+      // Only a classified prewrite refusal is retryable. An arbitrary rejected
+      // response remains unknown and must preserve its original failure.
+      if (!isRetryableError(error)) throw error;
+      if (!Object.hasOwn(this, 'recoveryReadFailure')) this.recoveryReadFailure = error;
+      let detail; try { detail = typeof error?.message === 'string' && error.message ? error.message.slice(0,2048) : undefined; } catch {}
+      result = { status: 'unavailable', entries: [], warning: detail || 'Original draft recovery is unavailable. Existing backups were kept.' };
+    }
     // Only a complete, recognized listing may drive editor changes or
     // migration. An unavailable response carrying entries is contradictory:
     // it cannot prove that those entries are the complete original archive.
