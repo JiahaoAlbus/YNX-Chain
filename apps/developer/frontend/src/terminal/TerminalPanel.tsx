@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { runtimeHealth, stopTerminalSession, loadWorkspace } from "../runtime/client";
 import { createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
 import { createTerminalChannel } from "./channel";
+import { createInputReceiptStore } from "./input-receipts";
 
 export function TerminalPanel({ output, running }:{output:string;running:boolean}){
   const host=useRef<HTMLDivElement>(null),terminal=useRef<Terminal|null>(null),last=useRef("");
@@ -37,8 +38,20 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
           if (disposed) return;
           const value = JSON.parse(String(event.data));
           if (value.type === "output" || value.type === "replay") { if (value.type === "replay" && value.truncated === true) instance.writeln("\r\nEarlier terminal output is no longer available in this replay.\r\n"); instance.write(value.data); }
-          else if (value.type === "ready") { if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection("recovery"); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; } sessionId = value.sessionId; localStorage.setItem(storageKey, value.sessionId); channel?.admit(value.inputReceipts === true); instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`); }
-          else if (value.type === "input-accepted" && Number.isSafeInteger(value.inputId)) channel?.accepted(value.inputId);
+          else if (value.type === "ready") {
+            if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection("recovery"); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; }
+            sessionId = value.sessionId;
+            try {
+              localStorage.setItem(storageKey, value.sessionId);
+              const receipts = createInputReceiptStore(sessionStorage, `${storageKey}:input:${value.sessionId}`, value.sessionId);
+              const pending = channel?.admit(value.inputReceipts === true, receipts) || 0;
+              if (pending) instance.writeln("\r\nPrevious input has no handoff receipt. Inspect the session before entering it again.");
+              instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`);
+            } catch { channel?.detach(); instance.options.disableStdin = true; setConnection("recovery"); instance.writeln("Terminal input recovery is unavailable. The original session remains open; inspect it before retrying."); }
+          }
+          else if (value.type === "input-accepted" && Number.isSafeInteger(value.inputId)) {
+            try { channel?.accepted(value.inputId); } catch { channel?.detach(); instance.options.disableStdin = true; setConnection("recovery"); instance.writeln("Terminal input receipt could not be retained. Inspect the original session before retrying."); }
+          }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { recordTerminalSyncEvent(synchronization, value); setConnection("recovery"); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
           else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); setConnection("stopped"); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection("recovery"); instance.writeln(String(error)); } }); }

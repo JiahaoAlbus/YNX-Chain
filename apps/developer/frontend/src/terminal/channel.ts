@@ -1,3 +1,5 @@
+import type { InputReceiptState, InputReceiptStore } from './input-receipts';
+
 type TerminalSocket = { readonly readyState: number; send(data: string): void };
 // A JSON string can expand each UTF-16 code unit to six ASCII bytes. Keep
 // each encoded frame below the service's 64 KiB WebSocket limit.
@@ -9,6 +11,13 @@ export function createTerminalChannel(socket: TerminalSocket) {
   let receiptSupport = false, unconfirmedLegacyInput = false;
   let nextInputId = 1;
   const pendingInputs = new Set<number>();
+  let receiptStore: InputReceiptStore | undefined, receiptState: InputReceiptState | undefined;
+  const persist = (next: number, pending: number[], legacy: boolean) => {
+    if (!receiptStore || !receiptState) return;
+    const updated = { ...receiptState, nextInputId: next, pending, legacyUnknown: legacy };
+    receiptStore.write(updated);
+    receiptState = updated;
+  };
   const send = (frame: object) => {
     if (!ready || socket.readyState !== 1) return false;
     socket.send(JSON.stringify(frame));
@@ -16,17 +25,32 @@ export function createTerminalChannel(socket: TerminalSocket) {
   };
   const sendInput = (data: string) => {
     if (!ready || socket.readyState !== 1) return false;
-    if (!receiptSupport) { unconfirmedLegacyInput = true; return send({ type: 'input', data }); }
-    if (!Number.isSafeInteger(nextInputId) || pendingInputs.size >= 4096) return false;
-    const inputId = nextInputId++;
+    if (!receiptSupport) { persist(nextInputId, [...pendingInputs], true); unconfirmedLegacyInput = true; return send({ type: 'input', data }); }
+    if (!Number.isSafeInteger(nextInputId + 1) || pendingInputs.size >= 4096) return false;
+    const inputId = nextInputId;
+    persist(inputId + 1, [...pendingInputs, inputId], unconfirmedLegacyInput);
+    nextInputId++;
     pendingInputs.add(inputId);
     socket.send(JSON.stringify({ type: 'input', data, inputId }));
     return true;
   };
   return {
-    admit: (supportsReceipts = false) => { receiptSupport = supportsReceipts; ready = true; },
+    admit: (supportsReceipts = false, store?: InputReceiptStore) => {
+      const saved = store?.read();
+      receiptStore = store; receiptState = saved;
+      if (saved) {
+        nextInputId = saved.nextInputId; unconfirmedLegacyInput = saved.legacyUnknown;
+        pendingInputs.clear(); for (const id of saved.pending) pendingInputs.add(id);
+      }
+      receiptSupport = supportsReceipts; ready = true;
+      return pendingInputs.size + Number(unconfirmedLegacyInput);
+    },
     detach: () => { ready = false; return pendingInputs.size + Number(unconfirmedLegacyInput); },
-    accepted: (inputId: number) => pendingInputs.delete(inputId),
+    accepted: (inputId: number) => {
+      if (!pendingInputs.has(inputId)) return false;
+      persist(nextInputId, [...pendingInputs].filter(id => id !== inputId), unconfirmedLegacyInput);
+      return pendingInputs.delete(inputId);
+    },
     input: (data: string) => {
       if (!data.length) return sendInput(data);
       for (let start = 0; start < data.length;) {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { createTerminalChannel } from '../src/terminal/channel.ts';
+import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
 test('terminal input and dimensions wait for the original session to be admitted', () => {
@@ -65,6 +66,36 @@ test('input receipts clear only the matching queued handoff; older services rema
   const older = createTerminalChannel(socket); older.admit(false);
   assert.equal(older.input('legacy'), true); assert.deepEqual(frames.at(-1), { type: 'input', data: 'legacy' });
   assert.equal(older.detach(), 1);
+});
+
+test('unconfirmed input identifiers survive a page reload without storing or resending text', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const store = () => createInputReceiptStore(storage, 'per-tab-record', 'original-session');
+  const sent = [], socket = { readyState: 1, send: frame => sent.push(JSON.parse(frame)) };
+  const first = createTerminalChannel(socket); assert.equal(first.admit(true, store()), 0);
+  assert.equal(first.input('private terminal input'), true);
+  assert.equal(first.detach(), 1);
+  assert.doesNotMatch(values.get('per-tab-record'), /private terminal input/);
+  const reloaded = createTerminalChannel(socket); assert.equal(reloaded.admit(true, store()), 1);
+  assert.equal(sent.length, 1);
+  assert.equal(reloaded.input('new input'), true);
+  assert.deepEqual(sent.map(frame => frame.inputId), [1, 2]);
+  assert.equal(reloaded.accepted(2), true);
+  assert.equal(reloaded.detach(), 1);
+  assert.deepEqual(store().read().pending, [1]);
+});
+
+test('failed or invalid receipt storage cannot send input or erase unknown receipts', () => {
+  let raw = null, fail = false;
+  const storage = { getItem: () => raw, setItem: (_key, value) => { if (fail) throw Error('quota'); raw = value; } };
+  const store = createInputReceiptStore(storage, 'per-tab-record', 'original-session');
+  const sent = [], socket = { readyState: 1, send: frame => sent.push(JSON.parse(frame)) };
+  const channel = createTerminalChannel(socket); channel.admit(true, store);
+  fail = true; assert.throws(() => channel.input('not sent'), /quota/); assert.equal(sent.length, 0);
+  fail = false; assert.equal(channel.input('original'), true); const before = raw;
+  fail = true; assert.throws(() => channel.accepted(1), /quota/); assert.equal(raw, before); assert.equal(channel.detach(), 1);
+  raw = '{"version":1,"sessionId":"other","nextInputId":2,"pending":[1],"legacyUnknown":false}';
+  const invalid = createTerminalChannel(socket); assert.throws(() => invalid.admit(true, store), /invalid/); assert.equal(invalid.input('not sent'), false);
 });
 
 test('a delayed real WebSocket terminal receives input only after ready', { timeout: 10000 }, async () => {
