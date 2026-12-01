@@ -13,7 +13,7 @@ export function TerminalPanel({ output, running }:{output:string;running:boolean
   return <div ref={host} className="h-full min-h-0 w-full bg-[#101114] p-2" aria-label="Task terminal output" />;
 }
 
-export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onActive, completedSession }: { projectId: string; runtimeId?: string; onWorkspaceSync: (revision: number) => void | Promise<void>; onActive: (active: boolean) => void; completedSession: { current: Set<string> } }) {
+export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSession, onWorkspaceSync, onActive, onVerifiedStopped, completedSession }: { projectId: string; runtimeId?: string; requiredOriginalSession?: string; onWorkspaceSync: (revision: number) => void | Promise<void>; onActive: (active: boolean) => void; onVerifiedStopped: (sessionId: string, runtimeId?: string) => void; completedSession: { current: Set<string> } }) {
   const host = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), socket = useRef<WebSocket | null>(null);
   const connectionState = useRef(createTerminalConnectionState());
   const [generation, setGeneration] = useState(0), [connection, setConnection] = useState<"connecting" | "connected" | "detached" | "stopping" | "stopped" | "recovery">("connecting");
@@ -31,6 +31,7 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
       try {
         await runtimeHealth(); if (disposed) return;
         const scheme = location.protocol === "https:" ? "wss" : "ws", resumeId = localStorage.getItem(storageKey);
+        if (requiredOriginalSession && resumeId !== requiredOriginalSession) throw new Error("The original terminal identity changed; recovery is retained.");
         sessionId = resumeId || undefined;
         const query = new URLSearchParams({ projectId }); if (runtimeId) query.set("runtimeId", runtimeId); if (resumeId) query.set("sessionId", resumeId);
         ws = new WebSocket(`${scheme}://${location.host}/runtime/terminals?${query}`, "ynx-code-terminal-v1"); socket.current = ws;
@@ -41,7 +42,7 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
           const value = JSON.parse(String(event.data));
           if (value.type === "output" || value.type === "replay") { if (value.type === "replay" && value.truncated === true) instance.writeln("\r\nEarlier terminal output is no longer available in this replay.\r\n"); instance.write(value.data); }
           else if (value.type === "ready") {
-            if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection(state.requireRecovery()); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; }
+            if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId) || requiredOriginalSession && value.sessionId !== requiredOriginalSession) { synchronization.conflict(); setConnection(state.requireRecovery()); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; }
             sessionId = value.sessionId;
             try {
               localStorage.setItem(storageKey, value.sessionId);
@@ -56,7 +57,7 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
           }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { recordTerminalSyncEvent(synchronization, value); setConnection(state.requireRecovery()); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
-          else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
+          else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed || !state.canCompleteFromExit()) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); onVerifiedStopped(sessionId, runtimeId); setConnection(state.completed()); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection(state.requireRecovery()); instance.writeln(String(error)); } }); }
           else if (value.type === "error") { if (value.code === "terminal_input_unknown") { channel?.detach(); instance.options.disableStdin = true; } setConnection(state.requireRecovery()); instance.writeln(value.message); }
         });
         ws.addEventListener("close", event => { const pending = channel?.detach() || 0; if (socket.current === ws) socket.current = null; if (disposed) return; instance.options.disableStdin = true; if (pending) instance.writeln("\r\nSome input has no handoff receipt. Inspect the session before entering it again."); if (exited) return; const next = state.closed(); setConnection(next); if (next === "detached" || next === "recovery") instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
@@ -71,7 +72,9 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
     });
     const observer = new ResizeObserver(() => { fit.fit(); channel?.resize(instance.cols, instance.rows); }); observer.observe(host.current);
     return () => { disposed = true; channel?.detach(); observer.disconnect(); input.dispose(); ws?.close(); instance.dispose(); terminal.current = null; if (socket.current === ws) socket.current = null; };
-  }, [projectId, runtimeId, generation, onWorkspaceSync, onActive, storageKey]);
+  // The required original identity is captured for this connection. Clearing
+  // it after verified Stop must not itself dispatch a new terminal.
+  }, [projectId, runtimeId, generation, onWorkspaceSync, onActive, onVerifiedStopped, storageKey]);
   const stop = async () => {
     const state = connectionState.current;
     const transition = state.beginStop(); if (!transition) return;
@@ -81,7 +84,7 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
     if (!id) { setConnection(state.stopFailed()); terminal.current?.writeln("No admitted session identity. Retry workspace admission or use Remote Explorer."); return; }
     setConnection(transition);
     try {
-      await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession));
+      await stopAndSynchronizeTerminal(id, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, original => { forgetSynchronizedTerminal(localStorage, storageKey, original, completedSession); onVerifiedStopped(original, runtimeId); });
       if (connectionState.current !== state) return;
       setConnection(state.completed()); onActive(false);
       terminal.current?.writeln("\r\nTerminal stopped and synchronized.");

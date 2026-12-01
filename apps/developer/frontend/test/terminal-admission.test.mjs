@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
@@ -123,6 +123,17 @@ test('runtime completion clears only the matching project and session identity',
   values.set(key, 'replacement-session');
   assert.equal(completeSynchronizedRuntimeTerminal(storage, 'project', { sessionId, runtimeId }, completed), false);
   assert.equal(values.get(key), 'replacement-session');
+});
+
+test('known terminal identities survive loss of tab-local stop records and remain project-scoped', () => {
+  const id = '00000000-0000-4000-8000-000000000001', remote = '0123456789abcdef01234567';
+  const values = new Map([[`ynx-code-terminal:project:${remote}`, id], ['ynx-code-terminal:other:local', '00000000-0000-4000-8000-000000000002']]);
+  const storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null };
+  assert.deepEqual(knownTerminalIdentities(storage, 'project'), [{ sessionId: id, runtimeId: remote }]);
+  values.set('ynx-code-terminal:project:local', 'invalid');
+  assert.throws(() => knownTerminalIdentities(storage, 'project'), /invalid/i);
+  assert.equal(values.get('ynx-code-terminal:project:local'), 'invalid');
+  assert.equal(knownTerminalIdentities(storage, 'other')[0].runtimeId, null);
 });
 
 test('late terminal snapshot cannot be used for a different project', async () => {

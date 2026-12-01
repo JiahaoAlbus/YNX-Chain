@@ -60,6 +60,18 @@ export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) 
 type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
 type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 type RuntimeStopIntent = { version: 1; projectId: string; sessionId: string; runtimeId: string | null };
+export function knownTerminalIdentities(storage: Pick<Storage, 'length' | 'key' | 'getItem'>, projectId: string): RuntimeStopSession[] {
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId)) throw Error('Terminal recovery project is invalid.');
+  const prefix = `ynx-code-terminal:${projectId}:`, result: RuntimeStopSession[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index); if (!key?.startsWith(prefix)) continue;
+    const runtime = key.slice(prefix.length), sessionId = storage.getItem(key);
+    if (!sessionId) throw Error('The original terminal identity is unavailable.');
+    const value = runtimeStopIntent(projectId, { sessionId, runtimeId: runtime === 'local' ? null : runtime });
+    result.push({ sessionId: value.sessionId, runtimeId: value.runtimeId });
+  }
+  return result;
+}
 export function runtimeStopProtectionActive(projectId: string, state: { projectId: string; ids: Set<string> }): boolean {
   return state.projectId !== projectId || state.ids.size > 0;
 }
