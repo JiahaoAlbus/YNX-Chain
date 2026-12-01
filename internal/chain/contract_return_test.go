@@ -1457,6 +1457,42 @@ func TestIDECompiledCallerContext(t *testing.T) {
 			}
 		})
 	}
+	t.Run("repeated-words", func(t *testing.T) {
+		// Store caller, caller + 1, and a fresh CALLER as three return words.
+		const code = "0x33806001016020526000523360405260606000f3"
+		const selector = "0x12345678"
+		addressWord := "89" + strings.Repeat("ab", 19)
+		address, ok := new(big.Int).SetString(addressWord, 16)
+		if !ok {
+			t.Fatal("invalid caller fixture")
+		}
+		overflow := new(big.Int).Lsh(big.NewInt(1), 256)
+		overflow.Add(overflow, big.NewInt(7))
+		for _, tc := range []struct {
+			name              string
+			caller            *big.Int
+			word, incremented string
+		}{
+			{"explicit-zero", new(big.Int), "0", "1"},
+			{"address", address, addressWord, addressWord[:len(addressWord)-2] + "ac"},
+			{"negative", big.NewInt(-1), strings.Repeat("f", 64), "0"},
+			{"overflow", overflow, "7", "8"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := new(big.Int).Set(tc.caller)
+				want := fmt.Sprintf("0x%064s%064s%064s", tc.word, tc.incremented, tc.word)
+				for _, ide := range []bool{false, true} {
+					got, err := runStaticEVMSubsetWithCaller(code, selector, nil, tc.caller, ide)
+					if err != nil || got.EncodedResult != want || got.StepCount != 14 {
+						t.Fatalf("IDE=%t: got %+v (%v), want %s in 14 steps", ide, got, err, want)
+					}
+					if tc.caller.Cmp(before) != 0 {
+						t.Fatalf("IDE=%t: caller changed from %x to %x", ide, before, tc.caller)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestIDECompiledSelfAddress(t *testing.T) {

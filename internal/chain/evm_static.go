@@ -545,7 +545,12 @@ func (vm *evmSubsetVM) run(code, calldata []byte) (evmStaticResult, error) {
 			if vm.caller == nil {
 				return evmStaticResult{}, errEVMStaticCallerUnavailable
 			}
-			vm.push(vm.caller)
+			// The IDE can share a normalized caller with its immutable stack words.
+			if vm.allowIDEOpcodes && vm.caller.Sign() >= 0 && vm.caller.BitLen() <= 256 {
+				vm.stack = append(vm.stack, vm.caller)
+			} else {
+				vm.push(vm.caller)
+			}
 		case op == 0x34: // CALLVALUE
 			if vm.allowIDEOpcodes {
 				vm.stack = append(vm.stack, &ideSmallStackWords[0])
