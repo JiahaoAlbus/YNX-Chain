@@ -212,12 +212,15 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
       if(failure){entry.cleanupError=true;faulted=true;throw Error('JavaScript cleanup is unverified; endpoint lease retained: '+failure.message,{cause:failure});}
     })();return entry.stopping;
   }
-  function prepare(consoleMode,noDebug) {
+  const preparingIds=new Set();
+  function prepare(consoleMode,noDebug,requestedId) {
     if(stopped||faulted||launches.size+preparing>=8||leased.size>=32)throw Error('JavaScript debug session admission is unavailable');
     if(!['internalConsole','integratedTerminal'].includes(consoleMode))throw Error('External JavaScript terminals are not supported by the local sandbox');
-    preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
-      const entry={id:randomUUID(),port,consoleMode,noDebug:noDebug===true,phase:'prepared'};entry.timer=setTimeout(()=>retire(entry).catch(warn),30000);entry.timer.unref();launches.set(entry.id,entry);return entry;
-    }).finally(()=>{preparing--;});
+    const id=requestedId===undefined?randomUUID():requestedId;
+    if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)||launches.has(id)||retired.has(id)||preparingIds.has(id))throw Error('JavaScript launch identity is invalid or already used');
+    preparingIds.add(id);preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
+      const entry={id,port,consoleMode,noDebug:noDebug===true,phase:'prepared'};entry.timer=setTimeout(()=>retire(entry).catch(warn),30000);entry.timer.unref();launches.set(entry.id,entry);return entry;
+    }).finally(()=>{preparing--;preparingIds.delete(id);});
   }
   const server=createServer(socket=>{
     connections.add(socket);let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
@@ -236,7 +239,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
             reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
-          if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):retired.has(message.launchId)?'retired':'unknown'});return;}
+          if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled',retirementConfirmed:true});return;}
           if(message.op==='prepare'){
             if(message.program!==undefined){
@@ -250,7 +253,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
               if(source.dev!==canonicalSource.dev||source.ino!==canonicalSource.ino)throw Error('JavaScript entry source alias changed');
               await assertWorkspacePathIdentity(workspaceProof);
             }
-            const prepared=await prepareConnectedJsLaunch(isClosed,()=>prepare(message.console,message.noDebug),retire);
+            const prepared=await prepareConnectedJsLaunch(isClosed,()=>prepare(message.console,message.noDebug,message.launchId),retire);
             if(!prepared)return;
             reply({kind:'prepared',launchId:prepared.id,sourceMapping});return;
           }

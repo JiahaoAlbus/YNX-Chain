@@ -399,8 +399,17 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
       await notifySingleTarget();
     }
     if (launches.size >= 8) throw Error('Too many local JavaScript launches are pending. End a current session and retry.');
-    const prepared = await request({ op: 'prepare', console: configuration.console || 'internalConsole', noDebug: configuration.noDebug === true, program: configuration.program, cwd: configuration.cwd });
-    if (prepared.kind !== 'prepared' || !/^[a-f0-9-]{36}$/.test(prepared.launchId || '')) throw Error('Invalid JavaScript launch admission');
+    // Bind the original identity before dispatch so a lost acknowledgement is
+    // queried rather than guessed absent or sent again.
+    const originalId = require('node:crypto').randomUUID();
+    let prepared;
+    try {
+      prepared = await request({ op: 'prepare', launchId: originalId, console: configuration.console || 'internalConsole', noDebug: configuration.noDebug === true, program: configuration.program, cwd: configuration.cwd });
+      if (prepared.kind !== 'prepared' || prepared.launchId !== originalId) throw Error('Invalid JavaScript launch admission');
+    } catch (error) {
+      launches.set(originalId, { cleanup: Promise.resolve(), cleanupError: error, uncertainPrepare: true });
+      throw Error('The original JavaScript preparation is unconfirmed. Check it before starting another.', { cause: error });
+    }
     const timer = setTimeout(() => { release(prepared.launchId)?.catch(error => console.error('JavaScript launch expiry:', error)); }, 30000); timer.unref?.();
     const record = { timer };
     launches.set(prepared.launchId, record);
@@ -462,7 +471,7 @@ exports.adaptLocalJsDebugging = (api, environment = process.env) => {
     release(session.configuration?.__ynxJsLaunch)?.catch(error => console.error('JavaScript debug cleanup:', error));
   });
   return {
-    async whenIdle() { while (pendingCleanup.size) await Promise.allSettled([...pendingCleanup]); if (cleanupErrors.length) throw new AggregateError(cleanupErrors.splice(0), 'Local JavaScript debug cleanup failed'); },
+    async whenIdle() { while (pendingCleanup.size) await Promise.allSettled([...pendingCleanup]); if ([...launches.values()].some(record => record.uncertainPrepare)) throw Error('Original JavaScript preparation remains unconfirmed'); if (cleanupErrors.length) throw new AggregateError(cleanupErrors.splice(0), 'Local JavaScript debug cleanup failed'); },
     async dispose() { for (const id of [...launches.keys()]) release(id); await this.whenIdle(); }
   };
 };
