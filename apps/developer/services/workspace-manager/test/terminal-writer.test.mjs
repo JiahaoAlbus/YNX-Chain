@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Worker } from 'node:worker_threads';
+import { fork } from 'node:child_process';
 import { createWorkspaceStore } from '../src/store.mjs';
 
 const payload = { name: 'A', files: { 'main.js': 'original' }, folders: [], open: ['main.js'], active: 'main.js' };
@@ -48,29 +48,35 @@ test('pending editor save prevents terminal admission on another connection', as
   } finally { first.close(); second.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('concurrent terminal and save admission have only one winner', async () => {
+test('separate processes racing terminal and save admission have only one winner', { timeout: 10000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ynx-terminal-race-'));
   const filename = join(dir, 'workspace.sqlite');
   const initial = createWorkspaceStore({ filename });
   initial.put('owner', 'project', { expectedRevision: 0, idempotencyKey: 'seed-workspace', payload });
   initial.close();
-  const gate = new SharedArrayBuffer(4), flag = new Int32Array(gate), workers = [];
-  const source = `import {parentPort,workerData} from 'node:worker_threads';
-    const {createWorkspaceStore}=await import(workerData.url); const store=createWorkspaceStore({filename:workerData.filename});
-    parentPort.postMessage({ready:true}); Atomics.wait(new Int32Array(workerData.gate),0,0);
-    try { if(workerData.kind==='terminal') store.claimTerminalWriter('owner','project',workerData.options);
-      else store.prepareSaveIntent('owner','project',{expectedRevision:1,idempotencyKey:'editor-save-01',workspace:workerData.payload});
-      parentPort.postMessage({ok:true}); } catch(error) { parentPort.postMessage({code:error.code}); } finally { store.close(); }`;
+  const workers = [];
+  const source = `const {createWorkspaceStore}=await import(process.env.YNX_TEST_STORE_URL);
+    const store=createWorkspaceStore({filename:process.env.YNX_TEST_DB}); process.send({ready:true});
+    process.once('message', message => { try {
+      if(message.kind==='terminal') store.claimTerminalWriter('owner','project',message.options);
+      else store.prepareSaveIntent('owner','project',{expectedRevision:1,idempotencyKey:'editor-save-01',workspace:message.payload});
+      process.send({ok:true}); } catch(error) { process.send({code:error.code}); } finally { store.close(); process.disconnect(); } });`;
+  const script = join(dir, 'worker.mjs');
   try {
-    const starts = ['terminal', 'save'].map(kind => new Promise((resolve, reject) => {
-      const worker = new Worker(source, { eval: true, workerData: { url: new URL('../src/store.mjs', import.meta.url).href, filename, gate, kind, options, payload } });
-      workers.push(worker); worker.once('error', reject); worker.once('message', () => resolve(worker));
+    await writeFile(script, source);
+    const starts = ['terminal', 'save'].map(() => new Promise((resolve, reject) => {
+      const worker = fork(script, [], { env: { ...process.env, YNX_TEST_STORE_URL: new URL('../src/store.mjs', import.meta.url).href, YNX_TEST_DB: filename }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+      workers.push(worker); worker.once('error', reject); worker.once('exit', code => reject(Error(`Admission worker exited before ready: ${code}`))); worker.once('message', () => resolve(worker));
     }));
     await Promise.all(starts);
-    const results = workers.map(worker => new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); }));
-    Atomics.store(flag, 0, 1); Atomics.notify(flag, 0, 2);
+    const results = workers.map(worker => new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); worker.once('exit', code => reject(Error(`Admission worker exited before result: ${code}`))); }));
+    workers[0].send({ kind: 'terminal', options, payload }); workers[1].send({ kind: 'save', options, payload });
     const outcomes = await Promise.all(results);
     assert.equal(outcomes.filter(result => result.ok).length, 1);
     assert.ok(['terminal_writer_unknown', 'workspace_save_pending'].includes(outcomes.find(result => result.code)?.code), JSON.stringify(outcomes));
-  } finally { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0, 2); await Promise.all(workers.map(worker => worker.terminate())); await rm(dir, { recursive: true, force: true }); }
+  } finally {
+    for (const worker of workers) if (worker.connected) worker.disconnect();
+    await Promise.all(workers.map(worker => worker.exitCode === null && worker.signalCode === null ? new Promise(resolve => worker.once('exit', resolve)) : undefined));
+    await rm(dir, { recursive: true, force: true });
+  }
 });
