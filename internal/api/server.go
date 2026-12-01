@@ -1866,7 +1866,7 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON-RPC request: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s.rpcWireResponse(req))
+	writeJSON(w, http.StatusOK, s.rpcWireResponse(req).wireValue())
 }
 
 func (s *Server) rpcWireResponse(req rpcWireRequest) rpcResponse {
