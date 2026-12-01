@@ -388,6 +388,7 @@ func TestEVMLogsByBlockHashReturnsDetachedLogs(t *testing.T) {
 		{Address: "first"},
 		{Address: "second", Topics: []string{"original-topic"}},
 		{Address: "third", Topics: []string{}},
+		{Address: "fourth", Topics: []string{"next-topic"}},
 	}
 	d.blocks = append(d.blocks, Block{
 		Hash: "fixture-block",
@@ -403,6 +404,10 @@ func TestEVMLogsByBlockHashReturnsDetachedLogs(t *testing.T) {
 	}
 	logs[0].Address = "caller-only"
 	logs[1].Topics[0] = "caller-only"
+	logs[1].Topics = append(logs[1].Topics, "appended-topic")
+	if logs[3].Topics[0] != "next-topic" {
+		t.Fatalf("appending to one log changed the next log: %v", logs)
+	}
 	again, found := d.EVMLogsByBlockHash("fixture-block", EVMLogFilter{})
 	if !found || len(again) != len(want) || again[0].Address != "first" || again[1].Topics[0] != "original-topic" {
 		t.Fatalf("returned logs alias the ledger: %v, found %v", again, found)

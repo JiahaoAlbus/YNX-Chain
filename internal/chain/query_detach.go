@@ -27,6 +27,35 @@ func cloneReadLog(log EVMLog) EVMLog {
 	return log
 }
 
+func cloneReadBlockLogs(block Block) []EVMLog {
+	var logCount, topicCount int
+	for i := range block.Transactions {
+		logs := block.Transactions[i].Logs
+		logCount += len(logs)
+		for j := range logs {
+			topicCount += len(logs[j].Topics)
+		}
+	}
+
+	logs := make([]EVMLog, 0, logCount)
+	topics := make([]string, topicCount)
+	for i := range block.Transactions {
+		for _, log := range block.Transactions[i].Logs {
+			if count := len(log.Topics); count > 0 {
+				// Clip capacity so appending to one log cannot change another.
+				detached := topics[:count:count]
+				copy(detached, log.Topics)
+				log.Topics = detached
+				topics = topics[count:]
+			} else if log.Topics != nil {
+				log.Topics = []string{}
+			}
+			logs = append(logs, log)
+		}
+	}
+	return logs
+}
+
 func cloneReadBlock(block Block) Block {
 	if block.Transactions != nil {
 		txs := make([]Transaction, len(block.Transactions))
