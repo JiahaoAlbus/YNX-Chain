@@ -5163,20 +5163,42 @@ func sourceReturnValue(value string, outputs []string) string {
 
 func simpleSolidityStringLiteral(expression string) (string, bool) {
 	value, unicodeLiteral := strings.CutPrefix(expression, "unicode")
-	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') || value[len(value)-1] != value[0] {
-		return "", false
+	first, rest, ok := takeUnescapedSolidityString(value, unicodeLiteral)
+	if !ok || rest == "" {
+		return first, ok
 	}
-	quote := value[0]
-	value = value[1 : len(value)-1]
-	if strings.IndexByte(value, quote) >= 0 || !utf8.ValidString(value) {
-		return "", false
-	}
-	for _, char := range value {
-		if char == '\\' || char < ' ' || char == 0x7f || (!unicodeLiteral && char > 0x7f) {
+
+	var joined strings.Builder
+	joined.WriteString(first)
+	for rest != "" {
+		value, nextUnicode := strings.CutPrefix(rest, "unicode")
+		if nextUnicode != unicodeLiteral {
 			return "", false
 		}
+		var literal string
+		literal, rest, ok = takeUnescapedSolidityString(value, unicodeLiteral)
+		if !ok {
+			return "", false
+		}
+		joined.WriteString(literal)
 	}
-	return value, true
+	return joined.String(), true
+}
+
+func takeUnescapedSolidityString(value string, unicodeLiteral bool) (string, string, bool) {
+	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') {
+		return "", "", false
+	}
+	text, rest, closed := strings.Cut(value[1:], value[:1])
+	if !closed || !utf8.ValidString(text) {
+		return "", "", false
+	}
+	for _, char := range text {
+		if char == '\\' || char < ' ' || char == 0x7f || (!unicodeLiteral && char > 0x7f) {
+			return "", "", false
+		}
+	}
+	return text, strings.TrimLeft(rest, " \t\r\n"), true
 }
 
 func fixedBytesABILiteralWord(value string, width int) (word [32]byte, ok bool) {
