@@ -36,7 +36,7 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
         ws.addEventListener("message", event => {
           if (disposed) return;
           const value = JSON.parse(String(event.data));
-          if (value.type === "output" || value.type === "replay") instance.write(value.data);
+          if (value.type === "output" || value.type === "replay") { if (value.type === "replay" && value.truncated === true) instance.writeln("\r\nEarlier terminal output is no longer available in this replay.\r\n"); instance.write(value.data); }
           else if (value.type === "ready") { if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection("recovery"); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; } sessionId = value.sessionId; localStorage.setItem(storageKey, value.sessionId); channel?.admit(value.inputReceipts === true); instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`); }
           else if (value.type === "input-accepted" && Number.isSafeInteger(value.inputId)) channel?.accepted(value.inputId);
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);

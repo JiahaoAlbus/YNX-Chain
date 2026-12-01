@@ -223,6 +223,7 @@ export function createTerminalService(options) {
         environmentRevision: resolvedEnvironment.revision,
         replay: [],
         replayBytes: 0,
+        replayTruncated: false,
         lastInput: clock.now(),
         closed: false,
       };
@@ -288,6 +289,7 @@ export function createTerminalService(options) {
         type: "replay",
         sequence: state.sequence,
         data: state.replay.join(""),
+        truncated: state.replayTruncated === true,
       });
     websocket.on("message", (raw) => message(state, websocket, raw));
     websocket.on("close", () => detach(state, websocket));
@@ -429,6 +431,7 @@ export function createTerminalService(options) {
     let value = data,
       bytes = Buffer.byteLength(value);
     if (bytes > MAX_REPLAY) {
+      state.replayTruncated = true;
       const buffer = Buffer.from(value);
       value = buffer
         .subarray(buffer.length - MAX_REPLAY)
@@ -440,7 +443,10 @@ export function createTerminalService(options) {
     }
     state.replay.push(value);
     state.replayBytes += bytes;
-    while (state.replayBytes > MAX_REPLAY && state.replay.length > 1) state.replayBytes -= Buffer.byteLength(state.replay.shift());
+    while (state.replayBytes > MAX_REPLAY && state.replay.length > 1) {
+      state.replayTruncated = true;
+      state.replayBytes -= Buffer.byteLength(state.replay.shift());
+    }
   }
   function close() {
     return lifecycle.drain(async () => {
