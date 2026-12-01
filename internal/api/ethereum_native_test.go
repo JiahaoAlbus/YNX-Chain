@@ -780,3 +780,19 @@ func TestNativeBlockLogsBloomAcrossTransactions(t *testing.T) {
 		t.Fatalf("invalid later log returned %q (%v)", got, err)
 	}
 }
+
+func TestEthereumNativeTransactionValueProjection(t *testing.T) {
+	s := newServerWithConfig(chain.NewDevnet(chain.DefaultNetworkConfig("devnet")), ServerConfig{})
+	for _, amount := range []int64{0, 1, 19, math.MaxInt64, math.MinInt64, 1} {
+		tx := chain.Transaction{Amount: amount, Fee: 1}
+		got, err := s.ethereumTransaction(tx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got["value"] != ethnative.Quantity(ethnative.Wei(amount)) ||
+			got["gasPrice"] != ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)) ||
+			got["gas"] != hexQuantity(ethnative.TransferGas) {
+			t.Errorf("unexpected projection for amount %d: %v", amount, got)
+		}
+	}
+}
