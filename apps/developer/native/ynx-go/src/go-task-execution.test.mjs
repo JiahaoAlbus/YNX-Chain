@@ -1769,3 +1769,13 @@ test('first Go test saves an open module manifest and uses the admitted real com
   const result=await f.workflow.test();assert.equal(result.exitCode,0,output);assert.match(output,/PASS/);assert.equal(saves,1);assert.equal(f.saved.mode,'module');assert.equal(f.submitted[0].execution.options.env.GO111MODULE,'on');assert.deepEqual(Array.from(f.submitted[0].execution.args),['test','-mod=readonly','-count=1','-v','.']);
  }finally{await f.close();}
 });
+
+test('first Go run saves an open module manifest and runs the real compiled program',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport "fmt"\nfunc main() { fmt.Print("original-module-run") }\n');
+  const file=join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod');let saves=0;const descriptor={uri:{scheme:'file',fsPath:file},isDirty:true,isClosed:false,version:1,save:async()=>{saves++;await writeFile(file,'module example.test/ynxfixture\n\ngo 1.25\n');descriptor.isDirty=false;return true;}};f.api.workspace.textDocuments=[f.document,descriptor];
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.match(output,/original-module-run/);assert.equal(saves,1);assert.equal(f.saved.mode,'module');assert.deepEqual(f.executions,['build','run']);assert.equal(f.submitted[0].execution.options.env.GO111MODULE,'on');assert.deepEqual(Array.from(f.submitted[0].execution.args.slice(0,2)),['build','-mod=readonly']);
+ }finally{await f.close();}
+});
