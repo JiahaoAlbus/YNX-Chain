@@ -3,7 +3,30 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
+import { createCollaborationUpdateLedger } from '../frontend/src/collaboration/update-ledger.ts';
 import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
+
+test('unconfirmed collaboration updates remain pending and cannot be replayed after failure', () => {
+ const ledger = createCollaborationUpdateLedger(2, 6), first = new Uint8Array([1, 2]);
+ assert.equal(ledger.stage(first, 'one'), true); first[0] = 9;
+ assert.equal(ledger.stage(new Uint8Array([3, 4, 5]), 'two'), true); assert.equal(ledger.pendingBytes(), 5);
+ assert.equal(ledger.acknowledge('one'), true); assert.equal(ledger.pendingCount(), 1);
+ ledger.pause(); assert.equal(ledger.acknowledge('two'), false); assert.equal(ledger.stage(new Uint8Array([6]), 'three'), false);
+ assert.equal(ledger.pendingCount(), 1); assert.equal(ledger.pendingBytes(), 3);
+ const bounded = createCollaborationUpdateLedger(1, 2);
+ assert.equal(bounded.stage(new Uint8Array([1]), 'one'), true); assert.equal(bounded.stage(new Uint8Array([2]), 'two'), false);
+ assert.equal(bounded.isPaused(), true); assert.equal(bounded.pendingCount(), 1);
+ const unexpected = createCollaborationUpdateLedger(); assert.equal(unexpected.acknowledge('missing'), false); assert.equal(unexpected.isPaused(), true);
+ const mismatched = createCollaborationUpdateLedger(); mismatched.stage(new Uint8Array([1]), 'first'); mismatched.stage(new Uint8Array([2]), 'second');
+ assert.equal(mismatched.acknowledge('second'), false); assert.equal(mismatched.pendingCount(), 2); assert.equal(mismatched.isPaused(), true);
+ const checkpoint = createCollaborationUpdateLedger();
+ assert.equal(checkpoint.beginCheckpoint('first'), true); assert.equal(checkpoint.beginCheckpoint('second'), false);
+ checkpoint.pause(); assert.equal(checkpoint.acknowledgeCheckpoint('first'), false); assert.equal(checkpoint.hasCheckpoint(), true);
+ const wrongCheckpoint = createCollaborationUpdateLedger(); wrongCheckpoint.beginCheckpoint('one');
+ assert.equal(wrongCheckpoint.acknowledgeCheckpoint('other'), false); assert.equal(wrongCheckpoint.isPaused(), true); assert.equal(wrongCheckpoint.hasCheckpoint(), true);
+ const normal = createCollaborationUpdateLedger(); normal.stage(new Uint8Array([1]), 'one'); assert.equal(normal.beginCheckpoint('checkpoint'), false);
+ normal.acknowledge('one'); assert.equal(normal.beginCheckpoint('checkpoint'), true); assert.equal(normal.acknowledgeCheckpoint('checkpoint'), true); assert.equal(normal.hasCheckpoint(), false);
+});
 
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {
  const base = { 'a.txt': 'base', 'b.txt': 'base' }, local = { ...base, 'a.txt': 'local' };

@@ -147,13 +147,14 @@ export function createCollaborationService(options) {
     try { value = JSON.parse(String(raw)); } catch { throw fault("Collaboration messages must be JSON.", "invalid_collaboration_message", 400); }
     if (value.type === "update") {
       if (!WRITERS.has(websocket.role)) throw fault("This collaboration role cannot edit files.", "collaboration_read_only", 403);
+      if (value.operationId !== undefined && (typeof value.operationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.operationId))) throw fault("Invalid collaboration update identity.", "invalid_collaboration_update", 400);
       const update = decodeUpdate(value.update), candidate = new Y.Doc(); candidate.getMap("paths"); for (const path of room.paths) candidate.getText(`file:${path}`);
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.document)); Y.applyUpdate(candidate, update); materializeRootTypes(candidate); const nextPaths = validateDocument(candidate);
       try { persistRoom({ ...room, document: candidate, paths: nextPaths }); }
       catch (error) { room.unconfirmed = { kind: "update", document: candidate, paths: nextPaths, cause: error }; throw storageUnconfirmed(error); }
       room.document = candidate; room.paths = nextPaths;
       broadcast(room, { type: "update", clientId: websocket.clientId, update: Buffer.from(update).toString("base64") }, websocket.clientId);
-      return send(websocket, { type: "ack", operation: "update", stateVector: Buffer.from(Y.encodeStateVector(room.document)).toString("base64") });
+      return send(websocket, { type: "ack", operation: "update", ...(value.operationId === undefined ? {} : { operationId: value.operationId }), stateVector: Buffer.from(Y.encodeStateVector(room.document)).toString("base64") });
     }
     if (value.type === "presence") {
       const presence = validatePresence(value, room.paths); room.clients.get(websocket.clientId).presence = presence;
@@ -165,6 +166,7 @@ export function createCollaborationService(options) {
     }
     if (value.type === "checkpoint") {
       if (!WRITERS.has(websocket.role)) throw fault("This collaboration role cannot checkpoint files.", "collaboration_read_only", 403);
+      if (value.operationId !== undefined && (typeof value.operationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.operationId))) throw fault("Invalid collaboration checkpoint identity.", "invalid_collaboration_update", 400);
       const current = workspaceStore.get(room.ownerId, room.projectId);
       if (!current || current.revision !== room.revision) throw fault("Workspace revision changed outside this room. Reload before checkpointing.", "revision_conflict", 409);
       const { revision: _revision, updatedAt: _updatedAt, ...payload } = current;
@@ -178,7 +180,7 @@ export function createCollaborationService(options) {
       try { persistRoom({ ...room, revision: saved.revision }); }
       catch (error) { room.unconfirmed = { kind: "checkpoint", payload, saved, cause: error }; throw storageUnconfirmed(error); }
       room.revision = saved.revision;
-      broadcast(room, { type: "checkpoint", revision: room.revision, clientId: websocket.clientId });
+      broadcast(room, { type: "checkpoint", revision: room.revision, clientId: websocket.clientId, ...(value.operationId === undefined ? {} : { operationId: value.operationId }) });
       return;
     }
     throw fault("Unsupported collaboration operation.", "invalid_collaboration_message", 400);

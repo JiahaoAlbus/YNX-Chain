@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
+import { createCollaborationUpdateLedger } from "./update-ledger";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
@@ -58,12 +59,17 @@ export function CollaborationPanel({
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [conflictFiles, setConflictFiles] = useState<Record<string, string> | null>(null),
+    [sharingUnconfirmed, setSharingUnconfirmed] = useState(false),
+    [pendingUpdates, setPendingUpdates] = useState(0),
+    [checkpointPending, setCheckpointPending] = useState(false),
     [syncEpoch, setSyncEpoch] = useState(0),
     [reconnectTick, setReconnectTick] = useState(0);
   const socket = useRef<WebSocket | null>(null),
     document = useRef<Y.Doc | null>(null),
     connected = useRef(false),
     conflict = useRef(false),
+    updateLedger = useRef(createCollaborationUpdateLedger()),
+    clientId = useRef<string | null>(null),
     remoteCallback = useRef(onRemoteFiles),
     checkpointCallback = useRef(onCheckpoint),
     accessCallback = useRef(onAccessChange),
@@ -74,6 +80,7 @@ export function CollaborationPanel({
   accessCallback.current = onAccessChange;
   sessionCallback.current = onSessionChange;
   cursorRef.current = cursor;
+  const pauseSharing = () => { updateLedger.current.pause(); setSharingUnconfirmed(true); setStatus("sharing unconfirmed"); };
 
   useEffect(() => {
     if (roomId) localStorage.setItem(`ynx-code-room:${projectId}`, roomId);
@@ -95,14 +102,15 @@ export function CollaborationPanel({
     const doc = new Y.Doc();
     document.current = doc;
     const publish = (update: Uint8Array, origin: unknown) => {
-      if (
-        origin !== "local-ui" ||
-        socket.current?.readyState !== WebSocket.OPEN
-      )
-        return;
-      socket.current.send(
-        JSON.stringify({ type: "update", update: toBase64(update) }),
-      );
+      if (origin !== "local-ui") return;
+      try {
+        const operationId = crypto.randomUUID();
+        if (!updateLedger.current.stage(update, operationId)) { pauseSharing(); return; }
+        setPendingUpdates(updateLedger.current.pendingCount());
+        if (socket.current?.readyState !== WebSocket.OPEN) { pauseSharing(); return; }
+        socket.current.send(JSON.stringify({ type: "update", operationId, update: toBase64(update) }));
+      }
+      catch { pauseSharing(); }
     };
     doc.on("update", publish);
     (async () => {
@@ -121,6 +129,7 @@ export function CollaborationPanel({
         ws.addEventListener("message", (event) => {
           const value = JSON.parse(String(event.data));
           if (value.type === "ready") {
+            clientId.current = value.clientId;
             Y.applyUpdate(doc, fromBase64(value.update), "remote");
             setRole(value.role);
             accessCallback.current(value.role);
@@ -147,7 +156,7 @@ export function CollaborationPanel({
               );
           } else if (value.type === "access-revoked") {
             setError("Your collaboration access was revoked.");
-            setRoomId("");
+            if (updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint() || updateLedger.current.isPaused()) pauseSharing(); else setRoomId("");
           } else if (value.type === "update") {
             const base = readFiles(doc);
             Y.applyUpdate(doc, fromBase64(value.update), "remote");
@@ -172,15 +181,26 @@ export function CollaborationPanel({
                 .catch(() => {});
           } else if (value.type === "chat")
             setChat((current) => [...current, value].slice(-100));
-          else if (value.type === "checkpoint") {
-            checkpointCallback.current(value.revision);
-            setStatus(`checkpoint r${value.revision}`);
-          } else if (value.type === "error")
+          else if (value.type === "ack" && value.operation === "update") {
+            if (!updateLedger.current.acknowledge(value.operationId)) pauseSharing();
+            setPendingUpdates(updateLedger.current.pendingCount());
+          } else if (value.type === "checkpoint") {
+            if (!updateLedger.current.isPaused()) {
+              if (value.clientId === clientId.current && updateLedger.current.hasCheckpoint()) {
+                if (!updateLedger.current.acknowledgeCheckpoint(value.operationId)) pauseSharing();
+                setCheckpointPending(updateLedger.current.hasCheckpoint());
+              }
+              if (!updateLedger.current.isPaused()) { checkpointCallback.current(value.revision); setStatus(`checkpoint r${value.revision}`); }
+            }
+          } else if (value.type === "error") {
+            if (value.code === "collaboration_storage_unconfirmed" || updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint()) pauseSharing();
             setError(value.message || "Collaboration operation failed.");
+          }
         });
         ws.addEventListener("close", (event) => {
           if (disposed) return;
           connected.current = false;
+          if (updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint() || updateLedger.current.isPaused()) { pauseSharing(); return; }
           if (event.code === 4003) {
             setError("Your collaboration access was revoked.");
             setRoomId("");
@@ -233,7 +253,7 @@ export function CollaborationPanel({
   }, [roomId, reconnectTick]);
   useEffect(() => {
     const doc = document.current;
-    if (!doc || !connected.current || conflict.current || !role || !WRITERS.has(role)) return;
+    if (!doc || !connected.current || conflict.current || updateLedger.current.isPaused() || !role || !WRITERS.has(role)) return;
     applyLocalCollaborationFiles(doc, files);
   }, [files, role, syncEpoch]);
   useEffect(() => {
@@ -313,11 +333,18 @@ export function CollaborationPanel({
       );
       setMessage("");
     },
-    checkpoint = () =>
-      socket.current?.send(JSON.stringify({ type: "checkpoint" })),
+    checkpoint = () => {
+      if (conflict.current || socket.current?.readyState !== WebSocket.OPEN) return;
+      try {
+        const operationId = crypto.randomUUID();
+        if (!updateLedger.current.beginCheckpoint(operationId)) return;
+        setCheckpointPending(true); socket.current.send(JSON.stringify({ type: "checkpoint", operationId }));
+      } catch { pauseSharing(); }
+    },
     leave = async () => {
       try {
         if (conflict.current) throw new Error("Resolve the local and shared file differences before leaving. Both copies remain open.");
+        if (updateLedger.current.isPaused() || updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint()) throw new Error("A shared update or checkpoint is unconfirmed. Keep this window open to retain the current edits.");
         await onLeave();
         socket.current?.close();
         setRoomId("");
@@ -466,12 +493,14 @@ export function CollaborationPanel({
             </form>
           </div>
           {role && WRITERS.has(role) && (
-            <Button variant="default" onClick={checkpoint} disabled={Boolean(conflictFiles)}>
+            <Button variant="default" onClick={checkpoint} disabled={Boolean(conflictFiles) || sharingUnconfirmed || pendingUpdates > 0 || checkpointPending}>
               Checkpoint shared changes
             </Button>
           )}
         </>
       )}
+      {sharingUnconfirmed && <div role="alert" className="collab-error">A shared update or checkpoint is unconfirmed. Sharing and automatic reconnect are paused; keep this window open to retain the current edits.</div>}
+      {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">
         Local and shared files differ. Automatic sharing and checkpointing are paused; local edits remain in the editor.
         <details><summary>View shared files</summary>{Object.entries(conflictFiles).map(([path, content]) => <section key={path}><strong>{path}</strong><pre>{content}</pre></section>)}</details>

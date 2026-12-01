@@ -3,12 +3,14 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { createWorkspaceStore } from '../services/workspace-manager/src/store.mjs';
 import { createCollaborationService } from '../services/collaboration-service/src/service.mjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
+import { createCollaborationUpdateLedger } from '../frontend/src/collaboration/update-ledger.ts';
 
 function inbox(socket) {
   const queued = [], waiters = [];
@@ -43,17 +45,21 @@ test('two real collaboration clients converge on concurrent incremental edits an
     const socket = new WebSocket(`${origin.replace('http', 'ws')}/runtime/collaboration?roomId=${encodeURIComponent(roomId)}`, 'ynx-code-collaboration-v1', { headers: { origin, 'x-owner': 'owner-a' } });
     const next = inbox(socket); await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
     const ready = await next(value => value.type === 'ready'), doc = new Y.Doc(); Y.applyUpdate(doc, Buffer.from(ready.update, 'base64'));
-    t.after(() => { socket.close(); doc.destroy(); }); return { socket, next, doc };
+    t.after(() => { socket.close(); doc.destroy(); }); return { socket, next, doc, clientId: ready.clientId, ledger: createCollaborationUpdateLedger() };
   }
   const first = await connect(), second = await connect(); let firstUpdate, secondUpdate;
   first.doc.once('update', update => { firstUpdate = update; }); second.doc.once('update', update => { secondUpdate = update; });
   applyLocalCollaborationFiles(first.doc, { 'src/main.ts': 'abXcdef' });
   applyLocalCollaborationFiles(second.doc, { 'src/main.ts': 'abcdeYf' });
-  for (const [peer, update] of [[first, firstUpdate], [second, secondUpdate]]) peer.socket.send(JSON.stringify({ type: 'update', update: Buffer.from(update).toString('base64') }));
-  for (const peer of [first, second]) assert.equal((await peer.next(value => value.type === 'ack' || value.type === 'error')).type, 'ack');
+  for (const [peer, update] of [[first, firstUpdate], [second, secondUpdate]]) {
+    peer.operationId = randomUUID(); assert.equal(peer.ledger.stage(update, peer.operationId), true); peer.socket.send(JSON.stringify({ type: 'update', operationId: peer.operationId, update: Buffer.from(update).toString('base64') }));
+  }
+  for (const peer of [first, second]) { const ack = await peer.next(value => value.type === 'ack' || value.type === 'error'); assert.equal(ack.type, 'ack'); assert.equal(ack.operationId, peer.operationId); assert.equal(peer.ledger.acknowledge(ack.operationId), true); }
   for (const peer of [first, second]) Y.applyUpdate(peer.doc, Buffer.from((await peer.next(value => value.type === 'update')).update, 'base64'));
   assert.equal(readCollaborationFiles(first.doc)['src/main.ts'], 'abXcdeYf');
   assert.deepEqual(readCollaborationFiles(first.doc), readCollaborationFiles(second.doc));
-  first.socket.send(JSON.stringify({ type: 'checkpoint' })); await first.next(value => value.type === 'checkpoint');
+  const checkpointId = randomUUID(); assert.equal(first.ledger.beginCheckpoint(checkpointId), true); first.socket.send(JSON.stringify({ type: 'checkpoint', operationId: checkpointId }));
+  const checkpoint = await first.next(value => value.type === 'checkpoint'); assert.equal(checkpoint.clientId, first.clientId);
+  assert.equal(checkpoint.operationId, checkpointId); assert.equal(first.ledger.acknowledgeCheckpoint(checkpoint.operationId), true); assert.equal(first.ledger.hasCheckpoint(), false);
   assert.equal(workspaceStore.get('owner-a', 'project-a').files['src/main.ts'], 'abXcdeYf');
 });
