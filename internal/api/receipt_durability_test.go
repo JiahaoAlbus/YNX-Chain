@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,16 +41,36 @@ func requireDurability(t *testing.T, s *Server, hash, want string) map[string]an
 			if err != nil || b == 0 || h < b || !isCanonicalData(proof["blockHash"].(string), 32) {
 				t.Fatalf("invalid mined binding: %v", proof)
 			}
-			r, err := s.evmResult("eth_getTransactionReceipt", []any{hash})
+			request, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: 1, Method: "eth_getTransactionReceipt", Params: []any{hash}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			receipt := r.(map[string]any)
+			out := httptest.NewRecorder()
+			s.withHeaders(s.mux).ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(request)))
+			var response struct {
+				JSONRPC string          `json:"jsonrpc"`
+				ID      int             `json:"id"`
+				Result  map[string]any  `json:"result"`
+				Error   json.RawMessage `json:"error"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode receipt response: %v, body=%s", err, out.Body.String())
+			}
+			if out.Code != http.StatusOK || response.JSONRPC != "2.0" || response.ID != 1 || response.Result == nil || len(response.Error) != 0 {
+				t.Fatalf("wrong receipt response: status=%d body=%s", out.Code, out.Body.String())
+			}
+			receipt := response.Result
 			if !reflect.DeepEqual(receipt["ynxDurability"], proof) || receipt["blockHash"] != proof["blockHash"] || receipt["blockNumber"] != proof["blockNumber"] || receipt["transactionHash"] != proof["transactionHash"] {
 				t.Fatalf("receipt proof mismatch: %v", receipt)
 			}
-			native := receipt["ynxNativeTransaction"].(map[string]any)
-			transaction, _ := s.devnet.Transaction(hash)
+			native, ok := receipt["ynxNativeTransaction"].(map[string]any)
+			if !ok {
+				t.Fatalf("native tx metadata is not a JSON object: %v", receipt["ynxNativeTransaction"])
+			}
+			transaction, found := s.devnet.Transaction(hash)
+			if !found {
+				t.Fatalf("fixture transaction missing: %s", hash)
+			}
 			if native["type"] != "transfer" || native["amountYNXT"] != "2" || native["feeYNXT"] != "1" || native["nonce"] != "0x1" || native["from"] != transaction.From || native["to"] != transaction.To {
 				t.Fatalf("native tx binding: %v", receipt["ynxNativeTransaction"])
 			}
