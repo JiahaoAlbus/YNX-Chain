@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
-import { createCollaborationUpdateLedger, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
+import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
 import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
 
 test('unconfirmed collaboration updates remain pending and cannot be replayed after failure', () => {
@@ -36,6 +36,14 @@ test('receipt inspection requires the original ID and digest and never clears pe
  assert.deepEqual(result, [{ id: 'one', status: 'confirmed' }, { id: 'two', status: 'mismatch' }]);
  const unknown = await inspectCollaborationUpdates(ledger.snapshot(), async () => { throw new Error('offline'); }, digest);
  assert.deepEqual(unknown.map(item => item.status), ['unknown', 'unknown']); assert.equal(ledger.pendingCount(), 2); assert.equal(ledger.isPaused(), true);
+});
+
+test('checkpoint inspection distinguishes full, partial, unknown and mismatched receipts', () => {
+ assert.deepEqual(inspectCollaborationCheckpoint('one', { operationId: 'one', status: 'confirmed', revision: 2 }), { id: 'one', status: 'confirmed', revision: 2 });
+ assert.deepEqual(inspectCollaborationCheckpoint('one', { operationId: 'one', status: 'workspace-confirmed-room-unknown', revision: 2 }), { id: 'one', status: 'workspace-confirmed-room-unknown', revision: 2 });
+ assert.equal(inspectCollaborationCheckpoint('one', { operationId: 'other', status: 'confirmed', revision: 2 }).status, 'mismatch');
+ assert.equal(inspectCollaborationCheckpoint('one', { operationId: 'one', status: 'confirmed', revision: 0 }).status, 'unknown');
+ assert.equal(inspectCollaborationCheckpoint('one', null).status, 'unknown');
 });
 
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {

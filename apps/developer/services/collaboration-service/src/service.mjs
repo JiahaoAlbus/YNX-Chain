@@ -19,7 +19,9 @@ export function createCollaborationService(options) {
     CREATE TABLE IF NOT EXISTS collaboration_acl(room_id TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(room_id,subject_id), FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS collaboration_invites(invite_hash TEXT PRIMARY KEY, room_id TEXT NOT NULL, role TEXT NOT NULL, expires_at INTEGER NOT NULL, consumed_by TEXT, consumed_at TEXT, FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS collaboration_documents(room_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, paths_json TEXT NOT NULL, state BLOB NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS collaboration_operations(room_id TEXT NOT NULL, operation_id TEXT NOT NULL, subject_id TEXT NOT NULL, update_sha256 TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(room_id,operation_id), FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);`);
+    CREATE TABLE IF NOT EXISTS collaboration_operations(room_id TEXT NOT NULL, operation_id TEXT NOT NULL, subject_id TEXT NOT NULL, update_sha256 TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(room_id,operation_id), FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS collaboration_checkpoint_intents(room_id TEXT NOT NULL, operation_id TEXT NOT NULL, subject_id TEXT NOT NULL, expected_revision INTEGER NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL, completed_revision INTEGER, PRIMARY KEY(room_id,operation_id), FOREIGN KEY(room_id) REFERENCES collaboration_resources(room_id) ON DELETE CASCADE);
+    CREATE UNIQUE INDEX IF NOT EXISTS collaboration_checkpoint_one_pending ON collaboration_checkpoint_intents(room_id) WHERE state='pending';`);
   const statements = {
     resourceByOwner: db.prepare("SELECT room_id,owner_id,project_id FROM collaboration_resources WHERE owner_id=? AND project_id=?"),
     resourceById: db.prepare("SELECT room_id,owner_id,project_id FROM collaboration_resources WHERE room_id=?"),
@@ -35,6 +37,10 @@ export function createCollaborationService(options) {
     saveDocument: db.prepare("INSERT INTO collaboration_documents(room_id,revision,paths_json,state,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(room_id) DO UPDATE SET revision=excluded.revision,paths_json=excluded.paths_json,state=excluded.state,updated_at=excluded.updated_at"),
     operation: db.prepare("SELECT subject_id,update_sha256,created_at FROM collaboration_operations WHERE room_id=? AND operation_id=?"),
     insertOperation: db.prepare("INSERT INTO collaboration_operations(room_id,operation_id,subject_id,update_sha256,created_at) VALUES(?,?,?,?,?)"),
+    checkpoint: db.prepare("SELECT subject_id,expected_revision,request_hash,state,completed_revision FROM collaboration_checkpoint_intents WHERE room_id=? AND operation_id=?"),
+    pendingCheckpoint: db.prepare("SELECT operation_id FROM collaboration_checkpoint_intents WHERE room_id=? AND state='pending'"),
+    insertCheckpoint: db.prepare("INSERT INTO collaboration_checkpoint_intents(room_id,operation_id,subject_id,expected_revision,request_hash,state) VALUES(?,?,?,?,?,'pending')"),
+    completeCheckpoint: db.prepare("UPDATE collaboration_checkpoint_intents SET state='completed',completed_revision=? WHERE room_id=? AND operation_id=? AND state='pending'"),
   };
   const lifecycle = createSessionLifecycle();
   let dbClosed = false;
@@ -53,6 +59,19 @@ export function createCollaborationService(options) {
         if (!workspaceStore.get(subject, body.projectId)) throw fault("Workspace was not found.", "workspace_not_found", 404);
         const value = ensureResource(subject, body.projectId);
         return json(response, 200, { protocolVersion: PROTOCOL, roomId: value.room_id, projectId: value.project_id, role: "owner" }), true;
+      }
+      const checkpointMatch = url.pathname.match(/^\/runtime\/collaboration\/rooms\/([-A-Za-z0-9_]{1,160})\/checkpoints\/([0-9a-f-]{36})$/i);
+      if (checkpointMatch && request.method === "GET") {
+        const resource = requireAccess(checkpointMatch[1], subject), operationId = checkpointMatch[2];
+        if (!validOperationId(operationId)) throw fault("Invalid collaboration checkpoint identity.", "invalid_collaboration_update", 400);
+        const intent = statements.checkpoint.get(resource.room_id, operationId);
+        if (!intent) return json(response, 200, { operationId, status: "unknown" }), true;
+        if (intent.subject_id !== subject && resource.owner_id !== subject) throw fault("This checkpoint belongs to another collaborator.", "collaboration_forbidden", 403);
+        const receipt = workspaceStore.mutationReceipt(resource.owner_id, resource.project_id, `collab-${operationId}`);
+        if (!receipt) return json(response, 200, { operationId, status: "unknown" }), true;
+        if (receipt.requestHash !== intent.request_hash || receipt.revision !== Number(intent.expected_revision) + 1) return json(response, 200, { operationId, status: "mismatch" }), true;
+        if (intent.state === "completed" && Number(intent.completed_revision) === receipt.revision) return json(response, 200, { operationId, status: "confirmed", revision: receipt.revision }), true;
+        return json(response, 200, { operationId, status: "workspace-confirmed-room-unknown", revision: receipt.revision }), true;
       }
       const operationMatch = url.pathname.match(/^\/runtime\/collaboration\/rooms\/([-A-Za-z0-9_]{1,160})\/operations\/([0-9a-f-]{36})$/i);
       if (operationMatch && request.method === "GET") {
@@ -195,14 +214,22 @@ export function createCollaborationService(options) {
       payload.folders = foldersFromPaths([...room.paths]);
       payload.open = payload.open.filter(path => room.paths.has(path));
       if (!room.paths.has(payload.active)) payload.active = payload.open[0] || [...room.paths][0];
+      const operationId = value.operationId, requestHash = createHash("sha256").update(`${room.revision}:${JSON.stringify(payload)}`).digest("hex");
+      if (operationId !== undefined && statements.checkpoint.get(room.roomId, operationId)) throw fault("This checkpoint already has an original operation; query it instead of sending it again.", "collaboration_operation_exists", 409);
       let saved;
       try {
         db.exec("BEGIN IMMEDIATE"); assertRoomPreimage(room);
-        saved = workspaceStore.put(room.ownerId, room.projectId, { expectedRevision: room.revision, idempotencyKey: `collab-${randomUUID()}`, payload });
-        persistRoom({ ...room, revision: saved.revision }); db.exec("COMMIT");
+        if (operationId !== undefined) {
+          statements.insertCheckpoint.run(room.roomId, operationId, websocket.subject, room.revision, requestHash); db.exec("COMMIT");
+        }
+        saved = workspaceStore.put(room.ownerId, room.projectId, { expectedRevision: room.revision, idempotencyKey: `collab-${operationId || randomUUID()}`, payload });
+        if (operationId !== undefined) { db.exec("BEGIN IMMEDIATE"); assertRoomPreimage(room, operationId); }
+        persistRoom({ ...room, revision: saved.revision });
+        if (operationId !== undefined && Number(statements.completeCheckpoint.run(saved.revision, room.roomId, operationId).changes) !== 1) throw Error("Original checkpoint intent changed.");
+        db.exec("COMMIT");
       } catch (error) {
         try { db.exec("ROLLBACK"); } catch {}
-        room.unconfirmed = { kind: "checkpoint", payload, saved, cause: error }; throw storageUnconfirmed(error);
+        room.unconfirmed = { kind: "checkpoint", operationId, requestHash, payload, saved, cause: error }; throw storageUnconfirmed(error);
       }
       room.revision = saved.revision;
       broadcast(room, { type: "checkpoint", revision: room.revision, clientId: websocket.clientId, ...(value.operationId === undefined ? {} : { operationId: value.operationId }) });
@@ -212,6 +239,7 @@ export function createCollaborationService(options) {
   }
 
   async function loadRoom(resource) {
+    if (statements.pendingCheckpoint.get(resource.room_id)) throw storageUnconfirmed();
     if (rooms.has(resource.room_id)) { const room = rooms.get(resource.room_id); if (room.unconfirmed) throw storageUnconfirmed(); return room; }
     const snapshot = workspaceStore.get(resource.owner_id, resource.project_id);
     if (!snapshot) throw fault("Workspace was not found.", "workspace_not_found", 404);
@@ -242,7 +270,9 @@ export function createCollaborationService(options) {
   function members(roomId) { return statements.listAccess.all(roomId).map(row => ({ subjectId: row.subject_id, role: row.role, grantedAt: row.created_at })); }
   function disconnectSubject(roomId, subject) { const room = rooms.get(roomId); if (!room) return; for (const client of room.clients.values()) if (client.subject === subject) { send(client.websocket, { type: "access-revoked", roomId }); client.websocket.close(4003, "Collaboration access revoked"); } }
   function persistRoom(room) { statements.saveDocument.run(room.roomId, room.revision, JSON.stringify([...room.paths]), Buffer.from(Y.encodeStateAsUpdate(room.document)), new Date().toISOString()); }
-  function assertRoomPreimage(room) {
+  function assertRoomPreimage(room, allowedCheckpoint) {
+    const pending = statements.pendingCheckpoint.get(room.roomId);
+    if (pending && pending.operation_id !== allowedCheckpoint) throw Error("A previous collaboration checkpoint remains unconfirmed.");
     const persisted = statements.document.get(room.roomId);
     if (!persisted || Number(persisted.revision) !== room.revision || persisted.paths_json !== JSON.stringify([...room.paths]) || !Buffer.from(persisted.state).equals(Buffer.from(Y.encodeStateAsUpdate(room.document))))
       throw Error("The durable collaboration document changed; both versions are retained.");

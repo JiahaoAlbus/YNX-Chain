@@ -166,6 +166,30 @@ test("a failed receipt insert rolls back the candidate document in the same tran
   injection.close(); doc.destroy(); durable.destroy();
 });
 
+test("a partially committed checkpoint is queryable without dispatching it again", async t => {
+  const { base, collaborationFile, workspaceStore } = await fixture(t);
+  const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
+  const peer = await connect(base, "owner-a", created.value.roomId); t.after(() => peer.websocket.close()); await peer.inbox(value => value.type === "ready");
+  const injection = new DatabaseSync(collaborationFile);
+  injection.exec("CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF revision ON collaboration_documents WHEN NEW.revision > OLD.revision BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END");
+  const operationId = randomUUID(); peer.websocket.send(JSON.stringify({ type: "checkpoint", operationId }));
+  const failure = await peer.inbox(value => value.type === "checkpoint" || value.type === "error"); assert.equal(failure.type, "error"); assert.equal(failure.code, "collaboration_storage_unconfirmed");
+  assert.equal(workspaceStore.get("owner-a", "shared-project").revision, 2);
+  const path = `/runtime/collaboration/rooms/${created.value.roomId}/checkpoints/${operationId}`;
+  const partial = await request(base, "owner-a", path, undefined, "GET");
+  assert.equal(partial.value.status, "workspace-confirmed-room-unknown"); assert.equal(partial.value.revision, 2);
+  const missing = await request(base, "owner-a", `/runtime/collaboration/rooms/${created.value.roomId}/checkpoints/${randomUUID()}`, undefined, "GET"); assert.equal(missing.value.status, "unknown");
+  const recovered = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers["x-owner"] || null });
+  const server = createServer((request, response) => recovered.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  server.on("upgrade", (request, socket, head) => { if (!recovered.handleUpgrade(request, socket, head)) socket.destroy(); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`, afterRestart = await request(origin, "owner-a", path, undefined, "GET");
+  assert.equal(afterRestart.value.status, "workspace-confirmed-room-unknown");
+  const blocked = await connect(origin, "owner-a", created.value.roomId); t.after(() => blocked.websocket.close());
+  const admission = await blocked.inbox(value => value.type === "ready" || value.type === "error"); assert.equal(admission.code, "collaboration_storage_unconfirmed");
+  injection.close();
+});
+
 async function request(base, owner, path, body, method = "POST") {
   const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", "x-owner": owner }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return { response, value: await response.json() };

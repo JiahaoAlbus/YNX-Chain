@@ -10,7 +10,7 @@ import * as Y from 'yjs';
 import { createWorkspaceStore } from '../services/workspace-manager/src/store.mjs';
 import { createCollaborationService } from '../services/collaboration-service/src/service.mjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
-import { createCollaborationUpdateLedger, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
+import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
 
 function inbox(socket) {
   const queued = [], waiters = [];
@@ -61,6 +61,8 @@ test('two real collaboration clients converge on concurrent incremental edits an
   const checkpointId = randomUUID(); assert.equal(first.ledger.beginCheckpoint(checkpointId), true); first.socket.send(JSON.stringify({ type: 'checkpoint', operationId: checkpointId }));
   const checkpoint = await first.next(value => value.type === 'checkpoint'); assert.equal(checkpoint.clientId, first.clientId);
   assert.equal(checkpoint.operationId, checkpointId); assert.equal(first.ledger.acknowledgeCheckpoint(checkpoint.operationId), true); assert.equal(first.ledger.hasCheckpoint(), false);
+  const checkpointReceipt = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/checkpoints/${checkpointId}`, { headers: { 'x-owner': 'owner-a' } });
+  assert.equal(checkpointReceipt.status, 200); assert.equal(inspectCollaborationCheckpoint(checkpointId, await checkpointReceipt.json()).status, 'confirmed');
   assert.equal(workspaceStore.get('owner-a', 'project-a').files['src/main.ts'], 'abXcdeYf');
   let lastUpdate; first.doc.once('update', update => { lastUpdate = update; });
   applyLocalCollaborationFiles(first.doc, { 'src/main.ts': 'abXcdeYf!' });

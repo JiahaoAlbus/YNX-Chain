@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
-import { createCollaborationUpdateLedger, inspectCollaborationUpdates, type CollaborationUpdateReceipt } from "./update-ledger";
+import { createCollaborationUpdateLedger, inspectCollaborationCheckpoint, inspectCollaborationUpdates, type CollaborationCheckpointReceipt, type CollaborationUpdateReceipt } from "./update-ledger";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
   createCollaborationRoom,
   collaborationAccess,
+  lookupCollaborationCheckpoint,
   lookupCollaborationUpdate,
   redeemCollaborationInvite,
   revokeCollaborationMember,
@@ -64,6 +65,7 @@ export function CollaborationPanel({
     [pendingUpdates, setPendingUpdates] = useState(0),
     [checkpointPending, setCheckpointPending] = useState(false),
     [receiptResults, setReceiptResults] = useState<CollaborationUpdateReceipt[]>([]),
+    [checkpointReceipt, setCheckpointReceipt] = useState<CollaborationCheckpointReceipt>(),
     [receiptBusy, setReceiptBusy] = useState(false),
     [syncEpoch, setSyncEpoch] = useState(0),
     [reconnectTick, setReconnectTick] = useState(0);
@@ -347,14 +349,23 @@ export function CollaborationPanel({
     },
     inspectReceipts = async () => {
       if (!roomId || !updateLedger.current.isPaused() || receiptBusy) return;
-      const originalRoom = roomId, pending = updateLedger.current.snapshot();
+      const originalRoom = roomId, pending = updateLedger.current.snapshot(), originalCheckpoint = updateLedger.current.checkpointId();
       setReceiptBusy(true);
       try {
         const results = await inspectCollaborationUpdates(pending, id => lookupCollaborationUpdate(originalRoom, id), async bytes => {
           const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes));
           return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, "0")).join("");
         });
-        if (roomIdRef.current === originalRoom && updateLedger.current.isPaused()) setReceiptResults(results);
+        let checkpointResult: CollaborationCheckpointReceipt | undefined;
+        if (originalCheckpoint) {
+          let receipt: unknown;
+          try { receipt = await lookupCollaborationCheckpoint(originalRoom, originalCheckpoint); } catch { /* Still unknown. */ }
+          checkpointResult = inspectCollaborationCheckpoint(originalCheckpoint, receipt);
+        }
+        if (roomIdRef.current === originalRoom && updateLedger.current.isPaused()) {
+          setReceiptResults(results);
+          if (originalCheckpoint === updateLedger.current.checkpointId()) setCheckpointReceipt(checkpointResult);
+        }
       } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
     },
     leave = async () => {
@@ -517,9 +528,9 @@ export function CollaborationPanel({
       )}
       {sharingUnconfirmed && <div role="alert" className="collab-error">
         A shared update or checkpoint is unconfirmed. Sharing and automatic reconnect are paused; keep this window open to retain the current edits.
-        {pendingUpdates > 0 && <Button onClick={() => { void inspectReceipts(); }} disabled={receiptBusy}>{receiptBusy ? "Checking updates…" : "Check update confirmations"}</Button>}
+        {(pendingUpdates > 0 || checkpointPending) && <Button onClick={() => { void inspectReceipts(); }} disabled={receiptBusy}>{receiptBusy ? "Checking confirmations…" : "Check confirmations"}</Button>}
         {receiptResults.map(result => <div key={result.id}>{result.id}: {result.status === "confirmed" ? "confirmed" : result.status === "mismatch" ? "receipt does not match" : "still unknown"}</div>)}
-        {checkpointPending && <div>The checkpoint remains unconfirmed and is not covered by this update check.</div>}
+        {checkpointPending && <div>{checkpointReceipt ? checkpointReceipt.status === "confirmed" ? "The original checkpoint is confirmed." : checkpointReceipt.status === "workspace-confirmed-room-unknown" ? "Workspace checkpoint is confirmed; collaboration room completion remains unknown." : checkpointReceipt.status === "mismatch" ? "The checkpoint receipt does not match." : "The checkpoint remains unknown." : "The checkpoint remains unconfirmed."}</div>}
       </div>}
       {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">

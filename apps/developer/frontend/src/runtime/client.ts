@@ -1273,6 +1273,9 @@ export async function collaborationAccess(roomId: string): Promise<Collaboration
 export async function lookupCollaborationUpdate(roomId: string, operationId: string): Promise<unknown> {
   return collaborationFetch(`/runtime/collaboration/rooms/${encodeURIComponent(roomId)}/operations/${encodeURIComponent(operationId)}`);
 }
+export async function lookupCollaborationCheckpoint(roomId: string, operationId: string): Promise<unknown> {
+  return collaborationFetch(`/runtime/collaboration/rooms/${encodeURIComponent(roomId)}/checkpoints/${encodeURIComponent(operationId)}`);
+}
 export async function createCollaborationInvite(
   roomId: string,
   role: Exclude<CollaborationRole, "owner">,

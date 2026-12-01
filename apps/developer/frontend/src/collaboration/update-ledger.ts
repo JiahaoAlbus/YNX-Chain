@@ -1,4 +1,16 @@
 export type CollaborationUpdateReceipt = { id: string; status: "confirmed" | "unknown" | "mismatch" };
+export type CollaborationCheckpointReceipt = { id: string; status: "confirmed" | "workspace-confirmed-room-unknown" | "unknown" | "mismatch"; revision?: number };
+
+export function inspectCollaborationCheckpoint(id: string, value: unknown): CollaborationCheckpointReceipt {
+  if (!value || typeof value !== "object") return { id, status: "unknown" };
+  const receipt = value as { operationId?: unknown; status?: unknown; revision?: unknown };
+  if (receipt.operationId !== id) return { id, status: "mismatch" };
+  if (receipt.status === "unknown") return { id, status: "unknown" };
+  if (receipt.status === "mismatch") return { id, status: "mismatch" };
+  if ((receipt.status === "confirmed" || receipt.status === "workspace-confirmed-room-unknown") && Number.isSafeInteger(receipt.revision) && Number(receipt.revision) > 0)
+    return { id, status: receipt.status, revision: Number(receipt.revision) };
+  return { id, status: "unknown" };
+}
 
 export async function inspectCollaborationUpdates(
   pending: { id: string; update: Uint8Array }[],
@@ -45,6 +57,7 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
       checkpointPending = null; return true;
     },
     hasCheckpoint() { return checkpointPending !== null; },
+    checkpointId() { return checkpointPending; },
     isPaused() { return paused; },
     pendingCount() { return pending.length; },
     pendingBytes() { return bytes; },
