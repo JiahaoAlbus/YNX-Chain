@@ -530,7 +530,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\n    after_inner = outer_marker + 1\nouter()\n" },
+        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\n    after_inner = outer_marker + 1\nouter()\nimport time\nprint('loop-ready', flush=True)\nwhile True:\n    time.sleep(0.02)\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -668,6 +668,18 @@ for (const [label, sourcePath, cleanupFailure] of [
   const breakpointStack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, breakpointStack)?.success === true);
   assert.equal(response(messages, breakpointStack).body.stackFrames[0].line, 9);
+  const runLoop = request("continue", { threadId });
+  await waitFor(() => response(messages, runLoop)?.success === true);
+  await waitFor(() => messages.some(value => value.type === "dap" && value.message.event === "output" && value.message.body?.output?.includes("loop-ready")), 10_000);
+  const runningThreads = request("threads");
+  await waitFor(() => response(messages, runningThreads)?.success === true);
+  const runningThread = response(messages, runningThreads).body.threads.find(value => value.id === threadId);
+  assert.ok(runningThread);
+  const pause = request("pause", { threadId: runningThread.id });
+  await waitFor(() => response(messages, pause)?.success === true, 10_000);
+  await waitFor(() => messages.filter(value => value.type === "dap" && value.message.type === "event" && value.message.event === "stopped").length >= 4, 10_000);
+  const pauseEvent = messages.filter(value => value.type === "dap" && value.message.type === "event" && value.message.event === "stopped").at(-1).message;
+  assert.equal(pauseEvent.body.reason, "pause");
   if (cleanupFailure) await chmod(join(root, "sessions"), 0o500);
   const originalSession = messages.find(value => value.type === "ready").sessionId;
   const recoveryStop = await fetch(`${base}/runtime/debug/recovery/stop?projectId=debugpy-project&sessionId=${originalSession}`, { method: "POST", headers: { cookie, origin: base } });

@@ -1,4 +1,4 @@
-import { Bug, CircleStop, CornerUpLeft, Play, StepForward, Undo2 } from "lucide-react";
+import { Bug, CircleStop, CornerUpLeft, Pause, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
@@ -51,6 +51,7 @@ export function DebugPanel({
     inspection = useRef(createDebugInspection()),
     breakpointSync = useRef(createBreakpointSync()),
     controlRequest = useRef(createControlRequest()),
+    pausePending = useRef<{ lookup?: number; request?: number } | null>(null),
     desiredBreakpointFiles = useRef(new Map<string, number[]>()),
     variableRequests = useRef(createVariableRequests()),
     rootVariableCount = useRef(0),
@@ -62,7 +63,7 @@ export function DebugPanel({
     currentProject = useRef(projectId),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
-      "idle" | "connecting" | "running" | "stopped" | "resuming" | "stopping" | "recovery" | "ended" | "error"
+      "idle" | "connecting" | "running" | "stopped" | "resuming" | "pausing" | "stopping" | "recovery" | "ended" | "error"
     >("idle"),
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
@@ -95,6 +96,7 @@ export function DebugPanel({
       return () => {
         generation.current.invalidate();
         controlRequest.current.reset();
+        pausePending.current = null;
         breakpointSync.current.reset();
         inspection.current.reset();
         variableRequests.current.reset();
@@ -111,7 +113,7 @@ export function DebugPanel({
     return () => clearTimeout(timer);
   }, [state]);
   useEffect(() => {
-    if (state !== "resuming") return;
+    if (state !== "resuming" && state !== "pausing") return;
     const timer = setTimeout(() => setLog(value => appendDebugLog(value, "The debug control result is unconfirmed. Stop the original session if it cannot be recovered.\n")), 15_000);
     return () => clearTimeout(timer);
   }, [state]);
@@ -152,6 +154,7 @@ export function DebugPanel({
     socket.current = null;
     stopInFlight.current = false;
     controlRequest.current.reset();
+    pausePending.current = null;
     breakpointSync.current.reset(); setBreakpointReady(false); setBreakpointFailed(false);
     desiredBreakpointFiles.current = new Map([[activePath, [...breakpoints]]]);
     thread.current = undefined;
@@ -307,6 +310,7 @@ export function DebugPanel({
     }
     if (envelope.type === "exit") {
       controlRequest.current.reset();
+      pausePending.current = null;
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       setState("ended"); onStoppedLine();
       return;
@@ -314,6 +318,25 @@ export function DebugPanel({
     if (envelope.type !== "dap") return;
     const message: DapMessage = envelope.message;
     if (stopInFlight.current) return;
+    if (message.type === "response" && message.command === "threads" && pausePending.current?.lookup !== undefined && message.request_seq === pausePending.current.lookup) {
+      const id = message.body?.threads?.[0]?.id;
+      if (message.success && Number.isSafeInteger(id) && id > 0) {
+        thread.current = id;
+        pausePending.current = { request: request("pause", { threadId: id }) };
+      } else {
+        pausePending.current = null; setState("running");
+        setLog(value => appendDebugLog(value, `${debugResponseFailure(message) || "No running thread is available to pause."}\n`));
+      }
+      return;
+    }
+    if (message.type === "response" && message.command === "pause") {
+      if (pausePending.current?.request === undefined || message.request_seq !== pausePending.current.request) return;
+      if (message.success === false) {
+        pausePending.current = null; setState("running");
+        setLog(value => appendDebugLog(value, `${debugResponseFailure(message)}\n`));
+      }
+      return;
+    }
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
     if (message.type === "response" && ["continue", "next", "stepIn", "stepOut"].includes(message.command || "")) {
@@ -377,6 +400,7 @@ export function DebugPanel({
     }
     if (message.type === "event" && message.event === "stopped") {
       controlRequest.current.observeEvent();
+      pausePending.current = null;
       setState("stopped");
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       thread.current = message.body?.threadId;
@@ -384,6 +408,7 @@ export function DebugPanel({
       return;
     }
     if (message.type === "event" && message.event === "continued") {
+      if (pausePending.current) return;
       controlRequest.current.observeEvent();
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
       return;
@@ -457,6 +482,7 @@ export function DebugPanel({
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
       controlRequest.current.reset();
+      pausePending.current = null;
       setState("stopping");
       if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: "stop" }));
       onStoppedLine();
@@ -465,12 +491,19 @@ export function DebugPanel({
   const control = (command: string) => {
     if (command === "disconnect") {
       controlRequest.current.reset();
+      pausePending.current = null;
       resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
       if (socket.current?.readyState === WebSocket.OPEN) { socket.current.send(JSON.stringify({ type: "stop" })); setState("stopping"); }
       else if (!socket.current) { generation.current.invalidate(); setState("ended"); }
       else { socket.current.close(); setState("recovery"); setLog(value => appendDebugLog(value, "Debug cleanup is unconfirmed.\n")); }
       onStoppedLine();
+      return;
+    }
+    if (command === "pause") {
+      if (state !== "running" || pausePending.current || socket.current?.readyState !== WebSocket.OPEN) return;
+      pausePending.current = { lookup: request("threads") };
+      setState("pausing");
       return;
     }
     const threadId = thread.current;
@@ -498,6 +531,7 @@ export function DebugPanel({
             state === "running" ||
             state === "stopped" ||
             state === "resuming" ||
+            state === "pausing" ||
             state === "stopping" ||
             state === "recovery" ||
             (state === "error" && socket.current !== null)
@@ -505,6 +539,9 @@ export function DebugPanel({
           title="Start debugging"
         >
           <Play />
+        </button>
+        <button onClick={() => control("pause")} disabled={state !== "running"} title="Pause">
+          <Pause />
         </button>
         <button
           onClick={() => control("continue")}
