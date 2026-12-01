@@ -56,6 +56,7 @@ test('debug panel preserves event order through pause and a rejected step', asyn
   function find(node, predicate) {
     if (!node || typeof node !== 'object') return undefined;
     if (predicate(node)) return node;
+    if (typeof node.type === 'function') return find(node.type(node.props), predicate);
     for (const child of [node.props?.children].flat(Infinity)) { const found = find(child, predicate); if (found) return found; }
   }
   const button = (tree, title) => find(tree, node => node.type === 'button' && node.props.title === title);
@@ -66,7 +67,10 @@ test('debug panel preserves event order through pause and a rejected step', asyn
   const reply = (command, success, body) => dap({ type: 'response', command, request_seq: socket.last(command).seq, success, body });
   socket.emit({ type: 'ready', adapter: 'debugpy', language: 'python', sandbox: { kind: 'fixture' } });
   reply('initialize', true); dap({ type: 'event', event: 'initialized' });
-  reply('setBreakpoints', true); reply('configurationDone', true); tree = render();
+  reply('setBreakpoints', true, { breakpoints: [{ id: 9, verified: false, message: 'not executable' }] }); reply('configurationDone', true); tree = render();
+  assert.ok(find(tree, node => node.type === 'small' && node.props.children === 'Unverified: not executable'));
+  dap({ type: 'event', event: 'breakpoint', body: { reason: 'changed', breakpoint: { id: 9, verified: true, line: 8 } } });
+  tree = render(); assert.ok(find(tree, node => node.type === 'small' && node.props.children === 'Verified at line 8'));
   assert.equal(status(tree), 'running');
   button(tree, 'Pause').props.onClick(); tree = render(); assert.equal(status(tree), 'pausing');
   reply('threads', false); tree = render(); assert.equal(status(tree), 'running');

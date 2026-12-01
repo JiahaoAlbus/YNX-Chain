@@ -13,6 +13,7 @@ export function createBreakpointSync() {
       failed.delete(path); inFlight.add(path); pending.set(id, { path, value: JSON.stringify(lines) });
     },
     markInitial() { initialRegistered = true; },
+    pendingInfo(id: unknown) { return typeof id === 'number' ? pending.get(id) : undefined; },
     finishRequest(id: unknown) {
       if (typeof id !== 'number') return false;
       const entry = pending.get(id);

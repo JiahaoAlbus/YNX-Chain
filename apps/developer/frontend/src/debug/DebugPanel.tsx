@@ -32,6 +32,7 @@ type Variable = {
   namedVariables?: number;
   indexedVariables?: number;
 };
+type BreakpointStatus = { id?: number; verified?: boolean; line?: number; message?: string };
 
 export function DebugPanel({
   projectId,
@@ -69,6 +70,7 @@ export function DebugPanel({
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [breakpointReady, setBreakpointReady] = useState(false),
     [breakpointFailed, setBreakpointFailed] = useState(false),
+    [breakpointStatus, setBreakpointStatus] = useState<Record<string, { requested: number[]; values: BreakpointStatus[] }>>({}),
     [inspectionFailed, setInspectionFailed] = useState(false),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
@@ -92,7 +94,7 @@ export function DebugPanel({
     containerRequired = python || rust || go || node;
   useEffect(
     () => {
-      setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); thread.current = undefined;
+      setState("idle"); setFrames([]); setVariables([]); setRecoverySession(undefined); setRecoveryBusy(false); setBreakpointStatus({}); setBreakpointReady(false); setBreakpointFailed(false); thread.current = undefined;
       return () => {
         generation.current.invalidate();
         controlRequest.current.reset();
@@ -140,6 +142,7 @@ export function DebugPanel({
     return id;
   };
   const sendBreakpoints = (path: string, lines: number[]) => {
+    setBreakpointStatus(current => { const next = { ...current }; delete next[path]; return next; });
     const id = request("setBreakpoints", { source: { path }, breakpoints: lines.map(line => ({ line })) });
     breakpointSync.current.markSent(path, lines, id); return id;
   };
@@ -155,7 +158,7 @@ export function DebugPanel({
     stopInFlight.current = false;
     controlRequest.current.reset();
     pausePending.current = null;
-    breakpointSync.current.reset(); setBreakpointReady(false); setBreakpointFailed(false);
+    breakpointSync.current.reset(); setBreakpointReady(false); setBreakpointFailed(false); setBreakpointStatus({});
     desiredBreakpointFiles.current = new Map([[activePath, [...breakpoints]]]);
     thread.current = undefined;
     resetInspection(); setSelectedFrame(undefined);
@@ -384,10 +387,22 @@ export function DebugPanel({
     if (
       message.type === "response" &&
       message.command === "setBreakpoints" &&
-      message.success && breakpointSync.current.finishRequest(message.request_seq)
+      message.success
     ) {
+      const info = breakpointSync.current.pendingInfo(message.request_seq);
+      if (!info || !breakpointSync.current.finishRequest(message.request_seq)) return;
+      const desired = desiredBreakpointFiles.current.get(info.path);
+      if (desired && JSON.stringify(desired) === info.value) {
+        const values = Array.isArray(message.body?.breakpoints) ? message.body.breakpoints.slice(0, desired.length) : [];
+        setBreakpointStatus(current => ({ ...current, [info.path]: { requested: [...desired], values: values.map((value: any) => ({ id: Number.isSafeInteger(value?.id) ? value.id : undefined, verified: typeof value?.verified === "boolean" ? value.verified : undefined, line: Number.isSafeInteger(value?.line) && value.line > 0 ? value.line : undefined, message: typeof value?.message === "string" ? value.message.slice(0, 1000) : undefined })) } }));
+      }
       flushBreakpoints();
       if (breakpointSync.current.claimConfiguration()) request("configurationDone");
+      return;
+    }
+    if (message.type === "event" && message.event === "breakpoint" && message.body?.reason === "changed") {
+      const value = message.body?.breakpoint;
+      if (Number.isSafeInteger(value?.id)) setBreakpointStatus(current => Object.fromEntries(Object.entries(current).map(([path, status]) => [path, { ...status, values: status.values.map(item => item.id === value.id ? { ...item, verified: typeof value.verified === "boolean" ? value.verified : item.verified, line: Number.isSafeInteger(value.line) && value.line > 0 ? value.line : item.line, message: typeof value.message === "string" ? value.message.slice(0, 1000) : undefined } : item) }])));
       return;
     }
     if (
@@ -592,9 +607,10 @@ export function DebugPanel({
       )}
       <DebugSection title={`BREAKPOINTS (${breakpoints.length})`}>
         {breakpoints.length ? (
-          breakpoints.map((line) => (
+          breakpoints.map((line, index) => (
             <div key={line} className="debug-row">
               <Bug /> {activePath}:{line}
+              {JSON.stringify(breakpointStatus[activePath]?.requested) === breakpointKeyForLines(breakpoints) && (() => { const status = breakpointStatus[activePath]?.values[index]; return <small>{status?.verified === true ? (status.line && status.line !== line ? `Verified at line ${status.line}` : "Verified") : status?.verified === false ? `Unverified${status.message ? `: ${status.message}` : ""}` : "Unconfirmed"}</small>; })()}
             </div>
           ))
         ) : (
@@ -633,6 +649,7 @@ export function DebugPanel({
     </section>
   );
 }
+function breakpointKeyForLines(lines: number[]) { return JSON.stringify(lines); }
 function DebugVariables({ variables, childrenByReference, more, limited, expanded, toggle, loadMore, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; more: Record<number, boolean>; limited: Record<number, boolean>; expanded: Set<number>; toggle: (reference: number, paged: boolean) => void; loadMore: (reference: number) => void; depth?: number }) {
   return <>{variables.map((variable, index) => {
     const reference = variable.variablesReference, canExpand = Number.isSafeInteger(reference) && reference > 0 && depth < 8, open = canExpand && expanded.has(reference);
