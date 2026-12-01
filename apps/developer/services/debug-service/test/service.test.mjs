@@ -589,6 +589,7 @@ for (const [label, sourcePath] of [
   await waitFor(() => response(messages, stack)?.success === true);
   const top = response(messages, stack).body.stackFrames[0];
   assert.equal(top.line, 2);
+  assert.equal(top.source.workspacePath, sourcePath);
   const scopes = request("scopes", { frameId: top.id });
   await waitFor(() => response(messages, scopes)?.success === true);
   const localScope = response(messages, scopes).body.scopes.find(
