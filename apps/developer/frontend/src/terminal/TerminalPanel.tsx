@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { runtimeHealth, stopTerminalSession, loadWorkspace } from "../runtime/client";
 import { createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
+import { createTerminalChannel } from "./channel";
 
 export function TerminalPanel({ output, running }:{output:string;running:boolean}){
   const host=useRef<HTMLDivElement>(null),terminal=useRef<Terminal|null>(null),last=useRef("");
@@ -18,10 +19,10 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
   useEffect(() => {
     if (!host.current) return;
     onActive(true);
-    const instance = new Terminal({ convertEol: false, fontFamily: "'SFMono-Regular',Consolas,'Liberation Mono',monospace", fontSize: 12, lineHeight: 1.35, theme: { background: "#101114", foreground: "#d6d9df", cursor: "#5f8cff", selectionBackground: "#315db480" }, scrollback: 5000, cursorBlink: true });
+    const instance = new Terminal({ convertEol: false, fontFamily: "'SFMono-Regular',Consolas,'Liberation Mono',monospace", fontSize: 12, lineHeight: 1.35, theme: { background: "#101114", foreground: "#d6d9df", cursor: "#5f8cff", selectionBackground: "#315db480" }, scrollback: 5000, cursorBlink: true, disableStdin: true });
     const fit = new FitAddon(); instance.loadAddon(fit); instance.open(host.current); fit.fit(); terminal.current = instance;
     setConnection("connecting"); instance.writeln("YNX Code workspace terminal · connecting…");
-    let disposed = false, exited = false, ws: WebSocket | undefined, sessionId: string | undefined;
+    let disposed = false, exited = false, ws: WebSocket | undefined, sessionId: string | undefined, channel: ReturnType<typeof createTerminalChannel> | undefined;
     const synchronization = createTerminalSyncTracker(onWorkspaceSync);
     const connect = async () => {
       try {
@@ -30,24 +31,25 @@ export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onA
         sessionId = resumeId || undefined;
         const query = new URLSearchParams({ projectId }); if (runtimeId) query.set("runtimeId", runtimeId); if (resumeId) query.set("sessionId", resumeId);
         ws = new WebSocket(`${scheme}://${location.host}/runtime/terminals?${query}`, "ynx-code-terminal-v1"); socket.current = ws;
-        ws.addEventListener("open", () => { fit.fit(); ws?.send(JSON.stringify({ type: "resize", cols: instance.cols, rows: instance.rows })); });
+        channel = createTerminalChannel(ws);
+        ws.addEventListener("open", () => { fit.fit(); });
         ws.addEventListener("message", event => {
           if (disposed) return;
           const value = JSON.parse(String(event.data));
           if (value.type === "output" || value.type === "replay") instance.write(value.data);
-          else if (value.type === "ready") { if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection("recovery"); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; } sessionId = value.sessionId; localStorage.setItem(storageKey, value.sessionId); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`); }
+          else if (value.type === "ready") { if (typeof value.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(value.sessionId)) { synchronization.conflict(); setConnection("recovery"); instance.writeln("Terminal session identity is invalid; recovery is retained."); return; } sessionId = value.sessionId; localStorage.setItem(storageKey, value.sessionId); channel?.admit(); instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`); }
           else if (value.type === "workspace-synced") recordTerminalSyncEvent(synchronization, value);
           else if (value.type === "workspace-sync-conflict") { recordTerminalSyncEvent(synchronization, value); setConnection("recovery"); instance.writeln(`\r\nWorkspace cleanup ${value.stage || "failed"}: ${value.code} · ${value.message}`); }
           else if (value.type === "exit") { exited = true; void synchronization.finish().then(() => { if (disposed) return; if (!sessionId) throw new Error("Terminal session identity is missing; recovery is retained."); forgetSynchronizedTerminal(localStorage, storageKey, sessionId, completedSession); setConnection("stopped"); onActive(false); instance.writeln("\r\nTerminal stopped; workspace synchronization reviewed."); }).catch(error => { if (!disposed) { setConnection("recovery"); instance.writeln(String(error)); } }); }
           else if (value.type === "error") { setConnection("recovery"); instance.writeln(value.message); }
         });
-        ws.addEventListener("close", event => { if (socket.current === ws) socket.current = null; if (disposed || exited) return; setConnection("detached"); instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
+        ws.addEventListener("close", event => { channel?.detach(); if (socket.current === ws) socket.current = null; if (disposed) return; instance.options.disableStdin = true; if (exited) return; setConnection("detached"); instance.writeln(`\r\nTerminal detached (${event.code}). Use Stop to verify and synchronize this session, or Reconnect.`); });
       } catch (error) { if (!disposed) { setConnection("detached"); instance.writeln(error instanceof Error ? error.message : "Terminal connection failed."); } }
     };
     void connect();
-    const input = instance.onData(data => { const active = socket.current; if (active?.readyState === WebSocket.OPEN) active.send(JSON.stringify({ type: "input", data })); });
-    const observer = new ResizeObserver(() => { fit.fit(); const active = socket.current; if (active?.readyState === WebSocket.OPEN) active.send(JSON.stringify({ type: "resize", cols: instance.cols, rows: instance.rows })); }); observer.observe(host.current);
-    return () => { disposed = true; observer.disconnect(); input.dispose(); ws?.close(); instance.dispose(); terminal.current = null; if (socket.current === ws) socket.current = null; };
+    const input = instance.onData(data => { channel?.input(data); });
+    const observer = new ResizeObserver(() => { fit.fit(); channel?.resize(instance.cols, instance.rows); }); observer.observe(host.current);
+    return () => { disposed = true; channel?.detach(); observer.disconnect(); input.dispose(); ws?.close(); instance.dispose(); terminal.current = null; if (socket.current === ws) socket.current = null; };
   }, [projectId, runtimeId, generation, onWorkspaceSync, onActive, storageKey]);
   const stop = async () => {
     const id = localStorage.getItem(storageKey);
