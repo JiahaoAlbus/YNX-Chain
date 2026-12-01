@@ -663,8 +663,10 @@ func (d *Devnet) BlockByHeight(height uint64) (Block, bool) {
 func (d *Devnet) BlockByHash(hash string) (Block, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
+	hasPrefix := strings.HasPrefix(hash, "0x") || strings.HasPrefix(hash, "0X")
 	for _, block := range d.blocks {
-		if strings.EqualFold(block.Hash, hash) || strings.EqualFold("0x"+strings.TrimPrefix(block.Hash, "0x"), hash) {
+		if strings.EqualFold(block.Hash, hash) ||
+			(hasPrefix && strings.EqualFold(strings.TrimPrefix(block.Hash, "0x"), hash[2:])) {
 			return cloneReadBlock(block), true
 		}
 	}

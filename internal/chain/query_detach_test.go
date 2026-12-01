@@ -354,3 +354,23 @@ func TestTransactionWithIndexReturnsDetachedLedgerRow(t *testing.T) {
 		t.Fatalf("missing index %d, found %v, row %+v", index, ok, tx)
 	}
 }
+
+func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	const raw = "ab0102"
+	d.blocks = append(d.blocks, Block{Height: 1, Hash: raw}, Block{Height: 2, Hash: "0x" + raw})
+	for _, hash := range []string{raw, "AB0102", "0x" + raw, "0XAB0102"} {
+		if block, ok := d.BlockByHash(hash); !ok || block.Height != 1 {
+			t.Errorf("BlockByHash(%q) returned height %d, found %v", hash, block.Height, ok)
+		}
+	}
+	d.blocks = append(d.blocks, Block{Height: 3, Hash: "0xab0304"})
+	if block, ok := d.BlockByHash("0XAB0304"); !ok || block.Height != 3 {
+		t.Fatalf("stored prefix lookup returned height %d, found %v", block.Height, ok)
+	}
+	for _, hash := range []string{"", "0", "0x", "ab0304", "0xab9999", " 0x" + raw} {
+		if block, ok := d.BlockByHash(hash); ok {
+			t.Errorf("BlockByHash(%q) unexpectedly returned %+v", hash, block)
+		}
+	}
+}
