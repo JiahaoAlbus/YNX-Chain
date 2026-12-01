@@ -1,3 +1,22 @@
+export type CollaborationUpdateReceipt = { id: string; status: "confirmed" | "unknown" | "mismatch" };
+
+export async function inspectCollaborationUpdates(
+  pending: { id: string; update: Uint8Array }[],
+  lookup: (id: string) => Promise<unknown>,
+  digest: (update: Uint8Array) => Promise<string>,
+): Promise<CollaborationUpdateReceipt[]> {
+  const results: CollaborationUpdateReceipt[] = [];
+  for (const entry of pending) {
+    try {
+      const [value, expected] = await Promise.all([lookup(entry.id), digest(entry.update)]);
+      if (!value || typeof value !== "object" || !("status" in value) || value.status !== "confirmed") { results.push({ id: entry.id, status: "unknown" }); continue; }
+      const receipt = value as { operationId?: unknown; updateSha256?: unknown };
+      results.push({ id: entry.id, status: receipt.operationId === entry.id && receipt.updateSha256 === expected ? "confirmed" : "mismatch" });
+    } catch { results.push({ id: entry.id, status: "unknown" }); }
+  }
+  return results;
+}
+
 // Updates are kept until the original connection acknowledges them. This is
 // intentionally an in-memory guard, not a durable recovery journal.
 export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 * 1024 * 1024) {
@@ -29,5 +48,6 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
     isPaused() { return paused; },
     pendingCount() { return pending.length; },
     pendingBytes() { return bytes; },
+    snapshot() { return pending.map(entry => ({ id: entry.id, update: entry.update.slice() })); },
   };
 }

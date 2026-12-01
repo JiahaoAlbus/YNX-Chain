@@ -3,14 +3,14 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { createWorkspaceStore } from '../services/workspace-manager/src/store.mjs';
 import { createCollaborationService } from '../services/collaboration-service/src/service.mjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
-import { createCollaborationUpdateLedger } from '../frontend/src/collaboration/update-ledger.ts';
+import { createCollaborationUpdateLedger, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
 
 function inbox(socket) {
   const queued = [], waiters = [];
@@ -62,4 +62,15 @@ test('two real collaboration clients converge on concurrent incremental edits an
   const checkpoint = await first.next(value => value.type === 'checkpoint'); assert.equal(checkpoint.clientId, first.clientId);
   assert.equal(checkpoint.operationId, checkpointId); assert.equal(first.ledger.acknowledgeCheckpoint(checkpoint.operationId), true); assert.equal(first.ledger.hasCheckpoint(), false);
   assert.equal(workspaceStore.get('owner-a', 'project-a').files['src/main.ts'], 'abXcdeYf');
+  let lastUpdate; first.doc.once('update', update => { lastUpdate = update; });
+  applyLocalCollaborationFiles(first.doc, { 'src/main.ts': 'abXcdeYf!' });
+  const lastId = randomUUID(); assert.equal(first.ledger.stage(lastUpdate, lastId), true);
+  first.socket.send(JSON.stringify({ type: 'update', operationId: lastId, update: Buffer.from(lastUpdate).toString('base64') }));
+  await second.next(value => value.type === 'update'); first.ledger.pause();
+  const inspected = await inspectCollaborationUpdates(first.ledger.snapshot(), async id => {
+    const receipt = await fetch(`${origin}/runtime/collaboration/rooms/${roomId}/operations/${id}`, { headers: { 'x-owner': 'owner-a' } });
+    assert.equal(receipt.status, 200); return receipt.json();
+  }, async bytes => createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(inspected, [{ id: lastId, status: 'confirmed' }]);
+  assert.equal(first.ledger.pendingCount(), 1); assert.equal(first.ledger.isPaused(), true);
 });

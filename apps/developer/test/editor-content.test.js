@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
 import { applyLocalCollaborationFiles, readCollaborationFiles } from '../frontend/src/collaboration/document.ts';
-import { createCollaborationUpdateLedger } from '../frontend/src/collaboration/update-ledger.ts';
+import { createCollaborationUpdateLedger, inspectCollaborationUpdates } from '../frontend/src/collaboration/update-ledger.ts';
 import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, collaborationCheckpointMatches, dirtyAfterSavedWorkspace, localSaveIssueKind, mergeCollaborationUpdate, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, updateCollaborationFiles } from '../frontend/src/editor/editor-content.ts';
 
 test('unconfirmed collaboration updates remain pending and cannot be replayed after failure', () => {
@@ -26,6 +26,16 @@ test('unconfirmed collaboration updates remain pending and cannot be replayed af
  assert.equal(wrongCheckpoint.acknowledgeCheckpoint('other'), false); assert.equal(wrongCheckpoint.isPaused(), true); assert.equal(wrongCheckpoint.hasCheckpoint(), true);
  const normal = createCollaborationUpdateLedger(); normal.stage(new Uint8Array([1]), 'one'); assert.equal(normal.beginCheckpoint('checkpoint'), false);
  normal.acknowledge('one'); assert.equal(normal.beginCheckpoint('checkpoint'), true); assert.equal(normal.acknowledgeCheckpoint('checkpoint'), true); assert.equal(normal.hasCheckpoint(), false);
+});
+
+test('receipt inspection requires the original ID and digest and never clears pending updates', async () => {
+ const ledger = createCollaborationUpdateLedger(); ledger.stage(new Uint8Array([1]), 'one'); ledger.stage(new Uint8Array([2]), 'two'); ledger.pause();
+ const original = ledger.snapshot(); original[0].update[0] = 99; assert.equal(ledger.snapshot()[0].update[0], 1);
+ const digest = async bytes => `digest-${bytes[0]}`;
+ const result = await inspectCollaborationUpdates(ledger.snapshot(), async id => id === 'one' ? { status: 'confirmed', operationId: id, updateSha256: 'digest-1' } : { status: 'confirmed', operationId: id, updateSha256: 'wrong' }, digest);
+ assert.deepEqual(result, [{ id: 'one', status: 'confirmed' }, { id: 'two', status: 'mismatch' }]);
+ const unknown = await inspectCollaborationUpdates(ledger.snapshot(), async () => { throw new Error('offline'); }, digest);
+ assert.deepEqual(unknown.map(item => item.status), ['unknown', 'unknown']); assert.equal(ledger.pendingCount(), 2); assert.equal(ledger.isPaused(), true);
 });
 
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {

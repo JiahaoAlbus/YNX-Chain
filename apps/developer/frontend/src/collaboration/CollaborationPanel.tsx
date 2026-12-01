@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { applyLocalCollaborationFiles, readCollaborationFiles as readFiles } from "./document";
-import { createCollaborationUpdateLedger } from "./update-ledger";
+import { createCollaborationUpdateLedger, inspectCollaborationUpdates, type CollaborationUpdateReceipt } from "./update-ledger";
 import { Button } from "../components/ui/button";
 import {
   createCollaborationInvite,
   createCollaborationRoom,
   collaborationAccess,
+  lookupCollaborationUpdate,
   redeemCollaborationInvite,
   revokeCollaborationMember,
   runtimeHealth,
@@ -62,6 +63,8 @@ export function CollaborationPanel({
     [sharingUnconfirmed, setSharingUnconfirmed] = useState(false),
     [pendingUpdates, setPendingUpdates] = useState(0),
     [checkpointPending, setCheckpointPending] = useState(false),
+    [receiptResults, setReceiptResults] = useState<CollaborationUpdateReceipt[]>([]),
+    [receiptBusy, setReceiptBusy] = useState(false),
     [syncEpoch, setSyncEpoch] = useState(0),
     [reconnectTick, setReconnectTick] = useState(0);
   const socket = useRef<WebSocket | null>(null),
@@ -75,6 +78,7 @@ export function CollaborationPanel({
     accessCallback = useRef(onAccessChange),
     sessionCallback = useRef(onSessionChange),
     cursorRef = useRef(cursor);
+  const roomIdRef = useRef(roomId); roomIdRef.current = roomId;
   remoteCallback.current = onRemoteFiles;
   checkpointCallback.current = onCheckpoint;
   accessCallback.current = onAccessChange;
@@ -341,6 +345,18 @@ export function CollaborationPanel({
         setCheckpointPending(true); socket.current.send(JSON.stringify({ type: "checkpoint", operationId }));
       } catch { pauseSharing(); }
     },
+    inspectReceipts = async () => {
+      if (!roomId || !updateLedger.current.isPaused() || receiptBusy) return;
+      const originalRoom = roomId, pending = updateLedger.current.snapshot();
+      setReceiptBusy(true);
+      try {
+        const results = await inspectCollaborationUpdates(pending, id => lookupCollaborationUpdate(originalRoom, id), async bytes => {
+          const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes));
+          return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, "0")).join("");
+        });
+        if (roomIdRef.current === originalRoom && updateLedger.current.isPaused()) setReceiptResults(results);
+      } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
+    },
     leave = async () => {
       try {
         if (conflict.current) throw new Error("Resolve the local and shared file differences before leaving. Both copies remain open.");
@@ -499,7 +515,12 @@ export function CollaborationPanel({
           )}
         </>
       )}
-      {sharingUnconfirmed && <div role="alert" className="collab-error">A shared update or checkpoint is unconfirmed. Sharing and automatic reconnect are paused; keep this window open to retain the current edits.</div>}
+      {sharingUnconfirmed && <div role="alert" className="collab-error">
+        A shared update or checkpoint is unconfirmed. Sharing and automatic reconnect are paused; keep this window open to retain the current edits.
+        {pendingUpdates > 0 && <Button onClick={() => { void inspectReceipts(); }} disabled={receiptBusy}>{receiptBusy ? "Checking updates…" : "Check update confirmations"}</Button>}
+        {receiptResults.map(result => <div key={result.id}>{result.id}: {result.status === "confirmed" ? "confirmed" : result.status === "mismatch" ? "receipt does not match" : "still unknown"}</div>)}
+        {checkpointPending && <div>The checkpoint remains unconfirmed and is not covered by this update check.</div>}
+      </div>}
       {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">
         Local and shared files differ. Automatic sharing and checkpointing are paused; local edits remain in the editor.
