@@ -32,7 +32,7 @@ export function createTerminalService(options) {
       clearTimeout,
     },
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT }),
-    sessions = new Map(), startingByOwner = new Map();
+    sessions = new Map(), startingByOwner = new Map(), startingByProject = new Map();
   let pendingStarts = 0;
   async function handler(request, response) {
     const url = new URL(request.url, `http://${request.headers.host || "127.0.0.1"}`),
@@ -108,12 +108,18 @@ export function createTerminalService(options) {
       return true;
     }
     let reserved = !reconnecting;
-    if (reserved) { pendingStarts++; startingByOwner.set(owner, (startingByOwner.get(owner) || 0) + 1); }
+    const projectKey = JSON.stringify([owner, projectId]);
+    if (reserved) {
+      pendingStarts++; startingByOwner.set(owner, (startingByOwner.get(owner) || 0) + 1);
+      startingByProject.set(projectKey, (startingByProject.get(projectKey) || 0) + 1);
+    }
     const releaseAdmission = () => {
       if (!reserved) return;
       reserved = false; pendingStarts--;
       const count = startingByOwner.get(owner) - 1;
       if (count) startingByOwner.set(owner, count); else startingByOwner.delete(owner);
+      const projectCount = startingByProject.get(projectKey) - 1;
+      if (projectCount) startingByProject.set(projectKey, projectCount); else startingByProject.delete(projectKey);
     };
     socket.once('close', releaseAdmission);
     try {
@@ -426,7 +432,7 @@ export function createTerminalService(options) {
     handleUpgrade,
     close,
     assertProjectQuiescent(owner, projectId) {
-      if ([...sessions.values()].some(state => state.owner === owner && state.projectId === projectId && !state.released))
+      if (startingByProject.has(JSON.stringify([owner, projectId])) || [...sessions.values()].some(state => state.owner === owner && state.projectId === projectId && !state.released))
         throw Object.assign(new Error("Stop and synchronize this project's terminal before launching the native IDE."), { code: "core_project_busy", status: 409 });
       containerTerminalBroker?.assertProjectQuiescent?.(owner, projectId);
     },

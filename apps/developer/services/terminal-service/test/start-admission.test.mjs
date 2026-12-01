@@ -24,11 +24,15 @@ for (const globalLimit of [false, true]) test(`a pending terminal startup counts
     await new Promise((resolve, reject) => { first.once('open', resolve); first.once('error', reject); });
     for (let n = 0; opens !== 1 && n < 200; n++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(opens, 1);
+    assert.throws(() => terminal.assertProjectQuiescent('owner-a', 'project'), { code: 'core_project_busy' });
+    assert.doesNotThrow(() => terminal.assertProjectQuiescent('owner-b', 'project'));
+    assert.doesNotThrow(() => terminal.assertProjectQuiescent('owner-a', 'other-project'));
     const second = connect(globalLimit ? 'owner-b' : 'owner-a'); sockets.push(second); second.on('error', () => {});
     const result = await new Promise(resolve => { second.once('unexpected-response', (_req, response) => { response.resume(); resolve(response.statusCode); }); second.once('open', () => resolve('opened')); });
     assert.equal(result, 403);
     assert.equal(opens, 1);
     release(); await new Promise(resolve => first.once('close', resolve));
+    assert.doesNotThrow(() => terminal.assertProjectQuiescent('owner-a', 'project'));
     const third = connect(); sockets.push(third); third.on('error', () => {});
     await new Promise((resolve, reject) => { third.once('open', resolve); third.once('error', reject); });
     await new Promise(resolve => third.once('close', resolve));
