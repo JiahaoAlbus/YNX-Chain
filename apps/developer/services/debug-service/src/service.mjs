@@ -79,6 +79,7 @@ export function createDebugService(options) {
       request.headers["sec-websocket-protocol"] !== PROTOCOL ||
       (!sandbox.ready &&
         !(containerDebugLanguage(language) && options.containerDebugBroker)) ||
+      [...sessions.values()].some(value => value.owner === owner && value.projectId === projectId && value.closed) ||
       sessions.size >= maxSessions ||
       [...sessions.values()].filter((value) => value.owner === owner).length >=
         maxOwnerSessions
