@@ -2403,13 +2403,7 @@ func evmTx(tx chain.Transaction) evmTransactionResponse {
 // for a pending transaction in the Ethereum adapter.
 func evmTxWithValueAndGas(tx chain.Transaction, value, gas, gasPrice string) evmTransactionResponse {
 	from, fromSystem := projectNativeEVMIdentity(tx.From)
-	var to any
-	var toSystem bool
-	if tx.To != "" {
-		var recipient string
-		recipient, toSystem = projectNativeEVMIdentity(tx.To)
-		to = recipient
-	}
+	to, toSystem := projectNativeEVMRecipient(tx.To)
 	result := evmTransactionResponse{
 		Hash: tx.Hash, From: from, To: to,
 		YnxNativeTransaction: nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),

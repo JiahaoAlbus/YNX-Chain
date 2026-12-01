@@ -56,13 +56,15 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		return nil, &rpcMethodError{code: code, message: "local durable block inclusion is not confirmed", data: map[string]any{"status": status, "transactionHash": hash, "durabilityVersion": chain.TransactionDurabilityVersion, "ynxDurability": proof}}
 	}
 	index := uint64(len(state.FeesThroughTransaction) - 1)
+	from, fromSystem := projectNativeEVMIdentity(tx.From)
+	to, toSystem := projectNativeEVMRecipient(tx.To)
 	result := map[string]any{
 		"transactionHash": tx.Hash, "transactionIndex": hexQuantity(index), "status": "0x1",
 		"blockHash": evmHash(tx.BlockHash), "blockNumber": hexQuantity(tx.BlockNum),
-		"from": nativeEVMIdentity(tx.From), "to": nativeEVMRecipient(tx.To), "contractAddress": nil,
+		"from": from, "to": to, "contractAddress": nil,
 		"gasUsed": hexQuantity(21_000), "cumulativeGasUsed": hexQuantity((index + 1) * 21_000),
 		"logs": evmLogs(tx.Logs), "ynxDurability": proof,
-		"ynxNativeTransaction": nativeTransactionProjection(tx),
+		"ynxNativeTransaction": nativeTransactionProjectionWithIdentities(tx, fromSystem, toSystem),
 	}
 	if nativeFees {
 		cumulative := nativeCumulativeReceiptGas(state.FeesThroughTransaction)

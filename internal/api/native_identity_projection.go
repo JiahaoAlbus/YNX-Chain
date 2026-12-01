@@ -11,14 +11,9 @@ import (
 
 const nativeIdentityProjectionVersion = "ynx-native-identity-projection-v1"
 
-// nativeEVMIdentity preserves real account payloads. Native system identifiers
+// projectNativeEVMIdentity preserves real account payloads. Native system identifiers
 // have no Ethereum signing key; their stable domain-separated digest is a
 // display-only address, never an account alias accepted by the ledger.
-func nativeEVMIdentity(identity string) string {
-	address, _ := projectNativeEVMIdentity(identity)
-	return address
-}
-
 func projectNativeEVMIdentity(identity string) (address string, system bool) {
 	if address, err := accountaddress.Normalize(identity); err == nil {
 		return address, false
@@ -27,17 +22,12 @@ func projectNativeEVMIdentity(identity string) (address string, system bool) {
 	return "0x" + hex.EncodeToString(digest[12:]), true
 }
 
-func nativeEVMRecipient(identity string) any {
+func projectNativeEVMRecipient(identity string) (address any, system bool) {
 	if identity == "" {
-		return nil
+		return nil, false
 	}
-	return nativeEVMIdentity(identity)
-}
-
-func nativeTransactionProjection(tx chain.Transaction) nativeTransactionMetadata {
-	_, fromErr := accountaddress.Normalize(tx.From)
-	_, toErr := accountaddress.Normalize(tx.To)
-	return nativeTransactionProjectionWithIdentities(tx, fromErr != nil, tx.To != "" && toErr != nil)
+	addr, system := projectNativeEVMIdentity(identity)
+	return addr, system
 }
 
 type nativeTransactionMetadata struct {
