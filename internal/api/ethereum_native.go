@@ -144,7 +144,7 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		}
 		var transactions any
 		if full {
-			txs := make([]any, len(block.Transactions))
+			txs := make([]evmTransactionResponse, len(block.Transactions))
 			firstPosition := make(map[string]uint64, len(block.Transactions))
 			for i, tx := range block.Transactions {
 				index, exists := firstPosition[tx.Hash]

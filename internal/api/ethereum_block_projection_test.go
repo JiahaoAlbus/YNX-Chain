@@ -72,7 +72,13 @@ func TestEthereumNativeBlockProjectionBoundary(t *testing.T) {
 							t.Fatalf("boundary block rejected: %+v", response)
 						}
 						result := response.Result.(map[string]any)
-						if result["gasUsed"] != wantGas || result["gasLimit"] != wantGas || len(result["transactions"].([]any)) != count {
+						var rows int
+						if full {
+							rows = len(result["transactions"].([]evmTransactionResponse))
+						} else {
+							rows = len(result["transactions"].([]string))
+						}
+						if result["gasUsed"] != wantGas || result["gasLimit"] != wantGas || rows != count {
 							t.Fatalf("boundary block projection lost fees or transactions: %v", result)
 						}
 					} else {
