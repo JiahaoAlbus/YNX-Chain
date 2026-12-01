@@ -2352,12 +2352,14 @@ func evmBlockTransactionHashes(block chain.Block) []string {
 	return hashes
 }
 
+const evmZeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000"
+
 func evmBlockProjection(block chain.Block, transactions any, gasUsed, gasLimit string) map[string]any {
 	return map[string]any{
 		"number": hexQuantity(block.Height), "hash": evmHash(block.Hash), "parentHash": evmHash(block.ParentHash),
 		"timestamp": hexQuantity(uint64(block.Time.Unix())), "transactions": transactions,
-		"transactionsRoot": "0x" + strings.Repeat("0", 64), "stateRoot": "0x" + strings.Repeat("0", 64),
-		"receiptsRoot": "0x" + strings.Repeat("0", 64), "miner": "0x0000000000000000000000000000000000000000",
+		"transactionsRoot": evmZeroHash, "stateRoot": evmZeroHash,
+		"receiptsRoot": evmZeroHash, "miner": "0x0000000000000000000000000000000000000000",
 		"gasUsed": gasUsed, "gasLimit": gasLimit,
 		"transactionCount": len(block.Transactions),
 	}
@@ -2570,7 +2572,7 @@ func transactionIndex(devnet *chain.Devnet, tx chain.Transaction) uint64 {
 func evmHash(value string) string {
 	value = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "0x"))
 	if len(value) != 64 {
-		return "0x" + strings.Repeat("0", 64)
+		return evmZeroHash
 	}
 	return "0x" + value
 }
