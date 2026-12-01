@@ -44,3 +44,25 @@ test('a guardian that fails to spawn never publishes ready', async () => {
   });
   assert.deepEqual(events, ['error', 'close']);
 });
+
+test('confirmed spawn failure can retire only after the original child close', async () => {
+  const { confirmUnspawnedJsGuardian } = await import('./local-js-debug-session.mjs');
+  const child = spawn('/nonexistent-ynx-debug-guardian-executable', [], { stdio: 'ignore' });
+  const entry = { child, closed: false };
+  let resolveDone;
+  entry.done = new Promise(resolve => { resolveDone = resolve; });
+  const result = new Promise((resolve, reject) => {
+    observeJsGuardianProcess(child, error => {
+      entry.spawnError = error;
+      confirmUnspawnedJsGuardian(entry, 1000).then(resolve, reject);
+    }, () => { entry.closed = true; resolveDone(); });
+  });
+  assert.equal(await result, true);
+});
+
+test('missing close or a possible guardian pid never proves a failed spawn retired', async () => {
+  const { confirmUnspawnedJsGuardian } = await import('./local-js-debug-session.mjs');
+  assert.equal(await confirmUnspawnedJsGuardian({ child: { pid: undefined }, spawnError: Error('failed'), done: new Promise(() => {}), closed: false }, 10), false);
+  assert.equal(await confirmUnspawnedJsGuardian({ child: { pid: 123 }, spawnError: Error('failed'), closed: true }, 10), false);
+  assert.equal(await confirmUnspawnedJsGuardian({ child: { pid: undefined }, closed: true }, 10), false);
+});
