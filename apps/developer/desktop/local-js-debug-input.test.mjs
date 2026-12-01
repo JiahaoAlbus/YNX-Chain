@@ -126,17 +126,25 @@ test('lost guardian receipt confirmation retains its timeout cause and never ret
  finally{clearTimeout(entry.resultReceiptTimer);client.destroy();for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}
 });
 test('legacy guardian spawn error waits for the original close and preserves its first cause',async()=>{
- const entry={id:'legacy'},socket=new PassThrough();socket.resume();let retired=0;
+ const launch=new PassThrough(),frames=[];launch.on('data',chunk=>frames.push(JSON.parse(chunk.toString())));const entry={id:'legacy',launchSocket:launch},socket=new PassThrough();socket.resume();let retired=0;
  await receiveJsGuardianResult(entry,{op:'target-exit',error:'spawn ENOENT'},socket,async()=>{retired++;});
- assert.equal(retired,0);assert.equal(entry.targetExit,undefined);assert.equal(entry.targetFailure,'spawn ENOENT');
+ assert.equal(retired,0);assert.equal(entry.targetExit,undefined);assert.equal(entry.targetFailure,'spawn ENOENT');assert.equal(frames.length,1);assert.equal(frames[0].kind,'notice');assert.match(frames[0].message,/spawn ENOENT/);
  await assert.rejects(receiveJsGuardianResult(entry,{op:'target-exit'},socket,async()=>{retired++;}),/exit code/);assert.equal(retired,0);
  await receiveJsGuardianResult(entry,{op:'target-exit',code:-2,signal:null},socket,async()=>{retired++;});
- assert.equal(retired,1);assert.deepEqual(entry.targetExit,{code:null,signal:null,error:true});assert.equal(entry.targetFailure,'spawn ENOENT');socket.destroy();
+ assert.equal(retired,1);assert.deepEqual(entry.targetExit,{code:null,signal:null,error:true});assert.equal(entry.targetFailure,'spawn ENOENT');assert.equal(frames.length,1);socket.destroy();launch.destroy();
 });
 test('current guardian spawn failure normalizes its negative OS code without hiding the cause',async()=>{
  const entry={id:'current'},socket=new PassThrough();socket.resume();let retired=0;
  await receiveJsGuardianResult(entry,{op:'target-exit',code:-2,signal:null,error:'spawn ENOENT'},socket,async()=>{retired++;});
  assert.equal(retired,1);assert.deepEqual(entry.targetExit,{code:null,signal:null,error:true});assert.equal(entry.targetFailure,'spawn ENOENT');socket.destroy();
+});
+test('a target failure is shown without stopping before the original receipt confirmation',async()=>{
+ const launch=new PassThrough(),guard=new PassThrough(),frames=[];launch.on('data',chunk=>frames.push(JSON.parse(chunk.toString())));guard.resume();let retired=0,released=0;
+ const entry={id:'original',launchSocket:launch,resultReceipt:true,resultReceiptConfirmation:true,outputFence:{complete:()=>true},outputFlow:{releaseAfterFence(){released++;}}};
+ await receiveJsGuardianResult(entry,{op:'target-exit',code:-2,signal:null,error:'spawn ENOENT'},guard,async()=>{retired++;});
+ assert.equal(retired,0);assert.equal(entry.resultReceiptPending,true);assert.equal(frames.length,1);assert.equal(frames[0].kind,'notice');assert.match(frames[0].message,/spawn ENOENT/);
+ await receiveJsGuardianResult(entry,{op:'result-receipt-confirmed',launchId:'original'},guard,async()=>{retired++;});
+ assert.equal(retired,1);assert.equal(released,1);assert.equal(frames.length,1);launch.destroy();guard.destroy();
 });
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;

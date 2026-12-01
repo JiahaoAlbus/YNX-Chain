@@ -49,6 +49,12 @@ export function confirmJsDebugResultReceipt(entry,launchId) {
   if(!entry.resultReceiptConfirmation||!entry.resultReceiptPending||!entry.resultReceiptSent||entry.resultReceiptConfirmed||Object.hasOwn(entry,'resultReceiptFailure')||launchId!==entry.id)throw Error('Original JavaScript result receipt confirmation is invalid');
   clearTimeout(entry.resultReceiptTimer);entry.resultReceiptConfirmed=true;entry.resultReceiptPending=false;
 }
+function announceJsTargetFailure(entry,failure) {
+  const socket=entry.launchSocket;
+  if(entry.targetFailureNotified||!socket||socket.destroyed||socket.writableEnded)return;
+  socket.write(JSON.stringify({kind:'notice',message:'Original JavaScript target or output could not be confirmed: '+failure.slice(0,512)})+'\n');
+  entry.targetFailureNotified=true;
+}
 // This handles the original guardian's result on its authenticated channel.
 // The receipt is in-memory evidence; retirement still requires cleanup.
 export async function receiveJsGuardianResult(entry,message,socket,retire,{confirmationTimeoutMs=5000}={}) {
@@ -61,7 +67,7 @@ export async function receiveJsGuardianResult(entry,message,socket,retire,{confi
   if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');
   // Older guardians report spawn error before the original child close. Keep
   // the first cause, but do not treat that preliminary event as an exit.
-  if(message.error&&!Object.hasOwn(message,'code')){if(entry.targetFailure)throw Error('Duplicate guardian error');entry.targetFailure=message.error;return;}
+  if(message.error&&!Object.hasOwn(message,'code')){if(entry.targetFailure)throw Error('Duplicate guardian error');entry.targetFailure=message.error;announceJsTargetFailure(entry,message.error);return;}
   const failure=entry.targetFailure||message.error,validCode=message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255;
   if(!Object.hasOwn(message,'code')||!validCode&&!(failure&&Number.isInteger(message.code)&&message.code<0&&message.code>=-2147483648))throw Error('Invalid guardian exit code');
   if(!(message.signal===null||typeof message.signal==='string'&&/^SIG[A-Z0-9]{1,16}$/.test(message.signal)))throw Error('Invalid guardian exit signal');
@@ -71,7 +77,7 @@ export async function receiveJsGuardianResult(entry,message,socket,retire,{confi
     try {await acknowledgeJsDebugResult(entry,socket);} catch(error) {if(!Object.hasOwn(entry,'resultReceiptFailure'))entry.resultReceiptFailure=error;throw error;}
     if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>{if(!entry.resultReceiptPending)return;if(!Object.hasOwn(entry,'resultReceiptFailure'))entry.resultReceiptFailure=Error('Original JavaScript result receipt confirmation timed out');socket.destroy();},confirmationTimeoutMs);entry.resultReceiptTimer.unref?.();}
   }
-  if(failure&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+failure.slice(0,512)})+'\n');
+  if(failure)announceJsTargetFailure(entry,failure);
   if(!entry.resultReceiptPending&&(!entry.outputFence||entry.outputFence.complete()||failure)){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}
 }
 // Shutdown must observe requests already in flight. A timeout
