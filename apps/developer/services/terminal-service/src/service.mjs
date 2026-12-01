@@ -402,11 +402,13 @@ export function createTerminalService(options) {
   async function performFinish(state, result) {
     clock.clearInterval(state.idle);
     clock.clearTimeout(state.hard);
-    // node-pty signals the numeric PID directly. Once its exit event has
-    // arrived, that PID is no longer evidence of this original process.
-    if (!state.processExited) await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
     let recoveryPayload, syncError, savedRevision, stage = "stop";
     try {
+      // node-pty signals the numeric PID directly. Once its exit event has
+      // arrived, that PID is no longer evidence of this original process.
+      // A timeout also needs a durable recovery record, not just an in-memory
+      // failure that disappears if this service restarts.
+      if (!state.processExited) await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
       if (!state.remote) throw fault("The local terminal descendant lifecycle is unconfirmed. The original workspace is retained.", "terminal_descendant_unconfirmed");
       // A reaped SSH/LXD client is not evidence that detached remote writers
       // have stopped. Do not acknowledge or overwrite a partial snapshot.
