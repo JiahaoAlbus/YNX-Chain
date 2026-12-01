@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDebugGeneration } from '../src/debug/session-generation.ts';
-import { debugResponseFailure } from '../src/debug/response.ts';
+import { debugConfigurationComplete, debugResponseFailure } from '../src/debug/response.ts';
 
 test('a delayed debug start or event cannot act after project change or a newer session', async () => {
   const generation = createDebugGeneration();
@@ -24,4 +24,9 @@ test('failed adapter responses expose the failed command and original reason', (
   assert.equal(debugResponseFailure({ type: 'response', command: 'setBreakpoints', success: false }), 'Debug setBreakpoints failed.');
   assert.equal(debugResponseFailure({ type: 'response', command: 'initialize', success: true }), undefined);
   assert.equal(debugResponseFailure({ type: 'event', command: 'launch', success: false }), undefined);
+});
+
+test('a late configuration response does not hide an already paused or ended debuggee', () => {
+  assert.equal(debugConfigurationComplete('connecting'), 'running');
+  for (const state of ['stopped', 'ended', 'error', 'running']) assert.equal(debugConfigurationComplete(state), state);
 });

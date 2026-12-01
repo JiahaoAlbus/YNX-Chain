@@ -4,3 +4,9 @@ export function debugResponseFailure(message: { type?: unknown; command?: unknow
   const detail = typeof message.message === 'string' && message.message ? `: ${message.message}` : '.';
   return `Debug ${command} failed${detail}`;
 }
+
+// A stopped event may arrive before the configurationDone response. Do not
+// overwrite a newer pause, failure, or termination with that older response.
+export function debugConfigurationComplete<T extends string>(state: T): T | 'running' {
+  return state === 'connecting' ? 'running' : state;
+}

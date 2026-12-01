@@ -2,7 +2,7 @@ import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeHealth } from "../runtime/client";
 import { createDebugGeneration } from "./session-generation";
-import { debugResponseFailure } from "./response";
+import { debugConfigurationComplete, debugResponseFailure } from "./response";
 
 type DapMessage = {
   seq?: number;
@@ -19,7 +19,7 @@ type Frame = {
   name: string;
   line: number;
   column: number;
-  source?: { path?: string; name?: string };
+  source?: { path?: string; name?: string; workspacePath?: string };
 };
 type Variable = {
   name: string;
@@ -39,7 +39,7 @@ export function DebugPanel({
   runtimeId?: string;
   activePath: string;
   breakpoints: number[];
-  onStoppedLine: (line?: number) => void;
+  onStoppedLine: (line?: number, path?: string) => void;
 }) {
   const socket = useRef<WebSocket | null>(null),
     generation = useRef(createDebugGeneration()),
@@ -64,6 +64,7 @@ export function DebugPanel({
         generation.current.invalidate();
         socket.current?.close();
         socket.current = null;
+        onStoppedLine();
       };
     },
     [projectId, runtimeId],
@@ -193,7 +194,7 @@ export function DebugPanel({
       message.command === "configurationDone" &&
       message.success
     ) {
-      setState("running");
+      setState(debugConfigurationComplete);
       return;
     }
     if (message.type === "event" && message.event === "stopped") {
@@ -221,7 +222,7 @@ export function DebugPanel({
     ) {
       const next: Frame[] = message.body?.stackFrames || [];
       setFrames(next);
-      onStoppedLine(next[0]?.line);
+      onStoppedLine(next[0]?.line, next[0]?.source?.workspacePath);
       if (next[0]) request("scopes", { frameId: next[0].id });
       return;
     }

@@ -387,7 +387,20 @@ export function createDebugService(options) {
       const body = state.buffer.subarray(split + 4, end).toString("utf8");
       state.buffer = state.buffer.subarray(end);
       try {
-        send(state.websocket, { type: "dap", message: JSON.parse(body) });
+        const message = JSON.parse(body);
+        if (message.type === "response" && message.command === "stackTrace" && Array.isArray(message.body?.stackFrames)) {
+          const prefix = `${state.visibleRoot}/`;
+          for (const frame of message.body.stackFrames) {
+            const source = frame?.source;
+            if (!source || typeof source !== "object") continue;
+            delete source.workspacePath;
+            if (typeof source.path === "string" && source.path.startsWith(prefix)) {
+              const relative = source.path.slice(prefix.length);
+              if (safePath(relative)) source.workspacePath = relative;
+            }
+          }
+        }
+        send(state.websocket, { type: "dap", message });
       } catch {
         finish(state, { code: 1, reason: "invalid_adapter_json" });
         return;

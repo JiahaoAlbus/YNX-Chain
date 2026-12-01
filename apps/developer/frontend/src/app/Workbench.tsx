@@ -153,7 +153,7 @@ export function Workbench() {
     [knownTerminalBlocked, setKnownTerminalBlocked] = useState(true),
     [knownTerminals, setKnownTerminals] = useState<ReturnType<typeof knownTerminalIdentities>>([]),
     [breakpoints, setBreakpoints] = useState<Record<string, number[]>>({}),
-    [debugLine, setDebugLine] = useState<number>(),
+    [debugLocation, setDebugLocation] = useState<{ line: number; path: string }>(),
     [editorLocation, setEditorLocation] = useState<{ path: string; line: number; column: number; nonce: number }>(),
     [problemsByPath, setProblemsByPath] = useState<Record<string, { content: string; items: EditorProblem[] }>>({}),
     [extensions, setExtensions] = useState<InstalledExtension[]>([]),
@@ -1193,7 +1193,7 @@ export function Workbench() {
           </section>
         )}
         {view === "source" && <SourceControlPanel projectId={project.id} revision={project.remoteRevision} onWorkspaceChanged={refreshWorkspace} />}
-        {view === "run" && <DebugPanel projectId={project.id} runtimeId={selectedRuntime?.startsWith("ssh-") ? undefined : selectedRuntime} activePath={project.active} breakpoints={breakpoints[project.active] || []} onStoppedLine={setDebugLine} />}
+        {view === "run" && <DebugPanel projectId={project.id} runtimeId={selectedRuntime?.startsWith("ssh-") ? undefined : selectedRuntime} activePath={project.active} breakpoints={breakpoints[project.active] || []} onStoppedLine={(line, path) => setDebugLocation(line && path ? { line, path } : undefined)} />}
         {view === "extensions" && <ExtensionPanel extensions={extensions} onChange={setExtensions} onApplyTheme={setExtensionTheme} />}
         {view === "agent" && <AgentPanel projectId={project.id} revision={project.remoteRevision} activePath={project.active} onApplied={refreshWorkspace} />}
         {collaborationMounted && (
@@ -1264,7 +1264,7 @@ export function Workbench() {
               onCursorChange={(path, anchor, head) => setCollaborationCursor({ path, anchor, head })}
               readOnly={collaborationReadOnly || packageBusy}
               breakpoints={breakpoints[project.active] || []}
-              debugLine={debugLine}
+              debugLine={debugLocation?.path === project.active ? debugLocation.line : undefined}
               onToggleBreakpoint={toggleBreakpoint}
               splitPath={split ? second : undefined}
               splitContent={second ? project.files[second] : undefined}
