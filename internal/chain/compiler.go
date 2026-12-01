@@ -158,6 +158,7 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 	var ambiguousPadding bool
 	const solidityBoundaryWhitespace = " \t\r\n"
 	trimmedSource := strings.Trim(source, solidityBoundaryWhitespace)
+	expectedFilename := name + ".json"
 	_ = filepath.WalkDir(artifactsRoot, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "artifacts.d.ts" {
 			return nil
@@ -165,6 +166,16 @@ func resolvePinnedCompilerArtifact(name, source string) (*ContractCompilerArtifa
 		payload, err := os.ReadFile(path)
 		if err != nil {
 			return nil
+		}
+		if entry.Name() != expectedFilename {
+			// Most differently named files are unrelated. Check their metadata
+			// before allocating ABI and bytecode, including for renamed artifacts.
+			var header struct {
+				ContractName string `json:"contractName"`
+			}
+			if err := json.Unmarshal(payload, &header); err != nil || header.ContractName != name {
+				return nil
+			}
 		}
 		var artifact hardhatArtifactFile
 		if err := json.Unmarshal(payload, &artifact); err != nil {

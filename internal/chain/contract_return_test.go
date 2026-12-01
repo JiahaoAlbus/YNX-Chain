@@ -214,6 +214,34 @@ func TestIDETupleArtifactCall(t *testing.T) {
 	if artifact.ArtifactKind != contractPinnedArtifactKind || len(artifact.Functions) != 3 {
 		t.Fatalf("expected pinned artifact with three functions, got kind %s, count %d", artifact.ArtifactKind, len(artifact.Functions))
 	}
+	t.Run("renamed-compiler-artifact", func(t *testing.T) {
+		const renamed = "artifacts/contracts/TuplePreview.sol/Z-Renamed.json"
+		if err := os.Rename(artifactPath, renamed); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Rename(renamed, artifactPath); err != nil {
+				t.Error(err)
+			}
+			writeJSON("artifacts/ynx-selector-metadata.json", selectorMetadataFile{
+				Artifacts: map[string]selectorArtifactMetadata{artifactPath: metadata},
+			})
+		})
+		// A file named like the target still has to match its declared name.
+		const otherPath = "artifacts/contracts/Other.sol/TuplePreview.json"
+		other := compiled
+		other.ContractName = "Different"
+		writeJSON(otherPath, other)
+		writeJSON("artifacts/ynx-selector-metadata.json", selectorMetadataFile{
+			Artifacts: map[string]selectorArtifactMetadata{renamed: metadata},
+		})
+		got := AnalyzeContractSource("TuplePreview", compiled.Source)
+		if got.CompilerArtifact == nil || got.CompilerArtifact.ArtifactPath != renamed ||
+			got.DeployedBytecodeHash != artifact.DeployedBytecodeHash ||
+			got.CompilerArtifact.DeployedBytecodeSelectorMatches != len(compiled.MethodIdentifiers) {
+			t.Fatalf("renamed compiler artifact did not preserve runtime identity: %+v", got.CompilerArtifact)
+		}
+	})
 	t.Run("event-topics", func(t *testing.T) {
 		if len(artifact.Events) != 3 || len(compiled.Events) != 3 {
 			t.Fatalf("expected three compiled events, got %d and %d", len(artifact.Events), len(compiled.Events))
