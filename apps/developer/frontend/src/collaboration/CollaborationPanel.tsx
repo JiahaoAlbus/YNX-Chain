@@ -9,6 +9,7 @@ import {
   collaborationAccess,
   lookupCollaborationCheckpoint,
   lookupCollaborationUpdate,
+  recoverCollaborationCheckpoint,
   redeemCollaborationInvite,
   revokeCollaborationMember,
   runtimeHealth,
@@ -66,6 +67,7 @@ export function CollaborationPanel({
     [checkpointPending, setCheckpointPending] = useState(false),
     [receiptResults, setReceiptResults] = useState<CollaborationUpdateReceipt[]>([]),
     [checkpointReceipt, setCheckpointReceipt] = useState<CollaborationCheckpointReceipt>(),
+    [checkpointRecoveryUnconfirmed, setCheckpointRecoveryUnconfirmed] = useState(false),
     [receiptBusy, setReceiptBusy] = useState(false),
     [syncEpoch, setSyncEpoch] = useState(0),
     [reconnectTick, setReconnectTick] = useState(0);
@@ -74,6 +76,7 @@ export function CollaborationPanel({
     connected = useRef(false),
     conflict = useRef(false),
     updateLedger = useRef(createCollaborationUpdateLedger()),
+    checkpointRecoveryStarted = useRef(false),
     clientId = useRef<string | null>(null),
     remoteCallback = useRef(onRemoteFiles),
     checkpointCallback = useRef(onCheckpoint),
@@ -368,6 +371,20 @@ export function CollaborationPanel({
         }
       } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
     },
+    completeCheckpoint = async () => {
+      const id = updateLedger.current.checkpointId(), originalRoom = roomId;
+      if (!id || !originalRoom || receiptBusy || checkpointRecoveryStarted.current || checkpointReceipt?.id !== id || checkpointReceipt.status !== "workspace-confirmed-room-unknown") return;
+      checkpointRecoveryStarted.current = true; setReceiptBusy(true); setCheckpointRecoveryUnconfirmed(true);
+      try {
+        const result = await recoverCollaborationCheckpoint(originalRoom, id);
+        if (roomIdRef.current === originalRoom && updateLedger.current.checkpointId() === id) {
+          const receipt = inspectCollaborationCheckpoint(id, result); setCheckpointReceipt(receipt);
+          if (receipt.status === "confirmed") setCheckpointRecoveryUnconfirmed(false);
+        }
+      } catch (value) {
+        if (roomIdRef.current === originalRoom) setError(value instanceof Error ? value.message : "Checkpoint recovery remains unconfirmed.");
+      } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
+    },
     leave = async () => {
       try {
         if (conflict.current) throw new Error("Resolve the local and shared file differences before leaving. Both copies remain open.");
@@ -531,6 +548,8 @@ export function CollaborationPanel({
         {(pendingUpdates > 0 || checkpointPending) && <Button onClick={() => { void inspectReceipts(); }} disabled={receiptBusy}>{receiptBusy ? "Checking confirmations…" : "Check confirmations"}</Button>}
         {receiptResults.map(result => <div key={result.id}>{result.id}: {result.status === "confirmed" ? "confirmed" : result.status === "mismatch" ? "receipt does not match" : "still unknown"}</div>)}
         {checkpointPending && <div>{checkpointReceipt ? checkpointReceipt.status === "confirmed" ? "The original checkpoint is confirmed." : checkpointReceipt.status === "workspace-confirmed-room-unknown" ? "Workspace checkpoint is confirmed; collaboration room completion remains unknown." : checkpointReceipt.status === "mismatch" ? "The checkpoint receipt does not match." : "The checkpoint remains unknown." : "The checkpoint remains unconfirmed."}</div>}
+        {checkpointReceipt?.status === "workspace-confirmed-room-unknown" && !checkpointRecoveryUnconfirmed && <Button onClick={() => { void completeCheckpoint(); }} disabled={receiptBusy}>Complete original checkpoint</Button>}
+        {checkpointRecoveryUnconfirmed && <div>Checkpoint completion is unconfirmed; check its original status before taking further action.</div>}
       </div>}
       {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">

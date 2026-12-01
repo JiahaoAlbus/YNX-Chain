@@ -187,7 +187,41 @@ test("a partially committed checkpoint is queryable without dispatching it again
   assert.equal(afterRestart.value.status, "workspace-confirmed-room-unknown");
   const blocked = await connect(origin, "owner-a", created.value.roomId); t.after(() => blocked.websocket.close());
   const admission = await blocked.inbox(value => value.type === "ready" || value.type === "error"); assert.equal(admission.code, "collaboration_storage_unconfirmed");
+  injection.exec("DROP TRIGGER fail_checkpoint");
+  const before = workspaceStore.get("owner-a", "shared-project");
+  const completion = await request(origin, "owner-a", `${path}/recover`, {}, "POST");
+  assert.equal(completion.response.status, 200); assert.equal(completion.value.status, "confirmed"); assert.equal(completion.value.revision, 2);
+  assert.deepEqual(workspaceStore.get("owner-a", "shared-project"), before);
+  const alreadyConfirmed = await request(origin, "owner-a", `${path}/recover`, {}, "POST");
+  assert.equal(alreadyConfirmed.value.status, "confirmed"); assert.deepEqual(workspaceStore.get("owner-a", "shared-project"), before);
+  const confirmed = await request(origin, "owner-a", path, undefined, "GET"); assert.equal(confirmed.value.status, "confirmed");
+  const reopened = await connect(origin, "owner-a", created.value.roomId); t.after(() => reopened.websocket.close());
+  const restored = await reopened.inbox(value => value.type === "ready" || value.type === "error"); assert.equal(restored.type, "ready"); assert.equal(restored.revision, 2);
   injection.close();
+});
+
+test("checkpoint recovery refuses changed workspace, replaced document, or missing original fingerprint", async t => {
+  for (const scenario of ['workspace', 'document', 'legacy']) await t.test(scenario, async t => {
+    const { base, collaborationFile, workspaceStore } = await fixture(t);
+    const created = await request(base, 'owner-a', '/runtime/collaboration/rooms', { projectId: 'shared-project' });
+    const peer = await connect(base, 'owner-a', created.value.roomId); t.after(() => peer.websocket.close()); await peer.inbox(value => value.type === 'ready');
+    const injection = new DatabaseSync(collaborationFile); t.after(() => injection.close());
+    injection.exec("CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF revision ON collaboration_documents WHEN NEW.revision > OLD.revision BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END");
+    const operationId = randomUUID(); peer.websocket.send(JSON.stringify({ type: 'checkpoint', operationId }));
+    assert.equal((await peer.inbox(value => value.type === 'error' || value.type === 'checkpoint')).type, 'error'); injection.exec('DROP TRIGGER fail_checkpoint');
+    if (scenario === 'workspace') {
+      const current = workspaceStore.get('owner-a', 'shared-project'), { revision, updatedAt, ...payload } = current;
+      workspaceStore.put('owner-a', 'shared-project', { expectedRevision: revision, idempotencyKey: 'independent-update-1', payload: { ...payload, name: 'Newer workspace' } });
+    } else if (scenario === 'document') {
+      const row = injection.prepare('SELECT state FROM collaboration_documents WHERE room_id=?').get(created.value.roomId);
+      injection.prepare('UPDATE collaboration_documents SET state=? WHERE room_id=?').run(Buffer.concat([Buffer.from(row.state), Buffer.from([0])]), created.value.roomId);
+    } else injection.prepare('UPDATE collaboration_checkpoint_intents SET document_hash=NULL WHERE room_id=? AND operation_id=?').run(created.value.roomId, operationId);
+    const before = workspaceStore.get('owner-a', 'shared-project'), path = `/runtime/collaboration/rooms/${created.value.roomId}/checkpoints/${operationId}`;
+    const response = await request(base, 'owner-a', `${path}/recover`, {}, 'POST');
+    assert.equal(response.response.status, 409); assert.equal(response.value.code, 'collaboration_recovery_unknown');
+    assert.deepEqual(workspaceStore.get('owner-a', 'shared-project'), before);
+    assert.equal((await request(base, 'owner-a', path, undefined, 'GET')).value.status, 'workspace-confirmed-room-unknown');
+  });
 });
 
 async function request(base, owner, path, body, method = "POST") {
