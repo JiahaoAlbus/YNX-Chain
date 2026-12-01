@@ -54,8 +54,11 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
             try {
               assertTerminalIdentity(localStorage, storageKey, resumeId);
               localStorage.setItem(storageKey, value.sessionId);
-              const receipts = createInputReceiptStore(sessionStorage, `${storageKey}:input:${value.sessionId}`, value.sessionId);
-              const initialReceipts = receipts.read(); receipts.write(initialReceipts, initialReceipts);
+              const receiptKey = `${storageKey}:input:${value.sessionId}`;
+              const missingPriorReceipts = Boolean(resumeId) && sessionStorage.getItem(receiptKey) === null;
+              const receipts = createInputReceiptStore(sessionStorage, receiptKey, value.sessionId);
+              const initialReceipts = receipts.read();
+              receipts.write(missingPriorReceipts ? { ...initialReceipts, legacyUnknown: true } : initialReceipts, initialReceipts);
               const pending = channel?.admit(value.inputReceipts === true, receipts) || 0;
               if (pending) instance.writeln("\r\nPrevious input has no handoff receipt. Inspect the session before entering it again.");
               instance.options.disableStdin = false; fit.fit(); channel?.resize(instance.cols, instance.rows); setConnection("connected"); instance.writeln(`ready · ${value.sandbox.kind}`);
