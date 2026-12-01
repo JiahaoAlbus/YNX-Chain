@@ -288,9 +288,11 @@ export function createDebugService(options) {
       websocket,
       buffer: Buffer.alloc(0),
       closed: false,
+      pendingWrites: new Set(),
       lastActivity: Date.now(),
     };
     sessions.set(state.sessionId, state);
+    state.child.stdin.on("error", () => inputFailure(state));
     send(websocket, {
       type: "ready",
       protocolVersion: PROTOCOL,
@@ -416,13 +418,20 @@ export function createDebugService(options) {
       next.arguments.source.path = `${state.visibleRoot}/${path}`;
       next.arguments.breakpoints = breakpoints;
     }
-    writeDap(state.child.stdin, next);
-    if (next.command === "launch" && !state.launchNotice) {
+    writeDap(state, next, () => inputFailure(state));
+    if (next.command === "launch" && !state.launchNotice && !state.closed) {
       state.launchRequestSeq = next.seq;
       state.launchNotice = setTimeout(() => {
         if (!state.closed) send(state.websocket, { type: "launch-pending", sessionId: state.sessionId, message: "Debug launch has not been confirmed. The original session remains unconfirmed; wait or stop it before retrying." });
       }, launchNoticeMs);
     }
+  }
+  function inputFailure(state) {
+    if (state.inputUnconfirmed) return;
+    state.inputUnconfirmed = true;
+    if (state.closed) return;
+    send(state.websocket, { type: "error", code: "debug_input_unconfirmed", message: "Debug request delivery is unconfirmed. The original session remains protected; do not repeat the request." });
+    void finish(state, { code: 1, reason: "adapter_input_unconfirmed" });
   }
   function parse(state, chunk) {
     state.buffer = Buffer.concat([state.buffer, chunk]);
@@ -486,6 +495,8 @@ export function createDebugService(options) {
         // leader. Reap that client as well before releasing its runtime lease.
         try { state.child.kill(signal); } catch {}
       });
+      await waitForPendingDebugWrites(state);
+      if (state.inputUnconfirmed) throw fault("Debug request delivery is unconfirmed.", "debug_input_unconfirmed");
       if (state.workspace && state.sandboxKind === "macos-sandbox-exec" && state.adapterId === "lldb-dap" && state.targetMayHaveStarted) {
         throw fault("The original LLDB descendant lifecycle is unconfirmed.", "debug_descendant_unconfirmed");
       }
@@ -527,9 +538,25 @@ export function createDebugService(options) {
   };
 }
 
-function writeDap(stream, message) {
+function writeDap(state, message, onFailure) {
   const body = JSON.stringify(message);
-  stream.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  let complete;
+  const pending = new Promise(resolve => { complete = resolve; });
+  state.pendingWrites.add(pending);
+  try {
+    state.child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, error => {
+      if (error) onFailure();
+      state.pendingWrites.delete(pending); complete();
+    });
+  } catch {
+    onFailure(); state.pendingWrites.delete(pending); complete();
+  }
+}
+async function waitForPendingDebugWrites(state) {
+  let timer;
+  try {
+    await Promise.race([Promise.all([...state.pendingWrites]), new Promise((_, reject) => { timer = setTimeout(() => { state.inputUnconfirmed = true; reject(fault("Debug request delivery is unconfirmed.", "debug_input_unconfirmed")); }, 4000); })]);
+  } finally { clearTimeout(timer); }
 }
 async function waitForExitedStreams(exited) {
   let timer;
