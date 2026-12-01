@@ -237,6 +237,7 @@ export function createTerminalService(options) {
         });
       });
       state.exited = new Promise(resolve => terminal.onExit(({ exitCode, signal }) => {
+        state.processExited = true;
         resolve(); finish(state, { exitCode, signal });
       }));
       state.idle = clock.setInterval(
@@ -340,7 +341,9 @@ export function createTerminalService(options) {
   async function performFinish(state, result) {
     clock.clearInterval(state.idle);
     clock.clearTimeout(state.hard);
-    await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
+    // node-pty signals the numeric PID directly. Once its exit event has
+    // arrived, that PID is no longer evidence of this original process.
+    if (!state.processExited) await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
     let recoveryPayload, syncError, stage = "stop";
     try {
       // A reaped SSH/LXD client is not evidence that detached remote writers
