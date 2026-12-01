@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { createTerminalChannel, createTerminalConnectionState } from '../src/terminal/channel.ts';
+import { createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
 import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
 import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
@@ -15,6 +15,19 @@ test('closing a connection does not hide an earlier recovery error', () => {
   assert.equal(failed.requireRecovery(), 'recovery');
   assert.equal(failed.closed(), 'recovery');
   assert.equal(createTerminalConnectionState().closed(), 'detached');
+});
+
+test('stopping or recovery suspends input and prevents late admission', () => {
+  const frames = [], channel = createTerminalChannel({ readyState: 1, send: frame => frames.push(JSON.parse(frame)) });
+  const terminal = { options: { disableStdin: false } }, state = createTerminalConnectionState();
+  channel.admit(true); assert.equal(channel.input('once'), true);
+  assert.equal(state.beginStop(), 'stopping');
+  assert.equal(suspendTerminalInput(channel, terminal), 1);
+  assert.equal(terminal.options.disableStdin, true);
+  assert.equal(channel.input('must not send'), false);
+  assert.equal(state.canAdmitInput(), false);
+  assert.equal(state.stopFailed(), 'recovery'); assert.equal(state.canAdmitInput(), false);
+  assert.deepEqual(frames.map(value => value.data), ['once']);
 });
 
 test('disconnect cannot turn a pending or completed stop back into a detached session', () => {

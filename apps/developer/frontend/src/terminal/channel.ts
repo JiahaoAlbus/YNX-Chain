@@ -12,10 +12,17 @@ export function createTerminalConnectionState() {
     requireRecovery: () => { phase = 'recovery'; return stopInFlight ? 'stopping' as const : 'recovery' as const; },
     beginStop: () => { if (stopInFlight || phase === 'stopped') return null; stopInFlight = true; phase = 'stopping'; return 'stopping' as const; },
     canCompleteFromExit: () => !stopInFlight && phase === 'active',
+    canAdmitInput: () => !stopInFlight && phase === 'active',
     stopFailed: () => { stopInFlight = false; phase = 'recovery'; return 'recovery' as const; },
     completed: () => { stopInFlight = false; phase = 'stopped'; return 'stopped' as const; },
     closed: () => stopInFlight ? 'stopping' as const : phase === 'active' ? 'detached' as const : phase,
   };
+}
+
+export function suspendTerminalInput(channel: { detach(): number } | undefined | null, terminal: { options: { disableStdin?: boolean } } | undefined | null): number {
+  const pending = channel?.detach() || 0;
+  if (terminal) terminal.options.disableStdin = true;
+  return pending;
 }
 
 // An open WebSocket does not yet mean that the server has attached the PTY.
