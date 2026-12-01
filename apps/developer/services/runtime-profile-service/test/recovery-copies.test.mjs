@@ -186,6 +186,27 @@ test('real descriptor-based snapshot preserves text, omits links/binary and reje
   await assert.rejects(() => run(python, ['-c', RECOVERY_SNAPSHOT_PYTHON, root]), error => error.code === 3 && error.stdout === '');
 });
 
+test('debug recovery reads only the exact original operation directory with the real snapshot program', async t => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'ynx-debug-copy-boundary-')));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const project = join(folder, 'project'), original = join(project, '.ynx-debug', id), sibling = join(project, '.ynx-debug', otherId);
+  await mkdir(original, { recursive: true }); await mkdir(sibling, { recursive: true });
+  await writeFile(join(original, 'main.py'), 'original debug edits');
+  await writeFile(join(sibling, 'main.py'), 'different debug session');
+  await writeFile(join(project, 'main.py'), 'project workspace');
+  const calls = [], run = promisify(execFile), python = process.platform === 'darwin' ? '/usr/bin/python3' : 'python3';
+  const adapter = createLxdAdapter({ run: async (command, args) => {
+    calls.push({ command, args });
+    assert.equal(command, 'lxc'); assert.equal(args[6], `/workspaces/project/.ynx-debug/${id}`);
+    return run(python, ['-c', args[5], original]);
+  } });
+  const result = await adapter.readRecoverySnapshot({ containerName: `ynx-${'a'.repeat(10)}-${id}`, projectId: 'project', debugOperationId: id });
+  assert.deepEqual(result.files, { 'main.py': 'original debug edits' });
+  assert.equal(JSON.stringify(result).includes('different debug session'), false);
+  assert.equal(JSON.stringify(result).includes('project workspace'), false);
+  assert.equal(calls.length, 1);
+});
+
 test('snapshot stops enumerating at the 513th directory entry', async t => {
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'ynx-recovery-entry-cap-')));
   t.after(() => rm(folder, { recursive: true, force: true }));
