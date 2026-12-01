@@ -201,6 +201,10 @@ internal sealed class WindowsTaskSupervisor
             await state.Worker.WaitForExitAsync().ConfigureAwait(false);
             lock (gate) if (operation == state) {
                 if (state.ExitObserved && !state.Unknown) { var digest = state.Transcript!.Complete(); state.Transcript.Dispose(); state.Transcript = null; journal.SealTranscript(state.Request, digest); state.Ended = true; }
+                // The worker is gone, so its output handle can close. Do not
+                // seal or retire an uncertain record: cold recovery must
+                // still expose the retained transcript as unconfirmed.
+                else if (state.ExitObserved && state.Unknown) { state.Transcript?.Dispose(); state.Transcript = null; }
                 else if (!state.ExitObserved) { state.Unknown = true; try { journal.RecordFailure(state.Request, "Original task worker closed before its exit was proven."); } catch { } }
             }
         }

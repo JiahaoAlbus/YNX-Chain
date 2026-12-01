@@ -23,8 +23,10 @@ internal static class WindowsTaskControlRaceTests
             await worker.EmitExitAsync();
             while (true) { result = owner.Inspect(request, 0); if (result.Ended || result.Draining) break; if (DateTime.UtcNow > deadline) throw new IOException("Original fixture exit was not observed."); await Task.Delay(10); }
             if (!result.Unknown || result.Ended || journal.ActiveRequest() != request || journal.UnreviewedExit(request) != null) throw new IOException("A later exit erased the original uncertain control.");
+            while (!journal.TranscriptClosed(request)) { if (DateTime.UtcNow > deadline) throw new IOException("Unknown task transcript remained open after worker exit."); await Task.Delay(10); }
             var cold = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => throw new IOException("Must not start another worker."));
-            if (!cold.Inspect(request, 0).Unknown || cold.Inspect(request, 0).FirstFailure != "Fixture control write failed.") throw new IOException("Cold inspection lost the original failure.");
+            var recovered = cold.Inspect(request, 0);
+            if (!recovered.Unknown || !recovered.OutputUnavailable || recovered.FirstFailure != "Fixture control write failed." || Encoding.UTF8.GetString(recovered.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "READY") throw new IOException("Cold inspection lost the original failure or retained output.");
         } finally { worker?.Dispose(); }
       }
       var normalJournal = new FixtureJournal(); var normalRequest = Guid.NewGuid().ToString("D"); FaultWorker? normalWorker = null;
