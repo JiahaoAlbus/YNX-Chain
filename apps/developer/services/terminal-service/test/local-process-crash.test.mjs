@@ -28,8 +28,9 @@ test('local terminal changes remain identifiable after the actual backend proces
     socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
     await until(() => frames.some(value => value.type === 'ready'));
     const id = frames.find(value => value.type === 'ready').sessionId;
-    socket.send(JSON.stringify({ type: 'input', inputId: 1, data: "printf crash-change > crash-edit.txt; printf 'FIXTURE_READY\\n'; sleep 2; exit\n" }));
-    await until(() => frames.filter(value => value.type === 'output').map(value => value.data).join('').includes('FIXTURE_READY\r\n'));
+    socket.send(JSON.stringify({ type: 'input', inputId: 1, data: "trap '' HUP; printf crash-change > crash-edit.txt; (sleep 1; printf -- -late >> crash-edit.txt) & printf 'FIXTURE_PID:%s\\n' $$; sleep 2; exit\n" }));
+    let shellPid;
+    await until(() => { const output = frames.filter(value => value.type === 'output').map(value => value.data).join(''); const match = output.match(/FIXTURE_PID:(\d+)\r?\n/); if (match) shellPid = Number(match[1]); return Boolean(shellPid); });
     await stopBackend(); socket.terminate(); socket = undefined;
     store = createWorkspaceStore({ filename: join(root, 'workspace.sqlite') });
     const row = store.nativeJournalDatabase().prepare('SELECT session_id,workspace_directory FROM terminal_local_reservations WHERE owner_id=? AND project_id=?').get('owner-a', 'project');
@@ -47,6 +48,15 @@ test('local terminal changes remain identifiable after the actual backend proces
     await until(() => frames.some(frame => frame.type === 'error'));
     assert.equal(frames.find(frame => frame.type === 'error').code, 'terminal_recovery_required');
     assert.equal(frames.some(frame => frame.type === 'ready'), false);
-    assert.equal(await readFile(join(root, 'sessions', row.workspace_directory, 'crash-edit.txt'), 'utf8'), 'crash-change');
+    const originalFile = join(root, 'sessions', row.workspace_directory, 'crash-edit.txt');
+    await until(() => { try { return process.getBuiltinModule('fs').readFileSync(originalFile, 'utf8') === 'crash-change-late'; } catch { return false; } });
+    assert.equal(await readFile(originalFile, 'utf8'), 'crash-change-late');
+    store = createWorkspaceStore({ filename: join(root, 'workspace.sqlite') });
+    assert.equal(store.get('owner-a', 'project').revision, 1);
+    assert.equal(store.nativeJournalDatabase().prepare('SELECT count(*) n FROM terminal_stop_receipts WHERE session_id=?').get(id).n, 0);
+    store.close(); store = undefined;
+    // Wait for the shell created by this fixture to exit before removing its
+    // temporary workspace; never signal a process recovered from user data.
+    await until(() => { try { process.kill(shellPid, 0); return false; } catch (error) { if (error.code === 'ESRCH') return true; throw error; } });
   } finally { socket?.terminate(); await stopBackend(); store?.close(); await rm(root, { recursive: true, force: true }); }
 });
