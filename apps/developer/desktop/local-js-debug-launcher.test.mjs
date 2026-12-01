@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { createJsDebugOutputFlow, createJsDebugOutputFence } from './local-js-debug-session.mjs';
+import { createJsDebugOutputFlow, createJsDebugOutputFence, receiveJsGuardianResult, createJsDebugRpcQueue } from './local-js-debug-session.mjs';
 
 test('real launcher retains valid terminal size through transient zero dimensions', {skip:process.platform !== 'darwin'}, async () => {
   const root = await mkdtemp('/private/tmp/yi-');
@@ -193,6 +193,16 @@ test('guardian confirms receipt before supervisor retires the session',{skip:pro
  await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:launchId},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',(code,signal)=>resolve({code,signal})));
  try{assert.deepEqual(await done,{code:0,signal:null});assert.equal(confirmed,true);}
  finally{clearTimeout(timer);for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
+});
+test('real guardian and production result handler confirm before retirement',{skip:process.platform!=='darwin',timeout:8000},async()=>{
+ const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'production.sock'),launchId='6b059717-80f9-4d94-83e7-af6cd017a063',sockets=new Set(),entry={id:launchId,resultReceipt:true,resultReceiptConfirmation:true};let guardian,retired=0,serverError;
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));socket.setEncoding('utf8');let pending='',bound=false;
+  const enqueue=createJsDebugRpcQueue(message=>receiveJsGuardianResult(entry,message,socket,async original=>{assert.equal(original,entry);assert.equal(entry.resultReceiptConfirmed,true);retired++;socket.end();}),()=>socket.destroyed,error=>{serverError=error;socket.destroy();});
+  socket.on('data',data=>{pending+=data;for(let end;(end=pending.indexOf('\n'))>=0;){const raw=pending.slice(0,end);pending=pending.slice(end+1);if(!bound){const value=JSON.parse(raw);bound=true;assert.equal(value.op,'guard');assert.equal(value.resultReceiptConfirmationVersion,1);socket.write(JSON.stringify({kind:'target',executable:process.execPath,args:['-e','process.exit(0)'],cwd:root,env:{PATH:'/usr/bin:/bin'},resultReceiptVersion:1,resultReceiptConfirmationVersion:1})+'\n');}else enqueue(raw);}});
+ });
+ await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:launchId},stdio:['ignore','pipe','pipe']});guardian.stdout.resume();guardian.stderr.resume();const done=new Promise(resolve=>guardian.once('close',(code,signal)=>resolve({code,signal})));
+ try{assert.deepEqual(await done,{code:0,signal:null});assert.equal(serverError,undefined);assert.equal(retired,1);assert.equal(entry.targetExit.code,0);assert.equal(entry.resultReceiptPending,false);}
+ finally{clearTimeout(entry.resultReceiptTimer);for(const socket of sockets)socket.destroy();if(guardian.exitCode===null&&guardian.signalCode===null)guardian.kill('SIGKILL');await done;await new Promise(ok=>server.close(ok));await rm(root,{recursive:true,force:true});}
 });
 test('guardian preserves Unicode arguments in a fragmented target response',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'unicode.sock'),marker=join(root,'result'),sockets=new Set();let guardian;

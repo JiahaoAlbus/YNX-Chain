@@ -49,6 +49,20 @@ export function confirmJsDebugResultReceipt(entry,launchId) {
   if(!entry.resultReceiptConfirmation||!entry.resultReceiptPending||!entry.resultReceiptSent||entry.resultReceiptConfirmed||launchId!==entry.id)throw Error('Original JavaScript result receipt confirmation is invalid');
   clearTimeout(entry.resultReceiptTimer);entry.resultReceiptConfirmed=true;entry.resultReceiptPending=false;
 }
+// This handles the original guardian's result on its authenticated channel.
+// The receipt is in-memory evidence; retirement still requires cleanup.
+export async function receiveJsGuardianResult(entry,message,socket,retire) {
+  if(message.op==='result-receipt-confirmed'){
+    confirmJsDebugResultReceipt(entry,message.launchId);
+    if(!entry.outputFence||entry.outputFence.complete()||entry.targetExit?.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
+  }
+  if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
+  if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
+  entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
+  if(entry.resultReceipt){await acknowledgeJsDebugResult(entry,socket);if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>socket.destroy(),5000);entry.resultReceiptTimer.unref?.();}}
+  if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
+  if(!entry.resultReceiptPending&&(!entry.outputFence||entry.outputFence.complete()||message.error)){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}
+}
 // Shutdown must observe requests already in flight. A timeout
 // is unconfirmed cleanup, not evidence that the operation stopped.
 export function createJsPreparationTracker() {
@@ -346,20 +360,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           reply({kind:'ready',pid:entry.child.pid,inputMode:entry.consoleMode,...(entry.inputReceipts?{inputReceipts:true}:{})});return;
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
-        if(guard){
-          if(message.op==='result-receipt-confirmed'){
-            confirmJsDebugResultReceipt(entry,message.launchId);
-            if(!entry.outputFence||entry.outputFence.complete()||entry.targetExit?.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
-          }
-          if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
-          if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
-          entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
-          // This receipt confirms only that this live supervisor accepted the
-          // original result; it is not a durable completion record.
-          if(entry.resultReceipt){await acknowledgeJsDebugResult(entry,socket);if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>socket.destroy(),5000);entry.resultReceiptTimer.unref?.();}}
-          if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
-          if(!entry.resultReceiptPending&&(!entry.outputFence||entry.outputFence.complete()||message.error)){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
-        }
+        if(guard)return receiveJsGuardianResult(entry,message,socket,retire);
         if(message.op==='stop'){await retire(entry);return;}
         if(message.op==='input'){
           const bytes=decodeJsDebugInput(message.data);
