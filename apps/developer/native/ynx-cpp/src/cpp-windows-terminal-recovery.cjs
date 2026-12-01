@@ -31,7 +31,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   function rpc(frame, requireOpen = false, onReply, ticket) {
     const result = queue.then(async () => {
       if (!ensureCurrent()) throw Error('Original terminal project changed.');
-      if (requireOpen && (closed || ticket?.cancelled || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
+      if (requireOpen && (closed || ticket?.cancelled || frame.op === 'ack' && (inputUncertain || pending > 0) || frame.op !== 'ack' && (inputUncertain || unknown || !ready || ended))) throw Error('Original terminal control was not sent.');
       try {
         const reply = await (frame.op === 'inspect' ? inspect(frame) : channel.call(frame));
         if (!ensureCurrent()) throw Error('Original terminal project changed while the request was pending.');
@@ -82,7 +82,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       // An owner can retain an exit code while its completion or cleanup is
       // still unknown. Do not advertise review or stop polling until both
       // the original end and its certainty are confirmed.
-      if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + '. Acknowledge it after review.]\r\n'); }
+      if (state.ended && !state.unknown && !ended) { ended = true; write(decoder.end()); write('\r\n[Original C/C++ task ended with code ' + state.code + (inputUncertain ? '. Its input outcome is unknown; the record is retained for review.]\r\n' : '. Acknowledge it after review.]\r\n')); }
       if (ready && dimensions) { const value = dimensions; dimensions = undefined; if (!control({ op: 'resize', request, cols: value.columns, rows: value.rows })) dimensions = value; }
       });
     } catch { ready = false; losePartialInput(); warning('Original task recovery is unavailable; its record was retained.'); }
@@ -139,9 +139,9 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   };
   const terminal = vscode.window.createTerminal({ name: /^zh\b/i.test(vscode.env?.language || '') ? 'C/C++ 恢复的任务' : 'C/C++ recovered task', pty }); terminal.show(true);
   return { terminal, pty, get ended() { return ended && !unknown && ensureCurrent(); }, get canAcknowledge() {
-    return Boolean(ensureCurrent() && !closed && ended && !unknown && !acknowledged && !ackRequested);
+    return Boolean(ensureCurrent() && !closed && ended && !unknown && !inputUncertain && pending === 0 && !acknowledged && !ackRequested);
   }, async acknowledge() {
-    if (!ensureCurrent() || !ended || unknown || acknowledged || ackRequested || closed) return false;
+    if (!ensureCurrent() || !ended || unknown || inputUncertain || pending > 0 || acknowledged || ackRequested || closed) return false;
     ackRequested = true; const ticket = { cancelled: false }; let timer;
     const original = rpc({ op: 'ack', request }, true, undefined, ticket).then(result => {
       if (result?.op !== 'acknowledged' || result.request !== request) throw Error('Invalid original acknowledgement.');
