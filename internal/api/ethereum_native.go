@@ -136,20 +136,16 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 				},
 			})
 		}
-		var txs []any
-		var firstPosition map[string]uint64
+		var transactions any
 		if full {
-			txs = make([]any, 0, len(block.Transactions))
-			firstPosition = make(map[string]uint64, len(block.Transactions))
+			txs := make([]any, len(block.Transactions))
+			firstPosition := make(map[string]uint64, len(block.Transactions))
 			for i, tx := range block.Transactions {
-				if _, exists := firstPosition[tx.Hash]; !exists {
-					firstPosition[tx.Hash] = uint64(i)
+				index, exists := firstPosition[tx.Hash]
+				if !exists {
+					index = uint64(i)
+					firstPosition[tx.Hash] = index
 				}
-			}
-		}
-		for _, tx := range block.Transactions {
-			if full {
-				index := firstPosition[tx.Hash]
 				// Keep the historical lookup for a row whose recorded height differs.
 				if tx.BlockNum > 0 && tx.BlockNum != block.Height {
 					index = transactionIndex(s.devnet, tx)
@@ -158,11 +154,10 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 				if err != nil {
 					return respond(nil, err)
 				}
-				txs = append(txs, item)
+				txs[i] = item
 			}
-		}
-		var transactions any = txs
-		if !full {
+			transactions = txs
+		} else {
 			transactions = evmBlockTransactionHashes(block)
 		}
 		result := evmBlockProjection(block, transactions, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
