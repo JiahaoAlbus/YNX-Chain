@@ -45,10 +45,11 @@ export function DebugPanel({
   const socket = useRef<WebSocket | null>(null),
     generation = useRef(createDebugGeneration()),
     inspection = useRef(createDebugInspection()),
+    stopInFlight = useRef(false),
     sequence = useRef(1),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
-      "idle" | "connecting" | "running" | "stopped" | "ended" | "error"
+      "idle" | "connecting" | "running" | "stopped" | "stopping" | "recovery" | "ended" | "error"
     >("idle"),
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
@@ -73,6 +74,11 @@ export function DebugPanel({
     },
     [projectId, runtimeId],
   );
+  useEffect(() => {
+    if (state !== "stopping") return;
+    const timer = setTimeout(() => { setState("recovery"); setLog(value => `${value}Debug cleanup is unconfirmed; the original session remains protected.\n`); }, 15_000);
+    return () => clearTimeout(timer);
+  }, [state]);
   const request = (command: string, args: Record<string, unknown> = {}) => {
     const id = sequence.current++;
     socket.current?.send(
@@ -88,6 +94,7 @@ export function DebugPanel({
     const current = generation.current.begin();
     socket.current?.close();
     socket.current = null;
+    stopInFlight.current = false;
     thread.current = undefined;
     inspection.current.reset(); setSelectedFrame(undefined);
     setState("connecting");
@@ -114,15 +121,16 @@ export function DebugPanel({
           "ynx-code-dap-v1",
         );
       socket.current = ws;
+      let cleanupAcknowledged = false;
       ws.addEventListener("message", (event) => {
-        if (current() && socket.current === ws) handle(JSON.parse(String(event.data)));
+        if (current() && socket.current === ws) { const envelope = JSON.parse(String(event.data)); if (envelope.type === "exit") cleanupAcknowledged = true; handle(envelope); }
       });
       ws.addEventListener("close", () => {
-        if (current() && socket.current === ws) { inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState((state) => (state === "error" ? state : "ended")); }
+        if (current() && socket.current === ws) { inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); if (!cleanupAcknowledged) { setState("recovery"); setLog(value => `${value}Debug connection closed before cleanup was confirmed.\n`); } }
       });
       ws.addEventListener("error", () => {
         if (!current() || socket.current !== ws) return;
-        setState("error");
+        setState("recovery");
         setLog((value) => `${value}Debug transport failed.\n`);
       });
     } catch (error) {
@@ -165,12 +173,18 @@ export function DebugPanel({
       return;
     }
     if (envelope.type === "error") {
-      setState("error");
+      setState(envelope.code === "debug_recovery_required" ? "recovery" : "error");
       setLog((value) => `${value}${envelope.message}\n`);
+      return;
+    }
+    if (envelope.type === "exit") {
+      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+      setState("ended"); onStoppedLine();
       return;
     }
     if (envelope.type !== "dap") return;
     const message: DapMessage = envelope.message;
+    if (stopInFlight.current) return;
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
     if (failure) {
@@ -274,18 +288,19 @@ export function DebugPanel({
       (message.event === "terminated" || message.event === "exited")
     ) {
       inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
-      setState("ended");
+      stopInFlight.current = true;
+      setState("stopping");
+      if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: "stop" }));
       onStoppedLine();
     }
   };
   const control = (command: string) => {
     if (command === "disconnect") {
       inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
-      if (socket.current?.readyState === WebSocket.OPEN) request(command, { terminateDebuggee: true });
-      generation.current.invalidate();
-      socket.current?.close();
-      socket.current = null;
-      setState("ended");
+      stopInFlight.current = true;
+      if (socket.current?.readyState === WebSocket.OPEN) { socket.current.send(JSON.stringify({ type: "stop" })); setState("stopping"); }
+      else if (!socket.current) { generation.current.invalidate(); setState("ended"); }
+      else { socket.current.close(); setState("recovery"); setLog(value => `${value}Debug cleanup is unconfirmed.\n`); }
       onStoppedLine();
       return;
     }
@@ -311,6 +326,8 @@ export function DebugPanel({
             state === "connecting" ||
             state === "running" ||
             state === "stopped" ||
+            state === "stopping" ||
+            state === "recovery" ||
             (state === "error" && socket.current?.readyState === WebSocket.OPEN)
           }
           title="Start debugging"
@@ -340,7 +357,7 @@ export function DebugPanel({
         </button>
         <button
           onClick={() => control("disconnect")}
-          disabled={state === "idle" || state === "ended"}
+          disabled={state === "idle" || state === "ended" || state === "stopping" || state === "recovery"}
           title="Stop"
         >
           <CircleStop />

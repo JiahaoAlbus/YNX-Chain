@@ -19,7 +19,10 @@ test("unverified remote debug cleanup reports recovery instead of a successful e
   socket.on("error", () => {}); socket.on("message", raw => messages.push(JSON.parse(raw)));
   t.after(async () => { socket.terminate(); await debug.close().catch(() => {}); if (child?.exitCode === null && child?.signalCode === null) child.kill("SIGKILL"); await new Promise(resolve => server.close(resolve)); });
   for (let i = 0; i < 300 && !messages.some(value => value.type === "ready"); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(messages.some(value => value.type === "ready")); await assert.rejects(debug.close(), { code: "interactive_cleanup_failed" });
+  assert.ok(messages.some(value => value.type === "ready"));
+  socket.send(JSON.stringify({ type: "stop" }));
+  for (let i = 0; i < 300 && !messages.some(value => value.code === "debug_recovery_required"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await assert.rejects(debug.close(), { code: "interactive_cleanup_failed" });
   assert.ok(child.exitCode !== null || child.signalCode !== null);
   assert.equal(messages.some(value => value.type === "exit"), false);
   assert.equal(messages.some(value => value.code === "debug_recovery_required"), true);

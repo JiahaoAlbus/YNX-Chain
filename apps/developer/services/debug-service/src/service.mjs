@@ -291,6 +291,10 @@ export function createDebugService(options) {
         message: "DAP envelope must be JSON.",
       });
     }
+    if (envelope?.type === "stop" && Object.keys(envelope).length === 1) {
+      void finish(state, { code: 0, reason: "client_stop" });
+      return;
+    }
     const message = envelope?.type === "dap" ? envelope.message : null;
     if (
       !message ||

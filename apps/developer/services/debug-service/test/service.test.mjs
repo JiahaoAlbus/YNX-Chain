@@ -616,7 +616,9 @@ for (const [label, sourcePath] of [
   const outerVariables = request("variables", { variablesReference: outerLocals.variablesReference, start: 0, count: 200 });
   await waitFor(() => response(messages, outerVariables)?.success === true);
   assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
-  request("disconnect", { terminateDebuggee: true });
+  websocket.send(JSON.stringify({ type: "stop" }));
+  await waitFor(() => messages.some(value => value.type === "exit"), 10_000);
+  assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
   websocket.close();
 });
 
