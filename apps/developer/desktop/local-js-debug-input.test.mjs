@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,withJsPreparationIdentity,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -96,6 +96,14 @@ test('JavaScript debug connection loss retires pending preparation and prevents 
  let closed=false,release,retired=0;const original={id:'original'},pending=prepareConnectedJsLaunch(()=>closed,()=>new Promise(resolve=>release=()=>resolve(original)),async value=>{assert.equal(value,original);retired++;});
  closed=true;release();assert.equal(await pending,undefined);assert.equal(retired,1);assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{}),/closed before target launch/);
  closed=false;assert.throws(()=>assertJsDebugLaunchActive(()=>closed,{stopping:Promise.resolve()}),/closed before target launch/);assert.doesNotThrow(()=>assertJsDebugLaunchActive(()=>closed,{}));
+});
+test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
+ const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;
+ const pending=withJsPreparationIdentity(id,launches,retired,preparing,async()=>{await new Promise(resolve=>finish=resolve);throw Error('preflight disconnected');});
+ assert.equal(preparing.has(id),true);await assert.rejects(withJsPreparationIdentity(id,launches,retired,preparing,async()=>assert.fail('duplicate dispatched')),/already used/);
+ finish();await assert.rejects(pending,/preflight disconnected/);assert.equal(preparing.has(id),false);assert.equal(retired.has(id),true);
+ await assert.rejects(withJsPreparationIdentity(later,launches,retired,preparing,async(_id,dispatch)=>{dispatch();throw Error('allocation lost');}),/allocation lost/);
+ assert.equal(retired.has(later),false);assert.equal(preparing.has(later),false);
 });
 test('JavaScript admission rechecks an unconfirmed cleanup after port allocation',async()=>{
  let finish,unavailable=false,allocations=0,created=0;const leased=new Set();

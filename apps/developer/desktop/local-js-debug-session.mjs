@@ -33,6 +33,18 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
+// Record the requested identity before asynchronous source checks. Only a
+// failure observed before prepare() is called proves no allocation was made.
+export async function withJsPreparationIdentity(requestedId, launches, retired, preparingIds, operation) {
+  const id = requestedId === undefined ? randomUUID() : requestedId;
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || launches.has(id) || retired.has(id) || preparingIds.has(id)) throw Error('JavaScript launch identity is invalid or already used');
+  let dispatched = false; preparingIds.add(id);
+  try { return await operation(id, () => { dispatched = true; }); }
+  catch (error) {
+    if (!dispatched) { retired.add(id); if (retired.size > 256) retired.delete(retired.values().next().value); }
+    throw error;
+  } finally { preparingIds.delete(id); }
+}
 export async function reserveJsDebugPort(allocate, unavailable, release, create = port => port) {
   const port = await allocate();
   if (unavailable()) { release(port); throw Error('JavaScript debug session admission is unavailable'); }
@@ -213,14 +225,12 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     })();return entry.stopping;
   }
   const preparingIds=new Set();
-  function prepare(consoleMode,noDebug,requestedId) {
+  function prepare(consoleMode,noDebug,id) {
     if(stopped||faulted||launches.size+preparing>=8||leased.size>=32)throw Error('JavaScript debug session admission is unavailable');
     if(!['internalConsole','integratedTerminal'].includes(consoleMode))throw Error('External JavaScript terminals are not supported by the local sandbox');
-    const id=requestedId===undefined?randomUUID():requestedId;
-    if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)||launches.has(id)||retired.has(id)||preparingIds.has(id))throw Error('JavaScript launch identity is invalid or already used');
-    preparingIds.add(id);preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
+    preparing++;return reserveJsDebugPort(allocatePort,()=>stopped||faulted,port=>leased.delete(port),port=>{
       const entry={id,port,consoleMode,noDebug:noDebug===true,phase:'prepared'};entry.timer=setTimeout(()=>retire(entry).catch(warn),30000);entry.timer.unref();launches.set(entry.id,entry);return entry;
-    }).finally(()=>{preparing--;preparingIds.delete(id);});
+    }).finally(()=>{preparing--;});
   }
   const server=createServer(socket=>{
     connections.add(socket);let buffer='',entry,guard=false;const reply=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n');};
@@ -242,6 +252,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled',retirementConfirmed:true});return;}
           if(message.op==='prepare'){
+            return withJsPreparationIdentity(message.launchId,launches,retired,preparingIds,async(id,markDispatched)=>{
             if(message.program!==undefined){
               if(typeof message.program!=='string'||!message.program||message.program.includes('\0')||message.cwd!==undefined&&typeof message.cwd!=='string')throw Error('Invalid JavaScript entry source');
               await assertWorkspacePathIdentity(workspaceProof);
@@ -253,9 +264,10 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
               if(source.dev!==canonicalSource.dev||source.ino!==canonicalSource.ino)throw Error('JavaScript entry source alias changed');
               await assertWorkspacePathIdentity(workspaceProof);
             }
-            const prepared=await prepareConnectedJsLaunch(isClosed,()=>prepare(message.console,message.noDebug,message.launchId),retire);
+            const prepared=await prepareConnectedJsLaunch(isClosed,()=>{markDispatched();return prepare(message.console,message.noDebug,id);},retire);
             if(!prepared)return;
-            reply({kind:'prepared',launchId:prepared.id,sourceMapping});return;
+            reply({kind:'prepared',launchId:prepared.id,sourceMapping});
+            });
           }
           if(message.op!=='start')throw Error('Invalid JavaScript debug request');
           entry=launches.get(message.launchId);if(!entry||entry.phase!=='prepared')throw Error('JavaScript launch request expired or was replayed');
