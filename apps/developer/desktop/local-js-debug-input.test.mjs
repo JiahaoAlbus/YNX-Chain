@@ -105,6 +105,14 @@ test('JavaScript preparation reserves identity during preflight and only confirm
  await assert.rejects(withJsPreparationIdentity(later,launches,retired,preparing,async(_id,dispatch)=>{dispatch();throw Error('allocation lost');}),/allocation lost/);
  assert.equal(retired.has(later),false);assert.equal(preparing.has(later),false);
 });
+test('JavaScript preflights reserve bounded capacity before asynchronous validation',async()=>{
+ const launches=new Map(),retired=new Set(),preparing=new Set(),id=n=>`12345678-abcd-4abc-8abc-${n.toString(16).padStart(12,'0')}`;let finish,called=0;
+ const gate=new Promise(resolve=>{finish=resolve;}),running=Array.from({length:8},(_,i)=>withJsPreparationIdentity(id(i),launches,retired,preparing,async()=>{called++;await gate;}));
+ assert.equal(called,8);assert.equal(preparing.size,8);await assert.rejects(withJsPreparationIdentity(id(8),launches,retired,preparing,async()=>assert.fail('over-limit preflight ran')),/admission is unavailable/);
+ assert.equal(retired.has(id(8)),true);assert.equal(preparing.size,8);finish();await Promise.all(running);assert.equal(preparing.size,0);
+ await withJsPreparationIdentity(id(9),launches,retired,preparing,async()=>{called++;});assert.equal(called,9);
+ for(let i=0;i<7;i++)launches.set(id(i),{});preparing.add(id(0));await withJsPreparationIdentity(id(10),launches,retired,preparing,async()=>{called++;});assert.equal(called,10);
+});
 test('a rejected console can be retired before allocation; a dispatched preparation remains unknown',async()=>{
  const launches=new Map(),retired=new Set(),preparing=new Set(),id='12345678-abcd-4abc-8abc-123456789abc',next='12345678-abcd-4abc-8abc-123456789abd';
  const admission={stopped:false,faulted:false,launches:0,preparing:0,leased:0,consoleMode:'externalTerminal'};let allocations=0;
