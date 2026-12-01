@@ -443,7 +443,9 @@ export function createTerminalService(options) {
         type: "workspace-sync-conflict",
         code: error.code || "workspace_sync_failed",
         stage, retryable: stage !== "persist",
-        message: "Terminal changes could not be synchronized. Recovery data is retained; inspect it before restarting this runtime.",
+        message: recoveryPayload
+          ? "Terminal changes could not be synchronized. Recovery data is retained; inspect it before restarting this runtime."
+          : "Terminal changes could not be collected. The original workspace is retained; its processes and changes require recovery before restarting this runtime.",
       });
     }
     if (syncError && !recoveryPayload) throw syncError;

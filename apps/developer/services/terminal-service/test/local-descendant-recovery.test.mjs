@@ -26,6 +26,11 @@ test('local terminal cannot claim cleanup while a detached descendant may surviv
     const id = frames.find(value => value.type === 'ready').sessionId;
     const response = await fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' });
     assert.equal(response.status, 503); assert.equal((await response.json()).code, 'terminal_descendant_unconfirmed');
+    await until(() => frames.some(value => value.type === 'workspace-sync-conflict'));
+    const conflict = frames.find(value => value.type === 'workspace-sync-conflict');
+    assert.equal(conflict.code, 'terminal_descendant_unconfirmed');
+    assert.match(conflict.message, /could not be collected.*original workspace is retained/i);
+    assert.equal(frames.some(value => value.type === 'workspace-synced' || value.type === 'exit'), false);
     assert.doesNotThrow(() => process.kill(fixturePid, 0));
     assert.equal(store.get('owner-a', 'project').revision, 1);
     assert.equal(store.nativeJournalDatabase().prepare('SELECT COUNT(*) AS n FROM terminal_stop_receipts WHERE session_id=?').get(id).n, 0);
