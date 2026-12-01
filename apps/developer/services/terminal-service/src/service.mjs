@@ -275,6 +275,7 @@ export function createTerminalService(options) {
       protocolVersion: PROTOCOL,
       sessionId: state.sessionId,
       reconnected,
+      inputReceipts: true,
       cwd: "/workspace",
       sandbox: state.remote?.launch.sandbox || {
         kind: sandbox.kind,
@@ -317,7 +318,15 @@ export function createTerminalService(options) {
         code: "invalid_terminal_message",
         message: "Terminal messages must be JSON objects.",
       });
-    if (value.type === "input" && typeof value.data === "string" && Buffer.byteLength(value.data) <= MAX_INPUT) state.terminal.write(value.data);
+    if (value.type === "input" && typeof value.data === "string" && Buffer.byteLength(value.data) <= MAX_INPUT && (value.inputId === undefined || Number.isSafeInteger(value.inputId) && value.inputId > 0)) {
+      try { state.terminal.write(value.data); }
+      catch {
+        return send(state.websocket, { type: "error", code: "terminal_input_unknown", message: "Terminal input could not be confirmed. Inspect the original session before sending it again." });
+      }
+      // This acknowledges only handoff to node-pty, not execution or reading
+      // by the program inside the terminal.
+      if (value.inputId !== undefined) send(state.websocket, { type: "input-accepted", inputId: value.inputId });
+    }
     else if (value.type === "resize" && Number.isInteger(value.cols) && Number.isInteger(value.rows) && value.cols >= 20 && value.cols <= 400 && value.rows >= 5 && value.rows <= 200) state.terminal.resize(value.cols, value.rows);
     else if (value.type === "close") finish(state, { exitCode: 130, signal: 15, reason: "client_close" });
     else

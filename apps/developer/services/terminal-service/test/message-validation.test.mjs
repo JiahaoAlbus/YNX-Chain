@@ -30,9 +30,13 @@ test('invalid JSON values leave the original terminal usable', { timeout: 10000 
       socket.send(frame);
       await until(() => messages.filter(message => message.code === 'invalid_terminal_message').length === index + 1);
     }
+    socket.send(JSON.stringify({ type: 'input', data: 'DO-NOT-SEND\n', inputId: 0 }));
+    await until(() => messages.filter(message => message.code === 'invalid_terminal_message').length === 4);
     assert.equal(terminal.status().active, 1);
-    socket.send(JSON.stringify({ type: 'input', data: 'STILL-WORKS\n' }));
+    socket.send(JSON.stringify({ type: 'input', data: 'STILL-WORKS\n', inputId: 7 }));
+    await until(() => messages.some(message => message.type === 'input-accepted' && message.inputId === 7));
     await until(() => messages.some(message => message.type === 'output' && message.data.includes('INPUT:STILL-WORKS')));
+    assert.equal(messages.some(message => message.type === 'output' && message.data.includes('DO-NOT-SEND')), false);
     socket.send(JSON.stringify({ type: 'close' }));
     await until(() => messages.some(message => message.type === 'exit'));
     assert.ok(messages.some(message => message.type === 'workspace-synced'));

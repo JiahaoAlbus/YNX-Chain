@@ -55,6 +55,18 @@ test('disconnect during a large paste does not resend the delivered prefix', () 
   assert.equal(frames[0].data.length, 8192);
 });
 
+test('input receipts clear only the matching queued handoff; older services remain usable', () => {
+  const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) };
+  const channel = createTerminalChannel(socket); channel.admit(true);
+  assert.equal(channel.input('first'), true); assert.equal(channel.input('second'), true);
+  assert.deepEqual(frames.map(frame => frame.inputId), [1, 2]);
+  assert.equal(channel.accepted(2), true); assert.equal(channel.accepted(2), false);
+  assert.equal(channel.detach(), 1);
+  const older = createTerminalChannel(socket); older.admit(false);
+  assert.equal(older.input('legacy'), true); assert.deepEqual(frames.at(-1), { type: 'input', data: 'legacy' });
+  assert.equal(older.detach(), 1);
+});
+
 test('a delayed real WebSocket terminal receives input only after ready', { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-channel-')); let proceed, started = 0;
   const gate = new Promise(resolve => { proceed = resolve; });
@@ -69,6 +81,7 @@ test('a delayed real WebSocket terminal receives input only after ready', { time
   const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
   socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
   const channel = createTerminalChannel(socket);
+  socket.on('message', raw => { const value = JSON.parse(String(raw)); if (value.type === 'input-accepted') channel.accepted(value.inputId); });
   const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal response timed out'); };
   try {
     await until(() => started === 1 && socket.readyState === WebSocket.OPEN);
@@ -100,11 +113,15 @@ test('large paste reaches a real terminal without closing its websocket', { time
   const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
   socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
   const channel = createTerminalChannel(socket);
+  socket.on('message', raw => { const value = JSON.parse(String(raw)); if (value.type === 'input-accepted') channel.accepted(value.inputId); });
   const until = async check => { for (let n = 0; n < 500; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal response timed out'); };
   try {
     await until(() => frames.some(frame => frame.type === 'ready') && frames.some(frame => frame.type === 'output' && frame.data.includes('INPUT_READY')));
-    channel.admit(); assert.equal(channel.input('a'.repeat(70000)), true);
+    assert.equal(frames.find(frame => frame.type === 'ready').inputReceipts, true);
+    channel.admit(true); assert.equal(channel.input('a'.repeat(70000)), true);
     await until(() => frames.some(frame => frame.type === 'output' && frame.data.includes('COUNT:70000')));
+    await until(() => frames.filter(frame => frame.type === 'input-accepted').length === 9);
+    assert.equal(channel.detach(), 0);
     assert.equal(socket.readyState, WebSocket.OPEN);
     socket.send(JSON.stringify({ type: 'close' })); await until(() => frames.some(frame => frame.type === 'exit'));
     assert.ok(frames.some(frame => frame.type === 'workspace-synced'));
