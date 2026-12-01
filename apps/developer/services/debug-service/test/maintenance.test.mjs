@@ -18,20 +18,28 @@ test("macOS SDK accepts the system toolchain locations without traversal", () =>
 test("ambiguous debug startup remains blocked after a new service instance opens the journal", async t => {
   const root = await mkdtemp(join(tmpdir(), "debug-service-restart-"));
   let starts = 0;
-  const options = { journalFilename: join(root, "recovery.sqlite"), ownerForRequest: () => "owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
+  const options = { journalFilename: join(root, "recovery.sqlite"), ownerForRequest: request => request.headers["x-owner"], workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
     containerDebugBroker: { openContainerDebugProcess: async () => { starts++; throw Error("synthetic outcome unknown"); } } };
   let debug = createDebugService(options);
-  const server = createServer(); server.on("upgrade", (req, socket, head) => debug.handleUpgrade(req, socket, head));
+  const server = createServer((req, res) => { if (!debug.handler(req, res)) res.writeHead(404).end(); }); server.on("upgrade", (req, socket, head) => debug.handleUpgrade(req, socket, head));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
   const address = `127.0.0.1:${server.address().port}`;
-  const open = () => new WebSocket(`ws://${address}/runtime/debug?projectId=project&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  const open = () => new WebSocket(`ws://${address}/runtime/debug?projectId=project&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}`, "x-owner": "owner" } });
   const first = open(), messages = [];
   first.on("error", () => {}); first.on("message", raw => messages.push(JSON.parse(raw)));
   await new Promise(resolve => first.once("close", resolve));
   assert.equal(starts, 1); assert.ok(messages.some(value => value.type === "error"));
   await debug.close(); debug = createDebugService(options);
   assert.equal(debug.status().recoveryRequired, 1);
+  const own = await fetch(`http://${address}/runtime/debug/recovery?projectId=project`, { headers: { "x-owner": "owner" } });
+  const recorded = await own.json(); assert.equal(recorded.state, "unconfirmed"); assert.match(recorded.sessionId, /^[0-9a-f-]{36}$/);
+  assert.equal(own.headers.get("cache-control"), "no-store");
+  const other = await fetch(`http://${address}/runtime/debug/recovery?projectId=project`, { headers: { "x-owner": "other" } });
+  assert.deepEqual(await other.json(), { protocolVersion: "ynx-code-dap-v1", projectId: "project", state: "not_recorded", sessionId: null });
+  assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=project`)).status, 401);
+  assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=project`, { method: "POST", headers: { "x-owner": "owner" } })).status, 405);
+  assert.equal((await fetch(`http://${address}/runtime/debug/recovery?projectId=invalid%2Fpath`, { headers: { "x-owner": "owner" } })).status, 400);
   const second = open();
   const status = await new Promise((resolve, reject) => {
     second.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });

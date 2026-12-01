@@ -56,6 +56,17 @@ export function createDebugService(options) {
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE }),
     sessions = new Map(), admissions = new Map(), journal = createDebugRecoveryJournal(options.journalFilename || ":memory:");
   const lifecycle = createSessionLifecycle();
+  function handler(request, response) {
+    const url = new URL(request.url, `http://${request.headers.host || "127.0.0.1"}`);
+    if (url.pathname !== "/runtime/debug/recovery") return false;
+    const owner = ownerForRequest(request), projectId = url.searchParams.get("projectId");
+    const reply = (status, value) => { response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); response.end(JSON.stringify(value)); return true; };
+    if (!owner) return reply(401, { code: "workspace_session_required" });
+    if (request.method !== "GET") return reply(405, { code: "method_not_allowed" });
+    if (!validId(projectId)) return reply(400, { code: "invalid_project_id" });
+    const sessionId = journal.pending(owner, projectId) || null;
+    return reply(200, { protocolVersion: PROTOCOL, projectId, state: sessionId ? "unconfirmed" : "not_recorded", sessionId });
+  }
   function handleUpgrade(request, socket, head) {
     const url = new URL(
       request.url,
@@ -455,6 +466,7 @@ export function createDebugService(options) {
   }
   let journalClosed = false, closedJournalCount = 0;
   return {
+    handler,
     handleUpgrade,
     close,
     status: () => ({

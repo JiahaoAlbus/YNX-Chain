@@ -190,6 +190,7 @@ const server = createServer(guardRequests(activity, async (request, response) =>
   if (await developerSSO.handler(request, response)) return;
   if (coreProxy && await coreProxy.handler(request, response)) return;
   if (await nativeTools.handler(request, response)) return;
+  if (debugService.handler(request, response)) return;
   return gatewayHandler(request, response);
 }));
 const debugService = createDebugService({

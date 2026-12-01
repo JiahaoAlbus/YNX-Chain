@@ -48,6 +48,9 @@ function delayedSave(url, cookie) {
 
 for (const mode of ["explicit-maintenance", "repeated-shutdown-signals"]) test(`real server ${mode} saves accepted work before closing SQLite`, async t => {
   const { child, root, url, cookie, exited, output } = await fixture(t), save = delayedSave(url, cookie);
+  const recovery = await fetch(url + "/runtime/debug/recovery?projectId=signal-project", { headers: { cookie } });
+  assert.equal(recovery.status, 200);
+  assert.deepEqual(await recovery.json(), { protocolVersion: "ynx-code-dap-v1", projectId: "signal-project", state: "not_recorded", sessionId: null });
   await poll(() => fetch(url + "/healthz").then(r => r.json()), value => value.activity.requests.byCategory.workspace === 1);
   child.kill(mode === "explicit-maintenance" ? "SIGUSR2" : "SIGTERM");
   if (mode === "repeated-shutdown-signals") { await delay(10); child.kill("SIGINT"); }

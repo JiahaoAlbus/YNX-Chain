@@ -1,6 +1,6 @@
 import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { runtimeHealth } from "../runtime/client";
+import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { debugConfigurationComplete, debugResponseFailure } from "./response";
 import { createDebugInspection } from "./inspection";
@@ -47,6 +47,7 @@ export function DebugPanel({
     inspection = useRef(createDebugInspection()),
     stopInFlight = useRef(false),
     sequence = useRef(1),
+    currentProject = useRef(projectId),
     thread = useRef<number | undefined>(undefined),
     [state, setState] = useState<
       "idle" | "connecting" | "running" | "stopped" | "stopping" | "recovery" | "ended" | "error"
@@ -55,6 +56,7 @@ export function DebugPanel({
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [variables, setVariables] = useState<Variable[]>([]),
     [log, setLog] = useState("");
+  currentProject.current = projectId;
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -155,6 +157,18 @@ export function DebugPanel({
     setSelectedFrame(frame.id); setVariables([]);
     onStoppedLine(frame.line, frame.source?.workspacePath);
     inspection.current.track(request("scopes", { frameId: frame.id }));
+  };
+  const checkRecovery = async () => {
+    try {
+      const response = await boundedReadFetch(`/runtime/debug/recovery?projectId=${encodeURIComponent(projectId)}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Recovery lookup failed (${response.status}).`);
+      const result = await response.json();
+      if (currentProject.current !== projectId) return;
+      if (result.protocolVersion !== "ynx-code-dap-v1" || result.projectId !== projectId || !["unconfirmed", "not_recorded"].includes(result.state)) throw new Error("Invalid recovery response.");
+      if (result.state === "unconfirmed" && (typeof result.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(result.sessionId))) throw new Error("Invalid original debug session identity.");
+      if (result.state === "not_recorded" && result.sessionId !== null) throw new Error("Invalid recovery response.");
+      setLog(value => `${value}${result.state === "unconfirmed" ? `Original session ${result.sessionId} remains unconfirmed.` : "No session is recorded; older session status is unknown."}\n`);
+    } catch (error) { if (currentProject.current === projectId) setLog(value => `${value}${error instanceof Error ? error.message : "Recovery lookup failed."}\n`); }
   };
   const handle = (envelope: any) => {
     if (envelope.type === "ready") {
@@ -326,6 +340,7 @@ export function DebugPanel({
         <span className={`debug-state ${state}`}>{state}</span>
       </header>
       <div className="debug-controls">
+        <button type="button" onClick={() => void checkRecovery()} title="Check original debug recovery">Check recovery</button>
         <button
           onClick={start}
           disabled={
