@@ -38,20 +38,26 @@ test('native snapshot writes preserve invocation order across project switches',
   assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).id, 'second');
 });
 
-test('a failed native snapshot write rejects its caller without blocking a later save', async () => {
+test('lost native save reply retains the original operation and blocks later dispatch', async () => {
   globalThis.localStorage = browserStorage();
   let calls = 0, disk;
   globalThis.window = { ynxDesktopWorkspace: { initialProject: null, saveProject: async value => {
-    if (++calls === 1) throw new Error('first write failed');
+    calls++;
     disk = structuredClone(value);
+    throw new Error('reply lost');
   } } };
   const workspace = await loadModule();
   const first = workspace.saveProject({ ...snapshot(), id: 'first' });
   const second = workspace.saveProject({ ...snapshot(), id: 'second' });
-  await assert.rejects(first, /first write failed/);
-  await second;
-  assert.equal(disk.id, 'second');
-  assert.equal(JSON.parse(localStorage.getItem('ynx-code-project-v1')).id, 'second');
+  await assert.rejects(first, /reply lost/);
+  await assert.rejects(second, /unconfirmed/i);
+  assert.equal(calls, 1);
+  assert.equal(disk.id, 'first');
+  assert.equal(localStorage.getItem('ynx-code-project-v1'), null);
+  let replacementCalls = 0;
+  window.ynxDesktopWorkspace = { initialProject: null, saveProject: async () => { replacementCalls++; } };
+  await assert.rejects(workspace.saveProject({ ...snapshot(), id: 'third' }), /unconfirmed/i);
+  assert.equal(replacementCalls, 0);
 });
 
 test('close flush saves the latest project and does not remove a newer handler', async () => {
