@@ -135,6 +135,10 @@ export function createTerminalService(options) {
     }).finally(identity.releaseAdmission),
   );
   async function start(websocket, { owner, projectId, runtimeId, sessionId: requestedSessionId }) {
+    const assertConnected = () => {
+      if (websocket.readyState !== websocket.OPEN) throw fault("Terminal connection closed before startup completed.", "terminal_start_disconnected");
+    };
+    assertConnected();
     if (requestedSessionId) {
       const state = sessions.get(requestedSessionId);
       if (!state) throw fault("Terminal session was not found.", "terminal_session_not_found");
@@ -156,6 +160,7 @@ export function createTerminalService(options) {
     let remote;
     try {
       const resolvedEnvironment = environmentService ? await environmentService.resolve(owner, projectId) : { revision: 0, environment: {} };
+      assertConnected();
       if (runtimeId)
         remote = await containerTerminalBroker.openTerminal({
           owner,
@@ -171,6 +176,7 @@ export function createTerminalService(options) {
       const shell = remote ? null : await resolveExecutable(process.platform === "darwin" ? ["zsh", "bash", "sh"] : ["bash", "sh"]);
       if (!remote && !shell) throw fault("No approved shell is installed.", "shell_unavailable");
       await ensurePtyHelper();
+      assertConnected();
       workspaceStore.assertWritable?.(owner, projectId);
       const launch =
           remote?.launch ||
