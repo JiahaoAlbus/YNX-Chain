@@ -823,7 +823,13 @@ func (d *Devnet) EVMLogsByBlockHash(hash string, filter EVMLogFilter) ([]EVMLog,
 	if !found {
 		return nil, false
 	}
-	return appendMatchingEVMLogs(make([]EVMLog, 0), block, filter.Topics, addresses), true
+	capacity := 0
+	if len(addresses) == 0 && len(filter.Topics) == 0 {
+		for i := range block.Transactions {
+			capacity += len(block.Transactions[i].Logs)
+		}
+	}
+	return appendMatchingEVMLogs(make([]EVMLog, 0, capacity), block, filter.Topics, addresses), true
 }
 
 func evmLogFilterAddresses(filter []string) []string {

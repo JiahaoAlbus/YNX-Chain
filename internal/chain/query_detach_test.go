@@ -382,6 +382,33 @@ func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
 	}
 }
 
+func TestEVMLogsByBlockHashReturnsDetachedLogs(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	want := []EVMLog{
+		{Address: "first"},
+		{Address: "second", Topics: []string{"original-topic"}},
+		{Address: "third", Topics: []string{}},
+	}
+	d.blocks = append(d.blocks, Block{
+		Hash: "fixture-block",
+		Transactions: []Transaction{
+			{},
+			{Logs: want[:1]},
+			{Logs: want[1:]},
+		},
+	})
+	logs, found := d.EVMLogsByBlockHash("fixture-block", EVMLogFilter{})
+	if !found || !reflect.DeepEqual(logs, want) {
+		t.Fatalf("unexpected logs: %v, found %v", logs, found)
+	}
+	logs[0].Address = "caller-only"
+	logs[1].Topics[0] = "caller-only"
+	again, found := d.EVMLogsByBlockHash("fixture-block", EVMLogFilter{})
+	if !found || len(again) != len(want) || again[0].Address != "first" || again[1].Topics[0] != "original-topic" {
+		t.Fatalf("returned logs alias the ledger: %v, found %v", again, found)
+	}
+}
+
 func TestEVMLogsMatchesAddressAliasesAndTopics(t *testing.T) {
 	d := NewDevnet(DefaultNetworkConfig("devnet"))
 	if _, err := d.Faucet("ynx_filter_alice", 20); err != nil {
