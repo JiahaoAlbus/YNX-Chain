@@ -77,15 +77,15 @@ test("a pending adapter startup occupies the debug session quota", async t => {
   let release, entered, starts = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
-  const debug = createDebugService({ maxSessions: 1, ownerForRequest: () => "owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
+  const debug = createDebugService({ maxSessions: 1, ownerForRequest: request => request.headers["x-owner"], workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
     containerDebugBroker: { openContainerDebugProcess: async () => {
       starts++; entered(); await gate;
       return { child: spawn(process.execPath, ["-e", "process.stdin.resume();setInterval(()=>{},1000)"], { stdio: ["pipe", "pipe", "pipe"] }),
         program: "/synthetic/main.py", visibleRoot: "/synthetic", sandbox: { kind: "synthetic-broker" }, adapterId: "synthetic", cleanup: async () => {} };
     } } });
-  const server = createServer(); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const server = createServer((req, res) => { if (!debug.handler(req, res)) res.writeHead(404).end(); }); server.on("upgrade", debug.handleUpgrade); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = `127.0.0.1:${server.address().port}`;
-  const open = project => new WebSocket(`ws://${address}/runtime/debug?projectId=${project}&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  const open = project => new WebSocket(`ws://${address}/runtime/debug?projectId=${project}&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}`, "x-owner": "owner" } });
   const first = open("first"), messages = []; first.on("error", () => {}); first.on("message", raw => messages.push(JSON.parse(raw)));
   t.after(async () => { release(); first.terminate(); await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
   await started;
@@ -103,6 +103,11 @@ test("a pending adapter startup occupies the debug session quota", async t => {
   first.send(JSON.stringify({ type: "stop" }));
   for (let i = 0; i < 300 && !messages.some(value => value.type === "exit"); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(messages.some(value => value.type === "exit"));
+  const sessionId = messages.find(value => value.type === "ready").sessionId;
+  const receipt = await fetch(`http://${address}/runtime/debug/recovery?projectId=first&sessionId=${sessionId}`, { headers: { "x-owner": "owner" } }).then(value => value.json());
+  assert.equal(receipt.receipt, "cleanup_recorded"); assert.equal(receipt.requestedSessionId, sessionId);
+  const other = await fetch(`http://${address}/runtime/debug/recovery?projectId=first&sessionId=${sessionId}`, { headers: { "x-owner": "other" } }).then(value => value.json());
+  assert.equal(other.receipt, "unknown");
 });
 
 test("disconnect during startup retains quota until the original child is cleaned", async t => {

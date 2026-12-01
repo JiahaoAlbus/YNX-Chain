@@ -64,8 +64,12 @@ export function createDebugService(options) {
     if (!owner) return reply(401, { code: "workspace_session_required" });
     if (request.method !== "GET") return reply(405, { code: "method_not_allowed" });
     if (!validId(projectId)) return reply(400, { code: "invalid_project_id" });
+    const requestedSessionId = url.searchParams.get("sessionId");
+    if (requestedSessionId !== null && !/^[0-9a-f-]{36}$/.test(requestedSessionId)) return reply(400, { code: "invalid_session_id" });
     const sessionId = journal.pending(owner, projectId) || null;
-    return reply(200, { protocolVersion: PROTOCOL, projectId, state: sessionId ? "unconfirmed" : "not_recorded", sessionId });
+    const result = { protocolVersion: PROTOCOL, projectId, state: sessionId ? "unconfirmed" : "not_recorded", sessionId };
+    if (requestedSessionId !== null) { result.requestedSessionId = requestedSessionId; result.receipt = journal.hasReceipt(owner, projectId, requestedSessionId) ? "cleanup_recorded" : "unknown"; }
+    return reply(200, result);
   }
   function handleUpgrade(request, socket, head) {
     const url = new URL(

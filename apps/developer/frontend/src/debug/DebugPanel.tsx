@@ -160,18 +160,28 @@ export function DebugPanel({
   };
   const checkRecovery = async () => {
     try {
-      const response = await boundedReadFetch(`/runtime/debug/recovery?projectId=${encodeURIComponent(projectId)}`, { cache: "no-store" });
+      const remembered = localStorage.getItem(`ynx-code-debug:${projectId}`);
+      if (remembered !== null && !/^[0-9a-f-]{36}$/.test(remembered)) throw new Error("The stored debug identity is invalid and has been retained.");
+      const query = new URLSearchParams({ projectId }); if (remembered) query.set("sessionId", remembered);
+      const response = await boundedReadFetch(`/runtime/debug/recovery?${query}`, { cache: "no-store" });
       if (!response.ok) throw new Error(`Recovery lookup failed (${response.status}).`);
       const result = await response.json();
       if (currentProject.current !== projectId) return;
       if (result.protocolVersion !== "ynx-code-dap-v1" || result.projectId !== projectId || !["unconfirmed", "not_recorded"].includes(result.state)) throw new Error("Invalid recovery response.");
       if (result.state === "unconfirmed" && (typeof result.sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(result.sessionId))) throw new Error("Invalid original debug session identity.");
       if (result.state === "not_recorded" && result.sessionId !== null) throw new Error("Invalid recovery response.");
-      setLog(value => `${value}${result.state === "unconfirmed" ? `Original session ${result.sessionId} remains unconfirmed.` : "No session is recorded; older session status is unknown."}\n`);
+      if (remembered && (result.requestedSessionId !== remembered || !["cleanup_recorded", "unknown"].includes(result.receipt))) throw new Error("Invalid original-session receipt.");
+      const pending = result.state === "unconfirmed" ? `Original session ${result.sessionId} remains unconfirmed.` : "No active session is recorded; older session status is unknown.";
+      const receipt = remembered && result.receipt === "cleanup_recorded" ? ` Service cleanup was recorded for session ${remembered}.` : "";
+      setLog(value => `${value}${pending}${receipt}\n`);
     } catch (error) { if (currentProject.current === projectId) setLog(value => `${value}${error instanceof Error ? error.message : "Recovery lookup failed."}\n`); }
   };
   const handle = (envelope: any) => {
     if (envelope.type === "ready") {
+      if (typeof envelope.sessionId === "string" && /^[0-9a-f-]{36}$/.test(envelope.sessionId)) {
+        try { localStorage.setItem(`ynx-code-debug:${projectId}`, envelope.sessionId); }
+        catch { setLog(value => `${value}The debug identity could not be stored in this browser.\n`); }
+      }
       setLog(
         (value) =>
           `${value}${envelope.adapter} ready · ${envelope.sandbox.kind} · network disabled\n`,

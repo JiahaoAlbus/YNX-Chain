@@ -22,8 +22,14 @@ test('original debug identity survives abrupt process exit and stale completion 
     assert.throws(() => journal.complete('owner', 'project', 'replacement'), /identity changed/);
     assert.equal(journal.pending('owner', 'project'), 'original');
     journal.complete('owner', 'project', 'original');
+    assert.equal(journal.hasReceipt('owner', 'project', 'original'), true);
+    assert.equal(journal.hasReceipt('other', 'project', 'original'), false);
+    assert.throws(() => journal.begin('owner', 'project', 'original'), /already completed/);
     journal.begin('owner', 'project', 'replacement');
     assert.throws(() => journal.complete('owner', 'project', 'original'), /identity changed/);
     assert.equal(journal.pending('owner', 'project'), 'replacement');
   } finally { journal.close(); }
+  const reopened = createDebugRecoveryJournal(file);
+  try { assert.equal(reopened.hasReceipt('owner', 'project', 'original'), true); assert.equal(reopened.pending('owner', 'project'), 'replacement'); }
+  finally { reopened.close(); }
 });

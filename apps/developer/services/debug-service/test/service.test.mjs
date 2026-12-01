@@ -472,6 +472,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspaceStore: store,
     }),
     server = createServer(async (request, response) => {
+      if (debug.handler(request, response)) return;
       if (!(await runtime.handler(request, response))) {
         response.statusCode = 404;
         response.end();
@@ -636,6 +637,10 @@ for (const [label, sourcePath, cleanupFailure] of [
     assert.equal(messages.some(value => value.code === "debug_recovery_required"), false);
     assert.deepEqual(await readdir(join(root, "sessions")), []);
   }
+  const originalSession = messages.find(value => value.type === "ready").sessionId;
+  const lookup = await fetch(`${base}/runtime/debug/recovery?projectId=debugpy-project&sessionId=${originalSession}`, { headers: { cookie } }).then(value => value.json());
+  assert.equal(lookup.receipt, cleanupFailure ? "unknown" : "cleanup_recorded");
+  assert.equal(lookup.state, cleanupFailure ? "unconfirmed" : "not_recorded");
   websocket.close();
 });
 
