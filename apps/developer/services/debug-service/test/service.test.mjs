@@ -521,7 +521,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
+        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -577,7 +577,7 @@ for (const [label, sourcePath, cleanupFailure] of [
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
     source: { path: sourcePath },
-    breakpoints: [{ line: 5 }],
+    breakpoints: [{ line: 6 }],
   });
   await waitFor(
     () => response(messages, breakpoints)?.success === true,
@@ -597,7 +597,7 @@ for (const [label, sourcePath, cleanupFailure] of [
     stack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, stack)?.success === true);
   const top = response(messages, stack).body.stackFrames[0];
-  assert.equal(top.line, 5);
+  assert.equal(top.line, 6);
   assert.equal(top.source.workspacePath, sourcePath);
   const scopes = request("scopes", { frameId: top.id });
   await waitFor(() => response(messages, scopes)?.success === true);
@@ -615,6 +615,11 @@ for (const [label, sourcePath, cleanupFailure] of [
       (value) => value.name === "value" && value.value === "7",
     ),
   );
+  const details = response(messages, variables).body.variables.find(value => value.name === "details");
+  assert.ok(details?.variablesReference > 0);
+  const children = request("variables", { variablesReference: details.variablesReference, start: 0, count: 200 });
+  await waitFor(() => response(messages, children)?.success === true);
+  assert.ok(response(messages, children).body.variables.some(value => /answer/.test(value.name) && value.value === "42"));
   const outer = response(messages, stack).body.stackFrames.find(frame => frame.name === "outer");
   assert.ok(outer, "outer frame is available for selection");
   assert.equal(outer.source.workspacePath, sourcePath);

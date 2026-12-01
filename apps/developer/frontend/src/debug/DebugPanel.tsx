@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { debugConfigurationComplete, debugResponseFailure } from "./response";
-import { createDebugInspection } from "./inspection";
+import { createDebugInspection, createVariableRequests } from "./inspection";
 
 type DapMessage = {
   seq?: number;
@@ -45,6 +45,7 @@ export function DebugPanel({
   const socket = useRef<WebSocket | null>(null),
     generation = useRef(createDebugGeneration()),
     inspection = useRef(createDebugInspection()),
+    variableRequests = useRef(createVariableRequests()),
     stopInFlight = useRef(false),
     sequence = useRef(1),
     currentProject = useRef(projectId),
@@ -55,8 +56,11 @@ export function DebugPanel({
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [variables, setVariables] = useState<Variable[]>([]),
+    [variableChildren, setVariableChildren] = useState<Record<number, Variable[]>>({}),
+    [expandedVariables, setExpandedVariables] = useState<Set<number>>(new Set()),
     [log, setLog] = useState("");
   currentProject.current = projectId;
+  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); setVariableChildren({}); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -69,6 +73,7 @@ export function DebugPanel({
       return () => {
         generation.current.invalidate();
         inspection.current.reset();
+        variableRequests.current.reset();
         socket.current?.close();
         socket.current = null;
         onStoppedLine();
@@ -106,7 +111,7 @@ export function DebugPanel({
     socket.current = null;
     stopInFlight.current = false;
     thread.current = undefined;
-    inspection.current.reset(); setSelectedFrame(undefined);
+    resetInspection(); setSelectedFrame(undefined);
     setState("connecting");
     setFrames([]);
     setVariables([]);
@@ -136,7 +141,7 @@ export function DebugPanel({
         if (current() && socket.current === ws) { const envelope = JSON.parse(String(event.data)); if (envelope.type === "exit") cleanupAcknowledged = true; handle(envelope); }
       });
       ws.addEventListener("close", () => {
-        if (current() && socket.current === ws) { inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); if (!cleanupAcknowledged) { setState("recovery"); setLog(value => `${value}Debug connection closed before cleanup was confirmed.\n`); } }
+        if (current() && socket.current === ws) { resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); if (!cleanupAcknowledged) { setState("recovery"); setLog(value => `${value}Debug connection closed before cleanup was confirmed.\n`); } }
       });
       ws.addEventListener("error", () => {
         if (!current() || socket.current !== ws) return;
@@ -153,10 +158,20 @@ export function DebugPanel({
     }
   };
   const inspectFrame = (frame: Frame) => {
-    inspection.current.reset();
+    resetInspection();
     setSelectedFrame(frame.id); setVariables([]);
     onStoppedLine(frame.line, frame.source?.workspacePath);
     inspection.current.track(request("scopes", { frameId: frame.id }));
+  };
+  const requestVariables = (reference: number, root: boolean) => {
+    const id = request("variables", { variablesReference: reference, start: 0, count: 200 });
+    inspection.current.track(id); variableRequests.current.track(id, root ? null : reference);
+  };
+  const toggleVariable = (reference: number) => {
+    if (!Number.isSafeInteger(reference) || reference <= 0 || state !== "stopped") return;
+    const opening = !expandedVariables.has(reference);
+    setExpandedVariables(current => { const next = new Set(current); if (opening) next.add(reference); else next.delete(reference); return next; });
+    if (opening && !Object.hasOwn(variableChildren, reference) && !variableRequests.current.hasPending(reference)) requestVariables(reference, false);
   };
   const checkRecovery = async () => {
     try {
@@ -210,7 +225,7 @@ export function DebugPanel({
       return;
     }
     if (envelope.type === "exit") {
-      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+      resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       setState("ended"); onStoppedLine();
       return;
     }
@@ -257,13 +272,13 @@ export function DebugPanel({
     }
     if (message.type === "event" && message.event === "stopped") {
       setState("stopped");
-      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+      resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       thread.current = message.body?.threadId;
       inspection.current.track(request("threads"));
       return;
     }
     if (message.type === "event" && message.event === "continued") {
-      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
+      resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine(); setState("running");
       return;
     }
     if (
@@ -296,11 +311,7 @@ export function DebugPanel({
       setVariables([]);
       for (const scope of message.body?.scopes || [])
         if (scope.variablesReference)
-          inspection.current.track(request("variables", {
-            variablesReference: scope.variablesReference,
-            start: 0,
-            count: 200,
-          }));
+          requestVariables(scope.variablesReference, true);
       return;
     }
     if (
@@ -308,9 +319,11 @@ export function DebugPanel({
       message.command === "variables" &&
       message.success
     ) {
-      setVariables((current) =>
-        [...current, ...(message.body?.variables || [])].slice(0, 500),
-      );
+      const requestId = message.request_seq!, reference = variableRequests.current.take(requestId);
+      if (reference === undefined) return;
+      const received: Variable[] = Array.isArray(message.body?.variables) ? message.body.variables.slice(0, 200) : [];
+      if (reference === null) setVariables(current => [...current, ...received].slice(0, 500));
+      else setVariableChildren(current => ({ ...current, [reference]: received }));
       return;
     }
     if (message.type === "event" && message.event === "output")
@@ -319,7 +332,7 @@ export function DebugPanel({
       message.type === "event" &&
       (message.event === "terminated" || message.event === "exited")
     ) {
-      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+      resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
       setState("stopping");
       if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: "stop" }));
@@ -328,7 +341,7 @@ export function DebugPanel({
   };
   const control = (command: string) => {
     if (command === "disconnect") {
-      inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+      resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
       stopInFlight.current = true;
       if (socket.current?.readyState === WebSocket.OPEN) { socket.current.send(JSON.stringify({ type: "stop" })); setState("stopping"); }
       else if (!socket.current) { generation.current.invalidate(); setState("ended"); }
@@ -338,7 +351,7 @@ export function DebugPanel({
     }
     const threadId = thread.current;
     if (!threadId) return;
-    inspection.current.reset(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
+    resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]);
     request(command, { threadId });
     setState("running");
     onStoppedLine();
@@ -442,13 +455,7 @@ export function DebugPanel({
       </DebugSection>
       <DebugSection title="VARIABLES">
         {variables.length ? (
-          variables.map((variable, index) => (
-            <div key={`${variable.name}:${index}`} className="debug-variable">
-              <strong>{variable.name}</strong>
-              <span>{variable.value}</span>
-              <em>{variable.type}</em>
-            </div>
-          ))
+          <DebugVariables variables={variables} childrenByReference={variableChildren} expanded={expandedVariables} toggle={toggleVariable} />
         ) : (
           <small>No paused variables.</small>
         )}
@@ -456,6 +463,18 @@ export function DebugPanel({
       {log && <pre className="debug-log">{log}</pre>}
     </section>
   );
+}
+function DebugVariables({ variables, childrenByReference, expanded, toggle, depth = 0 }: { variables: Variable[]; childrenByReference: Record<number, Variable[]>; expanded: Set<number>; toggle: (reference: number) => void; depth?: number }) {
+  return <>{variables.map((variable, index) => {
+    const reference = variable.variablesReference, canExpand = Number.isSafeInteger(reference) && reference > 0 && depth < 8, open = canExpand && expanded.has(reference);
+    return <div key={`${variable.name}:${index}`}>
+      <div className="debug-variable" style={{ paddingLeft: `${depth * 12}px` }}>
+        {canExpand && <button type="button" aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${variable.name}`} onClick={() => toggle(reference)}>{open ? "▾" : "▸"}</button>}
+        <strong>{variable.name}</strong><span>{variable.value}</span><em>{variable.type}</em>
+      </div>
+      {open && (Object.hasOwn(childrenByReference, reference) ? <DebugVariables variables={childrenByReference[reference]} childrenByReference={childrenByReference} expanded={expanded} toggle={toggle} depth={depth + 1} /> : <small>Loading…</small>)}
+    </div>;
+  })}</>;
 }
 function DebugSection({
   title,
