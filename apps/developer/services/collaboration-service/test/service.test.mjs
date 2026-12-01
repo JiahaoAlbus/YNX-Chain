@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { DatabaseSync } from "node:sqlite";
+import { createHash, randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import { createWorkspaceStore } from "../../workspace-manager/src/store.mjs";
 import { createCollaborationService } from "../src/service.mjs";
@@ -61,12 +62,15 @@ test("a real database write failure retains the unconfirmed update and refuses l
   const ready = await peer.inbox(value => value.type === "ready"), doc = new Y.Doc();
   Y.applyUpdate(doc, Buffer.from(ready.update, "base64"));
   let update; doc.once("update", value => { update = value; }); doc.getText("file:src/main.ts").insert(0, "unconfirmed ");
+  const operationId = randomUUID();
   const blocker = new DatabaseSync(collaborationFile); blocker.exec("BEGIN IMMEDIATE");
   try {
-    peer.websocket.send(JSON.stringify({ type: "update", update: Buffer.from(update).toString("base64") }));
+    peer.websocket.send(JSON.stringify({ type: "update", operationId, update: Buffer.from(update).toString("base64") }));
     const failure = await peer.inbox(value => value.type === "error" || value.type === "ack", 10000);
     assert.equal(failure.type, "error"); assert.equal(failure.code, "collaboration_storage_unconfirmed");
   } finally { blocker.exec("ROLLBACK"); blocker.close(); }
+  const lookup = await request(base, "owner-a", `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`, undefined, "GET");
+  assert.equal(lookup.value.status, "unknown");
   peer.websocket.send(JSON.stringify({ type: "checkpoint" }));
   const blocked = await peer.inbox(value => value.type === "checkpoint" || value.type === "error");
   assert.equal(blocked.type, "error"); assert.equal(blocked.code, "collaboration_storage_unconfirmed");
@@ -93,6 +97,73 @@ test("a new service refuses mismatched durable workspace and room revisions", as
   const result = await peer.inbox(value => value.type === "ready" || value.type === "error");
   assert.equal(result.type, "error"); assert.equal(result.code, "collaboration_checkpoint_stale");
   assert.equal(workspaceStore.get("owner-a", "shared-project").name, "Updated outside room");
+});
+
+test("an update receipt remains queryable by original identity after a lost response", async t => {
+  const { base, collaborationFile, workspaceStore } = await fixture(t);
+  const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
+  const writer = await connect(base, "owner-a", created.value.roomId), observer = await connect(base, "owner-a", created.value.roomId);
+  t.after(() => { writer.websocket.close(); observer.websocket.close(); });
+  const ready = await writer.inbox(value => value.type === "ready"); await observer.inbox(value => value.type === "ready");
+  const doc = new Y.Doc(); Y.applyUpdate(doc, Buffer.from(ready.update, "base64"));
+  let update; doc.once("update", value => { update = value; }); doc.getText("file:src/main.ts").insert(0, "edit ");
+  const operationId = randomUUID(), digest = createHash("sha256").update(update).digest("hex");
+  writer.websocket.send(JSON.stringify({ type: "update", operationId, update: Buffer.from(update).toString("base64") }));
+  // An independent peer observes the operation while the writer ignores its reply.
+  await observer.inbox(value => value.type === "update"); writer.websocket.close();
+  const recovered = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers["x-owner"] || null });
+  const server = createServer((request, response) => recovered.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
+  const target = `http://127.0.0.1:${server.address().port}`, path = `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`;
+  const result = await request(target, "owner-a", path, undefined, "GET");
+  assert.equal(result.response.status, 200); assert.equal(result.value.status, "confirmed");
+  assert.equal(result.value.operationId, operationId); assert.equal(result.value.updateSha256, digest);
+  const missing = await request(target, "owner-a", `/runtime/collaboration/rooms/${created.value.roomId}/operations/${randomUUID()}`, undefined, "GET");
+  assert.equal(missing.value.status, "unknown");
+  const unauthorized = await request(target, "stranger", path, undefined, "GET"); assert.equal(unauthorized.response.status, 403);
+  doc.destroy();
+});
+
+test("a stale service instance cannot replace a newer durable collaboration document", async t => {
+  const { base, collaborationFile, workspaceStore } = await fixture(t);
+  const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
+  const first = await connect(base, "owner-a", created.value.roomId); t.after(() => first.websocket.close());
+  const firstReady = await first.inbox(value => value.type === "ready"), firstDoc = new Y.Doc(); Y.applyUpdate(firstDoc, Buffer.from(firstReady.update, "base64"));
+  const other = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers["x-owner"] || null });
+  const server = createServer((request, response) => other.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  server.on("upgrade", (request, socket, head) => { if (!other.handleUpgrade(request, socket, head)) socket.destroy(); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); t.after(async () => { await other.close(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`, stale = await connect(origin, "owner-a", created.value.roomId); t.after(() => stale.websocket.close());
+  const staleReady = await stale.inbox(value => value.type === "ready"), staleDoc = new Y.Doc(); Y.applyUpdate(staleDoc, Buffer.from(staleReady.update, "base64"));
+  let firstUpdate; firstDoc.once("update", update => { firstUpdate = update; }); firstDoc.getText("file:src/main.ts").insert(0, "first ");
+  first.websocket.send(JSON.stringify({ type: "update", operationId: randomUUID(), update: Buffer.from(firstUpdate).toString("base64") }));
+  assert.equal((await first.inbox(value => value.type === "ack" || value.type === "error")).type, "ack");
+  let staleUpdate; staleDoc.once("update", update => { staleUpdate = update; }); staleDoc.getText("file:src/main.ts").insert(0, "stale ");
+  const operationId = randomUUID(); stale.websocket.send(JSON.stringify({ type: "update", operationId, update: Buffer.from(staleUpdate).toString("base64") }));
+  const result = await stale.inbox(value => value.type === "ack" || value.type === "error");
+  assert.equal(result.type, "error"); assert.equal(result.code, "collaboration_storage_unconfirmed");
+  const lookup = await request(origin, "owner-a", `/runtime/collaboration/rooms/${created.value.roomId}/operations/${operationId}`, undefined, "GET"); assert.equal(lookup.value.status, "unknown");
+  const durable = new DatabaseSync(collaborationFile, { readOnly: true });
+  const row = durable.prepare("SELECT state FROM collaboration_documents WHERE room_id=?").get(created.value.roomId), recovered = new Y.Doc(); Y.applyUpdate(recovered, new Uint8Array(row.state));
+  assert.match(recovered.getText("file:src/main.ts").toString(), /^first /); assert.doesNotMatch(recovered.getText("file:src/main.ts").toString(), /^stale /);
+  durable.close(); firstDoc.destroy(); staleDoc.destroy(); recovered.destroy();
+});
+
+test("a failed receipt insert rolls back the candidate document in the same transaction", async t => {
+  const { base, collaborationFile } = await fixture(t);
+  const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
+  const peer = await connect(base, "owner-a", created.value.roomId); t.after(() => peer.websocket.close());
+  const ready = await peer.inbox(value => value.type === "ready"), doc = new Y.Doc(); Y.applyUpdate(doc, Buffer.from(ready.update, "base64"));
+  const injection = new DatabaseSync(collaborationFile); injection.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON collaboration_operations BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END");
+  let update; doc.once("update", value => { update = value; }); doc.getText("file:src/main.ts").insert(0, "candidate ");
+  const operationId = randomUUID(); peer.websocket.send(JSON.stringify({ type: "update", operationId, update: Buffer.from(update).toString("base64") }));
+  const result = await peer.inbox(value => value.type === "ack" || value.type === "error");
+  assert.equal(result.type, "error"); assert.equal(result.code, "collaboration_storage_unconfirmed");
+  const stored = injection.prepare("SELECT state FROM collaboration_documents WHERE room_id=?").get(created.value.roomId), durable = new Y.Doc(); Y.applyUpdate(durable, new Uint8Array(stored.state));
+  assert.equal(durable.getText("file:src/main.ts").toString(), "export const value = 1;\n");
+  assert.equal(injection.prepare("SELECT COUNT(*) AS count FROM collaboration_operations WHERE room_id=? AND operation_id=?").get(created.value.roomId, operationId).count, 0);
+  injection.close(); doc.destroy(); durable.destroy();
 });
 
 async function request(base, owner, path, body, method = "POST") {
