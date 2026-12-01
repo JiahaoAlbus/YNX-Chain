@@ -11,10 +11,10 @@ import { createCollaborationService } from "../src/service.mjs";
 
 const PROTOCOL = "ynx-code-collaboration-v1";
 
-async function fixture(t) {
+async function fixture(t, files = { "src/main.ts": "export const value = 1;\n" }) {
   const root = await mkdtemp(join(tmpdir(), "ynx-code-collab-test-"));
   const workspaceStore = createWorkspaceStore({ filename: join(root, "workspaces.sqlite") });
-  workspaceStore.put("owner-a", "shared-project", { expectedRevision: 0, idempotencyKey: "seed-project-1", payload: { name: "Shared project", folders: ["src"], files: { "src/main.ts": "export const value = 1;\n" }, open: ["src/main.ts"], active: "src/main.ts" } });
+  workspaceStore.put("owner-a", "shared-project", { expectedRevision: 0, idempotencyKey: "seed-project-1", payload: { name: "Shared project", folders: ["src"], files, open: ["src/main.ts"], active: "src/main.ts" } });
   const collaborationFile=join(root,"collaboration.sqlite"),service = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers["x-owner"] || null, maxConnections: 8, maxRoomConnections: 4 });
   const server = createServer((request, response) => service.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
   server.on("upgrade", (request, socket, head) => { if (!service.handleUpgrade(request, socket, head)) socket.destroy(); });
@@ -22,6 +22,36 @@ async function fixture(t) {
   t.after(async () => { await service.close(); await new Promise(resolve => server.close(resolve)); workspaceStore.close(); await rm(root, { recursive: true, force: true }); });
   return { base: `http://127.0.0.1:${server.address().port}`, workspaceStore, service, collaborationFile };
 }
+
+test("prototype-named existing files survive a shared edit and durable checkpoint", async t => {
+  const files = Object.fromEntries([["src/main.ts", "start"], ["__proto__", "original"], ["constructor", "constructor text"]]);
+  const { base, workspaceStore, collaborationFile } = await fixture(t, files);
+  const created = await request(base, "owner-a", "/runtime/collaboration/rooms", { projectId: "shared-project" });
+  const peer = await connect(base, "owner-a", created.value.roomId); t.after(() => peer.websocket.close());
+  const ready = await peer.inbox(value => value.type === "ready"), doc = new Y.Doc();
+  Y.applyUpdate(doc, Buffer.from(ready.update, "base64"));
+  assert.equal(doc.getText("file:__proto__").toString(), "original");
+  let update; doc.once("update", value => { update = value; });
+  doc.getText("file:__proto__").insert(8, " edited");
+  peer.websocket.send(JSON.stringify({ type: "update", update: Buffer.from(update).toString("base64") }));
+  assert.equal((await peer.inbox(value => value.type === "ack" || value.type === "error")).type, "ack");
+  peer.websocket.send(JSON.stringify({ type: "checkpoint" }));
+  await peer.inbox(value => value.type === "checkpoint");
+  const saved = workspaceStore.get("owner-a", "shared-project").files;
+  assert.equal(Object.hasOwn(saved, "__proto__"), true); assert.equal(saved.__proto__, "original edited");
+  assert.equal(saved.constructor, "constructor text");
+  const recovered = createCollaborationService({ filename: collaborationFile, workspaceStore, ownerForRequest: request => request.headers["x-owner"] || null });
+  const server = createServer((request, response) => recovered.handler(request, response).then(handled => { if (!handled) response.writeHead(404).end(); }));
+  server.on("upgrade", (request, socket, head) => { if (!recovered.handleUpgrade(request, socket, head)) socket.destroy(); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { await recovered.close(); await new Promise(resolve => server.close(resolve)); });
+  const restoredPeer = await connect(`http://127.0.0.1:${server.address().port}`, "owner-a", created.value.roomId); t.after(() => restoredPeer.websocket.close());
+  const restoredReady = await restoredPeer.inbox(value => value.type === "ready"), restoredDoc = new Y.Doc();
+  Y.applyUpdate(restoredDoc, Buffer.from(restoredReady.update, "base64"));
+  assert.equal(restoredDoc.getText("file:__proto__").toString(), "original edited");
+  assert.equal(restoredDoc.getText("file:constructor").toString(), "constructor text");
+  restoredDoc.destroy(); doc.destroy();
+});
 
 async function request(base, owner, path, body, method = "POST") {
   const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", "x-owner": owner }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
