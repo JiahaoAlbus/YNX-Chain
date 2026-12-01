@@ -34,22 +34,42 @@ func nativeEVMRecipient(identity string) any {
 	return nativeEVMIdentity(identity)
 }
 
-func nativeTransactionProjection(tx chain.Transaction) map[string]any {
+func nativeTransactionProjection(tx chain.Transaction) nativeTransactionMetadata {
 	_, fromErr := accountaddress.Normalize(tx.From)
 	_, toErr := accountaddress.Normalize(tx.To)
 	return nativeTransactionProjectionWithIdentities(tx, fromErr != nil, tx.To != "" && toErr != nil)
 }
 
-func nativeTransactionProjectionWithIdentities(tx chain.Transaction, fromSystem, toSystem bool) map[string]any {
-	return map[string]any{
-		"type": tx.Type, "from": tx.From, "to": tx.To,
-		"amountYNXT": strconv.FormatInt(tx.Amount, 10), "feeYNXT": strconv.FormatInt(tx.Fee, 10), "nonce": hexQuantity(tx.Nonce),
-		"identityProjection": map[string]any{
-			"version":             nativeIdentityProjectionVersion,
-			"systemAddressScheme": "last-20-bytes-sha256-nul-domain-exact-native-identity",
-			"systemAddressDomain": "YNX_NATIVE_IDENTITY_PROJECTION_V1",
-			"fromSystemIdentity":  fromSystem, "toSystemIdentity": toSystem,
-			"systemAddressesAreDisplayOnly": true,
+type nativeTransactionMetadata struct {
+	Amount             string                 `json:"amountYNXT"`
+	Fee                string                 `json:"feeYNXT"`
+	From               string                 `json:"from"`
+	IdentityProjection nativeIdentityMetadata `json:"identityProjection"`
+	Nonce              string                 `json:"nonce"`
+	To                 string                 `json:"to"`
+	Type               string                 `json:"type"`
+}
+
+type nativeIdentityMetadata struct {
+	FromSystemIdentity            bool   `json:"fromSystemIdentity"`
+	SystemAddressDomain           string `json:"systemAddressDomain"`
+	SystemAddressScheme           string `json:"systemAddressScheme"`
+	SystemAddressesAreDisplayOnly bool   `json:"systemAddressesAreDisplayOnly"`
+	ToSystemIdentity              bool   `json:"toSystemIdentity"`
+	Version                       string `json:"version"`
+}
+
+func nativeTransactionProjectionWithIdentities(tx chain.Transaction, fromSystem, toSystem bool) nativeTransactionMetadata {
+	return nativeTransactionMetadata{
+		Type: tx.Type, From: tx.From, To: tx.To,
+		Amount: strconv.FormatInt(tx.Amount, 10), Fee: strconv.FormatInt(tx.Fee, 10), Nonce: hexQuantity(tx.Nonce),
+		IdentityProjection: nativeIdentityMetadata{
+			FromSystemIdentity:            fromSystem,
+			SystemAddressDomain:           "YNX_NATIVE_IDENTITY_PROJECTION_V1",
+			SystemAddressScheme:           "last-20-bytes-sha256-nul-domain-exact-native-identity",
+			SystemAddressesAreDisplayOnly: true,
+			ToSystemIdentity:              toSystem,
+			Version:                       nativeIdentityProjectionVersion,
 		},
 	}
 }

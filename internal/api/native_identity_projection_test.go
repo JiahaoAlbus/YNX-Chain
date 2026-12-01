@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,8 +30,8 @@ func TestNativeIdentityProjectionPreservesAccountsAndSeparatesSystems(t *testing
 	if projected["from"] != faucet || projected["to"] != address {
 		t.Fatal("transaction identity mapping disagrees")
 	}
-	native := projected["ynxNativeTransaction"].(map[string]any)
-	if native["from"] != "ynx_faucet" || native["to"] != alias || tx.To != alias {
+	native := projected["ynxNativeTransaction"].(nativeTransactionMetadata)
+	if native.From != "ynx_faucet" || native.To != alias || tx.To != alias {
 		t.Fatal("native identity was lost or mutated")
 	}
 	if nativeEVMRecipient("") != nil {
@@ -82,8 +83,8 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 	if !accountaddress.IsCanonical(r["from"].(string)) || r["from"] != nativeEVMIdentity(tx.From) || r["to"] != address {
 		t.Fatal("invalid receipt addresses")
 	}
-	native := r["ynxNativeTransaction"].(map[string]any)
-	if native["from"] != tx.From {
+	native := r["ynxNativeTransaction"].(nativeTransactionMetadata)
+	if native.From != tx.From {
 		t.Fatal("system identity missing")
 	}
 	got, _, err := s.ethereumNativeResult("eth_getTransactionByHash", []any{tx.Hash})
@@ -120,5 +121,16 @@ func TestNativeFaucetReceiptAndFullBlockUseSameIdentityProjection(t *testing.T) 
 	saved, _ := cold.Transaction(tx.Hash)
 	if saved.From != tx.From || saved.To != tx.To {
 		t.Fatal("projection changed persisted identity")
+	}
+}
+
+func TestNativeTransactionMetadataWireEncoding(t *testing.T) {
+	tx := chain.Transaction{Type: "transfer", From: "ynx_<source>", Amount: -2, Fee: 1, Nonce: 16}
+	want := `{"amountYNXT":"-2","feeYNXT":"1","from":"ynx_\u003csource\u003e","identityProjection":{"fromSystemIdentity":true,"systemAddressDomain":"YNX_NATIVE_IDENTITY_PROJECTION_V1","systemAddressScheme":"last-20-bytes-sha256-nul-domain-exact-native-identity","systemAddressesAreDisplayOnly":true,"toSystemIdentity":false,"version":"ynx-native-identity-projection-v1"},"nonce":"0x10","to":"","type":"transfer"}`
+	for _, projected := range []any{nativeTransactionProjection(tx), evmTx(tx)["ynxNativeTransaction"]} {
+		got, err := json.Marshal(projected)
+		if err != nil || string(got) != want {
+			t.Fatalf("metadata bytes = %s (%v), want %s", got, err, want)
+		}
 	}
 }
