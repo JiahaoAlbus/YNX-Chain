@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, variableRequestArguments } from '../src/debug/inspection.ts';
+import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, releaseFailedVariableRequest, variableRequestArguments } from '../src/debug/inspection.ts';
 
 test('switching stack frames and resuming discard late inspection replies', () => {
   const inspection = createDebugInspection();
@@ -12,6 +12,19 @@ test('switching stack frames and resuming discard late inspection replies', () =
   assert.equal(inspection.accept(3), true);
   inspection.track(4); inspection.reset();
   assert.equal(inspection.accept(4), false);
+});
+
+test('failed variable requests release only their own pending reference for retry', () => {
+  const requests = createVariableRequests(), scopes = new Set([77, 88]);
+  requests.track(1, null, 0, 77); requests.track(2, 100, 200); requests.track(3, 200);
+  releaseFailedVariableRequest(1, requests, scopes);
+  assert.deepEqual([...scopes], [88]);
+  releaseFailedVariableRequest(2, requests, scopes);
+  assert.equal(requests.hasPending(100), false);
+  assert.equal(requests.hasPending(200), true);
+  assert.equal(requests.take(2), undefined);
+  requests.track(4, 100, 200);
+  assert.deepEqual(requests.take(4), { reference: 100, offset: 200 });
 });
 
 test('paging is selected from per-variable or scope counts, not adapter initialize response', () => {

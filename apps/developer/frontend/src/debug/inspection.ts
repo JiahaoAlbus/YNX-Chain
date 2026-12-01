@@ -21,6 +21,12 @@ export function createVariableRequests() {
   };
 }
 
+export function releaseFailedVariableRequest(id: unknown, requests: ReturnType<typeof createVariableRequests>, scopePending: Set<number>) {
+  if (typeof id !== 'number') return;
+  const item = requests.take(id);
+  if (item?.reference === null && item.scopeReference !== undefined) scopePending.delete(item.scopeReference);
+}
+
 // DAP advertises paging on the client; the adapter supplies per-reference
 // child counts when that specific scope or variable supports paged retrieval.
 export function hasVariablePagingCounts(value: { namedVariables?: unknown; indexedVariables?: unknown }): boolean {

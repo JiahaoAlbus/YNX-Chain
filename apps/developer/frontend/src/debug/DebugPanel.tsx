@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { boundedReadFetch, runtimeHealth } from "../runtime/client";
 import { createDebugGeneration, debugStartTimedOut } from "./session-generation";
 import { appendDebugLog, debugConfigurationComplete, debugResponseFailure } from "./response";
-import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, variableRequestArguments } from "./inspection";
+import { createDebugInspection, createVariableRequests, hasVariablePagingCounts, releaseFailedVariableRequest, variableRequestArguments } from "./inspection";
 import { createBreakpointSync } from "./breakpoint-sync";
 
 type DapMessage = {
@@ -66,6 +66,7 @@ export function DebugPanel({
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [breakpointReady, setBreakpointReady] = useState(false),
     [breakpointFailed, setBreakpointFailed] = useState(false),
+    [inspectionFailed, setInspectionFailed] = useState(false),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
     [scopeMore, setScopeMore] = useState<Record<number, number>>({}),
@@ -79,7 +80,7 @@ export function DebugPanel({
   currentProject.current = projectId;
   desiredBreakpointFiles.current.set(activePath, [...breakpoints]);
   const breakpointKey = JSON.stringify([activePath, breakpoints]);
-  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
+  const resetInspection = () => { inspection.current.reset(); variableRequests.current.reset(); pagedReferences.current.clear(); scopePending.current.clear(); scopeNames.current.clear(); rootVariableCount.current = 0; setInspectionFailed(false); setScopeMore({}); setVariableChildren({}); setVariableMore({}); setVariableLimited({}); setRootVariablesLimited(false); setExpandedVariables(new Set()); };
   const supported = /\.(c|cpp|cc|cxx|py|rs|go|js|mjs|cjs)$/i.test(activePath),
     python = /\.py$/i.test(activePath),
     rust = /\.rs$/i.test(activePath),
@@ -197,6 +198,11 @@ export function DebugPanel({
     onStoppedLine(frame.line, frame.source?.workspacePath);
     inspection.current.track(request("scopes", { frameId: frame.id }));
   };
+  const refreshPausedState = () => {
+    if (state !== "stopped" || socket.current?.readyState !== WebSocket.OPEN || stopInFlight.current) return;
+    resetInspection(); setFrames([]); setSelectedFrame(undefined); setVariables([]); onStoppedLine();
+    inspection.current.track(request("threads"));
+  };
   const requestVariables = (reference: number, root: boolean, offset = 0) => {
     const id = request("variables", variableRequestArguments(reference, pagedReferences.current.has(reference), offset));
     inspection.current.track(id); variableRequests.current.track(id, root ? null : reference, offset, root ? reference : undefined);
@@ -301,6 +307,12 @@ export function DebugPanel({
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
     if (failure) {
+      if (["threads", "stackTrace", "scopes", "variables"].includes(message.command || "")) {
+        if (message.command === "variables") releaseFailedVariableRequest(message.request_seq, variableRequests.current, scopePending.current);
+        setInspectionFailed(true);
+        setLog((value) => appendDebugLog(value, `${failure}\n`));
+        return;
+      }
       if (message.command === "setBreakpoints" && breakpointSync.current.failRequest(message.request_seq)) {
         setLog((value) => appendDebugLog(value, `${failure}\n`));
         flushBreakpoints();
@@ -529,6 +541,7 @@ export function DebugPanel({
         )}
       </DebugSection>
       <DebugSection title="CALL STACK">
+        {inspectionFailed && <div><small>Some paused-state data could not be loaded. The debug session is still paused.</small><button type="button" disabled={state !== "stopped"} onClick={refreshPausedState}>Refresh paused state</button></div>}
         {frames.length ? (
           frames.map((frame) => (
             <button type="button" key={frame.id} className="debug-row" aria-pressed={selectedFrame === frame.id} disabled={state !== "stopped"} onClick={() => inspectFrame(frame)}>
