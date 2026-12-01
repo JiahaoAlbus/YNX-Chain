@@ -2592,12 +2592,19 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 					compileDelimiters = append(compileDelimiters, ')')
 				case '[':
 					compileDelimiters = append(compileDelimiters, ']')
-				case ')', ']':
+				case '{':
+					compileDelimiters = append(compileDelimiters, '}')
+				case ')', ']', '}':
 					last := len(compileDelimiters) - 1
 					if last < 0 {
 						declarations.unbalancedDelimiter = token
 					} else if expected := compileDelimiters[last]; expected != token {
-						declarations.unbalancedDelimiter = expected
+						// Report a stray closer itself. If it closes an outer
+						// delimiter early, report what should have closed first.
+						declarations.unbalancedDelimiter = token
+						if bytes.IndexByte(compileDelimiters[:last], token) >= 0 {
+							declarations.unbalancedDelimiter = expected
+						}
 					} else {
 						compileDelimiters = compileDelimiters[:last]
 					}
@@ -2744,7 +2751,7 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"abstract contract " + name + " cannot be deployed"}
 	case declarations.unterminatedToken != "":
 		result.Errors = []string{"source has an unterminated Solidity " + declarations.unterminatedToken}
-	case declarations.unbalancedBraces:
+	case declarations.unbalancedBraces || declarations.unbalancedDelimiter == '}':
 		result.Errors = []string{"source has unbalanced Solidity braces"}
 	case declarations.unbalancedDelimiter == ')':
 		result.Errors = []string{"source has unbalanced Solidity parentheses"}

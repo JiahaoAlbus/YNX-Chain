@@ -1836,6 +1836,40 @@ contract Draft {
 			t.Fatalf("valid array syntax returned %+v", result)
 		}
 	})
+	t.Run("code-block-delimiters", func(t *testing.T) {
+		const prefix = "pragma solidity ^0.8.24; "
+		for _, tc := range []struct{ name, fragment, want string }{
+			{"if-condition", "function read() external pure returns (uint256) { if (true { return 1; ) } return 0; }", "braces"},
+			{"array-index", "uint256[2] values; function read() external view returns (uint256) { return values[0 } ];", "square brackets"},
+			{"return-expression", "function read() external pure returns (uint256) { return (1 + 2 } );", "parentheses"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{
+					"name": "Draft", "source": prefix + "contract Draft {" + tc.fragment + "}",
+				}, http.StatusBadRequest, &result)
+				want := "source has unbalanced Solidity " + tc.want
+				if result.OK || result.SourceHash != "" || result.CompilerArtifact != nil ||
+					!reflect.DeepEqual(result.Errors, []string{want}) {
+					t.Fatalf("crossed code block delimiters returned %+v", result)
+				}
+			})
+		}
+		const source = prefix + `contract Draft {
+			uint256[2] values;
+			string private constant Label = "})]";
+			function pick(uint256 x) internal pure returns (uint256) { return x; }
+			function read() external view returns (uint256) {
+				/* ignored ([{ */ return pick({x: (values[0])});
+			}
+		}`
+		var result compileResult
+		doJSON(t, http.MethodPost, server.URL+"/ide/compile", map[string]string{"source": source}, http.StatusOK, &result)
+		if !result.OK || result.Name != "Draft" || len(result.Warnings) != 0 ||
+			result.SourceHash != chain.AnalyzeContractSource("Draft", source).SourceHash {
+			t.Fatalf("valid named arguments returned %+v", result)
+		}
+	})
 	t.Run("declaration-body", func(t *testing.T) {
 		const pragma = "pragma solidity ^0.8.24; "
 		for _, tc := range []struct {
