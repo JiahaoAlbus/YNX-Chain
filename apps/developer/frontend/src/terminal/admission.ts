@@ -50,12 +50,12 @@ function assertTerminalStopReceipt(id: string, receipt: unknown): void {
     !('stopped' in receipt) || receipt.stopped !== id)
     throw new Error('Terminal stop is unconfirmed. The original session identity is retained.');
 }
-export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string, receipt: unknown) => void): Promise<void> {
+export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string, receipt: unknown, revision: number) => void): Promise<void> {
   const receipt = await stop(id); assertTerminalStopReceipt(id, receipt);
   const remote = await load();
   if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
   await sync(remote.revision);
-  forget(id, receipt);
+  forget(id, receipt, remote.revision);
 }
 type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
 type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
@@ -102,7 +102,7 @@ export function pendingRuntimeTerminalStops(storage: RuntimeStopStorage, project
 }
 export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId: string, session: RuntimeStopSession,
   onPending: (sessionId: string, pending: boolean) => void,
-  stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => Promise<void>, onComplete: (session: RuntimeStopSession, receipt: unknown) => void = () => {}): Promise<void> {
+  stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => Promise<void>, onComplete: (session: RuntimeStopSession, receipt: unknown, revision: number) => void = () => {}): Promise<void> {
   const value = runtimeStopIntent(projectId, session), key = runtimeStopKey(value), raw = JSON.stringify(value);
   if (runtimeStopsInFlight.has(key)) throw Error('The original terminal stop is already in progress.');
   runtimeStopsInFlight.add(key);
@@ -111,15 +111,40 @@ export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId
     if (existing !== null && existing !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
     if (existing === null) storage.setItem(key, raw);
     onPending(value.sessionId, true);
-    await stopAndSynchronizeTerminal(value.sessionId, stop, load, sync, (_id, receipt) => {
+    await stopAndSynchronizeTerminal(value.sessionId, stop, load, sync, (_id, receipt, revision) => {
       if (storage.getItem(key) !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
-      onComplete(value, receipt);
+      onComplete(value, receipt, revision);
       storage.removeItem(key); onPending(value.sessionId, false);
     });
   } finally { runtimeStopsInFlight.delete(key); }
 }
 export function retainUnconfirmedTerminalRecovery(): never {
   throw new Error('Terminal stopped and workspace synchronized; input handoff is unconfirmed and the original recovery is retained.');
+}
+type TerminalStopEvidence = { version: 1; projectId: string; sessionId: string; runtimeId: string | null; revision: number; inputSeal: string | null; inputHandoff: 'unknown' };
+export function recordUnconfirmedTerminalStop(storage: RuntimeStopStorage, projectId: string, session: RuntimeStopSession, receipt: unknown, revision: number): void {
+  const original = runtimeStopIntent(projectId, session); assertTerminalStopReceipt(original.sessionId, receipt);
+  if (!Number.isSafeInteger(revision) || revision < 1) throw Error('Terminal synchronization evidence is invalid.');
+  const seal = (receipt as { inputSeal?: unknown }).inputSeal;
+  if (seal !== undefined && (typeof seal !== 'string' || !/^[0-9a-f-]{36}$/.test(seal))) throw Error('Terminal stop evidence contains an invalid input seal.');
+  const value: TerminalStopEvidence = { ...original, revision, inputSeal: seal ?? null, inputHandoff: 'unknown' };
+  const key = `ynx-terminal-stop-evidence:${projectId}:${original.sessionId}:${revision}`, raw = JSON.stringify(value), previous = storage.getItem(key);
+  if (previous !== null && previous !== raw) throw Error('Original terminal stop evidence conflicts; both records are retained.');
+  if (previous === null) storage.setItem(key, raw);
+  if (storage.getItem(key) !== raw) throw Error('Terminal stop evidence could not be retained.');
+}
+export function terminalStopEvidence(storage: RuntimeStopStorage, projectId: string, session: RuntimeStopSession): TerminalStopEvidence[] {
+  const original = runtimeStopIntent(projectId, session), prefix = `ynx-terminal-stop-evidence:${projectId}:${original.sessionId}:`, result: TerminalStopEvidence[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index); if (!key?.startsWith(prefix)) continue;
+    try {
+      const raw = storage.getItem(key); if (raw === null) throw Error('missing');
+      const value = JSON.parse(raw), expected = { ...original, revision: value.revision, inputSeal: value.inputSeal, inputHandoff: 'unknown' };
+      if (!Number.isSafeInteger(value.revision) || value.revision < 1 || (value.inputSeal !== null && (typeof value.inputSeal !== 'string' || !/^[0-9a-f-]{36}$/.test(value.inputSeal))) || key !== `${prefix}${value.revision}` || JSON.stringify(expected) !== raw) throw Error('invalid');
+      result.push(expected as TerminalStopEvidence);
+    } catch { throw Error('Terminal stop evidence is invalid and remains retained.'); }
+  }
+  return result.sort((a, b) => a.revision - b.revision);
 }
 export function forgetSynchronizedTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, key: string, id: string, completed: { current: Set<string> }): void {
   const identity = JSON.stringify([key, id]);

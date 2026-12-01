@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, retainUnconfirmedTerminalRecovery, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, recordUnconfirmedTerminalStop, retainUnconfirmedTerminalRecovery, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalStopEvidence, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from "../src/terminal/input-receipts.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -93,9 +93,29 @@ test('explicit unverified stop synchronizes but retains the original recovery', 
   const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, events = [];
   storage.setItem('ynx-code-terminal:project:local', session.sessionId);
-  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, (id, pending) => events.push([id, pending]), async id => { events.push('stop'); return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; }, async () => ({ revision: 2 }), async () => { events.push('sync'); }, retainUnconfirmedTerminalRecovery), /input handoff is unconfirmed/);
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, (id, pending) => events.push([id, pending]), async id => { events.push('stop'); return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; }, async () => ({ revision: 2 }), async () => { events.push('sync'); }, (original, receipt, revision) => { recordUnconfirmedTerminalStop(storage, 'project', original, receipt, revision); retainUnconfirmedTerminalRecovery(); }), /input handoff is unconfirmed/);
   assert.deepEqual(events, [[session.sessionId, true], 'stop', 'sync']);
   assert.equal(storage.getItem('ynx-code-terminal:project:local'), session.sessionId);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
+  assert.deepEqual(terminalStopEvidence(storage, 'project', session), [{ version: 1, projectId: 'project', sessionId: session.sessionId, runtimeId: null, revision: 2, inputSeal: null, inputHandoff: 'unknown' }]);
+});
+
+test('stop evidence is append-only, scoped and cannot overwrite a conflicting record', () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, receipt = { protocolVersion: 'ynx-code-terminal-v1', stopped: session.sessionId };
+  recordUnconfirmedTerminalStop(storage, 'project', session, receipt, 2); recordUnconfirmedTerminalStop(storage, 'project', session, receipt, 3);
+  assert.deepEqual(terminalStopEvidence(storage, 'project', session).map(value => value.revision), [2, 3]);
+  assert.deepEqual(terminalStopEvidence(storage, 'other', session), []);
+  const key = `ynx-terminal-stop-evidence:project:${session.sessionId}:2`, original = storage.getItem(key);
+  assert.throws(() => recordUnconfirmedTerminalStop(storage, 'project', session, { ...receipt, inputSeal: '10000000-0000-4000-8000-000000000001' }, 2), /conflicts/);
+  assert.equal(storage.getItem(key), original);
+  storage.setItem(key, '{'); assert.throws(() => terminalStopEvidence(storage, 'project', session), /invalid/); assert.equal(storage.getItem(key), '{');
+});
+
+test('failed durable stop evidence leaves the original stop intent intact', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const unavailable = { ...storage, setItem() { throw Error('storage unavailable'); } }, session = { sessionId: '00000000-0000-4000-8000-000000000001' };
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, () => {}, async id => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: id }), async () => ({ revision: 2 }), async () => {}, (original, receipt, revision) => recordUnconfirmedTerminalStop(unavailable, 'project', original, receipt, revision)), /storage unavailable/);
   assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
 });
 

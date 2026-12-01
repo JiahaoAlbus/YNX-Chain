@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button";
 import { RecoveryPanel } from "./RecoveryPanel";
-import { pendingRuntimeTerminalStops, retainUnconfirmedTerminalRecovery, stopRuntimeTerminal } from "../terminal/admission";
+import { pendingRuntimeTerminalStops, recordUnconfirmedTerminalStop, retainUnconfirmedTerminalRecovery, stopRuntimeTerminal, terminalStopEvidence } from "../terminal/admission";
 import { assertRuntimeTerminalStopPrepared } from "../terminal/input-receipts";
 import { prepareRuntimeTerminalStop } from "../terminal/stop-registry";
 import { createContainerLease, inspectSshTarget, loadProjectEnvironment, loadRuntimeProfiles, loadTaskActivities, loadTerminalSessions, loadWorkspace, removeContainerLease, removeSshProfile, saveSshProfile, saveProjectEnvironment, stopTaskActivity, stopTerminalSession, type EnvironmentEntry, type ProjectEnvironment, type RuntimeProfiles, type TaskActivity, type TerminalSession } from "./client";
@@ -237,10 +237,14 @@ function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPen
         onTerminalStopPending(id, pending);
         try { setPendingStops(pendingRuntimeTerminalStops(sessionStorage, projectId)); }
         catch (error) { onTerminalStopPending('unreadable', true); throw error; }
-      }, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, retainRecovery ? retainUnconfirmedTerminalRecovery : onTerminalStopComplete);
+      }, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, retainRecovery ? (original, receipt, revision) => { recordUnconfirmedTerminalStop(localStorage, projectId, original, receipt, revision); retainUnconfirmedTerminalRecovery(); } : onTerminalStopComplete);
       await refresh();
     } catch (value) { setError(value instanceof Error ? value.message : "Terminal could not stop and synchronize."); }
     finally { setBusy(false); }
+  };
+  const evidenceText = (session: RuntimeStop) => {
+    try { const entries = terminalStopEvidence(localStorage, projectId, session); return entries.length ? `Stop and workspace revision ${entries.at(-1)!.revision} recorded; input handoff remains unknown.` : "Synchronization is unconfirmed."; }
+    catch { return "Stop evidence is unreadable and remains retained."; }
   };
   const change = (index: number, value: Partial<EnvironmentEntry>) => setEntries((current) => current.map((entry, item) => (item === index ? ({ ...entry, ...value } as EnvironmentEntry) : entry)));
   const save = async () => {
@@ -344,14 +348,14 @@ function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPen
         ))}
         {pendingStops.filter(item => item.projectId === projectId && !terminals.some(terminal => terminal.projectId === projectId && terminal.sessionId === item.sessionId)).map(item => (
           <div className="runtime-row" key={`pending-${item.sessionId}`}>
-            <span><b>Recovery pending</b><small>Original terminal {item.sessionId.slice(0, 8)} · synchronization is unconfirmed.</small></span>
+            <span><b>Recovery pending</b><small>Original terminal {item.sessionId.slice(0, 8)} · {evidenceText(item)}</small></span>
             <Button variant="ghost" disabled={busy} onClick={() => void stopTerminal(item)}>Retry Stop</Button>
             <Button variant="ghost" disabled={busy} title="Stop the process and retain unconfirmed input recovery" onClick={() => void stopTerminal(item, true)}>Stop · retain recovery</Button>
           </div>
         ))}
         {knownTerminals.filter(item => !terminals.some(terminal => terminal.projectId === projectId && terminal.sessionId === item.sessionId) && !pendingStops.some(pending => pending.projectId === projectId && pending.sessionId === item.sessionId)).map(item => (
           <div className="runtime-row" key={`known-${item.runtimeId || 'local'}-${item.sessionId}`}>
-            <span><b>Original terminal unconfirmed</b><small>Session {item.sessionId.slice(0, 8)} · verify Stop and synchronization.</small></span>
+            <span><b>Original terminal unconfirmed</b><small>Session {item.sessionId.slice(0, 8)} · {evidenceText(item)}</small></span>
             <Button variant="ghost" disabled={busy} onClick={() => void stopTerminal(item)}>Verify Stop</Button>
             <Button variant="ghost" disabled={busy} title="Stop the process and retain unconfirmed input recovery" onClick={() => void stopTerminal(item, true)}>Stop · retain recovery</Button>
           </div>
