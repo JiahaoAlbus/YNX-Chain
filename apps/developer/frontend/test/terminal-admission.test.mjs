@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
@@ -67,6 +67,15 @@ test('a malformed runtime stop record is retained and blocks inventory recovery'
   assert.throws(() => pendingRuntimeTerminalStops(storage, 'project'), /invalid/);
   assert.equal(values.get(key), '{');
   assert.deepEqual(pendingRuntimeTerminalStops(storage, 'other-project'), []);
+});
+
+test('pending or wrong-project stop state blocks workspace admission after an async lookup', async () => {
+  const lookup = deferred(), state = { projectId: 'project', ids: new Set() }; let writes = 0;
+  const admission = (async () => { const remote = await lookup.promise; if (!remote && !runtimeStopProtectionActive('project', state)) writes++; })();
+  state.ids.add('original-session'); lookup.resolve(null); await admission;
+  assert.equal(writes, 0); assert.equal(runtimeStopProtectionActive('project', state), true);
+  state.ids.clear(); assert.equal(runtimeStopProtectionActive('project', state), false);
+  assert.equal(runtimeStopProtectionActive('other-project', state), true);
 });
 
 test('two local callers cannot dispatch the same original terminal stop concurrently', async () => {

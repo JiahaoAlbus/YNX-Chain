@@ -60,6 +60,9 @@ export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) 
 type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
 type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 type RuntimeStopIntent = { version: 1; projectId: string; sessionId: string; runtimeId: string | null };
+export function runtimeStopProtectionActive(projectId: string, state: { projectId: string; ids: Set<string> }): boolean {
+  return state.projectId !== projectId || state.ids.size > 0;
+}
 function runtimeStopIntent(projectId: string, session: RuntimeStopSession): RuntimeStopIntent {
   if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId) || !/^[0-9a-f-]{36}$/.test(session.sessionId) ||
       (session.runtimeId != null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(session.runtimeId))) throw Error('Terminal recovery identity is invalid.');

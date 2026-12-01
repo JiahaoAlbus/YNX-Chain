@@ -1,5 +1,5 @@
 import { readOpenedFiles } from "../explorer/openFiles";
-import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopRuntimeTerminal, stopSelectedTerminals } from "../terminal/admission";
+import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopRuntimeTerminal, stopSelectedTerminals } from "../terminal/admission";
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
@@ -229,7 +229,7 @@ export function Workbench() {
     const pending = pendingEditorContent.current.projectId === project.id && pendingEditorContent.current.files.size > 0;
     if (terminalCommitMatches(workspaceBaselineCommit, project.id, project.remoteRevision, workspaceKey, pending)) {
       lastSynced.current = workspaceBaselineCommit.baselineKey;
-      if (workspaceBaselineCommit.terminal) { setTerminalSyncBlocked(false); setRuntime("Terminal synchronized · local edits retained"); }
+      if (workspaceBaselineCommit.terminal) { setTerminalSyncBlocked(false); setWorkspaceAdmitted(true); setRuntime("Terminal synchronized · local edits retained"); }
       workspaceBaselineCommit.resolve?.();
     } else if (workspaceBaselineCommit.terminal && workspaceBaselineCommit.projectId === project.id) {
       setRuntime("Workspace changed during synchronization · local edits retained; retry synchronization");
@@ -340,6 +340,9 @@ export function Workbench() {
             return currentKey === remoteKey ? { ...current, remoteRevision: remote.revision } : current;
           });
         } else {
+          if (runtimeStopProtectionActive(project.id, runtimeStopPending.current)) {
+            setRuntime("Terminal recovery pending · local edits retained"); setConnectionBusy(false); setHydrated(true); return;
+          }
           const saved = await saveWorkspace(project.id, 0, workspace);
           if (cancelled) return;
           lastSynced.current = workspaceKey;
@@ -372,7 +375,7 @@ export function Workbench() {
   useEffect(() => {
     if (!hydrated || nativeReadOnly || terminalActive || terminalSyncBlocked || runtimeStopBlocked || packageBusy || collaborationSession || !editorPreferences.autoSave || workspaceKey === lastSynced.current) return;
     const timer = setTimeout(() => {
-      if (runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) return;
+      if (runtimeStopProtectionActive(project.id, runtimeStopPending.current)) return;
       const expected = project.remoteRevision;
       void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveWorkspace(project.id, expected, workspace),
         (saved) => {
@@ -472,7 +475,7 @@ export function Workbench() {
     try { await saveProject(project); }
     catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
     if (hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
-    if (terminalSyncBlocked || runtimeStopBlocked || runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) return { saved: false, localSaved: true, remoteSaved: false };
+    if (terminalSyncBlocked || runtimeStopBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current)) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(new Set());
     if (hydrated && !terminalActive && !packageBusy && !collaborationSession && workspaceKey !== lastSynced.current) {
       try {
@@ -758,7 +761,7 @@ export function Workbench() {
   const installDependency = async () => {
     const valid = packageEcosystem === "npm" ? exactPackageSpec.test(packageSpec) && packageManifestReview.valid : exactPythonPackageSpec.test(packageSpec);
     if (!selectedRuntime || selectedRuntime.startsWith("ssh-") || !valid || collaborationReadOnly) return;
-    if (runtimeStopBlocked || runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) { setOutput(current => `${current}\nResolve the original terminal stop before installing packages.\n`); return; }
+    if (runtimeStopBlocked || runtimeStopProtectionActive(project.id, runtimeStopPending.current)) { setOutput(current => `${current}\nResolve the original terminal stop before installing packages.\n`); return; }
     setPackageReview(false);
     setPackageBusy(true);
     packageSequence.current = true;
@@ -1252,7 +1255,7 @@ export function Workbench() {
             <span className="spacer" />
             {bottom === "task" && <button onClick={() => setOutput("YNX Code task output\n")}>Clear</button>}
           </div>
-          <div className="bottom-body">{bottom === "task" ? <TerminalPanel output={output} running={running} /> : bottom === "terminal" ? (workspaceAdmitted && !packageBusy ? <InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} onWorkspaceSync={refreshTerminalWorkspace} onActive={setTerminalActive} completedSession={terminalCompletedSession} /> : <div className="empty-state">{packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>) : problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>}</div>
+          <div className="bottom-body">{bottom === "task" ? <TerminalPanel output={output} running={running} /> : bottom === "terminal" ? (workspaceAdmitted && !packageBusy && !runtimeStopBlocked ? <InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} onWorkspaceSync={refreshTerminalWorkspace} onActive={setTerminalActive} completedSession={terminalCompletedSession} /> : <div className="empty-state">{runtimeStopBlocked ? "Resolve the original terminal recovery in Remote Explorer before opening a terminal." : packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>) : problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>}</div>
         </section>
         <footer className="statusbar">
           <span>
