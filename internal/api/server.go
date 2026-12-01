@@ -2596,17 +2596,28 @@ type evmLogResponse struct {
 
 func evmLogs(logs []chain.EVMLog) []evmLogResponse {
 	out := make([]evmLogResponse, len(logs))
+	var previousBlockNumber uint64
+	var blockNumber string
 	for i, log := range logs {
+		if i == 0 || log.BlockNumber != previousBlockNumber {
+			previousBlockNumber = log.BlockNumber
+			blockNumber = hexQuantity(log.BlockNumber)
+		}
+		logIndex := hexQuantity(log.LogIndex)
+		transactionIndex := logIndex
+		if log.TransactionIndex != log.LogIndex {
+			transactionIndex = hexQuantity(log.TransactionIndex)
+		}
 		out[i] = evmLogResponse{
 			Address:          log.Address,
 			BlockHash:        log.BlockHash,
-			BlockNumber:      hexQuantity(log.BlockNumber),
+			BlockNumber:      blockNumber,
 			Data:             log.Data,
-			LogIndex:         hexQuantity(log.LogIndex),
+			LogIndex:         logIndex,
 			Removed:          log.Removed,
 			Topics:           log.Topics,
 			TransactionHash:  log.TransactionHash,
-			TransactionIndex: hexQuantity(log.TransactionIndex),
+			TransactionIndex: transactionIndex,
 		}
 	}
 	return out
