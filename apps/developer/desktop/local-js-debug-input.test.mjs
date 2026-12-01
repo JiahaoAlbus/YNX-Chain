@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,acknowledgeJsDebugResult,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,acknowledgeJsDebugResult,confirmJsDebugResultReceipt,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -110,6 +110,13 @@ test('a stalled result acknowledgement remains unconfirmed after timeout and lat
  const outcome=await Promise.race([original,new Promise(resolve=>setTimeout(()=>resolve('still-pending'),100))]);
  try{assert.notEqual(outcome,'still-pending');assert.match(outcome.message,/receipt.*unconfirmed/i);assert.equal(entry.resultReceiptPending,true);release();await new Promise(resolve=>setImmediate(resolve));assert.equal(entry.resultReceiptPending,true);}
  finally{release?.();stream.destroy();}
+});
+test('negotiated result receipt remains pending until the matching guardian confirms it',async()=>{
+ let frame;const stream=new Writable({write(chunk,_encoding,callback){frame=chunk.toString();callback();}}),entry={id:'original',resultReceiptConfirmation:true};
+ await acknowledgeJsDebugResult(entry,stream);assert.deepEqual(JSON.parse(frame),{kind:'result-received',launchId:'original'});assert.equal(entry.resultReceiptPending,true);
+ assert.throws(()=>confirmJsDebugResultReceipt(entry,'different'),/confirmation is invalid/);assert.equal(entry.resultReceiptPending,true);
+ confirmJsDebugResultReceipt(entry,'original');assert.equal(entry.resultReceiptPending,false);assert.equal(entry.resultReceiptConfirmed,true);
+ assert.throws(()=>confirmJsDebugResultReceipt(entry,'original'),/confirmation is invalid/);stream.destroy();
 });
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;

@@ -42,7 +42,12 @@ export async function acknowledgeJsDebugResult(entry,socket,timeoutMs=5000) {
       socket.write(JSON.stringify({kind:'result-received',launchId:entry.id})+'\n',error=>error?reject(error):resolve());
     }),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original JavaScript result receipt is unconfirmed')),timeoutMs);})]);
   } finally {clearTimeout(timer);}
-  entry.resultReceiptPending=false;
+  entry.resultReceiptSent=true;
+  if(!entry.resultReceiptConfirmation)entry.resultReceiptPending=false;
+}
+export function confirmJsDebugResultReceipt(entry,launchId) {
+  if(!entry.resultReceiptConfirmation||!entry.resultReceiptPending||!entry.resultReceiptSent||entry.resultReceiptConfirmed||launchId!==entry.id)throw Error('Original JavaScript result receipt confirmation is invalid');
+  clearTimeout(entry.resultReceiptTimer);entry.resultReceiptConfirmed=true;entry.resultReceiptPending=false;
 }
 // Shutdown must observe requests already in flight. A timeout
 // is unconfirmed cleanup, not evidence that the operation stopped.
@@ -241,7 +246,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   async function retire(entry) {
     if(entry.stopping)return entry.stopping;
     entry.stopping=(async()=>{
-      clearTimeout(entry.timer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):undefined;
+      clearTimeout(entry.timer);clearTimeout(entry.resultReceiptTimer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):entry.resultReceiptPending?Error('Original JavaScript result receipt remains unconfirmed'):undefined;
       if(entry.child && !entry.closed) {
         try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=failure?new AggregateError([failure,error],'JavaScript process cleanup is unverified',{cause:failure}):error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');
@@ -272,12 +277,13 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.op==='guard'){
             entry=launches.get(message.launchId);if(!entry||entry.phase!=='running'||entry.guard||entry.child?.pid!==message.pid)throw Error('JavaScript guardian binding was refused');entry.guard=socket;guard=true;
             if(message.resultReceiptVersion!==undefined&&message.resultReceiptVersion!==1)throw Error('Unsupported JavaScript result receipt');entry.resultReceipt=message.resultReceiptVersion===1;
+            if(message.resultReceiptConfirmationVersion!==undefined&&(!entry.resultReceipt||message.resultReceiptConfirmationVersion!==1))throw Error('Unsupported JavaScript result receipt confirmation');entry.resultReceiptConfirmation=message.resultReceiptConfirmationVersion===1;
             let outputFence;
             if(message.outputFenceVersion===1&&entry.consoleMode==='internalConsole'){
               outputFence=randomBytes(32).toString('hex');entry.outputFlow=createJsDebugOutputFlow(entry,entry.launchSocket);
               entry.outputFence=createJsDebugOutputFence(outputFence,(stream,bytes)=>entry.outputFlow.write(stream,bytes),()=>{if(entry.targetExit&&!entry.resultReceiptPending){entry.outputFlow.releaseAfterFence();void retire(entry).catch(warn);}});
             }
-            reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{}),...(entry.resultReceipt?{resultReceiptVersion:1}:{})});return;
+            reply({kind:'target',args:entry.targetArgs,cwd:entry.targetCwd,env:entry.targetEnv,executable:entry.noDebug?node:alias,...(outputFence?{outputFence}:{}),...(entry.resultReceipt?{resultReceiptVersion:1}:{}),...(entry.resultReceiptConfirmation?{resultReceiptConfirmationVersion:1}:{})});return;
           }
           if(message.op==='observe'){const selected=launches.get(message.launchId);if(!selected||selected.stopping||!selected.noDebug||selected.consoleMode!=='integratedTerminal'||selected.observers?.size)throw Error('JavaScript launch observation was refused');selected.observers ||= new Set();selected.observers.add(socket);socket.once('close',()=>selected.observers.delete(socket));reply({kind:'observing'});return;}
           if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
@@ -341,14 +347,18 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         }
         if(!entry||entry.phase!=='running')throw Error('JavaScript target is not active');
         if(guard){
+          if(message.op==='result-receipt-confirmed'){
+            confirmJsDebugResultReceipt(entry,message.launchId);
+            if(!entry.outputFence||entry.outputFence.complete()||entry.targetExit?.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
+          }
           if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
           if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
           entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
           // This receipt confirms only that this live supervisor accepted the
           // original result; it is not a durable completion record.
-          if(entry.resultReceipt)await acknowledgeJsDebugResult(entry,socket);
+          if(entry.resultReceipt){await acknowledgeJsDebugResult(entry,socket);if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>socket.destroy(),5000);entry.resultReceiptTimer.unref?.();}}
           if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
-          if(!entry.outputFence||entry.outputFence.complete()||message.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
+          if(!entry.resultReceiptPending&&(!entry.outputFence||entry.outputFence.complete()||message.error)){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
         }
         if(message.op==='stop'){await retire(entry);return;}
         if(message.op==='input'){
