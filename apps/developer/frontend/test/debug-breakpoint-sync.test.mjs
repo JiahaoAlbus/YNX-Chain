@@ -18,3 +18,26 @@ test('serializes each file and waits for its latest breakpoints before configura
   assert.equal(sync.finishRequest(13), true); assert.equal(sync.changed('a.py', [5]), true);
   sync.reset(); assert.equal(sync.changed('a.py', [3]), true); assert.equal(sync.initialize(), true);
 });
+
+test('rejected breakpoint updates block configuration until changed or explicitly retried', () => {
+  const sync = createBreakpointSync();
+  sync.initialize(); sync.markInitial(); sync.markSent('a.py', [2], 1);
+  assert.equal(sync.failRequest(1), true);
+  assert.equal(sync.hasFailures(), true);
+  assert.equal(sync.changed('a.py', [2]), false);
+  assert.equal(sync.claimConfiguration(), false);
+  sync.retryFailures();
+  assert.equal(sync.changed('a.py', [2]), true);
+  sync.markSent('a.py', [2], 2);
+  assert.equal(sync.finishRequest(2), true);
+  assert.equal(sync.claimConfiguration(), true);
+  sync.markSent('a.py', [3], 3); sync.failRequest(3);
+  assert.equal(sync.changed('a.py', [4]), true);
+  sync.markSent('a.py', [4], 4);
+  assert.equal(sync.hasFailures(), false);
+  assert.equal(sync.finishRequest(3), false);
+  assert.equal(sync.finishRequest(4), true);
+  sync.markSent('a.py', [5], 5); sync.failRequest(5);
+  assert.equal(sync.changed('a.py', [4]), true, 'a rejected update makes even the last acknowledged state uncertain');
+  sync.retryFailures(); assert.equal(sync.changed('a.py', [4]), true);
+});

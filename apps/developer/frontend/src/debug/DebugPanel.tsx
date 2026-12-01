@@ -65,6 +65,7 @@ export function DebugPanel({
     [frames, setFrames] = useState<Frame[]>([]),
     [selectedFrame, setSelectedFrame] = useState<number | undefined>(undefined),
     [breakpointReady, setBreakpointReady] = useState(false),
+    [breakpointFailed, setBreakpointFailed] = useState(false),
     [variables, setVariables] = useState<Variable[]>([]),
     [rootVariablesLimited, setRootVariablesLimited] = useState(false),
     [scopeMore, setScopeMore] = useState<Record<number, number>>({}),
@@ -107,7 +108,7 @@ export function DebugPanel({
   }, [state]);
   useEffect(() => {
     if (!breakpointReady || !["connecting", "running", "stopped"].includes(state) || socket.current?.readyState !== WebSocket.OPEN || stopInFlight.current) return;
-    for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+    flushBreakpoints();
   }, [breakpointReady, breakpointKey, state]);
   useEffect(() => {
     if (state !== "connecting") return;
@@ -131,13 +132,17 @@ export function DebugPanel({
     const id = request("setBreakpoints", { source: { path }, breakpoints: lines.map(line => ({ line })) });
     breakpointSync.current.markSent(path, lines, id); return id;
   };
+  const flushBreakpoints = () => {
+    for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+    setBreakpointFailed(breakpointSync.current.hasFailures());
+  };
   const start = async () => {
     if (!supported || (containerRequired && !runtimeId)) return;
     const current = generation.current.begin();
     socket.current?.close();
     socket.current = null;
     stopInFlight.current = false;
-    breakpointSync.current.reset(); setBreakpointReady(false);
+    breakpointSync.current.reset(); setBreakpointReady(false); setBreakpointFailed(false);
     desiredBreakpointFiles.current = new Map([[activePath, [...breakpoints]]]);
     thread.current = undefined;
     resetInspection(); setSelectedFrame(undefined);
@@ -296,6 +301,11 @@ export function DebugPanel({
     if (message.type === "response" && ["threads", "stackTrace", "scopes", "variables"].includes(message.command || "") && !inspection.current.accept(message.request_seq)) return;
     const failure = debugResponseFailure(message);
     if (failure) {
+      if (message.command === "setBreakpoints" && breakpointSync.current.failRequest(message.request_seq)) {
+        setLog((value) => appendDebugLog(value, `${failure}\n`));
+        flushBreakpoints();
+        return;
+      }
       setState("error");
       setLog((value) => appendDebugLog(value, `${failure}\n`));
       return;
@@ -311,7 +321,7 @@ export function DebugPanel({
     if (message.type === "event" && message.event === "initialized") {
       if (!breakpointSync.current.initialize()) return;
       sendBreakpoints(activePath, desiredBreakpointFiles.current.get(activePath) || []);
-      for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+      flushBreakpoints();
       breakpointSync.current.markInitial();
       setBreakpointReady(true);
       return;
@@ -321,7 +331,7 @@ export function DebugPanel({
       message.command === "setBreakpoints" &&
       message.success && breakpointSync.current.finishRequest(message.request_seq)
     ) {
-      for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+      flushBreakpoints();
       if (breakpointSync.current.claimConfiguration()) request("configurationDone");
       return;
     }
@@ -441,6 +451,7 @@ export function DebugPanel({
         <span className={`debug-state ${state}`}>{state}</span>
       </header>
       <div className="debug-controls">
+        {breakpointFailed && <button type="button" disabled={!breakpointReady || !["connecting", "running", "stopped"].includes(state) || stopInFlight.current} onClick={() => { if (socket.current?.readyState !== WebSocket.OPEN) return; breakpointSync.current.retryFailures(); flushBreakpoints(); }} title="Retry rejected breakpoint updates">Retry breakpoints</button>}
         <button type="button" onClick={() => void checkRecovery()} title="Check original debug recovery">Check recovery</button>
         {recoverySession && <button type="button" disabled={recoveryBusy} onClick={() => void stopOriginal()} title="Stop the recorded original debug session">{recoveryBusy ? "Stopping original…" : "Stop original session"}</button>}
         <button
