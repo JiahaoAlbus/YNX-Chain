@@ -31,7 +31,7 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   await chmod(compiler, 0o755);
   await writeFile(
     adapter,
-    `#!/usr/bin/env node\nprocess.stderr.write('synthetic adapter diagnostic\\n');let b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:q.command==='scopes'?{scopes:[{name:'Locals',variablesReference:42,namedVariables:250}]}:q.command==='variables'?{variables:Array.from({length:Math.min(q.arguments.count||250,250-(q.arguments.start||0))},(_,i)=>({name:'v'+(i+(q.arguments.start||0)),value:String(i+(q.arguments.start||0)),variablesReference:0}))}:{receivedPath:q.arguments?.source?.path}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
+    `#!/usr/bin/env node\nprocess.stderr.write('synthetic adapter diagnostic\\n');let b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:q.command==='scopes'?{scopes:[{name:'Locals',variablesReference:42,namedVariables:250}]}:q.command==='variables'?{variables:Array.from({length:Math.min(q.arguments.count||250,250-(q.arguments.start||0))},(_,i)=>({name:'v'+(i+(q.arguments.start||0)),value:String(i+(q.arguments.start||0)),variablesReference:0}))}:{receivedPath:q.arguments?.source?.path,receivedBreakpoints:q.arguments?.breakpoints}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
   );
   await chmod(adapter, 0o755);
   const store = createWorkspaceStore({
@@ -137,6 +137,19 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
       .receivedPath,
     "/workspace/src/main.c",
   );
+  const sendBreakpoints = (seq, breakpoints) => websocket.send(JSON.stringify({ type: "dap", message: { seq, type: "request", command: "setBreakpoints", arguments: { source: { path: "src/main.c" }, breakpoints } } }));
+  sendBreakpoints(40, [{ line: 3 }, { line: 10000 }, { line: 12000 }]);
+  await waitFor(() => response(messages, 40));
+  assert.equal(response(messages, 40).success, true);
+  assert.deepEqual(response(messages, 40).body.receivedBreakpoints.map(value => value.line), [3, 10000, 12000]);
+  for (const [seq, values] of [[41, [{ line: 3 }, { line: 0 }, { line: 4 }]], [42, Array.from({ length: 257 }, (_, i) => ({ line: i + 1 }))], [43, "not-an-array"]]) {
+    sendBreakpoints(seq, values);
+    await waitFor(() => response(messages, seq));
+    assert.equal(response(messages, seq).success, false);
+  }
+  websocket.send(JSON.stringify({ type: "dap", message: { seq: 44, type: "request", command: "threads" } }));
+  await waitFor(() => response(messages, 44));
+  for (const seq of [41, 42, 43]) assert.equal(messages.filter(value => value.type === "dap" && value.message.request_seq === seq).length, 1);
   websocket.send(JSON.stringify({ type: "dap", message: { seq: 4, type: "request", command: "stackTrace", arguments: { threadId: 1 } } }));
   await waitFor(() => messages.some(value => value.type === "dap" && value.message.request_seq === 4));
   const frames = messages.find(value => value.type === "dap" && value.message.request_seq === 4).message.body.stackFrames;
