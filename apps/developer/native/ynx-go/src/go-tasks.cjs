@@ -257,12 +257,17 @@ function createGoTasks(api,context,environment,t=text=>text) {
    return ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key])).join(':');
   } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'),{cause:error});}
  }
- async function tasks(binding,config,runId=randomUUID(),prepare=true,needsOutput=true) {
+ async function tasks(binding,config,runId=randomUUID(),prepare=true,needsOutput=true,localExecution=false) {
   const toolchain=await verifyToolchain(config.toolchain,environment),cwd=await targetDirectory(binding,config.target);
   const dirs=await cacheDirectories(binding,prepare);
   const output=path.join(dirs.build,'program-'+runId);
   if(needsOutput)try {await fs.lstat(output);throw Error(t('The Go output already exists. Existing content was preserved.'));}catch(error){if(error.code!=='ENOENT')throw error;}
   const env={GOROOT:toolchain.root,GOPROXY:'off',GOSUMDB:'off',GOTOOLCHAIN:'local',GOENV:'off',GOWORK:'off',GOFLAGS:'',GOPATH:dirs.gopath,GOMODCACHE:dirs.modules,GOCACHE:dirs.cache,TMPDIR:dirs.tmp,CGO_ENABLED:'0',GO111MODULE:config.mode==='module'?'on':'off'};
+  if(localExecution) {
+   const os={darwin:'darwin',linux:'linux',win32:'windows'}[process.platform],arch={x64:'amd64',arm64:'arm64'}[process.arch];
+   if(!os || !arch)throw Error(t('The current platform is not supported for local Go execution.'));
+   env.GOOS=os;env.GOARCH=arch;
+  }
   const definition=stage=>({type:'ynx-go',stage,runId,target:config.target});
   const build=new api.Task(definition('build'),binding.folder,t('Build Go package'),'YNX Go',new api.ProcessExecution(toolchain.executable,['build',...(config.mode==='module'?['-mod=readonly']:[]),'-o',output,'.'],{cwd,env}),['$ynx-go-compile']);
   // runId must stay unique for cancellation/event ownership. Dedicated panels
@@ -328,7 +333,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(!config){config=await configure(operation,binding);if(!config)return;}
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const configuredMode=config.mode;
-   const prepared=await tasks(binding,config,randomUUID(),true,kind!=='test');
+   const prepared=await tasks(binding,config,randomUUID(),true,kind!=='test',kind==='run'||kind==='test');
    operation.runId=prepared.build.definition.runId;
    if(operation.cancelled)return {cancelled:true};
    const documents=new Set([...(api.workspace.textDocuments||[]),operation.document]);

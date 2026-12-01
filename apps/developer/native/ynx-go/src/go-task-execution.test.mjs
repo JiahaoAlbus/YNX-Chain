@@ -1779,3 +1779,19 @@ test('first Go run saves an open module manifest and runs the real compiled prog
   const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.match(output,/original-module-run/);assert.equal(saves,1);assert.equal(f.saved.mode,'module');assert.deepEqual(f.executions,['build','run']);assert.equal(f.submitted[0].execution.options.env.GO111MODULE,'on');assert.deepEqual(Array.from(f.submitted[0].execution.args.slice(0,2)),['build','-mod=readonly']);
  }finally{await f.close();}
 });
+
+test('local Go run ignores inherited cross-compilation target and executes on the host',{skip:!process.env.YNX_TEST_REAL_GO_ROOT||process.platform!=='darwin',timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';const oldOS=process.env.GOOS,oldArch=process.env.GOARCH;
+ try{
+  process.env.GOOS='linux';process.env.GOARCH='amd64';await writeFile(f.document.uri.fsPath,'package main\nimport "fmt"\nfunc main() { fmt.Print("host-go-run") }\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.match(output,/host-go-run/);assert.deepEqual(f.executions,['build','run']);assert.equal(f.submitted[0].execution.options.env.GOOS,'darwin');assert.equal(f.submitted[0].execution.options.env.GOARCH,process.arch==='x64'?'amd64':process.arch);
+ }finally{if(oldOS===undefined)delete process.env.GOOS;else process.env.GOOS=oldOS;if(oldArch===undefined)delete process.env.GOARCH;else process.env.GOARCH=oldArch;await f.close();}
+});
+
+test('local Go tests use the host target while standalone build keeps its existing target behavior',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.test();const env=f.submitted[0].execution.options.env;assert.equal(env.GOOS,{darwin:'darwin',linux:'linux',win32:'windows'}[process.platform]);assert.equal(env.GOARCH,{x64:'amd64',arm64:'arm64'}[process.arch]);
+  await f.workflow.build();const build=f.submitted.at(-1).execution.options.env;assert.equal(Object.hasOwn(build,'GOOS'),false);assert.equal(Object.hasOwn(build,'GOARCH'),false);
+ }finally{await f.close();}
+});
