@@ -18,9 +18,12 @@ export function debugFailureMessage(error, fallback = 'Debug session failed; ori
 // session's failure handler attached for the entire lifetime of its stdin.
 export function observeDebugAdapterInput(input, fail) { input.on('error', fail); }
 export function observeDebugAdapterOutput(stream, decode, fail) {
-  stream.on('data', chunk => { try { decode(chunk); } catch (error) { fail(error); } });
-  stream.once('end', () => { try { decode.finish(); } catch (error) { fail(error); } });
-  stream.on('error', fail);
+  let ended = false, failed = false;
+  const report = error => { if (!failed) { failed = true; fail(error); } };
+  stream.on('data', chunk => { if (!failed) try { decode(chunk); } catch (error) { report(error); } });
+  stream.once('end', () => { ended = true; if (!failed) try { decode.finish(); } catch (error) { report(error); } });
+  stream.on('error', report);
+  stream.once('close', () => { if (!ended) report(Error('Debug adapter output closed before end of stream.')); });
 }
 export function forwardDebugAdapterStderr(stream, send, fail = () => {}) {
   stream.setEncoding('utf8');

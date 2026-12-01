@@ -69,6 +69,26 @@ test('adapter output stream reports truncation and its original read failure', a
  const closed = new Promise(resolve => broken.once('close', resolve)); broken.destroy(original); await closed;
  assert.equal(observed[0], original);
 });
+test('adapter output closed without end reports an unconfirmed stream', async () => {
+ const stream = new PassThrough(), failures = [];
+ supervisor.observeDebugAdapterOutput(stream, dapDecoder(() => {}), error => failures.push(error));
+ const closed = new Promise(resolve => stream.once('close', resolve));
+ stream.write('Content-Length: 8\r\n\r\n{}'); stream.destroy(); await closed;
+ assert.equal(failures.length, 1); assert.match(failures[0].message, /closed.*before.*end/i);
+});
+test('normal adapter subprocess output ends and closes without a false error', async () => {
+ const child = spawn('/usr/bin/printf', ['Content-Length: 2\r\n\r\n{}'], { stdio: ['ignore', 'pipe', 'ignore'] });
+ const failures = [], messages = [];
+ supervisor.observeDebugAdapterOutput(child.stdout, dapDecoder(message => messages.push(message)), error => failures.push(error));
+ const [code, signal] = await once(child, 'close');
+ assert.equal(code, 0); assert.equal(signal, null); assert.deepEqual(messages, [{}]); assert.deepEqual(failures, []);
+});
+test('adapter output never publishes later data after the original stream failure', async () => {
+ const stream = new PassThrough(), failures = [], messages = [], original = Error('read failed');
+ supervisor.observeDebugAdapterOutput(stream, dapDecoder(message => messages.push(message)), error => failures.push(error));
+ const ended = new Promise(resolve => stream.once('end', resolve)); stream.emit('error', original); stream.end('Content-Length: 2\r\n\r\n{}'); await ended;
+ assert.deepEqual(failures, [original]); assert.deepEqual(messages, []);
+});
 test('an adapter output failure during explicit stop takes precedence over stop success', async () => {
  let release, failed = false, closed = false; const messages = [];
  const stop = new Promise(resolve => { release = resolve; });
