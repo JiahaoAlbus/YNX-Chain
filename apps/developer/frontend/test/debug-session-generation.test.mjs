@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDebugGeneration } from '../src/debug/session-generation.ts';
+import { debugResponseFailure } from '../src/debug/response.ts';
 
 test('a delayed debug start or event cannot act after project change or a newer session', async () => {
   const generation = createDebugGeneration();
@@ -16,4 +17,11 @@ test('a delayed debug start or event cannot act after project change or a newer 
   assert.equal(current(), true);
   generation.invalidate();
   assert.equal(current(), false);
+});
+
+test('failed adapter responses expose the failed command and original reason', () => {
+  assert.equal(debugResponseFailure({ type: 'response', command: 'launch', success: false, message: 'debuggee unavailable' }), 'Debug launch failed: debuggee unavailable');
+  assert.equal(debugResponseFailure({ type: 'response', command: 'setBreakpoints', success: false }), 'Debug setBreakpoints failed.');
+  assert.equal(debugResponseFailure({ type: 'response', command: 'initialize', success: true }), undefined);
+  assert.equal(debugResponseFailure({ type: 'event', command: 'launch', success: false }), undefined);
 });

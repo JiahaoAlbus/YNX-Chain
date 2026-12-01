@@ -2,6 +2,7 @@ import { Bug, CircleStop, Play, StepForward, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeHealth } from "../runtime/client";
 import { createDebugGeneration } from "./session-generation";
+import { debugResponseFailure } from "./response";
 
 type DapMessage = {
   seq?: number;
@@ -10,6 +11,7 @@ type DapMessage = {
   event?: string;
   request_seq?: number;
   success?: boolean;
+  message?: string;
   body?: any;
 };
 type Frame = {
@@ -157,6 +159,12 @@ export function DebugPanel({
     }
     if (envelope.type !== "dap") return;
     const message: DapMessage = envelope.message;
+    const failure = debugResponseFailure(message);
+    if (failure) {
+      setState("error");
+      setLog((value) => `${value}${failure}\n`);
+      return;
+    }
     if (
       message.type === "response" &&
       message.command === "initialize" &&
@@ -282,7 +290,8 @@ export function DebugPanel({
             (containerRequired && !runtimeId) ||
             state === "connecting" ||
             state === "running" ||
-            state === "stopped"
+            state === "stopped" ||
+            (state === "error" && socket.current?.readyState === WebSocket.OPEN)
           }
           title="Start debugging"
         >
