@@ -165,11 +165,14 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   assert.equal(response(messages, 6).body.variables.length, 50);
   assert.equal(response(messages, 6).body.variables[0].name, "v200");
   for (const [index, path] of ["../escape.c", "/absolute.c", "src/../escape.c", "src/" + "界".repeat(80) + ".c"].entries()) {
-    const errorsBefore = messages.filter(value => value.code === "invalid_breakpoint_path").length;
     websocket.send(JSON.stringify({ type: "dap", message: { seq: 20 + index, type: "request", command: "setBreakpoints", arguments: { source: { path }, breakpoints: [{ line: 1 }] } } }));
-    await waitFor(() => messages.filter(value => value.code === "invalid_breakpoint_path").length > errorsBefore);
-    assert.equal(messages.some(value => value.type === "dap" && value.message.request_seq === 20 + index), false);
+    await waitFor(() => response(messages, 20 + index));
+    assert.equal(response(messages, 20 + index).success, false);
+    assert.match(response(messages, 20 + index).message, /workspace-relative/);
   }
+  websocket.send(JSON.stringify({ type: "dap", message: { seq: 45, type: "request", command: "threads" } }));
+  await waitFor(() => response(messages, 45));
+  for (const seq of [20, 21, 22, 23]) assert.equal(messages.filter(value => value.type === "dap" && value.message.request_seq === seq).length, 1);
   websocket.send(
     JSON.stringify({
       type: "dap",

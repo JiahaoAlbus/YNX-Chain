@@ -389,11 +389,7 @@ export function createDebugService(options) {
     if (next.command === "setBreakpoints") {
       const path = next.arguments?.source?.path;
       if (!safePath(path))
-        return send(state.websocket, {
-          type: "error",
-          code: "invalid_breakpoint_path",
-          message: "Breakpoint source must be workspace-relative.",
-        });
+        return send(state.websocket, { type: "dap", message: { seq: next.seq, type: "response", request_seq: next.seq, command: next.command, success: false, message: "Breakpoint source must be workspace-relative." } });
       const breakpoints = next.arguments?.breakpoints ?? [];
       if (!Array.isArray(breakpoints) || breakpoints.length > 256 || breakpoints.some(value => !Number.isSafeInteger(value?.line) || value.line <= 0 || value.line > 2_147_483_647)) {
         return send(state.websocket, { type: "dap", message: { seq: next.seq, type: "response", request_seq: next.seq, command: next.command, success: false, message: "Breakpoints must contain at most 256 valid positive line numbers." } });

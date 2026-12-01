@@ -72,6 +72,12 @@ test('debug panel preserves event order through pause and a rejected step', asyn
   dap({ type: 'event', event: 'breakpoint', body: { reason: 'changed', breakpoint: { id: 9, verified: true, line: 8 } } });
   tree = render(); assert.ok(find(tree, node => node.type === 'small' && node.props.children === 'Verified at line 8'));
   assert.equal(status(tree), 'running');
+  props.breakpoints = [7, 8]; tree = render();
+  reply('setBreakpoints', false); tree = render();
+  assert.equal(status(tree), 'running');
+  const retry = button(tree, 'Retry rejected breakpoint updates'); assert.ok(retry); retry.props.onClick();
+  reply('setBreakpoints', true, { breakpoints: [{ verified: true }, { verified: true }] }); tree = render();
+  assert.equal(status(tree), 'running');
   button(tree, 'Pause').props.onClick(); tree = render(); assert.equal(status(tree), 'pausing');
   reply('threads', false); tree = render(); assert.equal(status(tree), 'running');
   button(tree, 'Pause').props.onClick(); tree = render();
