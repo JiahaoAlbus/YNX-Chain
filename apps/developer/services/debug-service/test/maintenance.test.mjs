@@ -15,6 +15,31 @@ test("macOS SDK accepts the system toolchain locations without traversal", () =>
   assert.equal(isMacSdkPath("/Users/example/SDK.sdk"), false);
 });
 
+test("ambiguous debug startup remains blocked after a new service instance opens the journal", async t => {
+  const root = await mkdtemp(join(tmpdir(), "debug-service-restart-"));
+  let starts = 0;
+  const options = { journalFilename: join(root, "recovery.sqlite"), ownerForRequest: () => "owner", workspaceStore: { get: () => ({ files: { "main.py": "print(1)" } }) },
+    containerDebugBroker: { openContainerDebugProcess: async () => { starts++; throw Error("synthetic outcome unknown"); } } };
+  let debug = createDebugService(options);
+  const server = createServer(); server.on("upgrade", (req, socket, head) => debug.handleUpgrade(req, socket, head));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { await debug.close().catch(() => {}); await new Promise(resolve => server.close(resolve)); });
+  const address = `127.0.0.1:${server.address().port}`;
+  const open = () => new WebSocket(`ws://${address}/runtime/debug?projectId=project&activePath=main.py&runtimeId=0123456789abcdef01234567`, "ynx-code-dap-v1", { headers: { origin: `http://${address}` } });
+  const first = open(), messages = [];
+  first.on("error", () => {}); first.on("message", raw => messages.push(JSON.parse(raw)));
+  await new Promise(resolve => first.once("close", resolve));
+  assert.equal(starts, 1); assert.ok(messages.some(value => value.type === "error"));
+  await debug.close(); debug = createDebugService(options);
+  assert.equal(debug.status().recoveryRequired, 1);
+  const second = open();
+  const status = await new Promise((resolve, reject) => {
+    second.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });
+    second.once("open", () => { second.terminate(); reject(Error("Ambiguous session was redispatched")); }); second.once("error", reject);
+  });
+  assert.equal(status, 403); assert.equal(starts, 1);
+});
+
 test("a launched macOS LLDB session retains its workspace without descendant proof", async t => {
   const root = await mkdtemp(join(tmpdir(), "ynx-lldb-unconfirmed-")), compiler = join(root, "compiler"), adapter = join(root, "adapter");
   await writeFile(compiler, "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = '-o' ]; then shift; printf '#!/bin/sh\\n' > \"$1\"; exit 0; fi; shift; done\nexit 1\n");

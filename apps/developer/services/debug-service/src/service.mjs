@@ -18,6 +18,7 @@ import {
   safeWorkspaceJoin,
 } from "../../workspace-agent/src/workspace-files.mjs";
 import { isWorkspacePath } from "../../workspace-agent/src/workspace-path.mjs";
+import { createDebugRecoveryJournal } from "./recovery-journal.mjs";
 
 const PROTOCOL = "ynx-code-dap-v1",
   MAX_MESSAGE = 1024 * 1024,
@@ -53,7 +54,7 @@ export function createDebugService(options) {
     maxSessions = bounded(options.maxSessions, 8, 1, 64),
     maxOwnerSessions = bounded(options.maxOwnerSessions, 2, 1, 8),
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE }),
-    sessions = new Map(), admissions = new Map();
+    sessions = new Map(), admissions = new Map(), journal = createDebugRecoveryJournal(options.journalFilename || ":memory:");
   const lifecycle = createSessionLifecycle();
   function handleUpgrade(request, socket, head) {
     const url = new URL(
@@ -79,6 +80,7 @@ export function createDebugService(options) {
       request.headers["sec-websocket-protocol"] !== PROTOCOL ||
       (!sandbox.ready &&
         !(containerDebugLanguage(language) && options.containerDebugBroker)) ||
+      journal.pending(owner, projectId) ||
       [...sessions.values()].some(value => value.owner === owner && value.projectId === projectId && value.closed) ||
       sessions.size + admissions.size >= maxSessions ||
       [...sessions.values(), ...admissions.values()].filter((value) => value.owner === owner).length >=
@@ -120,6 +122,14 @@ export function createDebugService(options) {
         "workspace_not_found",
       );
     const language = debugLanguage(activePath);
+    let toolchain;
+    if (!(containerDebugLanguage(language) && options.containerDebugBroker)) {
+      if (language === "rust") throw fault("Rust debugging requires a selected reviewed LXD runtime.", "debug_runtime_required");
+      toolchain = await resolveToolchain(language, options);
+      if (!toolchain) throw fault(language === "python" ? "The reviewed Python debugpy adapter is unavailable." : "The reviewed C/C++ compiler or LLDB DAP adapter is unavailable.", "debug_adapter_unavailable");
+    }
+    const sessionId = randomUUID();
+    journal.begin(owner, projectId, sessionId);
     if (containerDebugLanguage(language) && options.containerDebugBroker) {
       const handle =
         await options.containerDebugBroker.openContainerDebugProcess({
@@ -131,6 +141,7 @@ export function createDebugService(options) {
           language,
         });
       attach(websocket, {
+        sessionId,
         owner,
         projectId,
         activePath,
@@ -145,21 +156,7 @@ export function createDebugService(options) {
       });
       return;
     }
-    if (language === "rust")
-      throw fault(
-        "Rust debugging requires a selected reviewed LXD runtime.",
-        "debug_runtime_required",
-      );
-    const toolchain = await resolveToolchain(language, options);
-    if (!toolchain)
-      throw fault(
-        language === "python"
-          ? "The reviewed Python debugpy adapter is unavailable."
-          : "The reviewed C/C++ compiler or LLDB DAP adapter is unavailable.",
-        "debug_adapter_unavailable",
-      );
-    const sessionId = randomUUID(),
-      workspace = await realpath(
+    const workspace = await realpath(
         await mkdtemp(join(await ensureRoot(root), "debug-")),
       );
     try {
@@ -437,6 +434,7 @@ export function createDebugService(options) {
       }
       await state.cleanup?.();
       if (state.workspace) await rm(state.workspace, { recursive: true, force: true });
+      journal.complete(state.owner, state.projectId, state.sessionId);
     }
     catch (error) {
       send(state.websocket, { type: "error", code: "debug_recovery_required", message: "Debug cleanup could not be verified. The runtime remains protected; recover it before starting new work." });
@@ -453,14 +451,15 @@ export function createDebugService(options) {
     return lifecycle.drain(async () => {
       await Promise.all([...sessions.values()].map(state => finish(state, { code: 130, reason: "service_maintenance" })));
       await closeWebSockets(wss);
-    });
+    }).finally(() => { if (!journalClosed) { closedJournalCount = journal.count(); journalClosed = true; journal.close(); } });
   }
+  let journalClosed = false, closedJournalCount = 0;
   return {
     handleUpgrade,
     close,
     status: () => ({
       active: [...sessions.values()].filter(state => !state.closed).length,
-      recoveryRequired: [...sessions.values()].filter(state => state.closed).length,
+      recoveryRequired: Math.max(0, (journalClosed ? closedJournalCount : journal.count()) - [...sessions.values()].filter(state => !state.closed).length),
       ...lifecycle.status(),
       maxSessions,
       maxOwnerSessions,

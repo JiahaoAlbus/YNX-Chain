@@ -194,6 +194,7 @@ const server = createServer(guardRequests(activity, async (request, response) =>
 }));
 const debugService = createDebugService({
   workspaceStore,
+  journalFilename: join(stateDir, "debug-recovery.sqlite"),
   ownerForRequest: (request) => runtime.ownerForRequest(request),
   containerDebugBroker: runtimeProfileService,
 });
