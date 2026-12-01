@@ -130,7 +130,7 @@ test('guardian reports a failed target spawn once after its original close',{ski
 });
 test('malformed guardian response stops its original live target without an uncaught exception',{skip:process.platform!=='darwin',timeout:8000},async()=>{
  const root=await mkdtemp('/private/tmp/yi-'),socketPath=join(root,'guardian.sock'),started=join(root,'started'),stopped=join(root,'stopped'),sockets=new Set();let guardian;
- const target=`const fs=require('node:fs');process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(stopped)},'stopped');process.exit(0)});fs.writeFileSync(${JSON.stringify(started)},'started');setTimeout(()=>process.exit(0),3000);`;
+ const target=`const fs=require('node:fs');process.on('SIGTERM',()=>{fs.appendFileSync(${JSON.stringify(stopped)},'stopped');setTimeout(()=>process.exit(0),150)});fs.writeFileSync(${JSON.stringify(started)},'started');setTimeout(()=>process.exit(0),3000);`;
  const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));socket.once('data',()=>socket.write(JSON.stringify({kind:'target',executable:process.execPath,args:['-e',target],cwd:root,env:{PATH:'/usr/bin:/bin'}})+'\n'));});
  await new Promise((ok,bad)=>{server.once('error',bad);server.listen(socketPath,ok);});
  guardian=spawn(process.execPath,[fileURLToPath(new URL('./local-js-debug-launcher.mjs',import.meta.url)),'--ynx-guardian'],{env:{...process.env,YNX_JS_DEBUG_SOCKET:socketPath,YNX_JS_DEBUG_CREDENTIAL:'a'.repeat(64),YNX_LOCAL_PROJECT_ID:'f5bb5263-d725-4cc9-9813-1e6a52dc93f0',YNX_JS_DEBUG_LAUNCH:'6b059717-80f9-4d94-83e7-af6cd017a063'},stdio:['ignore','pipe','pipe']});
