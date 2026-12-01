@@ -544,3 +544,45 @@ func TestEVMLogResponsePreservesWireEncoding(t *testing.T) {
 		t.Fatalf("unexpected empty log encoding: %s (%v)", got, err)
 	}
 }
+
+func TestEVMLogQueryNullFilters(t *testing.T) {
+	d, block := nativeProjectionFixture(t, 2)
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	first, second := block.Transactions[0], block.Transactions[1]
+	both := []string{first.Hash, second.Hash}
+	topic := first.Logs[0].Topics[2]
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+		want  []string
+	}{
+		{"omitted", nil, both},
+		{"null-address", map[string]any{"address": nil}, both},
+		{"null-topics", map[string]any{"topics": nil}, both},
+		{"null-with-topic", map[string]any{"topics": []any{nil, nil, []any{nil, topic}}}, both},
+		{"topic-with-null", map[string]any{"topics": []any{nil, nil, []any{topic, nil}}}, both},
+		{"or-without-null", map[string]any{"topics": []any{nil, nil, []any{topic}}}, []string{first.Hash}},
+		{"string-topic", map[string]any{"topics": []any{nil, nil, topic}}, []string{first.Hash}},
+		{"wildcard-keeps-other-positions", map[string]any{"topics": []any{"0x" + strings.Repeat("0", 64), nil, []any{nil, topic}}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := map[string]any{"blockHash": evmHash(block.Hash)}
+			for name, value := range tc.extra {
+				filter[name] = value
+			}
+			var response map[string]any
+			doRPC(t, server.URL, "eth_getLogs", []any{filter}, &response)
+			logs, ok := response["result"].([]any)
+			if response["error"] != nil || !ok || len(logs) != len(tc.want) {
+				t.Fatalf("unexpected response %+v", response)
+			}
+			for i, raw := range logs {
+				if got := raw.(map[string]any)["transactionHash"]; got != tc.want[i] {
+					t.Errorf("log %d transaction hash %v, want %s", i, got, tc.want[i])
+				}
+			}
+		})
+	}
+}

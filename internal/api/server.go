@@ -2501,7 +2501,7 @@ func parseEVMLogFilter(params []any, latestHeight uint64) (evmLogQuery, error) {
 		}
 		filter.ToBlock = &height
 	}
-	if value, ok := raw["address"]; ok {
+	if value, ok := raw["address"]; ok && value != nil {
 		switch typed := value.(type) {
 		case string:
 			if typed != "" {
@@ -2517,7 +2517,7 @@ func parseEVMLogFilter(params []any, latestHeight uint64) (evmLogQuery, error) {
 			return filter, fmt.Errorf("eth_getLogs address must be a string or array")
 		}
 	}
-	if value, ok := raw["topics"]; ok {
+	if value, ok := raw["topics"]; ok && value != nil {
 		topics, ok := value.([]any)
 		if !ok {
 			return filter, fmt.Errorf("eth_getLogs topics must be an array")
@@ -2533,7 +2533,9 @@ func parseEVMLogFilter(params []any, latestHeight uint64) (evmLogQuery, error) {
 				accepted := make([]string, 0, len(typed))
 				for _, item := range typed {
 					if item == nil {
-						continue
+						// A wildcard in an OR list matches any topic at this position.
+						accepted = nil
+						break
 					}
 					accepted = append(accepted, strings.ToLower(fmt.Sprint(item)))
 				}
