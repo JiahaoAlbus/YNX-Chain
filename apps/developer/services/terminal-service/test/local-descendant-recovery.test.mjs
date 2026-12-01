@@ -44,6 +44,17 @@ test('local terminal cannot claim cleanup while a detached descendant may surviv
     assert.equal(recovery.payload, null);
     assert.match(recovery.workspaceDirectory, /^terminal-/);
     assert.ok((await readdir(join(root, 'sessions'))).includes(recovery.workspaceDirectory));
+    const secondService = createTerminalService({ root: join(root, 'sessions'), workspaceStore: store, ownerForRequest: () => 'owner-a', sandbox: { kind: 'macos-sandbox-exec', ready: true } });
+    const secondServer = createServer(); secondServer.on('upgrade', secondService.handleUpgrade);
+    await new Promise(resolve => secondServer.listen(0, '127.0.0.1', resolve));
+    const secondAddress = `127.0.0.1:${secondServer.address().port}`, secondFrames = [], secondSocket = new WebSocket(`ws://${secondAddress}/runtime/terminals?projectId=project`, 'ynx-code-terminal-v1', { headers: { origin: `http://${secondAddress}` } });
+    secondSocket.on('message', raw => secondFrames.push(JSON.parse(String(raw)))); secondSocket.on('error', () => {});
+    try {
+      assert.throws(() => secondService.assertProjectQuiescent('owner-a', 'project'), { code: 'terminal_recovery_required' });
+      await until(() => secondFrames.some(value => value.type === 'error'));
+      assert.equal(secondFrames.find(value => value.type === 'error').code, 'terminal_recovery_required');
+      assert.equal(secondFrames.some(value => value.type === 'ready'), false);
+    } finally { secondSocket.terminate(); await secondService.close(); secondServer.closeAllConnections(); await new Promise(resolve => secondServer.close(resolve)); }
   } finally {
     if (fixturePid) { try { process.kill(fixturePid, 'SIGKILL'); } catch {} }
     socket.terminate(); await service.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); store.close(); await rm(root, { recursive: true, force: true });

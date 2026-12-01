@@ -1,5 +1,6 @@
 import { createTerminalLifecycle } from "./lifecycle.mjs";
 import { createTerminalStopReceipts } from "./stop-receipts.mjs";
+import { createLocalReservations } from "./local-reservations.mjs";
 import { closeWebSockets, waitForExit } from "../../workspace-agent/src/session-lifecycle.mjs";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm, open } from "node:fs/promises";
@@ -32,7 +33,9 @@ export function createTerminalService(options) {
       setTimeout,
       clearTimeout,
     },
-    stopReceipts = typeof workspaceStore.nativeJournalDatabase === "function" ? createTerminalStopReceipts(workspaceStore.nativeJournalDatabase()) : undefined,
+    journal = typeof workspaceStore.nativeJournalDatabase === "function" ? workspaceStore.nativeJournalDatabase() : undefined,
+    stopReceipts = journal ? createTerminalStopReceipts(journal) : undefined,
+    localReservations = journal ? createLocalReservations(journal) : undefined,
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT }),
     sessions = new Map(), completedStops = new Map(), startingByOwner = new Map(), startingByProject = new Map();
   let pendingStarts = 0;
@@ -174,13 +177,14 @@ export function createTerminalService(options) {
     }
     const snapshot = workspaceStore.get(owner, projectId);
     if (!snapshot) throw fault("Workspace was not found.", "workspace_not_found");
+    localReservations?.assertAvailable(owner, projectId);
     workspaceStore.assertWritable?.(owner, projectId);
     const sessionId = randomUUID(),
       sessionRoot = await mkdtemp(join(await ensureRoot(root), "terminal-")),
       workspace = await realpath(sessionRoot);
     await mkdir(join(workspace, ".tmp"), { mode: 0o700 });
     await mkdir(join(workspace, ".ynx-build"), { mode: 0o700 });
-    let remote, launched, state;
+    let remote, launched, state, localReservation = false;
     try {
       const resolvedEnvironment = environmentService ? await environmentService.resolve(owner, projectId) : { revision: 0, environment: {} };
       assertConnected();
@@ -204,6 +208,10 @@ export function createTerminalService(options) {
       const current = workspaceStore.get(owner, projectId);
       if (!current || current.revision !== snapshot.revision)
         throw fault("The workspace changed while terminal startup was being prepared. Start the terminal again to use the current version.", "revision_conflict");
+      if (!remote && localReservations) {
+        localReservations.reserve(owner, projectId, sessionId, basename(workspace));
+        localReservation = true;
+      }
       const launch =
           remote?.launch ||
           sandboxLaunch({
@@ -234,6 +242,7 @@ export function createTerminalService(options) {
         workspace,
         snapshot,
         remote,
+        localReservation,
         terminal,
         websocket,
         sequence: 0,
@@ -295,6 +304,7 @@ export function createTerminalService(options) {
         }
         throw Object.assign(new Error("Terminal startup failed after the process was launched. Its workspace requires recovery.", { cause: error }), { code: "interactive_cleanup_failed" });
       }
+      if (localReservation) throw Object.assign(new Error("Terminal launch could not be confirmed. Its workspace requires recovery.", { cause: error }), { code: "interactive_cleanup_failed" });
       try { await remote?.release(); }
       catch (cleanupError) { throw Object.assign(cleanupError, { code: "interactive_cleanup_failed" }); }
       await rm(workspace, { recursive: true, force: true });
@@ -482,7 +492,8 @@ export function createTerminalService(options) {
       try { state.websocket?.close(1011, "Terminal cleanup failed"); } catch {}
       throw Object.assign(new Error("Terminal cleanup is unconfirmed.", { cause }), { code: "terminal_cleanup_failed" });
     }
-    if (stopReceipts) stopReceipts.record(state.owner, state.projectId, state.sessionId, savedRevision, state.inputSeal?.token);
+    if (state.localReservation) localReservations.complete(state.owner, state.projectId, state.sessionId, () => stopReceipts.record(state.owner, state.projectId, state.sessionId, savedRevision, state.inputSeal?.token));
+    else if (stopReceipts) stopReceipts.record(state.owner, state.projectId, state.sessionId, savedRevision, state.inputSeal?.token);
     sessions.delete(state.sessionId);
     // This bounded receipt exists only in this running service. A missing
     // receipt after restart or eviction remains unknown, never proof of stop.
@@ -524,6 +535,7 @@ export function createTerminalService(options) {
     assertProjectQuiescent(owner, projectId) {
       if (startingByProject.has(JSON.stringify([owner, projectId])) || [...sessions.values()].some(state => state.owner === owner && state.projectId === projectId))
         throw Object.assign(new Error("Stop and synchronize this project's terminal before launching the native IDE."), { code: "core_project_busy", status: 409 });
+      localReservations?.assertAvailable(owner, projectId);
       containerTerminalBroker?.assertProjectQuiescent?.(owner, projectId);
     },
     status: () => ({
