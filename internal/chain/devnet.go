@@ -722,13 +722,19 @@ func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	logs := make([]EVMLog, 0)
-	for _, block := range d.blocks {
-		if filter.FromBlock != nil && block.Height < *filter.FromBlock {
-			continue
-		}
-		if filter.ToBlock != nil && block.Height > *filter.ToBlock {
-			continue
-		}
+	// Devnet keeps every block from genesis in height order, so heights are
+	// slice positions. Clamp the inclusive upper bound before adding one.
+	start, end := uint64(0), uint64(len(d.blocks))
+	if filter.FromBlock != nil {
+		start = *filter.FromBlock
+	}
+	if filter.ToBlock != nil && *filter.ToBlock < end {
+		end = *filter.ToBlock + 1
+	}
+	if start >= end {
+		return logs
+	}
+	for _, block := range d.blocks[start:end] {
 		for _, tx := range block.Transactions {
 			for _, log := range tx.Logs {
 				if evmLogMatchesFilter(log, filter, normalizedAddresses) {

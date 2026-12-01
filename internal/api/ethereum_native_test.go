@@ -386,3 +386,72 @@ func BenchmarkEthereumNativeFilteredLogs(b *testing.B) {
 		})
 	}
 }
+
+func TestEVMLogQueryBlockRange(t *testing.T) {
+	d, first := nativeProjectionFixture(t, 1)
+	for range 6 {
+		d.ProduceBlock()
+	}
+	if _, err := d.Faucet("0x0000000000000000000000000000000000000200", 1); err != nil {
+		t.Fatal(err)
+	}
+	last := d.ProduceBlock()
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name   string
+		bounds map[string]any
+		want   []string
+	}{
+		{"inclusive", map[string]any{"fromBlock": "0x1", "toBlock": "0x8"}, []string{first.Transactions[0].Hash, last.Transactions[0].Hash}},
+		{"latest-only", map[string]any{"fromBlock": "latest", "toBlock": "latest"}, []string{last.Transactions[0].Hash}},
+		{"unbounded-start", map[string]any{"toBlock": "0x1"}, []string{first.Transactions[0].Hash}},
+		{"max-end", map[string]any{"fromBlock": "0x2", "toBlock": "0xffffffffffffffff"}, []string{last.Transactions[0].Hash}},
+		{"future", map[string]any{"fromBlock": "0xffffffffffffffff"}, nil},
+		{"reversed", map[string]any{"fromBlock": "0x8", "toBlock": "0x1"}, nil},
+		{"genesis-only", map[string]any{"toBlock": "earliest"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response map[string]any
+			doRPC(t, server.URL, "eth_getLogs", []any{tc.bounds}, &response)
+			logs, ok := response["result"].([]any)
+			if response["error"] != nil || !ok || len(logs) != len(tc.want) {
+				t.Fatalf("unexpected response %+v", response)
+			}
+			for i, log := range logs {
+				if got := log.(map[string]any)["transactionHash"]; got != tc.want[i] {
+					t.Errorf("log %d transaction hash %v, want %s", i, got, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkEVMLogQueryBlockRange(b *testing.B) {
+	for _, count := range []int{256, 4096, 32768} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, _ := nativeProjectionFixture(b, 0)
+			for range count - 1 {
+				d.ProduceBlock()
+			}
+			tx, err := d.Faucet("0x0000000000000000000000000000000000000200", 1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			d.ProduceBlock()
+			handler := NewServer(d)
+			payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"fromBlock":"latest","toBlock":"latest"}]}`)
+			want := []byte(fmt.Sprintf(`"transactionHash":%q`, tx.Hash))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || !bytes.Contains(out.Body.Bytes(), want) {
+					b.Fatalf("filtered logs: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
+	}
+}
