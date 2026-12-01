@@ -68,16 +68,21 @@ func (s *transactionPageScan) result(db Database, limit int) ([]chain.Transactio
 	if !s.found {
 		return nil, "", fmt.Errorf("transaction cursor position is no longer retained")
 	}
+	if len(s.candidates) == 0 {
+		return nil, "", nil
+	}
 	sort.Slice(s.candidates, func(i, j int) bool { return transactionPageBefore(s.candidates[i], s.candidates[j]) })
 	next := ""
-	if len(s.candidates) > limit {
-		s.candidates = s.candidates[:limit]
-		next = s.candidates[len(s.candidates)-1].Hash
+	page := s.candidates
+	if len(page) > limit {
+		next = page[limit-1].Hash
+		clear(page[limit:])
+		page = page[:limit]
 	}
-	// Preserve the legacy nil empty page and detach nested fields under View.
-	page := append([]chain.Transaction(nil), s.candidates...)
+	// The candidate rows already belong to this request. Copy their nested
+	// fields under View and keep unused capacity outside the returned page.
 	chain.DetachTransactionDetails(page)
-	return page, next, nil
+	return page[:len(page):len(page)], next, nil
 }
 
 // transactionPageBefore is the original v1 comparison, with no timestamp
