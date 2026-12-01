@@ -74,8 +74,10 @@ export function CollaborationPanel({
   const socket = useRef<WebSocket | null>(null),
     document = useRef<Y.Doc | null>(null),
     connected = useRef(false),
+    restarting = useRef(false),
     conflict = useRef(false),
     updateLedger = useRef(createCollaborationUpdateLedger()),
+    resumeProof = useRef<{ updates: CollaborationUpdateReceipt[]; checkpoint?: CollaborationCheckpointReceipt } | null>(null),
     checkpointRecoveryStarted = useRef(false),
     clientId = useRef<string | null>(null),
     remoteCallback = useRef(onRemoteFiles),
@@ -90,6 +92,14 @@ export function CollaborationPanel({
   sessionCallback.current = onSessionChange;
   cursorRef.current = cursor;
   const pauseSharing = () => { updateLedger.current.pause(); setSharingUnconfirmed(true); setStatus("sharing unconfirmed"); };
+  const finishVerifiedResume = (): boolean => {
+    const proof = resumeProof.current;
+    if (!proof) return true;
+    if (!updateLedger.current.resumeVerified(proof.updates, proof.checkpoint)) { resumeProof.current = null; pauseSharing(); return false; }
+    resumeProof.current = null; setPendingUpdates(0); setCheckpointPending(false); setReceiptResults([]); setCheckpointReceipt(undefined);
+    setCheckpointRecoveryUnconfirmed(false); checkpointRecoveryStarted.current = false; setSharingUnconfirmed(false);
+    return true;
+  };
 
   useEffect(() => {
     if (roomId) localStorage.setItem(`ynx-code-room:${projectId}`, roomId);
@@ -108,6 +118,7 @@ export function CollaborationPanel({
     }
     let disposed = false,
       retry: ReturnType<typeof setTimeout> | undefined;
+    restarting.current = false;
     const doc = new Y.Doc();
     document.current = doc;
     const publish = (update: Uint8Array, origin: unknown) => {
@@ -136,10 +147,13 @@ export function CollaborationPanel({
           );
         socket.current = ws;
         ws.addEventListener("message", (event) => {
+          if (disposed || restarting.current) return;
           const value = JSON.parse(String(event.data));
           if (value.type === "ready") {
+            if (updateLedger.current.isPaused() && !resumeProof.current) { pauseSharing(); return; }
             clientId.current = value.clientId;
-            Y.applyUpdate(doc, fromBase64(value.update), "remote");
+            try { Y.applyUpdate(doc, fromBase64(value.update), "remote"); }
+            catch { resumeProof.current = null; pauseSharing(); return; }
             setRole(value.role);
             accessCallback.current(value.role);
             setParticipants(
@@ -147,14 +161,15 @@ export function CollaborationPanel({
                 { clientId: value.clientId, role: value.role },
               ],
             );
-            setStatus("connected");
+            setStatus(updateLedger.current.isPaused() ? "sharing unconfirmed" : "connected");
             setError("");
             connected.current = true;
             const remoteFiles = readFiles(doc);
             const wasConflicted = conflict.current; conflict.current = true;
             if (wasConflicted || !remoteCallback.current(remoteFiles, null)) {
               conflict.current = true; setConflictFiles(remoteFiles);
-            } else { conflict.current = false; setSyncEpoch(value => value + 1); }
+            } else if (finishVerifiedResume()) { conflict.current = false; setStatus("connected"); setSyncEpoch(value => value + 1); }
+            else { conflict.current = true; setConflictFiles(remoteFiles); }
             if (cursorRef.current.path)
               ws.send(
                 JSON.stringify({
@@ -207,9 +222,9 @@ export function CollaborationPanel({
           }
         });
         ws.addEventListener("close", (event) => {
-          if (disposed) return;
+          if (disposed || restarting.current) return;
           connected.current = false;
-          if (updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint() || updateLedger.current.isPaused()) { pauseSharing(); return; }
+          if (updateLedger.current.pendingCount() || updateLedger.current.hasCheckpoint() || updateLedger.current.isPaused()) { resumeProof.current = null; pauseSharing(); return; }
           if (event.code === 4003) {
             setError("Your collaboration access was revoked.");
             setRoomId("");
@@ -226,6 +241,7 @@ export function CollaborationPanel({
         );
       } catch (value) {
         if (!disposed) {
+          if (updateLedger.current.isPaused()) { resumeProof.current = null; pauseSharing(); return; }
           const denied =
             typeof value === "object" &&
             value !== null &&
@@ -384,6 +400,14 @@ export function CollaborationPanel({
       } catch (value) {
         if (roomIdRef.current === originalRoom) setError(value instanceof Error ? value.message : "Checkpoint recovery remains unconfirmed.");
       } finally { if (roomIdRef.current === originalRoom) setReceiptBusy(false); }
+    },
+    resumeSharing = () => {
+      if (receiptBusy || conflict.current || resumeProof.current || !updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt)) return;
+      // Retain the original ledger until the new connection is actually ready.
+      // It then performs the normal local/shared comparison before publishing.
+      resumeProof.current = { updates: receiptResults, checkpoint: checkpointReceipt };
+      restarting.current = true; connected.current = false;
+      setError(""); setStatus("reconnecting"); setReconnectTick(value => value + 1);
     },
     leave = async () => {
       try {
@@ -550,6 +574,7 @@ export function CollaborationPanel({
         {checkpointPending && <div>{checkpointReceipt ? checkpointReceipt.status === "confirmed" ? "The original checkpoint is confirmed." : checkpointReceipt.status === "workspace-confirmed-room-unknown" ? "Workspace checkpoint is confirmed; collaboration room completion remains unknown." : checkpointReceipt.status === "mismatch" ? "The checkpoint receipt does not match." : "The checkpoint remains unknown." : "The checkpoint remains unconfirmed."}</div>}
         {checkpointReceipt?.status === "workspace-confirmed-room-unknown" && !checkpointRecoveryUnconfirmed && <Button onClick={() => { void completeCheckpoint(); }} disabled={receiptBusy}>Complete original checkpoint</Button>}
         {checkpointRecoveryUnconfirmed && <div>Checkpoint completion is unconfirmed; check its original status before taking further action.</div>}
+        {!conflictFiles && updateLedger.current.canResumeVerified(receiptResults, checkpointReceipt) && <Button onClick={resumeSharing} disabled={receiptBusy}>Reconnect after confirmation</Button>}
       </div>}
       {!sharingUnconfirmed && (pendingUpdates > 0 || checkpointPending) && <div role="status">Waiting for the shared {checkpointPending ? "checkpoint" : "updates"} to be confirmed.</div>}
       {conflictFiles && <div role="alert" className="collab-error">
@@ -557,7 +582,7 @@ export function CollaborationPanel({
         <details><summary>View shared files</summary>{Object.entries(conflictFiles).map(([path, content]) => <section key={path}><strong>{path}</strong><pre>{content}</pre></section>)}</details>
         <Button onClick={() => {
           const remote = document.current && readFiles(document.current);
-          if (remote && remoteCallback.current(remote, null)) { conflict.current = false; setConflictFiles(null); setError(""); setSyncEpoch(value => value + 1); }
+          if (remote && remoteCallback.current(remote, null) && finishVerifiedResume()) { conflict.current = false; setConflictFiles(null); setError(""); setSyncEpoch(value => value + 1); }
           else setError("The editor and shared files still differ. Reconcile them before resuming.");
         }}>Resume when files match</Button>
       </div>}

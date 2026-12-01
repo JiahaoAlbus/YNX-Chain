@@ -33,17 +33,21 @@ export async function inspectCollaborationUpdates(
 // intentionally an in-memory guard, not a durable recovery journal.
 export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 * 1024 * 1024) {
   const pending: { id: string; update: Uint8Array }[] = [];
-  let paused = false, bytes = 0, checkpointPending: string | null = null;
+  let paused = false, unreconciledProtocol = false, bytes = 0, checkpointPending: string | null = null;
+  const verified = (updates: CollaborationUpdateReceipt[], checkpoint?: CollaborationCheckpointReceipt) =>
+    paused && !unreconciledProtocol && Boolean(pending.length || checkpointPending) && updates.length === pending.length &&
+    pending.every((entry, index) => updates[index]?.id === entry.id && updates[index]?.status === "confirmed") &&
+    (!checkpointPending || checkpoint?.id === checkpointPending && checkpoint.status === "confirmed");
   return {
     stage(update: Uint8Array, id: string): boolean {
       if (paused) return false;
-      if (!id || pending.some(item => item.id === id) || pending.length >= maxUpdates || bytes + update.byteLength > maxBytes) { paused = true; return false; }
+      if (!id || pending.some(item => item.id === id) || pending.length >= maxUpdates || bytes + update.byteLength > maxBytes) { paused = true; unreconciledProtocol = true; return false; }
       const copy = update.slice(); pending.push({ id, update: copy }); bytes += copy.byteLength; return true;
     },
     acknowledge(id: unknown): boolean {
       if (paused) return false;
       const entry = pending[0];
-      if (!entry || entry.id !== id) { paused = true; return false; }
+      if (!entry || entry.id !== id) { paused = true; unreconciledProtocol = true; return false; }
       pending.shift(); bytes -= entry.update.byteLength; return true;
     },
     pause() { paused = true; },
@@ -53,7 +57,7 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
     },
     acknowledgeCheckpoint(id: unknown): boolean {
       if (paused) return false;
-      if (!checkpointPending || checkpointPending !== id) { paused = true; return false; }
+      if (!checkpointPending || checkpointPending !== id) { paused = true; unreconciledProtocol = true; return false; }
       checkpointPending = null; return true;
     },
     hasCheckpoint() { return checkpointPending !== null; },
@@ -62,5 +66,10 @@ export function createCollaborationUpdateLedger(maxUpdates = 128, maxBytes = 4 *
     pendingCount() { return pending.length; },
     pendingBytes() { return bytes; },
     snapshot() { return pending.map(entry => ({ id: entry.id, update: entry.update.slice() })); },
+    canResumeVerified: verified,
+    resumeVerified(updates: CollaborationUpdateReceipt[], checkpoint?: CollaborationCheckpointReceipt): boolean {
+      if (!verified(updates, checkpoint)) return false;
+      pending.length = 0; bytes = 0; checkpointPending = null; paused = false; return true;
+    },
   };
 }

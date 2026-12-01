@@ -46,6 +46,25 @@ test('checkpoint inspection distinguishes full, partial, unknown and mismatched 
  assert.equal(inspectCollaborationCheckpoint('one', null).status, 'unknown');
 });
 
+test('sharing resumes only after every original pending operation is confirmed', () => {
+ const ledger = createCollaborationUpdateLedger(); ledger.stage(new Uint8Array([1]), 'first'); ledger.stage(new Uint8Array([2]), 'second'); ledger.pause();
+ assert.equal(ledger.resumeVerified([{ id: 'first', status: 'confirmed' }, { id: 'second', status: 'unknown' }]), false);
+ assert.equal(ledger.pendingCount(), 2); assert.equal(ledger.isPaused(), true);
+ assert.equal(ledger.resumeVerified([{ id: 'second', status: 'confirmed' }, { id: 'first', status: 'confirmed' }]), false);
+ assert.equal(ledger.resumeVerified([{ id: 'first', status: 'confirmed' }, { id: 'second', status: 'confirmed' }]), true);
+ assert.equal(ledger.pendingCount(), 0); assert.equal(ledger.isPaused(), false);
+ const checkpoint = createCollaborationUpdateLedger(); checkpoint.beginCheckpoint('cp'); checkpoint.pause();
+ assert.equal(checkpoint.resumeVerified([], { id: 'cp', status: 'workspace-confirmed-room-unknown', revision: 2 }), false);
+ assert.equal(checkpoint.resumeVerified([], { id: 'other', status: 'confirmed', revision: 2 }), false);
+ assert.equal(checkpoint.resumeVerified([], { id: 'cp', status: 'confirmed', revision: 2 }), true);
+ const both = createCollaborationUpdateLedger(); both.beginCheckpoint('cp'); both.stage(new Uint8Array([3]), 'edit'); both.pause();
+ assert.equal(both.resumeVerified([{ id: 'edit', status: 'confirmed' }]), false);
+ assert.equal(both.resumeVerified([{ id: 'edit', status: 'confirmed' }], { id: 'cp', status: 'confirmed', revision: 2 }), true);
+ const protocolFault = createCollaborationUpdateLedger(); protocolFault.stage(new Uint8Array([1]), 'expected'); protocolFault.acknowledge('unexpected');
+ assert.equal(protocolFault.resumeVerified([{ id: 'expected', status: 'confirmed' }]), false);
+ const noEvidence = createCollaborationUpdateLedger(); noEvidence.pause(); assert.equal(noEvidence.resumeVerified([]), false);
+});
+
 test('collaboration reconciliation preserves pending edits and rejects simultaneous changes to the same file', () => {
  const base = { 'a.txt': 'base', 'b.txt': 'base' }, local = { ...base, 'a.txt': 'local' };
  assert.deepEqual(mergeCollaborationUpdate(base, local, { ...base, 'b.txt': 'remote' }), { 'a.txt': 'local', 'b.txt': 'remote' });

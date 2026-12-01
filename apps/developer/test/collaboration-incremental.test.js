@@ -75,4 +75,8 @@ test('two real collaboration clients converge on concurrent incremental edits an
   }, async bytes => createHash('sha256').update(bytes).digest('hex'));
   assert.deepEqual(inspected, [{ id: lastId, status: 'confirmed' }]);
   assert.equal(first.ledger.pendingCount(), 1); assert.equal(first.ledger.isPaused(), true);
+  assert.equal(first.ledger.resumeVerified(inspected), true); first.socket.close();
+  const reconnected = await connect();
+  assert.equal(readCollaborationFiles(reconnected.doc)['src/main.ts'], 'abXcdeYf!');
+  assert.equal(first.ledger.pendingCount(), 0);
 });
