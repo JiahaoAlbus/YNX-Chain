@@ -994,13 +994,14 @@ func (d *Devnet) RecentTransactions(limit int) []Transaction {
 	}
 	txs := make([]Transaction, 0, limit)
 	for i := len(d.pending) - 1; i >= 0 && len(txs) < limit; i-- {
-		txs = append(txs, cloneReadTransaction(d.pending[i]))
+		txs = append(txs, d.pending[i])
 	}
 	for i := len(d.blocks) - 1; i >= 0 && len(txs) < limit; i-- {
 		for j := len(d.blocks[i].Transactions) - 1; j >= 0 && len(txs) < limit; j-- {
-			txs = append(txs, cloneReadTransaction(d.blocks[i].Transactions[j]))
+			txs = append(txs, d.blocks[i].Transactions[j])
 		}
 	}
+	detachTransactionDetails(txs)
 	return txs
 }
 

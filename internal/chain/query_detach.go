@@ -82,9 +82,18 @@ func cloneReadBlock(block Block) Block {
 		return block
 	}
 
+	txs := make([]Transaction, len(block.Transactions))
+	copy(txs, block.Transactions)
+	detachTransactionDetails(txs)
+	block.Transactions = txs
+	return block
+}
+
+// detachTransactionDetails replaces the nested slices of caller-owned rows.
+func detachTransactionDetails(txs []Transaction) {
 	var flowCount, logCount, topicCount int
-	for i := range block.Transactions {
-		tx := &block.Transactions[i]
+	for i := range txs {
+		tx := &txs[i]
 		flowCount += len(tx.LotFlows)
 		logCount += len(tx.Logs)
 		for j := range tx.Logs {
@@ -95,8 +104,6 @@ func cloneReadBlock(block Block) Block {
 	flows := make([]LotFlow, flowCount)
 	logs := make([]EVMLog, logCount)
 	topics := make([]string, topicCount)
-	txs := make([]Transaction, len(block.Transactions))
-	copy(txs, block.Transactions)
 	for i := range txs {
 		tx := &txs[i]
 		// Limit each slice's capacity so appending cannot overwrite a neighbor.
@@ -128,6 +135,4 @@ func cloneReadBlock(block Block) Block {
 			}
 		}
 	}
-	block.Transactions = txs
-	return block
 }
