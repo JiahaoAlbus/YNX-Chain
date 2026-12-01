@@ -86,13 +86,14 @@ func (block Block) DetachedCopy() Block {
 
 	txs := make([]Transaction, len(block.Transactions))
 	copy(txs, block.Transactions)
-	detachTransactionDetails(txs)
+	DetachTransactionDetails(txs)
 	block.Transactions = txs
 	return block
 }
 
-// detachTransactionDetails replaces the nested slices of caller-owned rows.
-func detachTransactionDetails(txs []Transaction) {
+// DetachTransactionDetails copies the nested fields in caller-owned rows.
+// The caller must keep those fields stable until the copy completes.
+func DetachTransactionDetails(txs []Transaction) {
 	var flowCount, logCount, topicCount int
 	for i := range txs {
 		tx := &txs[i]

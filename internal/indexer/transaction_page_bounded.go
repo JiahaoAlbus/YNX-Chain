@@ -76,9 +76,7 @@ func (s *transactionPageScan) result(db Database, limit int) ([]chain.Transactio
 	}
 	// Preserve the legacy nil empty page and detach nested fields under View.
 	page := append([]chain.Transaction(nil), s.candidates...)
-	for i := range page {
-		page[i] = cloneTransactionForRead(page[i])
-	}
+	chain.DetachTransactionDetails(page)
 	return page, next, nil
 }
 

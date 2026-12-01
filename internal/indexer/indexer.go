@@ -1293,9 +1293,7 @@ func filteredTransactionsPage(db Database, limit int, after string, include func
 	}
 	end := min(start+limit, len(txs))
 	page := append([]chain.Transaction(nil), txs[start:end]...)
-	for i := range page {
-		page[i] = cloneTransactionForRead(page[i])
-	}
+	chain.DetachTransactionDetails(page)
 	nextAfter := ""
 	if end < len(txs) && len(page) > 0 {
 		nextAfter = page[len(page)-1].Hash

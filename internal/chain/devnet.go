@@ -1001,7 +1001,7 @@ func (d *Devnet) RecentTransactions(limit int) []Transaction {
 			txs = append(txs, d.blocks[i].Transactions[j])
 		}
 	}
-	detachTransactionDetails(txs)
+	DetachTransactionDetails(txs)
 	return txs
 }
 
