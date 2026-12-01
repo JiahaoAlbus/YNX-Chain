@@ -46,12 +46,12 @@ export async function acknowledgeJsDebugResult(entry,socket,timeoutMs=5000) {
   if(!entry.resultReceiptConfirmation)entry.resultReceiptPending=false;
 }
 export function confirmJsDebugResultReceipt(entry,launchId) {
-  if(!entry.resultReceiptConfirmation||!entry.resultReceiptPending||!entry.resultReceiptSent||entry.resultReceiptConfirmed||launchId!==entry.id)throw Error('Original JavaScript result receipt confirmation is invalid');
+  if(!entry.resultReceiptConfirmation||!entry.resultReceiptPending||!entry.resultReceiptSent||entry.resultReceiptConfirmed||Object.hasOwn(entry,'resultReceiptFailure')||launchId!==entry.id)throw Error('Original JavaScript result receipt confirmation is invalid');
   clearTimeout(entry.resultReceiptTimer);entry.resultReceiptConfirmed=true;entry.resultReceiptPending=false;
 }
 // This handles the original guardian's result on its authenticated channel.
 // The receipt is in-memory evidence; retirement still requires cleanup.
-export async function receiveJsGuardianResult(entry,message,socket,retire) {
+export async function receiveJsGuardianResult(entry,message,socket,retire,{confirmationTimeoutMs=5000}={}) {
   if(message.op==='result-receipt-confirmed'){
     confirmJsDebugResultReceipt(entry,message.launchId);
     if(!entry.outputFence||entry.outputFence.complete()||entry.targetExit?.error){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}return;
@@ -59,7 +59,10 @@ export async function receiveJsGuardianResult(entry,message,socket,retire) {
   if(message.op==='target-output-pending'&&entry.outputFence&&!entry.targetExit&&!entry.outputPendingNotified){entry.outputPendingNotified=true;if(!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'notice',message:'The program exited; waiting for its original output streams to close. You may stop the session.'})+'\n');return;}
   if(message.op!=='target-exit'||entry.targetExit)throw Error('Invalid guardian result');if(message.error!==undefined&&(typeof message.error!=='string'||!message.error||message.error.length>4096))throw Error('Invalid guardian error');if(!(message.code===null||Number.isInteger(message.code)&&message.code>=0&&message.code<=255)&&!message.error)throw Error('Invalid guardian exit code');
   entry.targetExit={code:message.code,signal:message.signal,...(message.error?{error:true}:{})};
-  if(entry.resultReceipt){await acknowledgeJsDebugResult(entry,socket);if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>socket.destroy(),5000);entry.resultReceiptTimer.unref?.();}}
+  if(entry.resultReceipt){
+    try {await acknowledgeJsDebugResult(entry,socket);} catch(error) {if(!Object.hasOwn(entry,'resultReceiptFailure'))entry.resultReceiptFailure=error;throw error;}
+    if(entry.resultReceiptConfirmation){entry.resultReceiptTimer=setTimeout(()=>{if(!entry.resultReceiptPending)return;if(!Object.hasOwn(entry,'resultReceiptFailure'))entry.resultReceiptFailure=Error('Original JavaScript result receipt confirmation timed out');socket.destroy();},confirmationTimeoutMs);entry.resultReceiptTimer.unref?.();}
+  }
   if(message.error&&entry.outputFence&&!entry.launchSocket.destroyed&&!entry.launchSocket.writableEnded)entry.launchSocket.write(JSON.stringify({kind:'error',message:'Original JavaScript target or output could not be confirmed: '+message.error.slice(0,512)})+'\n');
   if(!entry.resultReceiptPending&&(!entry.outputFence||entry.outputFence.complete()||message.error)){if(entry.outputFence?.complete())entry.outputFlow.releaseAfterFence();await retire(entry);}
 }
@@ -260,7 +263,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   async function retire(entry) {
     if(entry.stopping)return entry.stopping;
     entry.stopping=(async()=>{
-      clearTimeout(entry.timer);clearTimeout(entry.resultReceiptTimer);let failure=entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):entry.resultReceiptPending?Error('Original JavaScript result receipt remains unconfirmed'):undefined;
+      clearTimeout(entry.timer);clearTimeout(entry.resultReceiptTimer);let failure=entry.resultReceiptFailure|| (entry.guardianLost?Error('Original JavaScript guardian exited before cleanup was requested'):entry.resultReceiptPending?Error('Original JavaScript result receipt remains unconfirmed'):undefined);
       if(entry.child && !entry.closed) {
         try {const result=await exec(join(runtime.root,'lib/backend/ynx-process-tree'),[String(entry.child.pid),'--force-snapshot'],{timeout:5000});if(result.stdout!=='YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n')throw Error('Original JavaScript process snapshot was not confirmed');}catch(error){failure=failure?new AggregateError([failure,error],'JavaScript process cleanup is unverified',{cause:failure}):error;}
         await Promise.race([entry.done,new Promise(ok=>setTimeout(ok,1000))]);if(!entry.closed)failure ||= Error('JavaScript target exit was not verified');

@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,acknowledgeJsDebugResult,confirmJsDebugResultReceipt,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,acknowledgeJsDebugResult,confirmJsDebugResultReceipt,receiveJsGuardianResult,createJsPreparationTracker,withJsPreparationIdentity,beginJsDebugPreparation,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -117,6 +117,13 @@ test('negotiated result receipt remains pending until the matching guardian conf
  assert.throws(()=>confirmJsDebugResultReceipt(entry,'different'),/confirmation is invalid/);assert.equal(entry.resultReceiptPending,true);
  confirmJsDebugResultReceipt(entry,'original');assert.equal(entry.resultReceiptPending,false);assert.equal(entry.resultReceiptConfirmed,true);
  assert.throws(()=>confirmJsDebugResultReceipt(entry,'original'),/confirmation is invalid/);stream.destroy();
+});
+test('lost guardian receipt confirmation retains its timeout cause and never retires early',{timeout:3000},async()=>{
+ const entry={id:'original',resultReceipt:true,resultReceiptConfirmation:true};let retired=0,handlerError;const sockets=new Set();
+ const server=createServer(socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));socket.once('data',()=>{receiveJsGuardianResult(entry,{op:'target-exit',code:0,signal:null},socket,async()=>{retired++;},{confirmationTimeoutMs:20}).catch(error=>{handlerError=error;socket.destroy();});});});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const client=createConnection({host:'127.0.0.1',port:server.address().port});client.resume();
+ try{await once(client,'connect');client.write('result');const closed=await Promise.race([once(client,'close').then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),150))]);assert.equal(closed,true);assert.equal(handlerError,undefined);assert.equal(retired,0);assert.equal(entry.resultReceiptPending,true);assert.match(entry.resultReceiptFailure?.message||'',/confirmation.*timed out/i);assert.throws(()=>confirmJsDebugResultReceipt(entry,'original'),/confirmation is invalid/);assert.equal(entry.resultReceiptPending,true);}
+ finally{clearTimeout(entry.resultReceiptTimer);client.destroy();for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}
 });
 test('JavaScript preparation reserves identity during preflight and only confirms a pre-dispatch failure',async()=>{
  const id='12345678-abcd-4abc-8abc-123456789abc',later='12345678-abcd-4abc-8abc-123456789abd',launches=new Map(),retired=new Set(),preparing=new Set();let finish;
