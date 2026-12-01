@@ -69,8 +69,8 @@ test("a failed remote collection retains the only copy and DELETE reports failur
   const server = createServer((req, res) => terminal.handler(req, res)); server.on("upgrade", terminal.handleUpgrade);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); const address = `127.0.0.1:${server.address().port}`;
   const socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, "ynx-code-terminal-v1", { headers: { origin: `http://${address}`, "x-owner": "owner-a" } });
-  const messages = []; socket.on("message", value => messages.push(JSON.parse(value))); socket.on("error", () => {});
-  t.after(async () => { socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
+  const messages = []; let retry; socket.on("message", value => messages.push(JSON.parse(value))); socket.on("error", () => {});
+  t.after(async () => { socket.terminate(); retry?.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
   await until(() => messages.some(value => value.type === "ready")); const id = messages.find(value => value.type === "ready").sessionId;
   const other = await fetch(`http://${address}/runtime/terminals/${id}`, { method: "DELETE", headers: { "x-owner": "owner-b" } });
   assert.equal(other.status, 404); assert.equal(terminal.status().active, 1);
@@ -79,6 +79,13 @@ test("a failed remote collection retains the only copy and DELETE reports failur
   const recoveryFile = (await readdir(join(root, ".recovery")))[0];
   const recovery = JSON.parse(await readFile(join(root, ".recovery", recoveryFile)));
   assert.equal(recovery.payload, null); assert.equal(recovery.owner, "owner-a"); assert.equal(terminal.status().recoveryRequired, 1);
+  const retryMessages = [];
+  retry = new WebSocket(`ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567&sessionId=${id}`, "ynx-code-terminal-v1", { headers: { origin: `http://${address}`, "x-owner": "owner-a" } });
+  retry.on("message", value => retryMessages.push(JSON.parse(value))); retry.on("error", () => {});
+  await until(() => retryMessages.some(value => value.type === "ready" || value.type === "error"));
+  assert.equal(retryMessages.some(value => value.type === "ready"), false);
+  assert.equal(retryMessages.find(value => value.type === "error")?.code, "terminal_recovery_required");
+  assert.equal(terminal.status().recoveryRequired, 1); assert.deepEqual(events, []);
   await assert.rejects(terminal.close(), { code: "interactive_cleanup_failed" });
 });
 

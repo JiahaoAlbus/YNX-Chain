@@ -148,6 +148,7 @@ export function createTerminalService(options) {
     if (requestedSessionId) {
       const state = sessions.get(requestedSessionId);
       if (!state) throw fault("Terminal session was not found.", "terminal_session_not_found");
+      if (state.closed) throw fault("This terminal is stopping or needs recovery. Use Stop to retry synchronization.", "terminal_recovery_required");
       try {
         state.websocket?.close(4001, "Terminal reattached");
       } catch {}
