@@ -11,15 +11,19 @@ import (
 )
 
 func TestNativeIdentityProjectionPreservesAccountsAndSeparatesSystems(t *testing.T) {
-	address := "0x1234567890123456789012345678901234567890"
+	address := "0x1234567890abcdef1234567890abcdef12345678"
 	alias, err := accountaddress.Encode(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{address, alias, "0X" + strings.ToUpper(address[2:])} {
+	for _, value := range []string{address, alias, "0X" + strings.ToUpper(address[2:]), " " + address + "\t"} {
 		if got, system := projectNativeEVMIdentity(value); got != address || system {
 			t.Fatalf("account payload changed: %s", got)
 		}
+	}
+	invalidAddress := address[:len(address)-1] + "g"
+	if got, system := projectNativeEVMIdentity(invalidAddress); !system || got == invalidAddress {
+		t.Fatal("invalid hex identity must use the system projection")
 	}
 	faucet, faucetIsSystem := projectNativeEVMIdentity("ynx_faucet")
 	faucetWithSpace, _ := projectNativeEVMIdentity("ynx_faucet ")

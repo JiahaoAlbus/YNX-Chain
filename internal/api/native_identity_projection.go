@@ -15,6 +15,9 @@ const nativeIdentityProjectionVersion = "ynx-native-identity-projection-v1"
 // have no Ethereum signing key; their stable domain-separated digest is a
 // display-only address, never an account alias accepted by the ledger.
 func projectNativeEVMIdentity(identity string) (address string, system bool) {
+	if accountaddress.IsCanonical(identity) {
+		return identity, false
+	}
 	if address, err := accountaddress.Normalize(identity); err == nil {
 		return address, false
 	}
