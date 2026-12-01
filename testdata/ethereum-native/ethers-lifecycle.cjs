@@ -65,6 +65,23 @@ async function main() {
   const tx=await wallet.sendTransaction({to:recipient,value:ethers.parseEther('2'),type:0});
   const receipt=await waitForLocallyDurableReceipt(provider,tx,10000);
   const readback=await provider.getTransaction(tx.hash);
+  const receiptBlock = await provider.getBlock(receipt.blockHash, true);
+  const included = receiptBlock?.prefetchedTransactions[receipt.index];
+  if (!receiptBlock || receiptBlock.hash !== receipt.blockHash || receiptBlock.number !== receipt.blockNumber ||
+      !included || included.hash !== tx.hash || included.index !== receipt.index) {
+    throw new Error('full block did not contain the transaction bound to the receipt');
+  }
+  // getFeeData can cache an earlier latest block on the wallet's provider.
+  const tipReader = new ethers.JsonRpcProvider(endpoint.href, undefined, {cacheTimeout: -1});
+  try {
+    // The fixture keeps producing blocks, so independent tip reads can differ.
+    for (const tag of ['latest', 'pending']) {
+      const tip = await tipReader.getBlock(tag);
+      if (!tip?.isMined() || tip.number < receipt.blockNumber) {
+        throw new Error(`unexpected committed tip for ${tag}: height ${tip?.number}, receipt at ${receipt.blockNumber}`);
+      }
+    }
+  } finally { tipReader.destroy(); }
   // Disable provider cache for the final authoritative balance comparison.
   const after=BigInt(await provider.send('eth_getBalance',[wallet.address,'pending']));
   const received=BigInt(await provider.send('eth_getBalance',[recipient,'pending']));
