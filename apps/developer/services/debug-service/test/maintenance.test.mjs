@@ -3,7 +3,14 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import test from "node:test";
 import WebSocket from "ws";
-import { createDebugService } from "../src/service.mjs";
+import { createDebugService, isMacSdkPath } from "../src/service.mjs";
+
+test("macOS SDK accepts the system toolchain locations without traversal", () => {
+  assert.equal(isMacSdkPath("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"), true);
+  assert.equal(isMacSdkPath("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"), true);
+  assert.equal(isMacSdkPath("/Applications/Xcode.app/Contents/Developer/../../private/SDK.sdk"), false);
+  assert.equal(isMacSdkPath("/Users/example/SDK.sdk"), false);
+});
 
 test("a pending adapter startup occupies the debug session quota", async t => {
   let release, entered, starts = 0;

@@ -581,8 +581,7 @@ async function compilerPlatformArgs() {
     );
     const sdk = stdout.trim();
     if (
-      !/^\/Library\/Developer\/[A-Za-z0-9_./+-]+\.sdk$/.test(sdk) ||
-      sdk.includes("..")
+      !isMacSdkPath(sdk)
     )
       return [];
     await access(sdk);
@@ -590,6 +589,9 @@ async function compilerPlatformArgs() {
   } catch {
     return [];
   }
+}
+export function isMacSdkPath(sdk) {
+  return typeof sdk === "string" && /^\/(?:Library\/Developer|Applications\/Xcode\.app\/Contents\/Developer)\/[A-Za-z0-9_./+-]+\.sdk$/.test(sdk) && !sdk.includes("..");
 }
 function validId(value) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(value);

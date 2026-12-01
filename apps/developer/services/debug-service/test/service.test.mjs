@@ -937,7 +937,7 @@ test("installed LLDB DAP stops a real C++ process at a source breakpoint", async
         ["adapter-stderr", "exit", "error"].includes(value.type),
       ),
     10_000,
-  );
+  ).catch(error => { throw new Error(`${error.message} Adapter messages: ${JSON.stringify(messages)}`); });
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
     source: { path: "src/main.cpp" },
