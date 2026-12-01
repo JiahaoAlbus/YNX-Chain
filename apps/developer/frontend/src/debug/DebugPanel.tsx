@@ -314,6 +314,10 @@ export function DebugPanel({
       if (typeof envelope.data === "string") setLog(value => appendDebugLog(value, envelope.data));
       return;
     }
+    if (envelope.type === "launch-pending") {
+      if (typeof envelope.message === "string") setLog(value => appendDebugLog(value, `${envelope.message}\n`));
+      return;
+    }
     if (envelope.type === "error") {
       setState(envelope.code === "debug_recovery_required" ? "recovery" : "error");
       setLog((value) => appendDebugLog(value, `${envelope.message}\n`));

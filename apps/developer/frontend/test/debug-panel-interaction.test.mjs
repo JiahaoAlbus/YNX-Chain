@@ -66,7 +66,11 @@ test('debug panel preserves event order through pause and a rejected step', asyn
   const dap = message => socket.emit({ type: 'dap', message });
   const reply = (command, success, body) => dap({ type: 'response', command, request_seq: socket.last(command).seq, success, body });
   socket.emit({ type: 'ready', adapter: 'debugpy', language: 'python', sandbox: { kind: 'fixture' } });
-  reply('initialize', true); dap({ type: 'event', event: 'initialized' });
+  reply('initialize', true);
+  socket.emit({ type: 'launch-pending', message: 'Original launch remains unconfirmed.' });
+  tree = render(); assert.equal(status(tree), 'connecting');
+  assert.ok(find(tree, node => node.type === 'pre' && String(node.props.children).includes('Original launch remains unconfirmed.')));
+  dap({ type: 'event', event: 'initialized' });
   reply('setBreakpoints', true, { breakpoints: [{ id: 9, verified: false, message: 'not executable' }] }); reply('configurationDone', true); tree = render();
   assert.ok(find(tree, node => node.type === 'small' && node.props.children === 'Unverified: not executable'));
   dap({ type: 'event', event: 'breakpoint', body: { reason: 'changed', breakpoint: { id: 9, verified: true, line: 8 } } });

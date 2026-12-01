@@ -54,6 +54,7 @@ export function createDebugService(options) {
     root = options.root || join(tmpdir(), "ynx-code-debug"),
     maxSessions = bounded(options.maxSessions, 8, 1, 64),
     maxOwnerSessions = bounded(options.maxOwnerSessions, 2, 1, 8),
+    launchNoticeMs = bounded(options.launchNoticeMs, 15_000, 25, 60_000),
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE }),
     sessions = new Map(), admissions = new Map(), journal = createDebugRecoveryJournal(options.journalFilename || ":memory:");
   const lifecycle = createSessionLifecycle();
@@ -413,6 +414,12 @@ export function createDebugService(options) {
       next.arguments.breakpoints = breakpoints;
     }
     writeDap(state.child.stdin, next);
+    if (next.command === "launch" && !state.launchNotice) {
+      state.launchRequestSeq = next.seq;
+      state.launchNotice = setTimeout(() => {
+        if (!state.closed) send(state.websocket, { type: "launch-pending", sessionId: state.sessionId, message: "Debug launch has not been confirmed. The original session remains unconfirmed; wait or stop it before retrying." });
+      }, launchNoticeMs);
+    }
   }
   function parse(state, chunk) {
     state.buffer = Buffer.concat([state.buffer, chunk]);
@@ -435,6 +442,9 @@ export function createDebugService(options) {
       state.buffer = state.buffer.subarray(end);
       try {
         const message = JSON.parse(body);
+        if ((message.type === "event" && message.event === "initialized") || (message.type === "response" && message.command === "launch" && message.request_seq === state.launchRequestSeq)) {
+          clearTimeout(state.launchNotice); state.launchNotice = undefined;
+        }
         if (message.type === "response" && message.command === "stackTrace" && Array.isArray(message.body?.stackFrames)) {
           const prefix = `${state.visibleRoot}/`;
           for (const frame of message.body.stackFrames) {
@@ -459,6 +469,7 @@ export function createDebugService(options) {
   }
   async function performFinish(state, result) {
     clearInterval(state.timer);
+    clearTimeout(state.launchNotice);
     try {
       await waitForExit(state.exited, signal => {
         try {
