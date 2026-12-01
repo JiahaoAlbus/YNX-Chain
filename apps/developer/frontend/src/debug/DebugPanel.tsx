@@ -183,7 +183,7 @@ export function DebugPanel({
     requestVariables(reference, false, variableChildren[reference]?.length || 0);
   };
   const loadMoreScope = (reference: number, offset: number) => {
-    if (state !== "stopped" || scopePending.current.has(reference)) return;
+    if (state !== "stopped" || scopePending.current.has(reference) || rootVariableCount.current >= 5000) return;
     requestVariables(reference, true, offset);
   };
   const toggleVariable = (reference: number, paged: boolean) => {
@@ -354,7 +354,7 @@ export function DebugPanel({
         const reference = item.scopeReference;
         if (reference !== undefined) scopePending.current.delete(reference);
         rootVariableCount.current += received.length;
-        if (rootVariableCount.current > 5000 || (rootVariableCount.current === 5000 && received.length === 200) || (reference !== undefined && !pagedReferences.current.has(reference) && Array.isArray(message.body?.variables) && message.body.variables.length > 200)) setRootVariablesLimited(true);
+        if (rootVariableCount.current >= 5000 || (reference !== undefined && !pagedReferences.current.has(reference) && Array.isArray(message.body?.variables) && message.body.variables.length > 200)) setRootVariablesLimited(true);
         setVariables(current => [...current, ...received].slice(0, 5000));
         if (reference !== undefined) setScopeMore(current => { const next = { ...current }; if (pagedReferences.current.has(reference) && received.length === 200 && rootVariableCount.current < 5000) next[reference] = item.offset + received.length; else delete next[reference]; return next; });
       }
@@ -500,7 +500,7 @@ export function DebugPanel({
         ) : (
           <small>No paused variables.</small>
         )}
-        {Object.entries(scopeMore).map(([reference, offset]) => <button type="button" key={reference} onClick={() => loadMoreScope(Number(reference), offset)}>Load more {scopeNames.current.get(Number(reference)) || "scope"}</button>)}
+        {rootVariableCount.current < 5000 && Object.entries(scopeMore).map(([reference, offset]) => <button type="button" key={reference} onClick={() => loadMoreScope(Number(reference), offset)}>Load more {scopeNames.current.get(Number(reference)) || "scope"}</button>)}
       </DebugSection>
       {log && <pre className="debug-log">{log}</pre>}
     </section>

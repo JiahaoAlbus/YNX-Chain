@@ -31,7 +31,7 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   await chmod(compiler, 0o755);
   await writeFile(
     adapter,
-    `#!/usr/bin/env node\nprocess.stderr.write('synthetic adapter diagnostic\\n');let b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:{receivedPath:q.arguments?.source?.path}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
+    `#!/usr/bin/env node\nprocess.stderr.write('synthetic adapter diagnostic\\n');let b=Buffer.alloc(0);process.stdin.on('data',c=>{b=Buffer.concat([b,c]);for(;;){const s=b.indexOf('\\r\\n\\r\\n');if(s<0)return;const h=b.subarray(0,s).toString(),n=Number(h.match(/Content-Length:\\s*(\\d+)/i)?.[1]),e=s+4+n;if(b.length<e)return;const q=JSON.parse(b.subarray(s+4,e));b=b.subarray(e);const m={seq:q.seq+100,type:'response',request_seq:q.seq,success:true,command:q.command,body:q.command==='stackTrace'?{stackFrames:[{id:1,line:2,source:{path:'/workspace/src/main.c'}},{id:2,line:3,source:{path:'/workspace-other/private.c',workspacePath:'forged.c'}},{id:3,line:4,source:{path:'/workspace/../escape.c'}}]}:q.command==='scopes'?{scopes:[{name:'Locals',variablesReference:42,namedVariables:250}]}:q.command==='variables'?{variables:Array.from({length:Math.min(q.arguments.count||250,250-(q.arguments.start||0))},(_,i)=>({name:'v'+(i+(q.arguments.start||0)),value:String(i+(q.arguments.start||0)),variablesReference:0}))}:{receivedPath:q.arguments?.source?.path}};const out=JSON.stringify(m);process.stdout.write('Content-Length: '+Buffer.byteLength(out)+'\\r\\n\\r\\n'+out)}});`,
   );
   await chmod(adapter, 0o755);
   const store = createWorkspaceStore({
@@ -143,6 +143,14 @@ test("authenticated C debug bridge compiles and forwards bounded DAP frames", as
   assert.equal(frames[0].source.workspacePath, "src/main.c");
   assert.equal(frames[1].source.workspacePath, undefined);
   assert.equal(frames[2].source.workspacePath, undefined);
+  websocket.send(JSON.stringify({ type: "dap", message: { seq: 5, type: "request", command: "scopes", arguments: { frameId: 1 } } }));
+  await waitFor(() => response(messages, 5)?.success === true);
+  const scope = response(messages, 5).body.scopes[0];
+  assert.equal(scope.namedVariables, 250);
+  websocket.send(JSON.stringify({ type: "dap", message: { seq: 6, type: "request", command: "variables", arguments: { variablesReference: scope.variablesReference, start: 200, count: 50 } } }));
+  await waitFor(() => response(messages, 6)?.success === true);
+  assert.equal(response(messages, 6).body.variables.length, 50);
+  assert.equal(response(messages, 6).body.variables[0].name, "v200");
   for (const [index, path] of ["../escape.c", "/absolute.c", "src/../escape.c", "src/" + "界".repeat(80) + ".c"].entries()) {
     const errorsBefore = messages.filter(value => value.code === "invalid_breakpoint_path").length;
     websocket.send(JSON.stringify({ type: "dap", message: { seq: 20 + index, type: "request", command: "setBreakpoints", arguments: { source: { path }, breakpoints: [{ line: 1 }] } } }));
