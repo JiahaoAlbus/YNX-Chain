@@ -14,8 +14,12 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
   db.exec("CREATE TABLE IF NOT EXISTS workspace_save_intents(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,expected_revision INTEGER NOT NULL,request_hash TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key)); CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_pending ON workspace_save_intents(owner_id,project_id) WHERE state='pending';");
   db.exec("CREATE TABLE IF NOT EXISTS workspace_save_rejections(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,request_hash TEXT NOT NULL,expected_revision INTEGER NOT NULL,observed_revision INTEGER NOT NULL,code TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,idempotency_key));");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS workspace_save_one_unresolved ON workspace_save_intents(owner_id,project_id) WHERE state IN ('pending','rejected');");
+  db.exec("CREATE TABLE IF NOT EXISTS workspace_terminal_writers(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,session_id TEXT NOT NULL,writer_token TEXT NOT NULL,expected_revision INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,session_id)); CREATE UNIQUE INDEX IF NOT EXISTS workspace_terminal_one_active ON workspace_terminal_writers(owner_id,project_id) WHERE state='active'; CREATE TABLE IF NOT EXISTS workspace_terminal_commits(owner_id TEXT NOT NULL,project_id TEXT NOT NULL,session_id TEXT NOT NULL,writer_token TEXT NOT NULL,revision INTEGER NOT NULL,request_hash TEXT NOT NULL,PRIMARY KEY(owner_id,project_id,session_id));");
   function assertWritable(owner, project, writerToken, originalKey, originalHash) {
     const lease = db.prepare("SELECT writer_token FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
+    const terminal = db.prepare("SELECT writer_token FROM workspace_terminal_writers WHERE owner_id=? AND project_id=? AND state='active'").get(owner, project);
+    if (terminal && (!lease || lease.writer_token !== terminal.writer_token || terminal.writer_token !== writerToken))
+      throw fault("The original terminal writer has not been retired.", "terminal_writer_unknown", 409);
     if (lease && lease.writer_token !== writerToken) throw fault("The native IDE owns this project's files. Stop and synchronize it first.", "core_writer_active", 409);
     if (!writerToken && db.prepare("SELECT 1 FROM workspace_native_projects WHERE owner_id=? AND project_id=?").get(owner, project))
       throw fault("This project's primary files live in the native IDE. Its original text import is retained and read only.", "core_native_project", 409);
@@ -26,6 +30,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     if (!db.isTransaction) throw fault("Writer admission requires the shared native journal transaction.", "writer_transaction_required", 503);
     validateId(owner, "owner"); validateId(project, "project"); validateRevision(expectedRevision);
     assertPendingSave(owner, project);
+    if (db.prepare("SELECT 1 FROM workspace_terminal_writers WHERE owner_id=? AND project_id=? AND state='active'").get(owner, project))
+      throw fault("The original terminal writer has not been retired.", "terminal_writer_unknown", 409);
     if (!/^[a-f0-9]{64}$/.test(writerToken || "") || !/^[a-f0-9-]{36}$/.test(sessionId || "")) throw fault("Invalid writer admission.", "writer_identity_invalid", 400);
     const currentWriter = db.prepare("SELECT 1 FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
     if (currentWriter) throw fault("This project already has a protected writer.", "core_writer_active", 409);
@@ -40,8 +46,24 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     } catch (error) { rollback(); throw error; }
   }
   function releaseWriter(owner, project, writerToken) {
-    const result = db.prepare("DELETE FROM workspace_writers WHERE owner_id=? AND project_id=? AND writer_token=?").run(owner, project, writerToken);
+    const result = db.prepare("DELETE FROM workspace_writers WHERE owner_id=? AND project_id=? AND writer_token=? AND NOT EXISTS (SELECT 1 FROM workspace_terminal_writers WHERE owner_id=? AND project_id=? AND state='active')").run(owner, project, writerToken, owner, project);
     return Number(result.changes) === 1;
+  }
+  function claimTerminalWriter(owner, project, { writerToken, sessionId, expectedRevision }) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      assertWritable(owner, project);
+      if (Number(read.get(owner, project)?.revision || 0) < 1) throw fault("A terminal needs an existing workspace.", "workspace_not_found", 404);
+      claimWriterInTransaction(owner, project, { writerToken, sessionId, expectedRevision });
+      if (mutation.get(owner, project, `terminal-${sessionId}`)) throw fault("Terminal identity was already used.", "terminal_identity_conflict", 409);
+      db.prepare("INSERT INTO workspace_terminal_writers VALUES(?,?,?,?,?,?)").run(owner, project, sessionId, writerToken, expectedRevision, "active");
+      db.exec("COMMIT");
+    } catch (error) { rollback(); throw error; }
+  }
+  function terminalWriter(owner, project) {
+    validateId(owner, "owner"); validateId(project, "project");
+    const row = db.prepare("SELECT session_id,expected_revision FROM workspace_terminal_writers WHERE owner_id=? AND project_id=? AND state='active'").get(owner, project);
+    return row ? { sessionId: row.session_id, expectedRevision: Number(row.expected_revision), state: "unknown" } : null;
   }
   function markNativeProject(owner, project, writerToken) {
     const lease = db.prepare("SELECT writer_token FROM workspace_writers WHERE owner_id=? AND project_id=?").get(owner, project);
@@ -128,6 +150,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
       if (priorIntent && (!['pending', 'applied', 'rejected', 'rejected-acknowledged'].includes(priorIntent.state) || sha(`${priorIntent.expected_revision}:${priorIntent.payload}`) !== priorIntent.request_hash)) throw fault("Original workspace save record is invalid; it was preserved.", "workspace_save_unknown", 409);
       if (priorIntent && priorIntent.request_hash !== requestHash) throw fault("The operation key belongs to a different save.", priorIntent.state === "pending" ? "workspace_save_pending" : "idempotency_conflict", 409);
       if (priorIntent?.state === "rejected" || priorIntent?.state === "rejected-acknowledged") throw fault("This original save was already rejected.", "workspace_save_rejected", 409);
+      const terminal = writerToken && db.prepare("SELECT session_id,expected_revision FROM workspace_terminal_writers WHERE owner_id=? AND project_id=? AND writer_token=? AND state='active'").get(ownerId, projectId, writerToken);
+      if (terminal && (idempotencyKey !== `terminal-${terminal.session_id}` || expectedRevision !== Number(terminal.expected_revision))) throw fault("Terminal completion does not match the original writer.", "terminal_writer_identity_mismatch", 409);
       const replay = replayedMutation(
         ownerId,
         projectId,
@@ -163,6 +187,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
         restoredFrom: null,
       });
       record.run(ownerId, projectId, idempotencyKey, requestHash, saved.revision);
+      // A saved snapshot is not proof that the original terminal process ended.
+      if (terminal) db.prepare("INSERT INTO workspace_terminal_commits VALUES(?,?,?,?,?,?)").run(ownerId, projectId, terminal.session_id, writerToken, saved.revision, requestHash);
       prune(ownerId, projectId);
       db.exec("COMMIT");
       return { ...saved, replayed: false };
@@ -515,6 +541,8 @@ export function createWorkspaceStore({ filename, guardWrite = () => {} }) {
     assertWritable,
     claimWriter,
     claimWriterInTransaction,
+    claimTerminalWriter,
+    terminalWriter,
     nativeJournalDatabase: () => db,
     releaseWriter,
     markNativeProject,
