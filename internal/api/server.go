@@ -2375,14 +2375,6 @@ func evmBlock(block chain.Block) map[string]any {
 	return evmBlockProjection(block, transactions, count, hexQuantity(uint64(count)*21_000), "0x1c9c380")
 }
 
-func evmBlockTransactionHashes(block chain.Block) []string {
-	hashes := make([]string, len(block.Transactions))
-	for i := range block.Transactions {
-		hashes[i] = block.Transactions[i].Hash
-	}
-	return hashes
-}
-
 const evmZeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000"
 
 func evmBlockProjection(block chain.Block, transactions any, transactionCount int, gasUsed, gasLimit string) map[string]any {

@@ -247,6 +247,35 @@ func TestBlockClonePreservesShapesAndIsolatesAdjacentSlices(t *testing.T) {
 	}
 }
 
+func TestBlockTransactionProjectionDetachesOrderedData(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	block := Block{Height: 1, Hash: "1234", Transactions: []Transaction{
+		{Hash: "a", Fee: 0, Logs: []EVMLog{{Topics: []string{"first"}}}},
+		{Hash: "b", Fee: 2},
+		{Hash: "c", Fee: -1, Logs: []EVMLog{{Topics: []string{"last"}}}},
+	}}
+	d.blocks = append(d.blocks, block)
+	byHeight, foundHeight := d.BlockTransactionProjectionByHeight(1)
+	byHash, foundHash := d.BlockTransactionProjectionByHash("0x1234")
+	if !foundHeight || !foundHash || !reflect.DeepEqual(byHeight, byHash) ||
+		!reflect.DeepEqual(d.LatestBlockTransactionProjection(), byHeight) {
+		t.Fatal("projection differed across selectors")
+	}
+	if byHeight.Block.Height != 1 || byHeight.Block.Hash != block.Hash || byHeight.Block.Transactions != nil ||
+		!reflect.DeepEqual(byHeight.Hashes, []string{"a", "b", "c"}) ||
+		!reflect.DeepEqual(byHeight.Fees, []int64{0, 2, -1}) || len(byHeight.Logs) != 2 ||
+		byHeight.Logs[0].Topics[0] != "first" || byHeight.Logs[1].Topics[0] != "last" {
+		t.Fatalf("projection lost metadata or ordering: %#v", byHeight)
+	}
+
+	byHeight.Hashes[0] = "changed"
+	byHeight.Fees[0] = 100
+	byHeight.Logs[0].Topics[0] = "changed"
+	if got := d.LatestBlockTransactionProjection(); !reflect.DeepEqual(got, byHash) {
+		t.Fatal("editing a returned projection changed the ledger")
+	}
+}
+
 func TestMutationResultsDoNotAliasLedger(t *testing.T) {
 	for _, kind := range []string{"faucet", "faucet_replay", "faucet_batch", "transfer", "signed", "signed_replay"} {
 		t.Run(kind, func(t *testing.T) {

@@ -193,7 +193,16 @@ func nativeProjectionFixture(t testing.TB, count int) (*chain.Devnet, chain.Bloc
 }
 
 func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
-	d, block := nativeProjectionFixture(t, 3)
+	d, _ := nativeProjectionFixture(t, 3)
+	const sender = "0x0000000000000000000000000000000000000100"
+	const recipient = "0x0000000000000000000000000000000000000300"
+	if _, err := d.Faucet(sender, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Transfer(sender, recipient, 1); err != nil {
+		t.Fatal(err)
+	}
+	block := d.ProduceBlock()
 	pending, err := d.Faucet("0x0000000000000000000000000000000000000200", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -234,8 +243,9 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 		for i, tx := range block.Transactions {
 			hashes[i] = tx.Hash
 		}
-		if !reflect.DeepEqual(short["transactions"], hashes) {
-			t.Fatalf("%s %s hash-only order changed: %v", req.method, req.identifier, short["transactions"])
+		if !reflect.DeepEqual(short["transactions"], hashes) || short["gasUsed"] != nativeTransferGasQuantity ||
+			short["logsBloom"] == emptyNativeLogBloom {
+			t.Fatalf("%s %s hash-only projection changed: %v", req.method, req.identifier, short)
 		}
 		delete(full, "transactions")
 		delete(short, "transactions")
@@ -249,8 +259,10 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 	if result := query("eth_getTransactionByHash", "0x"+strings.Repeat("0", 64)); result != nil {
 		t.Fatalf("missing transaction returned %v", result)
 	}
-	if result := query("eth_getBlockByNumber", "0x2", true); result != nil {
-		t.Fatalf("missing block returned %v", result)
+	for _, full := range []bool{false, true} {
+		if result := query("eth_getBlockByNumber", hexQuantity(block.Height+1), full); result != nil {
+			t.Fatalf("missing block returned %v", result)
+		}
 	}
 }
 
@@ -315,6 +327,9 @@ func TestNativeBlockFeeGasMatchesPerTransactionSum(t *testing.T) {
 		}
 		if got := nativeBlockFeeGas(transactions); got.Cmp(want) != 0 {
 			t.Errorf("fees %v: gas = %s, want %s", fees, got, want)
+		}
+		if got := nativeCumulativeReceiptGas(fees); got.Cmp(want) != 0 {
+			t.Errorf("fees %v: hash-only gas = %s, want %s", fees, got, want)
 		}
 	}
 }

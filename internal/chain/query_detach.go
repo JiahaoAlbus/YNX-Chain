@@ -56,6 +56,27 @@ func cloneReadBlockLogs(block Block) []EVMLog {
 	return logs
 }
 
+// BlockTransactionProjection contains the detached inputs needed to render
+// a native Ethereum block without the full transaction bodies.
+type BlockTransactionProjection struct {
+	Block  Block // Transaction bodies are omitted.
+	Hashes []string
+	Fees   []int64
+	Logs   []EVMLog
+}
+
+func blockTransactionProjection(block Block) BlockTransactionProjection {
+	hashes := make([]string, len(block.Transactions))
+	fees := make([]int64, len(block.Transactions))
+	for i := range block.Transactions {
+		hashes[i] = block.Transactions[i].Hash
+		fees[i] = block.Transactions[i].Fee
+	}
+	logs := cloneReadBlockLogs(block)
+	block.Transactions = nil
+	return BlockTransactionProjection{Block: block, Hashes: hashes, Fees: fees, Logs: logs}
+}
+
 func cloneReadBlock(block Block) Block {
 	if block.Transactions == nil {
 		return block

@@ -707,6 +707,34 @@ func blockWithTransactionHashes(block Block) (Block, []string) {
 	return block, hashes
 }
 
+// LatestBlockTransactionProjection reads the tip and its projection from one ledger view.
+func (d *Devnet) LatestBlockTransactionProjection() BlockTransactionProjection {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return blockTransactionProjection(d.blocks[len(d.blocks)-1])
+}
+
+// BlockTransactionProjectionByHeight reads the projection at a committed height.
+func (d *Devnet) BlockTransactionProjectionByHeight(height uint64) (BlockTransactionProjection, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if height >= uint64(len(d.blocks)) {
+		return BlockTransactionProjection{}, false
+	}
+	return blockTransactionProjection(d.blocks[height]), true
+}
+
+// BlockTransactionProjectionByHash reads the projection at the first matching hash.
+func (d *Devnet) BlockTransactionProjectionByHash(hash string) (BlockTransactionProjection, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	block, found := d.blockByHashLocked(hash)
+	if !found {
+		return BlockTransactionProjection{}, false
+	}
+	return blockTransactionProjection(block), true
+}
+
 // LatestBlockTransactionCount returns the transaction count of the current tip.
 func (d *Devnet) LatestBlockTransactionCount() uint64 {
 	d.mu.RLock()

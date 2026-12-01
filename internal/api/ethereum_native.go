@@ -118,62 +118,95 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		if err != nil {
 			return respond(nil, err)
 		}
+		if !full {
+			result, err := s.nativeHashOnlyBlock(lookup)
+			return respond(result, err)
+		}
 		block, found := lookup.block(s.devnet)
 		if !found {
 			return respond(nil, nil)
 		}
-		// Native block production has no EVM gas scheduler. Preserve its history
-		// and reject blocks outside this adapter's fee-equivalent projection
-		// instead of returning gasUsed above gasLimit or inventing a higher cap.
 		gas := nativeBlockFeeGas(block.Transactions)
-		if gas.Cmp(new(big.Int).SetUint64(ethnative.MaxGasLimit)) > 0 {
-			return respond(nil, &rpcMethodError{
-				code:    -32004,
-				message: "native block exceeds the Ethereum adapter's fee-equivalent gas projection; use the native block endpoint",
-				data: map[string]any{
-					"status":      "native_block_projection_unsupported",
-					"blockNumber": hexQuantity(block.Height), "blockHash": evmHash(block.Hash),
-					"feeEquivalentGas": ethnative.Quantity(gas), "projectionGasLimit": hexQuantity(ethnative.MaxGasLimit),
-					"gasSemantics":    "native fixed-fee accounting; no EVM block gas scheduling",
-					"nativeBlockPath": fmt.Sprintf("/blocks/%d", block.Height),
-				},
-			})
+		if err := nativeBlockGasLimitError(block, gas); err != nil {
+			return respond(nil, err)
 		}
-		var transactions any
-		if full {
-			txs := make([]evmTransactionResponse, len(block.Transactions))
-			firstPosition := make(map[string]uint64, len(block.Transactions))
-			for i, tx := range block.Transactions {
-				index, exists := firstPosition[tx.Hash]
-				if !exists {
-					index = uint64(i)
-					firstPosition[tx.Hash] = index
-				}
-				// Keep the historical lookup for a row whose recorded height differs.
-				if tx.BlockNum > 0 && tx.BlockNum != block.Height {
-					index = transactionIndex(s.devnet, tx)
-				}
-				item, err := s.ethereumTransaction(tx, index)
-				if err != nil {
-					return respond(nil, err)
-				}
-				txs[i] = item
+		txs := make([]evmTransactionResponse, len(block.Transactions))
+		firstPosition := make(map[string]uint64, len(block.Transactions))
+		for i, tx := range block.Transactions {
+			index, exists := firstPosition[tx.Hash]
+			if !exists {
+				index = uint64(i)
+				firstPosition[tx.Hash] = index
 			}
-			transactions = txs
-		} else {
-			transactions = evmBlockTransactionHashes(block)
+			// Keep the historical lookup for a row whose recorded height differs.
+			if tx.BlockNum > 0 && tx.BlockNum != block.Height {
+				index = transactionIndex(s.devnet, tx)
+			}
+			item, err := s.ethereumTransaction(tx, index)
+			if err != nil {
+				return respond(nil, err)
+			}
+			txs[i] = item
 		}
-		result := evmBlockProjection(block, transactions, len(block.Transactions), ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
-		result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
 		bloom, err := nativeBlockLogsBloom(block.Transactions)
 		if err != nil {
 			return respond(nil, err)
 		}
-		result["logsBloom"] = bloom
-		// Absence of baseFeePerGas intentionally selects legacy fee mode.
-		return respond(result, nil)
+		return respond(nativeBlockResponse(block, txs, len(txs), gas, bloom), nil)
 	}
 	return nil, false, nil
+}
+
+func (s *Server) nativeHashOnlyBlock(lookup evmBlockLookup) (any, error) {
+	var projection chain.BlockTransactionProjection
+	var found bool
+	switch {
+	case lookup.latest:
+		projection, found = s.devnet.LatestBlockTransactionProjection(), true
+	case lookup.hash != "":
+		projection, found = s.devnet.BlockTransactionProjectionByHash(lookup.hash)
+	default:
+		projection, found = s.devnet.BlockTransactionProjectionByHeight(lookup.height)
+	}
+	if !found {
+		return nil, nil
+	}
+	gas := nativeCumulativeReceiptGas(projection.Fees)
+	if err := nativeBlockGasLimitError(projection.Block, gas); err != nil {
+		return nil, err
+	}
+	bloom, err := nativeLogsBloom(projection.Logs)
+	if err != nil {
+		return nil, err
+	}
+	return nativeBlockResponse(projection.Block, projection.Hashes, len(projection.Hashes), gas, bloom), nil
+}
+
+func nativeBlockGasLimitError(block chain.Block, gas *big.Int) error {
+	// Native block production has no EVM gas scheduler. Preserve its history
+	// and reject blocks outside the adapter's fee-equivalent projection.
+	if gas.Cmp(new(big.Int).SetUint64(ethnative.MaxGasLimit)) <= 0 {
+		return nil
+	}
+	return &rpcMethodError{
+		code:    -32004,
+		message: "native block exceeds the Ethereum adapter's fee-equivalent gas projection; use the native block endpoint",
+		data: map[string]any{
+			"status":      "native_block_projection_unsupported",
+			"blockNumber": hexQuantity(block.Height), "blockHash": evmHash(block.Hash),
+			"feeEquivalentGas": ethnative.Quantity(gas), "projectionGasLimit": hexQuantity(ethnative.MaxGasLimit),
+			"gasSemantics":    "native fixed-fee accounting; no EVM block gas scheduling",
+			"nativeBlockPath": fmt.Sprintf("/blocks/%d", block.Height),
+		},
+	}
+}
+
+func nativeBlockResponse(block chain.Block, transactions any, count int, gas *big.Int, bloom string) map[string]any {
+	result := evmBlockProjection(block, transactions, count, ethnative.Quantity(gas), hexQuantity(ethnative.MaxGasLimit))
+	result["difficulty"], result["totalDifficulty"], result["extraData"], result["nonce"], result["uncles"] = "0x0", "0x0", "0x", "0x0000000000000000", []any{}
+	result["logsBloom"] = bloom
+	// Absence of baseFeePerGas intentionally selects legacy fee mode.
+	return result
 }
 
 func ethereumAddress(value any) (string, error) {
