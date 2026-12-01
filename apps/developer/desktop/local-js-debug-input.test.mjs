@@ -11,7 +11,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
-import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,withJsPreparationIdentity,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
+import {writeJsDebugInput,observeJsDebugInputFailure,createJsDebugRpcQueue,prepareConnectedJsLaunch,createJsPreparationTracker,withJsPreparationIdentity,reserveJsDebugPort,assertJsDebugLaunchActive,decodeJsDebugInput,createJsDebugOutputFlow,createJsDebugOutputFence,notifyJsDebugOutputFailure,observeJsDebugRpcInput} from './local-js-debug-session.mjs';
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 
 test('the actual JavaScript launcher displays an output failure and exits unsuccessfully', {timeout:5000},async()=>{
@@ -104,6 +104,13 @@ test('JavaScript preparation reserves identity during preflight and only confirm
  finish();await assert.rejects(pending,/preflight disconnected/);assert.equal(preparing.has(id),false);assert.equal(retired.has(id),true);
  await assert.rejects(withJsPreparationIdentity(later,launches,retired,preparing,async(_id,dispatch)=>{dispatch();throw Error('allocation lost');}),/allocation lost/);
  assert.equal(retired.has(later),false);assert.equal(preparing.has(later),false);
+});
+test('JavaScript shutdown waits for original preparation and reports an unconfirmed timeout',async()=>{
+ const tracker=createJsPreparationTracker();let finish,settled=false;
+ const original=tracker.track(new Promise(resolve=>{finish=resolve;}));const closing=tracker.wait(1000).then(()=>{settled=true;});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);finish();await original;await closing;assert.equal(settled,true);
+ let late;const pending=tracker.track(new Promise(resolve=>{late=resolve;}));await assert.rejects(tracker.wait(20),/cleanup is unconfirmed/);
+ late();await pending;await tracker.wait(20);
 });
 test('JavaScript admission rechecks an unconfirmed cleanup after port allocation',async()=>{
  let finish,unavailable=false,allocations=0,created=0;const leased=new Set();

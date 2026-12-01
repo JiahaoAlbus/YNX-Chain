@@ -33,6 +33,15 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
+// Shutdown must observe preflight and allocation already in flight. A timeout
+// is unconfirmed cleanup, not evidence that the operation stopped.
+export function createJsPreparationTracker() {
+ const pending=new Set();
+ return {
+  track(operation){pending.add(operation);operation.then(()=>pending.delete(operation),()=>pending.delete(operation));return operation;},
+  async wait(timeoutMs){if(!pending.size)return;let timer;try{await Promise.race([Promise.allSettled([...pending]),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('JavaScript preparation cleanup is unconfirmed.')),timeoutMs);})]);}finally{clearTimeout(timer);}},
+ };
+}
 // Record the requested identity before asynchronous source checks. Only a
 // failure observed before prepare() is called proves no allocation was made.
 export async function withJsPreparationIdentity(requestedId, launches, retired, preparingIds, operation) {
@@ -202,7 +211,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
   const sourceMapping=workspaceProof.paths.length===2?{localRoot:context.workspace,remoteRoot:workspaceProof.paths[1]}:undefined;
   const pty = await loadSealedDebugPty();
   const credential = randomBytes(32).toString('hex'), path = join(context.ipcTemporary,'js-debug.sock');
-  const launches = new Map(), retired = new Set(), leased = new Set(), connections = new Set();let stopped=false, preparing=0, faulted=false;
+  const launches = new Map(), retired = new Set(), leased = new Set(), connections = new Set(), preparations=createJsPreparationTracker();let stopped=false, preparing=0, faulted=false, closing;
   async function allocatePort() {
     const reservation=createServer();await new Promise((ok,bad)=>{reservation.once('error',bad);reservation.listen(0,'127.0.0.1',ok);});
     const port=reservation.address().port;await new Promise(ok=>reservation.close(ok));if(leased.has(port))return allocatePort();leased.add(port);return port;
@@ -252,7 +261,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled',retirementConfirmed:true});return;}
           if(message.op==='prepare'){
-            return withJsPreparationIdentity(message.launchId,launches,retired,preparingIds,async(id,markDispatched)=>{
+            return preparations.track(withJsPreparationIdentity(message.launchId,launches,retired,preparingIds,async(id,markDispatched)=>{
             if(message.program!==undefined){
               if(typeof message.program!=='string'||!message.program||message.program.includes('\0')||message.cwd!==undefined&&typeof message.cwd!=='string')throw Error('Invalid JavaScript entry source');
               await assertWorkspacePathIdentity(workspaceProof);
@@ -267,7 +276,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
             const prepared=await prepareConnectedJsLaunch(isClosed,()=>{markDispatched();return prepare(message.console,message.noDebug,id);},retire);
             if(!prepared)return;
             reply({kind:'prepared',launchId:prepared.id,sourceMapping});
-            });
+            }));
           }
           if(message.op!=='start')throw Error('Invalid JavaScript debug request');
           entry=launches.get(message.launchId);if(!entry||entry.phase!=='prepared')throw Error('JavaScript launch request expired or was replayed');
@@ -333,5 +342,5 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
     },error=>{reply({kind:'error',message:error.message});socket.end();});
   });
   await new Promise((ok,bad)=>{server.once('error',bad);server.listen(path,ok);});await chmod(path,0o600);
-  return {path,credential,activeSessions:()=>launches.size,sessionStates:()=>[...launches.values()].map(entry=>({phase:entry.phase,pid:entry.child?.pid,closed:entry.closed,stopping:!!entry.stopping,targetExit:entry.targetExit})),async stop(){stopped=true;const results=await Promise.allSettled([...launches.values()].map(retire));for(const socket of connections)socket.destroy();await new Promise(ok=>server.close(ok));try{await unlink(path);}catch(error){if(error.code!=='ENOENT')throw error;}const errors=results.filter(x=>x.status==='rejected').map(x=>x.reason);if(errors.length)throw new AggregateError(errors,'JavaScript session cleanup failed');}};
+  return {path,credential,activeSessions:()=>launches.size,sessionStates:()=>[...launches.values()].map(entry=>({phase:entry.phase,pid:entry.child?.pid,closed:entry.closed,stopping:!!entry.stopping,targetExit:entry.targetExit})),stop:()=>closing||=(async()=>{stopped=true;const results=await Promise.allSettled([...launches.values()].map(retire).concat(preparations.wait(5000)));for(const socket of connections)socket.destroy();await new Promise(ok=>server.close(ok));try{await unlink(path);}catch(error){if(error.code!=='ENOENT')throw error;}const errors=results.filter(x=>x.status==='rejected').map(x=>x.reason);if(errors.length)throw new AggregateError(errors,'JavaScript session cleanup failed');})()};
 }
