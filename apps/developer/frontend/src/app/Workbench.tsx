@@ -18,7 +18,7 @@ import { loadTerminalSessions, stopTerminalSession, installContainerPackage, ins
 import { installWorkspaceFlush, loadProject, foldersFromFiles, saveProject, validPath, type ProjectState } from "../state/workspace";
 import { SourceControlPanel } from "../scm/SourceControlPanel";
 import { InteractiveTerminal, TerminalPanel } from "../terminal/TerminalPanel";
-import { assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal } from "../terminal/input-receipts";
+import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal } from "../terminal/input-receipts";
 import { PortPreviewDialog } from "../runtime/PortPreviewDialog";
 import { AgentPanel } from "../chat/AgentPanel";
 import { WorkspaceHistoryPanel } from "../history/WorkspaceHistoryPanel";
@@ -791,6 +791,7 @@ export function Workbench() {
     try {
       if (!lastSynced.current) throw new Error("Save the workspace before installing packages.");
       await stopSelectedTerminals(selectedRuntime, () => loadTerminalSessions(project.id), async sessionId => {
+        assertRuntimeTerminalStopPrepared(sessionStorage, project.id, { sessionId, runtimeId: selectedRuntime });
         await stopRuntimeTerminal(sessionStorage, project.id, { sessionId, runtimeId: selectedRuntime }, updateRuntimeStopPending,
           stopTerminalSession, () => loadWorkspace(project.id), refreshTerminalWorkspace, completeRuntimeTerminalStop);
         return { protocolVersion: "ynx-code-terminal-v1", stopped: sessionId };

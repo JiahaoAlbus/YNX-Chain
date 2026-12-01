@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyPackageMetadata, assertTerminalIdentity, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, knownTerminalIdentities, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, runtimeStopProtectionActive, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
-import { assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from "../src/terminal/input-receipts.ts";
+import { assertRuntimeTerminalStopPrepared, assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from "../src/terminal/input-receipts.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
 test('terminal exit requires a successful observed workspace commit', async () => {
@@ -77,6 +77,16 @@ test('runtime stop retains its intent without the matching original input seal',
   await assert.rejects(run('20000000-0000-4000-8000-000000000001'), /does not match/);
   assert.equal(pendingRuntimeTerminalStops(storage, 'project').length, 1);
   await run(seal); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+});
+
+test('runtime stop is not dispatched or recorded until the original input is sealed', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, key = 'ynx-code-terminal:project:local', seal = '10000000-0000-4000-8000-000000000001'; let calls = 0;
+  const run = async () => { assertRuntimeTerminalStopPrepared(storage, 'project', session); await stopRuntimeTerminal(storage, 'project', session, () => {}, async id => { calls++; return { protocolVersion: 'ynx-code-terminal-v1', stopped: id, inputSeal: seal }; }, async () => ({ revision: 2 }), async () => {}, (value, receipt) => assertStoredTerminalInputSeal(storage, key, value.sessionId, receipt)); };
+  await assert.rejects(run(), /Open the original terminal/); assert.equal(calls, 0); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+  const store = createInputReceiptStore(storage, `${key}:input:${session.sessionId}`, session.sessionId), initial = store.read(); store.write(initial, initial);
+  await assert.rejects(run(), /input seal is unavailable/); assert.equal(calls, 0); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+  recordTerminalInputSeal(storage, key, session.sessionId, seal); await run(); assert.equal(calls, 1);
 });
 
 test('runtime stop storage failure prevents dispatch and preserves conflicting records', async () => {

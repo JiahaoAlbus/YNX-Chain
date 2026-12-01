@@ -49,3 +49,14 @@ export function assertStoredTerminalInputSeal(storage: ReceiptStorage, terminalK
   const expected = JSON.stringify({ version: 1, sessionId, seal: receipt.inputSeal });
   if (!/^[0-9a-f-]{36}$/.test(receipt.inputSeal) || raw !== expected) throw Error('Terminal input seal does not match the original session. Recovery is retained.');
 }
+
+export function assertRuntimeTerminalStopPrepared(storage: ReceiptStorage, projectId: string, session: { sessionId: string; runtimeId?: string | null }): void {
+  const key = `ynx-code-terminal:${projectId}:${session.runtimeId || 'local'}`;
+  try { assertStoredTerminalInputHandoff(storage, key, session.sessionId); }
+  catch { throw Error('Open the original terminal and stop it there first; its input handoff is unconfirmed.'); }
+  const raw = storage.getItem(`${key}:seal:${session.sessionId}`);
+  let seal: unknown;
+  try { seal = raw === null ? undefined : JSON.parse(raw).seal; } catch { /* Invalid proof is retained. */ }
+  if (typeof seal !== 'string') throw Error('Open the original terminal and stop it there first; its input seal is unavailable.');
+  assertStoredTerminalInputSeal(storage, key, session.sessionId, { inputSeal: seal });
+}

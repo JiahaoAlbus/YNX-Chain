@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button";
 import { RecoveryPanel } from "./RecoveryPanel";
 import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from "../terminal/admission";
+import { assertRuntimeTerminalStopPrepared } from "../terminal/input-receipts";
 import { createContainerLease, inspectSshTarget, loadProjectEnvironment, loadRuntimeProfiles, loadTaskActivities, loadTerminalSessions, loadWorkspace, removeContainerLease, removeSshProfile, saveSshProfile, saveProjectEnvironment, stopTaskActivity, stopTerminalSession, type EnvironmentEntry, type ProjectEnvironment, type RuntimeProfiles, type TaskActivity, type TerminalSession } from "./client";
 
 type RuntimeStop = { sessionId: string; runtimeId?: string | null };
@@ -230,6 +231,7 @@ function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPen
   const stopTerminal = async (session: { sessionId: string; runtimeId?: string | null }) => {
     setBusy(true); setError("");
     try {
+      assertRuntimeTerminalStopPrepared(sessionStorage, projectId, session);
       await stopRuntimeTerminal(sessionStorage, projectId, session, (id, pending) => {
         onTerminalStopPending(id, pending);
         try { setPendingStops(pendingRuntimeTerminalStops(sessionStorage, projectId)); }
