@@ -39,6 +39,15 @@ test('terminal stop needs an exact original-session receipt before loading or fo
   }
 });
 
+test('durable terminal stop requires its recorded workspace revision or a newer one', async () => {
+  let loaded = 0, synced = 0, forgotten = 0;
+  const receipt = revision => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: 'session-a', durable: true, workspaceRevision: revision });
+  const run = (value, revision) => stopAndSynchronizeTerminal('session-a', async () => value, async () => { loaded++; return { revision }; }, async () => { synced++; }, () => { forgotten++; });
+  await assert.rejects(run(receipt(0), 2), /revision is unconfirmed/); assert.equal(loaded, 0);
+  await assert.rejects(run(receipt(4), 3), /predates/); assert.equal(synced, 0); assert.equal(forgotten, 0);
+  await run(receipt(4), 5); assert.equal(synced, 1); assert.equal(forgotten, 1);
+});
+
 test('runtime panel stop retains its original identity until receipt and workspace synchronization', async () => {
   const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   const session = { sessionId: '00000000-0000-4000-8000-000000000001', runtimeId: '0123456789abcdef01234567' }, events = [];

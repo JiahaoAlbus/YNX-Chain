@@ -389,6 +389,7 @@ export function createTerminalService(options) {
     if (!state.processExited) await waitForExit(state.exited, signal => { try { state.terminal.kill(signal); } catch {} });
     let recoveryPayload, syncError, savedRevision, stage = "stop";
     try {
+      if (!state.remote) throw fault("The local terminal descendant lifecycle is unconfirmed. The original workspace is retained.", "terminal_descendant_unconfirmed");
       // A reaped SSH/LXD client is not evidence that detached remote writers
       // have stopped. Do not acknowledge or overwrite a partial snapshot.
       if (state.remote) {
@@ -445,7 +446,7 @@ export function createTerminalService(options) {
         message: "Terminal changes could not be synchronized. Recovery data is retained; inspect it before restarting this runtime.",
       });
     }
-    if (state.remote && !recoveryPayload) throw syncError;
+    if (syncError && !recoveryPayload) throw syncError;
     await state.remote?.release();
     state.released = true;
     const emitExit = () => {

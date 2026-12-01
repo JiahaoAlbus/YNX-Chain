@@ -52,8 +52,11 @@ function assertTerminalStopReceipt(id: string, receipt: unknown): void {
 }
 export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string, receipt: unknown, revision: number) => void): Promise<void> {
   const receipt = await stop(id); assertTerminalStopReceipt(id, receipt);
+  const durableRevision = (receipt as { durable?: unknown; workspaceRevision?: unknown }).durable === true ? (receipt as { workspaceRevision?: unknown }).workspaceRevision : undefined;
+  if ((receipt as { durable?: unknown }).durable === true && (!Number.isSafeInteger(durableRevision) || (durableRevision as number) < 1)) throw new Error('The durable terminal stop revision is unconfirmed. Recovery data is retained.');
   const remote = await load();
   if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
+  if (typeof durableRevision === 'number' && remote.revision < durableRevision) throw new Error('The workspace predates the original terminal stop. Recovery data is retained.');
   await sync(remote.revision);
   forget(id, receipt, remote.revision);
 }

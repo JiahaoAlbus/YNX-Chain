@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import WebSocket from 'ws';
+import { createWorkspaceStore } from '../../workspace-manager/src/store.mjs';
+import { createTerminalService } from '../src/service.mjs';
+
+test('local terminal cannot claim cleanup while a detached descendant may survive', { timeout: 15000 }, async t => {
+  if (process.platform !== 'darwin') { t.skip('This regression requires the original macOS sandbox'); return; }
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-local-descendant-')), store = createWorkspaceStore({ filename: join(root, 'workspace.sqlite') });
+  store.put('owner-a', 'project', { expectedRevision: 0, idempotencyKey: 'local-descendant-seed', payload: { name: 'Fixture', files: {}, folders: [], open: [], active: '' } });
+  const service = createTerminalService({ root: join(root, 'sessions'), workspaceStore: store, ownerForRequest: () => 'owner-a', sandbox: { kind: 'macos-sandbox-exec', ready: true } });
+  const server = createServer((request, response) => { void service.handler(request, response); }); server.on('upgrade', service.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, frames = [], socket = new WebSocket(`ws://${address}/runtime/terminals?projectId=project`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+  socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
+  const until = async check => { for (let i = 0; i < 500; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('local terminal fixture timed out'); };
+  let fixturePid;
+  try {
+    await until(() => frames.some(value => value.type === 'ready'));
+    socket.send(JSON.stringify({ type: 'input', inputId: 1, data: "trap '' HUP; /bin/sleep 12 & echo FIXTURE_CHILD:$!\n" }));
+    await until(() => { const text = frames.filter(value => value.type === 'output').map(value => value.data).join(''); const match = text.match(/FIXTURE_CHILD:(\d+)/); if (match) fixturePid = Number(match[1]); return Boolean(fixturePid); });
+    const id = frames.find(value => value.type === 'ready').sessionId;
+    const response = await fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' });
+    assert.equal(response.status, 503); assert.equal((await response.json()).code, 'terminal_descendant_unconfirmed');
+    assert.doesNotThrow(() => process.kill(fixturePid, 0));
+    assert.equal(store.get('owner-a', 'project').revision, 1);
+    assert.equal(store.nativeJournalDatabase().prepare('SELECT COUNT(*) AS n FROM terminal_stop_receipts WHERE session_id=?').get(id).n, 0);
+    assert.ok((await readdir(join(root, 'sessions'))).some(name => name.startsWith('terminal-')));
+  } finally {
+    if (fixturePid) { try { process.kill(fixturePid, 'SIGKILL'); } catch {} }
+    socket.terminate(); await service.close().catch(() => {}); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); store.close(); await rm(root, { recursive: true, force: true });
+  }
+});
