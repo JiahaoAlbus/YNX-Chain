@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { runtimeHealth, stopTerminalSession, loadWorkspace } from "../runtime/client";
 import { assertTerminalIdentity, createTerminalSyncTracker, forgetSynchronizedTerminal, recordTerminalSyncEvent, stopAndSynchronizeTerminal } from "./admission";
 import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from "./channel";
-import { createInputReceiptStore } from "./input-receipts";
+import { createInputReceiptStore, recordTerminalInputSeal } from "./input-receipts";
 import { updateTaskOutput } from "./task-output";
 
 export function TerminalPanel({ output, running }:{output:string;running:boolean}){
@@ -103,6 +103,7 @@ export function InteractiveTerminal({ projectId, runtimeId, requiredOriginalSess
       const seal = channel?.supportsSeal() ? await channel.seal(id) : undefined;
       if (connectionState.current !== state || liveChannel.current !== channel) throw new Error("The terminal connection changed; original recovery is retained.");
       assertTerminalIdentity(localStorage, storageKey, id);
+      if (seal) recordTerminalInputSeal(sessionStorage, storageKey, id, seal);
       if (!seal) suspendTerminalInput(channel, terminal.current);
       await stopAndSynchronizeTerminal(id, async original => {
         const receipt = await stopTerminalSession(original);

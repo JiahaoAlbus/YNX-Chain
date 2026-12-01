@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { assertTerminalInputHandoff, createTerminalChannel, createTerminalConnectionState, suspendTerminalInput } from '../src/terminal/channel.ts';
-import { assertStoredTerminalInputHandoff, createInputReceiptStore } from '../src/terminal/input-receipts.ts';
+import { assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal, createInputReceiptStore, recordTerminalInputSeal } from '../src/terminal/input-receipts.ts';
 import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
@@ -60,6 +60,17 @@ test('independent stop requires an existing clean receipt record for the origina
   assert.doesNotThrow(() => assertStoredTerminalInputHandoff(storage, key, session));
   storage.setItem(record, '{'); assert.throws(() => assertStoredTerminalInputHandoff(storage, key, session), /invalid/);
   assert.equal(storage.getItem(record), '{');
+});
+
+test('independent stop requires the original persisted seal and matching receipt', () => {
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const key = 'ynx-code-terminal:project:local', session = '00000000-0000-4000-8000-000000000001', seal = '10000000-0000-4000-8000-000000000001';
+  assert.throws(() => assertStoredTerminalInputSeal(storage, key, session, { inputSeal: seal }), /unconfirmed/);
+  recordTerminalInputSeal(storage, key, session, seal);
+  assert.doesNotThrow(() => assertStoredTerminalInputSeal(storage, key, session, { inputSeal: seal }));
+  assert.throws(() => assertStoredTerminalInputSeal(storage, key, session, { inputSeal: '20000000-0000-4000-8000-000000000001' }), /does not match/);
+  assert.throws(() => recordTerminalInputSeal(storage, key, session, '20000000-0000-4000-8000-000000000001'), /changed/);
+  assert.doesNotThrow(() => assertStoredTerminalInputSeal(storage, key, session, { inputSeal: seal }));
 });
 
 test('disconnect cannot turn a pending or completed stop back into a detached session', () => {

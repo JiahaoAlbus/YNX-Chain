@@ -5,7 +5,7 @@ import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from "../terminal/ad
 import { createContainerLease, inspectSshTarget, loadProjectEnvironment, loadRuntimeProfiles, loadTaskActivities, loadTerminalSessions, loadWorkspace, removeContainerLease, removeSshProfile, saveSshProfile, saveProjectEnvironment, stopTaskActivity, stopTerminalSession, type EnvironmentEntry, type ProjectEnvironment, type RuntimeProfiles, type TaskActivity, type TerminalSession } from "./client";
 
 type RuntimeStop = { sessionId: string; runtimeId?: string | null };
-export function RuntimePanel({ projectId, selected, onSelect, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete, knownTerminals }: { projectId: string; selected?: string; onSelect: (runtimeId: string | undefined) => void; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop) => void; knownTerminals: RuntimeStop[] }) {
+export function RuntimePanel({ projectId, selected, onSelect, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete, knownTerminals }: { projectId: string; selected?: string; onSelect: (runtimeId: string | undefined) => void; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop, receipt: unknown) => void; knownTerminals: RuntimeStop[] }) {
   const [data, setData] = useState<RuntimeProfiles>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -178,7 +178,7 @@ export function RuntimePanel({ projectId, selected, onSelect, onWorkspaceSync, o
   );
 }
 
-function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete, knownTerminals }: { projectId: string; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop) => void; knownTerminals: RuntimeStop[] }) {
+function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete, knownTerminals }: { projectId: string; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop, receipt: unknown) => void; knownTerminals: RuntimeStop[] }) {
   const [environment, setEnvironment] = useState<ProjectEnvironment>(),
     [entries, setEntries] = useState<EnvironmentEntry[]>([]),
     [terminals, setTerminals] = useState<TerminalSession[]>([]),

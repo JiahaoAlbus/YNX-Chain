@@ -34,3 +34,18 @@ export function assertStoredTerminalInputHandoff(storage: ReceiptStorage, termin
   const state = createInputReceiptStore(storage, key, sessionId).read();
   if (state.pending.length || state.legacyUnknown) throw Error('Terminal input handoff is unconfirmed. The original session identity is retained.');
 }
+
+export function recordTerminalInputSeal(storage: ReceiptStorage, terminalKey: string, sessionId: string, seal: string): void {
+  if (!/^[0-9a-f-]{36}$/.test(sessionId) || !/^[0-9a-f-]{36}$/.test(seal)) throw Error('Terminal input seal identity is invalid.');
+  const key = `${terminalKey}:seal:${sessionId}`, raw = JSON.stringify({ version: 1, sessionId, seal }), previous = storage.getItem(key);
+  if (previous !== null && previous !== raw) throw Error('The original terminal input seal changed. Recovery is retained.');
+  if (previous === null) storage.setItem(key, raw);
+  if (storage.getItem(key) !== raw) throw Error('The original terminal input seal could not be retained.');
+}
+
+export function assertStoredTerminalInputSeal(storage: ReceiptStorage, terminalKey: string, sessionId: string, receipt: unknown): void {
+  const raw = storage.getItem(`${terminalKey}:seal:${sessionId}`);
+  if (raw === null || !receipt || typeof receipt !== 'object' || !('inputSeal' in receipt) || typeof receipt.inputSeal !== 'string') throw Error('Terminal input seal is unconfirmed. The original session identity is retained.');
+  const expected = JSON.stringify({ version: 1, sessionId, seal: receipt.inputSeal });
+  if (!/^[0-9a-f-]{36}$/.test(receipt.inputSeal) || raw !== expected) throw Error('Terminal input seal does not match the original session. Recovery is retained.');
+}

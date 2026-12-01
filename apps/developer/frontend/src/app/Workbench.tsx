@@ -18,7 +18,7 @@ import { loadTerminalSessions, stopTerminalSession, installContainerPackage, ins
 import { installWorkspaceFlush, loadProject, foldersFromFiles, saveProject, validPath, type ProjectState } from "../state/workspace";
 import { SourceControlPanel } from "../scm/SourceControlPanel";
 import { InteractiveTerminal, TerminalPanel } from "../terminal/TerminalPanel";
-import { assertStoredTerminalInputHandoff } from "../terminal/input-receipts";
+import { assertStoredTerminalInputHandoff, assertStoredTerminalInputSeal } from "../terminal/input-receipts";
 import { PortPreviewDialog } from "../runtime/PortPreviewDialog";
 import { AgentPanel } from "../chat/AgentPanel";
 import { WorkspaceHistoryPanel } from "../history/WorkspaceHistoryPanel";
@@ -902,9 +902,10 @@ export function Workbench() {
     setKnownTerminals([...knownTerminalPending.current.entries.values()].filter((value): value is { sessionId: string; runtimeId?: string | null } => value !== null));
     setKnownTerminalBlocked(knownTerminalPending.current.entries.size > 0);
   }, [project.id]);
-  const completeRuntimeTerminalStop = useCallback((session: { sessionId: string; runtimeId?: string | null }) => {
+  const completeRuntimeTerminalStop = useCallback((session: { sessionId: string; runtimeId?: string | null }, receipt: unknown) => {
     if (workspaceProjectRef.current !== project.id) throw new Error("The project changed; original terminal recovery is retained.");
     assertStoredTerminalInputHandoff(sessionStorage, `ynx-code-terminal:${project.id}:${session.runtimeId || "local"}`, session.sessionId);
+    assertStoredTerminalInputSeal(sessionStorage, `ynx-code-terminal:${project.id}:${session.runtimeId || "local"}`, session.sessionId, receipt);
     const matched = completeSynchronizedRuntimeTerminal(localStorage, project.id, session, terminalCompletedSession);
     releaseKnownTerminal(session);
     if (matched && (session.runtimeId || undefined) === selectedRuntimeRef.current) setTerminalActive(false);

@@ -50,12 +50,12 @@ function assertTerminalStopReceipt(id: string, receipt: unknown): void {
     !('stopped' in receipt) || receipt.stopped !== id)
     throw new Error('Terminal stop is unconfirmed. The original session identity is retained.');
 }
-export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
-  assertTerminalStopReceipt(id, await stop(id));
+export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string, receipt: unknown) => void): Promise<void> {
+  const receipt = await stop(id); assertTerminalStopReceipt(id, receipt);
   const remote = await load();
   if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
   await sync(remote.revision);
-  forget(id);
+  forget(id, receipt);
 }
 type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
 type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
@@ -102,7 +102,7 @@ export function pendingRuntimeTerminalStops(storage: RuntimeStopStorage, project
 }
 export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId: string, session: RuntimeStopSession,
   onPending: (sessionId: string, pending: boolean) => void,
-  stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => Promise<void>, onComplete: (session: RuntimeStopSession) => void = () => {}): Promise<void> {
+  stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => Promise<void>, onComplete: (session: RuntimeStopSession, receipt: unknown) => void = () => {}): Promise<void> {
   const value = runtimeStopIntent(projectId, session), key = runtimeStopKey(value), raw = JSON.stringify(value);
   if (runtimeStopsInFlight.has(key)) throw Error('The original terminal stop is already in progress.');
   runtimeStopsInFlight.add(key);
@@ -111,9 +111,9 @@ export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId
     if (existing !== null && existing !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
     if (existing === null) storage.setItem(key, raw);
     onPending(value.sessionId, true);
-    await stopAndSynchronizeTerminal(value.sessionId, stop, load, sync, () => {
+    await stopAndSynchronizeTerminal(value.sessionId, stop, load, sync, (_id, receipt) => {
       if (storage.getItem(key) !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
-      onComplete(value);
+      onComplete(value, receipt);
       storage.removeItem(key); onPending(value.sessionId, false);
     });
   } finally { runtimeStopsInFlight.delete(key); }
