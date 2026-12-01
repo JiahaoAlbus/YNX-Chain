@@ -221,6 +221,7 @@ func TestEthereumNativeFullBlockTransactionOrder(t *testing.T) {
 	}
 	for _, req := range []struct{ method, identifier string }{
 		{"eth_getBlockByNumber", "latest"},
+		{"eth_getBlockByNumber", "pending"},
 		{"eth_getBlockByNumber", hexQuantity(block.Height)},
 		{"eth_getBlockByHash", evmHash(block.Hash)},
 	} {

@@ -2306,7 +2306,7 @@ func (s *Server) evmBlockByNumber(params []any) (chain.Block, bool, bool, error)
 	var height uint64
 	switch tag {
 	case "latest", "pending":
-		height = s.devnet.LatestHeight()
+		return s.devnet.LatestBlock(), full, true, nil
 	case "earliest":
 		height = 0
 	default:
