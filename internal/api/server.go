@@ -1597,15 +1597,18 @@ func (s *Server) handleIDECall(w http.ResponseWriter, r *http.Request) {
 		}
 		var input string
 		err := json.Unmarshal(req.Calldata, &input)
-		digits := stripIDECalldataPrefix(strings.TrimSpace(input))
+		input = strings.TrimSpace(input)
+		digits := stripIDECalldataPrefix(input)
 		if err != nil || !validIDECalldataDigits(digits) {
 			writeError(w, http.StatusBadRequest, "IDE call calldata must be hex bytes including a 4-byte selector")
 			return
 		}
 		// Keep calldata distinct from Solidity function names that look like hex.
-		function = "0x" + digits
-	}
-	if strings.Contains(function, "(") && strings.ContainsAny(function, " \t\r\n") {
+		function = input
+		if len(digits) == len(input) {
+			function = "0x" + input
+		}
+	} else if strings.Contains(function, "(") && strings.ContainsAny(function, " \t\r\n") {
 		function = ideSignatureSpacing.ReplaceAllString(function, "$1")
 	}
 	var caller [20]byte

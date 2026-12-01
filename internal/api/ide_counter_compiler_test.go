@@ -372,7 +372,7 @@ func TestIDEDevnetReadWithCalldata(t *testing.T) {
 	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
 		"address": artifact.Address, "function": calldata, "caller": caller,
 	}, http.StatusOK, &want)
-	for _, input := range []string{calldata, strings.ToUpper(selector)} {
+	for _, input := range []string{calldata, strings.ToUpper(selector), " \t" + strings.ToUpper(calldata) + "\r\n"} {
 		var got chain.ContractCallResult
 		doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
 			"address": artifact.Address, "calldata": input, "caller": caller,
