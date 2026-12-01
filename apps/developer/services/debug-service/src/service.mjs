@@ -23,6 +23,8 @@ import { prepareRestrictedAppleBuild } from "./apple-restricted-build.mjs";
 
 const PROTOCOL = "ynx-code-dap-v1",
   MAX_MESSAGE = 1024 * 1024,
+  MAX_PENDING_INPUT_BYTES = 4 * 1024 * 1024,
+  MAX_PENDING_INPUT_WRITES = 64,
   DEFAULT_DEBUGPY_ROOT = fileURLToPath(
     new URL("../../../.ynx-debugpy", import.meta.url),
   ),
@@ -289,6 +291,7 @@ export function createDebugService(options) {
       buffer: Buffer.alloc(0),
       closed: false,
       pendingWrites: new Set(),
+      pendingBytes: 0,
       lastActivity: Date.now(),
     };
     sessions.set(state.sessionId, state);
@@ -364,7 +367,6 @@ export function createDebugService(options) {
     if (next.command === "launch") {
       // The adapter may create independently sessioned descendants before it
       // returns a DAP response. A missing response is not evidence of no launch.
-      state.targetMayHaveStarted = true;
       const shared = {
         program: state.program,
         cwd: state.visibleRoot,
@@ -418,7 +420,8 @@ export function createDebugService(options) {
       next.arguments.source.path = `${state.visibleRoot}/${path}`;
       next.arguments.breakpoints = breakpoints;
     }
-    writeDap(state, next, () => inputFailure(state));
+    if (!writeDap(state, next, () => inputFailure(state), () => { if (next.command === "launch") state.targetMayHaveStarted = true; }))
+      return send(state.websocket, { type: "dap", message: { seq: next.seq, type: "response", request_seq: next.seq, command: next.command, success: false, message: "Debug adapter is busy; this request was not sent." } });
     if (next.command === "launch" && !state.launchNotice && !state.closed) {
       state.launchRequestSeq = next.seq;
       state.launchNotice = setTimeout(() => {
@@ -538,19 +541,27 @@ export function createDebugService(options) {
   };
 }
 
-function writeDap(state, message, onFailure) {
+function writeDap(state, message, onFailure, onAdmit) {
   const body = JSON.stringify(message);
+  const frame = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, bytes = Buffer.byteLength(frame);
+  if (state.pendingWrites.size >= MAX_PENDING_INPUT_WRITES || state.pendingBytes + bytes > MAX_PENDING_INPUT_BYTES) return false;
   let complete;
   const pending = new Promise(resolve => { complete = resolve; });
-  state.pendingWrites.add(pending);
+  state.pendingWrites.add(pending); state.pendingBytes += bytes;
+  let settled = false;
+  const finish = error => {
+    if (settled) return;
+    settled = true;
+    if (error) onFailure();
+    state.pendingWrites.delete(pending); state.pendingBytes -= bytes; complete();
+  };
   try {
-    state.child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, error => {
-      if (error) onFailure();
-      state.pendingWrites.delete(pending); complete();
-    });
+    onAdmit();
+    state.child.stdin.write(frame, finish);
   } catch {
-    onFailure(); state.pendingWrites.delete(pending); complete();
+    finish(true);
   }
+  return true;
 }
 async function waitForPendingDebugWrites(state) {
   let timer;
