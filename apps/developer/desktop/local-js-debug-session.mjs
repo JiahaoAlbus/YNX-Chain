@@ -33,13 +33,13 @@ export async function prepareConnectedJsLaunch(isClosed, prepare, retire) {
   if (isClosed()) { await retire(prepared); return undefined; }
   return prepared;
 }
-// Shutdown must observe preflight and allocation already in flight. A timeout
+// Shutdown must observe requests already in flight. A timeout
 // is unconfirmed cleanup, not evidence that the operation stopped.
 export function createJsPreparationTracker() {
  const pending=new Set();
  return {
   track(operation){pending.add(operation);operation.then(()=>pending.delete(operation),()=>pending.delete(operation));return operation;},
-  async wait(timeoutMs){if(!pending.size)return;let timer;try{await Promise.race([Promise.allSettled([...pending]),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('JavaScript preparation cleanup is unconfirmed.')),timeoutMs);})]);}finally{clearTimeout(timer);}},
+  async wait(timeoutMs){if(!pending.size)return;let timer;try{await Promise.race([Promise.allSettled([...pending]),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('JavaScript request cleanup is unconfirmed.')),timeoutMs);})]);}finally{clearTimeout(timer);}},
  };
 }
 // Record the requested identity before asynchronous source checks. Only a
@@ -261,7 +261,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
           if(message.op==='status'){const selected=launches.get(message.launchId);reply({kind:'status',status:selected?(selected.cleanupError?'failed':selected.stopping?'pending':'active'):preparingIds.has(message.launchId)?'pending':retired.has(message.launchId)?'retired':'unknown'});return;}
           if(message.op==='cancel'){const selected=launches.get(message.launchId);if(selected)await retire(selected);else if(!retired.has(message.launchId))throw Error('Original JavaScript session status is unavailable');reply({kind:'cancelled',retirementConfirmed:true});return;}
           if(message.op==='prepare'){
-            return preparations.track(withJsPreparationIdentity(message.launchId,launches,retired,preparingIds,async(id,markDispatched)=>{
+            return withJsPreparationIdentity(message.launchId,launches,retired,preparingIds,async(id,markDispatched)=>{
             if(message.program!==undefined){
               if(typeof message.program!=='string'||!message.program||message.program.includes('\0')||message.cwd!==undefined&&typeof message.cwd!=='string')throw Error('Invalid JavaScript entry source');
               await assertWorkspacePathIdentity(workspaceProof);
@@ -276,7 +276,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
             const prepared=await prepareConnectedJsLaunch(isClosed,()=>{markDispatched();return prepare(message.console,message.noDebug,id);},retire);
             if(!prepared)return;
             reply({kind:'prepared',launchId:prepared.id,sourceMapping});
-            }));
+            });
           }
           if(message.op!=='start')throw Error('Invalid JavaScript debug request');
           entry=launches.get(message.launchId);if(!entry||entry.phase!=='prepared')throw Error('JavaScript launch request expired or was replayed');
@@ -336,7 +336,7 @@ export async function createJsDebugSessionSupervisor({ context, plugins, runtime
         if(message.op==='resize'){if(!Number.isInteger(message.columns)||!Number.isInteger(message.rows)||message.columns<1||message.columns>1000||message.rows<1||message.rows>1000)throw Error('Invalid JavaScript terminal size');if(entry.consoleMode==='integratedTerminal')entry.child.resize(message.columns,message.rows);return;}
         throw Error('Unsupported JavaScript debug request');
     };
-    const enqueue=createJsDebugRpcQueue(receive,isClosed,error=>{reply({kind:'error',message:error.message});socket.end();});
+    const enqueue=createJsDebugRpcQueue(message=>preparations.track(receive(message)),isClosed,error=>{reply({kind:'error',message:error.message});socket.end();});
     observeJsDebugRpcInput(socket,chunk=>{buffer+=chunk;if(Buffer.byteLength(buffer)>MAX_FRAME){socket.destroy();return;}
       for(let end;(end=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);enqueue(line);}
     },error=>{reply({kind:'error',message:error.message});socket.end();});

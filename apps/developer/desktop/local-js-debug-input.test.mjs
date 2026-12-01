@@ -109,8 +109,15 @@ test('JavaScript shutdown waits for original preparation and reports an unconfir
  const tracker=createJsPreparationTracker();let finish,settled=false;
  const original=tracker.track(new Promise(resolve=>{finish=resolve;}));const closing=tracker.wait(1000).then(()=>{settled=true;});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);finish();await original;await closing;assert.equal(settled,true);
- let late;const pending=tracker.track(new Promise(resolve=>{late=resolve;}));await assert.rejects(tracker.wait(20),/cleanup is unconfirmed/);
+ let late;const pending=tracker.track(new Promise(resolve=>{late=resolve;}));await assert.rejects(tracker.wait(20),/request cleanup is unconfirmed/);
  late();await pending;await tracker.wait(20);
+});
+test('shutdown waits for an in-flight start and suppresses queued work',async()=>{
+ const tracker=createJsPreparationTracker(),seen=[];let closed=false,finish,entered;
+ const gate=new Promise(resolve=>{finish=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+ const enqueue=createJsDebugRpcQueue(message=>tracker.track((async()=>{seen.push(message.op);entered();await gate;})()),()=>closed,error=>assert.fail(error));
+ const start=enqueue('{"op":"start"}');await started;const queued=enqueue('{"op":"input"}');closed=true;
+ await assert.rejects(tracker.wait(20),/request cleanup is unconfirmed/);finish();await Promise.all([start,queued]);await tracker.wait(20);assert.deepEqual(seen,['start']);
 });
 test('JavaScript admission rechecks an unconfirmed cleanup after port allocation',async()=>{
  let finish,unavailable=false,allocations=0,created=0;const leased=new Set();
