@@ -5,9 +5,48 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { createTerminalChannel } from '../src/terminal/channel.ts';
+import { createTerminalChannel, createTerminalConnectionState } from '../src/terminal/channel.ts';
 import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
+
+test('closing a connection does not hide an earlier recovery error', () => {
+  const failed = createTerminalConnectionState();
+  assert.equal(failed.requireRecovery(), 'recovery');
+  assert.equal(failed.closed(), 'recovery');
+  assert.equal(createTerminalConnectionState().closed(), 'detached');
+});
+
+test('a real recovering terminal stays in recovery after its reconnect socket closes', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-recovery-state-'));
+  const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a',
+    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => { throw Error('unexpected write'); } },
+    containerTerminalBroker: { async openTerminal() { return {
+      launch: { command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } },
+      assertStopped: async () => {}, collect: async () => { throw Error('fixture collection unavailable'); }, release: async () => {},
+    }; } } });
+  const server = createServer((request, response) => { void terminal.handler(request, response); }); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, base = `ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, frames = [];
+  const socket = new WebSocket(base, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+  socket.on('message', raw => frames.push(JSON.parse(String(raw)))); socket.on('error', () => {});
+  let reconnect;
+  const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal recovery timed out'); };
+  try {
+    await until(() => frames.some(frame => frame.type === 'ready'));
+    const id = frames.find(frame => frame.type === 'ready').sessionId;
+    const response = await fetch(`http://${address}/runtime/terminals/${id}`, { method: 'DELETE' }); assert.equal(response.status, 503);
+    const state = createTerminalConnectionState(); let status;
+    reconnect = new WebSocket(`${base}&sessionId=${id}`, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}` } });
+    reconnect.on('error', () => {});
+    reconnect.on('message', raw => { const value = JSON.parse(String(raw)); if (value.type === 'error') status = state.requireRecovery(); });
+    reconnect.on('close', () => { status = state.closed(); });
+    await until(() => reconnect.readyState === WebSocket.CLOSED);
+    assert.equal(status, 'recovery'); assert.equal(terminal.status().recoveryRequired, 1);
+  } finally {
+    socket.terminate(); reconnect?.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('terminal input and dimensions wait for the original session to be admitted', () => {
   const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) };

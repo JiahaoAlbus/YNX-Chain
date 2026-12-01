@@ -5,6 +5,14 @@ type TerminalSocket = { readonly readyState: number; send(data: string): void };
 // each encoded frame below the service's 64 KiB WebSocket limit.
 const INPUT_CHUNK_UNITS = 8192;
 
+export function createTerminalConnectionState() {
+  let recovery = false;
+  return {
+    requireRecovery: () => { recovery = true; return 'recovery' as const; },
+    closed: () => recovery ? 'recovery' as const : 'detached' as const,
+  };
+}
+
 // An open WebSocket does not yet mean that the server has attached the PTY.
 export function createTerminalChannel(socket: TerminalSocket) {
   let ready = false;
