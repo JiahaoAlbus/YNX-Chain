@@ -129,7 +129,7 @@ export function DebugPanel({
   };
   const sendBreakpoints = (path: string, lines: number[]) => {
     const id = request("setBreakpoints", { source: { path }, breakpoints: lines.map(line => ({ line })) });
-    breakpointSync.current.markSent(path, lines); breakpointSync.current.track(id); return id;
+    breakpointSync.current.markSent(path, lines, id); return id;
   };
   const start = async () => {
     if (!supported || (containerRequired && !runtimeId)) return;
@@ -321,7 +321,8 @@ export function DebugPanel({
       message.command === "setBreakpoints" &&
       message.success && breakpointSync.current.finishRequest(message.request_seq)
     ) {
-      request("configurationDone");
+      for (const [path, lines] of desiredBreakpointFiles.current) if (breakpointSync.current.changed(path, lines)) sendBreakpoints(path, lines);
+      if (breakpointSync.current.claimConfiguration()) request("configurationDone");
       return;
     }
     if (
