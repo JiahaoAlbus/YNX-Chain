@@ -55,6 +55,14 @@ export function pythonTerminalExitEvent(exit) {
   const signalled = exit.signal !== undefined && exit.signal !== null && exit.signal !== 0;
   return { kind: 'terminalExit', exitCode: signalled ? undefined : exit.exitCode, signal: exit.signal };
 }
+// A reaped PID can already identify an unrelated child of this backend. Do
+// not ask the tree helper to act on an identity known to have disappeared.
+export async function retirePythonDebugTree({ pid, exited, snapshot, run }) {
+  if (!pid) return;
+  if (exited()) throw Error('Original debug process exited before descendant cleanup; its identity is unconfirmed');
+  const result = await run(String(pid), snapshot ? '--force-snapshot' : '--force');
+  if (snapshot && result.stdout !== 'YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n') throw Error('Original Python adapter snapshot was not confirmed');
+}
 export async function finishPythonDebugAdapter(code, signal, stop, send, close, shouldSend = () => true) {
   let message;
   try { await stop(); message = { kind: 'exit', code, signal }; }
@@ -381,9 +389,8 @@ export async function createDebugSessionSupervisor({ context, plugins, runtime, 
           const failures = adapterLost ? [Error('Original Python debug adapter exited before cleanup was requested')] : [];
           try {
             try { await waitForDebugReceipt(allocation.release(), cleanupTimeoutMs, 'Debug endpoint release'); } catch (error) { failures.push(new Error('Debug endpoint release could not be verified', { cause: error })); }
-            for (const [pid, snapshot] of [[terminal?.pid, false], [child?.pid, true]]) {
-              if (!pid) continue;
-              try { const result = await exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [String(pid), snapshot ? '--force-snapshot' : '--force'], { timeout: cleanupTimeoutMs }); if (snapshot && result.stdout !== 'YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n') throw Error('Original Python adapter snapshot was not confirmed'); }
+            for (const [pid, snapshot, exited] of [[terminal?.pid, false, () => terminalEnded], [child?.pid, true, () => adapterLost || child?.exitCode !== null || child?.signalCode !== null]]) {
+              try { await retirePythonDebugTree({ pid, snapshot, exited, run: (root, mode) => exec(join(runtime.root, 'lib/backend/ynx-process-tree'), [root, mode], { timeout: cleanupTimeoutMs }) }); }
               catch (error) { failures.push(new Error('Debug descendant cleanup could not be verified', { cause: error })); }
             }
             try { if (terminal && !terminalEnded) terminal.kill(); } catch (error) { failures.push(error); }

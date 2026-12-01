@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {forwardDebugTerminalControl,pythonTerminalExitEvent,finishPythonDebugAdapter,finishPythonDebugFailure} from './local-debug-session.mjs';
+import {forwardDebugTerminalControl,pythonTerminalExitEvent,finishPythonDebugAdapter,finishPythonDebugFailure,retirePythonDebugTree} from './local-debug-session.mjs';
+
+test('debug cleanup never sends an observed exited process PID to the tree helper', async () => {
+ let calls = 0;
+ for (const snapshot of [false, true]) {
+  await assert.rejects(retirePythonDebugTree({pid:1234, exited:()=>true, snapshot, run:async()=>{calls++;}}), /identity is unconfirmed/);
+ }
+ assert.equal(calls, 0);
+ const argumentsSeen = [];
+ await retirePythonDebugTree({pid:1234, exited:()=>false, snapshot:true, run:async(...args)=>{argumentsSeen.push(args);return {stdout:'YNX_PROCESS_TREE_SNAPSHOT_CAPTURED\n'};}});
+ assert.deepEqual(argumentsSeen, [['1234','--force-snapshot']]);
+ await assert.rejects(retirePythonDebugTree({pid:1234, exited:()=>false, snapshot:true, run:async()=>({stdout:''})}), /snapshot was not confirmed/);
+});
 const require=createRequire(new URL('../runtime/theia/package.json',import.meta.url));
 test('Python failure reports the original error and unconfirmed cleanup before closing',async()=>{
  let reject;const pending=new Promise((_,fail)=>reject=fail),events=[];
