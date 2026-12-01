@@ -19,15 +19,15 @@ if (process.argv[2] === '--ynx-watchdog') {
 } else if (process.argv[2] === '--ynx-guardian') {
   const { spawn } = await import('node:child_process');
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>{});
-  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});let buffer='',target,targetOffered=false,targetCompleted=false,targetStopRequested=false,protocolFailed=false;
-  const send=value=>{if(!channel.destroyed)channel.write(JSON.stringify(value)+'\n');};
+  const channel=connect(process.env.YNX_JS_DEBUG_SOCKET),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});let buffer='',target,targetOffered=false,resultQueued=false,targetStopRequested=false,protocolFailed=false;
+  const send=value=>{if(channel.destroyed||channel.writableEnded)return false;channel.write(JSON.stringify(value)+'\n');return true;};
   channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid,outputFenceVersion:1}));
   const stopOriginalTarget=()=>{if(target&&!targetStopRequested&&target.exitCode===null&&target.signalCode===null){targetStopRequested=true;target.kill('SIGTERM');}};
   const failGuardian=(message='Invalid JavaScript guardian response.')=>{if(protocolFailed)return;protocolFailed=true;process.stderr.write(message+'\n');process.exitCode=1;try{stopOriginalTarget();}catch{process.stderr.write('Original JavaScript target could not be stopped.\n');}channel.destroy();};
   channel.on('error',()=>failGuardian('Original JavaScript supervisor connection failed.'));
   channel.on('data',data=>{try{buffer+=decoder.decode(data,{stream:true});if(Buffer.byteLength(buffer)>8*1024*1024)throw Error('Guardian response exceeded its bound');for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(!message||typeof message!=='object'||Array.isArray(message)||message.kind!=='target')throw Error('Invalid guardian response');if(targetOffered)continue;
     targetOffered=true;
-    if(Object.hasOwn(message,'outputFence')&&(typeof message.outputFence!=='string'||!/^[a-f0-9]{64}$/.test(message.outputFence))){send({op:'target-exit',code:null,signal:null,error:'Invalid JavaScript output fence'});continue;}
+    if(Object.hasOwn(message,'outputFence')&&(typeof message.outputFence!=='string'||!/^[a-f0-9]{64}$/.test(message.outputFence))){resultQueued=send({op:'target-exit',code:null,signal:null,error:'Invalid JavaScript output fence'});continue;}
     const fence=message.outputFence;
     target=spawn(message.executable,message.args,{cwd:message.cwd,env:message.env,stdio:fence?['inherit','pipe','pipe']:'inherit'});
     if(fence){process.stdout.on('error',()=>{});process.stderr.on('error',()=>{});target.stdout.pipe(process.stdout,{end:false});target.stderr.pipe(process.stderr,{end:false});}
@@ -37,15 +37,14 @@ if (process.argv[2] === '--ynx-watchdog') {
     let pendingTimer;target.once('error',error=>{targetError=error;});
     if(fence)target.once('exit',()=>{pendingTimer=setTimeout(()=>send({op:'target-output-pending'}),2000);pendingTimer.unref?.();});
     target.once('close',(code,signal)=>{
-      targetCompleted=true;
       clearTimeout(pendingTimer);
       const result={op:'target-exit',code,signal,...(targetError?{error:targetError.message}:{})};
-      if(!fence){send(result);return;}
+      if(!fence){resultQueued=send(result);return;}
       const mark=(stream,name)=>new Promise((resolve,reject)=>stream.write(Buffer.from(`\0YNX-JS-${fence}-${name}\0`),error=>error?reject(error):resolve()));
-      Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>send(result),error=>send({...result,error:error.message||'Output fence failed'}));
+      Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>{resultQueued=send(result);},error=>{resultQueued=send({...result,error:error.message||'Output fence failed'});});
     });
   }}catch{failGuardian();}});
-  channel.on('end',()=>{try{buffer+=decoder.decode();if(buffer.length||!targetOffered)failGuardian();else if(target&&!targetCompleted)failGuardian('Original JavaScript supervisor disconnected before target completion.');}catch{failGuardian();}});
+  channel.on('end',()=>{try{buffer+=decoder.decode();if(buffer.length||!targetOffered)failGuardian();else if(!resultQueued)failGuardian('Original JavaScript supervisor disconnected before target result publication.');}catch{failGuardian();}});
   channel.on('close',stopOriginalTarget);
 } else {
 const args = process.argv.slice(2);
