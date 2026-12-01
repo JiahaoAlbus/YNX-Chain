@@ -32,7 +32,8 @@ export function createTerminalService(options) {
       clearTimeout,
     },
     wss = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT }),
-    sessions = new Map();
+    sessions = new Map(), startingByOwner = new Map();
+  let pendingStarts = 0;
   async function handler(request, response) {
     const url = new URL(request.url, `http://${request.headers.host || "127.0.0.1"}`),
       stopMatch = url.pathname.match(/^\/runtime\/terminals\/([0-9a-f-]{36})$/);
@@ -102,18 +103,25 @@ export function createTerminalService(options) {
       sessionId = url.searchParams.get("sessionId"),
       existing = sessionId ? sessions.get(sessionId) : undefined,
       reconnecting = Boolean(existing && existing.owner === owner && existing.projectId === projectId && existing.runtimeId === runtimeId);
-    if (!lifecycle.accepting() || !owner || !/^[A-Za-z0-9_-]{1,160}$/.test(projectId || "") || (runtimeId !== null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(runtimeId)) || (sessionId !== null && !/^[0-9a-f-]{36}$/.test(sessionId)) || (sessionId !== null && !reconnecting) || !sameOrigin(request) || request.headers["sec-websocket-protocol"] !== PROTOCOL || (!reconnecting && runtimeId ? !containerTerminalBroker : !reconnecting && !sandbox.ready) || (!reconnecting && sessions.size >= maxSessions) || (!reconnecting && [...sessions.values()].filter((value) => value.owner === owner).length >= maxOwnerSessions)) {
+    if (!lifecycle.accepting() || !owner || !/^[A-Za-z0-9_-]{1,160}$/.test(projectId || "") || (runtimeId !== null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(runtimeId)) || (sessionId !== null && !/^[0-9a-f-]{36}$/.test(sessionId)) || (sessionId !== null && !reconnecting) || !sameOrigin(request) || request.headers["sec-websocket-protocol"] !== PROTOCOL || (!reconnecting && runtimeId ? !containerTerminalBroker : !reconnecting && !sandbox.ready) || (!reconnecting && sessions.size + pendingStarts >= maxSessions) || (!reconnecting && [...sessions.values()].filter((value) => value.owner === owner).length + (startingByOwner.get(owner) || 0) >= maxOwnerSessions)) {
       reject(socket);
       return true;
     }
-    wss.handleUpgrade(request, socket, head, (websocket) =>
-      wss.emit("connection", websocket, request, {
-        owner,
-        projectId,
-        runtimeId,
-        sessionId,
-      }),
-    );
+    let reserved = !reconnecting;
+    if (reserved) { pendingStarts++; startingByOwner.set(owner, (startingByOwner.get(owner) || 0) + 1); }
+    const releaseAdmission = () => {
+      if (!reserved) return;
+      reserved = false; pendingStarts--;
+      const count = startingByOwner.get(owner) - 1;
+      if (count) startingByOwner.set(owner, count); else startingByOwner.delete(owner);
+    };
+    socket.once('close', releaseAdmission);
+    try {
+      wss.handleUpgrade(request, socket, head, (websocket) => {
+        socket.off('close', releaseAdmission);
+        wss.emit("connection", websocket, request, { owner, projectId, runtimeId, sessionId, releaseAdmission });
+      });
+    } catch (error) { socket.off('close', releaseAdmission); releaseAdmission(); throw error; }
     return true;
   }
   wss.on("connection", (websocket, _request, identity) =>
@@ -124,7 +132,7 @@ export function createTerminalService(options) {
         message: error.message || "Terminal could not start.",
       });
       websocket.close(1011, "Terminal start failed");
-    }),
+    }).finally(identity.releaseAdmission),
   );
   async function start(websocket, { owner, projectId, runtimeId, sessionId: requestedSessionId }) {
     if (requestedSessionId) {

@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import WebSocket from 'ws';
+import { createTerminalService } from '../src/service.mjs';
+
+for (const globalLimit of [false, true]) test(`a pending terminal startup counts against the ${globalLimit ? 'global' : 'owner'} admission limit`, { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-start-admission-'));
+  let release, opens = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const terminal = createTerminalService({ root, maxSessions: globalLimit ? 1 : 16, maxOwnerSessions: globalLimit ? 2 : 1, ownerForRequest: request => request.headers['x-owner'],
+    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }) },
+    containerTerminalBroker: { async openTerminal() { opens++; await gate; throw Error('Fixture startup stopped'); } } });
+  const server = createServer(); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, url = `ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`;
+  const connect = (owner = 'owner-a') => new WebSocket(url, 'ynx-code-terminal-v1', { headers: { origin: `http://${address}`, 'x-owner': owner } });
+  const sockets = [];
+  try {
+    const first = connect(); sockets.push(first); first.on('error', () => {});
+    await new Promise((resolve, reject) => { first.once('open', resolve); first.once('error', reject); });
+    for (let n = 0; opens !== 1 && n < 200; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(opens, 1);
+    const second = connect(globalLimit ? 'owner-b' : 'owner-a'); sockets.push(second); second.on('error', () => {});
+    const result = await new Promise(resolve => { second.once('unexpected-response', (_req, response) => { response.resume(); resolve(response.statusCode); }); second.once('open', () => resolve('opened')); });
+    assert.equal(result, 403);
+    assert.equal(opens, 1);
+    release(); await new Promise(resolve => first.once('close', resolve));
+    const third = connect(); sockets.push(third); third.on('error', () => {});
+    await new Promise((resolve, reject) => { third.once('open', resolve); third.once('error', reject); });
+    await new Promise(resolve => third.once('close', resolve));
+    assert.equal(opens, 2);
+  } finally {
+    release(); for (const socket of sockets) socket.terminate();
+    await terminal.close(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
