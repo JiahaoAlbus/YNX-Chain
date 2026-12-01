@@ -19,11 +19,11 @@ if (process.argv[2] === '--ynx-watchdog') {
   const { spawn } = await import('node:child_process');
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>{});
   const channel=connect(process.env.YNX_JS_DEBUG_SOCKET);channel.setEncoding('utf8');let buffer='',target,targetOffered=false;
-  const send=value=>channel.write(JSON.stringify(value)+'\n');
+  const send=value=>{if(!channel.destroyed)channel.write(JSON.stringify(value)+'\n');};
   channel.on('connect',()=>send({op:'guard',credential:process.env.YNX_JS_DEBUG_CREDENTIAL,projectId:process.env.YNX_LOCAL_PROJECT_ID,launchId:process.env.YNX_JS_DEBUG_LAUNCH,pid:process.pid,outputFenceVersion:1}));
   const stopOriginalTarget=()=>{if(target&&target.exitCode===null&&target.signalCode===null)target.kill('SIGTERM');};
   channel.on('error',stopOriginalTarget);
-  channel.on('data',data=>{buffer+=data;for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(message.kind!=='target'||targetOffered)continue;
+  channel.on('data',data=>{try{buffer+=data;if(Buffer.byteLength(buffer)>8*1024*1024)throw Error('Guardian response exceeded its bound');for(let end;(end=buffer.indexOf('\n'))>=0;){const message=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(!message||typeof message!=='object'||Array.isArray(message)||message.kind!=='target')throw Error('Invalid guardian response');if(targetOffered)continue;
     targetOffered=true;
     if(Object.hasOwn(message,'outputFence')&&(typeof message.outputFence!=='string'||!/^[a-f0-9]{64}$/.test(message.outputFence))){send({op:'target-exit',code:null,signal:null,error:'Invalid JavaScript output fence'});continue;}
     const fence=message.outputFence;
@@ -41,7 +41,7 @@ if (process.argv[2] === '--ynx-watchdog') {
       const mark=(stream,name)=>new Promise((resolve,reject)=>stream.write(Buffer.from(`\0YNX-JS-${fence}-${name}\0`),error=>error?reject(error):resolve()));
       Promise.all([mark(process.stdout,'stdout'),mark(process.stderr,'stderr')]).then(()=>send(result),error=>send({...result,error:error.message||'Output fence failed'}));
     });
-  }});
+  }}catch{process.stderr.write('Invalid JavaScript guardian response.\n');process.exitCode=1;try{stopOriginalTarget();}catch{process.stderr.write('Original JavaScript target could not be stopped.\n');}channel.destroy();}});
   channel.on('close',stopOriginalTarget);
 } else {
 const args = process.argv.slice(2);
