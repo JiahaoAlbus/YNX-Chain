@@ -22,7 +22,7 @@ function recoverableTerminals(owner) {
  });
 }
 async function resumeContainerTerminal({owner,sessionId}) {
- const record=terminalRecovery.list(owner).find(record=>record.terminal_context && JSON.parse(record.terminal_context).sessionId===sessionId);
+ const record=terminalRecovery.list(owner).find(record=>{if(!record.terminal_context)return false;try{return JSON.parse(record.terminal_context)?.sessionId===sessionId}catch{return false}});
  if(!record) return null;
  const context=JSON.parse(record.terminal_context), identity=validateTerminalIdentity(context.terminalIdentity), row=leaseStatement.get(owner,record.runtime_id);
  if(!row || row.container_name!==context.containerName || row.project_id!==context.projectId || context.projectId!==record.project_id || identity.ownerHash!==createHash("sha256").update(owner).digest("hex") || identity.runtimeId!==record.runtime_id || identity.sessionId!==sessionId || identity.projectId!==context.projectId) throw fault("Terminal recovery identity changed.","terminal_recovery_required",409);

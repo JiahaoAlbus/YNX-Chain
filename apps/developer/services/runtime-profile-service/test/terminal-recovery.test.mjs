@@ -92,6 +92,11 @@ for (const throughBroker of [false, true]) test(`new LXD session identity resume
   const sessionId="00000000-0000-4000-8000-000000000001",snapshot={name:"Project",revision:2,files:{"main.js":"before"},folders:[],open:["main.js"],active:"main.js"};
   await (throughBroker ? service.openTerminal : service.openContainerTerminal)({owner:"owner-a",runtimeId:runtime.runtimeId,projectId:"project",sessionId,snapshot});
   assert.equal(events[0][1].sessionId, sessionId);
+  if (throughBroker) {
+    const db = new DatabaseSync(filename);
+    db.prepare("INSERT INTO terminal_recovery(owner_id,runtime_id,project_id,token,opened_at,terminal_context) VALUES(?,?,?,?,?,?)").run("owner-a", "ffffffffffffffffffffffff", "unrelated", "synthetic-token", "9999-01-01T00:00:00Z", "{");
+    db.close();
+  }
   service.close();service=createRuntimeProfileService(options);
   assert.equal(service.recoverableTerminals("owner-a")[0].sessionId,sessionId);assert.deepEqual(service.recoverableTerminals("owner-b"),[]);
   assert.equal(await service.resumeContainerTerminal({owner:"owner-b",sessionId}),null);
@@ -99,5 +104,11 @@ for (const throughBroker of [false, true]) test(`new LXD session identity resume
   await resumed.remote.assertStopped();await resumed.remote.collect();assert.equal(service.recoverableTerminals("owner-a").length,1);
   // Only the terminal's successful persistence or immutable full backup acknowledges.
   await resumed.remote.acknowledgeSnapshot();await resumed.remote.release();assert.equal(service.recoverableTerminals("owner-a").length,0);
+  if (throughBroker) {
+    assert.throws(() => service.assertProjectQuiescent("owner-a", "unrelated"), { code: "core_project_busy" });
+    const db = new DatabaseSync(filename);
+    assert.equal(db.prepare("SELECT terminal_context FROM terminal_recovery WHERE owner_id=? AND runtime_id=?").get("owner-a", "ffffffffffffffffffffffff").terminal_context, "{");
+    db.close();
+  }
   assert.deepEqual(events.slice(1),["verified","collected"]);
 });
