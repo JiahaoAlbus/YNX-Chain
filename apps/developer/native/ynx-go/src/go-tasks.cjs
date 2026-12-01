@@ -196,11 +196,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // Every ancestor must be a real project directory. A folder setting does
    // not authorize following a link to another repository or toolchain.
    await targetDirectory(binding,target);
-   let mode='package';
-   for(let item=directory;;item=path.dirname(item)) {
-    try {const stat=await fs.lstat(path.join(item,'go.mod'));if(!stat.isFile() || stat.isSymbolicLink())throw Error(t('go.mod must be a regular project file.'));mode='module';break;}catch(error){if(error.code!=='ENOENT')throw error;}
-    if(item===binding.root)break;
-   }
+   // Match the run-time module boundary, including an already open manifest
+   // awaiting its normal save. The run still requires that save to succeed
+   // and rechecks the actual on-disk boundary before any task is dispatched.
+   const mode=(await moduleInputs(binding,directory,api.workspace.textDocuments||[])).size?'module':'package';
    const config={toolchain,target,mode};await verify();
    await settings(binding).update('project',config,api.ConfigurationTarget.WorkspaceFolder);await verify();
    await cacheDirectories(binding,true);
