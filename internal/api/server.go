@@ -1788,6 +1788,20 @@ type rpcRequest struct {
 	Method  string `json:"method"`
 	Params  []any  `json:"params"`
 }
+
+// rpcWireRequest keeps the incoming ID token out of the float64 params decoder.
+type rpcWireRequest struct {
+	rpcRequest
+	ID json.RawMessage `json:"id"`
+}
+
+func (r rpcWireRequest) request() rpcRequest {
+	if r.ID != nil {
+		r.rpcRequest.ID = r.ID
+	}
+	return r.rpcRequest
+}
+
 type rpcResponse struct {
 	JSONRPC string
 	ID      any
@@ -1834,7 +1848,7 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if trimmed[0] == '[' {
-		var requests []rpcRequest
+		var requests []rpcWireRequest
 		if err := json.Unmarshal(trimmed, &requests); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON-RPC batch: "+err.Error())
 			return
@@ -1845,17 +1859,17 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]rpcResponse, 0, len(requests))
 		for _, req := range requests {
-			responses = append(responses, s.rpcResponse(req))
+			responses = append(responses, s.rpcResponse(req.request()))
 		}
 		writeJSON(w, http.StatusOK, responses)
 		return
 	}
-	var req rpcRequest
+	var req rpcWireRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON-RPC request: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s.rpcResponse(req))
+	writeJSON(w, http.StatusOK, s.rpcResponse(req.request()))
 }
 
 func (s *Server) rpcResponse(req rpcRequest) rpcResponse {

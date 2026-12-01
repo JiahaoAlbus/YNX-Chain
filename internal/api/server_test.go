@@ -705,6 +705,70 @@ func TestStaticEVMIdentifiersDoNotWaitForDevnetWriteLock(t *testing.T) {
 	}
 }
 
+func TestEVMRPCPreservesRequestIDs(t *testing.T) {
+	server := httptest.NewServer(NewServer(chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))))
+	defer server.Close()
+
+	type response struct {
+		ID     json.RawMessage     `json:"id"`
+		Result string              `json:"result"`
+		Error  *struct{ Code int } `json:"error"`
+	}
+	post := func(t *testing.T, payload string, out any) {
+		t.Helper()
+		resp, err := server.Client().Post(server.URL+"/evm", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("got HTTP %d, want 200", resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("single", func(t *testing.T) {
+		for _, tc := range []struct{ name, id, want string }{
+			{"large-number", `,"id":9007199254740993`, "9007199254740993"},
+			{"string", `,"id":"read-42"`, `"read-42"`},
+			{"zero", `,"id":0`, "0"},
+			{"explicit-null", `,"id":null`, "null"},
+			{"absent", "", "null"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var got response
+				post(t, `{"jsonrpc":"2.0","method":"eth_chainId","params":[]`+tc.id+`}`, &got)
+				if string(got.ID) != tc.want || got.Error != nil || got.Result == "" {
+					t.Fatalf("response ID = %s, want %s, response = %+v", got.ID, tc.want, got)
+				}
+			})
+		}
+	})
+	t.Run("batch", func(t *testing.T) {
+		const payload = `[
+			{"jsonrpc":"2.0","id":9007199254740992,"method":"eth_chainId","params":[]},
+			{"jsonrpc":"2.0","id":9007199254740993,"method":"net_version","params":[]},
+			{"jsonrpc":"2.0","id":-9007199254740993,"method":"missing_method","params":[]}
+		]`
+		var got []response
+		post(t, payload, &got)
+		want := []string{"9007199254740992", "9007199254740993", "-9007199254740993"}
+		if len(got) != len(want) {
+			t.Fatalf("got %d replies, want %d", len(got), len(want))
+		}
+		for i, id := range want {
+			if string(got[i].ID) != id {
+				t.Errorf("response %d ID = %s, want %s", i, got[i].ID, id)
+			}
+		}
+		if got[0].Error != nil || got[1].Error != nil || got[2].Error == nil || got[2].Error.Code != -32601 {
+			t.Fatalf("unexpected batch results: %+v", got)
+		}
+	})
+}
+
 func TestEVMRPCBatch(t *testing.T) {
 	devnet := chain.NewDevnet(chain.DefaultNetworkConfig("testnet"))
 	server := httptest.NewServer(NewServer(devnet))
