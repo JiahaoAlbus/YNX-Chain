@@ -732,6 +732,39 @@ contract Draft {
 	}
 }
 
+func TestIDEDevnetDeployRequiresContractBody(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))
+	server := httptest.NewServer(NewServer(d))
+	defer server.Close()
+
+	const deployer = "ynx_test_complete_contract_body"
+	if _, err := d.Faucet(deployer, 10); err != nil {
+		t.Fatal(err)
+	}
+	const header = "pragma solidity ^0.8.24; contract Draft"
+	var rejected compileResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+		"name": "Draft", "source": header + "; contract Other {}", "deployer": deployer,
+	}, http.StatusBadRequest, &rejected)
+	if rejected.OK || !reflect.DeepEqual(rejected.Errors, []string{"source does not declare the requested contract Draft"}) {
+		t.Fatalf("unexpected deployment preflight: %+v", rejected)
+	}
+
+	var deployed struct{ Contract chain.ContractArtifact }
+	const corrected = "pragma solidity ^0.8.24; abstract contract Base {} contract Draft is Base /* body follows */ { function value() external pure returns (uint256) { return 7; } }"
+	doJSON(t, http.MethodPost, server.URL+"/ide/deploy", map[string]string{
+		"name": "Draft", "source": corrected, "deployer": deployer,
+	}, http.StatusCreated, &deployed)
+	var preview chain.ContractCallResult
+	doJSON(t, http.MethodPost, server.URL+"/ide/call", map[string]string{
+		"address": deployed.Contract.Address, "function": "value",
+	}, http.StatusOK, &preview)
+	if deployed.Contract.Name != "Draft" || preview.ReturnValue != "7" {
+		t.Fatalf("unexpected corrected deployment: %q %+v", deployed.Contract.Name, preview)
+	}
+}
+
 func TestIDEDevnetDeployRequiresTopLevelContract(t *testing.T) {
 	t.Chdir(t.TempDir())
 	d := chain.NewDevnet(chain.DefaultNetworkConfig("devnet"))

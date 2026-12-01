@@ -2527,7 +2527,9 @@ type solidityDeclarations struct {
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
 	var abstractContract bool
-	var braceDepth int
+	var braceDepth, headerParens int
+	var pendingContract string
+	var pendingAbstract bool
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
@@ -2562,7 +2564,30 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			continue
 		case !solidityIdentifierByte(source[0]):
 			switch source[0] {
+			case '(':
+				if braceDepth == 0 && pendingContract != "" {
+					headerParens++
+				}
+			case ')':
+				if braceDepth == 0 && headerParens > 0 {
+					headerParens--
+				}
+			case ';':
+				if braceDepth == 0 && headerParens == 0 {
+					pendingContract = ""
+				}
 			case '{':
+				// An inheritance argument can contain braces inside parentheses.
+				if braceDepth == 0 && headerParens == 0 && pendingContract != "" {
+					if declarations.firstContract == "" {
+						declarations.firstContract = pendingContract
+					}
+					if pendingContract == requestedName {
+						declarations.hasRequestedName = true
+						declarations.requestedAbstract = pendingAbstract
+					}
+					pendingContract = ""
+				}
 				braceDepth++
 			case '}':
 				if braceDepth > 0 {
@@ -2588,6 +2613,12 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		if word[0] < '0' || word[0] > '9' {
 			switch previous {
 			case "contract":
+				if !checkTarget {
+					if headerParens == 0 {
+						pendingContract, pendingAbstract = word, abstractContract
+					}
+					break
+				}
 				if declarations.firstContract == "" {
 					declarations.firstContract = word
 				} else {
