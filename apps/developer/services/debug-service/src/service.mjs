@@ -533,10 +533,14 @@ function run(launch, timeout) {
       detached: process.platform !== "win32",
     });
     let output = "";
-    for (const stream of [child.stdout, child.stderr])
+    for (const stream of [child.stdout, child.stderr]) {
+      // Each pipe needs its own streaming decoder: UTF-8 characters can
+      // span chunks and compiler plans may contain non-ASCII source paths.
+      stream.setEncoding("utf8");
       stream.on("data", (chunk) => {
-        if (output.length < MAX_MESSAGE) output += String(chunk);
+        if (output.length < MAX_MESSAGE) output += chunk.slice(0, MAX_MESSAGE - output.length);
       });
+    }
     const timer = setTimeout(() => {
       try {
         if (child.pid && process.platform !== "win32")
