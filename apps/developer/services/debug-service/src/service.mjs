@@ -537,7 +537,7 @@ async function waitForExitedStreams(exited) {
     await Promise.race([exited, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("Debug adapter streams did not close; recovery is retained."), { code: "child_exit_timeout" })), 4000); })]);
   } finally { clearTimeout(timer); }
 }
-function run(launch, timeout) {
+export function run(launch, timeout) {
   return new Promise((resolveRun, reject) => {
     const child = spawn(launch.command, launch.args, {
       cwd: launch.cwd,
@@ -545,7 +545,8 @@ function run(launch, timeout) {
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
-    let output = "";
+    let output = "", processExited = false, cleanupTimer;
+    child.on("exit", () => { processExited = true; });
     for (const stream of [child.stdout, child.stderr]) {
       // Each pipe needs its own streaming decoder: UTF-8 characters can
       // span chunks and compiler plans may contain non-ASCII source paths.
@@ -555,15 +556,21 @@ function run(launch, timeout) {
       });
     }
     const timer = setTimeout(() => {
+      if (processExited) {
+        reject(fault("The compiler exited but its output streams remain open; recovery is retained.", "debug_compiler_unconfirmed"));
+        return;
+      }
       try {
         if (child.pid && process.platform !== "win32")
           process.kill(-child.pid, "SIGKILL");
         else child.kill("SIGKILL");
       } catch {}
+      cleanupTimer = setTimeout(() => reject(fault("Compiler cleanup is unconfirmed; recovery is retained.", "debug_compiler_unconfirmed")), 4000);
     }, timeout);
-    child.on("error", error => { clearTimeout(timer); reject(error); });
+    child.on("error", error => { clearTimeout(timer); clearTimeout(cleanupTimer); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(cleanupTimer);
       resolveRun({ code: code ?? 124, output });
     });
   });
