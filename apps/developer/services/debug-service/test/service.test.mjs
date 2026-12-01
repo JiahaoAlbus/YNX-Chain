@@ -512,7 +512,7 @@ for (const [label, sourcePath] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "value = 7\nprint(value)\n" },
+        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        value = 7\n        print(value)\n    inner()\nouter()\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -568,7 +568,7 @@ for (const [label, sourcePath] of [
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
     source: { path: sourcePath },
-    breakpoints: [{ line: 2 }],
+    breakpoints: [{ line: 5 }],
   });
   await waitFor(
     () => response(messages, breakpoints)?.success === true,
@@ -588,7 +588,7 @@ for (const [label, sourcePath] of [
     stack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, stack)?.success === true);
   const top = response(messages, stack).body.stackFrames[0];
-  assert.equal(top.line, 2);
+  assert.equal(top.line, 5);
   assert.equal(top.source.workspacePath, sourcePath);
   const scopes = request("scopes", { frameId: top.id });
   await waitFor(() => response(messages, scopes)?.success === true);
@@ -606,6 +606,16 @@ for (const [label, sourcePath] of [
       (value) => value.name === "value" && value.value === "7",
     ),
   );
+  const outer = response(messages, stack).body.stackFrames.find(frame => frame.name === "outer");
+  assert.ok(outer, "outer frame is available for selection");
+  assert.equal(outer.source.workspacePath, sourcePath);
+  const outerScopes = request("scopes", { frameId: outer.id });
+  await waitFor(() => response(messages, outerScopes)?.success === true);
+  const outerLocals = response(messages, outerScopes).body.scopes.find(scope => scope.name === "Locals");
+  assert.ok(outerLocals);
+  const outerVariables = request("variables", { variablesReference: outerLocals.variablesReference, start: 0, count: 200 });
+  await waitFor(() => response(messages, outerVariables)?.success === true);
+  assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
   request("disconnect", { terminateDebuggee: true });
   websocket.close();
 });
