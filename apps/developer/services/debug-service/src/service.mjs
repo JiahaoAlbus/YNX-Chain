@@ -301,13 +301,16 @@ export function createDebugService(options) {
       program: state.program,
     });
     state.child.stdout.on("data", (chunk) => parse(state, chunk));
+    state.child.stderr.setEncoding("utf8");
     state.child.stderr.on("data", (chunk) =>
       send(websocket, {
         type: "adapter-stderr",
-        data: String(chunk).slice(0, 32_000),
+        data: chunk.slice(0, 32_000),
       }),
     );
+    state.child.on("exit", () => { state.processExited = true; });
     state.exited = new Promise(resolve => state.child.on("close", code => {
+      state.processExited = true;
       resolve(); finish(state, { code: code ?? 0, reason: "adapter_exit" });
     }));
     state.child.on("error", () =>
@@ -471,7 +474,11 @@ export function createDebugService(options) {
     clearInterval(state.timer);
     clearTimeout(state.launchNotice);
     try {
-      await waitForExit(state.exited, signal => {
+      if (state.processExited) await waitForExitedStreams(state.exited);
+      else await waitForExit(state.exited, signal => {
+        // The process may exit while its inherited streams are still open.
+        // A reaped PID no longer identifies the original adapter.
+        if (state.processExited) return;
         try {
           if (state.child.pid && process.platform !== "win32") process.kill(-state.child.pid, signal);
         } catch {}
@@ -523,6 +530,12 @@ export function createDebugService(options) {
 function writeDap(stream, message) {
   const body = JSON.stringify(message);
   stream.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+}
+async function waitForExitedStreams(exited) {
+  let timer;
+  try {
+    await Promise.race([exited, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("Debug adapter streams did not close; recovery is retained."), { code: "child_exit_timeout" })), 4000); })]);
+  } finally { clearTimeout(timer); }
 }
 function run(launch, timeout) {
   return new Promise((resolveRun, reject) => {
