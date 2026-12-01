@@ -1935,7 +1935,10 @@ func (s *Server) evmResult(method string, params []any) (any, error) {
 		if isIDENativeAddress(target) {
 			address, err = accountaddress.Decode(target)
 		} else {
-			address, err = ethereumAddress(params[0])
+			if digits, upperPrefix := strings.CutPrefix(target, "0X"); upperPrefix {
+				target = "0x" + digits
+			}
+			address, err = ethereumAddress(target)
 		}
 		if err != nil {
 			return nil, rpcInvalidParams(err.Error())

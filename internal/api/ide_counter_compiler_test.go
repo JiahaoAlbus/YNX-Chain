@@ -1138,6 +1138,26 @@ func TestIDEDevnetReadCompiledCode(t *testing.T) {
 			"to": artifact.Address, "data": "0x" + methods["observedTime()"],
 		}, "latest"}, fmt.Sprintf("0x%064x", d.LatestBlock().Time.Unix()))
 	})
+	t.Run("copied-hex-address", func(t *testing.T) {
+		for _, tc := range []struct{ name, target, tag, want string }{
+			{"padded", " \t" + artifact.Address + "\r\n", "latest", fixture.DeployedBytecode},
+			{"uppercase-prefix", "0X" + artifact.Address[2:], "latest", fixture.DeployedBytecode},
+			{"padded-uppercase", " " + strings.ToUpper(artifact.Address) + " ", "pending", fixture.DeployedBytecode},
+			{"absent", " 0X0000000000000000000000000000000000000123 ", "latest", "0x"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertRPCResultValue(t, server.URL, "eth_getCode", []any{tc.target, tc.tag}, tc.want)
+			})
+		}
+		for _, target := range []any{" 0X000000000000000000000000000000000000012g ", "0X01", 123} {
+			var response map[string]any
+			doRPC(t, server.URL, "eth_getCode", []any{target, "latest"}, &response)
+			assertRPCErrorCode(t, response, -32602)
+			if _, ok := response["result"]; ok {
+				t.Fatalf("invalid hex address returned a result: %v", response)
+			}
+		}
+	})
 	t.Run("native-target", func(t *testing.T) {
 		alias, err := accountaddress.Encode(artifact.Address)
 		if err != nil {
