@@ -194,9 +194,6 @@ export function createDebugService(options) {
       await mkdir(join(workspace, ".tmp"), { mode: 0o700 });
       await mkdir(join(workspace, ".ynx-build"), { mode: 0o700 });
       await materializeSnapshot(workspace, snapshot);
-      // No compiler or adapter has been dispatched during workspace setup.
-      // Persist immediately before entering the external execution path.
-      journal.begin(owner, projectId, sessionId);
     } catch (error) {
       await rm(workspace, { recursive: true, force: true });
       throw error;
@@ -224,8 +221,11 @@ export function createDebugService(options) {
             "-o",
             program,
           ],
-        }),
-        compiled = await run(compileLaunch, 30_000);
+        });
+      // Reserve immediately before the first user-code execution. A failure
+      // while computing launch arguments has not dispatched the compiler.
+      journal.begin(owner, projectId, sessionId);
+      const compiled = await run(compileLaunch, 30_000);
       if (compiled.code !== 0) {
         await rm(workspace, { recursive: true, force: true });
         throw Object.assign(
@@ -243,8 +243,11 @@ export function createDebugService(options) {
         args: toolchain.adapterArgs,
         writeWorkspace: true,
         readOnlyBinds: toolchain.readOnlyBinds,
-      }),
-      child = spawn(adapterLaunch.command, adapterLaunch.args, {
+      });
+    // C/C++ already reserved before compilation; Python's adapter is its
+    // first external execution that can involve the user's project.
+    if (language === "python") journal.begin(owner, projectId, sessionId);
+    const child = spawn(adapterLaunch.command, adapterLaunch.args, {
         cwd: adapterLaunch.cwd,
         env: adapterLaunch.env,
         stdio: ["pipe", "pipe", "pipe"],
