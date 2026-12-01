@@ -16,6 +16,12 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+var (
+	nativeGasPriceQuantity    = ethnative.Quantity(big.NewInt(ethnative.GasPriceWei))
+	nativeTransferGasQuantity = hexQuantity(ethnative.TransferGas)
+	nativeWeiUnitQuantity     = ethnative.Quantity(ethnative.Wei(1))
+)
+
 func rpcUnsupported(message string) error { return &rpcMethodError{code: -32004, message: message} }
 
 func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, error) {
@@ -25,14 +31,14 @@ func (s *Server) ethereumNativeResult(method string, params []any) (any, bool, e
 		if len(params) != 0 {
 			return respond(nil, rpcInvalidParams("eth_gasPrice accepts no parameters"))
 		}
-		return respond(ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)), nil)
+		return respond(nativeGasPriceQuantity, nil)
 	case "eth_maxPriorityFeePerGas", "eth_feeHistory":
 		return respond(nil, rpcUnsupported("YNX native adapter uses legacy fixed fees; EIP-1559 is unsupported; use eth_gasPrice"))
 	case "ynx_getFeeModel":
 		if len(params) != 0 {
 			return respond(nil, rpcInvalidParams("ynx_getFeeModel accepts no parameters"))
 		}
-		return respond(map[string]any{"version": "ynx-ethereum-native-v1", "enabled": s.devnet.EthereumNativeTransfersEnabled(), "chainId": hexQuantity(uint64(s.networkConfig.ChainID)), "transactionType": "0x0", "feeYNXT": "1", "feeWei": ethnative.Quantity(ethnative.Wei(1)), "gas": hexQuantity(ethnative.TransferGas), "gasPrice": ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)), "decimals": 18, "amountQuantumWei": ethnative.Quantity(ethnative.Wei(1)), "scope": "whole-YNXT plain native transfers", "fullEVM": false, "eip1559": false, "durability": durabilityModel()}, nil)
+		return respond(map[string]any{"version": "ynx-ethereum-native-v1", "enabled": s.devnet.EthereumNativeTransfersEnabled(), "chainId": hexQuantity(uint64(s.networkConfig.ChainID)), "transactionType": "0x0", "feeYNXT": "1", "feeWei": nativeWeiUnitQuantity, "gas": nativeTransferGasQuantity, "gasPrice": nativeGasPriceQuantity, "decimals": 18, "amountQuantumWei": nativeWeiUnitQuantity, "scope": "whole-YNXT plain native transfers", "fullEVM": false, "eip1559": false, "durability": durabilityModel()}, nil)
 	case "eth_getBalance", "eth_getTransactionCount", "eth_getCode":
 		if len(params) < 1 || len(params) > 2 {
 			return respond(nil, rpcInvalidParams(method+" requires address and optional latest/pending tag"))
@@ -405,8 +411,7 @@ var nativeTransactionWeiScale = ethnative.WeiPerYNXT()
 func (s *Server) ethereumTransaction(tx chain.Transaction, index uint64) (evmTransactionResponse, error) {
 	value := new(big.Int).Mul(big.NewInt(tx.Amount), nativeTransactionWeiScale)
 	gas := ethnative.Quantity(nativeFeeGas(tx.Fee))
-	gasPrice := hexQuantity(uint64(ethnative.GasPriceWei))
-	result := evmTxWithValueAndGas(tx, ethnative.Quantity(value), gas, gasPrice)
+	result := evmTxWithValueAndGas(tx, ethnative.Quantity(value), gas, nativeGasPriceQuantity)
 	result.Type = "0x0"
 	result.TransactionIndex = (*string)(nil)
 	if tx.BlockNum > 0 {

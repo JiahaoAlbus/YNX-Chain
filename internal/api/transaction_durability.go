@@ -72,7 +72,7 @@ func (s *Server) transactionReceiptResult(params []any, nativeFees bool) (any, e
 		if err != nil {
 			return nil, err
 		}
-		result["effectiveGasPrice"], result["type"], result["logsBloom"] = ethnative.Quantity(big.NewInt(ethnative.GasPriceWei)), "0x0", bloom
+		result["effectiveGasPrice"], result["type"], result["logsBloom"] = nativeGasPriceQuantity, "0x0", bloom
 		result["ynxLogSemantics"] = "native provenance events; no EVM execution"
 		result["ynxFeeWei"] = ethnative.Quantity(ethnative.Wei(tx.Fee))
 	} else {
