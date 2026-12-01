@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button";
 import { RecoveryPanel } from "./RecoveryPanel";
-import { createContainerLease, inspectSshTarget, loadProjectEnvironment, loadRuntimeProfiles, loadTaskActivities, loadTerminalSessions, removeContainerLease, removeSshProfile, saveSshProfile, saveProjectEnvironment, stopTaskActivity, stopTerminalSession, type EnvironmentEntry, type ProjectEnvironment, type RuntimeProfiles, type TaskActivity, type TerminalSession } from "./client";
+import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from "../terminal/admission";
+import { createContainerLease, inspectSshTarget, loadProjectEnvironment, loadRuntimeProfiles, loadTaskActivities, loadTerminalSessions, loadWorkspace, removeContainerLease, removeSshProfile, saveSshProfile, saveProjectEnvironment, stopTaskActivity, stopTerminalSession, type EnvironmentEntry, type ProjectEnvironment, type RuntimeProfiles, type TaskActivity, type TerminalSession } from "./client";
 
-export function RuntimePanel({ projectId, selected, onSelect }: { projectId: string; selected?: string; onSelect: (runtimeId: string | undefined) => void }) {
+type RuntimeStop = { sessionId: string; runtimeId?: string | null };
+export function RuntimePanel({ projectId, selected, onSelect, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete }: { projectId: string; selected?: string; onSelect: (runtimeId: string | undefined) => void; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop) => void }) {
   const [data, setData] = useState<RuntimeProfiles>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -91,7 +93,7 @@ export function RuntimePanel({ projectId, selected, onSelect }: { projectId: str
           </div>
         ))}
       </div>
-      <EnvironmentAndProcesses projectId={projectId} />
+      <EnvironmentAndProcesses projectId={projectId} onWorkspaceSync={onWorkspaceSync} onTerminalStopPending={onTerminalStopPending} onTerminalStopComplete={onTerminalStopComplete} />
       <RecoveryPanel projectId={projectId} />
       <div className="runtime-block">
         <strong>REMOTE SSH</strong>
@@ -176,22 +178,23 @@ export function RuntimePanel({ projectId, selected, onSelect }: { projectId: str
   );
 }
 
-function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
+function EnvironmentAndProcesses({ projectId, onWorkspaceSync, onTerminalStopPending, onTerminalStopComplete }: { projectId: string; onWorkspaceSync: (revision: number) => Promise<void>; onTerminalStopPending: (sessionId: string, pending: boolean) => void; onTerminalStopComplete: (session: RuntimeStop) => void }) {
   const [environment, setEnvironment] = useState<ProjectEnvironment>(),
     [entries, setEntries] = useState<EnvironmentEntry[]>([]),
     [terminals, setTerminals] = useState<TerminalSession[]>([]),
     [tasks, setTasks] = useState<TaskActivity[]>([]),
+    [pendingStops, setPendingStops] = useState<ReturnType<typeof pendingRuntimeTerminalStops>>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const refresh = async () => {
-    const [nextEnvironment, nextTerminals, nextTasks] = await Promise.all([loadProjectEnvironment(projectId), loadTerminalSessions(projectId), loadTaskActivities(projectId)]);
-    setEnvironment(nextEnvironment);
-    setEntries(nextEnvironment.entries);
+    const [nextTerminals, nextTasks] = await Promise.all([loadTerminalSessions(projectId), loadTaskActivities(projectId)]);
     setTerminals(nextTerminals);
     setTasks(nextTasks);
   };
   useEffect(() => {
-    let active = true;
+    let active = true, recordsAvailable = true;
+    try { const pending = pendingRuntimeTerminalStops(sessionStorage, projectId); setPendingStops(pending); for (const item of pending) onTerminalStopPending(item.sessionId, true); onTerminalStopPending('unreadable', false); }
+    catch { recordsAvailable = false; onTerminalStopPending('unreadable', true); setError('Terminal stop records are unavailable. Recovery is retained.'); }
     const poll = async () => {
       try {
         const [nextEnvironment, nextTerminals, nextTasks] = await Promise.all([loadProjectEnvironment(projectId), loadTerminalSessions(projectId), loadTaskActivities(projectId)]);
@@ -200,7 +203,7 @@ function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
           setEntries(nextEnvironment.entries);
           setTerminals(nextTerminals);
           setTasks(nextTasks);
-          setError("");
+          if (recordsAvailable) setError("");
         }
       } catch (value) {
         if (active) setError(value instanceof Error ? value.message : "Project runtime state could not load.");
@@ -223,7 +226,19 @@ function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
       active = false;
       window.clearInterval(timer);
     };
-  }, [projectId]);
+  }, [projectId, onTerminalStopPending]);
+  const stopTerminal = async (session: { sessionId: string; runtimeId?: string | null }) => {
+    setBusy(true); setError("");
+    try {
+      await stopRuntimeTerminal(sessionStorage, projectId, session, (id, pending) => {
+        onTerminalStopPending(id, pending);
+        try { setPendingStops(pendingRuntimeTerminalStops(sessionStorage, projectId)); }
+        catch (error) { onTerminalStopPending('unreadable', true); throw error; }
+      }, stopTerminalSession, () => loadWorkspace(projectId), onWorkspaceSync, onTerminalStopComplete);
+      await refresh();
+    } catch (value) { setError(value instanceof Error ? value.message : "Terminal could not stop and synchronize."); }
+    finally { setBusy(false); }
+  };
   const change = (index: number, value: Partial<EnvironmentEntry>) => setEntries((current) => current.map((entry, item) => (item === index ? ({ ...entry, ...value } as EnvironmentEntry) : entry)));
   const save = async () => {
     if (!environment) return;
@@ -273,7 +288,7 @@ function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
       <div className="runtime-block">
         <strong>RUNTIME PROCESSES</strong>
         <p>This live inventory is driven by the task queue and terminal supervisor. It exposes state and bounds, never commands or environment values.</p>
-        {terminals.length === 0 && tasks.length === 0 && <small>No active terminal or task processes.</small>}
+        {terminals.filter(item => item.projectId === projectId).length === 0 && tasks.length === 0 && pendingStops.filter(item => item.projectId === projectId).length === 0 && <small>No active terminal or task processes.</small>}
         {tasks.map((task) => (
           <div className="runtime-row" key={task.taskId}>
             <span>
@@ -304,7 +319,7 @@ function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
             </Button>
           </div>
         ))}
-        {terminals.map((terminal) => (
+        {terminals.filter(terminal => terminal.projectId === projectId).map((terminal) => (
           <div className="runtime-row" key={terminal.sessionId}>
             <span>
               <b>{terminal.status}</b>
@@ -317,21 +332,16 @@ function EnvironmentAndProcesses({ projectId }: { projectId: string }) {
             <Button
               variant="ghost"
               disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  await stopTerminalSession(terminal.sessionId);
-                  await refresh();
-                } catch (value) {
-                  setError(value instanceof Error ? value.message : "Terminal could not stop.");
-                } finally {
-                  setBusy(false);
-                }
-              }}
+              onClick={() => void stopTerminal(terminal)}
             >
               Stop
             </Button>
+          </div>
+        ))}
+        {pendingStops.filter(item => item.projectId === projectId && !terminals.some(terminal => terminal.projectId === projectId && terminal.sessionId === item.sessionId)).map(item => (
+          <div className="runtime-row" key={`pending-${item.sessionId}`}>
+            <span><b>Recovery pending</b><small>Original terminal {item.sessionId.slice(0, 8)} · synchronization is unconfirmed.</small></span>
+            <Button variant="ghost" disabled={busy} onClick={() => void stopTerminal(item)}>Retry Stop</Button>
           </div>
         ))}
       </div>

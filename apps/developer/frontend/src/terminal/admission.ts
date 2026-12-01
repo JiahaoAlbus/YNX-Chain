@@ -44,22 +44,73 @@ export function recordTerminalSyncEvent(tracker: ReturnType<typeof createTermina
   if (event.type === 'workspace-synced') tracker.record(event.revision as number);
   else if (event.type === 'workspace-sync-conflict') tracker.conflict();
 }
-export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
-  const receipt = await stop(id);
+function assertTerminalStopReceipt(id: string, receipt: unknown): void {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
     !('protocolVersion' in receipt) || receipt.protocolVersion !== 'ynx-code-terminal-v1' ||
     !('stopped' in receipt) || receipt.stopped !== id)
     throw new Error('Terminal stop is unconfirmed. The original session identity is retained.');
+}
+export async function stopAndSynchronizeTerminal(id: string, stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => void | Promise<void>, forget: (id: string) => void): Promise<void> {
+  assertTerminalStopReceipt(id, await stop(id));
   const remote = await load();
   if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 1) throw new Error('Terminal workspace synchronization is unconfirmed. Recovery data is retained.');
   await sync(remote.revision);
   forget(id);
 }
-export function forgetSynchronizedTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, key: string, id: string, completed: { current: string | null }): void {
+type RuntimeStopSession = { sessionId: string; runtimeId?: string | null };
+type RuntimeStopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
+type RuntimeStopIntent = { version: 1; projectId: string; sessionId: string; runtimeId: string | null };
+function runtimeStopIntent(projectId: string, session: RuntimeStopSession): RuntimeStopIntent {
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId) || !/^[0-9a-f-]{36}$/.test(session.sessionId) ||
+      (session.runtimeId != null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(session.runtimeId))) throw Error('Terminal recovery identity is invalid.');
+  return { version: 1, projectId, sessionId: session.sessionId, runtimeId: session.runtimeId ?? null };
+}
+const runtimeStopPrefix = (projectId: string) => `ynx-runtime-terminal-stop:${projectId}:`;
+const runtimeStopKey = (value: RuntimeStopIntent) => `${runtimeStopPrefix(value.projectId)}${value.sessionId}`;
+const runtimeStopsInFlight = new Set<string>();
+export function pendingRuntimeTerminalStops(storage: RuntimeStopStorage, projectId: string): RuntimeStopIntent[] {
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId)) throw Error('Terminal recovery project is invalid.');
+  const result: RuntimeStopIntent[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index); if (!key?.startsWith(runtimeStopPrefix(projectId))) continue;
+    try {
+      const raw = storage.getItem(key); if (raw === null) throw Error('missing');
+      const value = JSON.parse(raw); const checked = runtimeStopIntent(projectId, value);
+      if (value.version !== 1 || value.projectId !== projectId || key !== runtimeStopKey(checked) || JSON.stringify(value) !== JSON.stringify(checked)) throw Error('changed');
+      result.push(checked);
+    } catch { throw Error('A terminal stop record is invalid. The original record is retained.'); }
+  }
+  return result;
+}
+export async function stopRuntimeTerminal(storage: RuntimeStopStorage, projectId: string, session: RuntimeStopSession,
+  onPending: (sessionId: string, pending: boolean) => void,
+  stop: (id: string) => Promise<unknown>, load: () => Promise<{ revision: number } | null>, sync: (revision: number) => Promise<void>, onComplete: (session: RuntimeStopSession) => void = () => {}): Promise<void> {
+  const value = runtimeStopIntent(projectId, session), key = runtimeStopKey(value), raw = JSON.stringify(value);
+  if (runtimeStopsInFlight.has(key)) throw Error('The original terminal stop is already in progress.');
+  runtimeStopsInFlight.add(key);
+  try {
+    const existing = storage.getItem(key);
+    if (existing !== null && existing !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
+    if (existing === null) storage.setItem(key, raw);
+    onPending(value.sessionId, true);
+    await stopAndSynchronizeTerminal(value.sessionId, stop, load, sync, () => {
+      if (storage.getItem(key) !== raw) throw Error('The original terminal stop record changed. Recovery is retained.');
+      onComplete(value);
+      storage.removeItem(key); onPending(value.sessionId, false);
+    });
+  } finally { runtimeStopsInFlight.delete(key); }
+}
+export function forgetSynchronizedTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, key: string, id: string, completed: { current: Set<string> }): void {
+  const identity = JSON.stringify([key, id]);
   const current = storage.getItem(key);
-  if (current === id) { storage.removeItem(key); completed.current = id; return; }
-  if (current === null && completed.current === id) return;
+  if (current === id) { storage.removeItem(key); completed.current.add(identity); if (completed.current.size > 256) completed.current.delete(completed.current.values().next().value!); return; }
+  if (current === null && completed.current.has(identity)) return;
   throw new Error('Terminal session identity changed; recovery is retained.');
+}
+export function completeSynchronizedRuntimeTerminal(storage: Pick<Storage, 'getItem' | 'removeItem'>, projectId: string, session: RuntimeStopSession, completed: { current: Set<string> }): boolean {
+  const value = runtimeStopIntent(projectId, session), key = `ynx-code-terminal:${projectId}:${value.runtimeId || 'local'}`, current = storage.getItem(key);
+  if (current === value.sessionId) { forgetSynchronizedTerminal(storage, key, value.sessionId, completed); return true; }
+  return current === null && completed.current.has(JSON.stringify([key, value.sessionId]));
 }
 export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: TerminalWorkspace, remote: TerminalWorkspace): TerminalWorkspace {
   const changedUnder = (folder: string, side: TerminalWorkspace) => {
@@ -94,7 +145,7 @@ export function mergeStoppedTerminalWorkspace(base: TerminalWorkspace, local: Te
 }
 export async function stopSelectedTerminals<T extends { sessionId: string; runtimeId?: string }>(runtimeId: string, list: () => Promise<T[]>, stop: (id: string) => Promise<unknown>) {
   const selected = (await list()).filter(value => value.runtimeId === runtimeId);
-  for (const value of selected) await stop(value.sessionId);
+  for (const value of selected) assertTerminalStopReceipt(value.sessionId, await stop(value.sessionId));
   if ((await list()).some(value => value.runtimeId === runtimeId)) throw new Error("The selected terminal is still active or awaiting recovery. Retry Stop before installing packages.");
 }
 export async function persistTerminalWorkspace<T>(expectedKey: string, currentKey: () => string, save: () => Promise<T>): Promise<T> {

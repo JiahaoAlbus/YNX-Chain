@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { createTerminalChannel, createTerminalConnectionState } from '../src/terminal/channel.ts';
 import { createInputReceiptStore } from '../src/terminal/input-receipts.ts';
-import { stopAndSynchronizeTerminal } from '../src/terminal/admission.ts';
+import { pendingRuntimeTerminalStops, stopRuntimeTerminal } from '../src/terminal/admission.ts';
 import { createTerminalService } from '../../services/terminal-service/src/service.mjs';
 
 test('closing a connection does not hide an earlier recovery error', () => {
@@ -60,14 +60,14 @@ test('a real recovering terminal stays in recovery after its reconnect socket cl
   }
 });
 
-test('a real pending stop stays pending across disconnect until synchronization completes', { timeout: 10000 }, async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-stop-state-')); let proceed, collecting = false;
+test('a real pending stop stays recoverable across disconnect and a failed merge', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-stop-state-')); let proceed, collecting = false, collections = 0, writes = 0;
   const gate = new Promise(resolve => { proceed = resolve; });
   const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a',
-    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => ({ revision: 2 }) },
+    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => { writes++; return { revision: 2 }; } },
     containerTerminalBroker: { async openTerminal() { return {
       launch: { command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } },
-      assertStopped: async () => {}, collect: async () => { collecting = true; await gate; return { files: {}, folders: [] }; }, release: async () => {},
+      assertStopped: async () => {}, collect: async () => { collecting = true; collections++; await gate; return { files: {}, folders: [] }; }, release: async () => {},
     }; } } });
   const server = createServer((request, response) => { void terminal.handler(request, response); }); server.on('upgrade', terminal.handleUpgrade);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -79,14 +79,20 @@ test('a real pending stop stays pending across disconnect until synchronization 
     await until(() => frames.some(frame => frame.type === 'ready'));
     const id = frames.find(frame => frame.type === 'ready').sessionId;
     assert.equal(state.beginStop(), 'stopping');
-    let forgotten = false;
-    const stopping = stopAndSynchronizeTerminal(id, async original => {
+    const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+    const events = []; let failMerge = true;
+    const run = () => stopRuntimeTerminal(storage, 'project', { sessionId: id, runtimeId: '0123456789abcdef01234567' }, (_id, value) => events.push(['pending', value]), async original => {
       const response = await fetch(`http://${address}/runtime/terminals/${original}`, { method: 'DELETE' });
       if (!response.ok) throw Error('stop failed'); return response.json();
-    }, async () => ({ revision: 2 }), async () => {}, () => { forgotten = true; });
+    }, async () => ({ revision: 2 }), async revision => { events.push(['sync', revision]); if (failMerge) throw Error('fixture merge conflict'); }, () => events.push(['complete']));
+    const stopping = run();
     await until(() => collecting); socket.terminate(); await until(() => socket.readyState === WebSocket.CLOSED);
-    assert.equal(state.closed(), 'stopping'); assert.equal(state.beginStop(), null); assert.equal(forgotten, false);
-    proceed(); await stopping; assert.equal(forgotten, true);
+    assert.equal(state.closed(), 'stopping'); assert.equal(state.beginStop(), null); assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, id);
+    proceed(); await assert.rejects(stopping, /merge conflict/); assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, id);
+    assert.equal(state.stopFailed(), 'recovery'); assert.equal(state.beginStop(), 'stopping');
+    failMerge = false; await run(); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+    assert.equal(collections, 1); assert.equal(writes, 1);
+    assert.deepEqual(events, [['pending', true], ['sync', 2], ['pending', true], ['sync', 2], ['complete'], ['pending', false]]);
     assert.equal(state.completed(), 'stopped'); assert.equal(state.closed(), 'stopped');
   } finally {
     proceed(); socket.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();

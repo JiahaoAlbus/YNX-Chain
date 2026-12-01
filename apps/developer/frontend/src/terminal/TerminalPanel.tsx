@@ -13,8 +13,8 @@ export function TerminalPanel({ output, running }:{output:string;running:boolean
   return <div ref={host} className="h-full min-h-0 w-full bg-[#101114] p-2" aria-label="Task terminal output" />;
 }
 
-export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onActive }: { projectId: string; runtimeId?: string; onWorkspaceSync: (revision: number) => void | Promise<void>; onActive: (active: boolean) => void }) {
-  const host = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), socket = useRef<WebSocket | null>(null), completedSession = useRef<string | null>(null);
+export function InteractiveTerminal({ projectId, runtimeId, onWorkspaceSync, onActive, completedSession }: { projectId: string; runtimeId?: string; onWorkspaceSync: (revision: number) => void | Promise<void>; onActive: (active: boolean) => void; completedSession: { current: Set<string> } }) {
+  const host = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), socket = useRef<WebSocket | null>(null);
   const connectionState = useRef(createTerminalConnectionState());
   const [generation, setGeneration] = useState(0), [connection, setConnection] = useState<"connecting" | "connected" | "detached" | "stopping" | "stopped" | "recovery">("connecting");
   const storageKey = `ynx-code-terminal:${projectId}:${runtimeId || "local"}`;

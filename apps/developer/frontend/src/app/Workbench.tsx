@@ -1,5 +1,5 @@
 import { readOpenedFiles } from "../explorer/openFiles";
-import { applyPackageMetadata, persistTerminalWorkspace, readForCurrentProject, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopSelectedTerminals } from "../terminal/admission";
+import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey, mergeTerminalFiles, mergeStoppedTerminalWorkspace, stopRuntimeTerminal, stopSelectedTerminals } from "../terminal/admission";
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
@@ -149,6 +149,7 @@ export function Workbench() {
     [admissionAttempt, setAdmissionAttempt] = useState(0),
     [terminalActive, setTerminalActive] = useState(false),
     [terminalSyncBlocked, setTerminalSyncBlocked] = useState(false),
+    [runtimeStopBlocked, setRuntimeStopBlocked] = useState(true),
     [breakpoints, setBreakpoints] = useState<Record<string, number[]>>({}),
     [debugLine, setDebugLine] = useState<number>(),
     [editorLocation, setEditorLocation] = useState<{ path: string; line: number; column: number; nonce: number }>(),
@@ -216,6 +217,9 @@ export function Workbench() {
   const projectSourceRef = useRef(project); projectSourceRef.current = project;
   const pendingEditorContent = useRef({ projectId: project.id, files: new Map<string, string>() });
   const terminalSyncInFlight = useRef<{ projectId: string; revision: number; promise: Promise<void> } | null>(null);
+  const terminalCompletedSession = useRef<Set<string>>(new Set());
+  const selectedRuntimeRef = useRef(selectedRuntime); selectedRuntimeRef.current = selectedRuntime;
+  const runtimeStopPending = useRef<{ projectId: string; ids: Set<string> }>({ projectId: project.id, ids: new Set() });
   const taskGeneration = useRef({ projectId:project.id, value:0 });
   if (taskGeneration.current.projectId !== project.id) { taskGeneration.current.projectId=project.id; taskGeneration.current.value++; }
   useLayoutEffect(() => { setRunning(false); },[project.id]);
@@ -304,6 +308,10 @@ export function Workbench() {
     setWorkspaceAdmitted(false);
     setNativeReadOnly(false);
     setTerminalSyncBlocked(false);
+    try {
+      const ids = new Set(pendingRuntimeTerminalStops(sessionStorage, project.id).map(value => value.sessionId));
+      runtimeStopPending.current = { projectId: project.id, ids }; setRuntimeStopBlocked(ids.size > 0);
+    } catch { runtimeStopPending.current = { projectId: project.id, ids: new Set(['unreadable']) }; setRuntimeStopBlocked(true); }
     if (baselineProject.current !== project.id) { lastSynced.current = ""; baselineProject.current = project.id; }
     (async () => {
       try {
@@ -362,8 +370,9 @@ export function Workbench() {
     return () => removeEventListener("online", handleOnline);
   }, [reconnect]);
   useEffect(() => {
-    if (!hydrated || nativeReadOnly || terminalActive || terminalSyncBlocked || packageBusy || collaborationSession || !editorPreferences.autoSave || workspaceKey === lastSynced.current) return;
+    if (!hydrated || nativeReadOnly || terminalActive || terminalSyncBlocked || runtimeStopBlocked || packageBusy || collaborationSession || !editorPreferences.autoSave || workspaceKey === lastSynced.current) return;
     const timer = setTimeout(() => {
+      if (runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) return;
       const expected = project.remoteRevision;
       void settleProjectSave(project.id, () => workspaceProjectRef.current, () => saveWorkspace(project.id, expected, workspace),
         (saved) => {
@@ -374,7 +383,7 @@ export function Workbench() {
         (error) => setRuntime((error as { code?: string })?.code === "revision_conflict" ? "save conflict" : "save unavailable"));
     }, editorPreferences.autoSaveDelay);
     return () => clearTimeout(timer);
-  }, [nativeReadOnly, terminalActive, terminalSyncBlocked, packageBusy, collaborationSession, editorPreferences.autoSave, editorPreferences.autoSaveDelay, hydrated, project.id, project.remoteRevision, workspace, workspaceKey]);
+  }, [nativeReadOnly, terminalActive, terminalSyncBlocked, runtimeStopBlocked, packageBusy, collaborationSession, editorPreferences.autoSave, editorPreferences.autoSaveDelay, hydrated, project.id, project.remoteRevision, workspace, workspaceKey]);
   const collaborationReadOnly = nativeReadOnly || Boolean(collaborationRole && !["owner", "editor"].includes(collaborationRole));
   const activeContent = project.files[project.active] ?? "";
   const second = project.open.find((path) => path !== project.active);
@@ -463,7 +472,7 @@ export function Workbench() {
     try { await saveProject(project); }
     catch { setRuntime("Workspace recovery could not be saved"); return { saved: false, localSaved: false, remoteSaved: false }; }
     if (hasPendingEdits() || !savedWorkspaceIsCurrent(project.id, workspaceKey, workspaceProjectRef.current, workspaceKeyRef.current)) return { saved: false, localSaved: true, remoteSaved: false };
-    if (terminalSyncBlocked) return { saved: false, localSaved: true, remoteSaved: false };
+    if (terminalSyncBlocked || runtimeStopBlocked || runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) return { saved: false, localSaved: true, remoteSaved: false };
     const clearSavedDirty = () => setDirty(new Set());
     if (hydrated && !terminalActive && !packageBusy && !collaborationSession && workspaceKey !== lastSynced.current) {
       try {
@@ -749,16 +758,22 @@ export function Workbench() {
   const installDependency = async () => {
     const valid = packageEcosystem === "npm" ? exactPackageSpec.test(packageSpec) && packageManifestReview.valid : exactPythonPackageSpec.test(packageSpec);
     if (!selectedRuntime || selectedRuntime.startsWith("ssh-") || !valid || collaborationReadOnly) return;
+    if (runtimeStopBlocked || runtimeStopPending.current.projectId !== project.id || runtimeStopPending.current.ids.size) { setOutput(current => `${current}\nResolve the original terminal stop before installing packages.\n`); return; }
     setPackageReview(false);
     setPackageBusy(true);
     packageSequence.current = true;
     setBottom("task");
     setOutput((current) => `${current}\n$ ynx package install --ecosystem ${packageEcosystem} ${packageSpec}\n`);
     try {
+      if (!lastSynced.current) throw new Error("Save the workspace before installing packages.");
+      await stopSelectedTerminals(selectedRuntime, () => loadTerminalSessions(project.id), async sessionId => {
+        await stopRuntimeTerminal(sessionStorage, project.id, { sessionId, runtimeId: selectedRuntime }, updateRuntimeStopPending,
+          stopTerminalSession, () => loadWorkspace(project.id), refreshTerminalWorkspace, completeRuntimeTerminalStop);
+        return { protocolVersion: "ynx-code-terminal-v1", stopped: sessionId };
+      });
+      setTerminalActive(false);
       const localKey = workspaceKeyRef.current, base = JSON.parse(lastSynced.current || "null");
       if (!base) throw new Error("Save the workspace before installing packages.");
-      await stopSelectedTerminals(selectedRuntime, () => loadTerminalSessions(project.id), stopTerminalSession);
-      setTerminalActive(false);
       const remote = await loadWorkspace(project.id);
       if (!remote) throw new Error("Workspace admission is unavailable; retry after saving.");
       if (workspaceKeyRef.current !== localKey) throw new Error("The editor changed while stopping the terminal. Edits are retained; review the package request again.");
@@ -847,6 +862,17 @@ export function Workbench() {
     const tracked = work.finally(() => { if (terminalSyncInFlight.current?.promise === tracked) terminalSyncInFlight.current = null; });
     terminalSyncInFlight.current = { projectId: project.id, revision, promise: tracked };
     return tracked;
+  }, [project.id]);
+  const updateRuntimeStopPending = useCallback((sessionId: string, pending: boolean) => {
+    if (workspaceProjectRef.current !== project.id) return;
+    if (runtimeStopPending.current.projectId !== project.id) runtimeStopPending.current = { projectId: project.id, ids: new Set() };
+    if (pending) runtimeStopPending.current.ids.add(sessionId); else runtimeStopPending.current.ids.delete(sessionId);
+    setRuntimeStopBlocked(runtimeStopPending.current.ids.size > 0);
+  }, [project.id]);
+  const completeRuntimeTerminalStop = useCallback((session: { sessionId: string; runtimeId?: string | null }) => {
+    if (workspaceProjectRef.current !== project.id) throw new Error("The project changed; original terminal recovery is retained.");
+    const matched = completeSynchronizedRuntimeTerminal(localStorage, project.id, session, terminalCompletedSession);
+    if (matched && (session.runtimeId || undefined) === selectedRuntimeRef.current) setTerminalActive(false);
   }, [project.id]);
   const applyCollaborativeFiles = useCallback((files: Record<string, string>) => {
     setProject((current) => {
@@ -1063,7 +1089,7 @@ export function Workbench() {
         </nav>
         <div className="runtime-state" role="status" aria-live="polite">
           <span className={`status-dot ${runtime.startsWith("connected") ? "ready" : ""}`} />
-          <span className="runtime-label">{runtime}</span>
+          <span className="runtime-label">{runtimeStopBlocked ? "Terminal recovery pending · remote save paused" : runtime}</span>
           <button type="button" disabled={saveRecoveryBusy} onClick={() => void checkSaveRecovery()}>Check save recovery</button>
           <button type="button" disabled={connectionBusy} onClick={() => { void reconnect(); if (!workspaceAdmitted) setAdmissionAttempt(value => value + 1); }}>
             {connectionBusy ? "Connecting" : "Reconnect"}
@@ -1138,7 +1164,7 @@ export function Workbench() {
         )}
         {view === "remote" && (
           <Suspense fallback={<div className="editor-loading">Loading runtime control plane…</div>}>
-            <RuntimePanel projectId={project.id} selected={selectedRuntime} onSelect={setSelectedRuntime} />
+            <RuntimePanel projectId={project.id} selected={selectedRuntime} onSelect={setSelectedRuntime} onWorkspaceSync={refreshTerminalWorkspace} onTerminalStopPending={updateRuntimeStopPending} onTerminalStopComplete={completeRuntimeTerminalStop} />
           </Suspense>
         )}
         {view === "history" && <WorkspaceHistoryPanel projectId={project.id} currentRevision={project.remoteRevision} onRestored={refreshWorkspace} />}
@@ -1226,7 +1252,7 @@ export function Workbench() {
             <span className="spacer" />
             {bottom === "task" && <button onClick={() => setOutput("YNX Code task output\n")}>Clear</button>}
           </div>
-          <div className="bottom-body">{bottom === "task" ? <TerminalPanel output={output} running={running} /> : bottom === "terminal" ? (workspaceAdmitted && !packageBusy ? <InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} onWorkspaceSync={refreshTerminalWorkspace} onActive={setTerminalActive} /> : <div className="empty-state">{packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>) : problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>}</div>
+          <div className="bottom-body">{bottom === "task" ? <TerminalPanel output={output} running={running} /> : bottom === "terminal" ? (workspaceAdmitted && !packageBusy ? <InteractiveTerminal projectId={project.id} runtimeId={selectedRuntime} onWorkspaceSync={refreshTerminalWorkspace} onActive={setTerminalActive} completedSession={terminalCompletedSession} /> : <div className="empty-state">{packageBusy ? "Stopping and synchronizing the terminal before package installation…" : "Save or retry the workspace connection before opening a terminal."}</div>) : problems.length ? <div className="problems-list" role="list" aria-label="Language server problems">{problems.map((problem, index) => <button type="button" role="listitem" key={`${problem.path}:${problem.line}:${problem.column}:${problem.code}:${index}`} onClick={() => open(problem.path)}>{problem.severity === "error" ? <CircleAlert className="problem-error" size={13} /> : problem.severity === "warning" ? <TriangleAlert className="problem-warning" size={13} /> : <Info className="problem-info" size={13} />}<span><strong>{problem.message}</strong><small>{problem.path}:{problem.line}:{problem.column} · {problem.source}{problem.code ? ` · ${problem.code}` : ""}</small></span></button>)}</div> : <div className="empty-state">No current language-server problems for opened files. Diagnostics are requested after edits and may be unavailable when that language server is not installed.</div>}</div>
         </section>
         <footer className="statusbar">
           <span>

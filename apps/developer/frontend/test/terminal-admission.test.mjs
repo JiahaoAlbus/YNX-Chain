@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyPackageMetadata, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, persistTerminalWorkspace, readForCurrentProject, stopAndSynchronizeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
+import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, createTerminalSyncTracker, forgetSynchronizedTerminal, mergeTerminalFiles, mergeStoppedTerminalWorkspace, pendingRuntimeTerminalStops, persistTerminalWorkspace, readForCurrentProject, stopAndSynchronizeTerminal, stopRuntimeTerminal, stopSelectedTerminals, terminalCommitMatches, terminalCommonBase, terminalWorkspaceKey } from "../src/terminal/admission.ts";
 import { mergePendingEditorContent, stageEditorContent } from "../src/editor/editor-content.ts";
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
@@ -38,14 +38,82 @@ test('terminal stop needs an exact original-session receipt before loading or fo
   }
 });
 
+test('runtime panel stop retains its original identity until receipt and workspace synchronization', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001', runtimeId: '0123456789abcdef01234567' }, events = [];
+  const pending = (id, value) => events.push([id, value]);
+  const receipt = async id => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: id });
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, pending, async () => ({ stopped: 'other' }), async () => ({ revision: 2 }), async () => {}), /unconfirmed/);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, session.sessionId);
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, pending, receipt, async () => ({ revision: 2 }), async () => { throw Error('merge conflict'); }), /merge conflict/);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project').length, 1);
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, pending, receipt, async () => ({ revision: 2 }), async () => {}, () => { throw Error('project changed'); }), /project changed/);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project').length, 1);
+  await stopRuntimeTerminal(storage, 'project', session, pending, receipt, async () => ({ revision: 2 }), async revision => events.push(['synced', revision]));
+  assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+  assert.deepEqual(events.at(-2), ['synced', 2]); assert.deepEqual(events.at(-1), [session.sessionId, false]);
+});
+
+test('runtime stop storage failure prevents dispatch and preserves conflicting records', async () => {
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }; let calls = 0;
+  const storage = { length: 0, key: () => null, getItem: () => null, setItem: () => { throw Error('quota'); }, removeItem: () => {} };
+  await assert.rejects(stopRuntimeTerminal(storage, 'project', session, () => {}, async () => { calls++; }, async () => null, async () => {}), /quota/);
+  assert.equal(calls, 0);
+});
+
+test('a malformed runtime stop record is retained and blocks inventory recovery', () => {
+  const key = 'ynx-runtime-terminal-stop:project:00000000-0000-4000-8000-000000000001', values = new Map([[key, '{']]);
+  const storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: item => values.get(item) ?? null, setItem: (item, value) => values.set(item, value), removeItem: item => values.delete(item) };
+  assert.throws(() => pendingRuntimeTerminalStops(storage, 'project'), /invalid/);
+  assert.equal(values.get(key), '{');
+  assert.deepEqual(pendingRuntimeTerminalStops(storage, 'other-project'), []);
+});
+
+test('two local callers cannot dispatch the same original terminal stop concurrently', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const session = { sessionId: '00000000-0000-4000-8000-000000000001' }, gate = deferred(); let calls = 0;
+  const stop = async id => { calls++; await gate.promise; return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; };
+  const run = () => stopRuntimeTerminal(storage, 'project', session, () => {}, stop, async () => ({ revision: 2 }), async () => {});
+  const first = run();
+  await assert.rejects(run(), /already in progress/); assert.equal(calls, 1);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project').length, 1);
+  gate.resolve(); await first; assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+});
+
+test('independent terminal stops keep their own pending records', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const gates = [deferred(), deferred()], pending = new Set(), calls = [];
+  const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+  const run = index => stopRuntimeTerminal(storage, 'project', { sessionId: ids[index] }, (id, active) => active ? pending.add(id) : pending.delete(id), async id => { calls.push(id); await gates[index].promise; return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; }, async () => ({ revision: 2 }), async () => {});
+  const first = run(0), second = run(1); assert.deepEqual(calls, ids); assert.equal(pending.size, 2);
+  gates[0].resolve(); await first;
+  assert.deepEqual([...pending], [ids[1]]); assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, ids[1]);
+  gates[1].resolve(); await second; assert.equal(pending.size, 0); assert.deepEqual(pendingRuntimeTerminalStops(storage, 'project'), []);
+});
+
 test('duplicate completion is harmless but cannot forget a replacement terminal', () => {
-  let value = 'session-a'; const completed = { current: null }, storage = { getItem: () => value, removeItem: () => { value = null; } };
+  let value = 'session-a'; const completed = { current: new Set() }, storage = { getItem: () => value, removeItem: () => { value = null; } };
   forgetSynchronizedTerminal(storage, 'key', 'session-a', completed);
   assert.equal(value, null);
+  assert.doesNotThrow(() => forgetSynchronizedTerminal(storage, 'key', 'session-a', completed));
+  value = 'session-b'; forgetSynchronizedTerminal(storage, 'other-key', 'session-b', completed);
   assert.doesNotThrow(() => forgetSynchronizedTerminal(storage, 'key', 'session-a', completed));
   value = 'session-b';
   assert.throws(() => forgetSynchronizedTerminal(storage, 'key', 'session-a', completed), /identity changed/);
   assert.equal(value, 'session-b');
+});
+
+test('runtime completion clears only the matching project and session identity', () => {
+  const runtimeId = '0123456789abcdef01234567', sessionId = '00000000-0000-4000-8000-000000000001';
+  const key = `ynx-code-terminal:project:${runtimeId}`, otherKey = `ynx-code-terminal:other:${runtimeId}`;
+  const values = new Map([[key, sessionId], [otherKey, 'different-session']]);
+  const storage = { getItem: item => values.get(item) ?? null, removeItem: item => values.delete(item) }, completed = { current: new Set() };
+  assert.equal(completeSynchronizedRuntimeTerminal(storage, 'project', { sessionId, runtimeId }, completed), true);
+  assert.equal(values.has(key), false); assert.equal(values.get(otherKey), 'different-session');
+  assert.equal(completeSynchronizedRuntimeTerminal(storage, 'project', { sessionId, runtimeId }, completed), true);
+  values.set(key, 'replacement-session');
+  assert.equal(completeSynchronizedRuntimeTerminal(storage, 'project', { sessionId, runtimeId }, completed), false);
+  assert.equal(values.get(key), 'replacement-session');
 });
 
 test('late terminal snapshot cannot be used for a different project', async () => {
@@ -79,14 +147,30 @@ test('a remote baseline is accepted only after the matching project state commit
 
 test("selected terminal stop and synchronization completes before package admission", async () => {
   const events = [], stopped = deferred(); let live = true;
-  const work = stopSelectedTerminals("ours", async () => live ? [{ sessionId: "a", runtimeId: "ours" }, { sessionId: "b", runtimeId: "other" }] : [{ sessionId: "b", runtimeId: "other" }], async id => { events.push(`stop:${id}`); await stopped.promise; live = false; events.push("synced"); });
+  const work = stopSelectedTerminals("ours", async () => live ? [{ sessionId: "a", runtimeId: "ours" }, { sessionId: "b", runtimeId: "other" }] : [{ sessionId: "b", runtimeId: "other" }], async id => { events.push(`stop:${id}`); await stopped.promise; live = false; events.push("synced"); return { protocolVersion: 'ynx-code-terminal-v1', stopped: id }; });
   await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(events, ["stop:a"]);
   stopped.resolve(); await work; events.push("install"); assert.deepEqual(events, ["stop:a", "synced", "install"]);
+});
+test("package admission cannot treat an invalid stop reply and empty later inventory as proof", async () => {
+  let listCalls = 0, install = false;
+  const list = async () => ++listCalls === 1 ? [{ sessionId: 'a', runtimeId: 'ours' }] : [];
+  await assert.rejects(stopSelectedTerminals('ours', list, async () => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: 'other' })).then(() => { install = true; }), /unconfirmed/);
+  assert.equal(listCalls, 1); assert.equal(install, false);
+});
+test('package admission retains the original stop intent when synchronization fails', async () => {
+  const values = new Map(), storage = { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const sessionId = '00000000-0000-4000-8000-000000000001', runtimeId = '0123456789abcdef01234567'; let install = false, calls = 0;
+  await assert.rejects(stopSelectedTerminals(runtimeId, async () => [{ sessionId, runtimeId }], async id => {
+    await stopRuntimeTerminal(storage, 'project', { sessionId: id, runtimeId }, () => {}, async original => { calls++; return { protocolVersion: 'ynx-code-terminal-v1', stopped: original }; }, async () => ({ revision: 2 }), async () => { throw Error('merge conflict'); });
+    return { protocolVersion: 'ynx-code-terminal-v1', stopped: id };
+  }).then(() => { install = true; }), /merge conflict/);
+  assert.equal(calls, 1); assert.equal(install, false);
+  assert.equal(pendingRuntimeTerminalStops(storage, 'project')[0].sessionId, sessionId);
 });
 test("failed Stop and retained terminal prohibit package admission", async () => {
   const list = async () => [{ sessionId: "a", runtimeId: "ours" }];
   await assert.rejects(stopSelectedTerminals("ours", list, async () => { throw new Error("Remote child remains"); }), /child remains/);
-  await assert.rejects(stopSelectedTerminals("ours", list, async () => {}), /still active/);
+  await assert.rejects(stopSelectedTerminals("ours", list, async id => ({ protocolVersion: 'ynx-code-terminal-v1', stopped: id })), /still active/);
 });
 test("edits arriving during the real async save boundary are retained and stop installation", async () => {
   let editor = "original"; const saving = deferred(); let install = false;
