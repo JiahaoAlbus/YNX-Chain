@@ -48,6 +48,48 @@ func (result evmStaticResult) dynamicBytesReturn() string {
 	return "0x" + tail[:end]
 }
 
+// dynamicStringReturn formats canonical hex produced by the static interpreter.
+func (result evmStaticResult) dynamicStringReturn() string {
+	const prefix = len("0x")
+	const headerEnd = prefix + 2*abiDynamicHeaderBytes
+	encoded := result.EncodedResult
+	if len(encoded) <= headerEnd+2*32 {
+		return decodeContractReturn(encoded, []string{"string"})
+	}
+	var header [abiDynamicHeaderBytes]byte
+	if _, err := hex.Decode(header[:], []byte(encoded[prefix:headerEnd])); err != nil {
+		return ""
+	}
+	tail := encoded[headerEnd:]
+	size, ok := abiDynamicBytesSize(header[:], hex.DecodedLen(len(tail)))
+	if !ok {
+		return encoded
+	}
+	end := hex.EncodedLen(size)
+	if strings.Count(tail[end:], "0") != len(tail)-end {
+		return encoded
+	}
+
+	// Decode into the returned string's storage without retaining a full ABI buffer.
+	var text strings.Builder
+	text.Grow(size)
+	var chunk [256]byte
+	for remaining := tail[:end]; len(remaining) > 0; {
+		n := min(len(remaining), hex.EncodedLen(len(chunk)))
+		written, err := hex.Decode(chunk[:], []byte(remaining[:n]))
+		if err != nil {
+			return ""
+		}
+		text.Write(chunk[:written])
+		remaining = remaining[n:]
+	}
+	value := text.String()
+	if !utf8.ValidString(value) {
+		return encoded
+	}
+	return value
+}
+
 var errEVMIDEInvalidOpcode = errors.New("local IDE execution halted on INVALID opcode")
 var errEVMStepLimit = errors.New("local EVM subset exceeded step limit")
 var errEVMExecutionReverted = errors.New("local EVM subset execution reverted")

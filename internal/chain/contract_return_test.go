@@ -2995,6 +2995,41 @@ func TestIDECompiledStringPreviewRequiresExecution(t *testing.T) {
 	})
 }
 
+func TestIDECompiledStringEcho(t *testing.T) {
+	devnet, address, methods := ideCompiledABIFixture(t, "ide-string-echo.json", 1)
+	selector := methods["echo(string)"]
+	if len(selector) != 8 {
+		t.Fatal("missing compiler selector for echo(string)")
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"empty", ""},
+		{"short", "你好"},
+		{"short-boundary", strings.Repeat("a", 32)},
+		{"long-boundary", strings.Repeat("a", 33)},
+		{"across-decode-chunks", strings.Repeat("a", 255) + "🙂" + strings.Repeat("世界", 60)},
+		{"long-invalid-utf8", strings.Repeat("b", 255) + "\xff" + strings.Repeat("c", 30)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded := fmt.Sprintf("0x%064x%064x%x", 32, len(tc.value), tc.value)
+			encoded += strings.Repeat("00", (32-len(tc.value)%32)%32)
+			input := "0x" + selector + encoded[2:]
+			want := tc.value
+			if tc.name == "long-invalid-utf8" {
+				want = encoded
+			}
+			result, err := devnet.CallContract(address, input)
+			if err != nil || result.EncodedResult != encoded || result.ReturnValue != want ||
+				result.ExecutionStatus != "evm_opcode_interpreter_staticcall_subset" {
+				t.Fatalf("compiled text preview returned %+v (%v), want %q and %s", result, err, want, encoded)
+			}
+			encodedOnly, err := devnet.CallContractABI(address, input, nil)
+			if err != nil || encodedOnly != encoded {
+				t.Fatalf("compiled ABI read returned %q (%v), want %s", encodedOnly, err, encoded)
+			}
+		})
+	}
+}
+
 func TestIDECompiledStringReturn(t *testing.T) {
 	const artifactPath = "ide-literal-strings.json"
 	// Runtime bytecode and selectors come from the pinned Solidity compiler.

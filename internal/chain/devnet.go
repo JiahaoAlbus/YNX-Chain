@@ -3052,6 +3052,8 @@ func (d *Devnet) callContract(address, function string, caller *big.Int, include
 						returnValue := staticResult.EncodedResult
 						if len(candidate.Outputs) == 1 && candidate.Outputs[0] == "bytes" {
 							returnValue = staticResult.dynamicBytesReturn()
+						} else if len(candidate.Outputs) == 1 && candidate.Outputs[0] == "string" {
+							returnValue = staticResult.dynamicStringReturn()
 						} else if len(candidate.Outputs) <= 1 {
 							returnValue = decodeContractReturn(staticResult.EncodedResult, candidate.Outputs)
 						}
