@@ -746,6 +746,40 @@ func TestEVMRPCPreservesRequestIDs(t *testing.T) {
 			})
 		}
 	})
+	t.Run("invalid-id-types", func(t *testing.T) {
+		expectInvalid := func(t *testing.T, got response) {
+			t.Helper()
+			if string(got.ID) != "null" || got.Result != "" || got.Error == nil || got.Error.Code != -32600 {
+				t.Fatalf("invalid ID returned %+v", got)
+			}
+		}
+		for _, tc := range []struct{ name, id string }{
+			{"boolean-true", "true"}, {"boolean-false", "false"}, {"array", "[7]"}, {"object", `{"request":7}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var got response
+				post(t, `{"jsonrpc":"2.0","id":`+tc.id+`,"method":"eth_chainId","params":[]}`, &got)
+				expectInvalid(t, got)
+			})
+		}
+		t.Run("mixed-batch", func(t *testing.T) {
+			const payload = `[
+				{"jsonrpc":"2.0","id":"good","method":"eth_chainId","params":[]},
+				{"jsonrpc":"2.0","id":[7],"method":"net_version","params":[]},
+				{"jsonrpc":"2.0","id":9007199254740993,"method":"net_version","params":[]}
+			]`
+			var got []response
+			post(t, payload, &got)
+			if len(got) != 3 {
+				t.Fatalf("got %d responses, want 3", len(got))
+			}
+			expectInvalid(t, got[1])
+			if string(got[0].ID) != `"good"` || string(got[2].ID) != "9007199254740993" ||
+				got[0].Error != nil || got[2].Error != nil || got[0].Result == "" || got[2].Result == "" {
+				t.Fatalf("valid batch entries returned %+v", got)
+			}
+		})
+	})
 	t.Run("batch", func(t *testing.T) {
 		const payload = `[
 			{"jsonrpc":"2.0","id":9007199254740992,"method":"eth_chainId","params":[]},

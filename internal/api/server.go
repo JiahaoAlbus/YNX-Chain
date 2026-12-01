@@ -1795,13 +1795,6 @@ type rpcWireRequest struct {
 	ID json.RawMessage `json:"id"`
 }
 
-func (r rpcWireRequest) request() rpcRequest {
-	if r.ID != nil {
-		r.rpcRequest.ID = r.ID
-	}
-	return r.rpcRequest
-}
-
 type rpcResponse struct {
 	JSONRPC string
 	ID      any
@@ -1859,7 +1852,7 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]rpcResponse, 0, len(requests))
 		for _, req := range requests {
-			responses = append(responses, s.rpcResponse(req.request()))
+			responses = append(responses, s.rpcWireResponse(req))
 		}
 		writeJSON(w, http.StatusOK, responses)
 		return
@@ -1869,7 +1862,22 @@ func (s *Server) handleEVM(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON-RPC request: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s.rpcResponse(req.request()))
+	writeJSON(w, http.StatusOK, s.rpcWireResponse(req))
+}
+
+func (s *Server) rpcWireResponse(req rpcWireRequest) rpcResponse {
+	if len(req.ID) != 0 {
+		// The decoder has already parsed the JSON token. IDs may be strings, numbers, or null.
+		switch req.ID[0] {
+		case '[', '{', 't', 'f':
+			return rpcResponse{
+				JSONRPC: "2.0",
+				Error:   map[string]any{"code": -32600, "message": "JSON-RPC id must be a string, number, or null"},
+			}
+		}
+		req.rpcRequest.ID = req.ID
+	}
+	return s.rpcResponse(req.rpcRequest)
 }
 
 func (s *Server) rpcResponse(req rpcRequest) rpcResponse {
