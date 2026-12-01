@@ -1768,6 +1768,42 @@ contract Draft {
 			})
 		})
 	}
+
+	t.Run("declaration-body", func(t *testing.T) {
+		const pragma = "pragma solidity ^0.8.24; "
+		for _, tc := range []struct {
+			caseName, target, draft, corrected, missing string
+		}{
+			{"contract", "", "contract Draft", "contract Draft {}", "Draft"},
+			{"interface", "Reading", "interface Reading;", "interface Reading {}", "Reading"},
+			{"library", "", "library Helpers // body to follow", "library Helpers {}", "Helpers"},
+			{"inheritance", "Draft", "contract Base { constructor(uint256 x) {} } contract Draft is Base((1 + 2))", "contract Base { constructor(uint256 x) {} } contract Draft is Base((1 + 2)) {}", "Draft"},
+			{"followed-by-another-declaration", "Complete", "contract Draft contract Complete {}", "contract Draft {} contract Complete {}", "Draft"},
+		} {
+			t.Run(tc.caseName, func(t *testing.T) {
+				request := map[string]string{"name": tc.target, "source": pragma + tc.draft}
+				var rejected compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", request, http.StatusBadRequest, &rejected)
+				want := "Solidity declaration " + tc.missing + " requires a body"
+				if rejected.OK || !reflect.DeepEqual(rejected.Errors, []string{want}) || rejected.SourceHash != "" ||
+					rejected.CompilerArtifact != nil {
+					t.Fatalf("bodyless declaration returned %+v, want %q", rejected, want)
+				}
+				request["source"] = pragma + tc.corrected
+				var result compileResult
+				doJSON(t, http.MethodPost, server.URL+"/ide/compile", request, http.StatusOK, &result)
+				name := tc.target
+				if name == "" {
+					name = tc.missing
+				}
+				wantArtifact := chain.AnalyzeContractSource(name, request["source"])
+				if !result.OK || result.Name != name || len(result.Warnings) != 0 || result.SourceHash != wantArtifact.SourceHash {
+					t.Fatalf("corrected declaration returned %+v, want %s", result, name)
+				}
+			})
+		}
+	})
+
 }
 
 func TestIDECompileAcceptsSolidityWhitespace(t *testing.T) {

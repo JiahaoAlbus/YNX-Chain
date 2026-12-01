@@ -2532,18 +2532,22 @@ type solidityDeclarations struct {
 	duplicateTarget      bool
 	unbalancedBraces     bool
 	unterminatedToken    string
+	missingBody          string
 }
 
 func solidityPreflightDeclarations(source, requestedName string, checkTarget bool) (declarations solidityDeclarations) {
 	var previous string
 	var abstractContract bool
 	var braceDepth, headerParens int
-	var pendingContract string
+	var pendingDeclaration string
 	var pendingAbstract bool
 	for {
 		source = strings.TrimLeft(source, " \t\r\n")
 		if source == "" {
 			declarations.unbalancedBraces = declarations.unbalancedBraces || braceDepth != 0
+			if checkTarget {
+				declarations.missingBody = pendingDeclaration
+			}
 			return declarations
 		}
 		switch {
@@ -2575,7 +2579,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 		case !solidityIdentifierByte(source[0]):
 			switch source[0] {
 			case '(':
-				if braceDepth == 0 && pendingContract != "" {
+				if braceDepth == 0 && pendingDeclaration != "" {
 					headerParens++
 				}
 			case ')':
@@ -2584,15 +2588,19 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 				}
 			case ';':
 				if braceDepth == 0 && headerParens == 0 {
-					pendingContract = ""
+					if checkTarget && pendingDeclaration != "" {
+						declarations.missingBody = pendingDeclaration
+						return declarations
+					}
+					pendingDeclaration = ""
 				}
 			case '{':
 				// An inheritance argument can contain braces inside parentheses.
-				if braceDepth == 0 && headerParens == 0 && pendingContract != "" {
-					if declarations.firstContract == "" {
-						declarations.firstContract = pendingContract
+				if braceDepth == 0 && headerParens == 0 && pendingDeclaration != "" {
+					if !checkTarget && declarations.firstContract == "" {
+						declarations.firstContract = pendingDeclaration
 					}
-					if pendingContract == requestedName {
+					if !checkTarget && pendingDeclaration == requestedName {
 						if declarations.hasRequestedName {
 							declarations.duplicateTarget = true
 						} else {
@@ -2600,7 +2608,7 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 							declarations.requestedAbstract = pendingAbstract
 						}
 					}
-					pendingContract = ""
+					pendingDeclaration = ""
 				}
 				braceDepth++
 			case '}':
@@ -2625,12 +2633,17 @@ func solidityPreflightDeclarations(source, requestedName string, checkTarget boo
 			continue
 		}
 		if word[0] < '0' || word[0] > '9' {
+			if headerParens == 0 && (previous == "contract" ||
+				checkTarget && (previous == "interface" || previous == "library")) {
+				if checkTarget && pendingDeclaration != "" {
+					declarations.missingBody = pendingDeclaration
+					return declarations
+				}
+				pendingDeclaration, pendingAbstract = word, abstractContract
+			}
 			switch previous {
 			case "contract":
 				if !checkTarget {
-					if headerParens == 0 {
-						pendingContract, pendingAbstract = word, abstractContract
-					}
 					break
 				}
 				if declarations.firstContract == "" {
@@ -2700,6 +2713,8 @@ func preflightContract(name, source string, checkTarget bool) compileResult {
 		result.Errors = []string{"source has an unterminated Solidity " + declarations.unterminatedToken}
 	case declarations.unbalancedBraces:
 		result.Errors = []string{"source has unbalanced Solidity braces"}
+	case declarations.missingBody != "":
+		result.Errors = []string{"Solidity declaration " + declarations.missingBody + " requires a body"}
 	}
 	if len(result.Errors) != 0 {
 		result.Compiler = chain.SolidityCompilerConfig()
