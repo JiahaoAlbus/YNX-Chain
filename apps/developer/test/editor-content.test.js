@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent } from '../frontend/src/editor/editor-content.ts';
+
+test('leaving collaboration adopts only the checkpoint revision and keeps intervening edits', () => {
+  const current = { id: 'one', remoteRevision: 3, revision: 8, files: { 'main.py': 'new local edit' }, active: 'main.py' };
+  const result = retainLocalCheckpoint(current, 'one', 4);
+  assert.equal(result.remoteRevision, 4);
+  assert.equal(result.files['main.py'], 'new local edit');
+  assert.equal(result.revision, 8);
+  assert.equal(retainLocalCheckpoint(current, 'other', 4), current);
+  assert.equal(retainLocalCheckpoint(current, 'one', 2), current);
+});
 
 test('unconfirmed native saves remain distinct from other local failures', () => {
   assert.equal(localSaveIssueKind({ code: 'native_save_unconfirmed' }), 'local-unconfirmed');

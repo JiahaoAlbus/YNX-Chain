@@ -1,5 +1,10 @@
 type EditableProject = { id: string; revision: number; files: Record<string, string> };
 
+export function retainLocalCheckpoint<T extends { id: string; remoteRevision: number }>(current: T, projectId: string, revision: number): T {
+  if (current.id !== projectId || current.remoteRevision > revision) return current;
+  return { ...current, remoteRevision: revision };
+}
+
 export function applyEditorContent<T extends EditableProject>(project: T, projectId: string, path: string, content: string): T {
   if (project.id !== projectId || !Object.hasOwn(project.files, path) || project.files[path] === content) return project;
   return { ...project, revision: project.revision + 1, files: { ...project.files, [path]: content } };

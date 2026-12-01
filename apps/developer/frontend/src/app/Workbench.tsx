@@ -3,7 +3,7 @@ import { applyPackageMetadata, completeSynchronizedRuntimeTerminal, knownTermina
 import { installHostCommands } from "../desktop/host-commands";
 import { desktopEditorReady } from "../editor/native-edit";
 import { EditorTabs } from "../editor/EditorTabs";
-import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
+import { acknowledgeEditorContent, addStaleSaveIssue, applyEditorContent, dirtyAfterSavedWorkspace, localSaveIssueKind, mergePendingEditorContent, retainLocalCheckpoint, savedWorkspaceIsCurrent, settleProjectSave, stageEditorContent, type StaleSaveIssue } from "../editor/editor-content";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Braces, Bug, ChevronRight, CircleAlert, Cloud, Files, GitBranch, History, Info, Link2, ListTree, PackagePlus, Play, Save, Search, Settings, Sparkles, SplitSquareHorizontal, TerminalSquare, TestTube2, TriangleAlert, Users, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -954,8 +954,10 @@ export function Workbench() {
     });
   }, []);
   const leaveCollaboration = useCallback(async () => {
-    const remote = await loadWorkspace(project.id);
-    if (!remote) return;
+    const visit = workspaceVisitRef.current.generation;
+    const remote = await readForCurrentProject(project.id, () => workspaceProjectRef.current, () => loadWorkspace(project.id));
+    if (!remote || workspaceVisitRef.current.generation !== visit) throw new Error("The collaboration checkpoint is unavailable or the project changed; local edits are retained.");
+    if (projectSourceRef.current.remoteRevision > remote.revision) throw new Error("The collaboration checkpoint is older than the current workspace; local edits are retained.");
     lastSynced.current = JSON.stringify({
       name: remote.name,
       folders: remote.folders,
@@ -963,16 +965,9 @@ export function Workbench() {
       open: remote.open,
       active: remote.active,
     });
-    setProject((current) => ({
-      ...current,
-      name: remote.name,
-      folders: remote.folders,
-      files: remote.files,
-      open: remote.open,
-      active: remote.active,
-      remoteRevision: remote.revision,
-      revision: current.revision + 1,
-    }));
+    // Do not replace the editor model: input can arrive while the checkpoint
+    // is loading, and local content may differ from the last checkpoint.
+    setProject(current => workspaceVisitRef.current.generation === visit ? retainLocalCheckpoint(current, project.id, remote.revision) : current);
   }, [project.id]);
   const results = useMemo(() => {
     const query = matchCase ? search : search.toLocaleLowerCase();
