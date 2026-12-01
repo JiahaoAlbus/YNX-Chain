@@ -33,8 +33,9 @@ export function assertTerminalInputHandoff(channel: { detach(): number } | undef
 export function createTerminalChannel(socket: TerminalSocket) {
   let ready = false;
   let receiptSupport = false, unconfirmedLegacyInput = false;
-  let sealSupport = false, sealToken: string | undefined;
+  let sealSupport = false, handoffSupport = false, sealToken: string | undefined;
   let sealWait: { sessionId: string; resolve: (token: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
+  let handoffWait: { sessionId: string; resolve: (token: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
   let nextInputId = 1;
   const pendingInputs = new Set<number>();
   let receiptStore: InputReceiptStore | undefined, receiptState: InputReceiptState | undefined;
@@ -61,18 +62,20 @@ export function createTerminalChannel(socket: TerminalSocket) {
     return true;
   };
   return {
-    admit: (supportsReceipts = false, store?: InputReceiptStore, supportsSeal = false) => {
+    admit: (supportsReceipts = false, store?: InputReceiptStore, supportsSeal = false, supportsHandoff = false) => {
       const saved = store?.read();
       receiptStore = store; receiptState = saved;
       if (saved) {
         nextInputId = saved.nextInputId; unconfirmedLegacyInput = saved.legacyUnknown;
         pendingInputs.clear(); for (const id of saved.pending) pendingInputs.add(id);
       }
-      receiptSupport = supportsReceipts; sealSupport = supportsSeal; ready = true;
+      receiptSupport = supportsReceipts; sealSupport = supportsSeal; handoffSupport = supportsHandoff; ready = true;
       return pendingInputs.size + Number(unconfirmedLegacyInput);
     },
-    detach: () => { ready = false; if (sealWait) { clearTimeout(sealWait.timer); sealWait.reject(new Error('Terminal input seal is unconfirmed.')); sealWait = undefined; } return pendingInputs.size + Number(unconfirmedLegacyInput); },
+    detach: () => { ready = false; if (sealWait) { clearTimeout(sealWait.timer); sealWait.reject(new Error('Terminal input seal is unconfirmed.')); sealWait = undefined; } if (handoffWait) { clearTimeout(handoffWait.timer); handoffWait.reject(new Error('Terminal reattachment is unconfirmed.')); handoffWait = undefined; } return pendingInputs.size + Number(unconfirmedLegacyInput); },
     supportsSeal: () => sealSupport,
+    supportsHandoff: () => handoffSupport,
+    canPrepareReattach: () => handoffSupport && ready && socket.readyState === 1 && !sealWait && !handoffWait && pendingInputs.size === 0 && !unconfirmedLegacyInput,
     seal: (sessionId: string): Promise<string> => {
       if (sealToken) return Promise.resolve(sealToken);
       if (!sealSupport || !ready || socket.readyState !== 1 || sealWait) return Promise.reject(new Error('Terminal input seal is unavailable.'));
@@ -88,6 +91,21 @@ export function createTerminalChannel(socket: TerminalSocket) {
       const waiting = sealWait; sealWait = undefined; clearTimeout(waiting.timer);
       if (sessionId !== waiting.sessionId || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) { waiting.reject(new Error('Terminal input seal identity is invalid.')); return false; }
       sealToken = token; waiting.resolve(token); return true;
+    },
+    prepareReattach: (sessionId: string): Promise<string> => {
+      if (!handoffSupport || !ready || socket.readyState !== 1 || sealWait || handoffWait || pendingInputs.size || unconfirmedLegacyInput) return Promise.reject(new Error('Terminal input history must be confirmed before reattaching.'));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { handoffWait = undefined; reject(new Error('Terminal reattachment is unconfirmed.')); }, 15000);
+        handoffWait = { sessionId, resolve, reject, timer };
+        try { socket.send(JSON.stringify({ type: 'prepare-reattach' })); ready = false; }
+        catch { clearTimeout(timer); handoffWait = undefined; ready = false; reject(new Error('Terminal reattachment is unconfirmed.')); }
+      });
+    },
+    reattachPrepared: (sessionId: unknown, token: unknown) => {
+      if (!handoffWait) return false;
+      const waiting = handoffWait; handoffWait = undefined; clearTimeout(waiting.timer);
+      if (sessionId !== waiting.sessionId || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) { waiting.reject(new Error('Terminal reattachment identity is invalid.')); return false; }
+      waiting.resolve(token); return true;
     },
     accepted: (inputId: number) => {
       if (!pendingInputs.has(inputId)) return false;

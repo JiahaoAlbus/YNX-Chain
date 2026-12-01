@@ -105,9 +105,10 @@ export function createTerminalService(options) {
       projectId = url.searchParams.get("projectId"),
       runtimeId = url.searchParams.get("runtimeId"),
       sessionId = url.searchParams.get("sessionId"),
+      handoff = url.searchParams.get("handoff"),
       existing = sessionId ? sessions.get(sessionId) : undefined,
       reconnecting = Boolean(existing && existing.owner === owner && existing.projectId === projectId && existing.runtimeId === runtimeId);
-    if (!lifecycle.accepting() || !owner || !/^[A-Za-z0-9_-]{1,160}$/.test(projectId || "") || (runtimeId !== null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(runtimeId)) || (sessionId !== null && !/^[0-9a-f-]{36}$/.test(sessionId)) || (sessionId !== null && !reconnecting) || !sameOrigin(request) || request.headers["sec-websocket-protocol"] !== PROTOCOL || (!reconnecting && runtimeId ? !containerTerminalBroker : !reconnecting && !sandbox.ready) || (!reconnecting && sessions.size + pendingStarts >= maxSessions) || (!reconnecting && [...sessions.values()].filter((value) => value.owner === owner).length + (startingByOwner.get(owner) || 0) >= maxOwnerSessions)) {
+    if (!lifecycle.accepting() || !owner || !/^[A-Za-z0-9_-]{1,160}$/.test(projectId || "") || (runtimeId !== null && !/^(?:ssh-)?[a-f0-9]{24}$/.test(runtimeId)) || (sessionId !== null && !/^[0-9a-f-]{36}$/.test(sessionId)) || (handoff !== null && (!reconnecting || !/^[0-9a-f-]{36}$/.test(handoff) || existing?.inputHandoff?.token !== handoff)) || (reconnecting && existing?.inputHandoff && handoff !== existing.inputHandoff.token) || (sessionId !== null && !reconnecting) || !sameOrigin(request) || request.headers["sec-websocket-protocol"] !== PROTOCOL || (!reconnecting && runtimeId ? !containerTerminalBroker : !reconnecting && !sandbox.ready) || (!reconnecting && sessions.size + pendingStarts >= maxSessions) || (!reconnecting && [...sessions.values()].filter((value) => value.owner === owner).length + (startingByOwner.get(owner) || 0) >= maxOwnerSessions)) {
       reject(socket);
       return true;
     }
@@ -129,7 +130,7 @@ export function createTerminalService(options) {
     try {
       wss.handleUpgrade(request, socket, head, (websocket) => {
         socket.off('close', releaseAdmission);
-        wss.emit("connection", websocket, request, { owner, projectId, runtimeId, sessionId, releaseAdmission });
+        wss.emit("connection", websocket, request, { owner, projectId, runtimeId, sessionId, handoff, releaseAdmission });
       });
     } catch (error) { socket.off('close', releaseAdmission); releaseAdmission(); throw error; }
     return true;
@@ -144,7 +145,7 @@ export function createTerminalService(options) {
       websocket.close(1011, "Terminal start failed");
     }).finally(identity.releaseAdmission),
   );
-  async function start(websocket, { owner, projectId, runtimeId, sessionId: requestedSessionId }) {
+  async function start(websocket, { owner, projectId, runtimeId, sessionId: requestedSessionId, handoff }) {
     const assertConnected = () => {
       if (websocket.readyState !== websocket.OPEN) throw fault("Terminal connection closed before startup completed.", "terminal_start_disconnected");
     };
@@ -153,11 +154,14 @@ export function createTerminalService(options) {
       const state = sessions.get(requestedSessionId);
       if (!state) throw fault("Terminal session was not found.", "terminal_session_not_found");
       if (state.closed) throw fault("This terminal is stopping or needs recovery. Use Stop to retry synchronization.", "terminal_recovery_required");
+      if ((handoff !== null && state.inputHandoff?.token !== handoff) || (state.inputHandoff && state.inputHandoff.token !== handoff)) throw fault("Terminal handoff is no longer valid.", "terminal_handoff_invalid");
+      const historyContinued = handoff !== null;
+      if (historyContinued) state.inputHandoff = undefined;
       try {
         state.websocket?.close(4001, "Terminal reattached");
       } catch {}
       state.websocket = null;
-      attach(state, websocket, true);
+      attach(state, websocket, true, historyContinued);
       return;
     }
     const snapshot = workspaceStore.get(owner, projectId);
@@ -273,7 +277,7 @@ export function createTerminalService(options) {
       throw error;
     }
   }
-  function attach(state, websocket, reconnected) {
+  function attach(state, websocket, reconnected, historyContinued = false) {
     state.websocket = websocket;
     state.lastInput = clock.now();
     send(websocket, {
@@ -283,6 +287,8 @@ export function createTerminalService(options) {
       reconnected,
       inputReceipts: true,
       inputSealSupported: true,
+      reattachHandoffSupported: true,
+      historyContinued,
       inputSealed: Boolean(state.inputSeal),
       cwd: "/workspace",
       sandbox: state.remote?.launch.sandbox || {
@@ -327,14 +333,20 @@ export function createTerminalService(options) {
         code: "invalid_terminal_message",
         message: "Terminal messages must be JSON objects.",
       });
+    if (value.type === "prepare-reattach" && Object.keys(value).length === 1) {
+      if (state.inputSeal || (state.inputHandoff && state.inputHandoff.websocket !== websocket)) return send(websocket, { type: "error", code: "terminal_input_sealed", message: "Terminal input is already frozen." });
+      state.inputHandoff ||= { token: randomUUID(), websocket };
+      return send(websocket, { type: "reattach-prepared", sessionId: state.sessionId, handoff: state.inputHandoff.token });
+    }
     if (value.type === "seal-input" && Object.keys(value).length === 1) {
+      if (state.inputHandoff) return send(websocket, { type: "error", code: "terminal_input_sealed", message: "Terminal reattachment is already prepared." });
       if (state.inputSeal && state.inputSeal.websocket !== websocket)
         return send(websocket, { type: "error", code: "terminal_input_sealed", message: "The original terminal input is already sealed by another connection." });
       state.inputSeal ||= { token: randomUUID(), websocket };
       return send(websocket, { type: "input-sealed", sessionId: state.sessionId, inputSeal: state.inputSeal.token });
     }
     if (value.type === "input" && typeof value.data === "string" && Buffer.byteLength(value.data) <= MAX_INPUT && (value.inputId === undefined || Number.isSafeInteger(value.inputId) && value.inputId > 0)) {
-      if (state.inputSeal) return send(websocket, { type: "error", code: "terminal_input_sealed", message: "Terminal input is sealed for stopping." });
+      if (state.inputSeal || state.inputHandoff) return send(websocket, { type: "error", code: "terminal_input_sealed", message: "Terminal input is frozen for handoff or stopping." });
       try { state.terminal.write(value.data); }
       catch {
         return send(state.websocket, { type: "error", code: "terminal_input_unknown", message: "Terminal input could not be confirmed. Inspect the original session before sending it again." });

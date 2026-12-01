@@ -46,6 +46,19 @@ test('input seal blocks new frames and requires the original session identity', 
   await assert.rejects(invalid, /identity is invalid/);
 });
 
+test('reattachment requires acknowledged input and freezes further writes', async () => {
+  const frames = [], socket = { readyState: 1, send: frame => frames.push(JSON.parse(frame)) }, channel = createTerminalChannel(socket);
+  const session = '00000000-0000-4000-8000-000000000001', token = '10000000-0000-4000-8000-000000000001';
+  channel.admit(true, undefined, true, true); channel.input('before');
+  await assert.rejects(channel.prepareReattach(session), /must be confirmed/);
+  channel.accepted(1); const preparing = channel.prepareReattach(session);
+  assert.equal(channel.input('after'), false); assert.equal(frames.at(-1).type, 'prepare-reattach');
+  assert.equal(channel.reattachPrepared(session, token), true); assert.equal(await preparing, token);
+  const stale = createTerminalChannel(socket); stale.admit(true, undefined, true, true);
+  const bad = stale.prepareReattach(session); assert.equal(stale.reattachPrepared('different', token), false);
+  await assert.rejects(bad, /identity is invalid/);
+});
+
 test('independent stop requires an existing clean receipt record for the original session', () => {
   const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const key = 'ynx-code-terminal:project:local', session = '00000000-0000-4000-8000-000000000001';
@@ -302,6 +315,39 @@ test('a delayed real WebSocket terminal receives input only after ready', { time
     assert.ok(frames.some(frame => frame.type === 'workspace-synced'));
   } finally {
     proceed(); channel.detach(); socket.terminate(); await terminal.close().catch(() => {});
+    await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('real terminal channel hands off and stops the same process with an input seal', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ynx-terminal-handoff-channel-'));
+  const terminal = createTerminalService({ root, ownerForRequest: () => 'owner-a',
+    workspaceStore: { get: () => ({ revision: 1, name: 'Fixture', files: {}, folders: [], open: [], active: '' }), put: () => ({ revision: 2 }) },
+    containerTerminalBroker: { async openTerminal() { return { launch: { command: process.execPath, args: ['-e', 'process.stdin.on("data",d=>process.stdout.write("INPUT:"+d));setInterval(()=>{},1000)'], cwd: root, env: process.env, sandbox: { kind: 'fixture' } }, assertStopped: async () => {}, collect: async () => ({ files: {}, folders: [] }), release: async () => {} }; } } });
+  const server = createServer((request, response) => { void terminal.handler(request, response); }); server.on('upgrade', terminal.handleUpgrade);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = `127.0.0.1:${server.address().port}`, url = `ws://${address}/runtime/terminals?projectId=project&runtimeId=0123456789abcdef01234567`, headers = { origin: `http://${address}` };
+  const frames = [], first = new WebSocket(url, 'ynx-code-terminal-v1', { headers }); first.on('error', () => {});
+  const channel = createTerminalChannel(first);
+  first.on('message', raw => { const value = JSON.parse(String(raw)); frames.push(value); if (value.type === 'input-accepted') channel.accepted(value.inputId); if (value.type === 'reattach-prepared') channel.reattachPrepared(value.sessionId, value.handoff); });
+  let second;
+  const until = async check => { for (let n = 0; n < 300; n++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); } throw Error('terminal handoff timed out'); };
+  try {
+    await until(() => frames.some(value => value.type === 'ready'));
+    const ready = frames.find(value => value.type === 'ready'); channel.admit(true, undefined, true, true);
+    assert.equal(channel.input('before\n'), true); await until(() => frames.some(value => value.type === 'input-accepted' && value.inputId === 1));
+    const handoff = await channel.prepareReattach(ready.sessionId);
+    const later = []; second = new WebSocket(`${url}&sessionId=${ready.sessionId}&handoff=${handoff}`, 'ynx-code-terminal-v1', { headers }); second.on('error', () => {});
+    const next = createTerminalChannel(second);
+    second.on('message', raw => { const value = JSON.parse(String(raw)); later.push(value); if (value.type === 'input-accepted') next.accepted(value.inputId); if (value.type === 'input-sealed') next.sealed(value.sessionId, value.inputSeal); });
+    await until(() => later.some(value => value.type === 'ready')); assert.equal(later.find(value => value.type === 'ready').historyContinued, true);
+    next.admit(true, undefined, true, true); assert.equal(next.input('after\n'), true);
+    await until(() => later.some(value => value.type === 'input-accepted' && value.inputId === 1));
+    const seal = await next.seal(ready.sessionId); assert.doesNotThrow(() => assertTerminalInputHandoff(next));
+    const stopped = await fetch(`http://${address}/runtime/terminals/${ready.sessionId}`, { method: 'DELETE' });
+    assert.equal(stopped.status, 200); assert.equal((await stopped.json()).inputSeal, seal);
+  } finally {
+    first.terminate(); second?.terminate(); await terminal.close().catch(() => {}); server.closeAllConnections();
     await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true });
   }
 });
