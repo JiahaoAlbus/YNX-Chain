@@ -364,3 +364,25 @@ func BenchmarkEthereumNativeBlockHashLookup(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkEthereumNativeFilteredLogs(b *testing.B) {
+	for _, count := range []int{32, 256, 1200} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			d, block := nativeProjectionFixture(b, count)
+			s := NewServer(d)
+			log := block.Transactions[0].Logs[0]
+			payload := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"fromBlock":"0x1","toBlock":"0x1","address":["ynx_other","YNX_FAUCET"],"topics":[null,null,%q]}]}`, log.Topics[2]))
+			want := []byte(fmt.Sprintf(`"transactionHash":%q`, log.TransactionHash))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out := httptest.NewRecorder()
+				s.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/evm", bytes.NewReader(payload)))
+				if out.Code != http.StatusOK || bytes.Count(out.Body.Bytes(), []byte(`"transactionHash":`)) != 1 ||
+					!bytes.Contains(out.Body.Bytes(), want) {
+					b.Fatalf("filtered logs: HTTP %d: %s", out.Code, out.Body.String())
+				}
+			}
+		})
+	}
+}

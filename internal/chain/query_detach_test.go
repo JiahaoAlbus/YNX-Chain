@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -372,5 +373,38 @@ func TestBlockByHashKeepsFirstMatchAndPrefixAliases(t *testing.T) {
 		if block, ok := d.BlockByHash(hash); ok {
 			t.Errorf("BlockByHash(%q) unexpectedly returned %+v", hash, block)
 		}
+	}
+}
+
+func TestEVMLogsMatchesAddressAliasesAndTopics(t *testing.T) {
+	d := NewDevnet(DefaultNetworkConfig("devnet"))
+	if _, err := d.Faucet("ynx_filter_alice", 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Transfer("ynx_filter_alice", "ynx_filter_bob", 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Transfer("ynx_filter_alice", "ynx_filter_bob", 3); err != nil {
+		t.Fatal(err)
+	}
+	block := d.ProduceBlock()
+	first := block.Transactions[1].Logs[0]
+	second := block.Transactions[2].Logs[0]
+	for _, addresses := range [][]string{
+		{"ynx_unrelated", " YNX_FILTER_BOB "},
+		{strings.ToUpper(first.Address)},
+		nil,
+	} {
+		filter := EVMLogFilter{
+			FromBlock: &block.Height, ToBlock: &block.Height,
+			Addresses: addresses,
+			Topics:    [][]string{nil, nil, {"0x00", strings.ToUpper(first.Topics[2])}},
+		}
+		if got := d.EVMLogs(filter); !reflect.DeepEqual(got, []EVMLog{first, second}) {
+			t.Errorf("addresses %v: unexpected logs %+v", addresses, got)
+		}
+	}
+	if got := d.EVMLogs(EVMLogFilter{Addresses: []string{"ynx_unrelated"}}); len(got) != 0 {
+		t.Fatalf("unmatched address returned %+v", got)
 	}
 }

@@ -714,6 +714,11 @@ func (d *Devnet) transactionIndexAtHeightLocked(tx Transaction) uint64 {
 }
 
 func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
+	normalizedAddresses := make([]string, len(filter.Addresses))
+	for i, address := range filter.Addresses {
+		normalizedAddresses[i] = evmAddressForLog(address)
+	}
+
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	logs := make([]EVMLog, 0)
@@ -726,7 +731,7 @@ func (d *Devnet) EVMLogs(filter EVMLogFilter) []EVMLog {
 		}
 		for _, tx := range block.Transactions {
 			for _, log := range tx.Logs {
-				if evmLogMatchesFilter(log, filter) {
+				if evmLogMatchesFilter(log, filter, normalizedAddresses) {
 					logs = append(logs, cloneReadLog(log))
 				}
 			}
@@ -5715,11 +5720,11 @@ func contractFunctionSignatures(functions []ContractFunctionABI) []string {
 	return signatures
 }
 
-func evmLogMatchesFilter(log EVMLog, filter EVMLogFilter) bool {
+func evmLogMatchesFilter(log EVMLog, filter EVMLogFilter, normalizedAddresses []string) bool {
 	if len(filter.Addresses) > 0 {
 		matched := false
-		for _, address := range filter.Addresses {
-			if strings.EqualFold(log.Address, evmAddressForLog(address)) || strings.EqualFold(log.Address, address) {
+		for i, address := range filter.Addresses {
+			if strings.EqualFold(log.Address, normalizedAddresses[i]) || strings.EqualFold(log.Address, address) {
 				matched = true
 				break
 			}
