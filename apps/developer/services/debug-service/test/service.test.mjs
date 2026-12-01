@@ -470,11 +470,12 @@ test("authenticated container bridge fixes Python, Rust, Go and Node adapter lau
   nodeSocket.close();
 });
 
-for (const [label, sourcePath, cleanupFailure] of [
+for (const [label, sourcePath, cleanupFailure, padding = 0] of [
   ["installed debugpy stops a real Python process and exposes local variables", "src/main.py"],
   ["installed debugpy debugs a real Python file with spaces and URL characters", "src/space + @/my script.py"],
   ["installed debugpy debugs a real Python file with a Unicode path", "src/项目 甲/程序.py"],
   ["installed debugpy retains recovery when workspace cleanup fails", "src/main.py", true],
+  ["installed debugpy reaches breakpoints beyond line ten thousand", "src/main.py", false, 10000],
 ]) test(label, async (t) => {
   if (cleanupFailure && (process.platform === "win32" || process.getuid?.() === 0)) { t.skip("An unprivileged POSIX process is required for this permission failure case"); return; }
   const pythonRoot =
@@ -546,7 +547,7 @@ for (const [label, sourcePath, cleanupFailure] of [
       workspace: {
         name: "debugpy",
         folders: ["src"],
-        files: { [sourcePath]: "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\n    after_inner = outer_marker + 1\nouter()\nimport time\nprint('loop-ready', flush=True)\nwhile True:\n    time.sleep(0.02)\n" },
+        files: { [sourcePath]: "# padding\n".repeat(padding) + "def outer():\n    outer_marker = 13\n    def inner():\n        details = {'answer': 42}\n        items = list(range(250))\n        value = 7\n        print(value)\n    inner()\n    after_inner = outer_marker + 1\nouter()\nimport time\nprint('loop-ready', flush=True)\nwhile True:\n    time.sleep(0.02)\n" },
         open: [sourcePath],
         active: sourcePath,
       },
@@ -603,7 +604,7 @@ for (const [label, sourcePath, cleanupFailure] of [
   assert.ok(event(messages, "initialized"), JSON.stringify(messages));
   const breakpoints = request("setBreakpoints", {
     source: { path: sourcePath },
-    breakpoints: [{ line: 7 }],
+    breakpoints: [{ line: padding + 7 }],
   });
   await waitFor(
     () => response(messages, breakpoints)?.success === true,
@@ -623,7 +624,7 @@ for (const [label, sourcePath, cleanupFailure] of [
     stack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, stack)?.success === true);
   const top = response(messages, stack).body.stackFrames[0];
-  assert.equal(top.line, 7);
+  assert.equal(top.line, padding + 7);
   assert.equal(top.source.workspacePath, sourcePath);
   const evaluation = request("evaluate", { expression: "value + 1", frameId: top.id, context: "watch" });
   await waitFor(() => response(messages, evaluation)?.success === true);
@@ -671,7 +672,7 @@ for (const [label, sourcePath, cleanupFailure] of [
   const outerVariables = request("variables", { variablesReference: outerLocals.variablesReference, start: 0, count: 200 });
   await waitFor(() => response(messages, outerVariables)?.success === true);
   assert.ok(response(messages, outerVariables).body.variables.some(value => value.name === "outer_marker" && value.value === "13"));
-  const changedBreakpoints = request("setBreakpoints", { source: { path: sourcePath }, breakpoints: [{ line: 9 }] });
+  const changedBreakpoints = request("setBreakpoints", { source: { path: sourcePath }, breakpoints: [{ line: padding + 9 }] });
   await waitFor(() => response(messages, changedBreakpoints)?.success === true);
   assert.equal(response(messages, changedBreakpoints).body.breakpoints[0].verified, true);
   const stepOut = request("stepOut", { threadId });
@@ -680,13 +681,13 @@ for (const [label, sourcePath, cleanupFailure] of [
   const laterStack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, laterStack)?.success === true);
   assert.equal(response(messages, laterStack).body.stackFrames[0].name, "outer");
-  assert.equal(response(messages, laterStack).body.stackFrames[0].line, 8);
+  assert.equal(response(messages, laterStack).body.stackFrames[0].line, padding + 8);
   const resume = request("continue", { threadId });
   await waitFor(() => response(messages, resume)?.success === true);
   await waitFor(() => messages.filter(value => value.type === "dap" && value.message.type === "event" && value.message.event === "stopped").length >= 3, 10_000);
   const breakpointStack = request("stackTrace", { threadId, startFrame: 0, levels: 20 });
   await waitFor(() => response(messages, breakpointStack)?.success === true);
-  assert.equal(response(messages, breakpointStack).body.stackFrames[0].line, 9);
+  assert.equal(response(messages, breakpointStack).body.stackFrames[0].line, padding + 9);
   const runLoop = request("continue", { threadId });
   await waitFor(() => response(messages, runLoop)?.success === true);
   await waitFor(() => messages.some(value => value.type === "dap" && value.message.event === "output" && value.message.body?.output?.includes("loop-ready")), 10_000);
