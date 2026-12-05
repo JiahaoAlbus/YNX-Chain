@@ -95,11 +95,16 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return submitOriginalWhole(ctx, broadcastClient, root, name, original, payload, output)
+}
+
+// The caller checks the configured node before reserving the original attempt.
+func submitOriginalWhole(ctx context.Context, broadcastClient *jsonrpcclient.Client, root *os.Root, name string, original pqWholeAttempt, payload []byte, output io.Writer) error {
 	// The record exists and is durable before the first possible submission.
 	// A concurrent command cannot claim the same original in this directory.
 	attempt := original
 	attempt.AttemptID = rand.Text()
-	err = publishWholeAttempt(root, name, attempt)
+	err := publishWholeAttempt(root, name, attempt)
 	if errors.Is(err, os.ErrExist) {
 		saved, err := readWholeAttempt(root, name, original)
 		if err != nil {
