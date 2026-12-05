@@ -6,7 +6,8 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('reflect-metadata');
-globalThis.window = { localStorage: { getItem: () => null }, location: { reload() { assert.fail('must preserve live unsaved editors'); } } };
+let requestSequence = 0;
+globalThis.window = { crypto: { randomUUID: () => `00000000-0000-4000-8000-${String(++requestSequence).padStart(12,'0')}` }, localStorage: { getItem: () => null }, location: { reload() { assert.fail('must preserve live unsaved editors'); } } };
 const { FrontendApplicationConfigProvider } = require('@theia/core/lib/browser/frontend-application-config-provider');
 FrontendApplicationConfigProvider.set({ reloadOnReconnect: false });
 const { Emitter } = require('@theia/core/lib/common/event');
@@ -44,7 +45,7 @@ test('expired transport negotiates one fresh connection, preserves editor refere
   const editor = { dirty: true, text: 'unsaved new content', selection: [4, 7] };
   const buffer = new SocketWriteBuffer(); buffer.buffer(new Uint8Array([1, 2]));
   const context = { socket, currentChannel: channel, writeBuffer: buffer, frontendIdProvider: { getId: () => 'same-frontend' }, editor };
-  negotiateReconnect.call(context); listeners.emit('reconnect', false); await tick();
+  negotiateReconnect.call(context); listeners.emit('reconnect', false, sent[0][2]); await tick();
   assert.deepEqual(sent.map(x => x[0]), ['reconnect', 'initialConnection']);
   assert.equal(closed, 1); assert.equal(context.currentChannel, undefined);
   assert.equal(buffer.disconnectedBuffer, undefined);
@@ -54,10 +55,10 @@ test('expired transport negotiates one fresh connection, preserves editor refere
 
 test('retained backend connection flushes buffered work without replacing its channel', () => {
   const socket = new EventEmitter(), listeners = new EventEmitter(), sent = [];
-  socket.on = listeners.on.bind(listeners); socket.off = listeners.off.bind(listeners); socket.emit = () => {}; socket.send = bytes => sent.push(bytes);
+  socket.on = listeners.on.bind(listeners); socket.off = listeners.off.bind(listeners); let requestId; socket.emit = (_event, _id, token) => { requestId = token; }; socket.send = bytes => sent.push(bytes);
   const writeBuffer = new SocketWriteBuffer(); writeBuffer.buffer(new Uint8Array([3, 4]));
   const channel = {}; const context = { socket, currentChannel: channel, writeBuffer, frontendIdProvider: { getId: () => 'same' } };
-  negotiateReconnect.call(context); listeners.emit('reconnect', true);
+  negotiateReconnect.call(context); listeners.emit('reconnect', true, requestId);
   assert.equal(context.currentChannel, channel); assert.deepEqual([...sent[0]], [3, 4]);
 });
 
@@ -84,19 +85,19 @@ test('actual plugin RPC retires old watcher and queued batches; replacement Logg
 
 test('repeated reconnects retain only the current negotiation listener', () => {
   const socket = new EventEmitter(), listeners = new EventEmitter();
-  socket.on = listeners.on.bind(listeners); socket.off = listeners.off.bind(listeners); socket.emit = () => {};
+  socket.on = listeners.on.bind(listeners); socket.off = listeners.off.bind(listeners); let requestId; socket.emit = (_event, _id, token) => { requestId = token; };
   const channel = {}, writeBuffer = { flushes: 0, flush() { this.flushes++; } };
   const context = { socket, currentChannel: channel, writeBuffer, frontendIdProvider: { getId: () => 'same' } };
   negotiateReconnect.call(context); negotiateReconnect.call(context);
   assert.equal(listeners.listenerCount('reconnect'), 1);
-  listeners.emit('reconnect', true);
+  listeners.emit('reconnect', true, requestId);
   assert.equal(writeBuffer.flushes, 1); assert.equal(listeners.listenerCount('reconnect'), 0);
 });
 
 test('replacing a socket detaches the previous negotiation and ignores its late callback', () => {
   function makeSocket() {
     const events = new EventEmitter();
-    return { events, on: events.on.bind(events), off: events.off.bind(events), emit() {} };
+    return { events, on: events.on.bind(events), off: events.off.bind(events), emit(_event, _id, token) { this.requestId = token; } };
   }
   const oldSocket = makeSocket(), newSocket = makeSocket();
   const channel = {}, writeBuffer = { flushes: 0, flush() { this.flushes++; } };
@@ -104,6 +105,66 @@ test('replacing a socket detaches the previous negotiation and ignores its late 
   negotiateReconnect.call(context); const late = oldSocket.events.listeners('reconnect')[0];
   context.socket = newSocket; negotiateReconnect.call(context);
   assert.equal(oldSocket.events.listenerCount('reconnect'), 0);
-  late(true); assert.equal(writeBuffer.flushes, 0);
-  newSocket.events.emit('reconnect', true); assert.equal(writeBuffer.flushes, 1);
+  late(true, oldSocket.requestId); assert.equal(writeBuffer.flushes, 0);
+  newSocket.events.emit('reconnect', true, newSocket.requestId); assert.equal(writeBuffer.flushes, 1);
+});
+
+test('untagged and earlier replies cannot decide the current reconnect', () => {
+  const listeners = new EventEmitter(), requests = [];
+  const socket = { on: listeners.on.bind(listeners), off: listeners.off.bind(listeners), emit: (...args) => requests.push(args), disconnect() {}, connect() {} };
+  let closes = 0, flushes = 0;
+  const channel = { onCloseEmitter: { fire() { closes++; } }, close() {} };
+  const context = { socket, currentChannel: channel, writeBuffer: { flush() { flushes++; }, drain() {} }, frontendIdProvider: { getId: () => 'same' } };
+  negotiateReconnect.call(context); negotiateReconnect.call(context);
+  listeners.emit('reconnect', false); listeners.emit('reconnect', false, requests[0][2]);
+  assert.equal(closes, 0); assert.equal(flushes, 0); assert.equal(context.currentChannel, channel);
+  listeners.emit('reconnect', true, requests[1][2]); assert.equal(flushes, 1);
+});
+
+test('disconnect cancels the outstanding original negotiation', () => {
+  const listeners = new EventEmitter(), requests = [];
+  const socket = { on: listeners.on.bind(listeners), off: listeners.off.bind(listeners), emit: (...args) => requests.push(args) };
+  let flushes = 0; const context = { socket, currentChannel: {}, writeBuffer: { flush() { flushes++; } }, frontendIdProvider: { getId: () => 'same' } };
+  negotiateReconnect.call(context); listeners.emit('disconnect'); listeners.emit('reconnect', true, requests[0][2]);
+  assert.equal(flushes, 0); assert.equal(listeners.listenerCount('reconnect'), 0); assert.equal(listeners.listenerCount('disconnect'), 0);
+});
+
+test('actual Socket.IO server echoes IDs while preserving the legacy boolean reply', async () => {
+  const { createServer } = require('node:http');
+  const { Server } = require('socket.io');
+  const { io } = require('socket.io-client');
+  const { WebsocketFrontendConnectionService } = require('@theia/core/lib/node/messaging/websocket-frontend-connection-service');
+  const { installOn } = require('../ynx-workbench/lib/reconnection-server');
+  installOn(WebsocketFrontendConnectionService.prototype);
+  const service = new WebsocketFrontendConnectionService(); service.logger = { info() {} };
+  const http = createServer(), server = new Server(http); const clients = [];
+  server.on('connection', socket => service.handleConnection(socket, () => {}));
+  await new Promise((resolve, reject) => { http.once('error', reject); http.listen(0, '127.0.0.1', resolve); });
+  async function query(id, frontendId = 'missing') {
+    const client = io(`http://127.0.0.1:${http.address().port}`, { transports: ['websocket'], reconnection: false }); clients.push(client);
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Reconnect test timed out')), 3000);
+      client.on('connect_error', error => { clearTimeout(timer); reject(error); });
+      client.on('connect', () => id ? client.emit('reconnect', frontendId, id) : client.emit('reconnect', frontendId));
+      client.on('reconnect', (...args) => { clearTimeout(timer); resolve(args); });
+    });
+  }
+  try {
+    const id = '01234567-89ab-4cde-8fab-0123456789ab';
+    assert.deepEqual(await query(id), [false, id]);
+    assert.deepEqual(await query(), [false]);
+    let connected = 0; const retained = { connect() { connected++; }, disconnect() {} };
+    service.connectionsByFrontend.set('existing', retained); service.frontendConnectionTimeout = () => -1;
+    assert.deepEqual(await query(id, 'existing'), [true, id]); assert.equal(connected, 1);
+    const client = io(`http://127.0.0.1:${http.address().port}`, { transports: ['websocket'], reconnection: false }); clients.push(client);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Production reconnect timed out')), 3000);
+      client.on('connect_error', error => { clearTimeout(timer); reject(error); });
+      client.on('connect', () => {
+        const context = { socket: client, currentChannel: {}, writeBuffer: { flush() { clearTimeout(timer); resolve(); } }, frontendIdProvider: { getId: () => 'existing' } };
+        negotiateReconnect.call(context);
+      });
+    });
+    assert.equal(connected, 2);
+  } finally { for (const client of clients) client.disconnect(); await new Promise(resolve => server.close(resolve)); }
 });

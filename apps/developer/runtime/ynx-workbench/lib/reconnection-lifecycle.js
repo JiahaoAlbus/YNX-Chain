@@ -5,12 +5,19 @@ function negotiateReconnect() {
   const { ConnectionManagementMessages: messages } = require('@theia/core/lib/common/messaging/connection-management');
   const { FrontendApplicationConfigProvider } = require('@theia/core/lib/browser/frontend-application-config-provider');
   const socket = this.socket, channel = this.currentChannel;
+  const requestId = window.crypto?.randomUUID?.();
+  if (typeof requestId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) throw Error('Reconnect request identity is unavailable.');
   const previous = reconnectListeners.get(this);
-  if (previous) previous.socket.off(messages.RECONNECT, previous.listener);
-  const listener = hasConnection => {
+  if (previous) previous.cancel();
+  const cancel = () => {
     socket.off(messages.RECONNECT, listener);
+    socket.off('disconnect', cancel);
+    if (reconnectListeners.get(this)?.listener === listener) reconnectListeners.delete(this);
+  };
+  const listener = (hasConnection, receivedId) => {
+    if (receivedId !== requestId || typeof hasConnection !== 'boolean') return;
     if (reconnectListeners.get(this)?.listener !== listener) return;
-    reconnectListeners.delete(this);
+    cancel();
     if (socket !== this.socket || channel !== this.currentChannel) return;
     if (hasConnection) { this.writeBuffer.flush(socket); return; }
     if (FrontendApplicationConfigProvider.get().reloadOnReconnect) { window.location.reload(); return; }
@@ -23,9 +30,10 @@ function negotiateReconnect() {
     socket.disconnect();
     socket.connect();
   };
-  reconnectListeners.set(this, { socket, listener });
+  reconnectListeners.set(this, { socket, listener, cancel });
   socket.on(messages.RECONNECT, listener);
-  socket.emit(messages.RECONNECT, this.frontendIdProvider.getId());
+  socket.on('disconnect', cancel);
+  socket.emit(messages.RECONNECT, this.frontendIdProvider.getId(), requestId);
 }
 
 function createServerRpc(pluginHostId) {

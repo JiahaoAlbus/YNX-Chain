@@ -15,6 +15,7 @@ const { registerNativeWalletLocalizations } = require('./native-wallet-localizat
 const { TaskRunnerContribution } = require('@theia/task/lib/node/task-runner');
 const { ProcessTaskRunner } = require('@theia/task/lib/node/process/process-task-runner');
 const cppProductBuild = require('./cpp-product-build-runner');
+require('./reconnection-server').install();
 require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./terminal-output-unicode').install();
