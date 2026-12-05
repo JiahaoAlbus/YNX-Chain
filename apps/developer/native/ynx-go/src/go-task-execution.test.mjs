@@ -2292,6 +2292,25 @@ test('Go Test still detects source changes after the user switches editor tabs',
  }finally{await f.close();}
 });
 
+test('Go test preserves literal task variables in its project target',async()=>{
+ const f=await requestFixture();
+ try{
+  const project=f.environment.YNX_LOCAL_WORKSPACE,target='pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');await mkdir(directory);await writeFile(file,'package main\nfunc main() {}\n');f.document.uri.fsPath=file;
+  await f.workflow.configure();f.saved={...f.saved,target};
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),converter=runtime('@theia/plugin-ext/lib/plugin/type-converters');
+  const code=await readFile(runtime.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=code.indexOf('class ProcessTaskResolver');
+  const Resolver=vm.runInNewContext('('+code.slice(start,code.indexOf('\n};',start)+2)+')',{uri_1:{default:runtime('@theia/core/lib/common/uri').default}}),resolver=new Resolver();
+  const {VariableResolverService}=runtime('@theia/variable-resolver/lib/browser/variable-resolver-service'),variables=new VariableResolverService();variables.variableRegistry={getVariable:name=>name==='workspaceFolder'?{resolve:()=>project}:undefined};resolver.variableResolverService=variables;
+  const {GeneratedCppTaskGuard}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/generated-cpp-task-guard'),guard=new GeneratedCppTaskGuard(resolver,{getRawTaskConfigurations:()=>[]},{},{},'en');
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const original=new types.Task(task.definition,{uri:types.URI.file(project)},task.name,task.source,new types.ProcessExecution(task.execution.command,task.execution.args,task.execution.options));
+   const {scope,source,...dto}=converter.fromTask(original),resolved=await guard.resolveTask({...dto,_scope:scope,_source:source});
+   assert.equal(resolved.options.cwd,directory);setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  const result=await f.workflow.test();assert.equal(result.exitCode,0);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+
 test('first Go test saves an open module manifest and uses the admitted real compiler',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
  try{

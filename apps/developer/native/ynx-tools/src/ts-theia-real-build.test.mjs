@@ -71,5 +71,8 @@ test('other task types retain Theia variable resolution',async()=>{
  const original={type:'ynx-typescript',_source:'YNX',executionType:'process',ynxTsRequest:'a0000000-0000-4000-8000-000000000000',args:['${file}']};
  assert.equal((await guard.resolveTask(original)).args[0],'${file}');
  for(const change of [{type:'process'},{_source:'user'},{ynxTsRequest:'invalid'},{executionType:'shell'}])assert.deepEqual((await guard.resolveTask({...original,...change})).args,['resolved']);
- assert.equal(calls,4);
+ const go={type:'ynx-go',_source:'YNX Go',executionType:'process',stage:'test',runId:original.ynxTsRequest,args:['${file}']};
+ for(const stage of ['build','run','test'])assert.equal((await guard.resolveTask({...go,stage})).args[0],'${file}');
+ for(const change of [{type:'process'},{_source:'user'},{runId:'invalid'},{stage:'other'},{executionType:'shell'}])assert.deepEqual((await guard.resolveTask({...go,...change})).args,['resolved']);
+ assert.equal(calls,9);
 });
