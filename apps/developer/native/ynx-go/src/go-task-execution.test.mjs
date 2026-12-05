@@ -2019,6 +2019,30 @@ test('first Go run saves an open module manifest and runs the real compiled prog
   const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.match(output,/original-module-run/);assert.equal(saves,1);assert.equal(f.saved.mode,'module');assert.deepEqual(f.executions,['build','run']);assert.equal(f.submitted[0].execution.options.env.GO111MODULE,'on');assert.deepEqual(Array.from(f.submitted[0].execution.args.slice(0,2)),['build','-mod=readonly']);
  }finally{await f.close();}
 });
+for(const action of ['cancel','workspace'])test(`real Go program stops its original process on ${action}`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ let program,programClosed,signalCount=0,readyResolve,releaseAck,output='';const ready=new Promise(resolve=>{readyResolve=resolve;}),ack=new Promise(resolve=>{releaseAck=resolve;});
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport ("fmt"; "time")\nfunc main(){ fmt.Println("original-ready"); time.Sleep(time.Hour) }\n');
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});
+   if(task.definition.stage==='run')program=child;
+   const closed=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>{for(const fn of listeners)fn({execution,exitCode:code??143});resolve({code,signal});});});
+   if(task.definition.stage==='run')programClosed=closed;
+   child.stdout.on('data',part=>{output+=part;if(output.includes('original-ready'))readyResolve();});
+   execution.terminate=()=>{signalCount++;if(!child.kill('SIGTERM'))throw Error('Original task did not accept termination.');return closed.then(()=>ack);};
+   return execution;
+  };
+  const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)});
+  const pending=commands.get('ynx.go.run')();let settled=false;void pending.then(()=>{settled=true;});await ready;assert.ok(program && program.exitCode===null);
+  if(action==='cancel')assert.equal(f.workflow.cancel(),true);
+  else{f.api.workspace.workspaceFolders=[];f.workspaceChanged();}
+  await programClosed;await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);releaseAck();
+  const result=await pending.then(value=>({value}),error=>({error}));
+  assert.equal(result.value?.cancelled,true);
+  assert.equal(signalCount,1);assert.equal(program.signalCode,'SIGTERM');assert.deepEqual(f.executions,['build','run']);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
+ }finally{releaseAck();if(program && program.exitCode===null && program.signalCode===null){program.kill('SIGTERM');await new Promise(resolve=>program.once('close',resolve));}await f.close();}
+});
 
 test('Go project menu and toolbar reach the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';

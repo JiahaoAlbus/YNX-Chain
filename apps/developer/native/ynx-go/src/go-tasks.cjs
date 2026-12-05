@@ -585,8 +585,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // original source/editor/project owner before admitting its program task.
    await operation.verify();
    const current=await fs.lstat(prepared.output,{bigint:true});if(!sameOutput(current) || current.isSymbolicLink())throw Error(t('The Go output changed. Existing content was preserved.'));
-   const exitCode=await executeGoTask(api,prepared.run,operation);await binding.verify();
-   return operation.cancelled ? {cancelled:true} : exitCode===undefined ? {unknown:true} : {exitCode};
+   const exitCode=await executeGoTask(api,prepared.run,operation);
+   // The original task has finished its cancellation handshake. A workspace
+   // switch may have retired its binding in the meantime; that must not turn
+   // the confirmed stop into a project-change error or restart the program.
+   if(operation.cancelled)return {cancelled:true};
+   await binding.verify();
+   return exitCode===undefined ? {unknown:true} : {exitCode};
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
