@@ -146,6 +146,18 @@ test('a failed original debug edit blocks queued and later edits', async () => {
  const first=variable.setValue('first'),second=variable.setValue('second');const results=Promise.allSettled([first,second]);
  await new Promise(resolve=>setImmediate(resolve));reject(error);const settled=await results;assert.deepEqual(requests,['first']);assert.ok(settled.every(result=>result.status==='rejected'&&result.reason===error));await assert.rejects(variable.setValue('third'),value=>value===error);assert.equal(variable.value,'old');
 });
+for(const body of [{},{value:3},{value:'new',variablesReference:-1},{value:'new',namedVariables:-1},{value:'new',indexedVariables:1.5},{value:'new',type:3}])test(`an invalid setVariable acknowledgement preserves the displayed value: ${JSON.stringify(body)}`,async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let calls=0,changes=0;
+ const session={async sendRequest(){calls++;return{body};},fireDidChange(){changes++;}},parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ await assert.rejects(variable.setValue('new'),/invalid.*acknowledgement/i);assert.equal(variable.value,'old');assert.equal(changes,0);
+ await assert.rejects(variable.setValue('another'),/invalid.*acknowledgement/i);assert.equal(calls,1);assert.equal(variable.value,'old');
+});
+test('the variable dialog reports an invalid acknowledgement as unknown and does not resend',async()=>{
+ let props,calls=0;class Dialog{constructor(value){props=value;}async open(){}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={capabilities:{supportsSetVariable:true},async sendRequest(){calls++;return{body:{}};},fireDidChange(){assert.fail('invalid acknowledgement cannot update the display');}},parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ await variable.open();assert.match(await props.validate('new','open'),/may have been applied/i);assert.match(await props.validate('another','open'),/may have been applied/i);assert.equal(calls,1);assert.equal(variable.value,'old');
+});
 test('a queued debug edit never switches to another session or parent reference', async () => {
  for(const change of ['session','reference','parent']) {
   const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release,current;const requests=[];

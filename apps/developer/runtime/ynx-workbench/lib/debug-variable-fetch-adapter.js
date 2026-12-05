@@ -52,10 +52,17 @@ function fixVariableSet(prototype) {
         if (contextChanged || !current()) throw Error('The original debug variable changed while its edit was in flight.');
         listener?.dispose(); listener = undefined;
         if (!current()) throw Error('The original debug variable changed while its edit was in flight.');
-        const body = response.body;
-        variable._value = body.value; variable._type = body.type;
-        variable.variablesReference = body.variablesReference || 0;
-        variable.namedVariables = body.namedVariables; variable.indexedVariables = body.indexedVariables;
+        const body = response?.body;
+        const nextValue = body?.value, nextType = body?.type, nextReference = body?.variablesReference, nextNamed = body?.namedVariables, nextIndexed = body?.indexedVariables;
+        const validCount = count => count === undefined || Number.isSafeInteger(count) && count >= 0;
+        // A malformed response does not prove whether the adapter applied the
+        // edit. Validate the whole snapshot before changing the visible value
+        // or allowing another request for this target.
+        if (typeof nextValue !== 'string' || nextType !== undefined && typeof nextType !== 'string' || !validCount(nextReference) || !validCount(nextNamed) || !validCount(nextIndexed))
+          throw Error('The debug adapter returned an invalid edit acknowledgement.');
+        variable._value = nextValue; variable._type = nextType;
+        variable.variablesReference = nextReference ?? 0;
+        variable.namedVariables = nextNamed; variable.indexedVariables = nextIndexed;
         variable.elements = undefined; session.fireDidChange();
       } catch (error) { state.uncertain = true; throw error; }
       finally { try { listener?.dispose(); } catch { /* Preserve the original outcome. */ } }
