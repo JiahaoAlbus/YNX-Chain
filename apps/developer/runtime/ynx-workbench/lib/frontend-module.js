@@ -18,6 +18,7 @@ require('./test-profile-selection').install();
 require('./test-refresh-lifecycle').install();
 require('./test-result-selection').install();
 require('./test-active-run').install();
+require('./test-run-restoration').install();
 require('./test-run-empty-state-adapter').install();
 const { FrontendApplicationContribution, KeybindingContribution } = require('@theia/core/lib/browser');
 const { CommonCommands } = require('@theia/core/lib/browser/common-commands');

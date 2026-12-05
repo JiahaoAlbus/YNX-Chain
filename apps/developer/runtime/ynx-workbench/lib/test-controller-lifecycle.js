@@ -3,7 +3,6 @@ const installed = Symbol.for('ynx.test-controller-lifecycle');
 function installControllerLifecycle(prototype, { results = false } = {}) {
   if (prototype[installed]) return;
   prototype.init = function () {
-    if (results) this.root = this.ROOT;
     const owners = new Map();
     const retire = controller => {
       if (owners.get(controller.id) !== controller) return;
@@ -20,6 +19,9 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
       owners.set(controller.id, controller);
     };
     this.testService.getControllers().forEach(add);
+    // TestRunTree's root setter starts resolving immediately. Install the
+    // existing runs first so that its first snapshot includes their results.
+    if (results) this.root = this.ROOT;
     this.testService.onControllersChanged(delta => {
       delta.removed?.forEach(value => {
         if (typeof value !== 'string') { retire(value); return; }
@@ -30,6 +32,7 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
       });
       delta.added?.forEach(add);
       if (!results) this.refresh(this.root);
+      else if (delta.added?.length) this.refresh(this.ROOT);
     });
   };
   Object.defineProperty(prototype, installed, { value: true });
