@@ -310,6 +310,23 @@ function createGoTasks(api,context,environment,t=text=>text) {
    };
    operation.verify=async(allowEditorSwitch=false)=>{
     await binding.verify();await verifyRestoration(operation,operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
+    // A case-only alias can point inside this project even when path.relative
+    // classifies its editor as external. Never compile an older disk version
+    // while such an editor is omitted from the owned save/identity checks.
+    const observedDocuments=[...(api.workspace.textDocuments||[])];
+    for(const document of observedDocuments) {
+     const file=document?.uri?.fsPath;
+     if(document?.isClosed || document?.uri?.scheme!=='file' || typeof file!=='string' || !file.endsWith('.go') ||
+        !containsPath(binding.root.normalize('NFC').toLowerCase(),file.normalize('NFC').toLowerCase()))continue;
+     let parent,actual;
+     try {parent=await fs.realpath(path.dirname(file));actual=await fs.realpath(file);}
+     catch(error){if(error.code!=='ENOENT')throw error;}
+     if(parent && containsPath(binding.root,parent) && (parent!==path.dirname(file) || actual && actual!==file))
+      throw Error(t('Go source uses an alternate project path. Reopen the original file before running.'));
+    }
+    const currentDocuments=api.workspace.textDocuments||[];
+    if(observedDocuments.length!==currentDocuments.length || observedDocuments.some((document,index)=>currentDocuments[index]!==document))throw Error(t('Save the Go sources before running.'));
+    operation.assertCurrent(allowEditorSwitch);
     for(const [file,identity] of operation.descriptorProofs) {
      let current;try{current=await descriptorIdentity(file,identity==='absent',operation.descriptorCanonical?.get(file)||file);}catch(error){if(operation.embedInputs?.has(file))throw Error(t('Go embedded resource changed. Review it and run again.'),{cause:error});throw error;}
      if(current!==identity)throw Error(t(operation.embedInputs?.has(file)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));

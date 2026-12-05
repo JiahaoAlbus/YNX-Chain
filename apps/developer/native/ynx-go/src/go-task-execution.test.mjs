@@ -208,6 +208,24 @@ test('Go build saves an embedded file opened with alternate path casing',async t
   assert.equal(saves,1);assert.equal(await readFile(asset,'utf8'),'new');
  }finally{await f.close();}
 });
+test('Go build refuses an unsaved source editor with alternate project path casing',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,source=join(root,'Extra.go'),alternate=join(root.toLowerCase(),'extra.go');await writeFile(source,'package main\n// original\n');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];
+  await assert.rejects(f.workflow.build(),/Go source.*path|Save the Go sources/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);assert.equal(await readFile(source,'utf8'),'package main\n// original\n');
+ }finally{await f.close();}
+});
+test('a source editor opened through an alternate project path during build prevents launch',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,source=join(root,'Extra.go'),alternate=join(root.toLowerCase(),'extra.go');await writeFile(source,'package main\n// original\n');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.hooks.execute=async(task,execution,listeners)=>{const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);f.api.workspace.textDocuments.push(document);setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/Go source.*path/i);assert.equal(saves,0);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(source,'utf8'),'package main\n// original\n');
+ }finally{await f.close();}
+});
 test('two differently cased editors of one embedded file cannot overwrite one another',async t=>{
  const f=await requestFixture();try{
   const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'Message.txt'),alternate=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');
