@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
-const { realpath, lstat, stat } = require('node:fs/promises');
+const { realpath, lstat, stat, open } = require('node:fs/promises');
+const { constants } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
 const { waitForSignal } = require('./capture-cancellation.cjs');
@@ -13,6 +14,42 @@ async function fileVersion(file) {
     if (!target.isFile()) throw Error('Not a regular file.');
     return [link, target].map(value => ['dev', 'ino', 'uid', 'mode', 'size', 'mtimeNs', 'ctimeNs'].map(key => String(value[key])).join(':')).join('|');
   } catch (cause) { throw Error('The JavaScript file changed or is unavailable. Save and run it again.', { cause }); }
+}
+async function verifySavedEditorContent(file, document, validate) {
+  if (typeof document.getText !== 'function') throw Error('The saved editor content is unavailable. Review the file before running.');
+  const text = document.getText();
+  if (typeof text !== 'string') throw Error('The saved editor content is unavailable. Review the file before running.');
+  const expected = Buffer.from(text, 'utf8');
+  if (expected.toString('utf8') !== text) throw Error('The disk file does not match the editor content. Save and run it again.');
+  let handle, failed = false, failure, validationFailed = false;
+  const check = () => { try { validate(); } catch (error) { validationFailed = true; throw error; } };
+  try {
+    // NONBLOCK keeps a concurrent FIFO replacement from hanging the runner.
+    handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    check();
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || (before.size !== BigInt(expected.length) && before.size !== BigInt(expected.length + 3))) throw Error('Content size changed.');
+    const actual = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < actual.length;) {
+      const { bytesRead } = await handle.read(actual, offset, actual.length - offset, offset);
+      if (!bytesRead) throw Error('Content was truncated.');
+      offset += bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    if (['dev', 'ino', 'mode', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== after[key])) throw Error('Content changed while reading.');
+    const bom = actual.length === expected.length + 3 && actual[0] === 0xef && actual[1] === 0xbb && actual[2] === 0xbf;
+    if (!(bom ? actual.subarray(3).equals(expected) : actual.equals(expected))) throw Error('Content differs.');
+    check();
+    if (document.getText() !== text) throw Error('Editor content changed.');
+  } catch (cause) {
+    failed = true; failure = validationFailed ? cause : Error('The disk file does not match the editor content. Save and run it again.', { cause });
+  }
+  try { if (handle) await handle.close(); }
+  catch (closeError) {
+    if (failed) throw new AggregateError([failure, closeError], 'The original file verification and handle cleanup failed.', { cause: failure });
+    throw Error('The saved JavaScript file could not be closed. Run it again.', { cause: closeError });
+  }
+  if (failed) throw failure;
 }
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.
@@ -128,6 +165,8 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       if (location.realWorkspace !== admitted.realWorkspace || location.realFile !== admitted.realFile || location.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project or changed while saving.');
       validate();
       const savedFileVersion = await fileVersion(originalFile);
+      await verifySavedEditorContent(location.realFile, document, validate);
+      if (await fileVersion(originalFile) !== savedFileVersion) throw Error('The JavaScript file changed after saving. Save and run it again.');
       validate();
       const extension = vscode.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Install and enable the JavaScript Debugger extension before running this file.');

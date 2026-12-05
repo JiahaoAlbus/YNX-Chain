@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 const require=createRequire(import.meta.url);
 const {createJsCurrentFile}=require('./js-current-file.cjs');
 async function fixture(fn){
  const root=await mkdtemp(join(tmpdir(),'ynx-js-entry-'));
  const uri=p=>({scheme:'file',fsPath:p,toString:()=>`file://${p}`});
- const document={uri:uri(join(root,'hello.js')),languageId:'javascript',save:async()=>true};
+ const document={uri:uri(join(root,'hello.js')),languageId:'javascript',getText(){return readFileSync(this.uri.fsPath,'utf8');},save:async()=>true};
  await writeFile(document.uri.fsPath,'console.log(42);\n');
  const folder={uri:uri(root)},calls=[];
  const vscode={workspace:{isTrusted:true,getWorkspaceFolder:()=>folder},window:{activeTextEditor:{document}},extensions:{getExtension:()=>({activate:async()=>{}})},debug:{startDebugging:async(...args)=>{calls.push(args);return true;}}};
@@ -30,6 +31,28 @@ test('saved editor changes reach a real Node process through the current-file ru
  let output='',saves=0;f.document.version=1;f.document.isDirty=true;f.document.save=async()=>{saves++;await writeFile(f.document.uri.fsPath,'console.log("saved editor content");\n');f.document.version++;f.document.isDirty=false;return true;};
  f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
  assert.equal(await f.run(true),true);assert.equal(saves,1);assert.equal(output.trim(),'saved editor content');
+}));
+test('a different disk file after a successful save is not run as the editor content',()=>fixture(async f=>{
+ const intended='console.log("editor content");\n',replacement='console.log("other content");\n';let output='';
+ f.document.getText=()=>intended;f.document.version=1;f.document.isDirty=false;
+ f.document.save=async()=>{await writeFile(f.document.uri.fsPath,intended);await writeFile(f.document.uri.fsPath,replacement);return true;};
+ f.vscode.debug.startDebugging=async(_folder,configuration)=>{const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});return true;};
+ await assert.rejects(f.run(true),/disk.*editor|editor.*disk/i);assert.equal(output,'');
+}));
+test('same-length replacement content is not run after save',()=>fixture(async f=>{
+ const intended='console.log("right");\n',replacement='console.log("wrong");\n';assert.equal(Buffer.byteLength(intended),Buffer.byteLength(replacement));
+ f.document.getText=()=>intended;f.document.save=async()=>{await writeFile(f.document.uri.fsPath,replacement);return true;};
+ await assert.rejects(f.run(true),/disk.*editor/i);assert.equal(f.calls.length,0);
+}));
+test('a normal atomic save that replaces the inode and matches the editor still runs',()=>fixture(async f=>{
+ const {rename}=await import('node:fs/promises'),content='console.log("saved atomic content");\n',temporary=join(f.root,'save-temp');f.document.getText=()=>content;
+ f.document.save=async()=>{await writeFile(temporary,content);await rename(temporary,f.document.uri.fsPath);return true;};
+ assert.equal(await f.run(true),true);assert.equal(f.calls.length,1);
+}));
+for(const bom of [false,true])test(`saved UTF-8 JavaScript with CRLF ${bom?'and BOM':'without BOM'} still runs`,()=>fixture(async f=>{
+ const content='console.log("line one");\r\nconsole.log("line two");\r\n';f.document.getText=()=>content;
+ f.document.save=async()=>{await writeFile(f.document.uri.fsPath,(bom?'\ufeff':'')+content);return true;};
+ assert.equal(await f.run(true),true);assert.equal(f.calls.length,1);
 }));
 test('saved syntax errors reach the real Node diagnostic in the selected file',()=>fixture(async f=>{
  let stderr='',exitCode,saves=0;f.document.version=1;f.document.isDirty=true;
@@ -51,7 +74,7 @@ test('a stalled save releases the runner while retaining the original file as un
   assert.match(outcome?.error?.message||'',/save.*unconfirmed/i);
   await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
   const other=join(f.root,'other.js');await writeFile(other,'console.log(1);\n');
-  f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:other},languageId:'javascript',save:async()=>true}};
+  f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:other},languageId:'javascript',getText(){return readFileSync(this.uri.fsPath,'utf8');},save:async()=>true}};
   assert.equal(await f.run(),true);assert.equal(f.calls.length,1);
   reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,1);
   f.vscode.window.activeTextEditor={document:f.document};f.document.save=async()=>{saves++;return true;};
@@ -79,7 +102,7 @@ test('a late malformed save receipt remains unconfirmed across replacement runne
 }));
 test('an unknown JavaScript save does not block a different project file',()=>fixture(async f=>{
  let saves=0;f.document.save=async()=>{saves++;return undefined;};await assert.rejects(f.run(),/save.*unconfirmed/i);
- const file=join(f.root,'other.js');await writeFile(file,'console.log("other");\n');const other={uri:{scheme:'file',fsPath:file},languageId:'javascript',save:async()=>true};f.vscode.window.activeTextEditor={document:other};
+ const file=join(f.root,'other.js');await writeFile(file,'console.log("other");\n');const other={uri:{scheme:'file',fsPath:file},languageId:'javascript',getText(){return readFileSync(this.uri.fsPath,'utf8');},save:async()=>true};f.vscode.window.activeTextEditor={document:other};
  assert.equal(await f.run(),true);assert.equal(saves,1);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].program,file);
 }));
 test('an unknown JavaScript save cannot be replayed through an in-project alias of the same file',()=>fixture(async f=>{
@@ -103,7 +126,7 @@ test('a late confirmed save releases both alias protections without resuming the
  const {link}=await import('node:fs/promises');const alias=join(f.root,'hardlink.js');await link(f.document.uri.fsPath,alias);let release,entered,saves=0;
  const ready=new Promise(resolve=>{entered=resolve;}),receipt=new Promise(resolve=>{release=resolve;});f.document.save=()=>{saves++;entered();return receipt;};
  const old=f.run().then(value=>({value}),error=>({error}));await ready;f.context.subscriptions.forEach(item=>item.dispose());await old;
- const next=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:alias},languageId:'javascript',save:async()=>{saves++;return true;}}};
+ const next=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:alias},languageId:'javascript',getText(){return readFileSync(this.uri.fsPath,'utf8');},save:async()=>{saves++;return true;}}};
  await assert.rejects(next(),/save.*unconfirmed/i);release(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(await next(),true);assert.equal(saves,2);assert.equal(f.calls.length,1);
 }));
 test('a save thenable is observed only once',()=>fixture(async f=>{

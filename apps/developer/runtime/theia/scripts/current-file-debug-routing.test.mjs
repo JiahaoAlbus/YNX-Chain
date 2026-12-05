@@ -41,7 +41,7 @@ test('Theia debug command retains an ambiguous JavaScript launch after an early 
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
  try {
   const file=join(root,'main.js');await writeFile(file,'console.log(42);\n');
-  const uri=fsPath=>({scheme:'file',fsPath}),document={uri:uri(file),languageId:'javascript',save:async()=>true},folder={uri:uri(root)};
+  const uri=fsPath=>({scheme:'file',fsPath}),document={uri:uri(file),languageId:'javascript',getText:()=> 'console.log(42);\n',save:async()=>true},folder={uri:uri(root)};
   let onStart,onEnd,dispatches=0;const warnings=[];
   const vscode={workspace:{isTrusted:true,getWorkspaceFolder:()=>folder},window:{activeTextEditor:{document},showWarningMessage:value=>warnings.push(value)},extensions:{getExtension:()=>({activate:async()=>{}})},debug:{
    onDidStartDebugSession:fn=>{onStart=fn;return{dispose(){}};},onDidTerminateDebugSession:fn=>{onEnd=fn;return{dispose(){}};},
@@ -55,6 +55,20 @@ test('Theia debug command retains an ambiguous JavaScript launch after an early 
   await assert.rejects(registry.executeCommand('ynx.workbench.debugCurrentFile'),/unresolved/);
   assert.equal(dispatches,1);assert.match(warnings[0],/may still be running/);
  } finally {await rm(root,{recursive:true,force:true});}
+});
+test('real Theia document content is checked before launching the saved JavaScript',async()=>{
+ const {DocumentDataExt}=require('@theia/plugin-ext/lib/plugin/document-data'),{URI}=require('@theia/core/shared/vscode-uri'),{spawn,spawnSync}=await import('node:child_process');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-document-')));
+ try{
+  const file=join(root,'main.js'),content='console.log("Theia saved");\n';let replace=false,launches=0,output='';
+  await writeFile(file,content);const proxy={$trySaveDocument:async()=>{await writeFile(file,content);if(replace){const external=spawnSync(process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],process.argv[2])',file,'console.log("other code");\n'],{encoding:'utf8'});assert.equal(external.status,0,external.stderr);}return true;}};
+  const document=new DocumentDataExt(proxy,URI.file(file),['console.log("Theia saved");',''],'\n','javascript',1,false,'utf8').document,folder={uri:URI.file(root)};
+  const vscode={workspace:{isTrusted:true,getWorkspaceFolder:()=>folder},window:{activeTextEditor:{document}},extensions:{getExtension:()=>({activate:async()=>{}})},debug:{startDebugging:async(_folder,configuration)=>{
+   launches++;const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',chunk=>output+=chunk);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;
+  }}};
+  const {createJsCurrentFile}=require('../../../native/ynx-tools/src/js-current-file.cjs'),run=createJsCurrentFile(vscode,{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root},{subscriptions:[]});
+  assert.equal(await run(true),true);assert.equal(output.trim(),'Theia saved');replace=true;await assert.rejects(run(true),/disk.*editor/i);assert.equal(launches,1);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 test('extension debug-view command reveals the existing debugger without toggling it closed or launching a session', async () => {
   const registry = new CommandRegistry({ getContributions: () => [] });
