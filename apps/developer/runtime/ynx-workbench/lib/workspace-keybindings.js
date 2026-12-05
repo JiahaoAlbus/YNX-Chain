@@ -24,6 +24,9 @@ class WorkspaceKeybindingsContribution extends UserKeybindingsContribution {
     const select = () => {
       if (this.stopped) return Promise.resolve();
       const generation = ++this.locationGeneration;
+      // Do not leave the previous project's commands active while an older
+      // file read or the new workspace lookup is still pending.
+      this.apply([]);
       this.ready = this.serial = this.serial.then(async () => {
         if (this.stopped || generation !== this.locationGeneration) return;
         this.listener?.dispose(); this.watcher?.dispose();

@@ -19,7 +19,7 @@ function fixture(){
  }};
  const registry={onKeybindingsChanged:()=>({dispose(){}}),resolveKeybinding:()=>[{isModifierOnly:()=>false}],setKeymap:(_scope,bindings)=>applied.push(Array.from(bindings,item=>item.command))};
  const contribution=new WorkspaceKeybindingsContribution(files,{}, {all:[]},registry,{warn(){}},workspace);
- return{contribution,applied,watchers,disableReadHold(){blockRead=false;},waitReading:()=>new Promise(resolve=>{reading=resolve;}),release:()=>releaseRead?.(),switchProject(){root='second';changed?.();},holdReady(){workspaceReady=new Promise(resolve=>{readyResolve=resolve;});},releaseReady(){readyResolve?.();}};
+ return{contribution,applied,watchers,disableReadHold(){blockRead=false;},enableReadHold(){blockRead=true;},waitReading:()=>new Promise(resolve=>{reading=resolve;}),release:()=>releaseRead?.(),switchProject(){root='second';changed?.();},holdReady(){workspaceReady=new Promise(resolve=>{readyResolve=resolve;});},releaseReady(){readyResolve?.();}};
 }
 test('a late old-project shortcut read cannot apply after project switch',async()=>{
  const f=fixture(),reading=f.waitReading(),starting=f.contribution.onStart();await reading;const atSwitch=f.applied.length;f.switchProject();f.release();await starting;await f.contribution.ready;
@@ -32,4 +32,10 @@ test('stopping before workspace readiness cannot install new project watchers',a
 test('stopping during a shortcut read prevents late application',async()=>{
  const f=fixture(),reading=f.waitReading(),starting=f.contribution.onStart();await reading;const atStop=f.applied.length;f.contribution.onStop();f.release();await starting;
  assert.ok(!f.applied.slice(atStop).some(bindings=>bindings.includes('first')));assert.ok(f.watchers.every(watcher=>watcher.disposed));
+});
+
+test('project switch immediately clears old shortcuts even when a reload is pending',async()=>{
+ const f=fixture();f.disableReadHold();await f.contribution.onStart();assert.deepEqual(f.applied.at(-1),['first']);
+ f.enableReadHold();const reading=f.waitReading(),pending=f.contribution.reload();await reading;f.switchProject();
+ assert.deepEqual(f.applied.at(-1),[]);f.release();await pending;await f.contribution.ready;assert.deepEqual(f.applied.at(-1),['second']);f.contribution.onStop();
 });
