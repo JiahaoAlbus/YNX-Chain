@@ -434,6 +434,13 @@ test('a project input changed during compilation is rejected before output deliv
   assert.deepEqual(await fs.readdir(args[3]),[]);
  } finally {f.emit('process',{execution:task,exitCode:1});await running;}
 }));
+test('a project input changed after compilation does not launch a stale debugger', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dep=path.join(root,'dependency.ts'),text='export const value = 42;';await fs.writeFile(dep,text);
+ await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:dep},version:1,isDirty:false,save:async()=>true,getText:()=>text}];
+ const running=f.runner.start(),task=await f.waitTask(),args=task.task.execution.args;compile(ts,args[1],args[2],args[3],{expectedProjectInputs:require('./ts-compile.cjs').parseProjectInputs(args[11])});
+ await fs.writeFile(dep,'export const value = 99;');f.emit('process',{execution:task,exitCode:0});
+ await assert.rejects(running,/project input changed/i);assert.equal(f.calls.length,1);
+}));
 test('external source change while debugger activates never starts compilation', () => lifecycle(async f => {
  const original='console.log(42)';f.document.getText=()=>original;
  f.api.extensions.getExtension=()=>({activate:async()=>{await fs.writeFile(f.document.uri.fsPath,'console.log(43)');}});

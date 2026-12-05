@@ -209,6 +209,16 @@ function createTsCurrentFile(api, context, environment = process.env) {
         throw Error('The active project or file changed. Run the intended TypeScript file again.');
       if (version !== undefined && (document.version !== version || document.isDirty)) throw Error('The TypeScript file changed after saving. Run it again.');
     };
+    const verifyProjectInputs = async (phase, includeActive) => {
+      for (const input of verifiedInputs) {
+        if (!includeActive && input.path === originalFile) continue;
+        let current, resolved;
+        try { resolved = await fs.realpath(input.path); current = await fs.lstat(input.realFile, { bigint: true }); }
+        catch (cause) { throw Error(`A TypeScript project input changed ${phase}.`, { cause }); }
+        if (resolved !== input.realFile || !current.isFile() || current.isSymbolicLink() || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => current[key] !== input.identity[key])) throw Error(`A TypeScript project input changed ${phase}.`);
+        validate();
+      }
+    };
     pending = request;
     try {
       validate();
@@ -270,14 +280,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         input.verified = true; verifiedInputs.push({ path: input.path, realFile: admitted.realFile, identity });
       }
       verifiedInputsReady = true; validate();
-      for (const input of verifiedInputs) {
-        if (input.path === originalFile) continue; // The active source is checked below.
-        let current, resolved;
-        try { resolved = await fs.realpath(input.path); current = await fs.lstat(input.realFile, { bigint: true }); }
-        catch (cause) { throw Error('A TypeScript project input changed before compilation.', { cause }); }
-        if (resolved !== input.realFile || !current.isFile() || current.isSymbolicLink() || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => current[key] !== input.identity[key])) throw Error('A TypeScript project input changed before compilation.');
-        validate();
-      }
+      await verifyProjectInputs('before compilation', false);
       const sourceIdentity = await fs.lstat(location.realFile, { bigint: true });
       if (!sourceIdentity.isFile() || sourceIdentity.isSymbolicLink() || !verifiedSource || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => sourceIdentity[key] !== verifiedSource[key])) throw Error('Original TypeScript source changed before compilation.');
       const inputManifest = JSON.stringify(verifiedInputs.filter(input => input.path !== originalFile).map(input => [input.path,input.realFile,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key => String(input.identity[key]))]));
@@ -326,6 +329,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if (!currentOutput.isDirectory() || currentOutput.isSymbolicLink() || resolvedOutput !== output || currentOutput.dev !== outputIdentity.dev || currentOutput.ino !== outputIdentity.ino) throw Error('Original TypeScript output changed before debugging. Existing data was retained.');
       const currentProgram = await fs.lstat(program, { bigint: true }), resolvedProgram = await fs.realpath(program);
       if (!currentProgram.isFile() || currentProgram.isSymbolicLink() || resolvedProgram !== program) throw Error('Original TypeScript output changed before debugging. Existing data was retained.');
+      await verifyProjectInputs('after compilation', true);
       validate();
       sessions.set(job.token, job);
       let started;
