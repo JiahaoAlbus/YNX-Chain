@@ -28,6 +28,7 @@
   "Go embedded resource discovery is unavailable.": "无法检查 Go 嵌入资源。",
   "Earlier Go embedded resource discovery is still pending. Wait before retrying.": "之前的 Go 嵌入资源检查仍在进行，请稍后重试。",
   "Earlier Go project path lookups are still pending. Wait before retrying.": "之前的 Go 项目路径检查仍在进行，请稍后重试。",
+  "The original Go build controller identity is unavailable.": "无法确认原 Go 构建控制器身份。",
   "Go project path lookup timed out.": "Go 项目路径检查超时。",
   "Save new project files before running a package with embedded resources.": "运行包含嵌入资源的 Go 包前，请先保存可能相关的新项目文件。",
   "The Go embedded resource has multiple open editors. Review them before running.": "同一个 Go 嵌入资源在多个编辑器中打开，请检查后再运行。",

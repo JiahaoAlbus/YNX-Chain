@@ -29,6 +29,30 @@ test('Go task-list terminal retains an unconfirmed build rather than reporting c
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  for(const run of [async()=>({unknown:true}),async()=>{throw Error('lost reply');}]){let cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},run,()=>{cancels++;}),exits=[],messages=[];terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[]);assert.equal(messages.length,1);terminal.close();assert.equal(cancels,1);}
 });
+test('Go task-list rejects an invalid controller before dispatch and closes with failure',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  const terminal=await task.execution.callback({...task.definition,runId:randomUUID()}),exits=[],messages=[];
+  terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(exits,[1]);assert.match(messages.join(''),/controller identity is unavailable/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a reused Go task-list controller identity remains unconfirmed',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks(),instance=randomUUID();f.hooks.menuInstance=()=>instance;
+  const original=await task.execution.callback(task.definition),duplicate=await task.execution.callback(task.definition),exits=[],messages=[];
+  duplicate.onDidClose(value=>exits.push(value));duplicate.onDidWrite(value=>messages.push(value));duplicate.open();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(exits,[]);assert.match(messages.join(''),/controller identity is unavailable/i);assert.deepEqual(f.executions,[]);original.close();duplicate.close();
+ }finally{await f.close();}
+});
+test('invalid Go task-list controller failure is displayed in Chinese',async()=>{
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ const f=await requestFixture(undefined,false,value=>bundle[value]||value);try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks(),terminal=await task.execution.callback({...task.definition,runId:randomUUID()}),messages=[],exits=[];
+  terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(exits,[1]);assert.match(messages.join(''),/无法确认原 Go 构建控制器身份/);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('Go task-list recovery requires a real process exit and handles it before the rejected reply',async()=>{
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  let reject;const terminal=createGoMenuTerminal({EventEmitter:Emitter},()=>new Promise((_resolve,fail)=>{reject=fail;}),()=>{}),exits=[];terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
@@ -99,7 +123,7 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
  assert.equal((await retry).effective,'after-reopen');assert.equal(posted.length,2);
 });
 
-async function requestFixture(selectedToolchain, actualAdmission=false) {
+async function requestFixture(selectedToolchain, actualAdmission=false, translate) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
@@ -110,7 +134,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
  const executions=[],submitted=[];
  class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
  class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
- class CustomExecution {constructor(callback){this.callback=definition=>{this.instance=randomUUID();return callback({...definition,__ynxGoMenuExecution:this.instance});};}}
+ class CustomExecution {constructor(callback){this.callback=definition=>{this.instance=hooks.menuInstance?.()||randomUUID();return callback({...definition,__ynxGoMenuExecution:this.instance});};}}
  class EventEmitter {listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  const api={workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],onDidChangeWorkspaceFolders:fn=>{workspaceListeners.add(fn);return{dispose:()=>workspaceListeners.delete(fn)};},getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;await hooks.update?.();}})},
   window:{activeTextEditor:{document},onDidChangeActiveTextEditor:fn=>{editorListeners.add(fn);return{dispose:()=>editorListeners.delete(fn)};},showQuickPick:async items=>{picks++;return hooks.pick?hooks.pick(items):items[0];},showInformationMessage:()=>{notices++;hooks.notice?.();return new Promise(()=>{});}},
@@ -125,7 +149,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false) {
   }} };
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  if(actualAdmission)Object.assign(environment,{YNX_IDE_GO_ROOT:toolchain.root,YNX_IDE_GO_ENTRY:toolchain.executable,YNX_IDE_GO_VERSION:toolchain.version,YNX_IDE_GO_SHA:toolchain.binarySha256});
- const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment);open();
+ const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment,translate);open();
  return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
 }
 
