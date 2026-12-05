@@ -654,6 +654,19 @@ test('lost TypeScript receipt uses the backend witness before retiring the origi
  f.emit('end',{execution:{task:original.task}});server.fireTaskExitedEvent({taskId:71},serverTask);f.emit('end',{execution:{task:original.task}});releaseQuery();
  f.document.save=async()=>false;await waitUntil(async()=>{try{return await f.runner.start()===false;}catch{return false;}});assert.ok(queries>=2);await fs.access(original.task.execution.args[3]);
 }));
+test('a backend-proven TypeScript dispatch refusal permits a later explicit retry', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),{pathToFileURL}=require('node:url'),{createTsTaskWitness,install}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),messages=[];let dispatches=0,task;
+ const proto={async run(){assert.fail('refused task must never reach the executor');},fireTaskCreatedEvent(){},fireTaskExitedEvent(){}};install(proto,witness);const server=Object.create(proto);
+ f.api.window.showWarningMessage=value=>messages.push(value);f.api.commands={async executeCommand(name,id){assert.equal(name,'ynx.internal.tsTaskWitness');return witness.query(id);}};
+ f.api.tasks.executeTask=async value=>{dispatches++;task=value;return server.run({...value.definition,_source:value.source,_scope:pathToFileURL(root).toString(),options:{env:{YNX_WORKSPACE_MODE:'foreign'}}});};
+ await assert.rejects(f.runner.start(),/execution environment/i);await fs.access(task.execution.args[3]);f.document.save=async()=>false;
+ await waitUntil(async()=>{try{return await f.runner.start()===false;}catch{return false;}});assert.equal(dispatches,1);assert.match(messages.join('\n'),/not started/i);await fs.access(task.execution.args[3]);
+}));
+for(const invalid of ['foreign-request','wrong-reason','restarted'])test('TypeScript keeps an unresolved task when refusal proof is '+invalid, () => lifecycle(async f => {
+ let task,dispatches=0;f.api.commands={async executeCommand(_name,id){return invalid==='foreign-request'?{request:'foreign',status:'not-started',reason:'invalid-execution'}:invalid==='wrong-reason'?{request:id,status:'not-started',reason:'busy'}:{request:id,status:'unknown'};}};
+ f.api.tasks.executeTask=async value=>{task=value;dispatches++;throw Error('original task receipt lost');};await assert.rejects(f.runner.start(),/receipt lost/);await new Promise(resolve=>setImmediate(resolve));
+ await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);await fs.access(task.execution.args[3]);
+}));
 test('a lost compile receipt exposes the original request ID without retrying', () => lifecycle(async f => {
  const messages=[],lost=Error('original receipt lost');let task,dispatches=0;f.api.window.showWarningMessage=value=>{messages.push(value);};
  f.api.tasks.executeTask=async value=>{dispatches++;task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);

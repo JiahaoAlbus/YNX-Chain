@@ -144,6 +144,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
         let proof;try { proof=await api.commands.executeCommand('ynx.internal.tsTaskWitness',job.token); }
         catch(error) { if(!Object.hasOwn(job,'proofError'))job.proofError=error;continue; }
         if(job!==unresolved || job.unresolvedPhase!=='compile') return;
+        if(proof?.request===job.token && proof.status==='not-started' && proof.reason==='invalid-execution') {
+          // Only the original server's explicit pre-dispatch refusal proves
+          // this operation did not start. Its output is still retained.
+          job.provenNotStarted=true;unresolved=undefined;
+          try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript task was not started. Output was retained for review: ${job.output}`)).catch(()=>{}); } catch {}
+          releaseListeners();return;
+        }
         if(proof?.request===job.token && proof.status==='ended' && Number.isSafeInteger(proof.taskId) && proof.taskId>=0) {
           // The original backend proved termination, but its output directory
           // still has no identity-bound retirement operation. Retain it.
@@ -453,7 +460,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       trackingOpens = false;
       try { openedListener?.dispose(); } catch (_) {}
       try {
-        if (job && job !== unresolved && (!sessions.has(job.token) || job.ended) && !job.execution) await remove(job);
+        if (job && !job.provenNotStarted && job !== unresolved && (!sessions.has(job.token) || job.ended) && !job.execution) await remove(job);
       } catch (cleanupError) {
         if (failure) failure.cleanupError = cleanupError;
         else throw cleanupError;

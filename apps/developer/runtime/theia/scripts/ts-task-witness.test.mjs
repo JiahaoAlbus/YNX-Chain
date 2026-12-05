@@ -16,7 +16,7 @@ test('TypeScript task dispatch rejects environment and platform overrides before
  const proto=Object.create(TaskServerImpl.prototype);install(proto,witness);const server=Object.create(proto);let launches=0;
  server.runnerRegistry={getRunner(){launches++;throw Error('unexpected runner');}};
  const overrides=[{options:{env:{YNX_WORKSPACE_MODE:'hosted'}}},{options:{env:'invalid'}},{options:{env:Object.create({NODE_OPTIONS:'invalid'})}},{osx:{options:{env:{YNX_WORKSPACE_MODE:'hosted'}}}},{windows:{command:'other'}},{linux:{command:'other'}},{executionType:'shell'}];
- for(const extra of overrides){const request=randomUUID();await assert.rejects(server.run({...config(request),...extra}),/environment|execution/i);assert.equal(witness.query(request).status,'unknown');assert.equal(launches,0);}
+ for(const extra of overrides){const request=randomUUID();await assert.rejects(server.run({...config(request),...extra}),/environment|execution/i);assert.deepEqual(witness.query(request),{request,status:'not-started',reason:'invalid-execution'});await assert.rejects(server.run(config(request)),/identity is unavailable/);assert.equal(launches,0);assert.equal(createTsTaskWitness(env).query(request).status,'unknown');}
  const admitted=witness.admit({...config(randomUUID()),executionType:'process',options:{cwd:root,env:{}}});assert.equal(admitted.options.cwd,root);
 });
 test('backend witness records only the original task object and terminal event',async()=>{

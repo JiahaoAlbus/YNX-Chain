@@ -32,8 +32,12 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     const request=config?.[requestKey];
     if(typeof root!=='string' || scope!==root || config?._source!=='YNX' || !uuid(request) || Object.hasOwn(config,markerKey) || entries.has(request) || entries.size>=8192)
       throw Error(`Original ${label} task identity is unavailable.`);
-    if(type==='ynx-typescript' && !validTsExecutionOptions(config))
+    if(type==='ynx-typescript' && !validTsExecutionOptions(config)) {
+      // This exact request was refused synchronously before calling the
+      // original task server. A restart loses this proof and returns unknown.
+      entries.set(request,{state:'not-started',reason:'invalid-execution'});
       throw Error('Original TypeScript task execution environment is unavailable.');
+    }
     // Reservation is synchronous and precedes the original server dispatch.
     // A pending reservation remains busy until the exact owned task exits.
     if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running' || entry.state==='ended' && entry.managerBound && (!entry.runSettled || !sameProcess(entry,entry.task)))) {
