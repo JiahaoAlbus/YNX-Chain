@@ -262,8 +262,9 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
           String(nls.locale || '').startsWith('zh') ? '测试发现未完成，请检查测试提供器后重试。' : 'Test discovery did not complete. Check the test provider and try again.');
       });
       require('./task-terminal-attachment').setMessageLocale(() => nls.locale);
-      require('./task-terminal-attachment').setNotification(() => context.container.get(MessageService).error(
-        String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.'));
+      require('./task-terminal-attachment').setNotification(reason => context.container.get(MessageService).error(
+        reason === 'input' ? (String(nls.locale || '').startsWith('zh') ? '终端输入未确认，请检查原终端状态后再重试。' : 'Terminal input was not confirmed. Check the original terminal before retrying.') :
+          (String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.'));
     },
     onStop() { require('./test-profile-selection').setNotification(); require('./test-refresh-lifecycle').setNotification(); },
   })).inSingletonScope();

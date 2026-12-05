@@ -111,22 +111,31 @@ function installOn(prototype, timeoutMs = 10000) {
   const start = prototype.start;
   const pendingStarts = new WeakMap();
   const failedConnections = new WeakSet(), notifiedConnections = new WeakSet();
-  const reportFailure = pending => {
+  const missingInputNotifications = new WeakSet();
+  const reportFailure = (pending, reason) => {
     if (pending && notifiedConnections.has(pending)) return;
     if (pending) notifiedConnections.add(pending);
-    try { void Promise.resolve(notify()).catch(() => {}); } catch (_) {}
+    try { void Promise.resolve(notify(reason)).catch(() => {}); } catch (_) {}
+  };
+  const reportInputFailure = (widget, pending) => {
+    if (widget.isDisposed) return;
+    if (pending) { reportFailure(pending, 'input'); return; }
+    if (!missingInputNotifications.has(widget)) { missingInputNotifications.add(widget); reportFailure(undefined, 'input'); }
   };
   const sendText = prototype.sendText;
   if (typeof sendText === 'function') { prototype.sendText = function (text) {
     if (this.options?.isPseudoTerminal) return sendText.call(this, text);
     const pending = this.waitForConnection, widget = this;
-    if (blockedInput.has(widget)) { reportFailure(pending); return; }
+    if (blockedInput.has(widget)) { reportInputFailure(widget, pending); return; }
     const sequence = (lastInput.get(widget)?.sequence || 0) + 1;
     const ticket = activeInput.get(widget);
     if (!pending?.promise) {
       const outcome = Promise.reject(Error('Terminal input connection is unavailable.'));
-      lastInput.set(widget, { sequence, outcome }); void outcome.catch(() => {}); return;
+      lastInput.set(widget, { sequence, outcome }); void outcome.catch(() => {});
+      reportInputFailure(widget, undefined);
+      return;
     }
+    missingInputNotifications.delete(widget);
     // Keep the framework's void interface and exact single write, while
     // retaining the identity of the connection for which text was queued.
     const outcome = pending.promise.then(async connection => {
@@ -152,7 +161,7 @@ function installOn(prototype, timeoutMs = 10000) {
       }
     }).catch(error => {
       if (pending) failedConnections.add(pending);
-      if (!widget.isDisposed && widget.waitForConnection === pending) reportFailure(pending);
+      if (!widget.isDisposed && widget.waitForConnection === pending) reportFailure(pending, 'input');
       throw error;
     });
     lastInput.set(widget, { sequence, outcome }); void outcome.catch(() => {});

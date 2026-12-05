@@ -465,3 +465,32 @@ test('terminal connection failure keeps first cause and both cleanup failures',a
  const widget=new Widget();Object.assign(widget,{options:{},kind:'user',createTerminal:async()=>17,resizeTerminalProcess(){},connectTerminalProcess(){this.waitForConnection=new Deferred();},shellTerminalServer:{async close(){calls.push('close');throw closeError;},async onAttachAttempted(){calls.push('release');throw releaseError;}},onDidOpenEmitter:{fire(){}},onDidOpenFailureEmitter:{fire(){}}});Object.defineProperty(widget,'terminalId',{get(){return this._terminalId;}});
  await assert.rejects(widget.start(),error=>{assert.ok(error instanceof AggregateError);assert.match(error.errors[0].message,/timed out/);assert.equal(error.errors[1],closeError);assert.equal(error.errors[2],releaseError);assert.equal(error.cause,error.errors[0]);return true;});assert.deepEqual(calls,['close','release']);
 });
+
+test('terminal commands without an input connection notify without replaying text', async () => {
+ const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),notices=[],sent=[];setNotification(reason=>notices.push(reason));
+ try {
+  widget.sendText('first');widget.sendText('second');await flush();assert.deepEqual(notices,['input']);assert.deepEqual(sent,[]);
+  widget.waitForConnection=new Deferred();widget.sendText('third');widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});await flush();
+  assert.deepEqual(sent,['third']);widget.waitForConnection=undefined;widget.sendText('fourth');await flush();
+  assert.deepEqual(notices,['input','input']);assert.deepEqual(sent,['third']);
+ } finally {setNotification(()=>{});}
+});
+
+test('failed input channels report input uncertainty once and ignore disposed terminals', async () => {
+ const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),notices=[];setNotification(reason=>notices.push(reason));
+ try {
+  widget.waitForConnection=new Deferred();widget.sendText('first');widget.sendText('second');widget.waitForConnection.reject(Error('connection lost'));await flush();
+  assert.deepEqual(notices,['input']);const closed=textFixture();closed.isDisposed=true;closed.sendText('discarded');await flush();assert.deepEqual(notices,['input']);
+ } finally {setNotification(()=>{});}
+});
+
+test('an unavailable input notice cannot throw or hold a later connection', async () => {
+ const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment'),{Deferred}=require('@theia/core/lib/common/promise-util');
+ const widget=textFixture(),sent=[];setNotification(()=>Promise.reject(Error('notice unavailable')));
+ try {
+  assert.doesNotThrow(()=>widget.sendText('not sent'));await flush();widget.waitForConnection=new Deferred();widget.sendText('new input');
+  widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});await flush();assert.deepEqual(sent,['new input']);
+ } finally {setNotification(()=>{});}
+});
