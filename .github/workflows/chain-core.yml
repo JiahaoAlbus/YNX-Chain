@@ -190,7 +190,7 @@ jobs:
           # this is not a complete-client or network test.
           go_root="$(go env GOROOT)"
           test_dir="$(mktemp -d "$RUNNER_TEMP/paced-dispatch.XXXXXX")"
-          for file in paced.go paced_offer_waiter.go paced_offer_waiter_test.go paced_offer_walltime_test.go submit_dispatch_pacer.go paced_dispatch_test.go paced_capacity_test.go paced_backlog_test.go; do
+          for file in paced.go paced_offer_waiter.go paced_offer_waiter_test.go paced_offer_walltime_test.go paced_job_index_test.go submit_dispatch_pacer.go paced_dispatch_test.go paced_capacity_test.go paced_backlog_test.go; do
             cp "cmd/ynx-consensus-perf-client/$file" "$test_dir/$file"
             cmp "cmd/ynx-consensus-perf-client/$file" "$test_dir/$file"
           done
@@ -199,7 +199,7 @@ jobs:
           for mode in 0 1 2; do
             events="$RUNNER_TEMP/paced-dispatch-worker-$mode.jsonl"
             test_rc=0
-            (cd "$test_dir" && env GO111MODULE=off GOTOOLCHAIN=local GOENV=off GOFLAGS= GOPROXY=off GOSUMDB=off GODEBUG="asynctimerchan=$mode" "$go_root/bin/go" test -p 1 -count=1 -timeout=20s -json paced.go paced_offer_waiter.go paced_offer_waiter_test.go paced_offer_walltime_test.go submit_dispatch_pacer.go paced_dispatch_test.go paced_capacity_test.go paced_backlog_test.go types_fixture_test.go) > "$events" || test_rc=$?
+            (cd "$test_dir" && env GO111MODULE=off GOTOOLCHAIN=local GOENV=off GOFLAGS= GOPROXY=off GOSUMDB=off GODEBUG="asynctimerchan=$mode" "$go_root/bin/go" test -p 1 -count=1 -timeout=20s -json paced.go paced_offer_waiter.go paced_offer_waiter_test.go paced_offer_walltime_test.go paced_job_index_test.go submit_dispatch_pacer.go paced_dispatch_test.go paced_capacity_test.go paced_backlog_test.go types_fixture_test.go) > "$events" || test_rc=$?
             cat "$events"
             if [ "$test_rc" -ne 0 ]; then exit "$test_rc"; fi
             python3 - "$events" <<'PY'
@@ -221,8 +221,10 @@ jobs:
               'TestPacedObservationQueueCapacityAndDrain',
               'TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit',
               'TestPacedOfferWallTimesRemainDistinctAcrossChunks',
+              'TestPacedJobOfferSnapshotAndUniqueIndices',
           }
           expected |= {f'TestPacedOfferWallTimesRemainDistinctAcrossChunks/{n}' for n in (0, 1, 8, 9, 16, 17, 40)}
+          expected |= {f'TestPacedJobOfferSnapshotAndUniqueIndices/workers-{w}/offered-{n}' for w in (1, 4) for n in (0, 1, 7, 8, 9, 128, 2048)}
           if any(event.get('Action') in ('fail', 'skip', 'build-fail') or event.get('Package', 'command-line-arguments') != 'command-line-arguments' for event in events):
               raise SystemExit('unexpected package or failed/skipped event')
           lifecycle = [(i, event['Action']) for i, event in enumerate(events) if not event.get('Test') and event['Action'] in ('start', 'pass')]
@@ -291,7 +293,7 @@ jobs:
             events="$RUNNER_TEMP/paced-offer-waiter-$mode.jsonl"
             test_status=0
             GODEBUG="asynctimerchan=$mode" go test -p 1 ./cmd/ynx-consensus-perf-client \
-              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder|RejectsElapsedDeadline)|TestPacedOfferContextSamplesAfterDeadlineRead|TestPacedOfferWallTimesRemainDistinctAcrossChunks|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestDispatchUnstartedSummaryPreservesPlanAndOriginalError|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved|TestPacedDispatchReusesPermitClockAcrossRounds|TestDecodeTransactionsCanonicalAndErrorOrder)$' \
+              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder|RejectsElapsedDeadline)|TestPacedOfferContextSamplesAfterDeadlineRead|TestPacedOfferWallTimesRemainDistinctAcrossChunks|TestPacedJobOfferSnapshotAndUniqueIndices|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestDispatchUnstartedSummaryPreservesPlanAndOriginalError|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved|TestPacedDispatchReusesPermitClockAcrossRounds|TestDecodeTransactionsCanonicalAndErrorOrder)$' \
               -count=1 -timeout=20s -json > "$events" || test_status=$?
             display_status=0
             cat "$events" || display_status=$?
@@ -309,6 +311,7 @@ jobs:
               'TestPacedOfferWaiterRejectsElapsedDeadline',
               'TestPacedOfferContextSamplesAfterDeadlineRead',
               'TestPacedOfferWallTimesRemainDistinctAcrossChunks',
+              'TestPacedJobOfferSnapshotAndUniqueIndices',
               'TestPacedSubmissionProceedsWhileConfirmationIsBlocked',
               'TestPacedDeadlineDoesNotSubmitUnOfferedWork',
               'TestPacedUnknownSubmissionIsNotObservedOrRetried',
@@ -323,6 +326,7 @@ jobs:
               'TestDecodeTransactionsCanonicalAndErrorOrder',
           }
           expected |= {f'TestPacedOfferWallTimesRemainDistinctAcrossChunks/{n}' for n in (0, 1, 8, 9, 16, 17, 40)}
+          expected |= {f'TestPacedJobOfferSnapshotAndUniqueIndices/workers-{w}/offered-{n}' for w in (1, 4) for n in (0, 1, 7, 8, 9, 128, 2048)}
           package = 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client'
           with open(sys.argv[1], 'rb') as source:
               raw = source.read(8 * 1024 * 1024 + 1)

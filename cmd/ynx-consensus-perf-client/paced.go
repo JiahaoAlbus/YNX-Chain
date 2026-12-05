@@ -62,11 +62,7 @@ func runPacedWorkers(ctx context.Context, o options, started time.Time, results 
 }
 
 func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, results []transactionResult, pacer *submitDispatchPacer, submit func(int) (time.Time, bool), workerLoop func(int, <-chan acceptedObservation, func(int))) pacedStatistics {
-	type job struct {
-		index   int
-		offered time.Time
-	}
-	jobs := make(chan job, len(results))
+	jobs := make(chan int, len(results))
 	accepted := make([]chan acceptedObservation, o.observers)
 	var pendingSubmit, peakSubmit, pendingObserve, peakObserve atomic.Int64
 	var submitters, observers sync.WaitGroup
@@ -87,7 +83,10 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 		submitters.Add(1)
 		go func() {
 			defer submitters.Done()
-			for job := range jobs {
+			for index := range jobs {
+				// Receiving index observes the producer's preceding timestamp write.
+				// Capture before submit, which may update the same result.
+				offered := results[index].offerMonotonic
 				if pacer != nil {
 					if _, ok := pacer.acquire(ctx); !ok {
 						pendingSubmit.Add(-1)
@@ -95,14 +94,14 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 					}
 				}
 				pendingSubmit.Add(-1)
-				start, ok := submit(job.index)
+				start, ok := submit(index)
 				if !start.IsZero() {
-					delay := start.Sub(job.offered).Seconds() * 1000
-					results[job.index].QueueDelayMs = &delay
+					delay := start.Sub(offered).Seconds() * 1000
+					results[index].QueueDelayMs = &delay
 				}
 				if ok {
 					atomicMaximum(&peakObserve, pendingObserve.Add(1))
-					accepted[job.index%o.observers] <- acceptedObservation{job.index, start}
+					accepted[index%o.observers] <- acceptedObservation{index, start}
 				}
 			}
 		}()
@@ -133,7 +132,7 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 		wall.offered, wall.scheduled = offered.UTC(), scheduled.UTC()
 		results[index].OfferedAt, results[index].ScheduledAt = &wall.offered, &wall.scheduled
 		atomicMaximum(&peakSubmit, pendingSubmit.Add(1))
-		jobs <- job{index, offered}
+		jobs <- index
 	}
 	close(jobs)
 	submitters.Wait()
