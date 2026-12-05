@@ -57,15 +57,27 @@ function install(prototype, CancellationTokenSource) {
     try {
       progress = await this.progressService.showProgress({ text: `search: ${searchTerm}`, options: { location: 'search' } });
       if (!current()) { cancelProgress(); return; }
-      const { numberOfResults, matches } = this.searchInOpenEditors(searchTerm, options);
+      const open = this.searchInOpenEditors(searchTerm, options);
       if (!current()) return;
+      const limited = Number.isSafeInteger(options.maxResults) && options.maxResults > 0;
+      let remaining = limited ? options.maxResults : undefined;
+      const matches = limited ? [] : open.matches;
+      if (limited) for (const match of open.matches) {
+        if (!Array.isArray(match.matches)) throw Error('The open-editor search result is invalid.');
+        if (!remaining) break;
+        const selected = match.matches.slice(0, remaining); remaining -= selected.length;
+        if (selected.length) matches.push({ ...match, matches: selected });
+      }
       this.forceVisibleRootNode = matches.some(match => match.root === this.defaultRootName) && this.workspaceService.opened;
       for (const match of matches) { if (!current()) return; this.appendToResultTree(match); }
       if (!current()) return;
+      // A zero remainder is not a backend limit: ripgrep treats it as
+      // unlimited. Finish with the retained editor matches instead.
+      if (limited && remaining === 0) { finish(); return; }
       this.editorManager.all.forEach(editor => {
         const path = editor.editor.uri.path.toString(); options.exclude = options.exclude ? options.exclude.concat(path) : [path];
       });
-      if (options.maxResults) options.maxResults -= numberOfResults;
+      if (limited) options.maxResults = remaining;
       if (!current()) return;
       searchId = await this.searchService.search(searchTerm, {
         onResult,

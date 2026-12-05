@@ -60,6 +60,36 @@ test('a search superseded while publishing editor matches never starts its backe
   await f.widget.search('old',{});await next;assert.deepEqual(f.requests,['new']);assert.deepEqual([...f.widget.resultTree.keys()],['new']);f.callbacks.get(1).onDone(1);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('open editor matches at the search limit finish without an unlimited backend request',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-limit-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  f.widget.searchInOpenEditors=()=>({numberOfResults:1,matches:[{root:'project',key:'editor',matches:[{line:1}]}]});
+  await f.widget.search('needle',{maxResults:1});assert.deepEqual([...f.widget.resultTree.keys()],['editor']);assert.deepEqual(f.requests,[]);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('open editor matches share one result limit across documents',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-limit-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  const rows=[{root:'project',key:'a',matches:[{line:1},{line:2}]},{root:'project',key:'b',matches:[{line:3},{line:4}]}];f.widget.searchInOpenEditors=()=>({numberOfResults:4,matches:rows});
+  await f.widget.search('needle',{maxResults:3});assert.deepEqual([...f.widget.resultTree.keys()],['a','b']);assert.equal(f.widget.resultTree.get('b').matches.length,1);assert.equal(rows[1].matches.length,2);assert.deepEqual(f.requests,[]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('the actual Theia open-editor collector cannot exceed the global result limit',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-limit-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  const collector=source.slice(source.indexOf('    searchInOpenEditors(searchTerm, searchOptions) {'),source.indexOf('    /**\n     * Perform a search in the target editor.',source.indexOf('    searchInOpenEditors(searchTerm, searchOptions) {'))).trim();
+  f.widget.searchInOpenEditors=vm.runInNewContext(`({${collector}})`).searchInOpenEditors;
+  f.widget.editorManager.all=[{key:'first'},{key:'second'}];f.widget.searchInEditor=editor=>({root:'project',key:editor.key,matches:[{line:1},{line:2}]});
+  await f.widget.search('needle',{maxResults:3});assert.equal(f.widget.resultTree.get('first').matches.length,2);assert.equal(f.widget.resultTree.get('second').matches.length,1);assert.deepEqual(f.requests,[]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('remaining search capacity is passed to the original backend',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-limit-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  f.widget.searchInOpenEditors=()=>({numberOfResults:1,matches:[{root:'project',key:'editor',matches:[{line:1}]}]});let options;f.widget.searchService.search=async(_term,_callbacks,value)=>{options=value;return 12;};
+  await f.widget.search('needle',{maxResults:3});assert.equal(options.maxResults,2);f.widget.cancelIndicator.cancel();
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('the current search reports backend failure without exposing stale failures',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-error-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file),errors=[];f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.ynxSearchMessages={error:message=>errors.push(message)};
@@ -82,5 +112,9 @@ test('actual Theia search backend finds and locates a match in an isolated proje
   f.widget.progressService.showProgress=async()=>({cancel:done});f.widget.searchService=service;f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});f.widget.appendToResultTree=result=>results.push(result);
   await f.widget.search('needle',{matchCase:true});let timer;try{await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.equal(results.length,1);assert.equal(new URI(results[0].fileUri).path.toString(),file);assert.equal(results[0].matches[0].line,2);assert.equal(results[0].matches[0].character,1);assert.equal(f.widget.cancelIndicator,undefined);
+  const disk=join(dir,'other.txt');await writeFile(disk,'needle\nneedle\nneedle\nneedle\n');results.length=0;
+  f.widget.editorManager.all=[{editor:{uri:URI.fromFilePath(file)}}];f.widget.searchInOpenEditors=()=>({numberOfResults:1,matches:[{root:URI.fromFilePath(dir).toString(),fileUri:URI.fromFilePath(file).toString(),matches:[{line:2,character:1,length:6,lineText:'needle here'}]}]});
+  const next=new Promise(resolve=>{done=resolve;});await f.widget.search('needle',{matchCase:true,maxResults:3});let nextTimer;try{await Promise.race([next,new Promise((_,reject)=>{nextTimer=setTimeout(()=>reject(Error('limited search did not finish')),5000);})]);}finally{clearTimeout(nextTimer);}
+  assert.equal(results.reduce((count,result)=>count+result.matches.length,0),3);assert.equal(results.filter(result=>result.fileUri===URI.fromFilePath(file).toString()).length,1);assert.equal(results.filter(result=>result.fileUri===URI.fromFilePath(disk).toString()).length,1);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
