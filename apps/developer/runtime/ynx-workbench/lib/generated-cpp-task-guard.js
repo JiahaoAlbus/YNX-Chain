@@ -50,7 +50,15 @@ class GeneratedCppTaskGuard {
       }).catch(error => this.messages.error(String(error.message || error)));
       throw Error(message);
     }
-    if (!isBuild) resolved.args = undefined;
+    if (!isBuild) {
+      // Theia may continue a dependency graph when a refused build returns no
+      // task receipt. Never launch its old project-sibling executable.
+      const message = /^zh\b/i.test(this.locale || '')
+        ? '此旧版 C/C++ 运行任务无法确认构建产物，未启动程序。请使用“运行 C/C++ 文件”。'
+        : 'This legacy C/C++ run cannot confirm its build output. No program was started. Use Run C/C++ File.';
+      Promise.resolve(this.messages.error(message)).catch(() => {});
+      throw Error(message);
+    }
     return resolved;
   }
 }

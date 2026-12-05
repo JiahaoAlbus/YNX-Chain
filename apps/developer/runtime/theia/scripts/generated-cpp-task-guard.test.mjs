@@ -23,8 +23,8 @@ async function fixture(language='cpp') {
  const task=index=>configurations.getTransformedRawTask(state.raw[index],'file://'+root);
  await writeFile(root+'/hello','KEEP PREVIOUS OUTPUT');return{guard,resolver,state,root,task,messages,actions};
 }
-test('real process resolver admits generated C/C++ builds and run dependencies with framework metadata',async()=>{
- for(const language of ['c','cpp']){const f=await fixture(language);const build=await f.guard.resolveTask(f.task(0));assert.equal(build.args[6],f.state.source);assert.equal(build.args[8],f.root+'/hello');const run=await f.guard.resolveTask(f.task(1));assert.equal(run.command,f.root+'/hello');assert.equal(run.args,undefined);}
+test('real process resolver resolves generated C/C++ builds and refuses unsafe legacy run dependencies',async()=>{
+ for(const language of ['c','cpp']){const f=await fixture(language);const build=await f.guard.resolveTask(f.task(0));assert.equal(build.args[6],f.state.source);assert.equal(build.args[8],f.root+'/hello');await assert.rejects(f.guard.resolveTask(f.task(1)),/cannot confirm its build output/);assert.match(f.messages[0][0],/Run C\/C\+\+ File/);}
 });
 test('Python active file blocks both direct build and dependent run without touching same-basename output',async()=>{
  const f=await fixture();f.state.source=f.root+'/hello.py';
@@ -47,4 +47,16 @@ test('mature TaskService resolving a mismatched generated task never reaches run
  const method=vm.runInNewContext('({'+serviceCode.slice(start,end)+'})').doRunTask;
  const service={addRecentTasks(){},taskResolverRegistry:{getTaskResolver:async()=>undefined,getExecutionResolver:()=>f.guard},removeProblemMarkers:async()=>assert.fail('must stop before markers/run'),runResolvedTask:async()=>assert.fail('must not execute compiler'),logger:{error(){}}};
  assert.equal(await method.call(service,f.task(0)),undefined);assert.equal(await method.call(service,f.task(1)),undefined);
+});
+test('a refused legacy build cannot fall through the real dependency graph to a stale executable',async()=>{
+ const f=await fixture();const code=await readFile(require.resolve('@theia/task/lib/browser/task-service'),'utf8');
+ const start=code.indexOf('    async runTasksGraph(task, tasks, option) {'),end=code.indexOf('\n    /**',start);
+ const runGraph=vm.runInNewContext('({'+code.slice(start,end)+'})').runTasksGraph;
+ let executed=0;const tasks=[f.task(0),f.task(1)];
+ const service={runTasksGraph:runGraph,getDependentTask:label=>tasks.find(task=>task.label===label),getTaskCustomization:async()=>({}),resolveProblemMatchers:async()=>[],runTask:async task=>{
+  if(task.label===tasks[0].label)return undefined; // Backend rejected the build before dispatch.
+  try{await f.guard.resolveTask(task);executed++;}catch{}return undefined;
+ }};
+ await runGraph.call(service,tasks[1],tasks,{});
+ assert.equal(executed,0);assert.equal(await readFile(f.root+'/hello','utf8'),'KEEP PREVIOUS OUTPUT');
 });
