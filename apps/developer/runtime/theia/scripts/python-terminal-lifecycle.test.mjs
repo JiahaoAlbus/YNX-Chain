@@ -879,3 +879,19 @@ test('actual Python supervisor completion messages do not cause a second stop',a
   }finally{f.dispose();}
  }
 });
+test('a confirmed supervisor exit racing a Python stop is accepted as cleanup proof',async()=>{
+ const {finishPythonDebugAdapter}=await import('../../../desktop/local-debug-session.mjs');
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});let cleanups=0;
+ try{const run=await f.open();run.cancel();assert.equal(f.calls.filter(item=>item.id==='stop').length,1);
+  await finishPythonDebugAdapter(0,null,async()=>{cleanups++;},message=>run.socket.emit('data',JSON.stringify(message)+'\n'),()=>{run.socket.destroyed=true;run.socket.emit('close');});
+  await flushPythonCallbacks();assert.equal(cleanups,1);assert.equal(f.calls.filter(item=>item.id==='stop').length,1);assert.deepEqual(notices,[]);
+ }finally{f.dispose();}
+});
+test('a failed supervisor cleanup racing a Python stop remains unconfirmed',async()=>{
+ const {finishPythonDebugAdapter}=await import('../../../desktop/local-debug-session.mjs');
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});let cleanups=0;
+ try{const run=await f.open();run.cancel();
+  await finishPythonDebugAdapter(0,null,async()=>{cleanups++;throw Error('original cleanup failed');},message=>run.socket.emit('data',JSON.stringify(message)+'\n'),()=>{run.socket.destroyed=true;run.socket.emit('close');});
+  await flushPythonCallbacks();assert.equal(cleanups,1);assert.equal(f.calls.filter(item=>item.id==='stop').length,1);assert.equal(notices.length,1);assert.match(notices[0],/unconfirmed/i);
+ }finally{f.dispose();}
+});

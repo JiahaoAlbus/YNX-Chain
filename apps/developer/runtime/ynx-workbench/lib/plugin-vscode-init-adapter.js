@@ -134,7 +134,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
             for (let end; (end = remaining.indexOf('\n')) >= 0;) {
               const line = remaining.slice(0, end); remaining = remaining.slice(end + 1);
               let message; try { message = JSON.parse(line); } catch { return finish(Error('Invalid Python debug stop response')); }
-              if (message.kind === 'stop-result') return finish();
+              // Natural exit can win the race with the explicit stop reply.
+              // The supervisor publishes exit only after its cleanup succeeds.
+              if (message.kind === 'stop-result' || message.kind === 'exit') return finish();
               if (message.kind === 'error') return finish(Error('Python debug cleanup is unconfirmed'));
             }
           };
