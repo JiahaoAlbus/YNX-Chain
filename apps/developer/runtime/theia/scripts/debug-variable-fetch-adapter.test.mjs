@@ -244,3 +244,25 @@ test('the normal workbench frontend entry installs the debug variable edit adapt
  const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),first=variable.setValue('first'),second=variable.setValue('second');
  try{await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests,['first']);release();await Promise.all([first,second]);assert.deepEqual(requests,['first','second']);}finally{release?.();await Promise.allSettled([first,second]);}
 });
+test('a debug edit remains unknown if its frame changes away and back while the request is in flight',async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release,notifications=0;const listeners=new Set(),frame={id:1};
+ const session={currentFrame:frame,onDidChange(listener){listeners.add(listener);return{dispose(){listeners.delete(listener);}};},async sendRequest(_command,args){await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){notifications++;for(const listener of listeners)listener();}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),edit=variable.setValue('new'),result=edit.then(()=>undefined,error=>error);
+ await new Promise(resolve=>setImmediate(resolve));session.currentFrame={id:2};for(const listener of listeners)listener();session.currentFrame=frame;for(const listener of listeners)listener();release();
+ const error=await result;assert.ok(error instanceof Error);assert.match(error.message,/in flight/);assert.equal(variable.value,'old');assert.equal(notifications,0);assert.equal(listeners.size,0);
+});
+test('a variable edit dialog rejects an away-and-back context change before confirmation',async()=>{
+ let props,close,requests=0;const listeners=new Set(),frame={id:1};class Dialog{constructor(value){props=value;}async open(){await new Promise(resolve=>{close=resolve;});}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={currentFrame:frame,capabilities:{supportsSetVariable:true},onDidChange(listener){listeners.add(listener);return{dispose(){listeners.delete(listener);}};},async sendRequest(){requests++;return{body:{value:'new',variablesReference:0}};},fireDidChange(){}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),opening=variable.open();
+ try{await new Promise(resolve=>setImmediate(resolve));session.currentFrame={id:2};for(const listener of listeners)listener();session.currentFrame=frame;for(const listener of listeners)listener();const result=await props.validate('new','open');assert.equal(typeof result,'string');assert.match(result,/context changed/i);assert.equal(requests,0);}finally{close?.();await opening;}
+ assert.equal(listeners.size,0);
+});
+test('a failed variable dialog construction releases its original session listener',async()=>{
+ const failure=Error('dialog construction failed'),listeners=new Set();class Dialog{constructor(){throw failure;}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={capabilities:{supportsSetVariable:true},onDidChange(listener){listeners.add(listener);return{dispose(){listeners.delete(listener);}};}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ await assert.rejects(variable.open(),error=>error===failure);assert.equal(listeners.size,0);
+});

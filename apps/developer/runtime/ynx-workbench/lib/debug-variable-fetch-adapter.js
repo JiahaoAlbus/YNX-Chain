@@ -17,7 +17,7 @@ function fixVariableSet(prototype) {
   const original = prototype.setValue;
   if (typeof original !== 'function') throw Error('Review the retained debug variable edit contract.');
   prototype.setValue = function (value) {
-    const variable = this, session = this.session, parent = this.parent, reference = parent?.variablesReference, name = this.name, frame = session?.currentFrame;
+    const variable = this, session = this.session, parent = this.parent, reference = parent?.variablesReference, name = this.name, frame = session?.currentFrame, thread = session?.currentThread, debugState = session?.state;
     // DAP setVariable addresses a name in a parent reference within one
     // session. Refreshing the tree creates new objects for that same target.
     const shared = session && (typeof session === 'object' || typeof session === 'function') && Number.isSafeInteger(reference) && reference > 0 && typeof name === 'string';
@@ -38,13 +38,19 @@ function fixVariableSet(prototype) {
       return Promise.reject(Object.assign(Error('An earlier edit is pending; refresh the debug variable before retrying.'), { code: 'YNX_DEBUG_EDIT_PENDING' }));
     }
     const operation = state.tail.then(async () => {
-      const current = () => variable.session === session && variable.parent === parent && parent?.variablesReference === reference && variable.name === name && session?.currentFrame === frame;
+      const current = () => variable.session === session && variable.parent === parent && parent?.variablesReference === reference && variable.name === name && session?.currentFrame === frame && session?.currentThread === thread && session?.state === debugState;
       if (!current()) throw Object.assign(Error('The original debug variable changed before its edit was sent.'), { code: 'YNX_DEBUG_EDIT_CHANGED' });
       if (value === variable.value || !session) return;
+      let listener, contextChanged = false;
       try {
-        // Preserve Theia's setVariable contract while binding both the DAP
-        // request and its response to the session and frame captured above.
+        // A context may change away and back while a request is pending. The
+        // original session's change event makes that transition observable.
+        if (typeof session.onDidChange === 'function') listener = session.onDidChange(() => {
+          try { if (!current()) contextChanged = true; } catch { contextChanged = true; }
+        });
         const response = await session.sendRequest('setVariable', { variablesReference: reference, name, value });
+        if (contextChanged || !current()) throw Error('The original debug variable changed while its edit was in flight.');
+        listener?.dispose(); listener = undefined;
         if (!current()) throw Error('The original debug variable changed while its edit was in flight.');
         const body = response.body;
         variable._value = body.value; variable._type = body.type;
@@ -52,6 +58,7 @@ function fixVariableSet(prototype) {
         variable.namedVariables = body.namedVariables; variable.indexedVariables = body.indexedVariables;
         variable.elements = undefined; session.fireDidChange();
       } catch (error) { state.uncertain = true; throw error; }
+      finally { try { listener?.dispose(); } catch { /* Preserve the original outcome. */ } }
     });
     state.tail = operation;
     // Failed adapter writes may already have taken effect. Preserve the failed
@@ -76,35 +83,41 @@ function fixVariableDialog(prototype, { SingleTextInputDialog, nls, formatMessag
     throw Error('Review the retained debug variable dialog contract.');
   prototype.open = async function () {
     if (!this.supportSetVariable || this.readOnly) return;
-    const session = this.session, parent = this.parent, reference = parent?.variablesReference, name = this.name, frame = session?.currentFrame;
-    const current = () => this.session === session && this.parent === parent && parent?.variablesReference === reference && this.name === name && session?.currentFrame === frame;
-    const input = new SingleTextInputDialog({
-      title: nls.localize('theia/debug/debugVariableInput', 'Set {0} Value', this.name),
-      initialValue: this.value,
-      placeholder: nls.localizeByDefault('Value'),
-      validate: async (value, mode) => {
-        if (!value) return false;
-        if (mode !== 'open') return true;
-        if (!current()) return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
-        try {
-          // setValue verifies its original context before applying the DAP
-          // response. Its change notification may then refresh the frame.
-          await this.setValue(value);
-          return true;
-        }
-        catch (error) {
-          if (error?.code === 'YNX_DEBUG_EDIT_PENDING') return nls.localize('ynx/debug/editPending', 'An earlier edit is still pending. Wait, then refresh the variable before retrying.');
-          if (error?.code === 'YNX_DEBUG_EDIT_CHANGED') return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
-          let detail = '';
-          if (error?.body?.error?.showUser && typeof error.body.error.format === 'string') {
-            try { detail = String(formatMessage(error.body.error.format, error.body.error.variables)).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 512); } catch { /* Keep the original outcome unknown. */ }
+    const session = this.session, parent = this.parent, reference = parent?.variablesReference, name = this.name, frame = session?.currentFrame, thread = session?.currentThread, debugState = session?.state;
+    const current = () => this.session === session && this.parent === parent && parent?.variablesReference === reference && this.name === name && session?.currentFrame === frame && session?.currentThread === thread && session?.state === debugState;
+    let contextChanged = false;
+    const listener = typeof session?.onDidChange === 'function' ? session.onDidChange(() => {
+      try { if (!current()) contextChanged = true; } catch { contextChanged = true; }
+    }) : undefined;
+    try {
+      const input = new SingleTextInputDialog({
+        title: nls.localize('theia/debug/debugVariableInput', 'Set {0} Value', this.name),
+        initialValue: this.value,
+        placeholder: nls.localizeByDefault('Value'),
+        validate: async (value, mode) => {
+          if (!value) return false;
+          if (mode !== 'open') return true;
+          if (contextChanged || !current()) return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
+          try {
+            // setValue verifies its original context before applying the DAP
+            // response. Its change notification may then refresh the frame.
+            await this.setValue(value);
+            return true;
           }
-          const message = nls.localize('ynx/debug/editUnknown', 'The edit could not be confirmed and may have been applied. Review the original debug session; it was not retried.');
-          return detail ? detail + ' ' + message : message;
-        }
-      },
-    });
-    await input.open();
+          catch (error) {
+            if (error?.code === 'YNX_DEBUG_EDIT_PENDING') return nls.localize('ynx/debug/editPending', 'An earlier edit is still pending. Wait, then refresh the variable before retrying.');
+            if (error?.code === 'YNX_DEBUG_EDIT_CHANGED') return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
+            let detail = '';
+            if (error?.body?.error?.showUser && typeof error.body.error.format === 'string') {
+              try { detail = String(formatMessage(error.body.error.format, error.body.error.variables)).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 512); } catch { /* Keep the original outcome unknown. */ }
+            }
+            const message = nls.localize('ynx/debug/editUnknown', 'The edit could not be confirmed and may have been applied. Review the original debug session; it was not retried.');
+            return detail ? detail + ' ' + message : message;
+          }
+        },
+      });
+      await input.open();
+    } finally { listener?.dispose(); }
   };
   Object.defineProperty(prototype, dialogInstalled, { value: true });
 }
