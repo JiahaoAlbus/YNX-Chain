@@ -157,6 +157,18 @@ test('repeated return to the original project shares its pending workspace open'
  const first=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();const second=f.commands.executeCommand('ynx.workbench.returnToProject');await settle();
  assert.equal(opens,1);release();assert.deepEqual(await Promise.all([first,second]),['original receipt','original receipt']);
 });
+for(const mode of ['rejected receipt','synchronous throw'])test(`an unconfirmed return-to-project ${mode} cannot be dispatched twice`,async t=>{
+ const f=fixture(t);await f.contribution.onStart();let dispatches=0;const failure=Error('original result unavailable');
+ f.workspace.open=()=>{dispatches++;if(mode==='synchronous throw')throw failure;return Promise.reject(failure);};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),error=>error===failure);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(dispatches,1);assert.equal(f.contribution.returnOpenFailure,failure);
+});
+test('a return that changed the workspace before losing its receipt is not replayed',async t=>{
+ const f=fixture(t);await f.contribution.onStart();f.change([wrong]);await settle();let opens=0;
+ f.workspace.open=()=>{opens++;f.change([bound]);return Promise.reject(Error('receipt lost after workspace changed'));};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/receipt lost/);await settle();
+ assert.equal((await f.workspace.roots)[0].resource.toString(),bound.toString());await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(opens,1);
+});
 test('actual Theia void open remains unconfirmed and is never dispatched twice',async t=>{
  const source=readFileSync(require.resolve('@theia/workspace/lib/browser/workspace-service'),'utf8'),method=source.match(/\n    open\(uri, options\) \{[\s\S]*?\n    \}/)?.[0];assert.ok(method);
  const actualOpen=new Function(`return class WorkspaceService {${method}\n}`)().prototype.open;const f=fixture(t);await f.contribution.onStart();let release,opens=0,finished=false;const waiting=new Promise(resolve=>release=resolve);
@@ -370,10 +382,10 @@ test('a transient project mismatch prompt failure is retried without another wor
 test('a permanently unavailable project warning does not spin',async t=>{
  const f=fixture(t);await f.contribution.onStart();let calls=0;f.messages.warn=async()=>{calls++;throw Error('notification unavailable');};f.change([wrong]);await settle();await settle();assert.equal(calls,2);assert.equal(f.opened.length,0);
 });
-test('a failed return-to-project action is reported and the mismatch can be retried',async t=>{
+test('an unconfirmed return-to-project action is reported without repeating its original open',async t=>{
  const f=fixture(t);await f.contribution.onStart();let attempts=0;const errors=[];f.messages.error=message=>errors.push(message);f.workspace.open=async(uri,options)=>{if(++attempts===1)throw Error('open outcome unknown');f.opened.push({uri,options});};
  f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(attempts,1);assert.equal(errors.length,1);assert.match(errors[0],/confirm/i);assert.equal(f.opened.length,0);
- f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(attempts,2);assert.equal(f.opened.length,1);assert.equal(f.opened[0].uri.toString(),bound.toString());
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(attempts,1);assert.equal(f.opened.length,0);assert.equal(errors.length,2);assert.match(f.contribution.returnOpenFailure.message,/open outcome unknown/);
 });
 test('an obsolete failed return action does not clear a newer mismatch prompt',async t=>{
  const f=fixture(t);await f.contribution.onStart();let rejectOpen,chooseNew,calls=0;const errors=[];f.messages.error=message=>errors.push(message);f.workspace.open=()=>new Promise((_,reject)=>{rejectOpen=reject;});
