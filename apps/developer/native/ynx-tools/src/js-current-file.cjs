@@ -99,10 +99,11 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
         const saves = shared.unconfirmedSaves ||= new Map();
         for (const key of saveKeys) saves.set(key, originalSave);
       };
-      let saveReceipt;
+      let saveReceipt, saveTimer;
       try {
         saveReceipt = await waitForSignal(() => {
           validate(); originalSave.dispatched = true;
+          saveTimer = setTimeout(() => request.abort(Error('The original JavaScript save is unconfirmed. Review the file before running again.')), 60000); saveTimer.unref?.();
           const receipt = Promise.resolve(document.save());
           // Observe a late original boolean receipt, but never reissue the
           // save or resume the retired run on its behalf.
@@ -114,6 +115,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
           return receipt;
         }, request.signal);
       } catch (error) { retainSave(error); throw error; }
+      finally { clearTimeout(saveTimer); }
       if (saveReceipt === false) return false;
       if (saveReceipt !== true) {
         const failure = Error('The original JavaScript save is unconfirmed. Review the file before running again.');

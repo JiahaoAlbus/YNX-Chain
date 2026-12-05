@@ -31,6 +31,23 @@ test('saved editor changes reach a real Node process through the current-file ru
  f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
  assert.equal(await f.run(true),true);assert.equal(saves,1);assert.equal(output.trim(),'saved editor content');
 }));
+test('a stalled save releases the runner while retaining the original file as unconfirmed',t=>fixture(async f=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ try {
+  let enter,reply,saves=0,outcome;const entered=new Promise(resolve=>{enter=resolve;}),receipt=new Promise(resolve=>{reply=resolve;});
+  f.document.save=()=>{saves++;enter();return receipt;};
+  void f.run().then(value=>outcome={value},error=>outcome={error});await entered;
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));
+  assert.match(outcome?.error?.message||'',/save.*unconfirmed/i);
+  await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+  const other=join(f.root,'other.js');await writeFile(other,'console.log(1);\n');
+  f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:other},languageId:'javascript',save:async()=>true}};
+  assert.equal(await f.run(),true);assert.equal(f.calls.length,1);
+  reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,1);
+  f.vscode.window.activeTextEditor={document:f.document};f.document.save=async()=>{saves++;return true;};
+  assert.equal(await f.run(),true);assert.equal(saves,2);assert.equal(f.calls.length,2);
+ } finally {t.mock.timers.reset();}
+}));
 for(const receipt of [undefined,null,{},'saved',1])test(`an unconfirmed JavaScript save receipt cannot launch or be repeated: ${String(receipt)}`,()=>fixture(async f=>{
  let saves=0,launches=0;f.document.save=async()=>{saves++;return receipt;};f.vscode.debug.startDebugging=async()=>{launches++;return true;};
  await assert.rejects(f.run(),/save.*unconfirmed/i);await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(launches,0);
