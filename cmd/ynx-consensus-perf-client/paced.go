@@ -109,6 +109,12 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 	}
 	var offerWaiter pacedOfferWaiter
 	defer offerWaiter.close()
+	// Keep small, stable chunks so the two exported wall-clock pointers for
+	// each offered row share an allocation without allocating for every row
+	// when cancellation ends a plan early. The monotonic sample stays separate.
+	type offerWallTimes struct{ offered, scheduled time.Time }
+	const wallTimeChunkSize = 8
+	var wallTimes []offerWallTimes
 	for index := range results {
 		scheduled := started.Add(time.Duration(float64(index) * float64(time.Second) / o.offeredRate))
 		if !offerWaiter.wait(ctx, scheduled) {
@@ -116,8 +122,16 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 		}
 		offered := time.Now()
 		results[index].offerMonotonic = offered
-		at, due := offered.UTC(), scheduled.UTC()
-		results[index].OfferedAt, results[index].ScheduledAt = &at, &due
+		if index%wallTimeChunkSize == 0 {
+			remaining := len(results) - index
+			if remaining > wallTimeChunkSize {
+				remaining = wallTimeChunkSize
+			}
+			wallTimes = make([]offerWallTimes, remaining)
+		}
+		wall := &wallTimes[index%wallTimeChunkSize]
+		wall.offered, wall.scheduled = offered.UTC(), scheduled.UTC()
+		results[index].OfferedAt, results[index].ScheduledAt = &wall.offered, &wall.scheduled
 		atomicMaximum(&peakSubmit, pendingSubmit.Add(1))
 		jobs <- job{index, offered}
 	}
