@@ -147,6 +147,7 @@ test('actual test service sends each selected controller only its own tests', as
   first.testRunProfiles = [{ run: (_name, items) => calls.push(['first', items]) }];
   second.testRunProfiles = [{ run: (_name, items) => calls.push(['second', items]) }];
   const a = { id: 'a', controller: first }, b = { id: 'b', controller: second };
+  service.controllers.set(first.id, first); service.controllers.set(second.id, second);
   service.pickProfile = async profiles => profiles[0]; service.runTestsWithProfile([a, b]); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2); assert.deepEqual(Array.from(calls[0][1]), [a]); assert.deepEqual(Array.from(calls[1][1]), [b]);
 });
@@ -176,4 +177,21 @@ test('actual service and tree methods connect discovery, selected run and result
   states.set(item, { state: 3 }); stateChanged.fire([{ test: item, newState: { state: 3 } }]);
   const runs = await results.resolveChildren(results.ROOT), entries = await results.resolveChildren(runs[0]);
   assert.equal(runs.length, 1); assert.equal(entries.length, 1); assert.equal(entries[0].item, item); assert.equal(run.getTestState(item).state, 3);
+});
+
+test('a delayed test profile choice cannot run after its controller or profile is removed', async () => {
+  const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const start = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
+  const end = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', start) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.event = () => ({ dispose() {} }); } fire() {} }
+  const serviceContext = { exports: {}, common_1: { Emitter } };
+  vm.runInNewContext(serviceSource.slice(start, end), serviceContext);
+  require('../../ynx-workbench/lib/test-profile-selection').installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick profile');
+  const service = new serviceContext.exports.DefaultTestService(); let resolveChoice, runs = 0;
+  const profile = { run() { runs++; } }, controller = { id: 'python', testRunProfiles: [profile] }, item = { controller };
+  service.controllers.set(controller.id, controller); service.pickProfile = () => new Promise(resolve => { resolveChoice = resolve; });
+  service.runTestsWithProfile([item]); service.controllers.delete(controller.id); resolveChoice(profile); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runs, 0);
+  service.controllers.set(controller.id, controller); service.runTestsWithProfile([item]); controller.testRunProfiles = []; resolveChoice(profile); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runs, 0);
 });

@@ -12,7 +12,10 @@ function installOn(prototype, title) {
     }
     for (const [controller, tests] of grouped) {
       this.pickProfile(controller.testRunProfiles, title()).then(profile => {
-        if (profile) profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
+        // A picker may remain open while an extension is removed or replaced.
+        // Its old profile must not dispatch into a different controller.
+        if (profile && this.getControllers().includes(controller) && controller.testRunProfiles.includes(profile))
+          profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
       });
     }
   };
