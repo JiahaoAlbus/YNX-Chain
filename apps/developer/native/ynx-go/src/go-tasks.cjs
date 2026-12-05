@@ -3,12 +3,34 @@ const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=requ
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const {listGoEmbedInputs,couldMatchGoEmbed}=require('./go-embed-inputs.cjs');
-const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap(),pendingEmbedQueries=new WeakMap();
+const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap(),pendingEmbedQueries=new WeakMap(),unconfirmedSaves=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
  const mayReuseSavedTarget=document=>!document || ['markdown','plaintext','json','jsonc','yaml','go.mod','go.sum'].includes(document.languageId);
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
+ async function saveOriginal(document,file,operation,validate=()=>{}) {
+  const signal=operation.cancelController.signal,owner=api.workspace,keys=[JSON.stringify(['path',path.resolve(file)])];
+  try {
+   const identity=await waitForSignal(async()=>{const canonical=await fs.realpath(file),stat=await fs.stat(canonical,{bigint:true});return {canonical,dev:String(stat.dev),ino:String(stat.ino)};},signal);
+   keys.push(JSON.stringify(['path',identity.canonical]),JSON.stringify(['inode',identity.dev,identity.ino]));
+  } catch(error) {if(error?.code!=='ENOENT')throw error;}
+  signal.throwIfAborted();
+  let saves=unconfirmedSaves.get(owner);if(!saves){saves=new Map();unconfirmedSaves.set(owner,saves);}
+  const assertNoPrevious=()=>{const previous=keys.map(key=>saves.get(key)).find(Boolean);if(previous)throw Error(t('The original Go save is unconfirmed. Review the file before running again.'),{cause:previous.error});};
+  assertNoPrevious();
+  return waitForSignal(()=>{
+   operation.assertCurrent();validate();signal.throwIfAborted();assertNoPrevious();
+   const record={};for(const key of keys)saves.set(key,record);
+   let receipt;
+   try {receipt=Promise.resolve(document.save());} catch(error){record.error=error;throw error;}
+   void receipt.then(value=>{
+    if(typeof value!=='boolean')return;
+    for(const key of keys)if(saves.get(key)===record)saves.delete(key);
+   },error=>{record.error=error;});
+   return receipt;
+  },signal);
+ }
  const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),menuControllers=new Map();
  async function discoverEmbedInputs(command,cwd,env,root,includeTests,signal) {
   signal.throwIfAborted();const owner=api.commands;
@@ -401,10 +423,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
      catch(error){if(error.code!=='ENOENT')throw error;}
     }
     const savingPath=document.uri.fsPath;let saved;
-    try {saved=await waitForSignal(()=>document.save(),operation.cancelController.signal);}
+    try {saved=await saveOriginal(document,savingPath,operation,()=>{if(document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));});}
     catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
     if(operation.cancelled)return {cancelled:true};await operation.verify();
-    if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));
+    if(saved!==true || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));
     operation.savedSources.push({document,path:savingPath,version:document.version});
     // Capture after save so the editor's legitimate atomic replacement is
     // accepted, then reject any later disk or editor change before dispatch.
@@ -505,13 +527,12 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(await embeddedIdentity(file,input)!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
     if(!operation.savedSources.some(saved=>saved.document===document)) {
      const observed=await verifyEmbedEditors();
-     const saved=await waitForSignal(()=>{
+     const saved=await saveOriginal(document,file,operation,()=>{
       const current=api.workspace.textDocuments||[];
       if(!sameDocuments(observed,current) || !current.includes(document) || document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==file)
        throw Error(t('Go embedded resource changed. Review it and run again.'));
-      return document.save();
-     },operation.cancelController.signal);
-     if(!saved || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
+     });
+     if(saved!==true || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
      operation.savedSources.push({document,path:file,version:document.version});
     }
     const identity=await embeddedIdentity(file,input);

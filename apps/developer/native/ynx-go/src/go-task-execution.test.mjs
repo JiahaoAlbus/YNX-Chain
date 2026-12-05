@@ -1221,6 +1221,79 @@ test('save cancellation settles without its late reply launching a task and retr
   f.document.save=async()=>true;await f.workflow.run();assert.deepEqual(f.executions,['build','run']);
  }finally{await f.close();}
 });
+test('a cancelled Go source save is not repeated before its original receipt',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  let reply,saves=0;f.document.isDirty=false;f.api.workspace.textDocuments=[f.document];
+  f.document.save=()=>{saves++;return saves===1?new Promise(resolve=>{reply=resolve;}):Promise.resolve(true);};
+  const first=f.workflow.test();while(!reply)await new Promise(resolve=>setImmediate(resolve));
+  f.workflow.cancel();assert.equal((await first).cancelled,true);
+  await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+  reply(true);await new Promise(resolve=>setImmediate(resolve));await f.workflow.test();
+  assert.equal(saves,2);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('an unconfirmed Go save survives workflow recreation and a hard-link alias',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  const {link}=await import('node:fs/promises'),alias=join(f.environment.YNX_LOCAL_WORKSPACE,'alias.go');await link(f.document.uri.fsPath,alias);
+  let reply,saves=0;f.api.workspace.textDocuments=[f.document];f.document.save=()=>{saves++;return new Promise(resolve=>{reply=resolve;});};
+  const first=f.workflow.test();while(!reply)await new Promise(resolve=>setImmediate(resolve));f.workflow.cancel();assert.equal((await first).cancelled,true);
+  f.workflow.dispose();f.open();const other={...f.document,uri:{scheme:'file',fsPath:alias},save:async()=>{saves++;return true;}};
+  f.api.workspace.textDocuments=[other];f.switchEditor(other);
+  await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+  reply(true);await new Promise(resolve=>setImmediate(resolve));await f.workflow.test();assert.equal(saves,2);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('concurrent Go workflows dispatch at most one save for the same file',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  const firstWorkflow=f.workflow;f.open();const secondWorkflow=f.workflow,replies=[];f.api.workspace.textDocuments=[f.document];
+  f.document.save=()=>new Promise(resolve=>replies.push(resolve));
+  const first=firstWorkflow.test().then(value=>({value}),error=>({error}));
+  const second=secondWorkflow.test().then(value=>({value}),error=>({error}));
+  while(!replies.length)await new Promise(resolve=>setImmediate(resolve));
+  for(let index=0;index<30;index++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(replies.length,1);assert.deepEqual(f.executions,[]);
+  if(firstWorkflow.status().running)firstWorkflow.cancel();if(secondWorkflow.status().running)secondWorkflow.cancel();
+  const outcomes=await Promise.all([first,second]);assert.equal(outcomes.filter(outcome=>/save.*unconfirmed/i.test(outcome.error?.message||'')).length,1);
+  replies[0](true);await new Promise(resolve=>setImmediate(resolve));firstWorkflow.dispose();
+ }finally{await f.close();}
+});
+test('a real Theia document save remains owned after Go cancellation',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));
+  const {DocumentDataExt}=runtime('@theia/plugin-ext/lib/plugin/document-data'),{URI}=runtime('@theia/core/shared/vscode-uri');
+  let reply,saves=0;const proxy={$trySaveDocument:()=>{saves++;return saves===1?new Promise(resolve=>{reply=resolve;}):Promise.resolve(true);}};
+  const document=new DocumentDataExt(proxy,URI.file(f.document.uri.fsPath),['package main; func main() {}'],'\n','go',1,false,'utf8').document;
+  f.api.workspace.textDocuments=[document];f.switchEditor(document);
+  const first=f.workflow.test();while(!reply)await new Promise(resolve=>setImmediate(resolve));f.workflow.cancel();assert.equal((await first).cancelled,true);
+  await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+  reply(true);await new Promise(resolve=>setImmediate(resolve));await f.workflow.test();assert.equal(saves,2);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('a cancelled embedded-resource save is not repeated before its original receipt',{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let reply,saves=0;
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,save:()=>{saves++;return saves===1?new Promise(resolve=>{reply=resolve;}):Promise.resolve(true);}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];
+  const first=f.workflow.test();while(!reply)await new Promise(resolve=>setImmediate(resolve));f.workflow.cancel();assert.equal((await first).cancelled,true);
+  await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+  document.isDirty=false;reply(true);await new Promise(resolve=>setImmediate(resolve));await f.workflow.test();
+  assert.equal(saves,2);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+for(const receipt of [undefined,null,{},'saved',1])test(`a malformed Go save receipt remains unconfirmed: ${String(receipt)}`,{timeout:2000},async()=>{
+ const f=await requestFixture();try{
+  let saves=0;f.api.workspace.textDocuments=[f.document];f.document.save=async()=>{saves++;return receipt;};
+  await assert.rejects(f.workflow.test(),/Save the Go sources/);await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);
+  assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a rejected Go save is not automatically repeated',{timeout:2000},async()=>{
+ const f=await requestFixture(),failure=Error('save reply lost');try{
+  let saves=0;f.api.workspace.textDocuments=[f.document];f.document.save=async()=>{saves++;throw failure;};
+  await assert.rejects(f.workflow.test(),error=>error===failure);await assert.rejects(f.workflow.test(),/save.*unconfirmed/i);
+  assert.equal(saves,1);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('all project Go files cross save while foreign and non-Go documents stay untouched',{timeout:2000},async()=>{
  const f=await requestFixture();try{let currentSaves=0,otherSaves=0,foreignSaves=0;f.document.save=async()=>{currentSaves++;return true;};
   const other={uri:{scheme:'file',fsPath:join(f.document.uri.fsPath,'..','other.go')},version:1,isDirty:false,save:async()=>{otherSaves++;await writeFile(other.uri.fsPath,'package main\n');return true;}};
