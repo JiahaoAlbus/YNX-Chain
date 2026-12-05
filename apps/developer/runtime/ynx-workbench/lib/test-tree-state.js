@@ -1,9 +1,11 @@
 // Test item IDs are local to their controller; use the tree's full computed ID
 // when carrying UI state across discovery updates.
 const { DeltaKind } = require('@theia/test/lib/common/tree-delta');
+const { installControllerLifecycle } = require('./test-controller-lifecycle');
 exports.installTestTreeState = prototype => {
   const installed = Symbol.for('ynx.test-tree-state');
   if (prototype[installed]) return;
+  installControllerLifecycle(prototype);
   // Length and component boundaries are carried by JSON, rather than by
   // slash escaping, which is ambiguous for path-like IDs and nested tests.
   const controllerId = id => JSON.stringify(['controller', id]);

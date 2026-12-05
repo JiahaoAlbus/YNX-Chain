@@ -1,8 +1,10 @@
-const { TestRunTreeWidget } = require('@theia/test/lib/browser/view/test-run-widget');
+const { TestRunTree, TestRunTreeWidget } = require('@theia/test/lib/browser/view/test-run-widget');
+const { installControllerLifecycle } = require('./test-controller-lifecycle');
 const { jsx } = require('@theia/core/shared/react/jsx-runtime');
 const { nls } = require('@theia/core/lib/common/nls');
 const installed = Symbol.for('ynx.test-run-empty-state');
 exports.install = () => {
+  installControllerLifecycle(TestRunTree.prototype, { results: true });
   const prototype = TestRunTreeWidget.prototype;
   if (prototype[installed]) return;
   const renderTree = prototype.renderTree;
