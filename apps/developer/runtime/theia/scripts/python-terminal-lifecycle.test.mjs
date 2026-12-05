@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, Module } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { EventEmitter as NodeEmitter } from 'node:events';
 const require = createRequire(import.meta.url);
@@ -87,6 +87,15 @@ test('stalled Python context queries expire without admitting late preparation o
  f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);await assert.rejects(f.lifecycle.bind(cap,widget.id),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.get(cap).phase,'prepared');
  f.lifecycle.context.getContext=async()=>({mode:'local',workspace:'/private/tmp/project'});await f.lifecycle.bind(cap,widget.id);
  f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);await assert.rejects(f.lifecycle.activate(cap),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.get(cap).phase,'bound');f.lifecycle.abandon(cap);f.lifecycle.onStop();
+});
+test('Python terminal accepts an equivalent project file URI without accepting another identity',async()=>{
+ const root='/private/tmp/project-$literal',raw=pathToFileURL(root).href;
+ const f=fixture();f.lifecycle.context.getContext=async()=>({mode:'local',workspace:root});f.sessions.get('one').options.workspaceFolderUri=raw;
+ const cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);assert.equal(f.lifecycle.finish(cap,0),true);widget.close();f.lifecycle.onStop();
+ for(const uri of [pathToFileURL(root+'-other').href,raw+'?foreign=1',raw+'#foreign','file://foreign'+root,'https://example.test'+root]){
+  const other=fixture();other.lifecycle.context.getContext=async()=>({mode:'local',workspace:root});other.sessions.get('one').options.workspaceFolderUri=uri;
+  await assert.rejects(other.lifecycle.prepare('one'),/current local project launch/i);assert.equal(other.lifecycle.entries.size,0);other.lifecycle.onStop();
+ }
 });
 test('real native watcher and widget close retain actual Process exit0 and exit17 without repeated kill',async()=>{
  for(const code of [0,17]) {const f=fixture(),cap=await f.registry.executeCommand(COMMANDS.prepare,'one'),widget=f.create(cap);let close;

@@ -8,7 +8,13 @@ const sameLaunch = (session, identity) => launchIdentity(session).every((value,i
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
   const explicit = session.options?.workspaceFolderUri;
-  if (explicit !== undefined && explicit !== null) return explicit === root.toString();
+  if (explicit !== undefined && explicit !== null) {
+    // A file URI may encode the same path with different legal spellings.
+    // Compare full normalized URIs so authority, query and fragment remain
+    // part of the project binding.
+    if (typeof explicit !== 'string') return false;
+    try { return root.isEqual(new URI(explicit).normalizePath()); } catch { return false; }
+  }
   // The official Debug Python File command starts with an undefined folder.
   // Admit its resolved file only within this project; the backend supervisor
   // independently verifies real paths and sandbox permissions before launch.
