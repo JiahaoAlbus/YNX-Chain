@@ -159,6 +159,11 @@ function createCppTaskIntent(env) {
     try { fs.writeFileSync(fd, JSON.stringify({ version: 1, projectId, workspace, request })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     syncDirectory(active);
   }
+  function assertPrepared(request) {
+    if (!UUID.test(request || '')) throw retained('Invalid C/C++ task request.');
+    const active = join(directory(false), 'active'); privateDirectory(active);
+    if (!matches(readPrivate(join(active, 'intent.json')), request)) throw retained('C/C++ task does not match the original request.');
+  }
   function claimSupervisor(request) {
     if (!UUID.test(request || '')) throw retained('Invalid C/C++ task request.');
     const active = join(directory(), 'active'); privateDirectory(active);
@@ -407,6 +412,6 @@ function createCppTaskIntent(env) {
     }
     return true;
   }
-  return { assertClear, prepare, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, initializeTerminalInputJournal, terminalInputRecord, assertTerminalInputSettled, terminalInputNeedsReview, listTerminals, terminalLocation, inspectSupervisedCompletion, finish, recordFailure, recordBackendFailure };
+  return { assertClear, prepare, assertPrepared, claimSupervisor, recordSupervisedTarget, publishTerminal, terminalAcknowledged, initializeTerminalInputJournal, terminalInputRecord, assertTerminalInputSettled, terminalInputNeedsReview, listTerminals, terminalLocation, inspectSupervisedCompletion, finish, recordFailure, recordBackendFailure };
 }
 module.exports = { createCppTaskIntent };

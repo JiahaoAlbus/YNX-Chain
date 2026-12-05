@@ -12,12 +12,16 @@ const { LocalizationProvider } = require('@theia/core/lib/node/i18n/localization
 const { registerYnxLocalizations } = require('./ynx-localization');
 const { registerKeyboardShortcutsLocalizations } = require('./keyboard-shortcuts-localization');
 const { registerNativeWalletLocalizations } = require('./native-wallet-localization');
+const { TaskRunnerContribution } = require('@theia/task/lib/node/task-runner');
+const { ProcessTaskRunner } = require('@theia/task/lib/node/process/process-task-runner');
+const cppProductBuild = require('./cpp-product-build-runner');
 require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./terminal-output-unicode').install();
 require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 require('./cpp-legacy-build-guard').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
+cppProductBuild.installMissingRunnerGuard(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, tsTaskWitness);
 require('./ts-task-witness').installManager(require('@theia/task/lib/node/task-manager').TaskManager.prototype, tsTaskWitness, 'ynx-typescript');
@@ -43,6 +47,9 @@ class YnxProcessUtils extends ProcessUtils {
 }
 decorate(injectable(), YnxProcessUtils);
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
+  bind(TaskRunnerContribution).toDynamicValue(context => ({ registerRunner(registry) {
+    registry.registerRunner(cppProductBuild.TYPE, cppProductBuild.createProductBuildRunner(context.container.get(ProcessTaskRunner), process.env));
+  } })).inSingletonScope();
   let windowsProjectChannel;
   if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {
     const channel = windowsProjectChannel = require('./windows-project-file-channel.cjs').inheritedProjectFileClient();

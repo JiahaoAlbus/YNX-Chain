@@ -503,7 +503,7 @@ function registerCppRun(vscode, context, env) {
       if (outputIndex < 0 || args.lastIndexOf('-o') !== outputIndex || args[outputIndex + 1] !== join(folder, stem)) throw Error(t('missing'));
       args[outputIndex + 1] = debugOutput.binary;
     }
-    const concreteBuild = new vscode.Task(build.definition, scope.folder, build.name, build.source,
+    const concreteBuild = new vscode.Task({ ...build.definition, type: 'ynx-cpp-build-v1', __ynxCppOutputId: owner.requestId }, scope.folder, build.name, build.source,
       new vscode.ProcessExecution(substitute(build.execution.process), args, { ...build.execution.options, cwd: substitute(build.execution.options?.cwd || folder) }), build.problemMatchers);
     const built = await executeAndWait(vscode, concreteBuild, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), undefined, abandonPrepared, () => scope.restoration.assertCurrent());
     if (token.isCancellationRequested) return undefined;
