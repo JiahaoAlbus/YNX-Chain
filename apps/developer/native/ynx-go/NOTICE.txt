@@ -9,6 +9,12 @@ https://github.com/worlpaker/go-syntax
 MIT License
 Copyright (c) 2023 Furkan Ozalp
 
+Embedded editor encoding uses iconv-lite 0.6.3 and safer-buffer 2.1.2.
+Original npm package integrity and license locations are recorded in
+vendor/ENCODING_INPUTS.json. Their complete MIT licenses are retained in
+vendor/iconv-lite/LICENSE and
+vendor/iconv-lite/node_modules/safer-buffer/LICENSE.
+
 For each of the above components:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

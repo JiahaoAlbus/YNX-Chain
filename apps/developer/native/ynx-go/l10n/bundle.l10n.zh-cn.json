@@ -60,5 +60,7 @@
   "Go build process exit code:": "Go 构建进程退出码：",
   "Input verification was cancelled.": "输入核验已取消。",
   "The Go disk source does not match the editor. Save the Go sources and run again.": "磁盘上的 Go 源文件与编辑器内容不一致。请保存 Go 源文件后重新运行。",
+  "The Go embedded resource on disk does not match the editor. Save it and run again.": "磁盘上的 Go 嵌入资源与编辑器内容不一致。请保存该资源后重新运行。",
+  "The Go embedded resource encoding cannot be verified. Save and close its editor before running.": "无法核验 Go 嵌入资源的编码。请保存并关闭该资源的编辑器后再运行。",
   "Go task exited with code {0}, but input verification was cancelled. Check its task terminal.": "Go 任务的进程退出码为 {0}，但输入核验已取消。请查看任务终端。"
 }

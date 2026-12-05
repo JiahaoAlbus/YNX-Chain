@@ -3,6 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),{randomUUID}=requ
 const {admittedToolchain,verifyToolchain,privateDirectory}=require('./go-toolchain.cjs');
 const {createGoMenuTerminal}=require('./go-menu-terminal.cjs');
 const {listGoEmbedInputs,couldMatchGoEmbed}=require('./go-embed-inputs.cjs');
+const iconv=require('../vendor/iconv-lite');
 const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap(),pendingEmbedQueries=new WeakMap(),unconfirmedSaves=new WeakMap();
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
@@ -290,30 +291,51 @@ function createGoTasks(api,context,environment,t=text=>text) {
    return ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key])).join(':');
   } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'),{cause:error});}
  }
- async function verifySavedText(document,file,operation) {
+ async function savedUtf8BOM(file,expectedIdentity){
+  let handle,failure,hasBOM=false;
+  try {
+   const flags=require('node:fs').constants;handle=await fs.open(file,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);
+   const before=await handle.stat({bigint:true}),signature=value=>['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(value[key])).join(':');
+   if(!before.isFile() || signature(before)!==expectedIdentity)throw Error('File changed before save.');
+   const bytes=Buffer.alloc(3);let bytesRead=0;
+   while(bytesRead<bytes.length){const part=await handle.read(bytes,bytesRead,bytes.length-bytesRead,bytesRead);if(!part.bytesRead)break;bytesRead+=part.bytesRead;}
+   const after=await handle.stat({bigint:true});
+   if(signature(before)!==signature(after))throw Error('File changed before save.');
+   hasBOM=bytesRead===3 && bytes.equals(Buffer.from([0xef,0xbb,0xbf]));
+  } catch(error){failure=error;}
+  finally{if(handle)try{await handle.close();}catch(error){if(failure)throw new AggregateError([failure,error],'File check and cleanup failed.',{cause:failure});throw error;}}
+  if(failure)throw failure;return hasBOM;
+ }
+ async function verifySavedText(document,file,operation,embedded) {
   const name=path.basename(file);
-  if(!file.endsWith('.go') && name!=='go.mod' && name!=='go.sum')return;
+  if(!embedded && !file.endsWith('.go') && name!=='go.mod' && name!=='go.sum')return;
   let handle,failure,verified,validationFailed=false;
   try {
    if(typeof document.getText!=='function')throw Error('Editor content is unavailable.');
    const text=document.getText(),version=document.version;
    if(typeof text!=='string')throw Error('Editor content is unavailable.');
-   const expected=Buffer.from(text,'utf8');if(expected.toString('utf8')!==text)throw Error('Editor content is not valid UTF-8.');
+   let expected;
+   if(embedded) {
+    const encoding=embedded.encoding==='utf8bom'?'utf8':embedded.encoding||'utf8';
+    if(!iconv.encodingExists(encoding))throw Error('Editor encoding is not available.');
+    expected=iconv.encode(text,encoding,{addBOM:embedded.hasBOM});
+    if(iconv.decode(expected,encoding)!==text)throw Error('Editor content cannot be represented in its encoding.');
+   } else {expected=Buffer.from(text,'utf8');if(expected.toString('utf8')!==text)throw Error('Editor content is not valid UTF-8.');}
    const flags=require('node:fs').constants;
    handle=await fs.open(file,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);
    const before=await handle.stat({bigint:true});
-   if(!before.isFile() || (before.size!==BigInt(expected.length) && before.size!==BigInt(expected.length+3)))throw Error('File size changed.');
+   if(!before.isFile() || (before.size!==BigInt(expected.length) && (embedded || before.size!==BigInt(expected.length+3))))throw Error('File size changed.');
    const actual=Buffer.alloc(Number(before.size));
    for(let offset=0;offset<actual.length;){const {bytesRead}=await handle.read(actual,offset,actual.length-offset,offset);if(!bytesRead)throw Error('File was truncated.');offset+=bytesRead;}
    const after=await handle.stat({bigint:true}),current=await fs.lstat(file,{bigint:true});
    if(['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].some(key=>before[key]!==after[key] || before[key]!==current[key]))throw Error('File changed during verification.');
-   const bom=actual.length===expected.length+3 && actual[0]===0xef && actual[1]===0xbb && actual[2]===0xbf;
+   const bom=!embedded && actual.length===expected.length+3 && actual[0]===0xef && actual[1]===0xbb && actual[2]===0xbf;
    if(!(bom?actual.subarray(3).equals(expected):actual.equals(expected)))throw Error('Editor and file differ.');
    try{operation.assertCurrent();}catch(error){validationFailed=true;throw error;}
-   if(document.isClosed || document.isDirty || document.version!==version || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.getText()!==text)throw Error('Editor changed during verification.');
+   if(document.isClosed || document.isDirty || document.version!==version || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.getText()!==text || embedded && document.encoding!==embedded.encoding)throw Error('Editor changed during verification.');
    verified={version,text,identity:['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(before[key])).join(':')};
   } catch(cause) {
-   failure=operation.cancelController.signal.aborted?operation.cancelController.signal.reason:validationFailed?cause:Error(t('The Go disk source does not match the editor. Save the Go sources and run again.'),{cause});
+   failure=operation.cancelController.signal.aborted?operation.cancelController.signal.reason:validationFailed?cause:Error(t(embedded?'The Go embedded resource on disk does not match the editor. Save it and run again.':'The Go disk source does not match the editor. Save the Go sources and run again.'),{cause});
   } finally {if(handle)try{await handle.close();}catch(error){if(failure)throw new AggregateError([failure,error],'Go source verification and file cleanup failed.',{cause:failure});throw error;}}
   if(failure)throw failure;
   return verified;
@@ -361,7 +383,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     if(active!==operation || operation.cancelled || !allowEditorSwitch && api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
     if(operation.retainedConfiguration!==undefined && JSON.stringify(readConfiguration(binding))!==operation.retainedConfiguration)throw Error(t('The Go project changed. Configure or run it again.'));
     if(operation.document?.languageId==='go' && operation.document.uri?.scheme==='untitled')throw Error(t('The current Go file is untitled. Open a saved project source before building or testing.'));
-    for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t(operation.embedInputs?.has(saved.path)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
+    for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path || Object.hasOwn(saved,'embeddedText') && (saved.document.encoding!==saved.encoding || saved.document.getText()!==saved.embeddedText))throw Error(t(operation.embedInputs?.has(saved.path)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
     // model has not crossed this request's save RPC, even if its dirty mirror
     // still says clean. Let a fresh request save it instead of chasing edits.
@@ -450,7 +472,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
      try {const stat=await fs.lstat(document.uri.fsPath);if(!stat.isFile() || stat.isSymbolicLink() || await fs.realpath(document.uri.fsPath)!==document.uri.fsPath)throw Error(t('Save the Go sources before running.'));}
      catch(error){if(error.code!=='ENOENT')throw error;}
     }
-    const savingPath=document.uri.fsPath;let saved;
+    const savingPath=document.uri.fsPath,preSaveEncoding=document.encoding;let saved,preSaveBOM=false;
+    if(preSaveEncoding==='utf8') {const before=await descriptorIdentity(savingPath,true);if(before!=='absent')preSaveBOM=await savedUtf8BOM(savingPath,before);}
     try {saved=await saveOriginal(document,savingPath,operation,()=>{if(document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));});}
     catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
     if(operation.cancelled)return {cancelled:true};await operation.verify();
@@ -461,7 +484,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     const verifiedIdentity=await descriptorIdentity(savingPath);
     operation.assertCurrent();
     if(verifiedIdentity!==verified.identity || document.isClosed || document.isDirty || document.version!==verified.version || document.uri?.scheme!=='file' || document.uri.fsPath!==savingPath || document.getText()!==verified.text)throw Error(t('The Go disk source does not match the editor. Save the Go sources and run again.'));
-    operation.savedSources.push({document,path:savingPath,version:verified.version});
+    operation.savedSources.push({document,path:savingPath,version:verified.version,preSaveEncoding,preSaveBOM});
     // Capture after save so the editor's legitimate atomic replacement is
     // accepted, then reject any later disk or editor change before dispatch.
     operation.descriptorProofs.set(savingPath,verifiedIdentity);
@@ -558,19 +581,31 @@ function createGoTasks(api,context,environment,t=text=>text) {
    for(const [input,document] of embedEditors) {
     const file=document.uri.fsPath;
     await operation.verify();if(document.isClosed)throw Error(t('Save the Go sources before running.'));
-    if(await embeddedIdentity(file,input)!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
-    if(!operation.savedSources.some(saved=>saved.document===document)) {
+    const beforeIdentity=await embeddedIdentity(file,input);
+    if(beforeIdentity!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
+    let verified;const existing=operation.savedSources.find(saved=>saved.document===document);
+    const encoding=document.encoding,codec=encoding==='utf8bom'?'utf8':encoding||'utf8';
+    if(typeof encoding!=='undefined' && typeof encoding!=='string' || !iconv.encodingExists(codec))throw Error(t('The Go embedded resource encoding cannot be verified. Save and close its editor before running.'));
+    if(existing && existing.preSaveEncoding!==encoding)throw Error(t('Go embedded resource changed. Review it and run again.'));
+    const hasBOM=encoding==='utf8bom' || encoding==='utf16le' || encoding==='utf16be' || encoding==='utf8' && (existing?existing.preSaveBOM:await savedUtf8BOM(file,beforeIdentity));
+    if(!existing) {
      const observed=await verifyEmbedEditors();
      const saved=await saveOriginal(document,file,operation,()=>{
       const current=api.workspace.textDocuments||[];
-      if(!sameDocuments(observed,current) || !current.includes(document) || document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==file)
+      if(!sameDocuments(observed,current) || !current.includes(document) || document.isClosed || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.encoding!==encoding)
        throw Error(t('Go embedded resource changed. Review it and run again.'));
      });
      if(saved!==true || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==file)throw Error(t('Save the Go sources before running.'));
-     operation.savedSources.push({document,path:file,version:document.version});
     }
+    verified=await verifySavedText(document,file,operation,{encoding,hasBOM});
+    operation.assertCurrent();
+    if(document.isClosed || document.isDirty || document.version!==verified.version || existing && existing.version!==verified.version || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.encoding!==encoding || document.getText()!==verified.text)throw Error(t('The Go embedded resource on disk does not match the editor. Save it and run again.'));
     const identity=await embeddedIdentity(file,input);
-    if(identity!==await embeddedIdentity(input))throw Error(t('Go embedded resource changed. Review it and run again.'));
+    if(identity!==await embeddedIdentity(input) || identity!==verified.identity)throw Error(t('Go embedded resource changed. Review it and run again.'));
+    operation.assertCurrent();
+    if(document.isClosed || document.isDirty || document.version!==verified.version || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.encoding!==encoding || document.getText()!==verified.text)throw Error(t('The Go embedded resource on disk does not match the editor. Save it and run again.'));
+    if(existing){existing.encoding=encoding;existing.embeddedText=verified.text;}
+    else operation.savedSources.push({document,path:file,version:verified.version,encoding,embeddedText:verified.text});
     operation.descriptorCanonical ||= new Map();operation.descriptorCanonical.set(file,input);
     operation.embedInputs.add(file);operation.inputDescriptors.add(file);
     operation.descriptorProofs.set(file,identity);operation.descriptorProofs.set(input,identity);

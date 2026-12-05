@@ -1,0 +1,61 @@
+{
+  "purpose": "Encode embedded editor text using the retained Theia-compatible iconv implementation.",
+  "packages": [
+    {
+      "name": "iconv-lite",
+      "version": "0.6.3",
+      "url": "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.6.3.tgz",
+      "integrity": "sha512-4fCk79wshMdzMp2rH06qWrJE4iolqLhCUH+OiuIgU++RB0+94NlDL81atO7GX55uUKueo0txHNtvEyI6D7WdMw==",
+      "license": "iconv-lite/LICENSE"
+    },
+    {
+      "name": "safer-buffer",
+      "version": "2.1.2",
+      "url": "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
+      "integrity": "sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==",
+      "license": "iconv-lite/node_modules/safer-buffer/LICENSE"
+    }
+  ],
+  "files": {
+    "iconv-lite/.github/dependabot.yml": "c5fcf6e10e93d44501521f1926df5bd30197bc311bcb76fb731198d0deb090ab",
+    "iconv-lite/.idea/codeStyles/Project.xml": "c21ba14b938b6ea82732f6b0404dff7da1291bea9f5adedc7948c680b49d1d52",
+    "iconv-lite/.idea/codeStyles/codeStyleConfig.xml": "ee546e9441ecbbb5fdd87776dc403e44f3dccb93ebb43828906ed1f47ebb32ed",
+    "iconv-lite/.idea/iconv-lite.iml": "8669b4bd6bc17e28b196ff908cde8f72482f603de3027d91e7f48a3e9004c903",
+    "iconv-lite/.idea/inspectionProfiles/Project_Default.xml": "725960a07196ca7e40f4c7343c9b56132ec0a79956ab048cd6568c27dc68d50c",
+    "iconv-lite/.idea/modules.xml": "a95ef2732d542eaf13ffcde283f479963b745b70413d9f15ad80335224429333",
+    "iconv-lite/.idea/vcs.xml": "55768f1f84fb117f1d0fc383e180b5d0aa5e5e6584c8c4a2995c15b4237f0972",
+    "iconv-lite/Changelog.md": "c9826c350eefe700ecee97cee0f5efb4a0c7a08c09da3c5793c8d603f0a3e2a6",
+    "iconv-lite/LICENSE": "ac779f7314c74f232ef847ea86e714abe25cf6eeb5cc97b69451b74e2af6492d",
+    "iconv-lite/README.md": "d320d84b29280ae77bc70b2ae6f0510b7fedce9ba6aa2da9bcec5c68688a83ae",
+    "iconv-lite/encodings/dbcs-codec.js": "709d9d2e467540b9414ae53f72e43780f9a49fbf648d9a81983eacd34f501e25",
+    "iconv-lite/encodings/dbcs-data.js": "9d02b706a5f5411e2cf52b5191971b93f6b05b19d7529d829ebd17a1e060e158",
+    "iconv-lite/encodings/index.js": "ee406729fdea34f4c77eea5afad5025ea374bc41089fafb6fa0f7336e1216713",
+    "iconv-lite/encodings/internal.js": "78b012b90e43a9d4648d0526f46e26bf07c572bbd3ae5eaedacb244e343609c5",
+    "iconv-lite/encodings/sbcs-codec.js": "fb511c4c70a6cb0e2a06d03e67ca88dca9f4da6266b909c7338e453d2ecc9fdb",
+    "iconv-lite/encodings/sbcs-data-generated.js": "2cf44b3f70c61c9cdd59fda7ec085bc3180809638f208c7239688ccb90a48866",
+    "iconv-lite/encodings/sbcs-data.js": "ecd0497db604060a3bf432ea4e2bde76a427dcb6afcedc05c24567773eb0d25c",
+    "iconv-lite/encodings/tables/big5-added.json": "db94db5e5d3ab696ddb0025685cfa85da1864839a4a26aab2f8f86f6b8382288",
+    "iconv-lite/encodings/tables/cp936.json": "8225bb693efd380279ed7280b8f8419fd069c5f018d20d5946bf187ad92c0cf7",
+    "iconv-lite/encodings/tables/cp949.json": "77a56ea83d0d94d1dc620042ad3c897f0e40814bb05c0085d3aeed0018e8a3e8",
+    "iconv-lite/encodings/tables/cp950.json": "99e2114dc4b39092617967c763f9eaeb4d8e70551afc5884baa3fb92827f3420",
+    "iconv-lite/encodings/tables/eucjp.json": "7c4fe279000f7e99fc7cd59afb1da21725dcebdc1babd9e3b883253a77abb042",
+    "iconv-lite/encodings/tables/gb18030-ranges.json": "5a3cc11e38f05a0908442acbf1c921d0b73f2a304fb6a9e4484e26eb1ca07d76",
+    "iconv-lite/encodings/tables/gbk-added.json": "10cbb08708f3a431977271887b2663f734390a22cedf90875fac9fdbd4bb5317",
+    "iconv-lite/encodings/tables/shiftjis.json": "02b0b120f697c48133e8b547e8dc594bc5b9f1c1799b50c2c5ff917298548558",
+    "iconv-lite/encodings/utf16.js": "506eabee3546c0551f78e6adb3102f4e73e7312b4c709117d0da016b0f5b3d80",
+    "iconv-lite/encodings/utf32.js": "3a762514744c1edcaf5262f77df105f89581c1292b8321b6f96ad49e9244d95a",
+    "iconv-lite/encodings/utf7.js": "289da5c0c44b1ec4a502e2862ee9e46d9b1758420904385fed0abae41f138a6c",
+    "iconv-lite/lib/bom-handling.js": "c230d25d8e7fbb50960c634b636b71327c409e9a77e67fe9446b566bdcea362d",
+    "iconv-lite/lib/index.d.ts": "85d3aa95b0086752d2f7784d2bdaeb38f99c3cf6c35bee861702beb68556cb9e",
+    "iconv-lite/lib/index.js": "0cb1506e70126aa00bc5bdf12f2200db89db032e8dabf23dcdd6a92b37d0f2af",
+    "iconv-lite/lib/streams.js": "368596cfa80b9b9c6b93f2fde73615f10e89d650e6a1c92d3c07d56c34e4e393",
+    "iconv-lite/node_modules/safer-buffer/LICENSE": "4bc935e71be198c67ddf3c2b5fddb195f6edc182bfc155a96a6db61b44b494b9",
+    "iconv-lite/node_modules/safer-buffer/Porting-Buffer.md": "134523d05b39e177135c2a2070a426eb319657dfc77589e38ef7cf13cd50e730",
+    "iconv-lite/node_modules/safer-buffer/Readme.md": "d4331b7c5af9c02161150daf9451ee6bc7a73ece3ec0312603fae09f46a817d8",
+    "iconv-lite/node_modules/safer-buffer/dangerous.js": "1dc2900bcc8ffc375af0d2fc99a03ecad2dcbb85d278fbf26982e87707bea53f",
+    "iconv-lite/node_modules/safer-buffer/package.json": "4247a3a63c45a6a7ced1557fe4dd9d2a163af4915d594b95e5867b69a53edb52",
+    "iconv-lite/node_modules/safer-buffer/safer.js": "37f9716144105051ab302f6a0c30a52ff5de7269b9e1173ac22be798fc11ccad",
+    "iconv-lite/node_modules/safer-buffer/tests.js": "511906fdf6a233c84a9216065d1701dbfd84f380fbd495ae1cf5a002370b9885",
+    "iconv-lite/package.json": "3a9582fd121f841c245d1fcf84ef0b9e41c94b785b8d7eb63f9f5aec9bad0b98"
+  }
+}

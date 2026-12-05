@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
 import {execFileSync,spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
+import {randomUUID,createHash} from 'node:crypto';
+import {readFile,writeFile,mkdtemp,mkdir,realpath,rm,chmod,rename,readdir,lstat} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import vm from 'node:vm';
 const {executeGoTask}=createRequire(import.meta.url)('./go-tasks.cjs');
 const {createGoMenuTerminal}=createRequire(import.meta.url)('./go-menu-terminal.cjs');
 const {selectNativeGoToolchain}=createRequire(import.meta.url)('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
@@ -10,6 +10,8 @@ test('Go extension staging includes its task controller and rejects a changing s
  const base=await mkdtemp(join(tmpdir(),'ynx-go-stage-'));try{
   const source=(await import('node:url')).fileURLToPath(new URL('../',import.meta.url)),target=join(base,'staged');
   await stageGoExtension(source,target);assert.deepEqual(await readFile(join(target,'src/go-menu-terminal.cjs')),await readFile(new URL('./go-menu-terminal.cjs',import.meta.url)));
+  const stagedIconv=createRequire(join(target,'src/go-tasks.cjs'))('../vendor/iconv-lite');assert.equal(stagedIconv.encode('日本','shiftjis').toString('hex'),'93fa967b');
+  assert.match(await readFile(join(target,'vendor/iconv-lite/node_modules/safer-buffer/LICENSE'),'utf8'),/MIT/i);
   assert.deepEqual(await readFile(join(target,'src/go-embed-inputs.cjs')),await readFile(new URL('./go-embed-inputs.cjs',import.meta.url)));
   const changing=join(base,'changing'),changedTarget=join(base,'changed-target');await mkdir(changing);await writeFile(join(changing,'source'),'original');
   await assert.rejects(stageGoExtension(changing,changedTarget,async(...args)=>{await cp(...args);await writeFile(join(changing,'source'),'new');}),/changed during packaging/);
@@ -17,6 +19,14 @@ test('Go extension staging includes its task controller and rejects a changing s
   const tampered=join(base,'tampered');await assert.rejects(stageGoExtension(changing,tampered,async(...args)=>{await cp(...args);await writeFile(join(tampered,'source'),'different');}),/changed during packaging/);
   assert.equal(await readFile(join(tampered,'source'),'utf8'),'different');
  }finally{await rm(base,{recursive:true,force:true});}
+});
+test('vendored Go editor encodings match retained Theia dependency pins and file hashes',async()=>{
+ const root=new URL('../vendor/',import.meta.url),manifest=JSON.parse(await readFile(new URL('ENCODING_INPUTS.json',root),'utf8'));
+ const lock=JSON.parse(await readFile(new URL('../../../runtime/theia/package-lock.json',import.meta.url),'utf8'));
+ for(const pkg of manifest.packages){const expected=lock.packages[`node_modules/${pkg.name}`];assert.equal(pkg.version,expected.version);assert.equal(pkg.integrity,expected.integrity);assert.ok((await lstat(new URL(pkg.license,root))).isFile());}
+ const files={};async function visit(url,prefix){for(const entry of await readdir(url,{withFileTypes:true})){const next=new URL(entry.name+(entry.isDirectory()?'/':''),url),name=prefix+'/'+entry.name;assert.ok(!entry.isSymbolicLink());if(entry.isDirectory())await visit(next,name);else{assert.ok(entry.isFile());files[name]=createHash('sha256').update(await readFile(next)).digest('hex');}}}
+ await visit(new URL('iconv-lite/',root),'iconv-lite');assert.deepEqual(Object.keys(files).sort(),Object.keys(manifest.files).sort());
+ for(const [file,digest] of Object.entries(files))assert.equal(digest,manifest.files[file],file);
 });
 function fixture(execute){const listeners=new Set(),starts=new Set(),task={definition:{runId:'owned',stage:'build'}},operation={cancelled:false};let original;const api={tasks:{onDidStartTask:fn=>(starts.add(fn),{dispose:()=>starts.delete(fn)}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),async executeTask(...args){const value=await execute(...args);if(value){value.task ||= task;original=value;}return value;}}};return{task,api,operation,start:()=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of starts)f({execution:original});},end:code=>{original ||= {task,terminate:()=>Promise.resolve()};for(const f of listeners)f({execution:original,exitCode:code});},listeners};}
 test('Go task-list terminal waits for the original build result after cancellation',async()=>{
@@ -216,6 +226,95 @@ test('Go project commands preserve unknown restoration when the execution snapsh
  }finally{await f.close();}
 });
 
+test('a saved Go embed editor does not test externally replaced resource bytes',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
+ const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
+ try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),intended='editor',replacement='other!';await writeFile(asset,intended);
+  await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message string\nfunc main() {}\n');
+  await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T){if message!="other!" {t.Fatal("not replacement")}}\n');
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:false,version:1,encoding:'utf8',getText:()=>intended,save:async()=>{await writeFile(asset,intended);await writeFile(asset,replacement);return true;}};
+  f.api.workspace.textDocuments=[f.document,document];f.hooks.embedInputs=()=>[asset];
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  await assert.rejects(f.workflow.test(),/embedded.*editor|editor.*embedded/i);assert.deepEqual(f.executions,[]);assert.equal(output,'');assert.equal(await readFile(asset,'utf8'),replacement);
+ }finally{await f.close();}
+});
+for(const [name,encoding,text,initialBom] of [
+ ['default UTF-8',undefined,'hello 世界',false],['UTF-8','utf8','hello 世界',false],['UTF-8 preserved BOM','utf8','hello 世界',true],
+ ['UTF-8 with BOM','utf8bom','hello 世界',false],['UTF-16 LE','utf16le','hello 世界',false],['UTF-16 BE','utf16be','hello 世界',false],
+ ['Windows-1252','windows1252','Euro €',false],['Shift JIS','shiftjis','日本語',false],
+])test(`Go embedded editor verifies Theia ${name} bytes`,async()=>{
+ const f=await requestFixture();try{
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const {EncodingService}=runtime('@theia/core/lib/common/encoding-service'),service=new EncodingService();
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),initial=Buffer.from(initialBom?[0xef,0xbb,0xbf]:[0x41]);await writeFile(asset,initial);
+  const options=await service.toResourceEncoding(encoding,{read:async count=>initial.subarray(0,count)}),expected=Buffer.from(service.encode(text,options).buffer);
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding,getText:()=>text,save:async()=>{await writeFile(asset,expected);document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];
+  assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);assert.deepEqual(await readFile(asset),expected);
+ }finally{await f.close();}
+});
+for(const initialBom of [false,true])test(`Go embedded editor rejects an unexpected ${initialBom?'removed':'added'} UTF-8 BOM`,async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),text='content',bom=Buffer.from([0xef,0xbb,0xbf]);
+  await writeFile(asset,Buffer.concat([initialBom?bom:Buffer.alloc(0),Buffer.from(text)]));
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'utf8',getText:()=>text,save:async()=>{await writeFile(asset,Buffer.concat([initialBom?Buffer.alloc(0):bom,Buffer.from(text)]));document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];await assert.rejects(f.workflow.test(),/embedded.*editor/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('unsupported Go embedded editor encoding stops before its save',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let saves=0;
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'not-an-encoding',getText:()=> 'edited',save:async()=>{saves++;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];await assert.rejects(f.workflow.test(),/encoding cannot be verified/i);
+  assert.equal(saves,0);assert.deepEqual(f.executions,[]);assert.equal(await readFile(asset,'utf8'),'original');
+ }finally{await f.close();}
+});
+test('lossy Go embedded editor encoding cannot authorize a task',async()=>{
+ const f=await requestFixture();try{
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const {EncodingService}=runtime('@theia/core/lib/common/encoding-service'),service=new EncodingService();
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');const encoded=Buffer.from(service.encode('日本語',{encoding:'windows1252',hasBOM:false}).buffer);
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'windows1252',getText:()=> '日本語',save:async()=>{await writeFile(asset,encoded);document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];await assert.rejects(f.workflow.test(),/embedded.*editor/i);
+  assert.deepEqual(f.executions,[]);assert.deepEqual(await readFile(asset),encoded);
+ }finally{await f.close();}
+});
+test('a Go embedded editor encoding change during save cannot authorize a task',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'hello');
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'utf8',getText:()=> 'hello',save:async()=>{document.encoding='windows1252';document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];await assert.rejects(f.workflow.test(),/embedded.*editor/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('an embedded editor changing while its verification handle closes cannot authorize a task',async()=>{
+ const f=await requestFixture();try{
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt');await writeFile(asset,'original');let text='saved';
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'utf8bom',getText:()=>text,save:async()=>{await writeFile(asset,'\ufeffsaved');document.isDirty=false;return true;}};
+  f.hooks.embedInputs=()=>[asset];f.api.workspace.textDocuments=[f.document,document];f.hooks.afterSourceClose=async file=>{if(file===asset)text='changed';};
+  await assert.rejects(f.workflow.test(),/embedded.*editor/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('admitted Go compiler embeds the exact Shift JIS bytes saved by Theia',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
+ const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
+ try{
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const {EncodingService}=runtime('@theia/core/lib/common/encoding-service'),service=new EncodingService();
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),text='日本語',expected=Buffer.from(service.encode(text,{encoding:'shiftjis',hasBOM:false}).buffer);await writeFile(asset,'original');
+  await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message []byte\nfunc main() {}\n');
+  await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),`package main\nimport ("testing";"encoding/hex")\nfunc TestValue(t *testing.T){if hex.EncodeToString(message)!="${expected.toString('hex')}" {t.Fatal("wrong embedded bytes")}}\n`);
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'shiftjis',getText:()=>text,save:async()=>{await writeFile(asset,expected);document.isDirty=false;return true;}};
+  f.api.workspace.textDocuments=[f.document,document];f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  const result=await f.workflow.test();assert.equal(result.exitCode,0,output);assert.deepEqual(await readFile(asset),expected);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+for(const preserve of [true,false])test(`Go source also embedded ${preserve?'preserves':'cannot silently lose'} its original UTF-8 BOM`,async()=>{
+ const f=await requestFixture();try{
+  const file=f.document.uri.fsPath,text='package main\nfunc main() {}\n',bom=Buffer.from([0xef,0xbb,0xbf]);await writeFile(file,Buffer.concat([bom,Buffer.from(text)]));
+  f.document.encoding='utf8';f.document.getText=()=>text;f.document.save=async()=>{await writeFile(file,Buffer.concat([preserve?bom:Buffer.alloc(0),Buffer.from(text)]));return true;};
+  f.hooks.embedInputs=()=>[file];f.api.workspace.textDocuments=[f.document];
+  if(preserve){assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);}
+  else {await assert.rejects(f.workflow.test(),/embedded.*editor/i);assert.deepEqual(f.executions,[]);}
+ }finally{await f.close();}
+});
 test('a saved Go editor does not test externally replaced source as its own',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
  const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
