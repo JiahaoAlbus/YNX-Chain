@@ -1,0 +1,88 @@
+'use strict';
+// The retained search widget awaits progress and backend startup. A newer
+// query can retire the old one during either wait; only the original owner
+// may publish results, finish the tree or cancel its backend search.
+const ownerKey = Symbol('ynx.search.owner');
+const installed = new WeakSet();
+function install(prototype, CancellationTokenSource) {
+  if (!prototype) {
+    prototype = require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget').SearchInWorkspaceResultTreeWidget.prototype;
+    CancellationTokenSource = require('@theia/core/lib/common/cancellation').CancellationTokenSource;
+  }
+  if (installed.has(prototype)) return;
+  if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  prototype.search = async function(searchTerm, searchOptions) {
+    const owner = {}; const previous = this.cancelIndicator; this[ownerKey] = owner;
+    if (previous) previous.cancel();
+    this.cancelIndicator = undefined;
+    this.searchTerm = searchTerm; this.searchOptions = searchOptions;
+    const options = { ...searchOptions, exclude: this.getExcludeGlobs(searchOptions.exclude, !searchOptions.includeIgnored) };
+    this.resultTree.clear(); this.forceVisibleRootNode = false;
+    if (searchTerm === '') { this.refreshModelChildren(); return; }
+    const indicator = new CancellationTokenSource(), token = indicator.token;
+    this.cancelIndicator = indicator;
+    let progress, searchId, idKnown = false, backendDone = false, cancelledBackend = false, completed = false, refreshTimer;
+    const early = [];
+    const current = () => this[ownerKey] === owner && this.isDisposed !== true && !token.isCancellationRequested;
+    const cancelProgress = () => { try { Promise.resolve(progress?.cancel()).catch(() => {}); } catch {} };
+    const cancelBackend = () => {
+      if (!idKnown || backendDone || cancelledBackend || typeof searchId !== 'number') return;
+      cancelledBackend = true;
+      try { Promise.resolve(this.searchService.cancel(searchId)).catch(() => {}); } catch { /* Do not retry an uncertain cancellation. */ }
+    };
+    token.onCancellationRequested(() => {
+      clearTimeout(refreshTimer);
+      early.length = 0;
+      cancelProgress(); cancelBackend();
+      if (this[ownerKey] === owner) { this.cancelIndicator = undefined; this.changeEmitter.fire(this.resultTree); }
+    });
+    const finish = () => {
+      if (!current() || completed) return;
+      completed = true; backendDone = true; clearTimeout(refreshTimer);
+      indicator.cancel();
+      if (this[ownerKey] !== owner || this.isDisposed === true) return;
+      this.sortResultTree(); this.refreshModelChildren();
+    };
+    const reportFailure = () => {
+      try { Promise.resolve(this.ynxSearchMessages?.error('Workspace search failed. Check the project and try again.')).catch(() => {}); } catch {}
+    };
+    const onResult = (id, result) => {
+      if (!current() || completed) return;
+      if (!idKnown) { early.push([id, result]); return; }
+      if (id !== searchId) return;
+      this.appendToResultTree(result); clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => { if (current() && !completed) this.refreshModelChildren(); }, 100);
+    };
+    const earlyDone = [];
+    try {
+      progress = await this.progressService.showProgress({ text: `search: ${searchTerm}`, options: { location: 'search' } });
+      if (!current()) { cancelProgress(); return; }
+      const { numberOfResults, matches } = this.searchInOpenEditors(searchTerm, options);
+      if (!current()) return;
+      this.forceVisibleRootNode = matches.some(match => match.root === this.defaultRootName) && this.workspaceService.opened;
+      for (const match of matches) { if (!current()) return; this.appendToResultTree(match); }
+      if (!current()) return;
+      this.editorManager.all.forEach(editor => {
+        const path = editor.editor.uri.path.toString(); options.exclude = options.exclude ? options.exclude.concat(path) : [path];
+      });
+      if (options.maxResults) options.maxResults -= numberOfResults;
+      if (!current()) return;
+      searchId = await this.searchService.search(searchTerm, {
+        onResult,
+        onDone: (id, error) => { if (!idKnown) earlyDone.push([id, error]); else if (id === searchId && current()) { finish(); if (error && this[ownerKey] === owner) reportFailure(); } },
+      }, options);
+      idKnown = true;
+      if (!current()) { cancelBackend(); return; }
+      for (const [id, result] of early) onResult(id, result);
+      const done = earlyDone.find(([id]) => id === searchId);
+      if (done) { finish(); if (done[1] && this[ownerKey] === owner) reportFailure(); }
+    } catch (error) {
+      if (current()) {
+        finish();
+        reportFailure();
+      }
+    }
+  };
+  installed.add(prototype);
+}
+module.exports = { install };

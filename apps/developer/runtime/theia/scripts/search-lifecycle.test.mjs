@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import vm from 'node:vm';
+const require=createRequire(new URL('../package.json',import.meta.url));
+const {CancellationTokenSource}=require('@theia/core/lib/common/cancellation');
+const {install}=require('../ynx-workbench/lib/search-lifecycle');
+const source=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),'utf8');
+const method=source.slice(source.indexOf('    async search(searchTerm, searchOptions) {'),source.indexOf('    focusFirstResult() {')).trim();
+function prototype(original=false){const proto=vm.runInNewContext(`({${method}})`,{core_1:{CancellationTokenSource},setTimeout,clearTimeout});if(!original)install(proto,CancellationTokenSource);return proto;}
+function fixture(proto,file){
+ let releaseFirst,progressCalls=0,nextId=0;const requests=[],callbacks=new Map(),cancelled=[],updates=[];
+ const widget=Object.assign(Object.create(proto),{
+  resultTree:new Map(),editorManager:{all:[]},workspaceService:{opened:true},defaultRootName:'outside',changeEmitter:{fire(){}},
+  getExcludeGlobs:()=>[],refreshModelChildren(){updates.push([...this.resultTree.keys()]);},sortResultTree(){},
+  searchInOpenEditors(term){const content=readFileSync(file,'utf8');return {numberOfResults:content.includes(term)?1:0,matches:content.includes(term)?[{root:'project',key:term}]:[]};},
+  appendToResultTree(result){this.resultTree.set(result.key,result);},
+  progressService:{showProgress(){if(++progressCalls===1)return new Promise(resolve=>{releaseFirst=()=>resolve({cancel(){}});});return Promise.resolve({cancel(){}});}},
+  searchService:{async search(term,callback){const id=++nextId;requests.push(term);callbacks.set(id,callback);return id;},cancel(id){cancelled.push(id);}},
+ });
+ return {widget,requests,callbacks,cancelled,updates,releaseFirst:()=>releaseFirst()};
+}
+test('a newer project search cannot receive results or dispatch from an older delayed search',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-life-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'old\nnew\n');
+  const stale=fixture(prototype(true),file),old=stale.widget.search('old',{}),fresh=stale.widget.search('new',{});await fresh;stale.releaseFirst();await old;
+  assert.deepEqual([...stale.widget.resultTree.keys()],['new','old']);assert.deepEqual(stale.requests,['new','old']);
+  stale.widget.cancelIndicator?.cancel();
+  const fixed=fixture(prototype(),file),first=fixed.widget.search('old',{}),second=fixed.widget.search('new',{});await second;fixed.releaseFirst();await first;
+  assert.deepEqual([...fixed.widget.resultTree.keys()],['new']);assert.deepEqual(fixed.requests,['new']);assert.equal(fixed.widget.cancelIndicator.token.isCancellationRequested,false);
+  fixed.callbacks.get(1).onDone(1);assert.equal(fixed.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('a superseded backend start cancels only its original id and cannot retire the new search',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-start-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'old\nnew');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  let release;f.widget.searchService.search=(term,callback)=>{f.requests.push(term);if(term==='old'){f.callbacks.set(1,callback);return new Promise(resolve=>{release=()=>resolve(1);});}f.callbacks.set(2,callback);return Promise.resolve(2);};
+  const first=f.widget.search('old',{});await new Promise(resolve=>setImmediate(resolve));const second=f.widget.search('new',{});await second;
+  release();await first;f.callbacks.get(1).onResult(1,{key:'stale'});f.callbacks.get(1).onDone(1);
+  assert.deepEqual(f.cancelled,[1]);assert.deepEqual([...f.widget.resultTree.keys()],['new']);assert.ok(f.widget.cancelIndicator);
+  f.callbacks.get(2).onResult(2,{key:'fresh'});f.callbacks.get(2).onDone(2);assert.deepEqual([...f.widget.resultTree.keys()],['new','fresh']);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('early callbacks are attributed to the returned search id',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-early-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  f.widget.searchService.search=async(_term,callbacks)=>{callbacks.onResult(99,{key:'foreign'});callbacks.onResult(7,{key:'owned'});callbacks.onDone(99);callbacks.onDone(7);return 7;};
+  await f.widget.search('needle',{});assert.deepEqual([...f.widget.resultTree.keys()],['needle','owned']);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('a search superseded while publishing editor matches never starts its backend',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-reentrant-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  let next;const append=f.widget.appendToResultTree;f.widget.appendToResultTree=function(result){append.call(this,result);if(result.key==='old')next=this.search('new',{});};
+  await f.widget.search('old',{});await next;assert.deepEqual(f.requests,['new']);assert.deepEqual([...f.widget.resultTree.keys()],['new']);f.callbacks.get(1).onDone(1);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('the current search reports backend failure without exposing stale failures',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-error-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file),errors=[];f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.ynxSearchMessages={error:message=>errors.push(message)};
+  await f.widget.search('old',{});const stale=f.callbacks.get(1);await f.widget.search('new',{});stale.onDone(1,'old failure');assert.deepEqual(errors,[]);
+  f.callbacks.get(2).onDone(2,'backend failure');assert.deepEqual(errors,['Workspace search failed. Check the project and try again.']);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('actual Theia search backend finds and locates a match in an isolated project',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-real-'));try{
+  const file=join(dir,'example.txt');await writeFile(file,'first line\nneedle here\n');
+  require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default;
+  const {RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || 'rg';
+  const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8');
+  const serviceMethods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',serviceSource.indexOf('let SearchInWorkspaceService')),serviceSource.indexOf('    async searchWithCallback',serviceSource.indexOf('let SearchInWorkspaceService'))).trim();
+  const Service=vm.runInNewContext(`(class {${serviceMethods}})`,{setTimeout});
+  const service=Object.assign(new Service(),{pendingSearches:new Map(),pendingOnDones:new Map(),lastKnownSearchId:-1,logger,workspaceService:{opened:true,roots:Promise.resolve([{resource:URI.fromFilePath(dir)}])},searchServer:server});
+  service.cancel=id=>server.cancel(id);server.setClient(service);
+  const f=fixture(prototype(),file),results=[];let done;const completed=new Promise(resolve=>{done=resolve;});
+  f.widget.progressService.showProgress=async()=>({cancel:done});f.widget.searchService=service;f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});f.widget.appendToResultTree=result=>results.push(result);
+  await f.widget.search('needle',{matchCase:true});let timer;try{await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.equal(results.length,1);assert.equal(new URI(results[0].fileUri).path.toString(),file);assert.equal(results[0].matches[0].line,2);assert.equal(results[0].matches[0].character,1);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

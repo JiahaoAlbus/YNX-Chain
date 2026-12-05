@@ -21,6 +21,7 @@ require('./test-result-selection').install();
 require('./test-active-run').install();
 require('./test-run-restoration').install();
 require('./test-run-empty-state-adapter').install();
+require('./search-lifecycle').install();
 const { FrontendApplicationContribution, KeybindingContribution } = require('@theia/core/lib/browser');
 const { CommonCommands } = require('@theia/core/lib/browser/common-commands');
 const { Widget } = require('@theia/core/lib/browser/widgets');
