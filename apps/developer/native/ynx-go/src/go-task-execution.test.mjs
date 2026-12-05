@@ -624,6 +624,23 @@ test('Go task provider builds the current editor contents with the real toolchai
   const inner=f.submitted[0],output=inner.execution.args[inner.execution.args.indexOf('-o')+1];assert.equal(execFileSync(output,{encoding:'utf8'}),'editor');
  }finally{await f.close();}
 });
+test('Go task provider reports the real compiler exit when source changes during build',{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let child,observedExit;
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nfunc main() {}\n');await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  f.hooks.execute=async(inner,execution,listeners)=>{
+   child=spawn(inner.execution.command,inner.execution.args,{cwd:inner.execution.options.cwd,env:{...process.env,...inner.execution.options.env,GOMAXPROCS:'2'},stdio:'ignore'});
+   child.once('error',()=>{for(const fn of listeners)fn({execution,exitCode:undefined});});
+   child.once('close',code=>{observedExit=code;for(const fn of listeners)fn({execution,exitCode:code??undefined});});
+   if(!child.kill('SIGSTOP'))throw Error('Could not pause the original compiler.');
+   try{await writeFile(f.document.uri.fsPath,'package main\nfunc main() {}\n// changed while compiler was running\n');}
+   finally{child.kill('SIGCONT');}
+   return execution;
+  };
+  const terminal=await task.execution.callback(task.definition),messages=[];terminal.onDidWrite(value=>messages.push(value));const done=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();
+  assert.equal(await done,1);assert.ok(Number.isInteger(observedExit));assert.match(messages.join(''),/could not be verified/);assert.match(messages.join(''),new RegExp(`Go build process exit code: ${observedExit}\\b`));assert.deepEqual(f.executions,['build']);
+ }finally{if(child && child.exitCode===null){child.kill('SIGCONT');child.kill();}await f.close();}
+});
 test('Go task-list build saves the editor and propagates the original build exit',async()=>{
  const f=await requestFixture();try{
   await f.workflow.configure();f.document.isDirty=true;let saves=0;f.document.save=async()=>{saves++;f.document.isDirty=false;return true;};f.api.workspace.textDocuments=[f.document];f.hooks.buildExit=2;
