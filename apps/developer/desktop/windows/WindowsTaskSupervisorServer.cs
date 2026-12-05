@@ -53,7 +53,11 @@ internal sealed class WindowsTaskSupervisorServer
             else if (op == "failure") { var message = frame.GetProperty("message").GetString() ?? ""; if (message.Length > 2048) throw new ArgumentException("Failure exceeds its limit."); owner.RecordFailure(request, message); response = new { op = "failure-recorded", request }; }
             else if (op == "start") { await owner.StartAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); response = new { op = "admitted", request }; }
             else if (op == "input" || op == "resize" || op == "cancel") {
-                var receipt = await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); acceptedControlRequest = request;
+                var receipt = await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false);
+                // Tracked controls already have a durable pending identity. A
+                // returned receipt token can prove delivery after a flush error;
+                // an untracked legacy control still needs permanent uncertainty.
+                if (receipt == null) acceptedControlRequest = request;
                 if (frame.TryGetProperty("controlId", out var control)) response = new { op = "control-accepted", request, controlId = control.GetString(), receiptToken = receipt };
                 else response = new { op = "control-accepted", request };
             }

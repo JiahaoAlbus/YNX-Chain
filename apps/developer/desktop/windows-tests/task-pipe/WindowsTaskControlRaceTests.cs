@@ -60,6 +60,36 @@ internal static class WindowsTaskControlRaceTests
           try { cold.Acknowledge(request); throw new Exception("Uncertain control was acknowledged."); } catch (IOException) { }
         } finally { worker?.Dispose(); }
       }
+      foreach (var failFlush in new[] { false, true }) {
+        var replyJournal = new FixtureJournal(); var replyRequest = Guid.NewGuid().ToString("D"); var controlIdForReply = Guid.NewGuid().ToString("D"); FaultWorker? replyWorker = null;
+        var replyOwner = WindowsTaskSupervisor.WithWorker(replyJournal, Environment.CurrentDirectory, _ => replyWorker = FaultWorker.Start(node, false), allowNewTasks: true);
+        try {
+          replyOwner.Prepare(replyRequest);
+          var start = JsonSerializer.Serialize(new { op = "start", request = replyRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+          await replyOwner.StartAsync(replyRequest, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+          while (replyOwner.Inspect(replyRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Tracked reply-loss fixture did not become ready."); await Task.Delay(10); }
+          replyWorker!.ReleaseControl.TrySetResult(true);
+          var server = new WindowsTaskSupervisorServer(null!, replyOwner);
+          var method = typeof(WindowsTaskSupervisorServer).GetMethod("DispatchAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+          using var stream = new FailedReplyStream(() => Task.CompletedTask, failFlush);
+          var frame = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "input", request = replyRequest, controlId = controlIdForReply, data = "original" }));
+          try { await (Task)method.Invoke(server, new object[] { stream, frame, CancellationToken.None })!; throw new Exception("Failed tracked response was accepted."); } catch (IOException) { }
+          if (!replyOwner.Inspect(replyRequest, 0).Unknown || replyJournal.PendingControl(replyRequest) != controlIdForReply || replyJournal.ControlUncertain(replyRequest)) throw new IOException("Tracked reply loss did not retain the recoverable original identity.");
+          try { replyOwner.ObserveControl(replyRequest, controlIdForReply, Guid.NewGuid().ToString("D")); throw new Exception("A forged receipt cleared a lost response."); } catch (IOException) { }
+          if (failFlush) {
+            using var response = JsonDocument.Parse(stream.ToArray()); var receipt = response.RootElement.GetProperty("receiptToken").GetString()!;
+            using var observedStream = new MemoryStream();
+            var observedFrame = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "control-observed", request = replyRequest, controlId = controlIdForReply, receiptToken = receipt }));
+            await (Task)method.Invoke(server, new object[] { observedStream, observedFrame, CancellationToken.None })!;
+            using var observed = JsonDocument.Parse(observedStream.ToArray());
+            if (observed.RootElement.GetProperty("op").GetString() != "control-observed" || replyOwner.Inspect(replyRequest, 0).Unknown || replyJournal.PendingControl(replyRequest) != null) throw new IOException("A delivered receipt could not resolve a flush failure.");
+            await replyWorker.EmitExitAsync();
+            while (!replyOwner.Inspect(replyRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Recovered reply fixture did not finish."); await Task.Delay(10); }
+          } else if (!replyOwner.Inspect(replyRequest, 0).Unknown) throw new IOException("A missing receipt became known.");
+          if (replyWorker.Writes != 2) throw new IOException("Original input was replayed after response loss.");
+          if (failFlush) { replyOwner.Acknowledge(replyRequest); replyWorker = null; }
+        } finally { replyWorker?.Dispose(); }
+      }
       var trackedJournal = new FixtureJournal(); var trackedRequest = Guid.NewGuid().ToString("D"); var controlId = Guid.NewGuid().ToString("D"); FaultWorker? trackedWorker = null;
       var trackedOwner = WindowsTaskSupervisor.WithWorker(trackedJournal, Environment.CurrentDirectory, _ => trackedWorker = FaultWorker.Start(node, false), allowNewTasks: true);
       try {
