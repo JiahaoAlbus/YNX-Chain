@@ -111,3 +111,33 @@ func TestPacedDispatchUnknownNotRetriedOrObserved(t *testing.T) {
 		t.Fatalf("unexpected retries or observations: %d %d %d", calls[0].Load(), calls[1].Load(), observations.Load())
 	}
 }
+
+func TestPacedDispatchReusesPermitClockAcrossRounds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const interval = 10 * time.Millisecond
+	pacer, err := newSubmitDispatchPacer(interval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	runRound := func() time.Time {
+		t.Helper()
+		results := make([]transactionResult, 1)
+		runPacedWorkersDispatch(ctx, options{concurrency: 1, observers: 1, offeredRate: 2048}, time.Now().Add(-time.Second), results, pacer,
+			func(int) (time.Time, bool) {
+				calls.Add(1)
+				return time.Now(), false
+			}, func(_ int, accepted <-chan acceptedObservation, completed func(int)) {
+				for range accepted {
+					t.Error("unknown submission reached observation")
+					completed(1)
+				}
+			})
+		return pacer.last
+	}
+	first, second := runRound(), runRound()
+	if ctx.Err() != nil || calls.Load() != 2 || first.IsZero() || second.Sub(first) < interval {
+		t.Fatalf("shared eligibility clock not retained: calls=%d gap=%s err=%v", calls.Load(), second.Sub(first), ctx.Err())
+	}
+}

@@ -205,6 +205,7 @@ jobs:
           expected = {
               'TestPacedDispatchCancellationPreservesUnsubmitted',
               'TestPacedDispatchUnknownNotRetriedOrObserved',
+              'TestPacedDispatchReusesPermitClockAcrossRounds',
               'TestPacedObservationQueueCapacityAndDrain',
               'TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit',
           }
@@ -269,7 +270,7 @@ jobs:
             events="$RUNNER_TEMP/paced-offer-waiter-$mode.jsonl"
             test_status=0
             GODEBUG="asynctimerchan=$mode" go test -p 1 ./cmd/ynx-consensus-perf-client \
-              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved)$' \
+              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved|TestPacedDispatchReusesPermitClockAcrossRounds)$' \
               -count=1 -timeout=20s -json > "$events" || test_status=$?
             display_status=0
             cat "$events" || display_status=$?
@@ -293,6 +294,7 @@ jobs:
               'TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate',
               'TestPacedDispatchCancellationPreservesUnsubmitted',
               'TestPacedDispatchUnknownNotRetriedOrObserved',
+              'TestPacedDispatchReusesPermitClockAcrossRounds',
           }
           package = 'github.com/JiahaoAlbus/YNX-Chain/cmd/ynx-consensus-perf-client'
           with open(sys.argv[1], 'rb') as source:
