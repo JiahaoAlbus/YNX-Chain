@@ -404,8 +404,35 @@ test('matching saved TypeScript dependency and project configuration compile wit
  await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');await fs.writeFile(dep,'export const value = 42;');await fs.writeFile(config,'{"compilerOptions":{"module":"commonjs"}}');
  const model=file=>({uri:{scheme:'file',fsPath:file},version:1,isDirty:false,save:async()=>true,getText:()=>require('node:fs').readFileSync(file,'utf8')});
  f.api.workspace.textDocuments=[f.document,model(dep),model(config)];const running=f.runner.start().then(()=> 'unexpected success',error=>error.message);const task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);
- const emitted=compile(ts,workspace,source,output);assert.equal(execFileSync(process.execPath,[emitted],{encoding:'utf8'}).trim(),'42');
+ const args=task.task.execution.args,expectedProjectInputs=require('./ts-compile.cjs').parseProjectInputs(args[11]);assert.equal(expectedProjectInputs.length,2);
+ const emitted=compile(ts,workspace,source,output,{expectedProjectInputs});assert.equal(execFileSync(process.execPath,[emitted],{encoding:'utf8'}).trim(),'42');
  f.emit('process',{execution:task,exitCode:1});assert.match(await running,/compilation failed/i);
+}));
+test('project input identity parser preserves legacy records and rejects malformed manifests',()=>{
+ const {parseProjectInputs}=require('./ts-compile.cjs');assert.deepEqual(parseProjectInputs(undefined),[]);
+ for(const value of ['not json','{}','[1]','[["relative","/x","1","2","3","4","5","6"]]','x'.repeat(32769)])assert.throws(()=>parseProjectInputs(value),/identities are unavailable/i);
+});
+test('a changed project dependency after task dispatch is rejected by the original compiler', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dep=path.join(root,'dependency.ts'),text='export const value = 42;';await fs.writeFile(dep,text);
+ await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');
+ const model={uri:{scheme:'file',fsPath:dep},version:1,isDirty:false,save:async()=>true,getText:()=>text};f.api.workspace.textDocuments=[f.document,model];
+ const running=f.runner.start().then(()=> 'unexpected success',error=>error.message),task=await f.waitTask(),args=task.task.execution.args;
+ try {
+  await fs.writeFile(dep,'export const value = 99;');
+  const parser=require('./ts-compile.cjs').parseProjectInputs,identity={dev:BigInt(args[6]),ino:BigInt(args[7]),size:BigInt(args[8]),mtimeNs:BigInt(args[9]),ctimeNs:BigInt(args[10])};
+  const expectedProjectInputs=parser?parser(args[11]):[];
+  assert.throws(()=>compile(ts,args[1],args[2],args[3],{expectedSourceIdentity:identity,expectedProjectInputs}),/project input changed/i);
+ } finally {f.emit('process',{execution:task,exitCode:1});await running;}
+}));
+test('a project input changed during compilation is rejected before output delivery', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dep=path.join(root,'dependency.ts'),text='export const value = 42;';await fs.writeFile(dep,text);
+ await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:dep},version:1,isDirty:false,save:async()=>true,getText:()=>text}];
+ const running=f.runner.start().then(()=> 'unexpected success',error=>error.message),task=await f.waitTask(),args=task.task.execution.args;
+ try {
+  const compiler={...ts,createProgram(...values){const program=ts.createProgram(...values);require('node:fs').writeFileSync(dep,'export const value = 99;');return program;}};
+  assert.throws(()=>compile(compiler,args[1],args[2],args[3],{expectedProjectInputs:require('./ts-compile.cjs').parseProjectInputs(args[11])}),/project input changed/i);
+  assert.deepEqual(await fs.readdir(args[3]),[]);
+ } finally {f.emit('process',{execution:task,exitCode:1});await running;}
 }));
 test('external source change while debugger activates never starts compilation', () => lifecycle(async f => {
  const original='console.log(42)';f.document.getText=()=>original;
@@ -535,7 +562,8 @@ test('actual Theia task conversion preserves the TypeScript receipt identity fie
 test('the TypeScript runner accepts an actual Theia-converted process receipt',()=>lifecycle(async f=>{
  const theiaRequire=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));theiaRequire('reflect-metadata');const {Task,ProcessExecution}=theiaRequire('@theia/plugin-ext/lib/plugin/types-impl'),converter=theiaRequire('@theia/plugin-ext/lib/plugin/type-converters'),{URI}=theiaRequire('vscode-uri'),folder=f.api.workspace.getWorkspaceFolder(f.document.uri);
  folder.uri=URI.file(folder.uri.fsPath);f.document.uri=URI.file(f.document.uri.fsPath);f.api.Task=Task;f.api.ProcessExecution=ProcessExecution;
- f.api.tasks.executeTask=async task=>{const execution={task:converter.toTask(converter.fromTask(task)),terminate(){}};setImmediate(()=>f.emit('process',{execution,exitCode:1}));return execution;};
+ const dep=path.join(folder.uri.fsPath,'dependency.ts'),text='export const value=42;';await fs.writeFile(dep,text);f.api.workspace.textDocuments=[f.document,{uri:URI.file(dep),version:1,isDirty:false,save:async()=>true,getText:()=>text}];
+ f.api.tasks.executeTask=async task=>{const execution={task:converter.toTask(converter.fromTask(task)),terminate(){}};assert.deepEqual(execution.task.execution.args,task.execution.args);assert.equal(require('./ts-compile.cjs').parseProjectInputs(execution.task.execution.args[11]).length,1);setImmediate(()=>f.emit('process',{execution,exitCode:1}));return execution;};
  await assert.rejects(f.runner.start(),/compilation failed/);
 }));
 test('too many early task events leave the original compile unresolved', () => lifecycle(async f => {

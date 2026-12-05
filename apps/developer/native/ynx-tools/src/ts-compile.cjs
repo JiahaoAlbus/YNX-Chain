@@ -18,6 +18,16 @@ function compile(ts, root, file, output, writerOptions = {}) {
   if (requestedSource && ['size','mtimeNs','ctimeNs'].some(key => writerOptions.expectedSourceIdentity[key] !== undefined && requestedSource[key] !== writerOptions.expectedSourceIdentity[key])) throw Error('Compiler source changed before the original task began.');
   root = fs.realpathSync(root); file = fs.realpathSync(file); output = fs.realpathSync(output);
   if (!inside(file, root) || !inside(output, root) || output === root) throw Error('TypeScript input or output escaped the project.');
+  const expectedInputs = writerOptions.expectedProjectInputs || [];
+  function verifyExpectedInputs() {
+    for (const input of expectedInputs) {
+      let resolved, current;
+      try { resolved = fs.realpathSync(input.path); current = fs.lstatSync(input.realFile, { bigint: true }); }
+      catch (cause) { throw Error('Compiler project input changed before or during compilation.', { cause }); }
+      if (!inside(input.realFile,root) || resolved !== input.realFile || !current.isFile() || current.isSymbolicLink() || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => current[key] !== input.identity[key])) throw Error('Compiler project input changed before or during compilation.');
+    }
+  }
+  verifyExpectedInputs();
   if (requestedSource) { const source = fs.lstatSync(file, { bigint: true }); if (!source.isFile() || source.isSymbolicLink() || source.dev !== requestedSource.dev || source.ino !== requestedSource.ino) throw Error('Compiler source changed before the original task began.'); }
   const originalOutput = fs.lstatSync(output, { bigint: true });
   if (!originalOutput.isDirectory() || originalOutput.isSymbolicLink() || originalOutput.dev !== requestedOutput.dev || originalOutput.ino !== requestedOutput.ino) throw Error('Compiler output directory changed.');
@@ -55,6 +65,7 @@ function compile(ts, root, file, output, writerOptions = {}) {
     sourceText = readSnapshot(sourceFd, sourceVersion, 'Compiler source');
   }
   function verifySource() {
+    verifyExpectedInputs();
     if (!sourceVersion) return;
     let current; try { current = fs.lstatSync(file, { bigint: true }); } catch { throw Error('Compiler source changed during compilation.'); }
     if (!sameSource(fs.fstatSync(sourceFd, { bigint: true }), sourceVersion) || !sameSource(current, sourceVersion) || fs.realpathSync(file) !== file) throw Error('Compiler source changed during compilation.');
@@ -659,14 +670,28 @@ function parseSourceIdentity(dev, ino, size, mtimeNs, ctimeNs) {
     return { ...identity, size: BigInt(size), mtimeNs: BigInt(mtimeNs), ctimeNs: BigInt(ctimeNs) };
   } catch { throw Error('Original compiler source identity is unavailable.'); }
 }
+function parseProjectInputs(value) {
+  if (value === undefined) return []; // legacy original task records
+  try {
+    if (typeof value !== 'string' || Buffer.byteLength(value) > 32768) throw Error('Invalid manifest');
+    const entries = JSON.parse(value); if (!Array.isArray(entries) || entries.length > 256) throw Error('Invalid manifest');
+    const seen = new Set();
+    return entries.map(entry => {
+      if (!Array.isArray(entry) || entry.length !== 8 || !entry.slice(0,2).every(v => typeof v === 'string' && path.isAbsolute(v)) || seen.has(entry[0])) throw Error('Invalid entry');
+      if (!entry.slice(2).every(v => typeof v === 'string' && /^(?:0|-?[1-9][0-9]{0,31})$/.test(v)) || entry.slice(2,6).some(v => v.startsWith('-'))) throw Error('Invalid identity');
+      seen.add(entry[0]);const keys=['dev','ino','mode','size','mtimeNs','ctimeNs'], identity={};keys.forEach((key,i)=>identity[key]=BigInt(entry[i+2]));
+      return { path: entry[0], realFile: entry[1], identity };
+    });
+  } catch (cause) { throw Error('Original TypeScript project input identities are unavailable.', { cause }); }
+}
 if (require.main === module) {
   try {
-    const [root, file, output, dev, ino, sourceDev, sourceIno, sourceSize, sourceMtime, sourceCtime] = process.argv.slice(2);
+    const [root, file, output, dev, ino, sourceDev, sourceIno, sourceSize, sourceMtime, sourceCtime, projectInputs] = process.argv.slice(2);
     const ts = require('../runtime/typescript/lib/typescript.js');
     const options = localWriterOptions(process.env, process.platform);
-    if (process.env.YNX_WORKSPACE_MODE === 'local') { options.expectedIdentity = parseOutputIdentity(dev, ino); options.expectedSourceIdentity = parseSourceIdentity(sourceDev, sourceIno, sourceSize, sourceMtime, sourceCtime); }
+    if (process.env.YNX_WORKSPACE_MODE === 'local') { options.expectedIdentity = parseOutputIdentity(dev, ino); options.expectedSourceIdentity = parseSourceIdentity(sourceDev, sourceIno, sourceSize, sourceMtime, sourceCtime); options.expectedProjectInputs = parseProjectInputs(projectInputs); }
     const result = compile(ts, root, file, output, options);
     console.log(`TypeScript ${ts.version}: ${result}`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { compile, localWriterOptions, parseOutputIdentity, parseSourceIdentity };
+module.exports = { compile, localWriterOptions, parseOutputIdentity, parseSourceIdentity, parseProjectInputs };

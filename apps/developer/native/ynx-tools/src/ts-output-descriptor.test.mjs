@@ -408,6 +408,17 @@ test('real compiler process binds its original task output and refuses a replace
   assert.notEqual(refused.status,0);assert.match(refused.stderr,/truncated UTF-16/i);assert.deepEqual(await fsp.readdir(badOutput),[]);assert.deepEqual(await fsp.readFile(source),truncated);
  }
 }));
+test('real compiler process rejects changed task project input and accepts the original',{skip,timeout:15000},()=>fixture(async f=>{
+ const project=path.join(f.base,'project'),bundle=path.join(f.base,'bundle'),app=path.join(f.base,'app'),source=path.join(project,'main.ts'),dependency=path.join(project,'value.ts');
+ await fsp.mkdir(project);await fsp.writeFile(source,'import { value } from "./value"; console.log(value);');await fsp.writeFile(dependency,'export const value = 42;');
+ await fsp.mkdir(path.join(bundle,'src'),{recursive:true});await fsp.mkdir(path.join(bundle,'runtime'),{recursive:true});await fsp.mkdir(path.join(app,'lib','backend'),{recursive:true});
+ const script=path.join(bundle,'src','ts-compile.cjs');await fsp.copyFile(fileURLToPath(new URL('./ts-compile.cjs',import.meta.url)),script);
+ await fsp.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(bundle,'runtime','typescript'));await fsp.symlink(f.helper,path.join(app,'lib','backend','ynx-process-tree'));
+ const src=await fsp.lstat(source,{bigint:true}),dep=await fsp.lstat(dependency,{bigint:true}),manifest=JSON.stringify([[dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(dep[key]))]]),env={...process.env,YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:app};
+ const run=async()=>{const output=await fsp.mkdtemp(path.join(project,'.ynx-ts-run-')),id=await fsp.lstat(output,{bigint:true}),result=spawnSync(process.execPath,[script,project,source,output,String(id.dev),String(id.ino),String(src.dev),String(src.ino),String(src.size),String(src.mtimeNs),String(src.ctimeNs),manifest],{encoding:'utf8',env});return {output,result};};
+ const good=await run();assert.equal(good.result.status,0,good.result.stderr);assert.equal(spawnSync(process.execPath,[path.join(good.output,'main.js')],{encoding:'utf8'}).stdout.trim(),'42');
+ await fsp.writeFile(dependency,'export const value = 99;');const bad=await run();assert.notEqual(bad.result.status,0);assert.match(bad.result.stderr,/project input changed/i);assert.deepEqual(await fsp.readdir(bad.output),[]);
+}));
 test('filesystem-root workspace compiles and runs the selected TypeScript through the descriptor owner',{skip},()=>fixture(async f=>{
  const source=path.join(f.base,'main.ts');await fsp.writeFile(source,'console.log(42);');const root=path.parse(f.base).root;
  const program=compile(ts,root,source,f.output,{helper:f.helper}),run=spawnSync(process.execPath,[program],{encoding:'utf8'});assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),'42');
