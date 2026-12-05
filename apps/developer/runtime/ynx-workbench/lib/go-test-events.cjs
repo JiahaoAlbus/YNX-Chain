@@ -36,6 +36,24 @@ function createGoTestEvents() {
         if (!Number.isSafeInteger(number) || number < 1) continue;
         diagnostics.push({ package: event.Package, test: event.Test, file: match[1], line: number, message: match[3] });
       }
+      // Go's test2json reports panic frames separately from t.Error output.
+      // Only a failed test with a recognisable goroutine stack admits frames;
+      // the task backend still confines each resulting path to the project.
+      const panic = /^panic: ([^\r\n]*)/m.exec(output);
+      const afterPanic = panic ? output.slice(panic.index + panic[0].length) : '';
+      const goroutine = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterPanic);
+      if (panic && goroutine) {
+        const afterHeader = afterPanic.slice(goroutine.index + goroutine[0].length);
+        const next = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterHeader);
+        const primary = next ? afterHeader.slice(0, next.index) : afterHeader;
+        for (const line of primary.split(/\r?\n/)) {
+          const match = /^\t([^\u0000-\u001f\u007f]+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?\s*$/.exec(line);
+          if (!match) continue;
+          const number = Number(match[2]);
+          if (!Number.isSafeInteger(number) || number < 1) continue;
+          diagnostics.push({ package: event.Package, test: event.Test, file: match[1], line: number, message: 'panic: '+panic[1] });
+        }
+      }
       return diagnostics;
     },
     // Truncated, cancelled, or otherwise unfinished tests are not failures.

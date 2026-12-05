@@ -69,6 +69,18 @@ test('a malformed transport does not resume diagnostic attribution later',()=>{
  assert.equal(stream.write('not json\n').degraded,true);const result=stream.write(events.map(event=>JSON.stringify(event)+'\n').join(''));
  assert.equal(result.degraded,true);assert.deepEqual(result.diagnostics,[]);assert.match(result.output,/not proven/);stream.finish();
 });
+test('panic stack locations require a failed test and a goroutine stack',()=>{
+ const parser=createGoTestEvents(),event=(name,action,output)=>parser.accept({Package:'pkg',Test:name,Action:action,Output:output});
+ const stack='panic: broken\n\ngoroutine 4 [running]:\nsample.TestBad()\n\t/project/sample_test.go:7 +0x2c\n';
+ event('pass','output',stack);assert.deepEqual(event('pass','pass'),[]);
+ event('text','output','panic: just text\n\t/project/sample_test.go:8 +0x2c\n');assert.deepEqual(event('text','fail'),[]);
+ event('bad','output',stack);assert.deepEqual(event('bad','fail'),[{package:'pkg',test:'bad',file:'/project/sample_test.go',line:7,message:'panic: broken'}]);
+});
+test('panic locations come only from the panic goroutine, not unrelated earlier or later stacks',()=>{
+ const parser=createGoTestEvents(),event=(action,output)=>parser.accept({Package:'pkg',Test:'bad',Action:action,Output:output});
+ event('output','\t/project/before.go:2 +0x1\npanic: broken\n\ngoroutine 4 [running]:\nsample.Bad()\n\t/project/bad_test.go:7 +0x2c\n\ngoroutine 9 [sleep]:\nsample.Other()\n\t/project/other.go:12 +0x10\n');
+ assert.deepEqual(event('fail'),[{package:'pkg',test:'bad',file:'/project/bad_test.go',line:7,message:'panic: broken'}]);
+});
 test('real Go JSON distinguishes failed subtest output from passing and skipped logs',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-json-'));
  try{

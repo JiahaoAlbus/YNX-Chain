@@ -232,3 +232,12 @@ test('a noisy passing test does not hide a later independent failure', {timeout:
  assert.equal(exit.code,1);assert.match(text,/Go test diagnostics incomplete/);assert.match(text,/independent failure/);
  assert.ok(f.markers.some(event=>event.taskId===info.taskId&&event.problems.some(item=>/TestBad: independent failure/.test(item.marker?.message||''))));assert.equal(f.taskRefs.size,1);
 });
+test('a real Go test panic reports its project stack frame through the original task', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),file=path.join(f.root,'sample_test.go');await fs.writeFile(file,'package sample\nimport "testing"\nfunc TestPanic(t *testing.T){panic("broken invariant")}\n');
+ const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
+ const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const info=await f.server.run(f.config(),root.toString()),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';assert.equal(exit.code,1);assert.match(text,/panic: broken invariant/);
+ const markers=f.markers.flatMap(event=>event.problems).filter(item=>item.marker);assert.equal(markers.length,1);assert.equal(markers[0].resource.path.fsPath(),file);assert.equal(markers[0].marker.range.start.line,2);assert.match(markers[0].marker.message,/TestPanic.*panic: broken invariant/);
+ const displayed=problems.findMarkers();assert.equal(displayed.length,1);assert.equal(displayed[0].uri,URI.fromFilePath(file).toString());assert.match(displayed[0].data.message,/TestPanic.*panic: broken invariant/);
+});
