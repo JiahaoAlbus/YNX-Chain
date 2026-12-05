@@ -26,13 +26,13 @@ func (w *pacedOfferWaiter) wait(ctx context.Context, target time.Time) bool {
 	if w.closed {
 		return false
 	}
-	if ctx.Err() != nil {
+	if !pacedOfferContextOpen(ctx) {
 		w.close()
 		return false
 	}
 	remaining := time.Until(target)
 	if remaining <= 0 {
-		if ctx.Err() != nil {
+		if !pacedOfferContextOpen(ctx) {
 			w.close()
 			return false
 		}
@@ -48,10 +48,21 @@ func (w *pacedOfferWaiter) wait(ctx context.Context, target time.Time) bool {
 		w.close()
 		return false
 	case <-w.timer.C:
-		if ctx.Err() != nil {
+		if !pacedOfferContextOpen(ctx) {
 			w.close()
 			return false
 		}
 		return true
 	}
+}
+
+// A deadline can be elapsed before cancellation notification is observed.
+// Sampling after Deadline and Err avoids using a stale time if either call is
+// delayed; cancellation or preemption after this check can still race.
+func pacedOfferContextOpen(ctx context.Context) bool {
+	deadline, hasDeadline := ctx.Deadline()
+	if ctx.Err() != nil {
+		return false
+	}
+	return !hasDeadline || time.Now().Before(deadline)
 }

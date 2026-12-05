@@ -21,6 +21,29 @@ type pacedWaitCheckContext struct {
 	cancel context.CancelFunc
 }
 
+type pacedWaitDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pacedWaitDeadlineContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+type pacedWaitDeadlineBarrier struct {
+	context.Context
+	deadline time.Time
+	checks   atomic.Int32
+	entered  chan struct{}
+	release  chan struct{}
+}
+
+func (c *pacedWaitDeadlineBarrier) Deadline() (time.Time, bool) {
+	if c.checks.Add(1) == 1 {
+		close(c.entered)
+		<-c.release
+	}
+	return c.deadline, true
+}
+
 func (c *pacedWaitCheckContext) Err() error {
 	if c.checks.Add(1) == 2 && c.cancel != nil {
 		c.cancel()
@@ -128,4 +151,74 @@ func TestPacedOfferWaiterCancellationRetiresTimer(t *testing.T) {
 		t.Fatal("retired timer was reused")
 	}
 	w.close()
+}
+
+func TestPacedOfferWaiterRejectsElapsedDeadline(t *testing.T) {
+	ctx := pacedWaitDeadlineContext{Context: context.Background(), deadline: time.Now().Add(-time.Second)}
+	var expired pacedOfferWaiter
+	if expired.wait(ctx, time.Now().Add(-time.Second)) || !expired.closed || expired.timer != nil {
+		t.Fatal("elapsed deadline without notification was accepted")
+	}
+	future := pacedWaitDeadlineContext{Context: context.Background(), deadline: time.Now().Add(time.Hour)}
+	var due pacedOfferWaiter
+	defer due.close()
+	if !due.wait(future, time.Now().Add(-time.Second)) {
+		t.Fatal("due target before the deadline was rejected")
+	}
+}
+
+func TestPacedOfferContextSamplesAfterDeadlineRead(t *testing.T) {
+	deadline := time.Now().Add(200 * time.Millisecond)
+	ctx := &pacedWaitDeadlineBarrier{Context: context.Background(), deadline: deadline, entered: make(chan struct{}), release: make(chan struct{})}
+	result := make(chan bool, 1)
+	released, retired := false, false
+	defer func() {
+		if !released {
+			close(ctx.release)
+		}
+		if !retired {
+			select {
+			case <-result:
+			case <-time.After(time.Second):
+				t.Error("waiter retirement is unknown")
+			}
+		}
+	}()
+	go func() { result <- pacedOfferContextOpen(ctx) }()
+	select {
+	case <-ctx.entered:
+	case <-time.After(time.Second):
+		t.Fatal("deadline check did not reach the barrier")
+	}
+	if remaining := time.Until(deadline); remaining > 0 {
+		time.Sleep(remaining)
+	}
+	close(ctx.release)
+	released = true
+	select {
+	case ok := <-result:
+		retired = true
+		if ok || ctx.checks.Load() != 1 {
+			t.Fatal("deadline crossed during the check was accepted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter did not retire after the deadline")
+	}
+}
+
+// This measures only an already-due local offer check with a real deadline;
+// it does not submit a transaction or measure network throughput.
+func BenchmarkPacedOfferDueWithDeadline(b *testing.B) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var w pacedOfferWaiter
+	defer w.close()
+	target := time.Now().Add(-time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if !w.wait(ctx, target) {
+			b.Fatal("uncancelled due offer unexpectedly stopped")
+		}
+	}
 }
