@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, lstat, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+require('reflect-metadata');
+const { TaskServerImpl } = require('@theia/task/lib/node/task-server');
+const { TaskManager } = require('@theia/task/lib/node/task-manager');
+const { ProcessTask } = require('@theia/task/lib/node/process/process-task');
+const { createCppBuildReceiptRunner } = require('../../ynx-workbench/lib/cpp-build-receipt-runner');
+
+test('Theia task exit receipts bind concurrent real builds to their own executable', async t => {
+ const root = await mkdtemp('/private/tmp/ynx-cpp-receipt-'); t.after(() => rm(root,{recursive:true,force:true}));
+ const logger = { debug(){},info(){},warn(){},error(){} }, manager = new TaskManager(logger), server = new TaskServerImpl();
+ const results = new Map(), waiters = new Map(); let processId=0;
+ server.taskManager=manager;server.logger=logger;
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit(event){results.set(event.taskId,event);waiters.get(event.taskId)?.(event);}}];
+ const wait=id=>results.has(id)?Promise.resolve(results.get(id)):new Promise(resolve=>waiters.set(id,resolve));
+ const delegate={async run(config,context){
+  const child=spawn(config.command,config.args,{cwd:root,stdio:['ignore','pipe','pipe']}),listeners=new Set();
+  child.stderr.resume();const process={id:++processId,pid:child.pid,outputStream:child.stdout,onClose:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},kill:()=>child.kill('SIGTERM')};
+  const task=new ProcessTask(manager,logger,{process,config,context,label:config.label,command:config.command});
+  child.once('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;
+ }};
+ const runner=createCppBuildReceiptRunner({delegate,authorize:async()=>{},createTarget:async config=>{
+  const directory=join(root,config.request);await mkdir(directory,{mode:0o700});const identity=await lstat(directory),binary=join(directory,'program');
+  return{binary,async validate(needBinary){const current=await lstat(directory);assert.equal(current.ino,identity.ino);if(needBinary)assert.ok((await lstat(binary)).isFile());}};
+ }});
+ server.runnerRegistry={getRunner:()=>runner};
+ const compiler='/Library/Developer/CommandLineTools/usr/bin/clang++';
+ const graph=async (name,source)=>{
+  const file=join(root,name+'.cpp'),request=randomUUID();await writeFile(file,source);
+  const build=await server.run({type:'ynx-cpp-receipt',request,stage:'build',label:name,command:compiler,args:['-std=c++17','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',file]},'test');
+  const ended=await wait(build.taskId);
+  if(ended.code!==0){await assert.rejects(server.run({type:'ynx-cpp-receipt',request,stage:'run',label:name},'test'),/successful C\/C\+\+ build is unavailable/);return ended.code;}
+  const run=await server.run({type:'ynx-cpp-receipt',request,stage:'run',label:name},'test');
+  const ran=await wait(run.taskId);await assert.rejects(server.run({type:'ynx-cpp-receipt',request,stage:'run',label:name},'test'),/successful C\/C\+\+ build is unavailable/);return ran.code;
+ };
+ const [first,second,failed]=await Promise.all([graph('one','int main(){return 11;}'),graph('two','int main(){return 22;}'),graph('bad','int main(){INVALID_CPP;}')]);
+ assert.equal(first,11);assert.equal(second,22);assert.notEqual(failed,0);
+ const cancelled=randomUUID();
+ const long=await server.run({type:'ynx-cpp-receipt',request:cancelled,stage:'build',label:'cancel',command:'/usr/bin/python3',args:['-c','import time; time.sleep(10)']},'test');
+ await server.kill(long.taskId);const stopped=await wait(long.taskId);assert.ok(stopped.signal || stopped.code!==0);
+ await assert.rejects(server.run({type:'ynx-cpp-receipt',request:cancelled,stage:'run',label:'cancel'},'test'),/successful C\/C\+\+ build is unavailable/);
+ await assert.rejects(server.run({type:'ynx-cpp-receipt',request:randomUUID(),stage:'run',label:'lost'},'test'),/successful C\/C\+\+ build is unavailable/);
+ server.dispose();
+});
