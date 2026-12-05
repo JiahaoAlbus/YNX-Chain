@@ -1,15 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import * as supervisor from './local-debug-session.mjs';
 import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
+
+test('retained Python debug bootstrap runs a real breakpoint and evaluates a local variable', {skip:!process.env.YNX_TEST_DEBUGPY_ROOT || !process.env.YNX_TEST_PYTHON,timeout:30000},async()=>{
+ const debugpy=await realpath(process.env.YNX_TEST_DEBUGPY_ROOT),python=await realpath(process.env.YNX_TEST_PYTHON);
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-项目-'))),program=join(root,'sample 路径.py');
+ const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,released=false,stderr='';
+ try{
+  await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\n');await allocation.release();released=true;
+  const bootstrap=new URL('./local-debugpy-bootstrap.py',import.meta.url);
+  child=spawn(python,[fileURLToPath(bootstrap),JSON.stringify({debugpy,ports:allocation.ports,args:[]})],{cwd:root,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},stdio:['pipe','pipe','pipe']});
+  closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));watchdog=setTimeout(()=>child.kill('SIGTERM'),15000);watchdog.unref();child.stderr.on('data',chunk=>stderr+=chunk.toString());
+  const received=[],waiters=[];let sequence=0;
+  const deliver=message=>{received.push(message);for(const waiter of [...waiters])if(waiter.match(message)){waiters.splice(waiters.indexOf(waiter),1);waiter.resolve(message);}};
+  const decode=dapDecoder(deliver);child.stdout.on('data',chunk=>decode(chunk));
+  const wait=match=>{const existing=received.find(match);if(existing)return Promise.resolve(existing);return new Promise((resolve,reject)=>{const waiter={match,resolve};waiters.push(waiter);closed.then(exit=>{if(waiters.includes(waiter)){waiters.splice(waiters.indexOf(waiter),1);reject(Error(`debugpy exited ${JSON.stringify(exit)}: ${stderr}`));}});});};
+  const request=(command,args={})=>{const seq=++sequence,body=JSON.stringify({type:'request',seq,command,arguments:args});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);return wait(message=>message.type==='response'&&message.request_seq===seq).then(message=>{assert.equal(message.success,true,`${command}: ${message.message||stderr}`);return message;});};
+  await request('initialize',{clientID:'ynx-local-test',adapterID:'python',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});
+  const launch=request('launch',{name:'isolated',type:'python',request:'launch',program,cwd:root,console:'internalConsole',justMyCode:true});
+  await wait(message=>message.type==='event'&&message.event==='initialized');
+  const breakpoint=await request('setBreakpoints',{source:{path:program},breakpoints:[{line:2}]});assert.equal(breakpoint.body.breakpoints[0].verified,true);
+  await request('configurationDone');await launch;const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
+  const stack=await request('stackTrace',{threadId:stopped.body.threadId});assert.equal(stack.body.stackFrames[0].source.path,program);
+  const value=await request('evaluate',{expression:'value',frameId:stack.body.stackFrames[0].id,context:'watch'});assert.equal(value.body.result,'40');
+  await request('continue',{threadId:stopped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');await request('disconnect',{terminateDebuggee:true});child.stdin.end();
+  const exit=await closed;assert.equal(exit.code,0,stderr);
+ }finally{clearTimeout(watchdog);if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}await rm(root,{recursive:true,force:true});}
+});
 
 test('debug RPC preserves split Unicode and rejects malformed input without dispatching it', async () => {
  const input = new PassThrough(), received = [], failures = [];
