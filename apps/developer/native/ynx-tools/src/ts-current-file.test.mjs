@@ -385,6 +385,21 @@ test('a successful source save with stale disk content never starts a TypeScript
  if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
  assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
 }));
+for(const name of ['dependency.ts','tsconfig.json'])test(`stale saved ${name} editor content never starts compilation`, () => lifecycle(async f => {
+ const file=path.join(path.dirname(f.document.uri.fsPath),name);await fs.writeFile(file,name.endsWith('.json')?'{}':'export const value = 1;');
+ const other={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,save:async()=>true,getText:()=>name.endsWith('.json')?'{"compilerOptions":{"strict":true}}':'export const value = 2;'};
+ f.api.workspace.textDocuments=[f.document,other];let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);
+ await waitUntil(()=>outcome!==undefined || f.calls.length>0);if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
+ assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
+}));
+test('matching saved TypeScript dependency and project configuration compile with the real compiler', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dep=path.join(root,'dependency.ts'),config=path.join(root,'tsconfig.json');
+ await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');await fs.writeFile(dep,'export const value = 42;');await fs.writeFile(config,'{"compilerOptions":{"module":"commonjs"}}');
+ const model=file=>({uri:{scheme:'file',fsPath:file},version:1,isDirty:false,save:async()=>true,getText:()=>require('node:fs').readFileSync(file,'utf8')});
+ f.api.workspace.textDocuments=[f.document,model(dep),model(config)];const running=f.runner.start().then(()=> 'unexpected success',error=>error.message);const task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);
+ const emitted=compile(ts,workspace,source,output);assert.equal(execFileSync(process.execPath,[emitted],{encoding:'utf8'}).trim(),'42');
+ f.emit('process',{execution:task,exitCode:1});assert.match(await running,/compilation failed/i);
+}));
 test('external source change while debugger activates never starts compilation', () => lifecycle(async f => {
  const original='console.log(42)';f.document.getText=()=>original;
  f.api.extensions.getExtension=()=>({activate:async()=>{await fs.writeFile(f.document.uri.fsPath,'console.log(43)');}});
@@ -408,7 +423,7 @@ for(const bytes of [Buffer.from([0xff,0xfe,0x61]),Buffer.from([0xff,0xfe,0x62,0x
 }));
 test('editing a saved JSONC project configuration during compilation prevents stale launch', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),configPath=path.join(root,'tsconfig.base.jsonc');await fs.writeFile(configPath,'{}');await fs.writeFile(path.join(root,'tsconfig.json'),'{"extends":"./tsconfig.base.jsonc"}');
- const config={uri:{scheme:'file',fsPath:configPath},version:1,isDirty:false,save:async()=>true};f.api.workspace.textDocuments=[f.document,config];
+ const config={uri:{scheme:'file',fsPath:configPath},version:1,isDirty:false,save:async()=>true,getText:()=>require('node:fs').readFileSync(configPath,'utf8')};f.api.workspace.textDocuments=[f.document,config];
  const running=f.runner.start(),task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);config.version++;config.isDirty=true;
  f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
 }));
