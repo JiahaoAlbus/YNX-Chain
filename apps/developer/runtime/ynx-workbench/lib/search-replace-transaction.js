@@ -278,7 +278,18 @@ async function replaceBatch(widget, node, dependencies) {
     try {
       for (const { ref, resource, modelKey } of references.reverse()) {
         if (dispatched && ref.object.dirty !== false) { const record = retainDirtyModel(ref, resource, modelKey, widget.ynxSearchWorkspace.textModelService); if (record) retained.push(record); }
-        else try { ref.dispose(); } catch {}
+        else try { releaseModelReference(ref.object, ref, modelKey, widget.ynxSearchWorkspace.textModelService); }
+        catch (error) {
+          // Even a clean model may still be retained if disposal threw after
+          // dispatch. Preserve that unknown outcome and never release twice.
+          const previous = retainedModels.get(ref.object);
+          if (previous) (previous.additionalReleaseErrors ||= []).push(error);
+          else retainedModels.set(ref.object, { document: ref.object, reference: ref, resource, modelKey,
+            modelService: widget.ynxSearchWorkspace.textModelService, releaseDispatched: true, releaseError: error });
+          const message = 'Search model release is unconfirmed. Check the saved files before closing.';
+          failure = failed ? new AggregateError([failure, error], message, { cause: failure }) : new Error(message, { cause: error });
+          failed = true;
+        }
       }
     } finally { activeReplacements.delete(operation); widget.ynxReplacing = false; }
   }

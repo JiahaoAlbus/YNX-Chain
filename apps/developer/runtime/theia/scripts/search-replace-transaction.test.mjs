@@ -396,3 +396,23 @@ test('a document changed during save keeps search results even if the dirty flag
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.equal(f.counts().applies,1);assert.equal(f.counts().removed,0);assert.match(f.errors[0],/changed during saving/i);
 });
+
+test('a clean search model with an unconfirmed release blocks close without repeating release', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let releases=0;const acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri);return{object:ref.object,dispose(){releases++;ref.dispose();throw Error('release acknowledgement unknown');}};};
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.equal(f.documents.get('a').dirty,false);assert.equal(releases,1);assert.match(f.errors[0],/release.*unconfirmed/i);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(releases,1);
+});
+
+test('a swallowed clean model disposal failure stays unconfirmed after a saved replacement', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let disposals=0;f.documents.get('a').dispose=()=>{disposals++;throw Error('model disposal failed');};
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ const previous=console.error;console.error=()=>{};
+ try {const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;} finally {console.error=previous;}
+ assert.equal(f.documents.get('a').dirty,false);assert.equal(disposals,1);assert.match(f.errors[0],/release.*unconfirmed/i);
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(disposals,1);
+});
