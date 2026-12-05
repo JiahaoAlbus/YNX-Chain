@@ -2292,8 +2292,8 @@ test('Go Test still detects source changes after the user switches editor tabs',
  }finally{await f.close();}
 });
 
-test('Go test preserves literal task variables in its project target',async()=>{
- const f=await requestFixture();
+for(const real of [false,true])test(`${real?'real Go build':'Go test'} preserves literal task variables in its project target`,{skip:real&&!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const toolchain=real?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(await realpath(process.env.YNX_TEST_REAL_GO_ROOT)):undefined,f=await requestFixture(toolchain,real);let output='';
  try{
   const project=f.environment.YNX_LOCAL_WORKSPACE,target='pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');await mkdir(directory);await writeFile(file,'package main\nfunc main() {}\n');f.document.uri.fsPath=file;
   await f.workflow.configure();f.saved={...f.saved,target};
@@ -2305,9 +2305,11 @@ test('Go test preserves literal task variables in its project target',async()=>{
   f.hooks.execute=async(task,execution,listeners)=>{
    const original=new types.Task(task.definition,{uri:types.URI.file(project)},task.name,task.source,new types.ProcessExecution(task.execution.command,task.execution.args,task.execution.options));
    const {scope,source,...dto}=converter.fromTask(original),resolved=await guard.resolveTask({...dto,_scope:scope,_source:source});
-   assert.equal(resolved.options.cwd,directory);setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+   assert.equal(resolved.options.cwd,directory);
+   if(real){const child=spawn(resolved.command,resolved.args,{cwd:resolved.options.cwd,env:{...process.env,...resolved.options.env,GOMAXPROCS:'1'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});}
+   else setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
   };
-  const result=await f.workflow.test();assert.equal(result.exitCode,0);assert.deepEqual(f.executions,['test']);
+  const result=real?await f.workflow.build():await f.workflow.test();assert.equal(result.exitCode,0,output);assert.deepEqual(f.executions,[real?'build':'test']);
  }finally{await f.close();}
 });
 
