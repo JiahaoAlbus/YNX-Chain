@@ -188,7 +188,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
         dispose = require('./go-test-marker-fence.cjs').install(
           context.container.get(require('@theia/task/lib/common/task-watcher').TaskWatcher),
           context.container.get(WorkspaceService),
-          context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI);
+          context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI,
+          context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace));
       },
       onStop() { dispose?.(); },
     };
