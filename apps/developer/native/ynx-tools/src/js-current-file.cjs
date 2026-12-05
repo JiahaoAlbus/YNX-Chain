@@ -21,7 +21,7 @@ async function verifySavedEditorContent(file, document, validate) {
   if (typeof text !== 'string') throw Error('The saved editor content is unavailable. Review the file before running.');
   const expected = Buffer.from(text, 'utf8');
   if (expected.toString('utf8') !== text) throw Error('The disk file does not match the editor content. Save and run it again.');
-  let handle, failed = false, failure, validationFailed = false;
+  let handle, verifiedIdentity, failed = false, failure, validationFailed = false;
   const check = () => { try { validate(); } catch (error) { validationFailed = true; throw error; } };
   try {
     // NONBLOCK keeps a concurrent FIFO replacement from hanging the runner.
@@ -41,6 +41,7 @@ async function verifySavedEditorContent(file, document, validate) {
     if (!(bom ? actual.subarray(3).equals(expected) : actual.equals(expected))) throw Error('Content differs.');
     check();
     if (document.getText() !== text) throw Error('Editor content changed.');
+    verifiedIdentity = after;
   } catch (cause) {
     failed = true; failure = validationFailed ? cause : Error('The disk file does not match the editor content. Save and run it again.', { cause });
   }
@@ -50,6 +51,7 @@ async function verifySavedEditorContent(file, document, validate) {
     throw Error('The saved JavaScript file could not be closed. Run it again.', { cause: closeError });
   }
   if (failed) throw failure;
+  return verifiedIdentity;
 }
 // Discovery for the bundled official js-debug extension. Execution, DAP and
 // process supervision remain owned by that extension and the local host.

@@ -385,6 +385,14 @@ test('a successful source save with stale disk content never starts a TypeScript
  if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
  assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
 }));
+test('external source change while debugger activates never starts compilation', () => lifecycle(async f => {
+ const original='console.log(42)';f.document.getText=()=>original;
+ f.api.extensions.getExtension=()=>({activate:async()=>{await fs.writeFile(f.document.uri.fsPath,'console.log(43)');}});
+ let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);
+ await waitUntil(()=>outcome!==undefined || f.calls.length>0);
+ if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
+ assert.match(outcome,/source changed before compilation/i);assert.equal(f.calls.length,0);
+}));
 test('editing a saved JSONC project configuration during compilation prevents stale launch', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),configPath=path.join(root,'tsconfig.base.jsonc');await fs.writeFile(configPath,'{}');await fs.writeFile(path.join(root,'tsconfig.json'),'{"extends":"./tsconfig.base.jsonc"}');
  const config={uri:{scheme:'file',fsPath:configPath},version:1,isDirty:false,save:async()=>true};f.api.workspace.textDocuments=[f.document,config];

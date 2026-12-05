@@ -183,7 +183,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const epoch = ++generation;
     const document = api.window.activeTextEditor?.document;
     const folder = document && api.workspace.getWorkspaceFolder(document.uri);
-    let version, job, failure, openedListener, savedInputsReady = false, trackingOpens = false;
+    let version, job, failure, openedListener, verifiedSource, savedInputsReady = false, trackingOpens = false;
     const request = { epoch }, savedDocuments = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
     const within = (file, root) => {
@@ -238,7 +238,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // Fence compilation inputs; unrelated project notes may still be edited.
         if (candidate === document || isInput(candidatePath))
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
-        if (candidate === document) await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate);
+        if (candidate === document) verifiedSource = await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate);
       }
       savedInputsReady = true;
       trackingOpens = true;
@@ -259,7 +259,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
       await extension.activate(); validate();
       const sourceIdentity = await fs.lstat(location.realFile, { bigint: true });
-      if (!sourceIdentity.isFile() || sourceIdentity.isSymbolicLink()) throw Error('Original TypeScript source changed before compilation.');
+      if (!sourceIdentity.isFile() || sourceIdentity.isSymbolicLink() || !verifiedSource || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => sourceIdentity[key] !== verifiedSource[key])) throw Error('Original TypeScript source changed before compilation.');
       validate();
       const output = await fs.mkdtemp(path.join(location.realWorkspace, '.ynx-ts-run-'));
       const outputIdentity = await fs.lstat(output, { bigint: true });
