@@ -110,3 +110,38 @@ func TestInterarrivalRateAndUnverifiedAcceptanceStaySeparate(t *testing.T) {
 		}
 	}
 }
+
+func TestOfferFinalReportRejectsNonRoundsMode(t *testing.T) {
+	if err := validateOptions(options{pqWholeWire: "selected", reportOfferFinal: true}); err == nil || err.Error() != "offer-to-final reporting requires paced rounds" {
+		t.Fatalf("PQ selection silently accepted a rounds-only option: %v", err)
+	}
+	if err := validateOptions(options{senderMode: "rounds", reportOfferFinal: true}); err == nil || err.Error() != "offer-to-final reporting requires paced rounds" {
+		t.Fatalf("unpaced rounds silently accepted a paced-only option: %v", err)
+	}
+}
+
+func TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate(t *testing.T) {
+	base := options{manifest: "m", transactions: "t", concurrency: 1, observers: 1, offeredRate: 1000, timeout: 10 * time.Second, poll: 100 * time.Millisecond}
+	for _, rate := range []float64{0, 1, 1000, 2048} {
+		o := base
+		o.dispatchRate = rate
+		if err := validateOptions(o); err != nil {
+			t.Fatalf("valid dispatch rate %v rejected: %v", rate, err)
+		}
+	}
+	for _, rate := range []float64{-1, 2049, math.SmallestNonzeroFloat64, math.NaN(), math.Inf(1)} {
+		o := base
+		o.dispatchRate = rate
+		if err := validateOptions(o); err == nil {
+			t.Fatalf("invalid dispatch rate %v accepted", rate)
+		}
+	}
+	unpaced := base
+	unpaced.offeredRate, unpaced.dispatchRate = 0, 1
+	if err := validateOptions(unpaced); err == nil || err.Error() != "dispatch pacing requires paced rounds" {
+		t.Fatalf("unpaced dispatch was accepted: %v", err)
+	}
+	if err := validateOptions(options{pqWholeWire: "selected", dispatchRate: 1}); err == nil || err.Error() != "dispatch pacing requires paced rounds" {
+		t.Fatalf("PQ selection silently accepted a rounds-only option: %v", err)
+	}
+}

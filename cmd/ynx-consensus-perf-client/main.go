@@ -49,6 +49,7 @@ type options struct {
 	inclusionMode                                                                string
 	observers                                                                    int
 	offeredRate                                                                  float64
+	dispatchRate                                                                 float64
 	reportOfferFinal                                                             bool
 	timeout, poll                                                                time.Duration
 	terminalStream                                                               bool
@@ -173,6 +174,7 @@ type report struct {
 	Endpoints            []string                `json:"endpoints"`
 	Concurrency          int                     `json:"concurrency"`
 	OfferedRate          float64                 `json:"configuredOfferedRate"`
+	DispatchRate         float64                 `json:"configuredDispatchPermitRate,omitempty"`
 	ObserverConcurrency  int                     `json:"observerConcurrency"`
 	OfferToFinal         *offerFinalReport       `json:"offerToObservedFinalMs,omitempty"`
 	LoadMode             string                  `json:"loadMode"`
@@ -218,6 +220,7 @@ func main() {
 	flag.IntVar(&o.concurrency, "concurrency", 2, "maximum concurrent submit-and-observe workers (1..4)")
 	flag.IntVar(&o.observers, "observers", 4, "confirmation workers for paced mode (1..4)")
 	flag.Float64Var(&o.offeredRate, "offered-rate", 0, fmt.Sprintf("paced offers per second (0=legacy closed loop; positive at most %d)", maxTransactions))
+	flag.Float64Var(&o.dispatchRate, "dispatch-rate", 0, "optional dispatch eligibility rate for paced rounds; 0 disables (not a network packet rate; in output file when -output is set)")
 	flag.BoolVar(&o.reportOfferFinal, "report-offer-final", false, "report complete-plan offer-to-observed-final latency for paced rounds (in output file when -output is set)")
 	flag.DurationVar(&o.timeout, "timeout", 20*time.Second, "overall setup and workload timeout (positive, at most 30s)")
 	flag.DurationVar(&o.poll, "poll", 100*time.Millisecond, "transaction observation interval (50ms..1s)")
@@ -253,6 +256,12 @@ func validateOptions(o options) error {
 		}
 	}
 	if pqWholeCaseSelected(o) {
+		if o.reportOfferFinal {
+			return errors.New("offer-to-final reporting requires paced rounds")
+		}
+		if o.dispatchRate != 0 {
+			return errors.New("dispatch pacing requires paced rounds")
+		}
 		return validatePQWholeCaseOptions(o)
 	}
 	if o.inclusionMode != "" && o.inclusionMode != "tx-query" && o.inclusionMode != "block-scan" {
@@ -264,8 +273,19 @@ func validateOptions(o options) error {
 	if o.senderMode != "" && o.senderMode != "rounds" && o.senderMode != "ready-pool" {
 		return errors.New("unsupported sender mode")
 	}
-	if o.reportOfferFinal && ((o.senderMode != "" && o.senderMode != "rounds") || o.offeredRate <= 0 || pqWholeCaseSelected(o)) {
+	if o.reportOfferFinal && ((o.senderMode != "" && o.senderMode != "rounds") || o.offeredRate <= 0) {
 		return errors.New("offer-to-final reporting requires paced rounds")
+	}
+	if math.IsNaN(o.dispatchRate) || math.IsInf(o.dispatchRate, 0) || o.dispatchRate < 0 {
+		return errors.New("dispatch rate must be finite and nonnegative")
+	}
+	if o.dispatchRate > 0 {
+		if (o.senderMode != "" && o.senderMode != "rounds") || o.offeredRate <= 0 {
+			return errors.New("dispatch pacing requires paced rounds")
+		}
+		if _, err := dispatchInterval(o.dispatchRate); err != nil {
+			return err
+		}
 	}
 	if o.senderMode == "ready-pool" && (o.rounds < 2 || o.offeredRate <= 0 || o.output == "") {
 		return errors.New("ready-pool requires paced submission, 2..32 nonce cycles and a new durable output")
@@ -857,6 +877,17 @@ func execute(o options) error {
 	if err := validateOptions(o); err != nil {
 		return err
 	}
+	var dispatchPacer *submitDispatchPacer
+	if o.dispatchRate > 0 {
+		interval, err := dispatchInterval(o.dispatchRate)
+		if err != nil {
+			return err
+		}
+		dispatchPacer, err = newSubmitDispatchPacer(interval)
+		if err != nil {
+			return err
+		}
+	}
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(signalCtx, o.timeout)
@@ -870,7 +901,7 @@ func execute(o options) error {
 		output = f
 		defer output.Close()
 	}
-	r := report{SchemaVersion: 11, RoundsRequested: o.rounds, Kind: "bounded-local-four-validator-transaction-observation", StartedAt: time.Now().UTC(), Concurrency: o.concurrency, OfferedRate: o.offeredRate, ObserverConcurrency: o.observers, LoadMode: "closed_loop", TimeoutMs: o.timeout.Milliseconds(), PollMs: o.poll.Milliseconds(), GoVersion: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH, GOMAXPROCS: runtime.GOMAXPROCS(0), SetupErrors: []errorObservation{}, Interpretation: []string{
+	r := report{SchemaVersion: 11, RoundsRequested: o.rounds, Kind: "bounded-local-four-validator-transaction-observation", StartedAt: time.Now().UTC(), Concurrency: o.concurrency, OfferedRate: o.offeredRate, DispatchRate: o.dispatchRate, ObserverConcurrency: o.observers, LoadMode: "closed_loop", TimeoutMs: o.timeout.Milliseconds(), PollMs: o.poll.Milliseconds(), GoVersion: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH, GOMAXPROCS: runtime.GOMAXPROCS(0), SetupErrors: []errorObservation{}, Interpretation: []string{
 		"A bounded probe, not sustained TPS capacity or public-network evidence. Paced mode separates submit/observation pools; closed-loop mode limits entire lifetimes.",
 		"Latencies use the client monotonic clock from each submission start to first observed response; polling and RPC overhead are included. Percentiles exclude unobserved stages; all non-success counts remain explicit.",
 		"Rates share the complete workload window (submission plus observation/drain), excluding setup. Empty blocks, votes, rejected and failed executions are not effective transaction inclusions.",
@@ -883,6 +914,10 @@ func execute(o options) error {
 		"Submission transport errors retain unknown outcome and are never automatically retried. Repeated identical observation errors retain counts and first/last timestamps.",
 		"Repeated rounds use only manifest-bound ephemeral fixture senders, wait for the entire prior round to finish, and stop on any non-final result. Barriers and signing are included in full-window throughput; the offered-rate setting applies within each round, not continuously across barriers. Public signed envelopes are retained for read-only outcome recovery. The claim is never automatically removed or resumed.",
 	}}
+	if dispatchPacer != nil {
+		r.SchemaVersion = 14
+		r.Interpretation = append(r.Interpretation, "Dispatch pacing schedules eligibility from a monotonic permit timestamp; process scheduling can still bunch callbacks or RPC sends. It is not a network packet-rate guarantee.")
+	}
 	if o.reuseResultSlots {
 		r.SchemaVersion = 12
 		r.RetentionMode = "latest_per_account_slots"
@@ -934,6 +969,11 @@ func execute(o options) error {
 		}
 		if err := validateOfferPlan(o.senderMode, len(txs), o.rounds, maxTransactions, o.offeredRate, o.timeout); err != nil {
 			return err
+		}
+		if dispatchPacer != nil {
+			if err := validateDispatchPlan(dispatchPacer.interval, len(txs), o.rounds, maxTransactions, o.timeout); err != nil {
+				return fmt.Errorf("planned dispatch span: %w", err)
+			}
 		}
 		if o.senderMode == "ready-pool" {
 			if err := validateReadyRemainingOfferPlan(ctx, len(txs), o.rounds, o.offeredRate); err != nil {
@@ -997,7 +1037,7 @@ func execute(o options) error {
 			if o.offeredRate > 0 {
 				r.LoadMode = "paced_submission_and_grouped_observation"
 				workerStats := make([]groupedObservationStats, o.observers)
-				roundQueues := runPacedWorkers(ctx, o, roundStarted, results,
+				roundQueues := runPacedWorkersDispatch(ctx, o, roundStarted, results, dispatchPacer,
 					func(i int) (time.Time, bool) { return submitTransaction(ctx, clients[i%4], txs[i], &results[i]) },
 					func(worker int, queue <-chan acceptedObservation, completed func(int)) {
 						observationClients := make([]observationClient, len(clients))
@@ -1139,7 +1179,9 @@ func execute(o options) error {
 		}
 		result := summarizeOfferFinal(timings)
 		r.OfferToFinal = &result
-		r.SchemaVersion = 13
+		if r.SchemaVersion < 13 {
+			r.SchemaVersion = 13
+		}
 	}
 	if output != nil {
 		encoder := json.NewEncoder(output)

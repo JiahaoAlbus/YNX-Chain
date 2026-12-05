@@ -1,0 +1,18 @@
+// This file-list test fixture supplies only the fields used by paced.go.
+// It is not the client options/result type and cannot prove the complete
+// client build, transaction submission, confirmation or network behaviour.
+package main
+
+import "time"
+
+type options struct {
+	concurrency, observers int
+	offeredRate            float64
+}
+
+type transactionResult struct {
+	Status                 string
+	OfferedAt, ScheduledAt *time.Time
+	offerMonotonic         time.Time
+	QueueDelayMs           *float64
+}

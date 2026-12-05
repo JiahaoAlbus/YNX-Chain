@@ -58,6 +58,10 @@ func runPacedTransactions(ctx context.Context, o options, started time.Time, res
 // Each accepted transaction has exactly one observation owner. Grouped workers
 // can retain pending work across polls without occupying a worker per transaction.
 func runPacedWorkers(ctx context.Context, o options, started time.Time, results []transactionResult, submit func(int) (time.Time, bool), workerLoop func(int, <-chan acceptedObservation, func(int))) pacedStatistics {
+	return runPacedWorkersDispatch(ctx, o, started, results, nil, submit, workerLoop)
+}
+
+func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, results []transactionResult, pacer *submitDispatchPacer, submit func(int) (time.Time, bool), workerLoop func(int, <-chan acceptedObservation, func(int))) pacedStatistics {
 	type job struct {
 		index   int
 		offered time.Time
@@ -84,6 +88,12 @@ func runPacedWorkers(ctx context.Context, o options, started time.Time, results 
 		go func() {
 			defer submitters.Done()
 			for job := range jobs {
+				if pacer != nil {
+					if _, ok := pacer.acquire(ctx); !ok {
+						pendingSubmit.Add(-1)
+						continue
+					}
+				}
 				pendingSubmit.Add(-1)
 				start, ok := submit(job.index)
 				if !start.IsZero() {
