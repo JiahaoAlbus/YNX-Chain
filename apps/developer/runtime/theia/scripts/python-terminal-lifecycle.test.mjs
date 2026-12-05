@@ -857,3 +857,25 @@ test('a late unknown Python preparation is shown without affecting a newer sessi
  const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id){if(id===COMMANDS.prepare){entered();return new Promise((_,fail)=>{reject=fail;});}}});
  try{const old=await f.open();old.request();await preparing;old.cancel();const newer=await f.open();reject(unknown);await flushPythonCallbacks();assert.ok(notices.some(message=>/preparation is unconfirmed/i.test(message)));assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(newer.socket.destroyed,false);assert.equal(f.calls.some(item=>item.id==='createTerminal'),false);newer.cancel();}finally{f.dispose();}
 });
+test('an already confirmed Python supervisor exit is not stopped again',async()=>{
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});
+ try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(event=>events.push(event));run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n'+JSON.stringify({kind:'exit',code:0})+'\n');await flushPythonCallbacks();assert.equal(events.filter(event=>event.event==='terminated').length,1);assert.equal(f.calls.filter(item=>item.id==='stop').length,0);assert.deepEqual(notices,[]);assert.equal(run.socket.destroyed,true);}finally{f.dispose();}
+});
+test('an already failed Python supervisor is not stopped again and remains unconfirmed',async()=>{
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});
+ try{const run=await f.open();run.socket.emit('data',JSON.stringify({kind:'error',message:'original cleanup unknown'})+'\n');await flushPythonCallbacks();assert.equal(f.calls.filter(item=>item.id==='stop').length,0);assert.ok(notices.some(message=>/cleanup is unconfirmed/i.test(message)));assert.ok(f.errors.some(args=>args.some(value=>/original cleanup unknown/.test(value?.message||''))));}finally{f.dispose();}
+});
+test('a lost Python supervisor connection after start reports unconfirmed cleanup without replay',async()=>{
+ const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});
+ try{const run=await f.open();run.socket.destroyed=true;run.socket.emit('close');await flushPythonCallbacks();assert.equal(f.calls.filter(item=>item.id==='stop').length,0);assert.ok(notices.some(message=>/cleanup is unconfirmed/i.test(message)));}finally{f.dispose();}
+});
+test('actual Python supervisor completion messages do not cause a second stop',async()=>{
+ const {finishPythonDebugAdapter}=await import('../../../desktop/local-debug-session.mjs');
+ for(const failCleanup of [false,true]){
+  const notices=[],f=await asyncPythonAdapterFixture({manualStop:true,onNotice:message=>notices.push(message)});let cleanupCalls=0;
+  try{const run=await f.open();run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n');
+   await finishPythonDebugAdapter(0,null,async()=>{cleanupCalls++;if(failCleanup)throw Error('original cleanup failed');},message=>run.socket.emit('data',JSON.stringify(message)+'\n'),()=>{run.socket.destroyed=true;run.socket.emit('close');});await flushPythonCallbacks();
+   assert.equal(cleanupCalls,1);assert.equal(f.calls.filter(item=>item.id==='stop').length,0);assert.equal(notices.length,failCleanup?1:0);if(failCleanup)assert.match(notices[0],/unconfirmed/i);
+  }finally{f.dispose();}
+ }
+});

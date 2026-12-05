@@ -61,7 +61,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         let socket;
         try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
         catch (error) { cleanup(); socket?.destroy(); throw error; }
-        let ready = false, disposed = false, startDispatched = false, graceful = false, terminationPublished = false, buffer = '', terminal, terminalExited = false, terminalRequest;
+        let ready = false, disposed = false, startDispatched = false, graceful = false, terminationPublished = false, cleanupProven = false, supervisorFinal = false, cleanupWarned = false, buffer = '', terminal, terminalExited = false, terminalRequest;
         let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
@@ -111,16 +111,21 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
               try { Promise.resolve(api.window?.showErrorMessage?.('Python terminal cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
             }).finally(releaseTerminal);
         };
+        const reportUnconfirmedStop = error => {
+          if (cleanupWarned) return; cleanupWarned = true;
+          try { console.error('Python debug cleanup:', error); } catch {}
+          try { Promise.resolve(api.window?.showErrorMessage?.('Python debug cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
+        };
         const requestStop = () => {
-          if (socket.destroyed) return;
-          if (!startDispatched) { socket.end(); return; }
+          if (!startDispatched) { if (!socket.destroyed) socket.end(); return; }
+          // The supervisor sends exit only after confirmed cleanup. An error or
+          // lost connection may already follow a cleanup attempt; do not replay it.
+          if (cleanupProven) { if (!socket.destroyed) socket.end(); return; }
+          if (supervisorFinal || socket.destroyed) { reportUnconfirmedStop(Error('The original Python cleanup result is unavailable.')); if (!socket.destroyed) socket.end(); return; }
           let remaining = buffer, settled = false, timer;
           const finish = error => {
             if (settled) return; settled = true; clearTimeout(timer); socket.off('data', onData); socket.off('close', onClose);
-            if (error) {
-              try { console.error('Python debug cleanup:', error); } catch {}
-              try { Promise.resolve(api.window?.showErrorMessage?.('Python debug cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
-            }
+            if (error) reportUnconfirmedStop(error); else cleanupProven = true;
             if (!socket.destroyed) socket.end();
           };
           const onClose = () => finish(Error('Python debug stop response was not received'));
@@ -292,8 +297,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                 if (deferredTermination) { const event = deferredTermination; deferredTermination = undefined; publishTermination(event); }
               }
               else if (message.kind === 'stderr' || message.kind === 'warning') emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: message.data || message.message + '\n' } });
-              else if (message.kind === 'error') fail(Error(message.message));
+              else if (message.kind === 'error') { supervisorFinal = true; fail(Error(message.message)); }
               else if (message.kind === 'exit') {
+                supervisorFinal = true; cleanupProven = true;
                 if (pending.size || !graceful) fail(Error(`Python adapter exited before session completed (${message.code ?? message.signal})`));
                 else {
                   if (terminal && !terminalExited) { deferredTermination ||= { type: 'event', seq: 0, event: 'terminated' }; dispose(); }
