@@ -444,9 +444,14 @@ func (s *Server) handleFee(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
-	result, err := s.service.Search(r.Context(), r.URL.Query().Get("q"))
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	result, err := s.service.Search(r.Context(), query)
 	if err != nil {
-		writePublicError(w, http.StatusNotFound, "search_not_found", "No canonical indexed result matched that query.")
+		if _, parseErr := strconv.ParseUint(query, 10, 64); parseErr == nil {
+			writeIndexerDetailError(w, err, "search_not_found", "No canonical indexed result matched that query.")
+		} else {
+			writePublicError(w, http.StatusNotFound, "search_not_found", "No canonical indexed result matched that query.")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
