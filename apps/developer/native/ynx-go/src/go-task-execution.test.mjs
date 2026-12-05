@@ -2048,3 +2048,37 @@ test('the actual Go build command reports an untitled source in Chinese without 
   await commands.get('ynx.go.build')();assert.deepEqual(errors,['当前 Go 文件尚未命名。请先打开已保存的项目源文件，再构建或测试。']);assert.deepEqual(f.executions,[]);
  } finally {await f.close();}
 });
+
+test('a configured Go project recovers a stale toolchain without an active editor', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;f.switchEditor(undefined);
+  assert.equal((await f.workflow.build()).exitCode,0);assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['build','test']);
+  assert.equal(f.saved,stale,'a one-operation recovery must not overwrite the saved project setting');assert.equal(f.counts().notices,3);
+ } finally {await f.close();}
+});
+
+test('stale toolchain recovery preserves a project setting changed during selection', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;f.switchEditor(undefined);
+  const changed={...stale,target:'other'};f.hooks.pick=async items=>{f.saved=changed;return items[0];};
+  await assert.rejects(f.workflow.build(),/project changed/i);assert.equal(f.saved,changed);assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});
+
+test('stale toolchain recovery preserves cancellation and refuses a changed module boundary', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;f.switchEditor(undefined);
+  f.hooks.pick=async()=>undefined;assert.equal(await f.workflow.build(),undefined);assert.equal(f.saved,stale);assert.deepEqual(f.executions,[]);
+  delete f.hooks.pick;await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod'),'module example.test/changed\n');
+  await assert.rejects(f.workflow.build(),/project changed/i);assert.equal(f.saved,stale);assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});
+
+
+test('stale toolchain recovery refuses configuration changes during input discovery', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;f.switchEditor(undefined);
+  const changed={...stale,target:'other'};f.hooks.embedInputs=async()=>{f.saved=changed;return [];};
+  await assert.rejects(f.workflow.build(),/project changed/i);assert.equal(f.saved,changed);assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});

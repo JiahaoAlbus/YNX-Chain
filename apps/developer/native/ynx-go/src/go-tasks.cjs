@@ -163,7 +163,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(!value || Object.keys(value).sort().join()!=='mode,target,toolchain' || !validTarget(value.target) || !['module','package'].includes(value.mode))throw Error(t('The Go project configuration is invalid. Configure Go for this project again.'));
   return value;
  }
- async function configure(request,binding) {
+ async function configure(request,binding,staleConfiguration) {
   if(active && active!==request || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before configuring.'));
   configuring=true; const abort=new AbortController(); configurationAbort=abort;
   const restorationOwner=request||{};
@@ -190,6 +190,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const chosen=await waitForSignal(()=>api.window.showQuickPick([{label:toolchain.version,description:toolchain.root,toolchain}],{title:t('Choose the installed Go toolchain'),placeHolder:t('Local compilation and running; language service and debugging are separate.')},pickerCancellation.token),abort.signal);
    if(!chosen)return;abort.signal.throwIfAborted();
    await verify();await verifyToolchain(toolchain,environment);await verify();
+   if(!editor && request && staleConfiguration) {
+    // The saved target identifies the package, but a stale toolchain choice
+    // must not be silently overwritten while no source editor is available.
+    const target=staleConfiguration.target,directory=await targetDirectory(binding,target);
+    const mode=(await moduleInputs(binding,directory,api.workspace.textDocuments||[])).size?'module':'package';
+    if(mode!==staleConfiguration.mode)throw Error(t('The Go project changed. Configure or run it again.'));
+    await verify();
+    try {Promise.resolve(api.window.showInformationMessage(t('The selected Go toolchain is used only for this operation. Open a saved Go source to update the project configuration.'))).catch(()=>undefined);} catch {}
+    return {toolchain,target,mode};
+   }
    if(!editor || editor.uri.scheme!=='file' || !editor.uri.fsPath.endsWith('.go'))throw Error(t('Open a Go source file inside this project to choose its package.'));
    const directory=path.dirname(editor.uri.fsPath),target=path.relative(binding.root,directory).split(path.sep).join('/')||'.';
    if(!validTarget(target) || await fs.realpath(editor.uri.fsPath)!==editor.uri.fsPath)throw Error(t('Select a regular Go file inside this project.'));
@@ -298,6 +308,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     binding.assertCurrent();
     assertNoRecoveredTasks();
     if(active!==operation || operation.cancelled || !allowEditorSwitch && api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
+    if(operation.retainedConfiguration!==undefined && JSON.stringify(readConfiguration(binding))!==operation.retainedConfiguration)throw Error(t('The Go project changed. Configure or run it again.'));
     if(operation.document?.languageId==='go' && operation.document.uri?.scheme==='untitled')throw Error(t('The current Go file is untitled. Open a saved project source before building or testing.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t(operation.embedInputs?.has(saved.path)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
@@ -347,7 +358,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     await resolveForeignScopes(operation.cancelController.signal);operation.assertCurrent(allowEditorSwitch);
    };
    if(operation.cancelled)return {cancelled:true};await operation.verify();
-   let config=readConfiguration(binding);
+   let config=readConfiguration(binding),staleConfiguration;
    if(menuOwner && JSON.stringify(config)!==menuOwner.configuration)throw Error(t('The Go project changed. Configure or run it again.'));
    if(config) {
     try {await verifyToolchain(config.toolchain,environment);}
@@ -356,10 +367,12 @@ function createGoTasks(api,context,environment,t=text=>text) {
      // choice through the normal picker, retaining the original request owner.
      // Runtime metadata, permissions and unsafe binary failures remain errors.
      if(error.code!=='YNX_GO_CONFIGURATION_STALE')throw error;
-     await operation.verify();config=undefined;
+     await operation.verify();
+     if(!operation.document) {operation.retainedConfiguration=JSON.stringify(config);staleConfiguration=JSON.parse(operation.retainedConfiguration);}
+     config=undefined;
     }
    }
-   if(!config){config=await configure(operation,binding);if(!config)return;}
+   if(!config){config=await configure(operation,binding,staleConfiguration);if(!config)return;}
    if(operation.cancelled)return {cancelled:true};await operation.verify();
    const configuredMode=config.mode;
    const prepared=await tasks(binding,config,randomUUID(),true,kind!=='test',kind==='run'||kind==='test');
