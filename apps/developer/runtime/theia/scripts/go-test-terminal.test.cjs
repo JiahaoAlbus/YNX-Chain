@@ -226,3 +226,9 @@ test('excessive test output reports incomplete diagnostics without replaying the
  const info=await f.server.run(f.config(),'flood'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
  assert.equal(exit.code,1);assert.match(text,/final failure/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.taskRefs.size,1);assert.equal(f.markers.length,0);
 });
+test('a noisy passing test does not hide a later independent failure', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"strings")\nfunc TestFlood(t *testing.T){t.Log(strings.Repeat("x",270000))}\nfunc TestBad(t *testing.T){t.Error("independent failure")}\n`);
+ const info=await f.server.run(f.config(),'flood-then-failure'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.equal(exit.code,1);assert.match(text,/Go test diagnostics incomplete/);assert.match(text,/independent failure/);
+ assert.ok(f.markers.some(event=>event.taskId===info.taskId&&event.problems.some(item=>/TestBad: independent failure/.test(item.marker?.message||''))));assert.equal(f.taskRefs.size,1);
+});

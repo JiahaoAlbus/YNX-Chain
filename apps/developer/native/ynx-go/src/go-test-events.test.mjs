@@ -32,6 +32,22 @@ test('oversized output is abandoned without emitting partial diagnoses',()=>{
  const parser=createGoTestEvents();assert.deepEqual(parser.accept({Package:'a',Test:'TestX',Action:'output',Output:'x'.repeat(262145)}),[]);
  assert.deepEqual(parser.accept({Package:'a',Test:'TestX',Action:'fail'}),[]);assert.deepEqual(parser.finish(),[]);
 });
+test('overflow in one test retains another test and allows later tests to complete',()=>{
+ const parser=createGoTestEvents(),event=(name,action,output)=>parser.accept({Package:'pkg',Test:name,Action:action,Output:output});
+ event('other','output','    other_test.go:4: retained\n');event('flood','output','x'.repeat(262145));assert.equal(parser.degraded,true);
+ assert.deepEqual(event('other','fail'),[{package:'pkg',test:'other',file:'other_test.go',line:4,message:'retained'}]);
+ assert.deepEqual(event('flood','fail'),[]);event('later','output','    later_test.go:7: later\n');
+ assert.deepEqual(event('later','fail'),[{package:'pkg',test:'later',file:'later_test.go',line:7,message:'later'}]);
+});
+test('too many active tests preserve known identities and resume only after they end',()=>{
+ const parser=createGoTestEvents(),event=(name,action,output)=>parser.accept({Package:'pkg',Test:name,Action:action,Output:output});
+ for(let i=0;i<256;i++)event('t'+i,'output',`    t${i}_test.go:4: failure\n`);
+ event('untracked','output','    untracked_test.go:1: ignored\n');assert.equal(parser.degraded,true);
+ assert.deepEqual(event('t0','fail'),[{package:'pkg',test:'t0',file:'t0_test.go',line:4,message:'failure'}]);
+ event('new','output','    new_test.go:1: ignored while saturated\n');assert.deepEqual(event('new','fail'),[]);
+ for(let i=1;i<256;i++)event('t'+i,'pass');event('later','output','    later_test.go:8: retained\n');
+ assert.deepEqual(event('later','fail'),[{package:'pkg',test:'later',file:'later_test.go',line:8,message:'retained'}]);
+});
 test('JSON stream restores terminal output and retains split event identity',()=>{
  const stream=createGoTestJsonStream(),events=[
   {Package:'pkg',Test:'pass',Action:'output',Output:'    a_test.go:2: log\n'},
@@ -47,6 +63,11 @@ test('malformed or incomplete transport is displayed and never fabricates failur
  const stream=createGoTestJsonStream();assert.deepEqual(stream.write('non-json stderr\n'),{output:'non-json stderr\n',diagnostics:[],degraded:true});
  assert.deepEqual(stream.write('{"Package":"a"'),{output:'',diagnostics:[],degraded:true});
  assert.deepEqual(stream.finish(),{output:'{"Package":"a"',diagnostics:[],degraded:true});
+});
+test('a malformed transport does not resume diagnostic attribution later',()=>{
+ const stream=createGoTestJsonStream(),events=[{Package:'pkg',Test:'bad',Action:'output',Output:'    x_test.go:1: not proven\n'},{Package:'pkg',Test:'bad',Action:'fail'}];
+ assert.equal(stream.write('not json\n').degraded,true);const result=stream.write(events.map(event=>JSON.stringify(event)+'\n').join(''));
+ assert.equal(result.degraded,true);assert.deepEqual(result.diagnostics,[]);assert.match(result.output,/not proven/);stream.finish();
 });
 test('real Go JSON distinguishes failed subtest output from passing and skipped logs',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-json-'));

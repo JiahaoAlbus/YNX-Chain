@@ -4,27 +4,29 @@
 // output is only returned after that exact package/test reports failure.
 // Output from a failed test can also contain ordinary t.Log context.
 function createGoTestEvents() {
-  const active = new Map(); let size = 0, overflow = false, finished = false;
-  const abandon = () => { overflow = true; active.clear(); size = 0; };
+  const active = new Map(); let size = 0, overflow = false, saturated = false, finished = false;
   return {
     get degraded() { return overflow; },
     accept(event) {
-      if (finished || overflow || !event || typeof event !== 'object' ||
+      if (finished || !event || typeof event !== 'object' ||
           typeof event.Package !== 'string' || !event.Package || typeof event.Test !== 'string' || !event.Test ||
           event.Package.length > 1024 || event.Test.length > 1024) return [];
       const key = JSON.stringify([event.Package, event.Test]);
       if (event.Action === 'output' && typeof event.Output === 'string') {
         if (!active.has(key)) {
-          if (active.size >= 256) { abandon(); return []; }
+          if (saturated || active.size >= 256) { overflow = true; saturated = true; return []; }
           active.set(key, '');
         }
-        size += Buffer.byteLength(event.Output);
-        if (size > 262144) { abandon(); return []; }
-        active.set(key, active.get(key) + event.Output);
+        const previous = active.get(key); if (previous === null) return [];
+        const nextSize = Buffer.byteLength(event.Output);
+        if (size + nextSize > 262144) { size -= Buffer.byteLength(previous); active.set(key, null); overflow = true; return []; }
+        size += nextSize; active.set(key, previous + event.Output);
         return [];
       }
       if (!['pass', 'skip', 'fail'].includes(event.Action)) return [];
-      const output = active.get(key) || ''; active.delete(key); size -= Buffer.byteLength(output);
+      const output = active.get(key); active.delete(key); if (typeof output === 'string') size -= Buffer.byteLength(output);
+      if (!active.size) saturated = false;
+      if (typeof output !== 'string') return [];
       if (event.Action !== 'fail') return [];
       const diagnostics = [];
       for (const line of output.split(/\r?\n/)) {
@@ -43,7 +45,7 @@ function createGoTestEvents() {
 // Converts go test's JSON stream back into terminal text without launching or
 // owning the process. Callers must bind this instance to one original task.
 function createGoTestJsonStream() {
-  const parser = createGoTestEvents(); let pending = '', degraded = false, raw = false, ended = false;
+  const parser = createGoTestEvents(); let pending = '', degraded = false, invalid = false, raw = false, ended = false;
   const result = (output, diagnostics = []) => ({ output, diagnostics, degraded });
   return {
     write(chunk) {
@@ -55,10 +57,10 @@ function createGoTestJsonStream() {
         if (line.length > 1048576) { degraded = true; raw = true; output += line + pending; pending = ''; break; }
         let event;
         try { event = JSON.parse(line); }
-        catch { degraded = true; output += line; continue; }
-        if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.Action !== 'string') { degraded = true; output += line; continue; }
+        catch { degraded = true; invalid = true; output += line; continue; }
+        if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.Action !== 'string') { degraded = true; invalid = true; output += line; continue; }
         if (typeof event.Output === 'string') output += event.Output;
-        if (!degraded) { diagnostics.push(...parser.accept(event)); if (parser.degraded) degraded = true; }
+        if (!invalid) { diagnostics.push(...parser.accept(event)); if (parser.degraded) degraded = true; }
       }
       if (pending.length > 1048576) { degraded = true; raw = true; output += pending; pending = ''; }
       return result(output, diagnostics);
