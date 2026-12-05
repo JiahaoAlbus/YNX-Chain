@@ -1,7 +1,7 @@
 const installed = Symbol.for('ynx.debug-variable-fetch');
 const valueInstalled = Symbol.for('ynx.debug-variable-empty-value');
 const setInstalled = Symbol.for('ynx.debug-variable-ordered-set');
-const pendingSets = new WeakMap();
+const pendingSets = new WeakMap(), sessionSets = new WeakMap();
 function fixVariableValue(prototype) {
   if (Object.hasOwn(prototype, valueInstalled)) return;
   const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
@@ -16,16 +16,46 @@ function fixVariableSet(prototype) {
   const original = prototype.setValue;
   if (typeof original !== 'function') throw Error('Review the retained debug variable edit contract.');
   prototype.setValue = function (value) {
-    const variable = this, session = this.session, parent = this.parent, reference = parent?.variablesReference;
-    const previous = pendingSets.get(variable) || Promise.resolve();
-    const operation = previous.then(() => {
-      if (variable.session !== session || variable.parent !== parent || parent?.variablesReference !== reference)
+    const variable = this, session = this.session, parent = this.parent, reference = parent?.variablesReference, name = this.name;
+    // DAP setVariable addresses a name in a parent reference within one
+    // session. Refreshing the tree creates new objects for that same target.
+    const shared = session && (typeof session === 'object' || typeof session === 'function') && Number.isSafeInteger(reference) && reference > 0 && typeof name === 'string';
+    let entries, key, state;
+    if (shared) {
+      entries = sessionSets.get(session); if (!entries) { entries = new Map(); sessionSets.set(session, entries); }
+      key = JSON.stringify([reference, name]); state = entries.get(key);
+    } else state = pendingSets.get(variable);
+    if (!state) {
+      state = { tail: Promise.resolve(), uncertain: false, owner: variable };
+      if (shared) entries.set(key, state); else pendingSets.set(variable, state);
+    }
+    // A newly constructed variable can be from a later pause, where DAP may
+    // reuse the same numeric reference. It must not queue a new side effect
+    // behind an unresolved edit from an older snapshot.
+    if (state.owner !== variable) {
+      if (state.uncertain) return state.tail;
+      return Promise.reject(Error('An earlier edit is pending; refresh the debug variable before retrying.'));
+    }
+    const operation = state.tail.then(async () => {
+      if (variable.session !== session || variable.parent !== parent || parent?.variablesReference !== reference || variable.name !== name)
         throw Error('The original debug variable changed before its edit was sent.');
-      return original.call(variable, value);
+      if (value === variable.value || !session) return;
+      try { await original.call(variable, value); }
+      catch (error) { state.uncertain = true; throw error; }
     });
-    // A rejected write can have reached the adapter. Keep later edits blocked
-    // on this instance until a new variables snapshot supplies a fresh object.
-    pendingSets.set(variable, operation); void operation.catch(() => {});
+    state.tail = operation;
+    // Failed adapter writes may already have taken effect. Preserve the failed
+    // tail for the lifetime of this session rather than replaying across a
+    // refreshed variable object; successful target queues are discarded.
+    void operation.then(() => {
+      if (state.tail !== operation || state.uncertain) return;
+      if (shared) { entries.delete(key); if (!entries.size) sessionSets.delete(session); }
+      else pendingSets.delete(variable);
+    }, () => {
+      if (state.tail !== operation || state.uncertain) return;
+      if (shared) { entries.delete(key); if (!entries.size) sessionSets.delete(session); }
+      else pendingSets.delete(variable);
+    });
     return operation;
   };
   Object.defineProperty(prototype, setInstalled, { value: true });

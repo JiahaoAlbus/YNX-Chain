@@ -138,7 +138,7 @@ test('edits to the same debug variable are dispatched in user order', async () =
  const first=variable.setValue('first'),second=variable.setValue('second');
  try {await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests,['first']);release();await Promise.all([first,second]);assert.deepEqual(requests,['first','second']);assert.equal(variable.value,'second');} finally {release?.();await Promise.allSettled([first,second]);}
 });
-test('a failed original debug edit blocks queued edits until the variable is refreshed', async () => {
+test('a failed original debug edit blocks queued and later edits', async () => {
  const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);const error=Error('original edit outcome unknown'),requests=[];let reject;
  const session={async sendRequest(_command,args){requests.push(args.value);return new Promise((_,fail)=>{reject=fail;});},fireDidChange(){assert.fail('failed edit cannot update display');}};
  const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
@@ -154,4 +154,25 @@ test('a queued debug edit never switches to another session or parent reference'
   if(change==='session')current={async sendRequest(){assert.fail('replacement session received an old edit');},fireDidChange(){}};else if(change==='reference')parent.variablesReference=4;else variable.parent=new ExpressionContainer({id:'new-scope',session:()=>current,variablesReference:3});
   release();await first;assert.match((await secondResult).message,/changed before its edit was sent/);assert.deepEqual(requests,['first']);
  }
+});
+test('a refreshed variable cannot dispatch while the original snapshot edit is pending',async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release;const requests=[];
+ const session={async sendRequest(_command,args){requests.push(args.value);if(args.value==='first')await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const scope=()=>new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=()=>new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},scope());
+ const first=variable().setValue('first');try{await new Promise(resolve=>setImmediate(resolve));await assert.rejects(variable().setValue('second'),/earlier edit is pending/);assert.deepEqual(requests,['first']);release();await first;await variable().setValue('second');assert.deepEqual(requests,['first','second']);}finally{release?.();await Promise.allSettled([first]);}
+});
+test('a failed edit remains unknown across refreshed objects without blocking independent targets',async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);const failure=Error('original result unknown'),requests=[];let reject;
+ const session={async sendRequest(_command,args){requests.push([args.variablesReference,args.name,args.value]);if(args.name==='text')return new Promise((_,fail)=>{reject=fail;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const variable=(name,reference=3,owner=session)=>new DebugVariable(()=>owner,{name,value:'old',variablesReference:0},new ExpressionContainer({id:'scope',session:()=>owner,variablesReference:reference}));
+ const first=variable('text').setValue('first'),firstResult=first.catch(error=>error);await new Promise(resolve=>setImmediate(resolve));reject(failure);assert.equal(await firstResult,failure);
+ await assert.rejects(variable('text').setValue('second'),error=>error===failure);await variable('other').setValue('independent');
+ const replacement={async sendRequest(_command,args){requests.push([args.variablesReference,args.name,args.value]);return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ await variable('text',3,replacement).setValue('new session');assert.deepEqual(requests,[[3,'text','first'],[3,'other','independent'],[3,'text','new session']]);
+});
+test('a pending edit does not block the same variable name in another parent',async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release;const requests=[];
+ const session={async sendRequest(_command,args){requests.push(args.variablesReference);if(args.variablesReference===3)await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const variable=reference=>new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},new ExpressionContainer({id:'scope',session:()=>session,variablesReference:reference}));
+ const first=variable(3).setValue('first');try{await new Promise(resolve=>setImmediate(resolve));await variable(4).setValue('other');assert.deepEqual(requests,[3,4]);release();await first;}finally{release?.();await Promise.allSettled([first]);}
 });
