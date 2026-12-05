@@ -333,6 +333,23 @@ test('supervisor preserves command, task environment, input, output and exit res
  const run=launch(wrapped);run.child.stdin.end('input');const result=await run.done;assert.equal(result.code,7,result.err);assert.equal(result.out,'bound|input');assert.equal(await readFile(count,'utf8'),'x');f.journal.assertClear();
  const history=JSON.parse(await readFile(join(f.profile,'ynx-cpp-task-intent-v1','history',request+'.json'),'utf8'));assert.equal(history.outcome,'ended');assert.deepEqual(history.exit,{code:7,signal:null});
 });
+test('cold process observes only a retired original supervisor completion',async t=>{
+ const f=await fixture(t),{request,wrapped}=wrap(f,'/usr/bin/true',[]);
+ assert.deepEqual(f.journal.inspectSupervisedCompletion(request),{status:'unknown'});
+ const run=launch(wrapped);run.child.stdin.end();const result=await run.done;assert.equal(result.code,0,result.err);
+ const modulePath=require.resolve('../../../native/ynx-cpp/src/cpp-task-intent.cjs');
+ const script="const j=require(process.argv[1]).createCppTaskIntent(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.inspectSupervisedCompletion(process.argv[3])));";
+ const cold=spawnSync(process.execPath,['-e',script,modulePath,JSON.stringify(f.env),request],{encoding:'utf8'});
+ assert.equal(cold.status,0,cold.stderr);assert.deepEqual(JSON.parse(cold.stdout),{status:'ended',request,exit:{code:0,signal:null}});
+ const old=randomUUID();f.journal.prepare(old);assert.equal(f.journal.finish(old),true);assert.deepEqual(f.journal.inspectSupervisedCompletion(old),{status:'unknown'});
+ const owner=join(f.profile,'ynx-cpp-task-intent-v1','retired',request,'supervisor','owner.json'),value=JSON.parse(await readFile(owner,'utf8'));value.request=randomUUID();await writeFile(owner,JSON.stringify(value));
+ assert.throws(()=>f.journal.inspectSupervisedCompletion(request),/identity differs/);
+});
+test('completion observation does not create an absent task journal',async t=>{
+ const f=await fixture(t),path=join(f.profile,'ynx-cpp-task-intent-v1');
+ assert.deepEqual(f.journal.inspectSupervisedCompletion(randomUUID()),{status:'unknown'});
+ await assert.rejects(lstat(path),{code:'ENOENT'});
+});
 test('local PTY owner relays normal input and retires only after output acknowledgement',{skip:process.platform!=='darwin',timeout:30000},async t=>{
  const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
  const ipc=await mkdtemp(join(root,'87654321-'));t.after(()=>rm(ipc,{recursive:true,force:true}));f.env.TMPDIR=ipc;
