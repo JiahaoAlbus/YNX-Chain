@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 require('reflect-metadata');
 const { TaskServerImpl } = require('@theia/task/lib/node/task-server');
 const { TaskManager } = require('@theia/task/lib/node/task-manager');
+const { TaskRunnerRegistry } = require('@theia/task/lib/node/task-runner');
 const { ProcessTask } = require('@theia/task/lib/node/process/process-task');
 const { createCppBuildReceiptRunner } = require('../../ynx-workbench/lib/cpp-build-receipt-runner');
 
@@ -29,7 +30,9 @@ test('Theia task exit receipts bind concurrent real builds to their own executab
   const directory=join(root,config.request);await mkdir(directory,{mode:0o700});const identity=await lstat(directory),binary=join(directory,'program');
   return{binary,async validate(needBinary){const current=await lstat(directory);assert.equal(current.ino,identity.ino);if(needBinary)assert.ok((await lstat(binary)).isFile());}};
  }});
- server.runnerRegistry={getRunner:()=>runner};
+ const registry=new TaskRunnerRegistry();registry.processTaskRunner=delegate;registry.init();
+ const registration=registry.registerRunner('ynx-cpp-receipt',runner);server.runnerRegistry=registry;
+ assert.equal(registry.getRunner('ynx-cpp-receipt','process'),runner);assert.equal(registry.getRunner('unrelated-custom-type'),delegate);
  const compiler='/Library/Developer/CommandLineTools/usr/bin/clang++';
  const graph=async (name,source)=>{
   const file=join(root,name+'.cpp'),request=randomUUID();await writeFile(file,source);
@@ -46,7 +49,7 @@ test('Theia task exit receipts bind concurrent real builds to their own executab
  await server.kill(long.taskId);const stopped=await wait(long.taskId);assert.ok(stopped.signal || stopped.code!==0);
  await assert.rejects(server.run({type:'ynx-cpp-receipt',request:cancelled,stage:'run',label:'cancel'},'test'),/successful C\/C\+\+ build is unavailable/);
  await assert.rejects(server.run({type:'ynx-cpp-receipt',request:randomUUID(),stage:'run',label:'lost'},'test'),/successful C\/C\+\+ build is unavailable/);
- server.dispose();
+ registration.dispose();server.dispose();
 });
 
 test('authorization binds the command and arguments captured before asynchronous work', async () => {
