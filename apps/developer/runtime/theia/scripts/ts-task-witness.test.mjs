@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import {mkdtemp,realpath,writeFile,readFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import vm from 'node:vm';
 const require=createRequire(import.meta.url),{createTsTaskWitness,createEvmTaskWitness,install,installManager}=require('../../ynx-workbench/lib/ts-task-witness');
 const root='/private/tmp/ynx-ts-witness-project',env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root};
 const config=request=>({type:'ynx-typescript',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxTsRequest:request});
@@ -152,6 +153,19 @@ test('EVM cancellation rechecks original ownership immediately before dispatch',
  let kills=0;const task={id:7,options:{config},process:{pid:3210,id:44,onExit(){return{dispose(){}};}},onExit(){return{dispose(){}};},kill(){kills++;return Promise.resolve();}},manager={current:task,get(){return this.current;}};
  witness.bindManagerTask(manager,task,7);const pending=witness.cancel(request);manager.current={id:7};await assert.rejects(pending,/original.*unavailable/i);assert.equal(kills,0);
  manager.current=task;assert.deepEqual(await witness.cancel(request),{request,status:'requested'});assert.equal(kills,1);
+});
+test('EVM task preserves literal project paths through the Theia resolver',async()=>{
+ const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters'),{createEvmProject}=require('../../../native/ynx-tools/src/evm-project.cjs');
+ const parent=await mkdtemp(join(tmpdir(),'ynx-evm-variable-')),directory=join(parent,'project-${workspaceFolder}');await mkdir(directory);const workspace=await realpath(directory),folder={uri:types.URI.file(workspace)},subscriptions=[];
+ const code=await readFile(require.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=code.indexOf('class ProcessTaskResolver'),Resolver=vm.runInNewContext('('+code.slice(start,code.indexOf('\n};',start)+2)+')',{uri_1:{default:require('@theia/core/lib/common/uri').default}});
+ const resolver=new Resolver(),{VariableResolverService}=require('@theia/variable-resolver/lib/browser/variable-resolver-service'),variables=new VariableResolverService();variables.variableRegistry={getVariable:name=>name==='workspaceFolder'?{resolve:()=>workspace}:undefined};resolver.variableResolverService=variables;
+ const {GeneratedCppTaskGuard}=require('../../ynx-workbench/lib/generated-cpp-task-guard'),guard=new GeneratedCppTaskGuard(resolver,{getRawTaskConfigurations:()=>[]},{},{},'en');
+ const witness=createEvmTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});let admitted;
+ const api={workspace:{workspaceFolders:[folder],isTrusted:true,textDocuments:[]},window:{},ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
+  commands:{executeCommand:async()=>1},tasks:{taskExecutions:[],onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{const dto=converter.fromTask(task),{scope,source,...common}=dto,resolved=await guard.resolveTask({...common,_scope:scope,_source:source});assert.equal(resolved.options.cwd,workspace);admitted=witness.admit(resolved);return {task:converter.toTask(dto),terminate(){}};}}};
+ const app=createEvmProject(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace});
+ try{await writeFile(join(workspace,'foundry.toml'),'');await app.build();assert.equal(admitted.type,'ynx-evm');assert.equal(witness.query(admitted.ynxEvmRequest).status,'unknown');}
+ finally{app.cancel();await rm(parent,{recursive:true,force:true});}
 });
 test('EVM product task survives the real Theia extension task converter',async()=>{
  const types=require('@theia/plugin-ext/lib/plugin/types-impl'),converter=require('@theia/plugin-ext/lib/plugin/type-converters');

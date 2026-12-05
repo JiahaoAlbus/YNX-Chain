@@ -24,7 +24,7 @@ function generatedPair(raw) {
 class GeneratedCppTaskGuard {
   constructor(resolver, configurations, messages, commands, locale) { Object.assign(this, { resolver, configurations, messages, commands, locale }); }
   async resolveTask(task) {
-    // Product TypeScript and Go tasks already carry captured process paths.
+    // Product TypeScript, Go and EVM tasks already carry captured process paths.
     // Resolving their literal filenames as task variables changes user paths
     // containing e.g. ${workspaceFolder}; custom tasks still use Theia's resolver.
     if (task.type === 'ynx-typescript' && task._source === 'YNX' && task.executionType === 'process' &&
@@ -32,6 +32,9 @@ class GeneratedCppTaskGuard {
     if (task.type === 'ynx-go' && task._source === 'YNX Go' && task.executionType === 'process' &&
         ['build', 'run', 'test'].includes(task.stage) && typeof task.runId === 'string' &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(task.runId)) return task;
+    if (task.type === 'ynx-evm' && task._source === 'YNX' && task.executionType === 'process' &&
+        ['build', 'test'].includes(task.action) && ['foundry', 'hardhat'].includes(task.tool) &&
+        typeof task.ynxEvmRequest === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(task.ynxEvmRequest)) return task;
     const raw = this.configurations.getRawTaskConfigurations(task._scope), pair = generatedPair(raw);
     const item = pair?.expected.find(value => value.label === task.label);
     if (!item || task.type !== 'process' || task._scope !== task._source || typeof task._scope !== 'string' ||
