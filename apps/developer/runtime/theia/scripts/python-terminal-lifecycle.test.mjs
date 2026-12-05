@@ -749,3 +749,9 @@ test('Python terminal preserves a normal zero exit when the PTY reports no signa
  const cap='12345678-abcd-4abc-8abc-abcdef654321',f=await asyncPythonAdapterFixture({openImmediately:true,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
  try{const run=await f.open();run.request();await flushPythonCallbacks();run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0,signal:0})+'\n');await flushPythonCallbacks();const finish=f.calls.find(item=>item.id===COMMANDS.finish);assert.ok(finish);assert.deepEqual(finish.args,[cap,0]);run.cancel();}finally{f.dispose();}
 });
+test('an ignored Python thread-refresh failure does not terminate the frontend process',{timeout:10000},async()=>{
+ const {spawnSync}=await import('node:child_process'),lifecyclePath=fileURLToPath(new URL('../../ynx-workbench/lib/python-terminal-lifecycle.js',import.meta.url)),nodePath=fileURLToPath(new URL('../node_modules',import.meta.url));
+ const code=`const Module=require('module'),load=Module._load;Module._load=function(id,...args){if(id==='./python-terminal-widget')return{PythonTerminalWidget:class{}};return load.call(this,id,...args);};const {PythonTerminalLifecycle}=require(process.argv[1]);const lifecycle=new PythonTerminalLifecycle({}, {}, {}, {});const session={handleThread(){this.scheduleUpdateThreads();},scheduleUpdateThreads(){},updateThreads(){return Promise.reject(Error('original refresh failure'));}};lifecycle.installThreadLifecycle(session);session.handleThread({body:{reason:'started',threadId:1}});setTimeout(()=>{lifecycle.onStop();process.stdout.write('retained');},200);`;
+ const child=spawnSync(process.execPath,['--unhandled-rejections=strict','-e',code,lifecyclePath],{encoding:'utf8',env:{...process.env,NODE_PATH:nodePath},timeout:5000});
+ assert.equal(child.status,0,child.stderr);assert.equal(child.stdout,'retained');assert.match(child.stderr,/original refresh failure/);
+});

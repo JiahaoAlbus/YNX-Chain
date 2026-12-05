@@ -72,6 +72,10 @@ class PythonTerminalLifecycle {
       if (record.ended) return Promise.resolve();
       clearTimeout(record.timer);
       const pending = new Promise(resolve => record.waiting.push(resolve));
+      // Theia's thread event handler does not await the scheduled refresh.
+      // Mark this promise handled without changing the rejection returned to
+      // callers that do await it.
+      void pending.catch(() => {});
       record.timer = setTimeout(() => {
         const waiting = record.waiting.splice(0);
         // Converting the invocation to a promise also propagates synchronous
@@ -79,6 +83,8 @@ class PythonTerminalLifecycle {
         let result;
         try { result = session.updateThreads(undefined); }
         catch (error) { result = Promise.reject(error); }
+        result = Promise.resolve(result);
+        void result.catch(error => { try { console.error('Python terminal thread refresh failed.', error); } catch {} });
         for (const resolve of waiting) resolve(result);
       }, 100);
       return pending;
