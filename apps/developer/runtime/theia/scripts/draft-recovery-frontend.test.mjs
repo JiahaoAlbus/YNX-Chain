@@ -14,6 +14,34 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+for(const failure of ['throw','reject'])test(`a ${failure} from the draft warning permits a later warning without replaying a write`,async()=>{
+ let calls=0,writes=0;const uri='untitled:warning-failed',error=Error('original draft outcome unknown');
+ const recovery=new DraftRecoveryContribution({all:[]},{upsertSnapshot(){writes++;}},{warn(){if(++calls===1){if(failure==='throw')throw Error('notification unavailable');return Promise.reject(Error('notification unavailable'));}return Promise.resolve();}},{});
+ recovery.errors.set(uri,error);recovery.warning(uri,error);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(recovery.warned.has(uri),false);assert.equal(recovery.errors.get(uri),error);recovery.warning(uri,error);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);assert.equal(writes,0);assert.equal(recovery.errors.get(uri),error);
+});
+test('a late failure from an older draft warning cannot clear the newer warning',async()=>{
+ let rejectFirst,calls=0;const uri='untitled:warning-owner',first=Error('first'),second=Error('second');
+ const recovery=new DraftRecoveryContribution({all:[]},{},{warn(){return ++calls===1?new Promise((_,reject)=>{rejectFirst=reject;}):Promise.resolve();}},{});
+ recovery.warning(uri,first);recovery.warned.delete(uri);recovery.warning(uri,second);rejectFirst(Error('late'));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(recovery.warned.has(uri),true);recovery.warning(uri,second);assert.equal(calls,2);
+});
+test('an older conflict warning cannot open a recovery copy for a newer failure',async()=>{
+ const uri='untitled:stale-warning',first=Object.assign(Error('first'),{code:'RECOVERY_STALE'}),second=Object.assign(Error('second'),{code:'RECOVERY_STALE'});let choose,actions=0,calls=0;
+ const recovery=new DraftRecoveryContribution({all:[]},{},{warn(){return ++calls===1?new Promise(resolve=>{choose=resolve;}):Promise.resolve();}},{});
+ recovery.tracked.set(uri,{document:{dirty:true}});recovery.errors.set(uri,first);recovery.recoverOpenConflict=()=>{actions++;};recovery.warning(uri,first);
+ recovery.clearWarning(uri);recovery.errors.set(uri,second);recovery.warning(uri,second);choose('Open recovery copy');await new Promise(resolve=>setImmediate(resolve));assert.equal(actions,0);
+});
+test('a failed warning can be shown on a later checkpoint without replaying an unknown draft write',async()=>{
+ const uri='untitled:unknown-warning',unknown=Error('original draft outcome unknown');let calls=0,writes=0;
+ const document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};
+ const recovery=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return{hash:null};},async upsertSnapshot(){writes++;throw unknown;}},{warn(){if(++calls===1)return Promise.reject(Error('notification unavailable'));return Promise.resolve();}},{});
+ recovery.track(widget);const record=recovery.tracked.get(uri);try{
+  recovery.checkpoint(uri,record);await recovery.serial;await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes,1);assert.equal(recovery.errors.get(uri),unknown);recovery.checkpoint(uri,record);await recovery.serial;await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes,1);assert.equal(calls,2);assert.equal(recovery.errors.get(uri),unknown);
+ }finally{clearTimeout(record.timer);}
+});
 for(const receipt of [undefined,{status:'saved'}, {status:'unchanged',generation:1}])test(`an unconfirmed checkpoint receipt ${JSON.stringify(receipt)} remains unknown and blocks replay`,async()=>{
  const uri='untitled:receipt-check',document={dirty:true,version:1,getText:()=> 'unsaved',onContentChanged(){return{dispose(){}};},onDirtyChanged(){return{dispose(){}};}},widget={editor:{document},getResourceUri:()=>({toString:()=>uri}),onDispose(){}};let writes=0;
  const recovery=new DraftRecoveryContribution({all:[widget]},{async getBaseline(){return{hash:null};},async upsertSnapshot(){writes++;return receipt;}},{warn(){}},{});

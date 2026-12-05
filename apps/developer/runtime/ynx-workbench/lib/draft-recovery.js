@@ -5,8 +5,9 @@ const { isRetryableError, isConflictError } = require('./draft-recovery-rpc');
 
 class DraftRecoveryContribution {
   constructor(editors, service, messages, state) {
-    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.separateDocuments = new WeakMap(); this.separateCopies = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
+    Object.assign(this, { editors, service, messages, state }); this.tracked = new Map(); this.serial = Promise.resolve(); this.warned = new Set(); this.warningOwners = new Map(); this.errors = new Map(); this.prewriteErrors = new Set(); this.cleanRemovals = new Map(); this.detachedCheckpoints = new Map(); this.snapshots = new Map(); this.openConflictCopies = new Map(); this.separateCaptures = new WeakMap(); this.separateMonitors = new WeakMap(); this.separateDocuments = new WeakMap(); this.separateCopies = new Map(); this.knownGeneration = undefined; this.changeGeneration = 0;
   }
+  clearWarning(uri) { this.warned.delete(uri); this.warningOwners.delete(uri); }
   advanceGeneration(receipt) {
     const generation=receipt?.generation;
     if(!Number.isSafeInteger(generation) || generation<1) return;
@@ -113,6 +114,8 @@ class DraftRecoveryContribution {
   warning(uri, error) {
     if (this.warned.has(uri)) return;
     this.warned.add(uri);
+    const owner = {}; this.warningOwners.set(uri,owner);
+    const notShown = () => { if (this.warningOwners.get(uri) === owner) this.clearWarning(uri); };
     const detail = typeof error?.message === 'string' && error.message ? error.message : 'Automatic draft backup could not be completed.';
     const record = this.tracked.get(uri), conflict = isConflictError(error) && record?.document.dirty;
     const monitor=this.separateCopies.get(uri),separateRetry=isRetryableError(error) && monitor?.live && (monitor.document.dirty || !!monitor.confirmed);
@@ -124,8 +127,11 @@ class DraftRecoveryContribution {
       const guidance = detachedRetry ? 'The closed draft remains in memory until its backup is confirmed.' : 'Save your changes before closing this window.';
       Promise.resolve(this.messages.warn(`${detail} ${guidance}`, ...(action ? [action] : [])))
         .then(choice => {
-          if (choice !== action || !action) return;
-          if (conflict) return this.recoverOpenConflict(uri);
+          if (this.warningOwners.get(uri) !== owner || choice !== action || !action) return;
+          if (conflict) {
+            if (this.tracked.get(uri) !== record || this.errors.get(uri) !== error) return;
+            return this.recoverOpenConflict(uri);
+          }
           // A notification may outlive the editor. An unknown write or a
           // different editor must never inherit its permission to retry.
           const currentError = this.errors.get(uri);
@@ -133,22 +139,22 @@ class DraftRecoveryContribution {
           if (monitor) {
             if (this.separateCopies.get(uri)!==monitor || !monitor.live || currentError!==error) return;
             if(action==='Retry draft backup' && !monitor.document.dirty || action==='Retry draft cleanup' && (monitor.document.dirty || !monitor.confirmed))return;
-            this.warned.delete(uri);clearTimeout(monitor.timer);
+            this.clearWarning(uri);clearTimeout(monitor.timer);
             if(action==='Retry draft backup')this.checkpointSeparate(monitor);else this.retireSeparate(monitor);
             return;
           }
           if (record && this.tracked.get(uri) === record) {
             if (currentError !== error || !record.document.dirty) return;
-            this.warned.delete(uri); this.checkpoint(uri, record);
+            this.clearWarning(uri); this.checkpoint(uri, record);
           } else {
             const current = [...(this.detachedCheckpoints.get(uri) || [])];
             if (this.tracked.has(uri) || !current.length || current.some(entry => entry.state !== 'retry' || entry.text !== current[0].text)) return;
             if (record ? current.some(entry => entry.record !== record) : currentError !== error || current.length !== detached.length || current.some((entry,index) => entry !== detached[index])) return;
-            this.warned.delete(uri); this.checkpointDetached(uri, current[current.length - 1]);
+            this.clearWarning(uri); this.checkpointDetached(uri, current[current.length - 1]);
           }
-        })
+        }, notShown)
         .catch(error => { try { Promise.resolve(this.messages.error?.(`Could not complete the requested draft action. ${error?.message || 'Keep the original editor open.'}`)).catch(()=>{}); } catch {} });
-    } catch {}
+    } catch { notShown(); }
   }
   recoverOpenConflict(uri) {
     if (this.openConflictCopies.has(uri)) return this.openConflictCopies.get(uri);
@@ -176,10 +182,10 @@ class DraftRecoveryContribution {
       if (this.errors.has(uri) && !isRetryableError(this.errors.get(uri)) && !this.prewriteErrors.has(uri)) throw this.errors.get(uri);
       executed = true;
       return task();
-    }).then(() => { this.errors.delete(uri); this.prewriteErrors.delete(uri); this.warned.delete(uri); }).catch(error => {
+    }).then(() => { this.errors.delete(uri); this.prewriteErrors.delete(uri); this.clearWarning(uri); }).catch(error => {
       if (!this.errors.has(uri) || isRetryableError(this.errors.get(uri)) || this.prewriteErrors.has(uri)) {
         const previous = this.errors.get(uri);
-        if (this.errors.has(uri) && (previous?.code !== error?.code || previous?.message !== error?.message)) this.warned.delete(uri);
+        if (this.errors.has(uri) && (previous?.code !== error?.code || previous?.message !== error?.message)) this.clearWarning(uri);
         this.errors.set(uri, error);
         if (restorationBlocked || executed && isPrewriteFailure()) this.prewriteErrors.add(uri); else this.prewriteErrors.delete(uri);
       }
@@ -293,7 +299,7 @@ class DraftRecoveryContribution {
             else if (!isRetryableError(error)) this.latchCopyUnknown(copy.uri, error);
             throw error;
           }
-          this.errors.delete(copy.uri); this.prewriteErrors.delete(copy.uri); this.warned.delete(copy.uri);
+          this.errors.delete(copy.uri); this.prewriteErrors.delete(copy.uri); this.clearWarning(copy.uri);
           this.forgetDetached(uri, [entry]); entry.state = 'done'; prewriteFailed = true;
         }
       } catch (error) {
@@ -364,7 +370,7 @@ class DraftRecoveryContribution {
       } else {
         // A clean-editor conflict warning has no recovery action. If that
         // editor becomes dirty, allow the checkpoint conflict to offer one.
-        if (!record.hadDirty && this.prewriteErrors.has(uri) && isConflictError(this.errors.get(uri))) this.warned.delete(uri);
+        if (!record.hadDirty && this.prewriteErrors.has(uri) && isConflictError(this.errors.get(uri))) this.clearWarning(uri);
         if (this.cleanRemovals.get(uri)?.state === 'retry') this.cleanRemovals.delete(uri);
         record.hadDirty = true; record.timer = setTimeout(() => this.checkpoint(uri, record), 200);
       }
