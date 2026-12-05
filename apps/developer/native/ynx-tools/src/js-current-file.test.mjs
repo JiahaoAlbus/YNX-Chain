@@ -36,6 +36,16 @@ test('duplicate pending clicks admit once and false start can be retried',()=>fi
  f.document.save=async()=>true;f.vscode.debug.startDebugging=async()=>false;await assert.rejects(f.run(),/cancelled or failed/);
  f.vscode.debug.startDebugging=async()=>true;assert.equal(await f.run(),true);
 }));
+for(const receipt of [undefined,null,{},'true',1])test(`a non-boolean JavaScript launch receipt remains unconfirmed: ${String(receipt)}`,()=>fixture(async f=>{
+ let dispatches=0,saves=0;const warnings=[];f.vscode.window.showWarningMessage=message=>warnings.push(message);f.document.save=async()=>{saves++;return true;};
+ f.vscode.debug.startDebugging=async()=>{dispatches++;return receipt;};
+ await assert.rejects(f.run(),/launch.*unconfirmed/i);await assert.rejects(f.run(),/unresolved/i);assert.equal(dispatches,1);assert.equal(saves,1);assert.match(warnings[0],/may still be running/i);
+}));
+test('a malformed launch receipt remains unconfirmed after the observed debug session ends',()=>fixture(async f=>{
+ let onStart,onEnd,session,dispatches=0;f.vscode.debug.onDidStartDebugSession=handler=>{onStart=handler;return{dispose(){}};};f.vscode.debug.onDidTerminateDebugSession=handler=>{onEnd=handler;return{dispose(){}};};
+ f.vscode.debug.startDebugging=async(_folder,configuration)=>{dispatches++;session={configuration};onStart(session);return {};};const run=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});
+ await assert.rejects(run(),/launch.*unconfirmed/i);onEnd(session);await assert.rejects(run(),/unresolved/i);assert.equal(dispatches,1);
+}));
 test('TSX, TypeScript, Python and disabled js-debug are rejected without fallback execution',()=>fixture(async f=>{
  for(const language of ['typescript','typescriptreact','python']){f.document.languageId=language;await assert.rejects(f.run(),/JavaScript file/);}f.document.languageId='javascript';f.vscode.extensions.getExtension=()=>undefined;await assert.rejects(f.run(),/JavaScript Debugger/);assert.equal(f.calls.length,0);
 }));

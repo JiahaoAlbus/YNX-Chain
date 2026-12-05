@@ -129,7 +129,11 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
       }, { noDebug });
         void Promise.resolve(original).then(value => { if (value === true) { confirmed = true; reconcileLateReceipt(); } }, () => {});
         return original;
-      }, request.signal); } catch (error) {
+      }, request.signal);
+        // The debug API's receipt is boolean. A missing or malformed value is
+        // not evidence that dispatch failed, nor proof that it succeeded.
+        if (typeof started !== 'boolean') throw Error('JavaScript debug launch receipt is unconfirmed. Check the original session.');
+      } catch (error) {
         // A rejected launch can have been dispatched even when this host does
         // not expose debug-session events. Lack of tracking is not evidence
         // that the original process did not start.
