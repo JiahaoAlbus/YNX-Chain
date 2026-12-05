@@ -938,7 +938,7 @@ func execute(o options) error {
 	if o.segmentedIntents {
 		r.Interpretation = append(r.Interpretation, "Signed-input waves use private hash-chained segments persisted before dispatch. readySenders.intentSegments binds their completed inventory. Failed or missing receipt evidence is never a resubmission authorization. Workload and byte caps are unchanged.")
 	}
-	plannedDispatchCount := 0
+	plannedMeasurementCount := 0
 	runErr := func() error {
 		data, err := readBounded(o.manifest, 1024*1024)
 		if err != nil {
@@ -983,8 +983,10 @@ func execute(o options) error {
 		if err := validateOfferPlan(o.senderMode, len(txs), o.rounds, maxTransactions, o.offeredRate, o.timeout); err != nil {
 			return err
 		}
+		if dispatchPacer != nil || o.reportOfferFinal {
+			plannedMeasurementCount = len(txs) * o.rounds
+		}
 		if dispatchPacer != nil {
-			plannedDispatchCount = len(txs) * o.rounds
 			if err := validateRemainingDispatchPlan(ctx, dispatchPacer.interval, len(txs), o.rounds, maxTransactions); err != nil {
 				return fmt.Errorf("remaining dispatch window: %w", err)
 			}
@@ -1200,8 +1202,8 @@ func execute(o options) error {
 	}
 	if r.MeasurementStartedAt == nil && !o.reuseResultSlots {
 		r.Summary = summarize(r.Transactions, 0)
-		if dispatchPacer != nil {
-			preserveUnstartedDispatchPlan(&r, plannedDispatchCount)
+		if dispatchPacer != nil || o.reportOfferFinal {
+			preserveUnstartedDispatchPlan(&r, plannedMeasurementCount)
 		}
 	}
 	if o.reportOfferFinal && o.senderMode == "rounds" && r.MeasurementStartedAt != nil {
