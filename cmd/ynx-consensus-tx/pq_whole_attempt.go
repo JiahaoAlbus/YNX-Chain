@@ -10,6 +10,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +83,7 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
-	broadcastClient, err := jsonrpcclient.NewWithHTTPClient(endpoint.String(), httpClient)
+	broadcastClient, err := newWholeBroadcastClient(endpoint, httpClient)
 	if err != nil {
 		return err
 	}
@@ -141,6 +143,37 @@ func runSubmitPQWhole(args []string, output, diagnostics io.Writer) error {
 		return errors.Join(retainErr, json.NewEncoder(output).Encode(unresolved))
 	}
 	return writeSubmissionResult(output, attempt)
+}
+
+func newWholeBroadcastClient(endpoint *url.URL, httpClient *http.Client) (*jsonrpcclient.Client, error) {
+	client := *httpClient
+	client.Transport = wholeBroadcastTransport{RoundTripper: httpClient.Transport}
+	return jsonrpcclient.NewWithHTTPClient(endpoint.String(), &client)
+}
+
+// The CheckTx response is small relative to the signed batch. Bound the reply
+// before Comet's JSON-RPC client reads it; a failed read leaves the attempt unknown.
+const maxWholeBroadcastResponseBytes = 1 << 20
+
+type wholeBroadcastTransport struct {
+	http.RoundTripper
+}
+
+func (transport wholeBroadcastTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := transport.RoundTripper.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxWholeBroadcastResponseBytes+1))
+	_ = response.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if len(body) > maxWholeBroadcastResponseBytes {
+		return nil, errors.New("CheckTx response exceeds the size limit")
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	return response, nil
 }
 
 func boundedWholeAttemptText(value string) string {
