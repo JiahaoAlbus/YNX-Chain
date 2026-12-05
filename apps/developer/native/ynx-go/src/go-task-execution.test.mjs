@@ -389,6 +389,18 @@ test('a matching unsaved embedded editor opened during discovery blocks dispatch
   await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+test('an unsaved embedded editor opened during a build blocks program launch',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,assets=join(root,'assets');await mkdir(assets);const file=join(assets,'later.txt'),inputs=[];
+  Object.defineProperty(inputs,'patternDirectories',{value:[assets]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:assets,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.hooks.execute=async(task,execution,listeners)=>{
+   const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);
+   f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save a later editor')}];
+   setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
+  };
+  await assert.rejects(f.workflow.run(),/save new project files/i);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
 test('a new embedded path under a missing directory and case alias blocks dispatch',async t=>{
  const f=await requestFixture();try{
   const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
@@ -406,6 +418,39 @@ test('a case-only alias for an unrelated new editor does not block the build',as
   f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('unrelated editor must not be saved')}];
   assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
+});
+test('cancelling while resolving an embedded-editor alias does not leave the workflow waiting',{timeout:3000},async t=>{
+ const f=await requestFixture();let release;try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const file=join(alias,'new.txt'),inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save candidate')}];
+  f.hooks.realpath=async path=>path===alias?new Promise(resolve=>{release=()=>resolve(canonical);}):realpath(path);
+  const pending=f.workflow.build();while(!release)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.workflow.cancel(),true);
+  const outcome=await Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve('stalled'),100))]);release();assert.notEqual(outcome,'stalled');assert.equal(outcome.cancelled,true);assert.deepEqual(f.executions,[]);
+ }finally{release?.();await f.close();}
+});
+test('cancelled embedded-editor alias lookups remain bounded until their original replies settle',{timeout:3000},async t=>{
+ const f=await requestFixture(),releases=[];try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const file=join(alias,'new.txt'),inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save candidate')}];
+  f.hooks.realpath=async path=>path===alias?new Promise(resolve=>releases.push(()=>resolve(canonical))):realpath(path);
+  for(let i=0;i<2;i++){const pending=f.workflow.build();while(releases.length<=i)await new Promise(resolve=>setImmediate(resolve));assert.equal(f.workflow.cancel(),true);assert.equal((await pending).cancelled,true);}
+  await assert.rejects(f.workflow.build(),/path lookups.*pending/i);assert.equal(releases.length,2);assert.deepEqual(f.executions,[]);
+  releases.forEach(release=>release());await new Promise(resolve=>setImmediate(resolve));f.api.workspace.textDocuments=[f.document];assert.equal((await f.workflow.build()).exitCode,0);
+ }finally{releases.forEach(release=>release());await f.close();}
+});
+test('a stalled embedded-editor alias lookup times out without dispatch',{timeout:3000},async t=>{
+ const f=await requestFixture();let release;try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:join(alias,'new.txt')},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save candidate')}];
+  f.hooks.scopeTimeoutMs=20;f.hooks.realpath=async path=>path===alias?new Promise(resolve=>{release=()=>resolve(canonical);}):realpath(path);
+  await assert.rejects(f.workflow.build(),/path lookup timed out/i);assert.deepEqual(f.executions,[]);
+ }finally{release?.();await f.close();}
 });
 test('a clearly unrelated unsaved path does not block an embedded-resource build',async()=>{
  const f=await requestFixture();try{
@@ -1400,7 +1445,7 @@ test('Go fallback command failure is localized by the shipped Chinese bundle',as
 });
 test('Go embedded-resource failures reach the command user in Chinese',async()=>{
  const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
- for(const message of ['Go embedded resource changed. Review it and run again.','Go embedded resources are unavailable. Save the original resource files before running.','Go embedded resource discovery is unavailable.','Earlier Go embedded resource discovery is still pending. Wait before retrying.','Save new project files before running a package with embedded resources.','The Go embedded resource has multiple open editors. Review them before running.','Invalid Go embedded resource listing.']){
+ for(const message of ['Go embedded resource changed. Review it and run again.','Go embedded resources are unavailable. Save the original resource files before running.','Go embedded resource discovery is unavailable.','Earlier Go embedded resource discovery is still pending. Wait before retrying.','Earlier Go project path lookups are still pending. Wait before retrying.','Go project path lookup timed out.','Save new project files before running a package with embedded resources.','The Go embedded resource has multiple open editors. Review them before running.','Invalid Go embedded resource listing.']){
   const errors=[];const commands=await commandFixture({build:async()=>{throw Error(message);}},{showErrorMessage:value=>errors.push(value)},{t:value=>bundle[value]||value});
   await commands.get('ynx.go.build')();assert.ok(bundle[message],message);assert.deepEqual(errors,[bundle[message]]);
  }

@@ -404,6 +404,15 @@ function createGoTasks(api,context,environment,t=text=>text) {
    operation.embedInputs=new Set(embedInputs);
    // go list cannot enumerate an editor buffer which does not yet exist on
    // disk. Do not silently compile a partial wildcard match in that case.
+   const resolveEmbedParent=async parent=>{
+    const signal=operation.cancelController.signal,owner=api.commands;signal.throwIfAborted();
+    let pending=pendingScopeQueries.get(owner);if(!pending){pending=new Set();pendingScopeQueries.set(owner,pending);}
+    if(pending.size>=2)throw Error(t('Earlier Go project path lookups are still pending. Wait before retrying.'));
+    const original=Promise.resolve().then(()=>{signal.throwIfAborted();return fs.realpath(parent);});pending.add(original);
+    void original.then(()=>pending.delete(original),()=>pending.delete(original));let timer;
+    try{return await waitForSignal(()=>Promise.race([original,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(t('Go project path lookup timed out.'))),5000);})]),signal);}
+    finally{clearTimeout(timer);}
+   };
    const verifyNewEmbedCandidates=async documents=>{for(const document of documents) {
     const file=document?.uri?.fsPath;
     if(document?.uri?.scheme!=='file' || document.isClosed || typeof file!=='string')continue;
@@ -416,7 +425,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
      let parent=path.dirname(file);const missing=[];
      for(;;) {
       if(!containsPath(binding.root.normalize('NFC').toLowerCase(),parent.normalize('NFC').toLowerCase())){parent=undefined;break;}
-      try{parent=await fs.realpath(parent);break;}
+      try{parent=await resolveEmbedParent(parent);break;}
       catch(error){if(error.code!=='ENOENT')throw error;const next=path.dirname(parent);if(next===parent){parent=undefined;break;}missing.unshift(path.basename(parent));parent=next;}
      }
      if(!parent)continue;
