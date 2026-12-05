@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, mkdir, rm, rename, symlink, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
@@ -208,6 +209,28 @@ test('build-only command preserves custom project tasks without dispatching them
  await writeFile(f.path,'int main(){return 0;}');await mkdir(join(f.root,'.vscode'));const path=join(f.root,'.vscode/tasks.json'),bytes='// user task\n{"version":"2.0.0","tasks":[]}';await writeFile(path,bytes);
  let dispatches=0;f.vscode.tasks.executeTask=async()=>{dispatches++;throw Error('unexpected task');};
  assert.equal(await f.commands.get('ynx.cpp.buildActive')(),false);assert.equal(dispatches,0);assert.equal(await readFile(path,'utf8'),bytes);assert.match(f.errors.join('\n'),/Existing project tasks were preserved/);
+});
+test('Core build command uses the original supervisor and leaves a cold-readable exit receipt',async t=>{
+ for(const bad of [false,true])await t.test(bad?'compiler failure':'successful compile',async t=>{
+  const f=await fixture(join(tmpdir(),'ynx-cpp-build-supervisor-'),{core:true});t.after(()=>rm(f.base,{recursive:true,force:true}));
+  await writeFile(f.path,bad?'int main(){INVALID_CPP;}':'int main(){return 0;}');
+  const supervisor=fileURLToPath(new URL('../../../runtime/ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
+  const proto={getResolvedCommand:config=>({command:config.command,args:config.args,options:{cwd:f.root,env:{...process.env}}}),getCommand:(_type,value)=>value.command};
+  require('../../../runtime/ynx-workbench/lib/cpp-task-supervision.js').install(proto,{env:f.env,node:process.execPath,script:supervisor});
+  let request,originalIntent;
+  f.vscode.tasks.executeTask=async task=>{
+   request=task.definition.__ynxExecutionRequest;
+   originalIntent=JSON.parse(await readFile(join(f.env.THEIA_CONFIG_DIR,'ynx-cpp-task-intent-v1','active','intent.json'),'utf8'));
+   const config={__ynxCppSupervision:task.definition.__ynxCppSupervision,__ynxExecutionRequest:request,_scope:pathToFileURL(f.root).href,command:task.execution.process,args:task.execution.args};
+   const wrapped=proto.getResolvedCommand(config),child=spawn(wrapped.command,wrapped.args,{cwd:f.root,env:wrapped.options.env,stdio:['ignore','pipe','pipe']});
+   const execution={task,terminate:()=>child.kill('SIGTERM')};child.stdout.on('data',bytes=>f.output.push(bytes.toString()));child.stderr.on('data',bytes=>f.output.push(bytes.toString()));
+   child.once('exit',code=>{f.end.fire({execution,exitCode:code});f.ended.fire({execution});});return execution;
+  };
+  assert.equal(await f.commands.get('ynx.cpp.buildActive')(),!bad);assert.equal(originalIntent.request,request);
+  const modulePath=require.resolve('./cpp-task-intent.cjs'),script="const j=require(process.argv[1]).createCppTaskIntent(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.inspectSupervisedCompletion(process.argv[3])));";
+  const cold=spawnSync(process.execPath,['-e',script,modulePath,JSON.stringify(f.env),request],{encoding:'utf8'});assert.equal(cold.status,0,cold.stderr);
+  const receipt=JSON.parse(cold.stdout);assert.equal(receipt.status,'ended');assert.equal(receipt.request,request);assert.equal(receipt.exit.signal,null);assert.equal(receipt.exit.code===0,!bad);
+ });
 });
 test('C++ current-file run preserves an existing same-name project file',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-output-preserve-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
