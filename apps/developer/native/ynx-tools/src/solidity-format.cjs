@@ -13,9 +13,15 @@ function createSolidityFormatting(vscode, context, environment) {
     async provideDocumentFormattingEdits(document, options, token) {
       if (disposed || token?.isCancellationRequested || vscode.workspace.isTrusted === false) return undefined;
       const reviewed = await captureSolidityProject(vscode, environment, document);
+      if (disposed || token?.isCancellationRequested || vscode.workspace.isTrusted === false) return undefined;
       if (pending) throw Error('A Solidity formatting request is already running.');
       const controller = new AbortController(); pending = controller;
       const cancellation = token?.onCancellationRequested?.(() => controller.abort());
+      if (disposed || token?.isCancellationRequested || controller.signal.aborted || vscode.workspace.isTrusted === false) {
+        cancellation?.dispose();
+        if (pending === controller) pending = undefined;
+        return undefined;
+      }
       const child = spawn(process.execPath, [path.join(root, 'node_modules/@nomicfoundation/solidity-language-server/out/index.js'), '--stdio'], {
         cwd: environment.YNX_CORE_WORKSPACE, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...Object.fromEntries(['PATH', 'TMPDIR'].filter(key => process.env[key]).map(key => [key, process.env[key]])), OPENSSL_CONF: '/dev/null', NODE_OPTIONS: '--no-experimental-global-navigator --max-old-space-size=512' },
