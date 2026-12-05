@@ -370,6 +370,30 @@ async function asyncPythonAdapterFixture(options={}) {
 }
 const flushPythonCallbacks=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
+test('Python supervisor start write failure rejects the original session without escaping the socket callback',async()=>{
+ const original=Error('start transport failed'),f=await asyncPythonAdapterFixture({manualConnect:true,onWrite(message){if(message.op==='start')throw original;}});
+ try{const pending=f.open();const outcome=pending.then(()=>undefined,error=>error);await flushPythonCallbacks();
+  assert.doesNotThrow(()=>f.sockets[0].emit('connect'));assert.equal(await outcome,original);assert.equal(f.calls.filter(call=>call.id==='start').length,1);
+ }finally{f.dispose();}
+});
+test('Python DAP write failure answers the pending request and closes the original session',async()=>{
+ const original=Error('DAP transport failed'),f=await asyncPythonAdapterFixture({onWrite(message){if(message.op==='dap')throw original;}});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(message=>messages.push(message));
+  assert.doesNotThrow(()=>run.adapter.handleMessage({type:'request',seq:41,command:'next'}));await flushPythonCallbacks();
+  assert.equal(messages.filter(message=>message.type==='response'&&message.request_seq===41&&message.success===false).length,1);
+  assert.equal(messages.filter(message=>message.event==='terminated').length,1);assert.ok(f.errors.some(args=>args.includes(original)));assert.equal(f.calls.filter(call=>call.id==='dap').length,1);
+ }finally{f.dispose();}
+});
+test('a closed Python debug transport fails the pending DAP request without dispatch',async()=>{
+ for(const field of ['destroyed','writableEnded']){const f=await asyncPythonAdapterFixture();
+  try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(message=>messages.push(message));run.socket[field]=true;
+   run.adapter.handleMessage({type:'request',seq:42,command:'continue'});await flushPythonCallbacks();
+   assert.equal(messages.filter(message=>message.type==='response'&&message.request_seq===42&&message.success===false).length,1);
+   assert.equal(messages.filter(message=>message.event==='terminated').length,1);assert.equal(f.calls.filter(call=>call.id==='dap').length,0);
+  }finally{f.dispose();}
+ }
+});
+
 test('Python cancellation before connection never dispatches start or stop',async()=>{
  const notices=[],f=await asyncPythonAdapterFixture({manualConnect:true,onNotice:message=>notices.push(message)}),session={id:'before-connect',configuration:{type:'debugpy',request:'launch',console:'internalConsole'}};
  try{const pending=f.open(session),rejected=assert.rejects(pending,/cancelled/i);await flushPythonCallbacks();assert.equal(f.sockets.length,1);f.terminate(session);await rejected;assert.equal(f.sockets[0].destroyed,true);f.sockets[0].emit('connect');await flushPythonCallbacks();assert.equal(f.calls.filter(item=>item.id==='start'||item.id==='stop').length,0);assert.deepEqual(notices,[]);}

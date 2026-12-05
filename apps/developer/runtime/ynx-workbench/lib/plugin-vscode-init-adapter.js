@@ -121,7 +121,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           // The supervisor sends exit only after confirmed cleanup. An error or
           // lost connection may already follow a cleanup attempt; do not replay it.
           if (cleanupProven) { if (!socket.destroyed) socket.end(); return; }
-          if (supervisorFinal || socket.destroyed) { reportUnconfirmedStop(Error('The original Python cleanup result is unavailable.')); if (!socket.destroyed) socket.end(); return; }
+          if (supervisorFinal || socket.destroyed || socket.writableEnded) { reportUnconfirmedStop(Error('The original Python cleanup result is unavailable.')); if (!socket.destroyed && !socket.writableEnded) socket.end(); return; }
           let remaining = buffer, settled = false, timer;
           const finish = error => {
             if (settled) return; settled = true; clearTimeout(timer); socket.off('data', onData); socket.off('close', onClose);
@@ -182,8 +182,11 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           }
           dispose(true);
         }
-        socket.once('connect', () => { if (disposed) return; startDispatched = true; send({ op: 'start', credential: environment.YNX_DEBUG_CREDENTIAL,
-          projectId: environment.YNX_DEBUG_PROJECT, requestId: randomUUID(), command: descriptor.command, args: descriptor.args, options: descriptor.options }); });
+        socket.once('connect', () => { if (disposed) return; startDispatched = true; try {
+          if (socket.destroyed || socket.writableEnded) throw Error('Python debug transport closed before session start');
+          send({ op: 'start', credential: environment.YNX_DEBUG_CREDENTIAL,
+            projectId: environment.YNX_DEBUG_PROJECT, requestId: randomUUID(), command: descriptor.command, args: descriptor.args, options: descriptor.options });
+        } catch (error) { fail(error); } });
         socket.on('error', fail);
         socket.on('close', () => {
           // Socket close can precede completion of async bind/finish handlers.
@@ -203,7 +206,10 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                 clearTimeout(timeout); ready = true;
                 resolve(new api.DebugAdapterInlineImplementation({
                   onDidSendMessage: emitter.event,
-                  handleMessage(message) { if (disposed) return; if (message.type === 'request') pending.set(message.seq, message); send({ op: 'dap', message }); }, dispose,
+                  handleMessage(message) { if (disposed) return; if (message.type === 'request') pending.set(message.seq, message); try {
+                    if (socket.destroyed || socket.writableEnded) throw Error('Python debug transport closed before sending the request');
+                    send({ op: 'dap', message });
+                  } catch (error) { fail(error); } }, dispose,
                 }));
               } else if (message.kind === 'dap') {
                 const dap = message.message;
