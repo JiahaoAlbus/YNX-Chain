@@ -7,6 +7,7 @@ const { assertWorkspacePath } = require('./guards.cjs');
 const { verifySavedEditorContent } = require('./js-current-file.cjs');
 const unconfirmedSaves = new WeakMap();
 const hostSaveOwners = new WeakMap();
+const hostActivations = new WeakMap();
 function createTsCurrentFile(api, context, environment = process.env) {
   const startEvent = api.debug?.onDidStartDebugSession, endEvent = api.debug?.onDidTerminateDebugSession;
   let saveOwner = api.workspace;
@@ -66,6 +67,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
   function cancel() {
     generation++;
     pending?.cancelSave?.();
+    pending?.cancelActivation?.();
     terminate(pending);
     if (pending?.session) void stop(pending);
     if (unresolved?.unresolvedPhase === 'debug' && unresolved.session) void stop(unresolved);
@@ -97,6 +99,28 @@ function createTsCurrentFile(api, context, environment = process.env) {
         let receipt;try{receipt=Promise.resolve(document.save());}catch(error){record.error=error;throw error;}
         void receipt.then(value=>{if(typeof value==='boolean')for(const key of keys)if(saves.get(key)===record)saves.delete(key);},error=>{record.error=error;});
         return receipt;
+      }).then(value => finish(false, value), error => finish(true, error));
+    });
+  }
+  function activateDebugger(extension, request, validate) {
+    return new Promise((resolve, reject) => {
+      let settled = false, timer;
+      const finish = (failed, value) => {
+        if (settled) return;
+        settled = true; timers.clearTimeout(timer);
+        if (request.cancelActivation === cancelled) request.cancelActivation = undefined;
+        failed ? reject(value) : resolve(value);
+      };
+      const cancelled = () => finish(true, Error('TypeScript run was cancelled.'));
+      request.cancelActivation = cancelled;
+      Promise.resolve().then(() => {
+        validate(); if (settled) return;
+        if (hostActivations.has(saveOwner)) throw Error('The original TypeScript debugger activation is unconfirmed. Wait for it before retrying.');
+        const activation = Promise.resolve().then(() => { validate(); return extension.activate(); });
+        hostActivations.set(saveOwner, activation);
+        void activation.then(() => { if (hostActivations.get(saveOwner) === activation) hostActivations.delete(saveOwner); }, () => { if (hostActivations.get(saveOwner) === activation) hostActivations.delete(saveOwner); });
+        timer = timers.setTimeout(() => finish(true, Error('The original TypeScript debugger activation is unconfirmed. Wait for it before retrying.')), 60000); timer.unref?.();
+        return activation;
       }).then(value => finish(false, value), error => finish(true, error));
     });
   }
@@ -172,6 +196,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
   function start(noDebug = false) {
     if (unresolved) { const original=unresolved; reconcileOriginal(original); return Promise.reject(Error(`The original TypeScript ${original.unresolvedPhase} start is unresolved. Wait for its original task or session to end.`, { cause: original.startError })); }
     if (pending) return Promise.resolve(false);
+    if (hostActivations.has(saveOwner)) return Promise.reject(Error('The original TypeScript debugger activation is unconfirmed. Wait for it before retrying.'));
     activeRuns++;
     const running = run(noDebug);
     const drained = () => { activeRuns--; releaseListeners(); };
@@ -273,7 +298,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       await fs.access(compiler);
       const extension = api.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
-      await extension.activate(); validate();
+      await activateDebugger(extension, request, validate); validate();
       for (const input of savedDocuments) {
         if (input.verified) continue;
         const admitted = await assertWorkspacePath(input.path, folderPath); validate();

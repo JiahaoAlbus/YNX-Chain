@@ -159,7 +159,7 @@ async function lifecycle(fn) {
       } } : require(id) });
     const runner = module.exports.createTsCurrentFile(api, { subscriptions }, { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root });
     const waitTask = async () => { for (let i = 0; i < 100 && !calls.length; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(calls.length); return calls[0]; };
-    try { await fn({ runner, api, handlers, calls, document, waitTask, emit, dispose, faults, debugSessions }); }
+    try { await fn({ runner, api, handlers, calls, document, waitTask, emit, dispose, faults, debugSessions, createRunner: module.exports.createTsCurrentFile }); }
     finally { dispose(); }
   });
 }
@@ -518,6 +518,34 @@ test('dispose retires a pending save and releases listeners without waiting for 
  let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const running=f.runner.start();const observed=running.then(()=> 'unexpected',error=>error.message);await waitUntil(()=>reply);f.dispose();
  assert.match(await observed,/cancelled/);await waitUntil(()=>Object.keys(f.handlers).length===0);reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);
 }));
+test('cancel releases a stalled debugger activation without starting it twice', () => lifecycle(async f => {
+ let release,activations=0,outcome;f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
+ const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.runner.cancel();await new Promise(resolve=>setImmediate(resolve));
+ if(outcome===undefined){release();await original;assert.fail('cancel did not release the stalled activation');}
+ assert.match(outcome,/cancelled/i);await assert.rejects(f.runner.start(),/activation.*unconfirmed/i);assert.equal(activations,1);assert.equal(f.calls.length,0);
+ release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(activations,1);
+}));
+test('disposing a stalled debugger activation retains it until its original reply', () => lifecycle(async f => {
+ let release,outcome,activations=0;f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
+ const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.dispose();await original;assert.match(outcome,/cancelled/i);assert.equal(activations,1);assert.equal(f.calls.length,0);
+ release();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);
+}));
+test('a replacement API wrapper cannot repeat an unconfirmed debugger activation', () => lifecycle(async f => {
+ let release,activations=0;f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
+ const original=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>release);f.runner.cancel();assert.match(await original,/cancelled/i);
+ const api={...f.api,workspace:{...f.api.workspace},debug:{...f.api.debug}},subscriptions=[],replacement=f.createRunner(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:path.dirname(f.document.uri.fsPath)});
+ try{await assert.rejects(replacement.start(),/activation.*unconfirmed/i);assert.equal(activations,1);assert.equal(f.calls.length,0);release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await replacement.start(),false);}
+ finally{for(const item of subscriptions)item.dispose();}
+}));
+test('stalled debugger activation times out and remains unconfirmed until its original reply',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});await lifecycle(async f=>{
+  let release,outcome,activations=0;f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
+  const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);for(let i=0;i<1000&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof release,'function');
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));if(outcome===undefined)f.runner.cancel();await original;assert.match(outcome,/activation.*unconfirmed/i);
+  await assert.rejects(f.runner.start(),/activation.*unconfirmed/i);assert.equal(activations,1);assert.equal(f.calls.length,0);
+  release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+ });
+});
 test('closed or still dirty saved document blocks compilation and retry can enter the same runner', () => lifecycle(async f => {
  for(const state of ['closed','dirty']){
   f.document.isClosed=false;f.document.isDirty=false;f.document.save=async()=>{f.document.isClosed=state==='closed';f.document.isDirty=state==='dirty';return true;};
