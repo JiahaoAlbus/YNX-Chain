@@ -243,6 +243,9 @@ for(const [name,encoding,text,initialBom] of [
  ['default UTF-8',undefined,'hello 世界',false],['UTF-8','utf8','hello 世界',false],['UTF-8 preserved BOM','utf8','hello 世界',true],
  ['UTF-8 with BOM','utf8bom','hello 世界',false],['UTF-16 LE','utf16le','hello 世界',false],['UTF-16 BE','utf16be','hello 世界',false],
  ['Windows-1252','windows1252','Euro €',false],['Shift JIS','shiftjis','日本語',false],
+ ['UTF-8 user-leading FEFF','utf8','\ufeffhello',false],['UTF-8 BOM and user-leading FEFF','utf8bom','\ufeffhello',false],
+ ['UTF-16 LE user-leading FEFF','utf16le','\ufeffhello',false],['UTF-16 BE user-leading FEFF','utf16be','\ufeffhello',false],
+ ['empty UTF-8 BOM','utf8bom','',false],['empty UTF-16 LE','utf16le','',false],['empty UTF-16 BE','utf16be','',false],
 ])test(`Go embedded editor verifies Theia ${name} bytes`,async()=>{
  const f=await requestFixture();try{
   const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const {EncodingService}=runtime('@theia/core/lib/common/encoding-service'),service=new EncodingService();
@@ -293,15 +296,15 @@ test('an embedded editor changing while its verification handle closes cannot au
   await assert.rejects(f.workflow.test(),/embedded.*editor/i);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
-test('admitted Go compiler embeds the exact Shift JIS bytes saved by Theia',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+for(const [name,encoding,text] of [['Shift JIS','shiftjis','日本語'],['UTF-8 leading FEFF','utf8','\ufeffhello']])test(`admitted Go compiler embeds the exact ${name} bytes saved by Theia`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
  const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
  try{
   const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const {EncodingService}=runtime('@theia/core/lib/common/encoding-service'),service=new EncodingService();
-  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),text='日本語',expected=Buffer.from(service.encode(text,{encoding:'shiftjis',hasBOM:false}).buffer);await writeFile(asset,'original');
+  const asset=join(f.environment.YNX_LOCAL_WORKSPACE,'message.txt'),expected=Buffer.from(service.encode(text,{encoding,hasBOM:false}).buffer);await writeFile(asset,'original');
   await writeFile(f.document.uri.fsPath,'package main\nimport _ "embed"\n//go:embed message.txt\nvar message []byte\nfunc main() {}\n');
   await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),`package main\nimport ("testing";"encoding/hex")\nfunc TestValue(t *testing.T){if hex.EncodeToString(message)!="${expected.toString('hex')}" {t.Fatal("wrong embedded bytes")}}\n`);
-  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding:'shiftjis',getText:()=>text,save:async()=>{await writeFile(asset,expected);document.isDirty=false;return true;}};
+  const document={uri:{scheme:'file',fsPath:asset},isClosed:false,isDirty:true,version:1,encoding,getText:()=>text,save:async()=>{await writeFile(asset,expected);document.isDirty=false;return true;}};
   f.api.workspace.textDocuments=[f.document,document];f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
   const result=await f.workflow.test();assert.equal(result.exitCode,0,output);assert.deepEqual(await readFile(asset),expected);assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}

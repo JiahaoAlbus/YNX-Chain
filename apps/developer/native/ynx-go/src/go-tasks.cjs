@@ -319,7 +319,9 @@ function createGoTasks(api,context,environment,t=text=>text) {
     const encoding=embedded.encoding==='utf8bom'?'utf8':embedded.encoding||'utf8';
     if(!iconv.encodingExists(encoding))throw Error('Editor encoding is not available.');
     expected=iconv.encode(text,encoding,{addBOM:embedded.hasBOM});
-    if(iconv.decode(expected,encoding)!==text)throw Error('Editor content cannot be represented in its encoding.');
+    // Strip only the file BOM the editor actually writes. A leading U+FEFF
+    // belonging to the document itself must survive the round-trip check.
+    if(iconv.decode(expected,encoding,{stripBOM:embedded.hasBOM})!==text)throw Error('Editor content cannot be represented in its encoding.');
    } else {expected=Buffer.from(text,'utf8');if(expected.toString('utf8')!==text)throw Error('Editor content is not valid UTF-8.');}
    const flags=require('node:fs').constants;
    handle=await fs.open(file,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);
