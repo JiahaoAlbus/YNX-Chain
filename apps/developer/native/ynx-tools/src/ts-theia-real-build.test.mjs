@@ -13,7 +13,7 @@ const theia = createRequire(new URL('../../../runtime/theia/package.json', impor
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const skip = process.platform === 'darwin' ? false : 'The native TypeScript output helper requires macOS.';
 
-async function runFlow(changeBeforeSpawn) {
+async function runFlow(changeBeforeSpawn, delayReceipt = false) {
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-real-flow-'))), project=path.join(base,'project'), bundle=path.join(base,'bundle'), app=path.join(base,'app');
  let server, child;
  try {
@@ -30,8 +30,9 @@ async function runFlow(changeBeforeSpawn) {
   theia('reflect-metadata');const {TaskServerImpl}=theia('@theia/task/lib/node/task-server'),{TaskManager}=theia('@theia/task/lib/node/task-manager'),{ProcessTask}=theia('@theia/task/lib/node/process/process-task');
   const {createTsTaskWitness,install,installManager}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
   server=new TaskServerImpl();const mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype);installManager(mp,witness,'ynx-typescript');install(sp,witness);Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
-  let ownedExecution,debugCalls=0,output='',errors='';
-  server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(event){handlers.process?.({execution:ownedExecution,exitCode:event.code});},onTaskExit(){}}];
+  let ownedExecution,debugCalls=0,output='',errors='',dispatches=0,terminations=0,releaseReceipt,receiptWaiting,exitObserved;
+  const receiptGate=new Promise(resolve=>releaseReceipt=resolve),receiptReady=new Promise(resolve=>receiptWaiting=resolve),taskExited=new Promise(resolve=>exitObserved=resolve);
+  server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(event){handlers.process?.({execution:ownedExecution,exitCode:event.code});},onTaskExit(){handlers.end?.({execution:ownedExecution});exitObserved();}}];
   server.runnerRegistry={getRunner:()=>({run:async config=>{
    if(changeBeforeSpawn)await fs.writeFile(dependency,'export const value = 99;');
    child=spawn(config.command,config.args,{cwd:project,env:{...process.env,YNX_WORKSPACE_MODE:'local',THEIA_APP_PROJECT_PATH:app},stdio:['ignore','pipe','pipe']});child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>errors+=b);
@@ -40,11 +41,13 @@ async function runFlow(changeBeforeSpawn) {
   }})};
   const api={window:{activeTextEditor:{document:main}},workspace:{isTrusted:true,getWorkspaceFolder:()=>folder,textDocuments:[main,dep]},extensions:{getExtension:()=>({activate:async()=>{}})},
    ProcessExecution:class{constructor(command,args,options){Object.assign(this,{command,args,options});}},Task:class{constructor(definition,scope,name,source,execution){Object.assign(this,{definition,scope,name,source,execution});}},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
-   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){ownedExecution={task,terminate(){child.kill('SIGTERM');}};await server.run({...task.definition,_source:task.source,_scope:pathToFileURL(project).toString(),executionType:'process',command:task.execution.command,args:task.execution.args,label:'compile'},'test');return ownedExecution;}},
+   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){dispatches++;ownedExecution={task,terminate(){terminations++;child.kill('SIGTERM');}};await server.run({...task.definition,_source:task.source,_scope:pathToFileURL(project).toString(),executionType:'process',command:task.execution.command,args:task.execution.args,label:'compile'},'test');if(delayReceipt){receiptWaiting();await receiptGate;}return ownedExecution;}},
    debug:{onDidStartDebugSession:event('start'),onDidTerminateDebugSession:event('debugEnd'),async startDebugging(_folder,config){debugCalls++;const result=spawnSync(process.execPath,[config.program],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');handlers.start?.({configuration:config});return true;},async stopDebugging(){}}};
   const runner=require(path.join(src,'ts-current-file.cjs')).createTsCurrentFile(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
-  let timer;const result=await Promise.race([runner.start().then(value=>({value}),error=>({error})),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(`Original task did not finish. stdout: ${output}; stderr: ${errors}`)),15000);})]).finally(()=>clearTimeout(timer));
-  if(changeBeforeSpawn){assert.match(result.error?.message||'',/compilation failed/i);assert.match(errors,/project input changed/i);assert.equal(debugCalls,0);}
+  const running=runner.start().then(value=>({value}),error=>({error}));if(delayReceipt){await receiptReady;runner.cancel();}
+  let timer;const result=await Promise.race([running,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(`Original task did not finish. stdout: ${output}; stderr: ${errors}`)),15000);})]).finally(()=>clearTimeout(timer));
+  if(delayReceipt){assert.match(result.error?.message||'',/cancelled/i);await assert.rejects(runner.start(),/compile.*unresolved/i);await taskExited;releaseReceipt();await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(terminations,0);assert.equal(debugCalls,0);assert.equal(dispatches,1);await fs.access(ownedExecution.task.execution.args[3]);main.save=async()=>false;assert.equal(await runner.start(),false);}
+  else if(changeBeforeSpawn){assert.match(result.error?.message||'',/compilation failed/i);assert.match(errors,/project input changed/i);assert.equal(debugCalls,0);}
   else {assert.equal(result.value,true,errors);assert.equal(debugCalls,1);assert.match(output,/TypeScript/);}
   for(const item of subscriptions)item.dispose();
  } finally {
@@ -53,3 +56,4 @@ async function runFlow(changeBeforeSpawn) {
  }
 }
 for(const changed of [false,true])test(`real Theia task and TypeScript compiler ${changed?'reject changed input':'build and run matching input'}`,{skip,timeout:25000},()=>runFlow(changed));
+test('a cancelled delayed Theia receipt retains the original completed compiler output',{skip,timeout:25000},()=>runFlow(false,true));

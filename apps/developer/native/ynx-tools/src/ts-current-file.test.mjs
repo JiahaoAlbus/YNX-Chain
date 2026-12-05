@@ -731,8 +731,58 @@ test('a late compile receipt after cancellation is terminated only once and rema
  let release,execution,stops=0;const gate=new Promise(resolve=>release=resolve),warnings=[];f.api.window.showWarningMessage=value=>warnings.push(value);
  f.api.tasks.executeTask=async task=>{execution={task,terminate(){stops++;return Promise.reject(Error('termination unknown'));}};await gate;return execution;};
  const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message);await waitUntil(()=>execution);f.runner.cancel();release();await waitUntil(()=>stops===1);await new Promise(resolve=>setImmediate(resolve));f.runner.cancel();
- assert.equal(stops,1);assert.match(warnings[0],/not confirmed/i);assert.equal(await f.runner.start(),false);f.emit('process',{execution,exitCode:1});assert.match(await result,/cancelled/);
+ assert.equal(stops,1);assert.match(warnings.join('\n'),/termination was not confirmed/i);await assert.rejects(f.runner.start(),/compile.*unresolved/i);f.emit('process',{execution,exitCode:1});assert.match(await result,/cancelled/);
 }));
+test('cancelling a stalled compile receipt returns while preserving the original task', () => lifecycle(async f => {
+ let release,execution,dispatches=0,stops=0,outcome;
+ f.api.tasks.executeTask=task=>{dispatches++;execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.runner.cancel();await new Promise(resolve=>setImmediate(resolve));
+ if(outcome===undefined){release(execution);await waitUntil(()=>stops);f.emit('process',{execution,exitCode:1});await running;assert.fail('cancellation waited for the missing task receipt');}
+ assert.match(outcome,/cancelled/i);await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);
+ release(execution);await waitUntil(()=>stops===1);f.emit('process',{execution,exitCode:1});f.emit('end',{execution});await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);assert.equal(dispatches,1);
+}));
+test('a project switch releases a stalled compile receipt without stopping the original task', () => lifecycle(async f => {
+ let release,execution,change,outcome,stops=0,removed=0;f.api.workspace.onDidChangeWorkspaceFolders=handler=>{change=handler;return{dispose(){removed++;}};};
+ f.api.tasks.executeTask=task=>{execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.api.workspace.getWorkspaceFolder=()=>({uri:{scheme:'file',fsPath:'/other'}});change?.();await new Promise(resolve=>setImmediate(resolve));
+ if(outcome===undefined){f.runner.cancel();release(execution);await waitUntil(()=>stops);f.emit('process',{execution,exitCode:1});await running;assert.fail('project switch waited for the original task receipt');}
+ assert.match(outcome,/project.*changed/i);assert.ok(removed>=1);assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);release(execution);await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,0);
+ f.emit('process',{execution,exitCode:1});f.emit('end',{execution});await new Promise(resolve=>setImmediate(resolve));await fs.access(execution.task.execution.args[3]);
+}));
+test('an unrelated workspace notification leaves the original compile receipt pending', () => lifecycle(async f => {
+ let release,execution,change,outcome;f.api.workspace.onDidChangeWorkspaceFolders=handler=>{change=handler;return{dispose(){}};};
+ f.api.tasks.executeTask=task=>{execution={task,terminate(){}};return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);change();await new Promise(resolve=>setImmediate(resolve));assert.equal(outcome,undefined);
+ release(execution);await new Promise(resolve=>setImmediate(resolve));f.emit('process',{execution,exitCode:1});await running;assert.match(outcome,/compilation failed/i);
+}));
+test('a foreign late compile receipt cannot be terminated or retire the original task', () => lifecycle(async f => {
+ let release,task,stops=0,dispatches=0;f.api.tasks.executeTask=value=>{task=value;dispatches++;return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>release);f.runner.cancel();assert.match(await running,/cancelled/i);
+ const foreign={task:{...task,definition:{...task.definition,ynxTsRequest:'foreign'}},terminate(){stops++;}};release(foreign);await new Promise(resolve=>setImmediate(resolve));
+ f.emit('end',{execution:foreign});await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);assert.equal(stops,0);await fs.access(task.execution.args[3]);
+}));
+test('an original compile that ended before its late receipt is not terminated or deleted', () => lifecycle(async f => {
+ let release,execution,stops=0;f.api.tasks.executeTask=task=>{execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>release);f.runner.cancel();assert.match(await running,/cancelled/i);
+ f.emit('process',{execution,exitCode:1});f.emit('end',{execution});release(execution);await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(stops,0);await fs.access(execution.task.execution.args[3]);f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+}));
+test('a stalled compile receipt times out without redispatching',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});await lifecycle(async f=>{
+  let release,execution,outcome,dispatches=0,stops=0;f.api.tasks.executeTask=task=>{dispatches++;execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
+  const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);for(let i=0;i<1000&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof release,'function');
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));if(outcome===undefined)f.runner.cancel();await running;assert.match(outcome,/receipt.*unconfirmed/i);
+  await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);release(execution);await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,0,'timeout alone must not stop the original task');f.emit('process',{execution,exitCode:1});f.emit('end',{execution});
+ });
+});
+test('an explicit cancellation after receipt timeout stops only the original late task',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});await lifecycle(async f=>{
+  let release,execution,outcome,stops=0;f.api.tasks.executeTask=task=>{execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
+  const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);for(let i=0;i<1000&&!release;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof release,'function');
+  t.mock.timers.tick(60000);await new Promise(resolve=>setImmediate(resolve));await running;assert.match(outcome,/receipt.*unconfirmed/i);f.runner.cancel();assert.equal(stops,0);release(execution);await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);
+  f.emit('process',{execution,exitCode:1});f.emit('end',{execution});await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);
+ });
+});
 test('late reply from a cancelled save cannot release or cancel a newer compile for another file', () => lifecycle(async f => {
  let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const first=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>reply);f.runner.cancel();assert.match(await first,/cancelled/);
  const file=path.join(path.dirname(f.document.uri.fsPath),'other.ts');await fs.writeFile(file,'console.log(43)');const other={...f.document,uri:{scheme:'file',fsPath:file},save:async()=>true};f.api.window.activeTextEditor={document:other};

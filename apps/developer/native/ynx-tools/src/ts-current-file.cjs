@@ -56,7 +56,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     stopped.catch(() => {}); return stopped;
   }
   function terminate(job) {
-    if (!job?.execution || job.terminationRequested) return;
+    if (!job?.execution || job.terminationRequested || job.processExited) return;
     job.terminationRequested = true;
     const failed = error => {
       job.terminationError = error;
@@ -68,7 +68,9 @@ function createTsCurrentFile(api, context, environment = process.env) {
     generation++;
     pending?.cancelSave?.();
     pending?.cancelActivation?.();
+    pending?.cancelReceipt?.();
     terminate(pending);
+    if (unresolved?.unresolvedPhase === 'compile') { unresolved.cancelRequested = true; terminate(unresolved); }
     if (pending?.session) void stop(pending);
     if (unresolved?.unresolvedPhase === 'debug' && unresolved.session) void stop(unresolved);
   }
@@ -163,9 +165,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
       return;
     }
     if(job.ownedExecution!==execution) return;
-    if(kind==='process') { job.finish(event.exitCode); return; }
+    if(kind==='process') { job.processExited=true; job.finish(event.exitCode); return; }
     job.taskEnded = true; job.finish(undefined);
-    if (job === unresolved && job.unresolvedPhase === 'compile') remove(job).then(() => { if (unresolved === job) unresolved = undefined; releaseListeners(); }, error => { job.cleanupError = error; });
+    if (job === unresolved && job.unresolvedPhase === 'compile') {
+      unresolved = undefined;
+      try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript output was retained for review: ${job.output}`)).catch(() => {}); } catch {}
+      releaseListeners();
+    }
   }
   const ended = api.tasks.onDidEndTaskProcess(event => {
     const job = [pending, unresolved].find(value => typeof value?.token === 'string' && event?.execution?.task?.definition?.ynxTsRequest === value.token);
@@ -331,25 +337,45 @@ function createTsCurrentFile(api, context, environment = process.env) {
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output, outputIdentity.dev.toString(), outputIdentity.ino.toString(), sourceIdentity.dev.toString(), sourceIdentity.ino.toString(), sourceIdentity.size.toString(), sourceIdentity.mtimeNs.toString(), sourceIdentity.ctimeNs.toString(), inputManifest], { cwd: location.realWorkspace }), ['$tsc']);
       const expectedType=task.definition.type,expectedSource=task.source,expectedScheme=folder.uri.scheme,expectedFolder=folder.uri.fsPath,expectedProcess=task.execution?.process ?? task.execution?.command,expectedArgs=[...task.execution.args],expectedCwd=task.execution.options?.cwd;
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
-      try {
-        verifiedInputsReady = false; // Later editor opens remain tracked by version, not added to this dispatched task.
-        const execution = await api.tasks.executeTask(task);
+      const acceptReceipt = execution => {
         if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
-        const returned=execution.task;
-        const actual=returned?.execution;
+        const returned=execution.task,actual=returned?.execution;
         if(returned?.definition?.type!==expectedType || returned.definition.ynxTsRequest!==job.token || returned.source!==expectedSource || returned.scope?.uri?.scheme!==expectedScheme || returned.scope?.uri?.fsPath!==expectedFolder || !actual || (actual.process ?? actual.command)!==expectedProcess || !Array.isArray(actual.args) || actual.args.length!==expectedArgs.length || actual.args.some((value,index)=>value!==expectedArgs[index]) || actual.options?.cwd!==expectedCwd)
           throw Error('Original TypeScript task receipt does not match the requested task.');
         job.execution = execution; job.ownedExecution = execution; job.awaitingExecution = false;
         if(job.eventOverflow) throw Error('Original TypeScript task events exceeded their safe limit.');
         for(const item of job.earlyEvents) taskEvent(job,item.event,item.kind);
         job.earlyEvents = [];
+      };
+      let dispatched = false, interrupted = false, receiptTimer, interrupt; const receiptListeners = [];
+      const interruptedReceipt = new Promise((_, reject) => { interrupt = reason => { if (!interrupted) { interrupted = true; reject(reason instanceof Error ? reason : Error(reason)); } }; });
+      job.cancelReceipt = () => { job.cancelRequested = true; interrupt('TypeScript run was cancelled.'); };
+      try {
+        for (const [owner,name] of [[api.workspace,'onDidChangeWorkspaceFolders'],[api.window,'onDidChangeActiveTextEditor'],[api.workspace,'onDidCloseTextDocument']]) {
+          if (typeof owner?.[name] !== 'function') continue;
+          receiptListeners.push(owner[name](() => { try { validate(); } catch (error) { interrupt(error); } }));
+        }
+      } catch (error) { interrupt(error); }
+      const receipt = Promise.resolve().then(() => {
+        if (interrupted || generation !== epoch || disposed) throw Error('TypeScript run was cancelled.');
+        dispatched = true; return api.tasks.executeTask(task);
+      });
+      receiptTimer = timers.setTimeout(() => interrupt('The original TypeScript task receipt is unconfirmed. Inspect the original task before retrying.'), 60000); receiptTimer.unref?.();
+      try {
+        verifiedInputsReady = false; // Later editor opens remain tracked by version, not added to this dispatched task.
+        acceptReceipt(await Promise.race([receipt, interruptedReceipt]));
       }
       catch (error) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.
-        job.awaitingExecution = false; job.earlyEvents = [];
-        if (!job.taskEnded) {
+        if (!interrupted || !dispatched) { job.awaitingExecution = false; job.earlyEvents = []; }
+        if (!job.taskEnded && dispatched) {
           job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; reconcileOriginal(job);
+          if (interrupted) void receipt.then(execution => {
+            if (unresolved !== job) return;
+            try { acceptReceipt(execution); if (job.cancelRequested && unresolved === job && !job.taskEnded) terminate(job); }
+            catch (lateError) { job.lateReceiptError = lateError; reconcileOriginal(job); }
+          }, lateError => { job.lateReceiptError = lateError; reconcileOriginal(job); });
           try {
             const action = 'Inspect original task';
             Promise.resolve(api.window.showWarningMessage?.(`The original TypeScript task is unconfirmed. Operation ID: ${job.token}. Use Inspect Original TypeScript Operation to check it before retrying.`, action)).then(selection => {
@@ -366,7 +392,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
           } catch {}
         }
         throw error;
-      }
+      } finally { timers.clearTimeout(receiptTimer); for (const listener of receiptListeners) try { listener?.dispose(); } catch {} if (job.cancelReceipt) job.cancelReceipt = undefined; }
       if (generation !== epoch || disposed) terminate(job);
       const exit = await completion; job.execution = undefined; validate();
       if (exit !== 0) throw Error('TypeScript compilation failed or was cancelled. Check the terminal and Problems, then retry.');
