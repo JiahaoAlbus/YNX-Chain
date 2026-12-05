@@ -525,6 +525,28 @@ test('cancel releases a stalled debugger activation without starting it twice', 
  assert.match(outcome,/cancelled/i);await assert.rejects(f.runner.start(),/activation.*unconfirmed/i);assert.equal(activations,1);assert.equal(f.calls.length,0);
  release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(activations,1);
 }));
+test('project switch retires a stalled debugger activation and preserves its original receipt', () => lifecycle(async f => {
+ let release,change,outcome,activations=0,removed=0;const originalFolder=f.api.workspace.getWorkspaceFolder;
+ f.api.workspace.onDidChangeWorkspaceFolders=handler=>{change=handler;return{dispose(){removed++;}};};f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
+ const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);
+ f.api.workspace.getWorkspaceFolder=()=>({uri:{scheme:'file',fsPath:'/other'}});change?.();await new Promise(resolve=>setImmediate(resolve));
+ if(outcome===undefined){release();await original;assert.fail('project switch did not release the stalled activation');}
+ assert.match(outcome,/project.*changed/i);assert.equal(removed,1);assert.equal(f.calls.length,0);await assert.rejects(f.runner.start(),/activation.*unconfirmed/i);assert.equal(activations,1);
+ f.api.workspace.getWorkspaceFolder=originalFolder;release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+}));
+test('active editor switch retires a stalled debugger activation without compilation', () => lifecycle(async f => {
+ let release,change,outcome,removed=0;const originalEditor=f.api.window.activeTextEditor;
+ f.api.window.onDidChangeActiveTextEditor=handler=>{change=handler;return{dispose(){removed++;}};};f.api.extensions.getExtension=()=>({activate:()=>new Promise(resolve=>release=resolve)});
+ const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.api.window.activeTextEditor=undefined;change?.();await new Promise(resolve=>setImmediate(resolve));
+ if(outcome===undefined){release();await original;assert.fail('editor switch did not release the stalled activation');}
+ assert.match(outcome,/active project or file changed/i);assert.equal(removed,1);assert.equal(f.calls.length,0);await assert.rejects(f.runner.start(),/activation.*unconfirmed/i);
+ f.api.window.activeTextEditor=originalEditor;release();await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
+}));
+test('an unrelated workspace notification does not cancel the original activation', () => lifecycle(async f => {
+ let release,change,outcome,removed=0;f.api.workspace.onDidChangeWorkspaceFolders=handler=>{change=handler;return{dispose(){removed++;}};};f.api.extensions.getExtension=()=>({activate:()=>new Promise(resolve=>release=resolve)});
+ const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);change();await new Promise(resolve=>setImmediate(resolve));assert.equal(outcome,undefined);
+ release();const task=await f.waitTask();f.emit('process',{execution:task,exitCode:1});await original;assert.match(outcome,/compilation failed/i);assert.equal(removed,1);
+}));
 test('disposing a stalled debugger activation retains it until its original reply', () => lifecycle(async f => {
  let release,outcome,activations=0;f.api.extensions.getExtension=()=>({activate(){activations++;return new Promise(resolve=>release=resolve);}});
  const original=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);f.dispose();await original;assert.match(outcome,/cancelled/i);assert.equal(activations,1);assert.equal(f.calls.length,0);

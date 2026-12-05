@@ -104,15 +104,23 @@ function createTsCurrentFile(api, context, environment = process.env) {
   }
   function activateDebugger(extension, request, validate) {
     return new Promise((resolve, reject) => {
-      let settled = false, timer;
+      let settled = false, timer; const changeListeners = [];
       const finish = (failed, value) => {
         if (settled) return;
         settled = true; timers.clearTimeout(timer);
+        for (const listener of changeListeners.splice(0)) try { listener?.dispose(); } catch {}
         if (request.cancelActivation === cancelled) request.cancelActivation = undefined;
         failed ? reject(value) : resolve(value);
       };
       const cancelled = () => finish(true, Error('TypeScript run was cancelled.'));
       request.cancelActivation = cancelled;
+      try {
+        for (const [owner, name] of [[api.workspace, 'onDidChangeWorkspaceFolders'], [api.window, 'onDidChangeActiveTextEditor'], [api.workspace, 'onDidCloseTextDocument']]) {
+          if (typeof owner?.[name] !== 'function') continue;
+          const subscription = owner[name](() => { try { validate(); } catch (error) { finish(true, error); } });
+          if (settled) subscription?.dispose(); else changeListeners.push(subscription);
+        }
+      } catch (error) { finish(true, error); return; }
       Promise.resolve().then(() => {
         validate(); if (settled) return;
         if (hostActivations.has(saveOwner)) throw Error('The original TypeScript debugger activation is unconfirmed. Wait for it before retrying.');
