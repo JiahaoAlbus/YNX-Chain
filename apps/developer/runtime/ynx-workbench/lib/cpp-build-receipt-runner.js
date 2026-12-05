@@ -4,10 +4,19 @@
 // private target are supplied by an authenticated product task entry point.
 // A missing or lost build exit remains unknown; it never authorizes a run.
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function freezeSnapshot(value, seen = new WeakSet()) {
+  if (!value || typeof value !== 'object' || seen.has(value)) return value;
+  seen.add(value);
+  for (const item of Object.values(value)) freezeSnapshot(item, seen);
+  return Object.freeze(value);
+}
 function createCppBuildReceiptRunner({ delegate, createTarget, authorize }) {
   const requests = new Map();
   return {
     async run(config, context) {
+      // Authorization and eventual dispatch must inspect the same values even
+      // if the caller mutates its original object during an asynchronous step.
+      config = freezeSnapshot(structuredClone(config));
       const { request, stage } = config || {};
       if (!UUID.test(request || '') || !['build', 'run'].includes(stage)) throw Error('Invalid C/C++ task identity.');
       await authorize(config, context);

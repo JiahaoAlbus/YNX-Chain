@@ -48,3 +48,14 @@ test('Theia task exit receipts bind concurrent real builds to their own executab
  await assert.rejects(server.run({type:'ynx-cpp-receipt',request:randomUUID(),stage:'run',label:'lost'},'test'),/successful C\/C\+\+ build is unavailable/);
  server.dispose();
 });
+
+test('authorization binds the command and arguments captured before asynchronous work', async () => {
+ let release, seen;const barrier=new Promise(resolve=>{release=resolve;});
+ const delegate={async run(config){seen=config;return{id:1,onExit(){}};}};
+ const runner=createCppBuildReceiptRunner({delegate,authorize:async()=>barrier,createTarget:async()=>({binary:'/private/tmp/owned-output',validate:async()=>{}})});
+ const input={request:randomUUID(),stage:'build',command:'/trusted/compiler',args:['original-source']};
+ const pending=runner.run(input,'project');input.command='/changed/compiler';input.args[0]='changed-source';release();await pending;
+ assert.equal(seen.command,'/trusted/compiler');assert.deepEqual(seen.args,['original-source','-o','/private/tmp/owned-output']);
+ const restarted=createCppBuildReceiptRunner({delegate,authorize:async()=>{},createTarget:async()=>{throw Error('unexpected');}});
+ await assert.rejects(restarted.run({request:input.request,stage:'run'},'project'),/successful C\/C\+\+ build is unavailable/);
+});
