@@ -184,7 +184,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const document = api.window.activeTextEditor?.document;
     const folder = document && api.workspace.getWorkspaceFolder(document.uri);
     let version, job, failure, openedListener, verifiedSource, savedInputsReady = false, trackingOpens = false;
-    const request = { epoch }, savedDocuments = [];
+    const request = { epoch }, savedDocuments = [], verifiedInputs = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
     const within = (file, root) => {
       if (typeof file !== 'string' || typeof root !== 'string') return false;
@@ -240,6 +240,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
         if (candidate === document || isInput(candidatePath)) {
           const verified = await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate, { allowUtf16: true });
+          verifiedInputs.push({ path: candidatePath, realFile: admittedCandidate.realFile, identity: verified });
           if (candidate === document) verifiedSource = verified;
         }
       }
@@ -261,6 +262,14 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const extension = api.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
       await extension.activate(); validate();
+      for (const input of verifiedInputs) {
+        if (input.path === originalFile) continue; // The active source is checked below.
+        let current, resolved;
+        try { resolved = await fs.realpath(input.path); current = await fs.lstat(input.realFile, { bigint: true }); }
+        catch (cause) { throw Error('A TypeScript project input changed before compilation.', { cause }); }
+        if (resolved !== input.realFile || !current.isFile() || current.isSymbolicLink() || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => current[key] !== input.identity[key])) throw Error('A TypeScript project input changed before compilation.');
+        validate();
+      }
       const sourceIdentity = await fs.lstat(location.realFile, { bigint: true });
       if (!sourceIdentity.isFile() || sourceIdentity.isSymbolicLink() || !verifiedSource || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key => sourceIdentity[key] !== verifiedSource[key])) throw Error('Original TypeScript source changed before compilation.');
       validate();

@@ -392,6 +392,13 @@ for(const name of ['dependency.ts','tsconfig.json'])test(`stale saved ${name} ed
  await waitUntil(()=>outcome!==undefined || f.calls.length>0);if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
  assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
 }));
+for(const name of ['dependency.ts','tsconfig.json'])test(`external ${name} change while debugger activates blocks compilation`, () => lifecycle(async f => {
+ const file=path.join(path.dirname(f.document.uri.fsPath),name),original=name.endsWith('.json')?'{}':'export const value = 1;';await fs.writeFile(file,original);
+ const other={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,save:async()=>true,getText:()=>original};f.api.workspace.textDocuments=[f.document,other];
+ f.api.extensions.getExtension=()=>({activate:async()=>{await fs.writeFile(file,original+' ');}});
+ let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>outcome!==undefined || f.calls.length>0);
+ if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;assert.match(outcome,/project input changed before compilation/i);assert.equal(f.calls.length,0);
+}));
 test('matching saved TypeScript dependency and project configuration compile with the real compiler', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),dep=path.join(root,'dependency.ts'),config=path.join(root,'tsconfig.json');
  await fs.writeFile(f.document.uri.fsPath,'import { value } from "./dependency"; console.log(value);');await fs.writeFile(dep,'export const value = 42;');await fs.writeFile(config,'{"compilerOptions":{"module":"commonjs"}}');
