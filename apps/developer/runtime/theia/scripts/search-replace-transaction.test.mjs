@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ for(const field of ['searchTerm','_replaceTerm'])test(`multi-file replacement re
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.widget[field]='different';f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.equal(f.counts().disposals,2);assert.match(f.errors[0],/changed/i);assert.equal(f.widget.ynxReplacing,false);
 });
-for(const [field,value] of [['line',2],['character',2],['length',2],['lineText','new'],['fileUri','different']])test(`multi-file replacement refuses a mutated result ${field} while documents open`,async()=>{
+for(const [field,value] of [['line',2],['character',2],['length',2],['lineText','new'],['fileUri','different'],['__ynxOriginalMatch','new']])test(`multi-file replacement refuses a mutated result ${field} while documents open`,async()=>{
  const f=fixture(),pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.rows[0][field]=value;f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.equal(f.counts().saves,0);assert.match(f.errors[0],/changed/i);
 });
@@ -267,9 +268,31 @@ for(const scenario of ['lookbehind','zero-width'])test(`a stale ${scenario} matc
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.equal(f.counts().applies,0);assert.match(f.errors[0],/match changed/i);
 });
-test('a revalidated regular-expression match can use a trimmed whitespace preview',async()=>{
+test('real backend match evidence allows unchanged whitespace and refuses a later edit',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-search-replace-evidence-'));try{
+  await writeFile(join(root,'sample.txt'),'old \n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);let result,finish;const done=new Promise(resolve=>finish=resolve);
+  server.setClient({onResult(_id,value){result=value;},onDone(_id,error){assert.equal(error,undefined);finish();}});await server.search('old\\s',[URI.fromFilePath(root).toString()],{useRegExp:true});await done;
+  const captured=result.matches[0];assert.equal(captured.__ynxOriginalMatch,'old ');assert.equal(captured.lineText,'old');
+  for(const current of ['old ','old\t']){const f=fixture(['a']);Object.assign(f.rows[0],captured);f.rows[0].fileUri='a';f.widget.searchTerm='old\\s';f.widget.searchOptions={useRegExp:true};f.models.get('a').getValueInRange=()=>current;f.deps.findCurrentMatch=()=>/old\s/.test(current);
+   const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;assert.equal(f.counts().applies,current==='old '?1:0);if(current!=='old ')assert.match(f.errors[0],/match changed/i);}
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('a stale regex match cannot replace different trimmed trailing whitespace',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-search-exact-'));try{
+  const file=join(root,'sample.txt');await writeFile(file,'old \n');
+  const search=spawnSync(require('@vscode/ripgrep').rgPath,['--json','--regexp','old\\s',file],{encoding:'utf8'});assert.equal(search.status,0,search.stderr);
+  const event=search.stdout.trim().split('\n').map(line=>JSON.parse(line)).find(value=>value.type==='match');assert.equal(event.data.submatches[0].match.text,'old ');
+  const f=fixture(['a']),row=f.rows[0];row.line=event.data.line_number;row.lineText=event.data.lines.text.trimEnd();row.character=1;row.length=event.data.submatches[0].match.text.length;
+  f.widget.searchTerm='old\\s';f.widget.searchOptions={useRegExp:true};f.models.get('a').getValueInRange=()=> 'old\t';f.deps.findCurrentMatch=()=>/old\s/.test('old\t');
+  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  assert.equal(f.counts().applies,0);assert.match(f.errors[0],/match changed/i);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('a revalidated regular-expression match can use a captured original behind a trimmed preview',async()=>{
  const f=fixture();f.widget.searchTerm='\\s+';f.widget.searchOptions={useRegExp:true,matchCase:false};
- for(const row of f.rows){row.lineText='abc';row.character=4;row.length=3;f.models.get(row.fileUri).getValueInRange=()=> '   ';}
+ for(const row of f.rows){row.lineText='abc';row.character=4;row.length=3;row.__ynxOriginalMatch='   ';f.models.get(row.fileUri).getValueInRange=()=> '   ';}
  let checked=0;f.deps.findCurrentMatch=()=>{checked++;return true;};
  const pending=replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
  assert.equal(checked,2);assert.equal(f.counts().applies,1);assert.equal(f.counts().saves,1);assert.deepEqual(f.errors,[]);

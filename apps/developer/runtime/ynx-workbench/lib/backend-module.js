@@ -19,6 +19,7 @@ const goTestTerminal = require('./go-test-terminal.cjs');
 goTestTerminal.installServer(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, require('@theia/core/lib/common/uri').default);
 goTestTerminal.installTerminal(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./reconnection-server').install();
+require('./search-match-evidence').install();
 require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./terminal-output-unicode').install();

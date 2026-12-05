@@ -141,6 +141,27 @@ test('real workspace search treats open filenames as literal exclusions',{timeou
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.filter(name=>name!=='a1.txt')].sort());
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('the original ripgrep process supplies the complete match behind a trimmed preview',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-evidence-'));try{
+  const file=join(dir,'sample.txt');await writeFile(file,'old \n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);
+  let done;const completed=new Promise(resolve=>done=resolve),results=[];server.setClient({onResult(_id,value){results.push(value);},onDone(_id,error){done(error);}});
+  await server.search('old\\s',[URI.fromFilePath(dir).toString()],{useRegExp:true});assert.equal(await completed,undefined);assert.equal(results.length,1);
+  assert.equal(results[0].matches[0].lineText,'old');assert.equal(results[0].matches[0].__ynxOriginalMatch,'old ');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('concurrent search processes keep exact match evidence bound to their own IDs',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-evidence-parallel-'));try{
+  await writeFile(join(dir,'sample.txt'),'old \nnew\t\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);
+  server.setClient({onResult(){assert.fail('replaced client must not receive results');},onDone(){assert.fail('replaced client must not receive completion');}});
+  const results=new Map(),ended=new Set();let finish;const completed=new Promise(resolve=>finish=resolve);server.setClient({onResult(id,value){results.set(id,value);},onDone(id,error){assert.equal(error,undefined);ended.add(id);if(ended.size===2)finish();}});
+  const [first,second]=await Promise.all([server.search('old\\s',[URI.fromFilePath(dir).toString()],{useRegExp:true}),server.search('new\\s',[URI.fromFilePath(dir).toString()],{useRegExp:true})]);await completed;
+  assert.equal(results.get(first).matches[0].__ynxOriginalMatch,'old ');assert.equal(results.get(second).matches[0].__ynxOriginalMatch,'new\t');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('Theia search shows and opens a literal backslash filename in its original directory',{skip:process.platform==='win32'},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-search-label-'));try{
   const file=join(root,'back\\slash.txt');await writeFile(file,'original result');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri');

@@ -98,6 +98,7 @@ function collectMatches(nodes, isFile, isLine) {
   return rows;
 }
 function expectedMatch(row) {
+  if (typeof row.__ynxOriginalMatch === 'string' && row.__ynxOriginalMatch.length === row.length) return row.__ynxOriginalMatch;
   const preview = typeof row.lineText === 'string' ? { text: row.lineText, character: row.character } : row.lineText;
   return preview.text.slice(preview.character - 1, preview.character - 1 + row.length);
 }
@@ -107,7 +108,7 @@ function isCurrentSearchRow(widget, row) {
 }
 function searchRowSnapshot(row) {
   return [row.fileUri, row.line, row.character, row.length, typeof row.lineText === 'string' ? row.lineText : row.lineText?.text,
-    typeof row.lineText === 'string' ? undefined : row.lineText?.character];
+    typeof row.lineText === 'string' ? undefined : row.lineText?.character, row.__ynxOriginalMatch];
 }
 function sameSearchRow(row, snapshot) {
   return searchRowSnapshot(row).every((value, index) => value === snapshot[index]);
@@ -121,7 +122,7 @@ function findEditorMatches(document, searchTerm, searchOptions) {
     const range = { startLineNumber: start.line, startColumn: start.character, endLineNumber: end.line, endColumn: end.character };
     const text = document.textEditorModel.getValueInRange(range).replace(/\r\n/g, '\n'), lines = [];
     for (let line = start.line; line <= end.line; line++) lines.push(document.getLineContent(line));
-    return { line: start.line, character: start.character, length: text.length, lineText: lines.join('\n') };
+    return { line: start.line, character: start.character, length: text.length, lineText: lines.join('\n'), __ynxOriginalMatch: text };
   });
 }
 function matchesCurrentSearch(document, range, query, options, defaultWordSeparators) {
@@ -152,8 +153,11 @@ function resolveMultilineMatch(document, row, query, options, defaultWordSeparat
   const range = model.findNextMatch(query, { lineNumber: row.line, column: row.character }, !!options.useRegExp, !!options.matchCase, separators, false)?.range;
   if (!range || range.startLineNumber !== row.line || range.startColumn !== row.character) return undefined;
   const actual = model.getValueInRange(range), normalized = actual.replace(/\r\n/g, '\n');
-  const preview = expectedMatch(row).replace(/\r\n/g, '\n');
+  const original = expectedMatch(row), preview = original.replace(/\r\n/g, '\n');
   if (row.length !== actual.length && row.length !== normalized.length || !normalized.startsWith(preview)) return undefined;
+  // A trimmed regex preview cannot prove which whitespace originally matched.
+  // Never replace a later edit merely because it matches the same expression.
+  if (original.length < row.length && (options.useRegExp || options.matchWholeWord || normalized !== query.replace(/\r\n/g, '\n'))) return undefined;
   return range;
 }
 function resolveTarget(target, document, query, options, dependencies) {
@@ -168,9 +172,8 @@ function resolveTarget(target, document, query, options, dependencies) {
   const currentMatch = contextual && dependencies.findCurrentMatch?.(document, target.range, query, options);
   if (contextual && !currentMatch) throw Error('A search match changed. Refresh the search before replacing.');
   const exactLiteral = options?.useRegExp === false && options?.matchWholeWord !== true &&
-    target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length;
-  const exactContextual = currentMatch && target.expected.length < target.length && actual.length === target.length && actual.startsWith(target.expected);
-  if (actual !== target.expected && !exactLiteral && !exactContextual) throw Error('A search match changed. Refresh the search before replacing.');
+    target.expected.length < target.length && typeof query === 'string' && actual === query && actual.length === target.length && actual.startsWith(target.expected);
+  if (actual !== target.expected && !exactLiteral) throw Error('A search match changed. Refresh the search before replacing.');
 }
 async function createReplacementPreview(widget, node, dependencies) {
   const rows = collectMatches([node], dependencies.isFile, dependencies.isLine), snapshots = rows.map(searchRowSnapshot);
