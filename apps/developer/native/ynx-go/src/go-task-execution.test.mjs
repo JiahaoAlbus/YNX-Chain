@@ -1807,7 +1807,7 @@ test('first Go run saves an open module manifest and runs the real compiled prog
  }finally{await f.close();}
 });
 
-test('Go project toolbar reaches the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+test('Go project menu and toolbar reach the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
  const {CommandRegistry}=runtime('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]}),extension={exports:{}},subscriptions=[],warnings=[],errors=[];
@@ -1820,6 +1820,9 @@ test('Go project toolbar reaches the registered extension and actual offline bui
   vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module:extension,exports:extension.exports,process,require:id=>id==='vscode'?api:id==='./go-tasks.cjs'?{createGoTasks:()=>f.workflow}:runtime(id)});extension.exports.activate({subscriptions});
   const ui={exports:{}};vm.runInNewContext(await readFile(new URL('../../../runtime/ynx-workbench/lib/workbench-controls.js',import.meta.url),'utf8'),{module:ui,require:runtime,setInterval,clearInterval});
   const {WorkbenchControlsContribution,PROJECT_ACTIONS}=ui.exports,editor={editor:{document:{languageId:'go'}}};controls=new WorkbenchControlsContribution({commands:registry,shell:{},editors:{currentEditor:editor},views:{}});
+  const menu=[];controls.registerMenus({registerMenuAction:(path,item)=>{menu.push({path,item});return{dispose(){}};}});
+  const configure=menu.find(entry=>entry.path.includes('go')&&entry.item.commandId==='ynx.go.configure');assert.ok(configure);assert.equal(configure.item.when,'editorLangId == go');
+  const configured=await controls.run(configure.item.commandId);assert.equal(configured.target,'.');assert.equal(configured.mode,'package');assert.equal(f.counts().picks,1);
   const build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),testAction=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');
   assert.equal((await controls.runProject(build)).exitCode,0,output);assert.equal((await controls.runProject(testAction)).exitCode,0,output);assert.match(output,/PASS/);assert.deepEqual(warnings,[]);assert.deepEqual(errors,[]);
   await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != 0 { t.Fatal("expected fixture failure") } }\n');output='';

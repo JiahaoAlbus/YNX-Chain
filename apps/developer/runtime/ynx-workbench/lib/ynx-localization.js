@@ -62,6 +62,7 @@ const entries = [
   ['unknownView', 'Unknown workbench view', '未知的工作台视图'],
   ['runAndDebug', 'Run and Debug…', '运行与调试…'],
   ['runGoProject', 'Run Go Project', '运行 Go 项目'],
+  ['configureGoProject', 'Configure Go Project', '配置 Go 项目'],
   ['buildGoProject', 'Build Go Project', '编译 Go 项目'],
   ['testGoProject', 'Test Go Project', '测试 Go 项目'],
   ['cancelGoTask', 'Cancel Go Task', '取消 Go 任务'],

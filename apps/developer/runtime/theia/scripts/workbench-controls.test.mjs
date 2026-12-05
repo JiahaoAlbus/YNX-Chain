@@ -328,18 +328,18 @@ test('JavaScript menu exposes explicit official-extension current-file commands 
  assert.deepEqual(js.map(x=>x.item.commandId),['ynx.js.runActive','ynx.js.debugActive']);
  assert.ok(js.every(x=>x.item.when==='editorLangId == javascript'));
 });
-test('Go menu dispatches project Build/Run/Test/Cancel commands without file or shell arguments', async () => {
+test('Go menu dispatches Configure/Build/Run/Test/Cancel commands without file or shell arguments', async () => {
  const f=fixture(),items=[];
  f.controls.registerMenus({registerMenuAction:(path,item)=>{items.push({path,item});return{dispose(){}};}});
  const go=items.filter(x=>x.path.includes('go'));
- assert.deepEqual(go.map(x=>x.item.commandId),['ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);
+ assert.deepEqual(go.map(x=>x.item.commandId),['ynx.go.configure','ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);
  assert.ok(go.every(x=>x.item.when==='editorLangId == go'));
  for(const {item} of go){
   await assert.rejects(f.controls.run(item.commandId),/Unavailable in this runtime/);
   const registration=f.commands.registerCommand({id:item.commandId},{execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push(item.commandId);}});
   await f.controls.run(item.commandId);registration.dispose();
  }
- assert.deepEqual(f.calls,['ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);f.controls.dispose();
+ assert.deepEqual(f.calls,['ynx.go.configure','ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);f.controls.dispose();
 });
 test('Go project toolbar uses its existing build and test commands and respects availability',async()=>{
  const f=fixture(),build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),runTests=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');

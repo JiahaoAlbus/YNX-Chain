@@ -11,7 +11,7 @@ const RUN_ACTIONS = Object.freeze([
 const CPP_ACTIONS = Object.freeze([{ id: 'ynx.cpp.runActive', label: 'Run C/C++ File' }, { id: 'ynx.cpp.debugActive', label: 'Debug C/C++ File' }]);
 const JS_ACTIONS = Object.freeze([{ id: 'ynx.js.runActive', label: 'Run JavaScript File' }, { id: 'ynx.js.debugActive', label: 'Debug JavaScript File' }]);
 const TS_ACTIONS = Object.freeze([{ id: 'ynx.ts.runActive', label: 'Run TypeScript File' }, { id: 'ynx.ts.debugActive', label: 'Debug TypeScript File' }, { id: 'ynx.ts.cancel', label: 'Cancel TypeScript Build' }]);
-const GO_ACTIONS = Object.freeze([{ id: 'ynx.go.build', label: 'Build Go Project' }, { id: 'ynx.go.run', label: 'Run Go Project' }, { id: 'ynx.go.test', label: 'Test Go Project' }, { id: 'ynx.go.cancel', label: 'Cancel Go Task' }]);
+const GO_ACTIONS = Object.freeze([{ id: 'ynx.go.configure', label: 'Configure Go Project' }, { id: 'ynx.go.build', label: 'Build Go Project' }, { id: 'ynx.go.run', label: 'Run Go Project' }, { id: 'ynx.go.test', label: 'Test Go Project' }, { id: 'ynx.go.cancel', label: 'Cancel Go Task' }]);
 const PYTHON_ACTIONS = Object.freeze([{ id: 'python.execInTerminal', label: 'Run Python File' }, { id: 'debugpy.debugInTerminal', label: 'Debug Python File' }]);
 const PROJECT_ACTIONS = Object.freeze([
   { id: 'core.save', label: 'Save', icon: 'save' },
@@ -172,7 +172,7 @@ class WorkbenchControlsContribution {
       when: 'editorLangId == javascript', order: String(index),
     }));
     for (const [index, action] of GO_ACTIONS.entries()) this.disposables.push(menus.registerMenuAction([...RUN_MENU, 'go'], {
-      commandId: action.id, label: this.translate(['buildGoProject', 'runGoProject', 'testGoProject', 'cancelGoTask'][index], action.label),
+      commandId: action.id, label: this.translate(['configureGoProject', 'buildGoProject', 'runGoProject', 'testGoProject', 'cancelGoTask'][index], action.label),
       when: 'editorLangId == go', order: String(index),
     }));
     RUN_ACTIONS.forEach((action, index) => this.disposables.push(menus.registerMenuAction([...RUN_MENU, 'actions'], {
