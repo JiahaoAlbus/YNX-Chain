@@ -10,6 +10,7 @@ class UserKeybindingsContribution {
     this.serial = Promise.resolve();
     this.editSerial = Promise.resolve();
     this.scope = KeybindingScope.USER;
+    this.stopped = false;
   }
   registerCommands(commands) {
     commands.registerCommand({ id: 'workbench.action.openGlobalKeybindingsFile', category: 'Preferences', label: 'Open Keyboard Shortcuts (JSON)' }, {
@@ -23,6 +24,7 @@ class UserKeybindingsContribution {
   async onStart() {
     this.ready = (async () => {
       const profile = new URI(await this.environment.getConfigDirUri());
+      if (this.stopped) return;
       if (profile.scheme !== 'file') throw Error('Keyboard shortcuts require this project’s local profile.');
       this.uri = profile.resolve('keybindings.json');
       this.watcher = this.files.watch(profile, { recursive: false });
@@ -33,9 +35,14 @@ class UserKeybindingsContribution {
     return this.ready;
   }
   reload() {
+    const uri = this.uri, generation = this.locationGeneration;
+    const current = () => !this.stopped && this.uri === uri && this.locationGeneration === generation;
     this.serial = this.serial.then(async () => {
-      if (!await this.files.exists(this.uri)) { this.apply([]); return; }
-      const content = await this.files.readFile(this.uri, { limits: { size: 1024 * 1024 } });
+      if (!current()) return;
+      if (!await this.files.exists(uri)) { if (current()) this.apply([]); return; }
+      if (!current()) return;
+      const content = await this.files.readFile(uri, { limits: { size: 1024 * 1024 } });
+      if (!current()) return;
       const entries = readShortcuts(content.value.toString(), entry => this.validate(entry));
       const bindings = entries.flatMap(entry => {
         const binding = { keybinding: entry.key, command: entry.command, when: entry.when, args: entry.args, context: entry.context };
@@ -53,6 +60,7 @@ class UserKeybindingsContribution {
       this.apply(bindings);
       this.lastError = undefined;
     }).catch(error => {
+      if (!current()) return;
       const message = `Keyboard shortcuts could not be loaded: ${error.message}. The last working shortcuts remain active.`;
       if (message !== this.lastError) { this.lastError = message; this.messages.warn(message); }
     });
@@ -63,6 +71,7 @@ class UserKeybindingsContribution {
     if (!keys.length || keys.some(key => key.isModifierOnly())) throw Error('Use a key or chord containing a non-modifier key.');
   }
   assertSaved() {
+    if (this.stopped) throw Error('Keyboard shortcuts are no longer available.');
     if (!this.uri) throw Error('Open a single local project to edit its shortcuts.');
     if (this.editors.all.some(widget => widget.getResourceUri()?.toString() === this.uri.toString() && widget.saveable.dirty)) {
       throw Error('The keyboard shortcuts JSON editor has unsaved changes. Save or discard them before using this view.');
@@ -99,6 +108,6 @@ class UserKeybindingsContribution {
     this.applying = true;
     try { this.registry.setKeymap(this.scope, bindings); this.lastBindings = signature; } finally { this.applying = false; }
   }
-  onStop() { this.listener?.dispose(); this.watcher?.dispose(); this.bindingListener?.dispose(); }
+  onStop() { this.stopped = true; this.listener?.dispose(); this.watcher?.dispose(); this.bindingListener?.dispose(); }
 }
 module.exports = { UserKeybindingsContribution };

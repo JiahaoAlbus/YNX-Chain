@@ -22,13 +22,14 @@ class WorkspaceKeybindingsContribution extends UserKeybindingsContribution {
   }
   async onStart() {
     const select = () => {
+      if (this.stopped) return Promise.resolve();
       const generation = ++this.locationGeneration;
       this.ready = this.serial = this.serial.then(async () => {
-        if (generation !== this.locationGeneration) return;
+        if (this.stopped || generation !== this.locationGeneration) return;
         this.listener?.dispose(); this.watcher?.dispose();
         this.uri = undefined; this.apply([]);
         const roots = await this.workspace.roots;
-        if (generation !== this.locationGeneration || roots.length !== 1 || roots[0].resource.scheme !== 'file') return;
+        if (this.stopped || generation !== this.locationGeneration || roots.length !== 1 || roots[0].resource.scheme !== 'file') return;
         const root = roots[0].resource;
         this.uri = root.resolve('.vscode/keybindings.json');
         // Watch the existing project root, including creation of .vscode.
@@ -39,6 +40,7 @@ class WorkspaceKeybindingsContribution extends UserKeybindingsContribution {
       return this.ready;
     };
     await this.workspace.ready;
+    if (this.stopped) return;
     this.workspaceListener = this.workspace.onWorkspaceChanged(select);
     this.bindingListener = this.registry.onKeybindingsChanged(() => { if (!this.applying && this.uri) this.reload(); });
     return select();
@@ -55,7 +57,7 @@ class WorkspaceKeybindingsContribution extends UserKeybindingsContribution {
     if (!snapshot.available || snapshot.locationGeneration !== this.locationGeneration) return Promise.reject(Error('The project changed. Refresh keyboard shortcuts.'));
     return super.change(snapshot, change);
   }
-  onStop() { this.workspaceListener?.dispose(); super.onStop(); }
+  onStop() { this.locationGeneration++; this.workspaceListener?.dispose(); super.onStop(); }
 }
 
 class ShortcutSettings {
