@@ -19,6 +19,21 @@ if (args.Length == 2 && args[0] == "--portable-control-failure") {
     await WindowsTaskControlRaceTests.RunPortableFailureAsync(args[1]);
     Console.WriteLine("Original dispatched control failure and cold identity retained."); return;
 }
+if (args.Length == 3 && args[0] == "--portable-tracked-control-bridge") {
+    var bridgeRequest = Guid.ParseExact(args[1], "D").ToString("D"); var node = Path.GetFullPath(args[2]); var journal = new FixtureJournal();
+    var owner = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => {
+        var worker = new ProcessStartInfo(node) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        worker.ArgumentList.Add("-e"); worker.ArgumentList.Add("let started=false;process.stdin.on('data',d=>{for(const s of d.toString().trim().split('\\n')){const f=JSON.parse(s);if(!started){started=true;console.log(JSON.stringify({op:'started',pid:process.pid}));console.log(JSON.stringify({op:'output',data:Buffer.from('READY').toString('base64')}));}else if(f.op==='input'){console.log(JSON.stringify({op:'exit',code:0}));setTimeout(()=>process.exit(0),20)}}});"); return worker;
+    });
+    owner.Prepare(bridgeRequest);
+    await owner.StartAsync(bridgeRequest, JsonSerializer.Serialize(new { op = "start", request = bridgeRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 }));
+    var bridgeDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+    while (owner.Inspect(bridgeRequest, 0).Next == 0) { if (DateTime.UtcNow > bridgeDeadline) throw new IOException("Original tracked fixture did not start."); await Task.Delay(10); }
+    var server = new WindowsTaskSupervisorServer(null!, owner); var method = typeof(WindowsTaskSupervisorServer).GetMethod("DispatchAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    using var output = Console.OpenStandardOutput(); string? line;
+    while ((line = await Console.In.ReadLineAsync()) != null) await (Task)method.Invoke(server, new object[] { output, Encoding.UTF8.GetBytes(line), CancellationToken.None })!;
+    return;
+}
 if (args.Length == 2 && (args[0] == "--portable-failure-bridge" || args[0] == "--portable-failure-bridge-retry")) {
     var task = Guid.ParseExact(args[1], "D").ToString("D"); var journal = new FixtureJournal();
     journal.Prepare(task); journal.RecordFailure(task, "original portable bridge failure"); journal.DenyAccess = args[0] == "--portable-failure-bridge-retry";
@@ -59,6 +74,28 @@ if (args.Length == 1 && args[0] == "--portable-journal-failure") {
         Check(state.UncertainControls.Contains(task) && state.Unreviewed.ContainsKey(task), "Original uncertain control was not retained in the journal.");
         AddReceipt("ack", task);
         try { WindowsTaskJournal.Decode(ReceiptBytes(), projectId, fixtureWorkspace); throw new Exception("Uncertain control was acknowledged."); } catch (IOException) { }
+    }
+    {
+        var validateControl = typeof(WindowsTaskRelay).GetMethod("ValidateRequest", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var controlId = Guid.NewGuid().ToString("D"); var receiptToken = Guid.NewGuid().ToString("D");
+        validateControl.Invoke(null, new object[] { Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "control-observed", request = task, controlId, receiptToken })) });
+        try { validateControl.Invoke(null, new object[] { Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "control-observed", request = task, controlId = "invalid" })) }); throw new Exception("Invalid original control passed the relay."); }
+        catch (System.Reflection.TargetInvocationException error) when (error.InnerException is IOException) { }
+    }
+    {
+        var lines = new List<string>(); var prior = new string('0', 64); var control = Guid.NewGuid().ToString("D") + ":" + Guid.NewGuid().ToString("D");
+        void AddControl(string kind, string id, int? pid = null, uint? code = null, string? message = null) {
+            var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, projectId, fixtureWorkspace, id, kind, pid, code, prior, message));
+            lines.Add(line); prior = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
+        }
+        byte[] ControlBytes() => Encoding.UTF8.GetBytes(string.Join("\n", lines) + "\n");
+        AddControl("binding", ""); AddControl("prepare", task); AddControl("claim", task, 42); AddControl("target", task, 43); AddControl("control-begin", task, message: control); AddControl("finish", task, code: 0);
+        Check(WindowsTaskJournal.Decode(ControlBytes(), projectId, fixtureWorkspace).PendingControls[task] == control, "Original control identity was lost on replay.");
+        var pendingBytes = ControlBytes(); AddControl("ack", task);
+        try { WindowsTaskJournal.Decode(ControlBytes(), projectId, fixtureWorkspace); throw new Exception("Pending control was acknowledged."); } catch (IOException) { }
+        lines.RemoveAt(lines.Count - 1); prior = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lines[^1]))).ToLowerInvariant();
+        AddControl("control-observed", task, message: control); AddControl("ack", task);
+        Check(WindowsTaskJournal.Decode(ControlBytes(), projectId, fixtureWorkspace).Unreviewed.Count == 0 && pendingBytes.Length > 0, "Confirmed original control could not be retired.");
     }
     var journal = new FixtureJournal(); journal.Prepare(task); journal.RecordFailure(task, "original failure"); journal.RecordFailure(task, "later failure");
     var supervisor = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => throw new Exception("No worker may start."), false);
@@ -815,6 +852,7 @@ else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal 
 sealed class FixtureJournal : IWindowsTaskJournal
 {
     readonly HashSet<string> uncertainControls = new();
+    readonly Dictionary<string, string> pendingControls = new(); readonly HashSet<string> seenControls = new();
     string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); readonly Dictionary<string, string> sealedTranscripts = new(); readonly Dictionary<string, MemoryStream> transcripts = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
     public bool DenyAccess;
     public string? ActiveRequest() => DenyAccess ? throw new UnauthorizedAccessException("Fixture journal denied access.") : active;
@@ -832,7 +870,10 @@ sealed class FixtureJournal : IWindowsTaskJournal
     public bool RetirementPending(string request) => retiring.Contains(request);
     public void MarkControlUncertain(string request) { if (active != request && !unreviewed.ContainsKey(request)) throw new IOException(); uncertainControls.Add(request); }
     public bool ControlUncertain(string request) => uncertainControls.Contains(request);
-    public void Acknowledge(string request) { if (uncertainControls.Contains(request) || !unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
+    public void BeginControl(string request, string control, string receipt) { if (active != request || pendingControls.ContainsKey(request) || uncertainControls.Contains(request) || !seenControls.Add(request + ":" + control)) throw new IOException(); pendingControls.Add(request, control + ":" + receipt); }
+    public void ObserveControl(string request, string control, string receipt) { if (uncertainControls.Contains(request) || !pendingControls.TryGetValue(request, out var current) || current != control + ":" + receipt) throw new IOException(); pendingControls.Remove(request); }
+    public string? PendingControl(string request) => pendingControls.TryGetValue(request, out var pending) ? pending[..36] : null;
+    public void Acknowledge(string request) { if (uncertainControls.Contains(request) || pendingControls.ContainsKey(request) || !unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
     public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
     string? IWindowsTaskJournal.FirstFailure(string request) => FirstFailure;
     public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }

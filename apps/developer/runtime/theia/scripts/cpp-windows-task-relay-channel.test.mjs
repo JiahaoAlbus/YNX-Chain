@@ -116,3 +116,11 @@ test('actual task cancellation and recovery RPC share one relay dispatch',async(
  installCancellation(proto,{platform:'win32',channel:f.channel,timeoutMs:1000});const task=Object.create(proto);task.options={config:{__ynxCppSupervision:1,__ynxExecutionRequest:request}};
  const taskResult=task.kill(),recoveryResult=createRecoveryRpc(f.channel).call({op:'cancel',request});await recoveryResult;assert.deepEqual(seen.map(value=>value.op),['cancel']);close();await taskResult;f.channel.close();
 });
+test('task relay binds durable control and observation to the same identity',async()=>{
+ const request='12345678-1234-4234-8234-123456789abc',controlId='23456789-1234-4234-8234-123456789abc',receiptToken='34567890-1234-4234-8234-123456789abc',seen=[];const {channel}=fixture((frame,out)=>{seen.push(frame);out.write(JSON.stringify({op:frame.op==='control-observed'?'control-observed':'control-accepted',request,controlId:frame.controlId,...(frame.op==='control-observed'?{}:{receiptToken})})+'\n');});
+ try{assert.equal((await channel.call({op:'input',request,controlId,data:'once'})).controlId,controlId);assert.equal((await channel.call({op:'control-observed',request,controlId,receiptToken})).controlId,controlId);assert.deepEqual(seen.map(frame=>frame.op),['input','control-observed']);}finally{channel.close();}
+});
+test('task relay rejects a control receipt for a different identity',async()=>{
+ const request='12345678-1234-4234-8234-123456789abc',controlId='23456789-1234-4234-8234-123456789abc';const {channel}=fixture((_frame,out)=>out.write(JSON.stringify({op:'control-accepted',request,controlId:'34567890-1234-4234-8234-123456789abc'})+'\n'));
+ try{await assert.rejects(channel.call({op:'input',request,controlId,data:'once'}));}finally{channel.close();}
+});

@@ -52,12 +52,23 @@ internal sealed class WindowsTaskSupervisorServer
             else if (op == "abandon-prepared") { owner.AbandonPrepared(request); response = new { op = "prepared-abandoned", request }; }
             else if (op == "failure") { var message = frame.GetProperty("message").GetString() ?? ""; if (message.Length > 2048) throw new ArgumentException("Failure exceeds its limit."); owner.RecordFailure(request, message); response = new { op = "failure-recorded", request }; }
             else if (op == "start") { await owner.StartAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); response = new { op = "admitted", request }; }
-            else if (op == "input" || op == "resize" || op == "cancel") { await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); acceptedControlRequest = request; response = new { op = "control-accepted", request }; }
+            else if (op == "input" || op == "resize" || op == "cancel") {
+                var receipt = await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); acceptedControlRequest = request;
+                if (frame.TryGetProperty("controlId", out var control)) response = new { op = "control-accepted", request, controlId = control.GetString(), receiptToken = receipt };
+                else response = new { op = "control-accepted", request };
+            }
+            else if (op == "control-observed") {
+                var control = frame.GetProperty("controlId").GetString();
+                if (!Guid.TryParseExact(control, "D", out var id) || id.ToString("D") != control) throw new ArgumentException("Invalid original control identity.");
+                var receipt = frame.GetProperty("receiptToken").GetString();
+                if (!Guid.TryParseExact(receipt, "D", out var token) || token.ToString("D") != receipt) throw new ArgumentException("Invalid original control receipt.");
+                owner.ObserveControl(request, control, receipt); response = new { op = "control-observed", request, controlId = control };
+            }
             else if (op == "inspect")
             {
                 if (!frame.GetProperty("cursor").TryGetInt64(out var cursor)) throw new ArgumentException("Invalid output cursor.");
                 var state = owner.Inspect(request, cursor);
-                response = new { op = "snapshot", request, first = state.First, next = state.Next, gap = cursor < state.First, ended = state.Ended, code = state.ExitCode, unknown = state.Unknown, outputUnavailable = state.OutputUnavailable, draining = state.Draining, firstFailure = state.FirstFailure,
+                response = new { op = "snapshot", request, first = state.First, next = state.Next, gap = cursor < state.First, ended = state.Ended, code = state.ExitCode, unknown = state.Unknown, outputUnavailable = state.OutputUnavailable, draining = state.Draining, firstFailure = state.FirstFailure, controlReceiptVersion = 1,
                     output = state.Output.Select(chunk => new { offset = chunk.Offset, data = Convert.ToBase64String(chunk.Bytes) }).ToArray() };
             }
             else if (op == "ack") { owner.Acknowledge(request); response = new { op = "acknowledged", request }; }

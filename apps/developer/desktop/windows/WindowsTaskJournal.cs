@@ -33,6 +33,9 @@ internal interface IWindowsTaskJournal
     bool RetirementPending(string request);
     void MarkControlUncertain(string request);
     bool ControlUncertain(string request);
+    void BeginControl(string request, string control, string receipt);
+    void ObserveControl(string request, string control, string receipt);
+    string? PendingControl(string request);
     void Acknowledge(string request);
     void RecordFailure(string request, string message);
     void AbandonPrepared(string request);
@@ -134,9 +137,10 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     }
 
     internal sealed record Record(int Version, string Project, string Workspace, string Request, string Kind, int? Pid, uint? ExitCode, string Previous, string? Message = null);
-    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(), Retiring = new(), UncertainControls = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(), Transcripts = new(), SealedTranscripts = new(); public string Last = Zero; }
+    internal sealed class State { public string? Active; public bool Claimed, Target; public readonly HashSet<string> Seen = new(), Retiring = new(), UncertainControls = new(), SeenControls = new(); public readonly Dictionary<string, uint> Unreviewed = new(); public readonly Dictionary<string, string> Failures = new(), Transcripts = new(), SealedTranscripts = new(), PendingControls = new(); public string Last = Zero; }
     static string Hash(string line) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
     static bool Request(string value) => Guid.TryParseExact(value, "D", out var parsed) && parsed.ToString("D") == value;
+    static bool ControlRecord(string? value) => value is { Length: 73 } && value[36] == ':' && Request(value[..36]) && Request(value[37..]);
     internal static State Decode(byte[] bytes, string project, string workspace)
     {
         if (bytes.Length == 0 || bytes.Length > Limit || bytes[^1] != (byte)'\n') throw new IOException("Original task journal is incomplete.");
@@ -146,7 +150,7 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
             var line = lines[index]; if (line.Length == 0 || Encoding.UTF8.GetByteCount(line) > 16384) throw new IOException("Original task journal record is invalid.");
             var record = JsonSerializer.Deserialize<Record>(line) ?? throw new IOException("Original task journal record is invalid.");
             if (record.Version != 1 || record.Project != project || !Same(record.Workspace, workspace) || record.Previous != state.Last) throw new IOException("Original task journal binding or chain changed.");
-            if (record.Kind != "failure" && record.Kind != "transcript" && record.Kind != "transcript-sealed" && record.Message != null) throw new IOException("Original task journal record has unexpected failure data.");
+            if (record.Kind != "failure" && record.Kind != "transcript" && record.Kind != "transcript-sealed" && record.Kind != "control-begin" && record.Kind != "control-observed" && record.Message != null) throw new IOException("Original task journal record has unexpected failure data.");
             if (index == 0) { if (record.Kind != "binding" || record.Request != "" || record.Pid != null || record.ExitCode != null) throw new IOException("Original task journal binding is invalid."); }
             else if (!Request(record.Request)) throw new IOException("Original task request identity is invalid.");
             else if (record.Kind == "prepare" && state.Active == null && state.Seen.Add(record.Request) && record.Pid == null && record.ExitCode == null) { state.Active = record.Request; state.Claimed = false; state.Target = false; }
@@ -158,7 +162,9 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
             else if (record.Kind == "transcript-sealed" && record.Pid == null && record.ExitCode == null && state.Unreviewed.ContainsKey(record.Request) && state.Transcripts.ContainsKey(record.Request) && ValidDigest(record.Message) && state.SealedTranscripts.TryAdd(record.Request, record.Message!)) { }
             else if (record.Kind == "retire" && record.Pid == null && record.ExitCode == null && state.Unreviewed.ContainsKey(record.Request) && state.Retiring.Add(record.Request)) { }
             else if (record.Kind == "control-uncertain" && record.Pid == null && record.ExitCode == null && (state.Active == record.Request || state.Unreviewed.ContainsKey(record.Request)) && state.UncertainControls.Add(record.Request)) { }
-            else if (record.Kind == "ack" && record.Pid == null && record.ExitCode == null && !state.UncertainControls.Contains(record.Request) && state.Unreviewed.Remove(record.Request)) { state.Retiring.Remove(record.Request); }
+            else if (record.Kind == "control-begin" && record.Pid == null && record.ExitCode == null && state.Active == record.Request && state.Claimed && ControlRecord(record.Message) && !state.UncertainControls.Contains(record.Request) && !state.PendingControls.ContainsKey(record.Request) && state.SeenControls.Add(record.Request + ":" + record.Message![..36])) { state.PendingControls.Add(record.Request, record.Message!); }
+            else if (record.Kind == "control-observed" && record.Pid == null && record.ExitCode == null && ControlRecord(record.Message) && !state.UncertainControls.Contains(record.Request) && state.PendingControls.TryGetValue(record.Request, out var pending) && pending == record.Message && (state.Active == record.Request || state.Unreviewed.ContainsKey(record.Request))) { state.PendingControls.Remove(record.Request); }
+            else if (record.Kind == "ack" && record.Pid == null && record.ExitCode == null && !state.UncertainControls.Contains(record.Request) && !state.PendingControls.ContainsKey(record.Request) && state.Unreviewed.Remove(record.Request)) { state.Retiring.Remove(record.Request); }
             else if (record.Kind == "failure" && state.Seen.Contains(record.Request) && record.Pid == null && record.ExitCode == null && record.Message != null && record.Message.Length <= 2048 && state.Failures.TryAdd(record.Request, record.Message)) { }
             else throw new IOException("Original task journal transition is invalid.");
             state.Last = Hash(line);
@@ -260,6 +266,12 @@ internal sealed class WindowsTaskJournal : IWindowsTaskJournal
     public void MarkControlUncertain(string request) => Transition(request, "control-uncertain");
     [SupportedOSPlatform("windows")]
     public bool ControlUncertain(string request) { using var stream = Open(); return Replay(stream).UncertainControls.Contains(request); }
+    [SupportedOSPlatform("windows")]
+    public void BeginControl(string request, string control, string receipt) => Transition(request, "control-begin", message: control + ":" + receipt);
+    [SupportedOSPlatform("windows")]
+    public void ObserveControl(string request, string control, string receipt) => Transition(request, "control-observed", message: control + ":" + receipt);
+    [SupportedOSPlatform("windows")]
+    public string? PendingControl(string request) { using var stream = Open(); return Replay(stream).PendingControls.TryGetValue(request, out var pending) ? pending[..36] : null; }
     [SupportedOSPlatform("windows")]
     public void Acknowledge(string request) => Transition(request, "ack");
     [SupportedOSPlatform("windows")]

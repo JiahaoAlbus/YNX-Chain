@@ -70,3 +70,8 @@ test('shared relay, Theia RPC and recovery view preserve a cross-view unsent res
   assert.equal(seen.filter(frame=>frame.op==='input').length,0);assert.doesNotMatch(text,/outcome is unknown/i);
  } finally {view.pty.close();relay.close();}
 });
+test('recovery RPC forwards only exact original durable-control identities',async()=>{
+ const request=randomUUID(),controlId=randomUUID(),receiptToken=randomUUID(),seen=[],rpc=createRecoveryRpc({async call(frame){seen.push(frame);return{op:frame.op==='control-observed'?'control-observed':'control-accepted',request,controlId};}});
+ assert.equal((await rpc.call({op:'input',request,controlId,data:'once'})).controlId,controlId);assert.equal((await rpc.call({op:'control-observed',request,controlId,receiptToken})).controlId,controlId);
+ await assert.rejects(rpc.call({op:'control-observed',request,controlId:'invalid'}));await assert.rejects(rpc.call({op:'control-observed',request,controlId,receiptToken:'invalid'}));await assert.rejects(rpc.call({op:'control-observed',request,controlId}));await assert.rejects(rpc.call({op:'input',request,controlId,data:'again',extra:true}));assert.deepEqual(seen.map(frame=>frame.op),['input','control-observed']);
+});

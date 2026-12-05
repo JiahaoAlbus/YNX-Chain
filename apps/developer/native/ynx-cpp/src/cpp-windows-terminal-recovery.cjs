@@ -1,5 +1,7 @@
 'use strict';
 const { StringDecoder } = require('node:string_decoder');
+const { randomUUID } = require('node:crypto');
+const receiptUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 
 // A recovered view controls only the existing authenticated request. It does
 // not launch a task or replay input after a disconnected control call.
@@ -7,7 +9,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
   const output = new vscode.EventEmitter(), closedEvent = new vscode.EventEmitter(), decoder = new StringDecoder('utf8'), warnings = new Set(), inspections = new Set();
   const controlState = options.controlState || { uncertain: false, pending: 0 };
   let cursor = 0, opened = false, closed = false, ended = false, acknowledged = false, ackRequested = false, inputUncertain = false, inputOverflow = false, unknown = false, ready = false, inspecting = false, dimensions, timer, queue = Promise.resolve(), pending = 0, inputBytes = 0, pendingHigh = '', firstFailureSeen;
-  let scopeInvalid = false, ownControls = 0;
+  let scopeInvalid = false, ownControls = 0, trackedControls = false;
   const foreignControlPending = () => controlState.pending > ownControls;
   const write = value => { if (!closed) output.fire(value); };
   function ensureCurrent() {
@@ -19,6 +21,16 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
     return false;
   }
   const notSent = reply => reply?.op === 'not-sent' && reply.request === request && Object.keys(reply).sort().join(',') === 'op,request';
+  async function sendControl(frame) {
+    if (!trackedControls) return channel.call(frame);
+    const controlId = randomUUID(), reply = await channel.call({ ...frame, controlId });
+    if (notSent(reply)) return reply;
+    if (reply?.op !== 'control-accepted' || reply.request !== request || reply.controlId !== controlId || !receiptUuid(reply.receiptToken)) throw Error('Original control receipt is invalid.');
+    if (!ensureCurrent()) throw Error('Original terminal project changed while control was pending.');
+    const observed = await channel.call({ op: 'control-observed', request, controlId, receiptToken: reply.receiptToken });
+    if (observed?.op !== 'control-observed' || observed.request !== request || observed.controlId !== controlId) throw Error('Original control confirmation is unconfirmed.');
+    return reply;
+  }
   async function inspect(frame) {
     // Inspection is read-only; a late result cannot update this view after a
     // timeout. Bound outstanding original calls so an unavailable host cannot
@@ -37,7 +49,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       const controlCall = frame.op === 'input' || frame.op === 'resize';
       if (controlCall) { controlState.pending++; ownControls++; }
       try {
-        const reply = await (frame.op === 'inspect' ? inspect(frame) : channel.call(frame));
+        const reply = await (frame.op === 'inspect' ? inspect(frame) : controlCall ? sendControl(frame) : channel.call(frame));
         if (!ensureCurrent()) throw Error('Original terminal project changed while the request was pending.');
         if (frame.op === 'resize' && notSent(reply)) { ready = false; losePartialInput(); dimensions ||= { columns: frame.cols, rows: frame.rows }; warning('Original terminal resize was not sent.'); return reply; }
         if ((frame.op === 'input' || frame.op === 'resize') && (reply?.op !== 'control-accepted' || reply.request !== request)) throw Error('Invalid original control acknowledgement.');
@@ -61,6 +73,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
       await rpc({ op: 'inspect', request, cursor }, false, state => {
       if (closed) return;
       if (state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean' || state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) throw Error('Invalid original task state.');
+      if (state.controlReceiptVersion !== undefined && state.controlReceiptVersion !== 1 || trackedControls && state.controlReceiptVersion !== 1) throw Error('Unsupported original control receipt version.');
       if (state.firstFailure != null && (typeof state.firstFailure !== 'string' || state.firstFailure.length > 2048)) throw Error('Invalid original task first failure.');
       if (firstFailureSeen !== undefined && state.firstFailure !== firstFailureSeen) throw Error('Original task first failure changed.');
       if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) throw Error('Invalid original task exit.');
@@ -75,6 +88,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         pieces.push(bytes);
       }
       if (nextCursor !== state.next) throw Error('Incomplete original task output.');
+      trackedControls = state.controlReceiptVersion === 1;
       unknown = state.unknown; ready = !inputUncertain && !controlState.uncertain && !controlState.pending && !state.unknown && !state.outputUnavailable && !state.ended && !state.draining;
       if (!ready) losePartialInput();
       if (ready) warnings.clear();
@@ -105,7 +119,7 @@ function createWindowsRecoveredTerminal(vscode, channel, request, options = {}) 
         if (closed || !ensureCurrent() || ended || !ready || unknown || inputUncertain || controlState.uncertain || foreignControlPending() || inputOverflow) { if (!closed && !inputUncertain) { inputOverflow = true; warning('Original task input was not sent; reopen this recovery view before entering more.'); } throw Error('Original terminal control was not sent.'); }
         controlState.pending++; ownControls++;
         try {
-          const reply = await channel.call({ op: 'input', request, data });
+          const reply = await sendControl({ op: 'input', request, data });
           if (!ensureCurrent()) throw Error('Original terminal project changed while input was pending.');
           if (notSent(reply)) { inputOverflow = true; ready = false; pendingHigh = ''; warning('Original task input was not sent; reopen this recovery view before entering more.'); return; }
           if (reply?.op !== 'control-accepted' || reply.request !== request) throw Error('Invalid original control acknowledgement.');

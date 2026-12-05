@@ -8,7 +8,7 @@ internal static class WindowsTaskControlRaceTests
 {
     internal static async Task RunPortableFailureAsync(string node)
     {
-      foreach (var control in new[] { "input", "cancel" }) {
+      foreach (var control in new[] { "input", "cancel", "tracked-input" }) {
         var journal = new FixtureJournal(); var request = Guid.NewGuid().ToString("D"); FaultWorker? worker = null;
         var owner = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => worker = FaultWorker.Start(node), allowNewTasks: true);
         try {
@@ -16,10 +16,15 @@ internal static class WindowsTaskControlRaceTests
             var start = JsonSerializer.Serialize(new { op = "start", request, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
             await owner.StartAsync(request, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
             while (owner.Inspect(request, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Fixture did not become ready."); await Task.Delay(10); }
-            var command = control == "input" ? JsonSerializer.Serialize(new { op = control, request, data = "unresolved" }) : JsonSerializer.Serialize(new { op = control, request });
+            var trackedId = Guid.NewGuid().ToString("D");
+            var command = control == "tracked-input" ? JsonSerializer.Serialize(new { op = "input", request, controlId = trackedId, data = "unresolved" }) : control == "input" ? JsonSerializer.Serialize(new { op = control, request, data = "unresolved" }) : JsonSerializer.Serialize(new { op = control, request });
             try { await owner.ControlAsync(request, command); throw new Exception("Failed control was accepted."); } catch (IOException) { }
             var result = owner.Inspect(request, 0);
             if (!result.Unknown || result.FirstFailure != "Fixture control write failed." || worker?.Writes != 2 || journal.ActiveRequest() != request) throw new IOException("Control failure or original identity was not retained.");
+            if (control == "tracked-input") {
+                if (journal.PendingControl(request) != trackedId || !journal.ControlUncertain(request)) throw new IOException("Failed tracked control did not retain its identity and uncertainty.");
+                try { owner.ObserveControl(request, trackedId, Guid.NewGuid().ToString("D")); throw new Exception("Failed control was accepted as observed."); } catch (IOException) { }
+            }
             await worker.EmitExitAsync();
             while (true) { result = owner.Inspect(request, 0); if (result.Ended || result.Draining) break; if (DateTime.UtcNow > deadline) throw new IOException("Original fixture exit was not observed."); await Task.Delay(10); }
             if (!result.Unknown || result.Ended || journal.ActiveRequest() != request || journal.UnreviewedExit(request) != null) throw new IOException("A later exit erased the original uncertain control.");
@@ -55,6 +60,36 @@ internal static class WindowsTaskControlRaceTests
           try { cold.Acknowledge(request); throw new Exception("Uncertain control was acknowledged."); } catch (IOException) { }
         } finally { worker?.Dispose(); }
       }
+      var trackedJournal = new FixtureJournal(); var trackedRequest = Guid.NewGuid().ToString("D"); var controlId = Guid.NewGuid().ToString("D"); FaultWorker? trackedWorker = null;
+      var trackedOwner = WindowsTaskSupervisor.WithWorker(trackedJournal, Environment.CurrentDirectory, _ => trackedWorker = FaultWorker.Start(node, false), allowNewTasks: true);
+      try {
+        trackedOwner.Prepare(trackedRequest);
+        var start = JsonSerializer.Serialize(new { op = "start", request = trackedRequest, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+        await trackedOwner.StartAsync(trackedRequest, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (trackedOwner.Inspect(trackedRequest, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Tracked fixture did not become ready."); await Task.Delay(10); }
+        var control = JsonSerializer.Serialize(new { op = "input", request = trackedRequest, controlId, data = "original" });
+        var trackedDispatch = trackedOwner.ControlAsync(trackedRequest, control);
+        await trackedWorker!.ControlEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var duringDispatch = new WindowsTaskSupervisor(trackedJournal, Environment.CurrentDirectory, () => throw new IOException("Must not restart the worker."));
+        if (trackedJournal.PendingControl(trackedRequest) != controlId || !duringDispatch.Inspect(trackedRequest, 0).Unknown) throw new IOException("Control identity was not durable before the original dispatch completed.");
+        trackedWorker.ReleaseControl.TrySetResult(true); var receipt = await trackedDispatch ?? throw new IOException("Missing original receipt.");
+        if (!trackedOwner.Inspect(trackedRequest, 0).Unknown || trackedJournal.PendingControl(trackedRequest) != controlId) throw new IOException("Unobserved control was not retained.");
+        try { await trackedOwner.ControlAsync(trackedRequest, control); throw new Exception("Original input was redispatched."); } catch (IOException) { }
+        try { await trackedOwner.ControlAsync(trackedRequest, JsonSerializer.Serialize(new { op = "input", request = trackedRequest, data = "legacy" })); throw new Exception("Legacy input bypassed the pending control."); } catch (IOException) { }
+        await trackedOwner.ControlAsync(trackedRequest, JsonSerializer.Serialize(new { op = "cancel", request = trackedRequest }));
+        if (trackedJournal.PendingControl(trackedRequest) != controlId) throw new IOException("Cancellation erased the pending original input.");
+        try { trackedOwner.ObserveControl(trackedRequest, Guid.NewGuid().ToString("D"), receipt); throw new Exception("Foreign control was observed."); } catch (IOException) { }
+        await trackedWorker.EmitExitAsync();
+        while (!trackedOwner.Inspect(trackedRequest, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Tracked fixture did not finish."); await Task.Delay(10); }
+        var cold = new WindowsTaskSupervisor(trackedJournal, Environment.CurrentDirectory, () => throw new IOException("Must not restart the worker."));
+        if (!cold.Inspect(trackedRequest, 0).Unknown) throw new IOException("Cold recovery lost its pending control.");
+        try { cold.Acknowledge(trackedRequest); throw new Exception("Pending control was acknowledged."); } catch (IOException) { }
+        try { cold.ObserveControl(trackedRequest, controlId, Guid.NewGuid().ToString("D")); throw new Exception("Forged control receipt was observed."); } catch (IOException) { }
+        cold.ObserveControl(trackedRequest, controlId, receipt);
+        if (cold.Inspect(trackedRequest, 0).Unknown) throw new IOException("Observed control remained unresolved.");
+        try { cold.ObserveControl(trackedRequest, controlId, receipt); throw new Exception("Control receipt was observed twice."); } catch (IOException) { }
+        cold.Acknowledge(trackedRequest);
+      } finally { trackedWorker?.Dispose(); }
       var missingJournal = new FixtureJournal(); var missingRequest = Guid.NewGuid().ToString("D"); FaultWorker? missingWorker = null;
       var missingOwner = WindowsTaskSupervisor.WithWorker(missingJournal, Environment.CurrentDirectory, _ => missingWorker = FaultWorker.Start(node), allowNewTasks: true);
       try {

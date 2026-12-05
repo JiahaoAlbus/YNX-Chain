@@ -145,14 +145,18 @@ internal sealed class WindowsTaskSupervisor
         }
         finally { inputGate.Release(); }
     }
-    public async Task ControlAsync(string request, string frame)
+    public async Task<string?> ControlAsync(string request, string frame)
     {
         if (Encoding.UTF8.GetByteCount(frame) > 128 * 1024) throw new ArgumentException("Original task control frame exceeds its limit.");
-        string? op;
+        string? op, control = null;
         using (var document = JsonDocument.Parse(frame))
         {
             op = document.RootElement.GetProperty("op").GetString();
             if (op != "input" && op != "resize" && op != "cancel") throw new ArgumentException("Invalid original task control.");
+            if (document.RootElement.TryGetProperty("controlId", out var controlValue)) {
+                control = controlValue.ValueKind == JsonValueKind.String ? controlValue.GetString() : null;
+                if (op == "cancel" || !Guid.TryParseExact(control, "D", out var parsedControl) || parsedControl.ToString("D") != control) throw new ArgumentException("Invalid original control identity.");
+            }
             if (op == "input" && (document.RootElement.GetProperty("data").ValueKind != JsonValueKind.String || Encoding.UTF8.GetByteCount(document.RootElement.GetProperty("data").GetString() ?? "") > 65536)) throw new ArgumentException("Original task input exceeds its limit.");
             if (op == "resize" && (!document.RootElement.GetProperty("cols").TryGetInt32(out var cols) || cols < 1 || cols > 1000 || !document.RootElement.GetProperty("rows").TryGetInt32(out var rows) || rows < 1 || rows > 1000)) throw new ArgumentException("Original terminal dimensions are invalid.");
         }
@@ -168,20 +172,21 @@ internal sealed class WindowsTaskSupervisor
                 if (cancellation == null) { cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); state.Cancellation = cancellation; dispatchCancellation = true; }
             }
         }
-        if (cancellation != null && !dispatchCancellation) { await cancellation.Task.ConfigureAwait(false); return; }
-        var dispatched = false;
-        try { await SendWorkerAsync(state, frame, () => dispatched = true).ConfigureAwait(false); cancellation?.TrySetResult(true); }
+        if (cancellation != null && !dispatchCancellation) { await cancellation.Task.ConfigureAwait(false); return null; }
+        var dispatched = false; var trackingAttempted = false; var receipt = control == null ? null : Guid.NewGuid().ToString("D");
+        try { await SendWorkerAsync(state, frame, () => { if (op != "cancel" && journal.PendingControl(request) != null) throw new IOException("An original control remains unconfirmed."); if (control != null) { trackingAttempted = true; journal.BeginControl(request, control, receipt!); } dispatched = true; }).ConfigureAwait(false); cancellation?.TrySetResult(true); }
         catch (Exception error)
         {
             lock (gate)
             {
-                if (dispatched) { state.Unknown = true; try { journal.RecordFailure(request, error.Message); } catch { } }
+                if (dispatched || trackingAttempted) { state.Unknown = true; if (control != null) { try { journal.MarkControlUncertain(request); } catch { } } try { journal.RecordFailure(request, error.Message); } catch { } }
                 else if (cancellation != null && ReferenceEquals(state.Cancellation, cancellation)) state.Cancellation = null;
             }
             if (cancellation == null) throw;
             cancellation.TrySetException(error);
             await cancellation.Task.ConfigureAwait(false);
         }
+        return receipt;
     }
     async Task ReadWorkerAsync(Operation state)
     {
@@ -247,12 +252,12 @@ internal sealed class WindowsTaskSupervisor
         lock (gate)
         {
             if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return ColdSnapshot(request, cursor, false, null, true);
-            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request) || journal.ControlUncertain(request));
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request) || journal.ControlUncertain(request) || journal.PendingControl(request) != null);
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Output.Next) throw new IOException("Original task identity or output cursor changed.");
             var bytes = state.Output.Read(cursor);
             var output = bytes.Length == 0 ? Array.Empty<Chunk>() : new[] { new Chunk(Math.Max(cursor, state.Output.First), bytes) };
-            return new Snapshot(request, state.Output.First, state.Output.Next, output, state.Ended, state.ExitCode, state.Unknown, false, state.ExitObserved && !state.Ended, journal.FirstFailure(request));
+            return new Snapshot(request, state.Output.First, state.Output.Next, output, state.Ended, state.ExitCode, state.Unknown || journal.PendingControl(request) != null, false, state.ExitObserved && !state.Ended, journal.FirstFailure(request));
         }
     }
     Snapshot ColdSnapshot(string request, long cursor, bool ended, uint? code, bool unknown)
@@ -270,6 +275,7 @@ internal sealed class WindowsTaskSupervisor
     public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
     { lock (gate) return (journal.ActiveRequest(), journal.Unreviewed()); }
     public void RecordFailure(string request, string message) { lock (gate) journal.RecordFailure(request, message); }
+    public void ObserveControl(string request, string control, string receipt) { lock (gate) { if (operation?.Request == request && operation.Unknown || journal.ControlUncertain(request)) throw new IOException("Original control remains uncertain."); journal.ObserveControl(request, control, receipt); } }
     public void MarkControlUncertain(string request)
     {
         lock (gate) {
@@ -283,13 +289,13 @@ internal sealed class WindowsTaskSupervisor
         lock (gate)
         {
             if (operation == null && journal.UnreviewedExit(request) != null) {
-                if (journal.RetirementPending(request) || journal.ControlUncertain(request)) throw new IOException("Original task retirement remains unresolved.");
+                if (journal.RetirementPending(request) || journal.ControlUncertain(request) || journal.PendingControl(request) != null) throw new IOException("Original task retirement remains unresolved.");
                 var transcript = journal.ReadTranscript(request);
                 if (transcript != null && (!transcript.Complete || !transcript.Sealed)) throw new IOException("Original task output completion remains unresolved.");
                 journal.Acknowledge(request); return;
             }
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
-            if (state.Request != request || !state.Ended || state.Unknown || journal.ControlUncertain(request) || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
+            if (state.Request != request || !state.Ended || state.Unknown || journal.ControlUncertain(request) || journal.PendingControl(request) != null || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
             try {
                 // Commit intent before touching the worker. If this owner
                 // crashes or cleanup fails, cold recovery must retain UNKNOWN.

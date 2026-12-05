@@ -75,9 +75,15 @@ internal sealed class WindowsTaskRelay
         // AppContainer. Until that execution path has its own isolation proof,
         // this inherited endpoint is recovery-only even if the backend is
         // compromised. It must not become a full-trust task launch capability.
-        if (op is not ("input" or "resize" or "cancel" or "inspect" or "ack") ||
+        if (op is not ("input" or "resize" or "cancel" or "inspect" or "ack" or "control-observed") ||
             !value.TryGetProperty("request", out var request) || request.ValueKind != JsonValueKind.String || !Guid.TryParseExact(request.GetString(), "D", out var id) || id.ToString("D") != request.GetString())
             throw new IOException("Invalid original task request.");
+        if (value.TryGetProperty("controlId", out var control)) {
+            if (op is not ("input" or "resize" or "control-observed") || control.ValueKind != JsonValueKind.String || !Guid.TryParseExact(control.GetString(), "D", out var controlId) || controlId.ToString("D") != control.GetString()) throw new IOException("Invalid original control identity.");
+        } else if (op == "control-observed") throw new IOException("Original control identity is unavailable.");
+        if (value.TryGetProperty("receiptToken", out var receipt)) {
+            if (op != "control-observed" || receipt.ValueKind != JsonValueKind.String || !Guid.TryParseExact(receipt.GetString(), "D", out var token) || token.ToString("D") != receipt.GetString()) throw new IOException("Invalid original control receipt.");
+        } else if (op == "control-observed") throw new IOException("Original control receipt is unavailable.");
     }
     sealed class FrameReader
     {

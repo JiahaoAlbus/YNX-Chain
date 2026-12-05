@@ -1,12 +1,14 @@
 'use strict';
 const { createWindowsTaskChannel } = require('./cpp-windows-task-channel.cjs');
 const { StringDecoder } = require('node:string_decoder');
+const { randomUUID } = require('node:crypto');
+const receiptUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 
 // Theia owns only this disposable terminal bridge. The independent owner owns
 // the original ConPTY; reconnects inspect that same request and never resend
 // start or previously submitted input.
 async function bridge({ channel, request, command, args, cwd, env, input, output, intervalMs = 200, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, controlReceiptUncertain = false, unknownWarned = false, outputGap = false;
+  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, controlReceiptUncertain = false, unknownWarned = false, outputGap = false, trackedControls = false;
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
@@ -29,6 +31,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
   }
   function validatedSnapshot(state, from) {
     if (!state || state.op !== 'snapshot' || state.request !== request || !Number.isSafeInteger(state.first) || !Number.isSafeInteger(state.next) || state.first < 0 || state.next < state.first || !Array.isArray(state.output) || typeof state.ended !== 'boolean' || typeof state.unknown !== 'boolean' || typeof state.outputUnavailable !== 'boolean') return;
+    if (state.controlReceiptVersion !== undefined && state.controlReceiptVersion !== 1 || trackedControls && state.controlReceiptVersion !== 1) return;
     if (state.draining !== undefined && typeof state.draining !== 'boolean' || state.draining && state.ended) return;
     if (state.ended && (!Number.isInteger(state.code) || state.code < 0 || state.code > 0xffffffff)) return;
     let next = Math.max(from, state.first); const pieces = [];
@@ -46,7 +49,12 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     inFlight++;
     const result = queue.then(async () => {
       if (controlUncertain || !active || complete) { note('Original task input was not sent.'); return; }
-      try { const reply = await channel.call(frame); if (reply.op !== 'control-accepted' || reply.request !== request) throw Error(); }
+      try {
+        const controlId = trackedControls ? randomUUID() : undefined;
+        const reply = await channel.call(controlId ? { ...frame, controlId } : frame);
+        if (reply.op !== 'control-accepted' || reply.request !== request || controlId && (reply.controlId !== controlId || !receiptUuid(reply.receiptToken))) throw Error();
+        if (controlId) { const observed = await channel.call({ op: 'control-observed', request, controlId, receiptToken: reply.receiptToken }); if (observed.op !== 'control-observed' || observed.request !== request || observed.controlId !== controlId) throw Error(); }
+      }
       catch { controlUncertain = true; controlReceiptUncertain = true; active = false; decoder = new StringDecoder('utf8'); note('Original task input or control outcome is unknown.'); }
     });
     queue = result.catch(() => {});
@@ -70,6 +78,7 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
       let state, pieces;
       try { state = await rpc({ op: 'inspect', request, cursor }, reply => {
         pieces = validatedSnapshot(reply, cursor);
+        if (pieces) trackedControls = reply.controlReceiptVersion === 1;
         if (reply?.unknown === true) controlUncertain = true;
         active = !!pieces && !controlUncertain && !reply.ended && !reply.outputUnavailable && !reply.draining;
       }); failures = 0; }
