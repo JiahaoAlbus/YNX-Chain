@@ -14,6 +14,7 @@ const debugStatePersistence = require('./debug-state-persistence');
 debugStatePersistence.install();
 require('./test-range-adapter').install();
 require('./test-tree-state-adapter').install();
+require('./test-profile-selection').install();
 require('./test-run-empty-state-adapter').install();
 const { FrontendApplicationContribution, KeybindingContribution } = require('@theia/core/lib/browser');
 const { CommonCommands } = require('@theia/core/lib/browser/common-commands');

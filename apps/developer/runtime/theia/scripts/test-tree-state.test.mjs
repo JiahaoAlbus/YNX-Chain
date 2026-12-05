@@ -117,3 +117,63 @@ test('removing and replacing a controller detaches only its original results lis
   const replacement = run(fresh); fresh.fire({ added: [replacement] });
   assert.equal(tree.runs.has(historical), true); assert.equal(tree.runs.has(replacement), true);
 });
+
+test('the actual DefaultTestService removal event retires discovery listeners', () => {
+  const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const start = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
+  const end = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', start) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.listeners = []; this.event = callback => { this.listeners.push(callback); return { dispose: () => { this.listeners = this.listeners.filter(item => item !== callback); } }; }; } fire(value) { for (const listener of [...this.listeners]) listener(value); } }
+  const serviceContext = { exports: {}, common_1: { Emitter, Disposable: { create: dispose => ({ dispose }) } } };
+  vm.runInNewContext(serviceSource.slice(start, end), serviceContext);
+  const service = new serviceContext.exports.DefaultTestService(), tree = new TestTree();
+  let disposed = 0; const controller = { id: 'python', onItemsChanged() { return { dispose() { disposed++; } }; } };
+  tree.testService = service; tree.refresh = () => {}; tree.root = {}; tree.init();
+  const registration = service.registerTestController(controller);
+  service.onControllersChangedEmitter.fire({ removed: [controller.id] }); assert.equal(disposed, 0);
+  registration.dispose();
+  assert.equal(disposed, 1); assert.equal(tree.controllerListeners.has(controller.id), false);
+});
+
+test('actual test service sends each selected controller only its own tests', async () => {
+  const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const start = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
+  const end = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', start) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.event = () => ({ dispose() {} }); } fire() {} }
+  const serviceContext = { exports: {}, common_1: { Emitter, nls: { localizeByDefault: value => value } }, collections_1: require('@theia/test/lib/common/collections') };
+  vm.runInNewContext(serviceSource.slice(start, end), serviceContext);
+  require('../../ynx-workbench/lib/test-profile-selection').installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick a test profile to use');
+  const service = new serviceContext.exports.DefaultTestService(); const calls = [];
+  const first = { id: 'first' }, second = { id: 'second' };
+  first.testRunProfiles = [{ run: (_name, items) => calls.push(['first', items]) }];
+  second.testRunProfiles = [{ run: (_name, items) => calls.push(['second', items]) }];
+  const a = { id: 'a', controller: first }, b = { id: 'b', controller: second };
+  service.pickProfile = async profiles => profiles[0]; service.runTestsWithProfile([a, b]); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2); assert.deepEqual(Array.from(calls[0][1]), [a]); assert.deepEqual(Array.from(calls[1][1]), [b]);
+});
+
+test('actual service and tree methods connect discovery, selected run and result updates', async () => {
+  const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const serviceStart = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
+  const serviceEnd = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', serviceStart) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.listeners = []; this.event = callback => { this.listeners.push(callback); return { dispose: () => { this.listeners = this.listeners.filter(item => item !== callback); } }; }; } fire(value) { for (const listener of [...this.listeners]) listener(value); } }
+  const svcContext = { exports: {}, common_1: { Emitter, Disposable: { create: dispose => ({ dispose }) } } };
+  vm.runInNewContext(serviceSource.slice(serviceStart, serviceEnd), svcContext);
+  const { installOn } = require('../../ynx-workbench/lib/test-profile-selection'); installOn(svcContext.exports.DefaultTestService.prototype, () => 'Pick profile');
+  const runSource = readFileSync(require.resolve('@theia/test/lib/browser/view/test-run-widget'), 'utf8');
+  const runStart = runSource.indexOf('class TestRunNode {'), runEnd = runSource.indexOf('exports.TestRunTree = TestRunTree;', runStart) + 'exports.TestRunTree = TestRunTree;'.length;
+  const runContext = { exports: {}, tree_1: context.tree_1, core_1: context.core_1, test_service_1: { TestExecutionState: { Queued: 1 } } };
+  vm.runInNewContext(runSource.slice(runStart, runEnd), runContext);
+  require('../../ynx-workbench/lib/test-controller-lifecycle').installControllerLifecycle(runContext.exports.TestRunTree.prototype, { results: true });
+  const service = new svcContext.exports.DefaultTestService(), discovery = new TestTree(), results = new runContext.exports.TestRunTree();
+  discovery.testService = results.testService = service; discovery.root = {}; discovery.refresh = () => {}; results.refresh = () => {}; results.onDidUpdateEmitter = { fire() {} }; discovery.init(); results.init();
+  const itemsChanged = new Emitter(), runsChanged = new Emitter(), stateChanged = new Emitter(), propertyChanged = new Emitter();
+  const controller = { id: 'language/python', label: 'Python', tests: [], testRuns: [], onItemsChanged: itemsChanged.event, onRunsChanged: runsChanged.event };
+  const item = { id: 'tests/sample.py', label: 'test_sample', tests: [], controller, canResolveChildren: false }; controller.tests.push(item);
+  const states = new Map(); const run = { controller, items: [item], getTestState: test => states.get(test), onDidChangeTestState: stateChanged.event, onDidChangeProperty: propertyChanged.event };
+  controller.testRunProfiles = [{ run(_name, selected) { assert.deepEqual(Array.from(selected), [item]); controller.testRuns.push(run); runsChanged.fire({ added: [run] }); } }];
+  service.registerTestController(controller); const discovered = discovery.createTestNode(controller, {}, item); assert.equal(discovered.testItem, item);
+  service.pickProfile = async profiles => profiles[0]; service.runTestsWithProfile([discovered.testItem]); await new Promise(resolve => setImmediate(resolve));
+  states.set(item, { state: 3 }); stateChanged.fire([{ test: item, newState: { state: 3 } }]);
+  const runs = await results.resolveChildren(results.ROOT), entries = await results.resolveChildren(runs[0]);
+  assert.equal(runs.length, 1); assert.equal(entries.length, 1); assert.equal(entries[0].item, item); assert.equal(run.getTestState(item).state, 3);
+});

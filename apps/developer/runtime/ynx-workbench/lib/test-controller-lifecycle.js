@@ -21,7 +21,13 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
     };
     this.testService.getControllers().forEach(add);
     this.testService.onControllersChanged(delta => {
-      delta.removed?.forEach(retire);
+      delta.removed?.forEach(value => {
+        if (typeof value !== 'string') { retire(value); return; }
+        const owner = owners.get(value);
+        // Theia's DefaultTestService sends IDs; do not retire an owner that
+        // is still registered if a late notification uses the same ID.
+        if (owner && !this.testService.getControllers().includes(owner)) retire(owner);
+      });
       delta.added?.forEach(add);
       if (!results) this.refresh(this.root);
     });
