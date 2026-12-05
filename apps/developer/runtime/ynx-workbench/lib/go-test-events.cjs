@@ -7,6 +7,7 @@ function createGoTestEvents() {
   const active = new Map(); let size = 0, overflow = false, finished = false;
   const abandon = () => { overflow = true; active.clear(); size = 0; };
   return {
+    get degraded() { return overflow; },
     accept(event) {
       if (finished || overflow || !event || typeof event !== 'object' ||
           typeof event.Package !== 'string' || !event.Package || typeof event.Test !== 'string' || !event.Test ||
@@ -57,7 +58,7 @@ function createGoTestJsonStream() {
         catch { degraded = true; output += line; continue; }
         if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.Action !== 'string') { degraded = true; output += line; continue; }
         if (typeof event.Output === 'string') output += event.Output;
-        if (!degraded) diagnostics.push(...parser.accept(event));
+        if (!degraded) { diagnostics.push(...parser.accept(event)); if (parser.degraded) degraded = true; }
       }
       if (pending.length > 1048576) { degraded = true; raw = true; output += pending; pending = ''; }
       return result(output, diagnostics);

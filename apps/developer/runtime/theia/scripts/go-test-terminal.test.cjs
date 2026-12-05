@@ -187,3 +187,8 @@ test('an unverified Go version retains the original task without JSON conversion
  f.env.YNX_IDE_GO_VERSION='go version go1.24.0 darwin/arm64';const config=f.config(),info=await f.server.run(config,'older');const exit=await f.wait(info.taskId);
  assert.equal(exit.code,0);assert.equal(bridge.getSession(f.taskRefs.get(info.taskId)),undefined);assert.match(f.texts.get(info.terminalId)||'',/normal output/);assert.deepEqual(config.args,['test','-count=1','-v','.']);
 });
+test('excessive test output reports incomplete diagnostics without replaying the task', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"strings")\nfunc TestBad(t *testing.T){t.Log(strings.Repeat("x",270000));t.Error("final failure")}\n`);
+ const info=await f.server.run(f.config(),'flood'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.equal(exit.code,1);assert.match(text,/final failure/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.taskRefs.size,1);assert.equal(f.markers.length,0);
+});

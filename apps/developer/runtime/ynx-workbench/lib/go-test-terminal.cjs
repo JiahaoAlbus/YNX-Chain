@@ -21,19 +21,21 @@ function installTerminal(prototype) {
     const session=options?.[marker];if(!session)return original.call(this,command,options,ring);
     if(!ring || typeof ring.enq!=='function')throw Error('Go test output buffer is unavailable.');
     const enqueue=ring.enq,decoder=createGoTestJsonStream();let raw=false;
+    const reportIncomplete=()=>{if(session.degraded&&!session.warned){session.warned=true;enqueue.call(ring,'\r\n[YNX] Go test diagnostics incomplete. Check the original task terminal output.\r\n');}};
     ring.enq=function(data,...rest){
       if(typeof data==='string' && /^\x1b\]133;[^\x07]*\x07$/.test(data))return enqueue.call(this,data,...rest);
-      if(raw || typeof data!=='string'){session.degraded=true;return enqueue.call(this,data,...rest);}
+      if(raw || typeof data!=='string'){session.degraded=true;const result=enqueue.call(this,data,...rest);reportIncomplete();return result;}
       if(data.includes('\r\n')||(session.trailingCR&&data.startsWith('\n')))session.lineEnding='\r\n';
       else if(data.includes('\n')&&!session.lineEnding)session.lineEnding='\n';
       session.trailingCR=data.endsWith('\r');
-      let part;try{part=decoder.write(data);}catch{raw=true;session.degraded=true;return enqueue.call(this,data,...rest);}
+      let part;try{part=decoder.write(data);}catch{raw=true;session.degraded=true;const result=enqueue.call(this,data,...rest);reportIncomplete();return result;}
       session.degraded ||= part.degraded;
       if(session.diagnostics.length+part.diagnostics.length<=1024){session.diagnostics.push(...part.diagnostics);session.pending.push(...part.diagnostics);try{session.flush?.();}catch{session.degraded=true;}}else session.degraded=true;
-      if(part.output)return enqueue.call(this,session.lineEnding==='\r\n'?part.output.replace(/\n/g,'\r\n'):part.output,...rest);
+      if(part.output)enqueue.call(this,session.lineEnding==='\r\n'?part.output.replace(/\n/g,'\r\n'):part.output,...rest);
+      reportIncomplete();
     };
     const spawned=original.call(this,command,options,ring);
-    spawned.terminal?.onExit(()=>{if(!raw){const tail=decoder.finish();session.degraded ||= tail.degraded;if(tail.output)enqueue.call(ring,tail.output);}session.closed=true;});
+    spawned.terminal?.onExit(()=>{if(!raw){const tail=decoder.finish();session.degraded ||= tail.degraded;if(tail.output)enqueue.call(ring,tail.output);reportIncomplete();}session.closed=true;});
     return spawned;
   };
   installed.add(prototype);
