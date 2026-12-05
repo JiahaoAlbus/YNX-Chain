@@ -249,3 +249,15 @@ test('a real background goroutine panic reports its project frame as a process f
  const info=await f.server.run(f.config(),root.toString()),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';assert.equal(exit.code,1);assert.match(text,/panic: child crash/);
  const displayed=problems.findMarkers();assert.equal(displayed.length,1);assert.equal(displayed[0].uri,URI.fromFilePath(file).toString());assert.match(displayed[0].data.message,/Go test process: panic: child crash/);assert.equal(displayed[0].data.range.start.line,2);
 });
+test('a real package initialization panic reaches the original task and Problems view', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),file=path.join(f.root,'value.go');
+ await fs.writeFile(file,'package sample\nfunc init(){panic("initialization failed")}\n');
+ await fs.writeFile(path.join(f.root,'sample_test.go'),'package sample\nimport "testing"\nfunc TestValue(t *testing.T){}\n');
+ const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
+ const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const info=await f.server.run(f.config(),root.toString()),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.equal(exit.code,1);assert.match(text,/panic: initialization failed/);assert.doesNotMatch(text,/"Action"\s*:/);
+ const displayed=problems.findMarkers();assert.equal(displayed.length,1);assert.equal(displayed[0].uri,URI.fromFilePath(file).toString());
+ assert.equal(displayed[0].data.range.start.line,1);assert.match(displayed[0].data.message,/Go test process: panic: initialization failed/);
+});
