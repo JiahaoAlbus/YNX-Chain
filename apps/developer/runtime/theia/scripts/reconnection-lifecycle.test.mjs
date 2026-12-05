@@ -81,3 +81,29 @@ test('actual plugin RPC retires old watcher and queued batches; replacement Logg
   assert.equal(count, 1);
   fresh.dispose(); host.dispose(); serverChannel.onCloseEmitter.fire({ reason: 'test end' }); serverChannel.close(); events.dispose();
 });
+
+test('repeated reconnects retain only the current negotiation listener', () => {
+  const socket = new EventEmitter(), listeners = new EventEmitter();
+  socket.on = listeners.on.bind(listeners); socket.off = listeners.off.bind(listeners); socket.emit = () => {};
+  const channel = {}, writeBuffer = { flushes: 0, flush() { this.flushes++; } };
+  const context = { socket, currentChannel: channel, writeBuffer, frontendIdProvider: { getId: () => 'same' } };
+  negotiateReconnect.call(context); negotiateReconnect.call(context);
+  assert.equal(listeners.listenerCount('reconnect'), 1);
+  listeners.emit('reconnect', true);
+  assert.equal(writeBuffer.flushes, 1); assert.equal(listeners.listenerCount('reconnect'), 0);
+});
+
+test('replacing a socket detaches the previous negotiation and ignores its late callback', () => {
+  function makeSocket() {
+    const events = new EventEmitter();
+    return { events, on: events.on.bind(events), off: events.off.bind(events), emit() {} };
+  }
+  const oldSocket = makeSocket(), newSocket = makeSocket();
+  const channel = {}, writeBuffer = { flushes: 0, flush() { this.flushes++; } };
+  const context = { socket: oldSocket, currentChannel: channel, writeBuffer, frontendIdProvider: { getId: () => 'same' } };
+  negotiateReconnect.call(context); const late = oldSocket.events.listeners('reconnect')[0];
+  context.socket = newSocket; negotiateReconnect.call(context);
+  assert.equal(oldSocket.events.listenerCount('reconnect'), 0);
+  late(true); assert.equal(writeBuffer.flushes, 0);
+  newSocket.events.emit('reconnect', true); assert.equal(writeBuffer.flushes, 1);
+});

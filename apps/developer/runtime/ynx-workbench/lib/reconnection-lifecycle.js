@@ -1,11 +1,16 @@
 // Theia 1.76 reconnect recovery must retire both the socket generation and the
 // plugin RPC listener. Editors and unsaved models deliberately remain in place.
+const reconnectListeners = new WeakMap();
 function negotiateReconnect() {
   const { ConnectionManagementMessages: messages } = require('@theia/core/lib/common/messaging/connection-management');
   const { FrontendApplicationConfigProvider } = require('@theia/core/lib/browser/frontend-application-config-provider');
   const socket = this.socket, channel = this.currentChannel;
+  const previous = reconnectListeners.get(this);
+  if (previous) previous.socket.off(messages.RECONNECT, previous.listener);
   const listener = hasConnection => {
     socket.off(messages.RECONNECT, listener);
+    if (reconnectListeners.get(this)?.listener !== listener) return;
+    reconnectListeners.delete(this);
     if (socket !== this.socket || channel !== this.currentChannel) return;
     if (hasConnection) { this.writeBuffer.flush(socket); return; }
     if (FrontendApplicationConfigProvider.get().reloadOnReconnect) { window.location.reload(); return; }
@@ -18,6 +23,7 @@ function negotiateReconnect() {
     socket.disconnect();
     socket.connect();
   };
+  reconnectListeners.set(this, { socket, listener });
   socket.on(messages.RECONNECT, listener);
   socket.emit(messages.RECONNECT, this.frontendIdProvider.getId());
 }
