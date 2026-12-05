@@ -329,6 +329,32 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 	if e != nil || clientResult.Invoice["netPaidAtoms"] != "70" {
 		t.Fatal("private client rejected original independently verified 100/30/70", e)
 	}
+	{
+		changed := clientResult
+		raw, _ := json.Marshal(clientResult.Invoice)
+		changed.Invoice = nil
+		if e = json.Unmarshal(raw, &changed.Invoice); e != nil {
+			t.Fatal(e)
+		}
+		changed.Invoice["refundedAtoms"], changed.Invoice["netPaidAtoms"] = "50", "50"
+		if e = validateNativeIntentReply(intentRequest, changed); e == nil {
+			t.Fatal("accepted refund amount unsupported by original refund operations")
+		}
+	}
+	for _, field := range []string{"member", "nativeHash", "abciHash", "owner", "status"} {
+		changed := clientResult
+		raw, _ := json.Marshal(clientResult.Invoice)
+		changed.Invoice = nil
+		if e = json.Unmarshal(raw, &changed.Invoice); e != nil {
+			t.Fatal(e)
+		}
+		operations := changed.Invoice["operations"].(map[string]any)
+		refund := operations[consensus.SignedTransactionHash(f.Rows[2].Wire)].(map[string]any)
+		refund[field] = "different-original"
+		if e = validateNativeIntentReply(intentRequest, changed); e == nil {
+			t.Fatalf("accepted altered original refund %s", field)
+		}
+	}
 	for _, field := range []string{"member", "status", "nativeHash", "abciHash", "owner"} {
 		changed := clientResult
 		raw, _ := json.Marshal(clientResult.Invoice)

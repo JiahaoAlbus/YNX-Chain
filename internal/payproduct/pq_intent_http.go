@@ -404,6 +404,35 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 				effect.Recipient != view.Terms.Recipient || effect.Paid != paid || effect.Principal != principal || effect.Height <= 0 {
 				return errors.New("private invoice original settlement evidence unavailable")
 			}
+			var refundTotal uint64
+			refundIDs := make(map[string]bool)
+			for hash, rawOperation := range operations {
+				operation, ok := rawOperation.(map[string]any)
+				if !ok || operation["kind"] != "invoice_refund" || operation["status"] != "confirmed" {
+					continue
+				}
+				wireText, ok := operation["member"].(string)
+				wire, wireErr := base64.StdEncoding.Strict().DecodeString(wireText)
+				envelope, action, actionErr := nativePayHTTPMember(wire)
+				payload, payloadErr := ynxauth.DecodeActionPayload(action.Kind, action.Payload)
+				refund, refundOK := payload.(ynxauth.InvoiceRefundPayload)
+				encodedEffect, effectErr := json.Marshal(operation["effect"])
+				var refundEffect consensus.PQInvoiceEffect
+				if !ok || wireErr != nil || actionErr != nil || payloadErr != nil || !refundOK || effectErr != nil || strictJSON(encodedEffect, &refundEffect) != nil ||
+					!nativePayHTTPHash(hash) || consensus.SignedTransactionHash(wire) != hash || consensus.SignedTransactionHash(envelope) != operation["abciHash"] ||
+					operation["nativeHash"] != hash || operation["merchant"] != view.Merchant || operation["invoiceId"] != view.Terms.InvoiceID || operation["owner"] != view.Merchant ||
+					action.Kind != ynxauth.ActionInvoiceRefund || action.Owner != view.Merchant || hex.EncodeToString(action.ChainID) != request.Genesis || strconv.FormatUint(action.NativeChainID, 10) != request.NativeChainID ||
+					refund.InvoiceID != view.Terms.InvoiceID || refund.RefundID == "" || refundIDs[refund.RefundID] || hex.EncodeToString(refund.TermsHash) != view.SigningMessageHash || "0x"+hex.EncodeToString(refund.SettlementHash) != settlementHash || refund.Amount == 0 || refund.Amount > paid-refundTotal ||
+					refundEffect.Kind != "invoice_refund" || refundEffect.NativeHash != hash || refundEffect.ABCIHash != operation["abciHash"] || refundEffect.Merchant != view.Merchant || refundEffect.InvoiceID != view.Terms.InvoiceID || refundEffect.SessionID != view.Terms.SessionID ||
+					refundEffect.Genesis != request.Genesis || strconv.FormatUint(refundEffect.NativeChainID, 10) != request.NativeChainID || refundEffect.TermsHash != view.SigningMessageHash || refundEffect.SettlementNativeHash != settlementHash || refundEffect.RefundID != refund.RefundID || refundEffect.Principal != refund.Amount || refundEffect.Height <= 0 {
+					return errors.New("private invoice original refund evidence unavailable")
+				}
+				refundIDs[refund.RefundID] = true
+				refundTotal += refund.Amount
+			}
+			if refundTotal != refunded {
+				return errors.New("private invoice refund total differs from original operations")
+			}
 		}
 	}
 	// Reuse the original CORE codec for all terms, including IDs, fees and height.
