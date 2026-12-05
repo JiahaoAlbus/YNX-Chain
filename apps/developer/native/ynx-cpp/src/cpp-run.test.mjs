@@ -181,6 +181,18 @@ test('build-only command compiles without running or overwriting project files',
   assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)&&value.includes(binary)));assert.ok((await readFile(binary)).length>0);
  });
 });
+test('generated C++ build keeps variable text in the original project path',async t=>{
+ for(const name of ['workspaceFolder','fileDirname','fileBasenameNoExtension','file']){
+ const f=await fixture('/private/tmp/ynx-${'+name+'}-');t.after(()=>rm(f.base,{recursive:true,force:true}));
+ const code=await readFile(runtimeRequire.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=code.indexOf('class ProcessTaskResolver');
+ const Resolver=vm.runInNewContext('('+code.slice(start,code.indexOf('\n};',start)+2)+')',{uri_1:{default:runtimeRequire('@theia/core/lib/common/uri').default}}),resolver=new Resolver();
+ const {VariableResolverService}=runtimeRequire('@theia/variable-resolver/lib/browser/variable-resolver-service'),variables=new VariableResolverService();variables.variableRegistry={getVariable:name=>['workspaceFolder','fileDirname','fileBasenameNoExtension','file'].includes(name)?{resolve:()=>name==='file'?f.path:name==='fileBasenameNoExtension'?'main':f.root}:undefined};resolver.variableResolverService=variables;
+ const {GeneratedCppTaskGuard}=require('../../../runtime/ynx-workbench/lib/generated-cpp-task-guard'),guard=new GeneratedCppTaskGuard(resolver,{getRawTaskConfigurations:()=>[]},{},{},'en');
+ await writeFile(f.path,'int main(){return 0;}');let captured;const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=async task=>{captured=task;const {source,...dto}=converter.fromTask(task),resolved=await guard.resolveTask({...dto,_scope:pathToFileURL(f.root).toString(),_source:source});assert.ok(resolved.args.includes(f.path));assert.equal(resolved.options.cwd,f.root);return execute(task);};
+ assert.equal(await f.commands.get('ynx.cpp.buildActive')(),true, f.errors.join('\n'));
+ assert.ok(captured.execution.args.includes(f.path));assert.equal(captured.execution.options.cwd,f.root);assert.deepEqual(f.errors,[]);
+ }
+});
 test('C++ workbench menu dispatches the extension build command to a real compiler',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-menu-build-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
  await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');

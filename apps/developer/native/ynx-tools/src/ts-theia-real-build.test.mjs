@@ -77,5 +77,8 @@ test('other task types retain Theia variable resolution',async()=>{
  const evm={type:'ynx-evm',_source:'YNX',executionType:'process',action:'build',tool:'foundry',ynxEvmRequest:original.ynxTsRequest,args:['${file}']};
  for(const action of ['build','test'])for(const tool of ['foundry','hardhat'])assert.equal((await guard.resolveTask({...evm,action,tool})).args[0],'${file}');
  for(const change of [{type:'process'},{_source:'user'},{ynxEvmRequest:'invalid'},{action:'other'},{tool:'other'},{executionType:'shell'}])assert.deepEqual((await guard.resolveTask({...evm,...change})).args,['resolved']);
- assert.equal(calls,15);
+ const cpp={type:'ynx-cpp-build-v1',_source:'YNX C/C++',executionType:'process',__ynxCppSupervision:1,__ynxExecutionRequest:original.ynxTsRequest,__ynxCppOutputId:original.ynxTsRequest,args:['${file}']};
+ assert.equal((await guard.resolveTask(cpp)).args[0],'${file}');
+ for(const change of [{type:'process'},{_source:'user'},{__ynxExecutionRequest:'invalid'},{__ynxCppOutputId:'invalid'},{__ynxCppSupervision:0},{executionType:'shell'}])assert.deepEqual((await guard.resolveTask({...cpp,...change})).args,['resolved']);
+ assert.equal(calls,21);
 });

@@ -494,7 +494,10 @@ function registerCppRun(vscode, context, env) {
     const build = (await generatedPair(scope, config, digest))?.build;
     if (!build || !(build.execution instanceof vscode.ProcessExecution)) throw Error(t('missing'));
     const file = scope.path, folder = dirname(file), stem = basename(file).replace(/\.[^.]+$/, '');
-    const substitute = value => String(value).replaceAll('${fileDirname}', folder).replaceAll('${fileBasenameNoExtension}', stem).replaceAll('${file}', file).replaceAll('${workspaceFolder}', scope.root);
+    // Replace tokens in the template once. Paths inserted by a substitution
+    // can themselves contain literal task-variable syntax.
+    const values = { fileDirname: folder, fileBasenameNoExtension: stem, file, workspaceFolder: scope.root };
+    const substitute = value => String(value).replace(/\$\{(fileDirname|fileBasenameNoExtension|file|workspaceFolder)\}/g, (_match, name) => values[name]);
     const version = scope.document.version;
     const args = build.execution.args.map(substitute);
     if (debugOutput) {
