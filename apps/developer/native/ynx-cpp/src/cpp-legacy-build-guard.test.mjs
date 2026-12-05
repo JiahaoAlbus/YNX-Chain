@@ -14,6 +14,9 @@ const { TaskServerImpl } = runtime('@theia/task/lib/node/task-server');
 const resolverSource = readFileSync(runtime.resolve('@theia/task/lib/browser/process/process-task-resolver'), 'utf8');
 const resolverMethod = resolverSource.slice(resolverSource.indexOf('    async resolveTask(taskConfig) {'), resolverSource.indexOf('\n    }\n};') + 6);
 const createResolver = Function('uri_1', `return ({${resolverMethod}})`);
+const taskServiceSource = readFileSync(runtime.resolve('@theia/task/lib/browser/task-service'), 'utf8');
+const runResolvedSource = taskServiceSource.slice(taskServiceSource.indexOf('    async runResolvedTask(resolvedTask, option) {'), taskServiceSource.indexOf('\n    getCustomizeProblemMatcherItems()'));
+const createTaskService = Function('common_1', `return ({${runResolvedSource}})`);
 
 test('actual Theia resolver and task server refuse the legacy output but admit a distinct custom build', async t => {
   const root = await mkdtemp('/private/tmp/ynx-direct-guard-');
@@ -40,6 +43,11 @@ test('actual Theia resolver and task server refuse the legacy output but admit a
   assert.throws(() => server.run(resolved, 'local'), /could overwrite a project file/);
   assert.equal(dispatches, 0); assert.equal(await readFile(existing, 'utf8'), 'project data');
   assert.equal(await readFile(configPath, 'utf8'), 'changed user configuration');
+  const messages = [], service = createTaskService({ nls: { localize: (_key, _fallback, label, detail) => `${label}: ${detail}` } });
+  Object.assign(service, { terminalPreferences: {}, taskServer: server, getContext: () => 'local', logger: { error() {} }, messageService: { error: message => messages.push(message) } });
+  assert.equal(await service.runResolvedTask(resolved), undefined);
+  assert.match(messages[0], /could overwrite a project file.*Run C\/C\+\+ File/);
+  assert.equal(dispatches, 0);
   const custom = { ...resolved, label: 'My safe build', args: [...resolved.args.slice(0, -1), join(root, 'my-output')] };
   await assert.rejects(server.run(custom, 'local'), /fixture runner completed/);
   assert.equal(dispatches, 1); assert.equal(compiled.status, 0, compiled.stderr); assert.equal(await readFile(existing, 'utf8'), 'project data');
