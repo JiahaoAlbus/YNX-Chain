@@ -128,7 +128,7 @@ test('switching away and back before the failure does not accept the old marker'
  const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),URI=load('@theia/core/lib/common/uri').default;
  const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:workspace.workspace.resource}],onWorkspaceChanged:changed.event},items=[];
  const manager={findMarkers:({owner})=>items.filter(item=>item.owner===owner),setMarkers(uri,owner,markers){for(let i=items.length-1;i>=0;i--)if(items[i].uri===uri.toString()&&items[i].owner===owner)items.splice(i,1);for(const item of markers)items.push({uri:uri.toString(),owner,data:item});}};
- const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,manager,URI,{onDidChangeTextDocument:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,manager,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
  const info=await f.server.run(f.config(),root.toString());workspace.workspace={resource:URI.fromFilePath(path.join(f.root,'other'))};changed.fire();workspace.workspace={resource:root};changed.fire();await f.wait(info.taskId);assert.equal(items.length,0);assert.equal(f.markers.length,1);
 });
 test('a buffer missing before PTY creation rejects without dispatch', {timeout:30000,skip:!realGo},async t=>{
@@ -157,7 +157,7 @@ test('actual Theia TaskWatcher and ProblemManager receive the original failed ta
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestPass(t *testing.T){t.Log("pass log")}\nfunc TestSkip(t *testing.T){t.Skip("skip log")}\nfunc TestParent(t *testing.T){t.Run("bad",func(t *testing.T){t.Error("failed output")});t.Run("good",func(t *testing.T){t.Log("child pass")})}\n`);
  const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
  const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
- const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
  const info=await f.server.run(f.config(),root.toString()),exit=await f.wait(info.taskId);assert.equal(exit.code,1);
  const markers=problems.findMarkers();assert.equal(markers.length,1);assert.equal(markers[0].uri,URI.fromFilePath(path.join(f.root,'sample_test.go')).toString());assert.match(markers[0].data.message,/TestParent\/bad: failed output/);
 });
@@ -165,7 +165,7 @@ test('actual ProblemManager removes completed failure markers after a new passin
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestBad(t *testing.T){t.Error("old failure")}\n`);
  const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
  const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
- const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
  const first=await f.server.run(f.config(),root.toString());await f.wait(first.taskId);assert.equal(problems.findMarkers().length,1);
  await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestGood(t *testing.T){}\n`);
  const second=await f.server.run(f.config(),root.toString());await f.wait(second.taskId);assert.equal(problems.findMarkers().length,0);
@@ -174,10 +174,35 @@ test('editing a Go source while its real test runs suppresses its stale failure 
  const f=await setup(t),file=path.join(f.root,'sample_test.go');await fs.writeFile(file,`package sample\nimport ("testing";"time")\nfunc TestBad(t *testing.T){t.Log("ready");time.Sleep(700*time.Millisecond);t.Error("old result")}\n`);
  const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
  const watcher=new TaskWatcher(),changed=new Emitter(),edits=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
- const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:edits.event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:edits.event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
  const info=await f.server.run(f.config(),root.toString()),deadline=Date.now()+15000;while(!(f.texts.get(info.terminalId)||'').includes('ready')){if(Date.now()>deadline)throw Error('Original Go test did not start');await new Promise(resolve=>setTimeout(resolve,20));}
  await fs.writeFile(file,'package sample\n// source changed during the original test\n');edits.fire({model:{uri:URI.fromFilePath(file).toString()}});
  const exit=await f.wait(info.taskId);assert.equal(exit.code,1);assert.match(f.texts.get(info.terminalId)||'',/old result/);assert.ok(f.markers.some(event=>event.taskId===info.taskId&&event.problems.some(item=>/old result/.test(item.marker?.message||''))));assert.equal(problems.findMarkers().length,0);
+});
+test('real native watcher labels changed Go test results and a passing retest clears them', {timeout:30000,skip:!realGo||process.platform!=='darwin'},async t=>{
+ const f=await setup(t),file=path.join(f.root,'sample_test.go');await fs.writeFile(file,`package sample\nimport ("testing";"time")\nfunc TestBad(t *testing.T){t.Log("ready");time.Sleep(3*time.Second);t.Error("old disk result")}\n`);
+ const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
+ const {Container}=load('@theia/core/shared/inversify'),{ILogger}=load('@theia/core/lib/common'),backend=load('@theia/filesystem/lib/node/filesystem-backend-module');
+ const {FileSystemWatcherService,FileSystemWatcherServer}=load('@theia/filesystem/lib/common/filesystem-watcher-protocol'),{ParcelWatcherOptions}=load('@theia/filesystem/lib/node/parcel-watcher/parcel-options');
+ const {DiskFileSystemProvider}=load('@theia/filesystem/lib/node/disk-file-system-provider'),{FileService}=load('@theia/filesystem/lib/browser/file-service');
+ const container=new Container();container.bind(ILogger).toConstantValue(logger);backend.bindFileSystemWatcherServer(container.bind.bind(container));
+ container.rebind(ParcelWatcherOptions).toConstantValue({backend:'kqueue'});container.rebind(FileSystemWatcherService).toDynamicValue(backend.createParcelFileSystemWatcherService).inSingletonScope();
+ const service=container.get(FileSystemWatcherService),disk=new DiskFileSystemProvider();disk.watcher=container.get(FileSystemWatcherServer);disk.logger=logger;disk.init();
+ const files=new FileService();files.preferences={get:(_key,fallback)=>fallback};files.logger=logger;files.registerProvider('file',disk);
+ const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},files);f.server.clients.push(watcher.getTaskClient());
+ let observed=false;const listener=files.onDidFilesChange(event=>{if(event.contains(URI.fromFilePath(file)))observed=true;});const watch=files.watch(root,{recursive:true,excludes:[]});
+ try{
+  const wait=async predicate=>{const deadline=Date.now()+7000;while(!predicate()){if(Date.now()>deadline)throw Error('Native watcher event did not arrive');await new Promise(resolve=>setTimeout(resolve,30));}};
+  await wait(()=>service.watchers.size>0);await Promise.all([...service.watchers.values()].map(item=>item.whenStarted));
+  const info=await f.server.run(f.config(),root.toString());await wait(()=>(f.texts.get(info.terminalId)||'').includes('ready'));
+  const external=require('node:child_process').spawnSync(process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],process.argv[2])',file,'package sample\n// changed by another process\n'],{encoding:'utf8'});assert.equal(external.status,0,external.stderr);await wait(()=>observed);const exit=await f.wait(info.taskId);
+  assert.equal(exit.code,1);assert.match(f.texts.get(info.terminalId)||'',/old disk result/);assert.ok(f.markers.some(event=>event.taskId===info.taskId&&event.problems.some(item=>/old disk result/.test(item.marker?.message||''))));assert.ok(problems.findMarkers().some(item=>/file change.*verify.*old disk result/i.test(item.data.message)));
+  observed=false;await fs.writeFile(file,`package sample\nimport "testing"\nfunc TestBad(t *testing.T){t.Error("current failure")}\n`);await wait(()=>observed);
+  const second=await f.server.run(f.config(),root.toString()),failed=await f.wait(second.taskId);assert.equal(failed.code,1);assert.ok(problems.findMarkers().some(item=>/current failure/.test(item.data.message)));
+  observed=false;await fs.writeFile(file,`package sample\nimport "testing"\nfunc TestGood(t *testing.T){}\n`);await wait(()=>observed);assert.ok(problems.findMarkers().some(item=>/file change.*verify.*current failure/i.test(item.data.message)));
+  const third=await f.server.run(f.config(),root.toString()),passed=await f.wait(third.taskId);assert.equal(passed.code,0);assert.equal(problems.findMarkers().length,0);
+ }finally{watch.dispose();listener.dispose();dispose();disk.dispose();for(const item of service.watchers.values()){clearTimeout(item.deferredDisposalTimer);await item._dispose();}}
 });
 test('a symlinked test file outside the original project does not create an external marker', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t),outside=await fs.mkdtemp(path.join(os.tmpdir(),'ynx-go-outside-'));t.after(()=>fs.rm(outside,{recursive:true,force:true}));

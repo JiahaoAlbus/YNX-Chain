@@ -189,7 +189,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
           context.container.get(require('@theia/task/lib/common/task-watcher').TaskWatcher),
           context.container.get(WorkspaceService),
           context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI,
-          context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace));
+          context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace), context.container.get(FileService));
       },
       onStop() { dispose?.(); },
     };
