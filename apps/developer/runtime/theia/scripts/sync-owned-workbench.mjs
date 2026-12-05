@@ -30,6 +30,7 @@ if (seal) {
   if (process.platform === 'darwin') {
     const { buildProcessHelper } = await import('./process-helper-build.mjs');
     await buildProcessHelper();
+    await buildProcessHelper({ source: join(source, 'native/cpp-output-fd.c'), output: join(runtime, 'lib/backend/ynx-cpp-output-fd') });
   }
   await (await import('./stage-cpp-pty-runtime.mjs')).stageCppPtyRuntime(runtime);
   await cp(join(source, 'lib/plugin-vscode-init-adapter.js'), join(runtime, 'lib/backend/ynx-plugin-vscode-init.js'));

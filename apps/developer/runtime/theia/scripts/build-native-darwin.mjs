@@ -56,3 +56,7 @@ const helper = qualification ? join(qualification, 'ynx-process-tree') : join(ro
 const { buildProcessHelper } = await import('./process-helper-build.mjs');
 const helperReceipt = await buildProcessHelper({ output: helper });
 console.log(JSON.stringify({ helper, sha256: helperReceipt.sha256 }));
+const cppOutputHelper = qualification ? join(qualification, 'ynx-cpp-output-fd') : join(root, 'lib/backend/ynx-cpp-output-fd');
+const cppOutputSource = resolve(root, '../ynx-workbench/native/cpp-output-fd.c');
+const cppOutputReceipt = await buildProcessHelper({ source: cppOutputSource, output: cppOutputHelper });
+console.log(JSON.stringify({ helper: cppOutputHelper, sha256: cppOutputReceipt.sha256 }));

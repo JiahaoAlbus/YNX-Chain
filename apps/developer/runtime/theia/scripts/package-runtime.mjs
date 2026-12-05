@@ -68,6 +68,7 @@ if (process.platform === 'darwin') {
     throw Error('The compiled drivelist native addon is missing. Build the pinned dependency offline and rebuild the workbench before packaging.');
   const { verifyProcessHelper } = await import('./process-helper-build.mjs');
   await verifyProcessHelper();
+  await verifyProcessHelper({ source: resolve(application, '../ynx-workbench/native/cpp-output-fd.c'), output: join(application, 'lib/backend/ynx-cpp-output-fd') });
 }
 const outputIdentity = await claimBuildOutput(destination); // never replace an existing candidate
 async function assertRegularTree(root) {
@@ -83,6 +84,7 @@ let nativeTrash;
 if (process.platform === 'darwin') {
   const { verifyProcessHelper } = await import('./process-helper-build.mjs');
   await verifyProcessHelper({ output: join(destination, 'lib/backend/ynx-process-tree') });
+  await verifyProcessHelper({ source: resolve(application, '../ynx-workbench/native/cpp-output-fd.c'), output: join(destination, 'lib/backend/ynx-cpp-output-fd') });
   const inherited = join(destination, 'lib/backend/macos-trash');
   const stat = await lstat(inherited);
   if (!stat.isFile() || stat.isSymbolicLink()

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rename, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, stat, rename, symlink, rm, copyFile, cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url),pty=require('node-pty');
 const clang='/Library/Developer/CommandLineTools/usr/bin/clang',clangpp='/Library/Developer/CommandLineTools/usr/bin/clang++',sdk='/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk';
 const helperSource=fileURLToPath(new URL('../../ynx-workbench/native/cpp-output-fd.c',import.meta.url));
+import { buildProcessHelper, verifyProcessHelper } from './process-helper-build.mjs';
 function compile(source,output){const result=spawnSync(clang,['-std=c17','-Wall','-Wextra','-Werror','-isysroot',sdk,source,'-o',output],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);}
 function runPty(helper,args,cwd,onData=()=>{}) {
  return new Promise((resolve,reject)=>{
@@ -37,4 +38,12 @@ test('native helper binds compiler output to an exclusive directory descriptor t
  const attempts=await Promise.all([runPty(helper,concurrentArgs,root),runPty(helper,concurrentArgs,root)]);assert.deepEqual(attempts.map(value=>value.exitCode).sort((a,b)=>a-b),[0,125]);
  const failed=join(root,'failed'),badSource=join(root,'bad.cpp');await mkdir(failed,{mode:0o700});await writeFile(badSource,'int main(){INVALID_CPP;}');
  const failureArgs=await args(failed);failureArgs[6]=badSource;const failure=await runPty(helper,failureArgs,root);assert.notEqual(failure.exitCode,0);assert.match(failure.output,/INVALID_CPP/);
+});
+test('packaged C++ output helper is bound to source, binary and toolchain receipt',{skip:process.platform!=='darwin'},async t=>{
+ const root=await mkdtemp('/private/tmp/ynx-cpp-fd-package-');t.after(()=>rm(root,{recursive:true,force:true}));
+ const source=join(root,'source.c'),output=join(root,'runtime/backend/ynx-cpp-output-fd');await copyFile(helperSource,source);
+ await buildProcessHelper({source,output});const copied=join(root,'copy');await cp(join(root,'runtime'),copied,{recursive:true});const packaged=join(copied,'backend/ynx-cpp-output-fd');
+ const receipt=await verifyProcessHelper({source,output:packaged});assert.match(receipt.sha256,/^[a-f0-9]{64}$/);
+ const original=await readFile(source);await writeFile(source,Buffer.concat([original,Buffer.from('\n/* changed */\n')]));await assert.rejects(verifyProcessHelper({source,output:packaged}),/source is stale/);
+ await writeFile(source,original);await writeFile(packaged,'changed binary');await assert.rejects(verifyProcessHelper({source,output:packaged}),/binary differs/);
 });
