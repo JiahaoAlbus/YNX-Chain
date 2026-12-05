@@ -135,6 +135,7 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 	for _, field := range []string{"merchant", "invoiceId", "nativeHash", "abciHash", "kind", "owner", "status"} {
 		other := restored
 		raw, _ := json.Marshal(restored.Invoice)
+		other.Invoice = nil
 		if err := json.Unmarshal(raw, &other.Invoice); err != nil {
 			t.Fatal(err)
 		}
@@ -143,6 +144,23 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 		operation[field] = "different-original"
 		if err := validateNativeIntentReply(request, other); err == nil {
 			t.Fatalf("accepted mismatched original terms operation %s", field)
+		}
+	}
+	for _, field := range []string{"member", "termsMember", "termsEnvelope"} {
+		other := restored
+		raw, _ := json.Marshal(restored.Invoice)
+		other.Invoice = nil
+		if err := json.Unmarshal(raw, &other.Invoice); err != nil {
+			t.Fatal(err)
+		}
+		operation := other.Invoice["operations"].(map[string]any)[restored.TermsNativeHash].(map[string]any)
+		if field == "member" {
+			operation[field] = "AA=="
+		} else {
+			other.Invoice[field] = "AA=="
+		}
+		if err := validateNativeIntentReply(request, other); err == nil {
+			t.Fatalf("accepted replacement %s with unchanged original hashes", field)
 		}
 	}
 	if _, err = client.CreateInvoiceIntent(ctx, request, current); err != nil || f.writes != 1 {

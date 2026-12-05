@@ -5,11 +5,14 @@ package payproduct
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxbatch"
 	"io"
 	"mime"
 	"net/http"
@@ -329,6 +332,20 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 			if actual, ok := termsOp[name].(string); !ok || actual != expected {
 				return errors.New("private invoice original terms operation changed")
 			}
+		}
+		memberText, memberOK := termsOp["member"].(string)
+		projectedMember, projectedOK := view.Invoice["termsMember"].(string)
+		envelopeText, envelopeOK := view.Invoice["termsEnvelope"].(string)
+		member, decodeErr := base64.StdEncoding.Strict().DecodeString(memberText)
+		transport, action, actionErr := nativePayHTTPMember(member)
+		decodedMember, memberErr := ynxbatch.DecodeMember(member)
+		payload, payloadErr := ynxauth.DecodeActionPayload(action.Kind, action.Payload)
+		terms, termsOK := payload.(ynxauth.InvoiceTermsPayload)
+		if !memberOK || !projectedOK || !envelopeOK || memberText != projectedMember || decodeErr != nil || actionErr != nil || memberErr != nil || payloadErr != nil || !termsOK ||
+			base64.StdEncoding.EncodeToString(transport) != envelopeText || consensus.SignedTransactionHash(member) != view.TermsNativeHash || consensus.SignedTransactionHash(transport) != view.TermsABCIHash ||
+			action.Kind != ynxauth.ActionInvoiceTerms || action.Owner != view.Merchant || hex.EncodeToString(action.ChainID) != request.Genesis || strconv.FormatUint(action.NativeChainID, 10) != request.NativeChainID ||
+			nativeIntentMessageHash(decodedMember.Message) != view.SigningMessageHash || hashJSON(nativeIntentView(nativeInvoiceIntentRecord{Terms: terms}).Terms) != hashJSON(view.Terms) {
+			return errors.New("private invoice original terms Member differs")
 		}
 		if (view.Phase != "unknown" && view.Phase != "submitted" && view.Phase != "confirmed" && view.Phase != "confirmed_failed") || (view.State == "ISSUED") != (view.Phase == "confirmed") {
 			return errors.New("private invoice original terms status invalid")
