@@ -579,10 +579,10 @@ function registerCppRun(vscode, context, env) {
         }
         const terminalDefault = Boolean(pair) && isDeepStrictEqual(selected, launchConfiguration(scope.language)) && resolvedAdapter === adapter;
         if (pair && selected.preLaunchTask === 'YNX: Build active ' + (scope.language === 'c' ? 'C' : 'C++') && selected.program === '${fileDirname}/${fileBasenameNoExtension}') {
-          // Keep default debug products in the existing admitted session. The
-          // source/cwd and user-authored task/launch configuration stay intact.
-          // Session cleanup removes these only after all descendants exit.
-          const debugOutput = terminalDefault ? await createDebugBuildTarget(env, owner.requestId) : undefined;
+          // Any launch using the generated active-file build needs its own
+          // output, including customized launch settings and Core projects.
+          // Preserve the user's launch configuration and its other options.
+          const debugOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : await createCoreBuildTarget(env, owner.requestId);
           owner.debugOutput = debugOutput;
           const target = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'C/C++', cancellable: true }, (_progress, token) => buildCaptured(scope, token, config, pair.digest, debugOutput, onUnknown, owner));
           if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }

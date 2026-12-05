@@ -306,6 +306,32 @@ test('first-use debug uses same persisted process build without task discovery a
  assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(selected.program.startsWith(f.env.TMPDIR+'/cpp-'));
  assert.equal(selected.cwd,f.root);assert.equal(selected.preLaunchTask,undefined);assert.ok((await readFile(selected.program)).length>0);
 });
+test('customized C++ debug using the generated build preserves same-name project files',async t=>{
+ for(const core of [false,true]) await t.test(core?'Core':'local',async t=>{
+  const f=await fixture(join(tmpdir(),'ynx-cpp-debug-preserve-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));
+  await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+  const tool=await installedCompiler({sysroot:'/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',language:'cpp'});await createBuildTasks(f.root,tool);
+  const selected={...require('./build-tasks.cjs').launchConfiguration('cpp'),name:'Custom debugger',args:['argument']};
+  const launchPath=join(f.root,'.vscode/launch.json'),launchBytes=JSON.stringify({version:'0.2.0',configurations:[selected]});await writeFile(launchPath,launchBytes);
+  f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+  f.vscode.workspace.getConfiguration=section=>({get:()=>section==='lldb-dap'?'/Library/Developer/CommandLineTools/usr/bin/lldb-dap':[selected]});
+  let launched;f.vscode.debug.startDebugging=async(_folder,configuration)=>{launched=configuration;return true;};
+  assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);assert.deepEqual(f.errors,[]);
+  assert.equal(await readFile(existing,'utf8'),'project data');assert.notEqual(launched.program,existing);
+  assert.deepEqual(launched.args,['argument']);assert.equal(launched.preLaunchTask,undefined);assert.ok((await readFile(launched.program)).length>0);
+  assert.equal(await readFile(launchPath,'utf8'),launchBytes);
+ });
+});
+test('failed customized C++ debug build never launches or replaces project files',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-debug-fail-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'int main(){INVALID_CPP;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+ const tool=await installedCompiler({sysroot:'/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',language:'cpp'});await createBuildTasks(f.root,tool);
+ const selected={...require('./build-tasks.cjs').launchConfiguration('cpp'),name:'Custom debugger',args:['argument']};
+ await writeFile(join(f.root,'.vscode/launch.json'),JSON.stringify({version:'0.2.0',configurations:[selected]}));
+ f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};f.vscode.workspace.getConfiguration=section=>({get:()=>section==='lldb-dap'?'/Library/Developer/CommandLineTools/usr/bin/lldb-dap':[selected]});
+ let launches=0;f.vscode.debug.startDebugging=async()=>{launches++;return true;};
+ assert.equal(await f.commands.get('ynx.cpp.debugActive')(),false);assert.equal(launches,0);assert.match(f.errors.join('\n'),/Build failed/);assert.equal(await readFile(existing,'utf8'),'project data');
+});
 test('real TasksExt early process/end lifecycle recreates public execution but settles 127 without kill',async()=>{
  let ext,kills=0;const folder={uri:runtimeRequire('@theia/plugin-ext/lib/plugin/types-impl').URI.file('/private/tmp/project'),name:'project',index:0};
  const task=new Task({type:'process'},folder,'native failed','Workspace',new ProcessExecution('/usr/bin/false',[],{cwd:'/private/tmp'}),[]);
