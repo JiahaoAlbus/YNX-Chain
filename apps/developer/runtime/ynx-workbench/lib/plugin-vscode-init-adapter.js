@@ -106,7 +106,10 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           // A prepare reply can arrive after dispose, when no capability was
           // available to retire yet. Abandon exactly that late owned creation.
           return terminalAbandonment ||= Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.abandon', terminalCapability))
-            .catch(error => console.error('Python terminal cleanup:', error)).finally(releaseTerminal);
+            .catch(error => {
+              try { console.error('Python terminal cleanup:', error); } catch {}
+              try { Promise.resolve(api.window?.showErrorMessage?.('Python terminal cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
+            }).finally(releaseTerminal);
         };
         const requestStop = () => {
           if (socket.destroyed) return;
@@ -202,7 +205,13 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                   if (terminalRequest || dap.arguments?.kind !== 'integrated' || !api.window?.createTerminal) throw Error('Unsupported Python terminal request');
                   terminalRequest = dap;
                   if (!api.commands?.executeCommand) throw Error('The owned Python terminal lifecycle bridge is missing');
-                  terminalCapability = await api.commands.executeCommand('ynx.debug.terminal.prepare', session.id);
+                  try { terminalCapability = await api.commands.executeCommand('ynx.debug.terminal.prepare', session.id); }
+                  catch (error) {
+                    if (disposed && error?.code === 'UNKNOWN') {
+                      try { Promise.resolve(api.window?.showErrorMessage?.('Python terminal preparation is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
+                    }
+                    throw error;
+                  }
                   if (disposed) { await abandonTerminal(); return; }
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,

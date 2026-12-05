@@ -842,3 +842,18 @@ test('Python preparation retains an uncertain cleanup after its original session
  assert.ok(failure instanceof AggregateError);assert.match(failure.cause.message,/original session/i);assert.equal(failure.errors[1],cleanup);assert.equal(f.lifecycle.entries.size,0);assert.equal(disposals,2);
  f.sessions.set('one',session);await assert.rejects(f.lifecycle.prepare('one'),error=>error===cleanup);assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);assert.equal(disposals,2);
 });
+test('a late unconfirmed Python terminal cleanup is shown to the user without replay',async()=>{
+ let reply,entered;const notices=[],preparing=new Promise(resolve=>{entered=resolve;}),unknown=Error('original cleanup result unknown'),cap='66666666-6666-4666-8666-666666666666';
+ const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id){if(id===COMMANDS.prepare){entered();return new Promise(resolve=>{reply=resolve;});}if(id===COMMANDS.abandon)return Promise.reject(unknown);}});
+ try{const run=await f.open();run.request();await preparing;run.cancel();reply(cap);await flushPythonCallbacks();assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(f.calls.filter(item=>item.id===COMMANDS.abandon).length,1);assert.ok(notices.some(message=>/cleanup is unconfirmed/i.test(message)));assert.equal(f.calls.some(item=>item.id==='createTerminal'),false);}finally{f.dispose();}
+});
+test('a Python cleanup notice failure does not repeat the original cleanup',async()=>{
+ let reply,entered;const preparing=new Promise(resolve=>{entered=resolve;}),unknown=Error('original cleanup result unknown'),cap='77777777-7777-4777-8777-777777777777';
+ const f=await asyncPythonAdapterFixture({onNotice(){throw Error('notification unavailable');},command(id){if(id===COMMANDS.prepare){entered();return new Promise(resolve=>{reply=resolve;});}if(id===COMMANDS.abandon)return Promise.reject(unknown);}});
+ try{const run=await f.open();run.request();await preparing;run.cancel();reply(cap);await flushPythonCallbacks();assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(f.calls.filter(item=>item.id===COMMANDS.abandon).length,1);assert.equal(f.calls.some(item=>item.id==='createTerminal'),false);}finally{f.dispose();}
+});
+test('a late unknown Python preparation is shown without affecting a newer session',async()=>{
+ let reject,entered;const notices=[],preparing=new Promise(resolve=>{entered=resolve;}),unknown=Object.assign(Error('original preparation unknown'),{code:'UNKNOWN'});
+ const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id){if(id===COMMANDS.prepare){entered();return new Promise((_,fail)=>{reject=fail;});}}});
+ try{const old=await f.open();old.request();await preparing;old.cancel();const newer=await f.open();reject(unknown);await flushPythonCallbacks();assert.ok(notices.some(message=>/preparation is unconfirmed/i.test(message)));assert.ok(f.errors.some(args=>args.includes(unknown)));assert.equal(newer.socket.destroyed,false);assert.equal(f.calls.some(item=>item.id==='createTerminal'),false);newer.cancel();}finally{f.dispose();}
+});
