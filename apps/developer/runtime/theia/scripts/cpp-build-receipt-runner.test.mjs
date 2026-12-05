@@ -59,3 +59,12 @@ test('authorization binds the command and arguments captured before asynchronous
  const restarted=createCppBuildReceiptRunner({delegate,authorize:async()=>{},createTarget:async()=>{throw Error('unexpected');}});
  await assert.rejects(restarted.run({request:input.request,stage:'run'},'project'),/successful C\/C\+\+ build is unavailable/);
 });
+test('a mismatched build exit cannot later be replaced by a matching event',async()=>{
+ const request=randomUUID();let exit,dispatches=0;
+ const delegate={async run(){dispatches++;return{id:42,onExit(fn){exit=fn;}};}};
+ const runner=createCppBuildReceiptRunner({delegate,authorize:async()=>{},createTarget:async()=>({binary:'/private/tmp/owned-output',validate:async()=>{}})});
+ await runner.run({request,stage:'build',command:'/trusted/compiler',args:[]},'project');
+ exit({taskId:99,ctx:'project',config:{request,stage:'build'},code:0,signal:null});
+ exit({taskId:42,ctx:'project',config:{request,stage:'build'},code:0,signal:null});
+ await assert.rejects(runner.run({request,stage:'run'},'project'),/successful C\/C\+\+ build is unavailable/);assert.equal(dispatches,1);
+});

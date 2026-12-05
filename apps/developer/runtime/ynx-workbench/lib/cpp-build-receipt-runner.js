@@ -30,6 +30,9 @@ function createCppBuildReceiptRunner({ delegate, createTarget, authorize }) {
           const task = await delegate.run({ ...config, type: 'process', executionType: 'process', args: [...config.args, '-o', target.binary] }, context);
           state.status = 'running';
           task.onExit(event => {
+            // A mismatched receipt is unresolved; a later event cannot
+            // silently overwrite that state and authorize the executable.
+            if (state.status !== 'running') return;
             if (event?.taskId !== task.id || event?.ctx !== context || event?.config?.request !== request || event?.config?.stage !== 'build') { state.status = 'unknown'; return; }
             state.status = event.code === 0 && !event.signal ? 'built' : 'failed';
           });
