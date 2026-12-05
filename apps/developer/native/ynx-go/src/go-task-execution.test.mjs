@@ -1868,6 +1868,32 @@ test('Go source race: external source replacement during build blocks program la
 test('Go source save may atomically replace its own previous file',async()=>{
  const f=await requestFixture();try{f.document.save=async()=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\nfunc main() {}\n');await rename(next,f.document.uri.fsPath);return true;};await f.workflow.test();assert.deepEqual(f.executions,['test']);}finally{await f.close();}
 });
+test('Go build keeps its original result when the user switches tabs during execution',async()=>{
+ for(const code of [0,1]){
+  const f=await requestFixture();try{
+   f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor(undefined);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:code});});return execution;};
+   assert.equal((await f.workflow.build()).exitCode,code);assert.deepEqual(f.executions,['build']);
+  }finally{await f.close();}
+ }
+});
+test('Go build still rejects changed sources after the user switches tabs',async()=>{
+ const f=await requestFixture();try{
+  f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor(undefined);await writeFile(f.document.uri.fsPath,'package main\n// changed\n');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.build(),/Save the Go sources/);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('Go build keeps an unknown exit unknown after switching tabs',async()=>{
+ const f=await requestFixture();try{
+  f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor(undefined);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:undefined});});return execution;};
+  const result=await f.workflow.build();assert.equal(result.unknown,true);assert.equal(Object.hasOwn(result,'exitCode'),false);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('Go Run does not launch its program after the user switches tabs during build',async()=>{
+ const f=await requestFixture();try{
+  f.hooks.execute=async(task,execution,listeners)=>{f.switchEditor(undefined);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/Go project changed/);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
 test('Go Test reports changed source after its original process ends',async()=>{
  const f=await requestFixture();try{f.hooks.execute=async(task,execution,listeners)=>{const next=f.document.uri.fsPath+'.next';await writeFile(next,'package main\n// changed during test\n');await rename(next,f.document.uri.fsPath);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;};await assert.rejects(f.workflow.test(),error=>error.exitCode===0 && /Save the Go sources/.test(error.cause?.message));assert.deepEqual(f.executions,['test']);assert.equal(f.workflow.status().running,false);}finally{await f.close();}
 });

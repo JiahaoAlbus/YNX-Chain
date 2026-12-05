@@ -562,7 +562,10 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const buildExit=await executeGoTask(api,prepared.build,operation);await binding.verify();
    if(operation.cancelled)return {cancelled:true};
    if(buildExit===0)await verifyEmbedSet();
-   await operation.verify();
+   // A completed build has no subsequent program dispatch. Browsing another
+   // tab must not hide its result, but project, configuration and saved input
+   // identities still have to match. Run retains the original editor owner.
+   await operation.verify(kind==='build');
    if(buildExit===undefined)return {unknown:true};
    if(kind==='build')return {exitCode:buildExit};
    if(buildExit!==0)throw Error(t('Go build failed. Read the task terminal diagnostics, fix the sources or provide local dependencies, and run again.'));
