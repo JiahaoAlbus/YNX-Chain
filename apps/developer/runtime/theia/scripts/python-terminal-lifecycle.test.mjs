@@ -393,6 +393,21 @@ test('a closed Python debug transport fails the pending DAP request without disp
   }finally{f.dispose();}
  }
 });
+test('an oversized Python DAP request is rejected before supervisor dispatch',async()=>{
+ const f=await asyncPythonAdapterFixture();
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(message=>messages.push(message));
+  run.adapter.handleMessage({type:'request',seq:43,command:'evaluate',arguments:{expression:'x'.repeat(8*1024*1024)}});await flushPythonCallbacks();
+  assert.equal(f.calls.filter(call=>call.id==='dap').length,0);assert.equal(messages.filter(message=>message.type==='response'&&message.request_seq===43&&message.success===false).length,1);
+ }finally{f.dispose();}
+});
+test('a saturated Python DAP transport stops without replaying the request',async()=>{
+ const f=await asyncPythonAdapterFixture({onWrite(message,socket){if(message.op==='dap')socket.writableLength=8*1024*1024+1;}});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(message=>messages.push(message));
+  run.adapter.handleMessage({type:'request',seq:44,command:'continue'});await flushPythonCallbacks();
+  assert.equal(f.calls.filter(call=>call.id==='dap').length,1);assert.equal(messages.filter(message=>message.type==='response'&&message.request_seq===44&&message.success===false).length,1);
+  assert.equal(messages.filter(message=>message.event==='terminated').length,1);
+ }finally{f.dispose();}
+});
 
 test('Python cancellation before connection never dispatches start or stop',async()=>{
  const notices=[],f=await asyncPythonAdapterFixture({manualConnect:true,onNotice:message=>notices.push(message)}),session={id:'before-connect',configuration:{type:'debugpy',request:'launch',console:'internalConsole'}};

@@ -71,7 +71,16 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         };
         const pending = new Map();
         const publishTermination = event => { if (!terminationPublished) { terminationPublished = true; emitter.fire(event || { type: 'event', seq: 0, event: 'terminated' }); } };
-        const send = message => { if (!disposed && !socket.destroyed) socket.write(JSON.stringify(message) + '\n'); };
+        const send = message => {
+          if (disposed || socket.destroyed) return;
+          const frame = JSON.stringify(message) + '\n', limit = 8 * 1024 * 1024;
+          // Match the supervisor's RPC limit and never replay a write whose
+          // transport acceptance became uncertain after dispatch.
+          if (Buffer.byteLength(frame) > limit) throw Error('Python debug message exceeded its bound');
+          if (socket.writableLength > limit) throw Error('Python debug transport backlog exceeded its bound');
+          socket.write(frame);
+          if (socket.writableLength > limit) throw Error('Python debug transport backlog exceeded its bound');
+        };
         const sendTerminalInput = data => {
           for (let start = 0; start < data.length;) {
             if (socket.destroyed) throw Error('Python debug transport closed during terminal input');
