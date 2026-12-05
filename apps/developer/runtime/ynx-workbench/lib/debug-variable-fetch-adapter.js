@@ -1,6 +1,7 @@
 const installed = Symbol.for('ynx.debug-variable-fetch');
 const valueInstalled = Symbol.for('ynx.debug-variable-empty-value');
 const setInstalled = Symbol.for('ynx.debug-variable-ordered-set');
+const dialogInstalled = Symbol.for('ynx.debug-variable-edit-dialog');
 const pendingSets = new WeakMap(), sessionSets = new WeakMap();
 function fixVariableValue(prototype) {
   if (Object.hasOwn(prototype, valueInstalled)) return;
@@ -34,11 +35,11 @@ function fixVariableSet(prototype) {
     // behind an unresolved edit from an older snapshot.
     if (state.owner !== variable) {
       if (state.uncertain) return state.tail;
-      return Promise.reject(Error('An earlier edit is pending; refresh the debug variable before retrying.'));
+      return Promise.reject(Object.assign(Error('An earlier edit is pending; refresh the debug variable before retrying.'), { code: 'YNX_DEBUG_EDIT_PENDING' }));
     }
     const operation = state.tail.then(async () => {
       if (variable.session !== session || variable.parent !== parent || parent?.variablesReference !== reference || variable.name !== name)
-        throw Error('The original debug variable changed before its edit was sent.');
+        throw Object.assign(Error('The original debug variable changed before its edit was sent.'), { code: 'YNX_DEBUG_EDIT_CHANGED' });
       if (value === variable.value || !session) return;
       try { await original.call(variable, value); }
       catch (error) { state.uncertain = true; throw error; }
@@ -59,6 +60,36 @@ function fixVariableSet(prototype) {
     return operation;
   };
   Object.defineProperty(prototype, setInstalled, { value: true });
+}
+function fixVariableDialog(prototype, { SingleTextInputDialog, nls, formatMessage }) {
+  if (Object.hasOwn(prototype, dialogInstalled)) return;
+  if (typeof prototype.open !== 'function' || typeof SingleTextInputDialog !== 'function' || typeof nls?.localize !== 'function' || typeof nls?.localizeByDefault !== 'function' || typeof formatMessage !== 'function')
+    throw Error('Review the retained debug variable dialog contract.');
+  prototype.open = async function () {
+    if (!this.supportSetVariable || this.readOnly) return;
+    const input = new SingleTextInputDialog({
+      title: nls.localize('theia/debug/debugVariableInput', 'Set {0} Value', this.name),
+      initialValue: this.value,
+      placeholder: nls.localizeByDefault('Value'),
+      validate: async (value, mode) => {
+        if (!value) return false;
+        if (mode !== 'open') return true;
+        try { await this.setValue(value); return true; }
+        catch (error) {
+          if (error?.code === 'YNX_DEBUG_EDIT_PENDING') return nls.localize('ynx/debug/editPending', 'An earlier edit is still pending. Wait, then refresh the variable before retrying.');
+          if (error?.code === 'YNX_DEBUG_EDIT_CHANGED') return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
+          let detail = '';
+          if (error?.body?.error?.showUser && typeof error.body.error.format === 'string') {
+            try { detail = String(formatMessage(error.body.error.format, error.body.error.variables)).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 512); } catch { /* Keep the original outcome unknown. */ }
+          }
+          const message = nls.localize('ynx/debug/editUnknown', 'The edit could not be confirmed and may have been applied. Review the original debug session; it was not retried.');
+          return detail ? detail + ' ' + message : message;
+        }
+      },
+    });
+    await input.open();
+  };
+  Object.defineProperty(prototype, dialogInstalled, { value: true });
 }
 function uniqueVariableIds(items) {
   const seen = new Set();
@@ -98,5 +129,6 @@ function install() {
   fixNamedVariableFetch(ExpressionContainer.prototype);
   fixVariableValue(DebugVariable.prototype);
   fixVariableSet(DebugVariable.prototype);
+  fixVariableDialog(DebugVariable.prototype, { SingleTextInputDialog: require('@theia/core/lib/browser').SingleTextInputDialog, nls: require('@theia/core').nls, formatMessage: require('@theia/debug/lib/browser/debug-session').formatMessage });
 }
-module.exports = { fixNamedVariableFetch, fixVariableValue, fixVariableSet, install };
+module.exports = { fixNamedVariableFetch, fixVariableValue, fixVariableSet, fixVariableDialog, install };

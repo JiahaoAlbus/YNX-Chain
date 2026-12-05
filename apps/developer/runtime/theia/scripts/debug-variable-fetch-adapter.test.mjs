@@ -13,12 +13,13 @@ function loadSourceTree() {
   vm.runInNewContext(readFileSync(path, 'utf8'), { exports, require: id => id === '../tree' ? tree : localRequire(id) });
   return exports.SourceTree;
 }
-function loadExpressions() {
+function loadExpressions(overrides = {}) {
   const path = require.resolve('@theia/debug/lib/browser/console/debug-console-items'), localRequire = createRequire(path), exports = {};
   // Only browser rendering imports are stubbed; execute the installed upstream
   // DAP resolution and actual ExpressionContainer/DebugVariable/Scope classes.
   vm.runInNewContext(readFileSync(path, 'utf8'), { exports, require: id => {
-    if (id === '@theia/core') return { nls: { localizeByDefault: value => value } };
+    if (Object.hasOwn(overrides,id)) return overrides[id];
+    if (id === '@theia/core') return { nls: { localizeByDefault: value => value, localize: (_key,value,...args) => value.replace(/\{(\d+)\}/g,(_,index)=>args[index]) } };
     if (['@theia/core/lib/browser', '@theia/console/lib/browser/console-session', '../debug-session', '@theia/monaco-editor-core'].includes(id)) return {};
     return localRequire(id);
   } });
@@ -123,7 +124,7 @@ test('a successful setVariable response can replace the old display with an empt
 test('the production adapter install wires empty values and variable resolution together', async () => {
  const classes=loadExpressions(),module={exports:{}};
  const source=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');
- vm.runInNewContext(source,{module,require:id=>{assert.equal(id,'@theia/debug/lib/browser/console/debug-console-items');return classes;}});
+ vm.runInNewContext(source,{module,require:id=>id==='@theia/debug/lib/browser/console/debug-console-items'?classes:id==='@theia/core/lib/browser'?{SingleTextInputDialog:class{}}:id==='@theia/core'?{nls:{localize:(_key,value)=>value,localizeByDefault:value=>value}}:{formatMessage:value=>value}});
  module.exports.install();module.exports.install();
  const session={async sendRequest(command){return command==='variables'?{body:{variables:[{name:'text',value:'old',variablesReference:0}]}}:{body:{value:'',variablesReference:0}};},fireDidChange(){}};
  const parent=new classes.ExpressionContainer({id:'scope',session:()=>session,variablesReference:1,namedVariables:1});
@@ -132,7 +133,7 @@ test('the production adapter install wires empty values and variable resolution 
 });
 test('edits to the same debug variable are dispatched in user order', async () => {
  const classes=loadExpressions(),{ExpressionContainer,DebugVariable}=classes,module={exports:{}};
- const source=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');vm.runInNewContext(source,{module,require:()=>classes});module.exports.install();module.exports.install();
+ const source=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');vm.runInNewContext(source,{module,require:id=>id==='@theia/debug/lib/browser/console/debug-console-items'?classes:id==='@theia/core/lib/browser'?{SingleTextInputDialog:class{}}:id==='@theia/core'?{nls:{localize:(_key,value)=>value,localizeByDefault:value=>value}}:{formatMessage:value=>value}});module.exports.install();module.exports.install();
  let release;const requests=[],session={capabilities:{supportsSetVariable:true},async sendRequest(command,args){requests.push(args.value);if(args.value==='first')await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
  const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
  const first=variable.setValue('first'),second=variable.setValue('second');
@@ -175,4 +176,31 @@ test('a pending edit does not block the same variable name in another parent',as
  const session={async sendRequest(_command,args){requests.push(args.variablesReference);if(args.variablesReference===3)await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
  const variable=reference=>new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},new ExpressionContainer({id:'scope',session:()=>session,variablesReference:reference}));
  const first=variable(3).setValue('first');try{await new Promise(resolve=>setImmediate(resolve));await variable(4).setValue('other');assert.deepEqual(requests,[3,4]);release();await first;}finally{release?.();await Promise.allSettled([first]);}
+});
+test('the variable dialog shows a pending original edit instead of accepting another',async()=>{
+ const source=readFileSync(require.resolve('@theia/core/lib/browser/dialogs'),'utf8'),start=source.indexOf('    isValid(value, mode) {',source.indexOf('let SingleTextInputDialog =')),end=source.indexOf('\n    onAfterAttach',start);
+ const isValid=vm.runInNewContext('({'+source.slice(start,end)+'})').isValid;let rendered;
+ class Dialog {constructor(props){this.props=props;} async open(){assert.equal(await isValid.call(this,'second','preview'),true);rendered=await isValid.call(this,'second','open');}}
+ const classes=loadExpressions({'@theia/core/lib/browser':{SingleTextInputDialog:Dialog}}),{ExpressionContainer,DebugVariable}=classes,module={exports:{}};
+ const adapterSource=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8'),nls={localize:(_key,value,...args)=>value.replace(/\{(\d+)\}/g,(_,index)=>args[index]),localizeByDefault:value=>value};
+ vm.runInNewContext(adapterSource,{module,require:id=>id==='@theia/debug/lib/browser/console/debug-console-items'?classes:id==='@theia/core/lib/browser'?{SingleTextInputDialog:Dialog}:id==='@theia/core'?{nls}:{formatMessage:value=>value}});module.exports.install();let release;const requests=[];
+ const session={capabilities:{supportsSetVariable:true},async sendRequest(_command,args){requests.push(args.value);await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const variable=()=>new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}));
+ const first=variable().setValue('first');try{await new Promise(resolve=>setImmediate(resolve));await variable().open();assert.equal(typeof rendered,'string');assert.match(rendered,/pending/i);assert.deepEqual(requests,['first']);}finally{release?.();await Promise.allSettled([first]);}
+});
+test('the edit dialog preserves an unknown adapter outcome and never retries it automatically',async()=>{
+ let props,requests=0;class Dialog{constructor(value){props=value;}async open(){}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:(format,variables)=>format.replace('{reason}',variables.reason)});
+ const session={capabilities:{supportsSetVariable:true},async sendRequest(){requests++;const error=Error('lost');error.body={error:{showUser:true,format:'Adapter: {reason}',variables:{reason:'response lost'}}};throw error;},fireDidChange(){assert.fail('unknown edit cannot update display');}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ await variable.open();assert.equal(await props.validate('new','preview'),true);assert.equal(requests,0);const first=await props.validate('new','open');assert.match(first,/Adapter: response lost/);assert.match(first,/may have been applied/);assert.equal(requests,1);
+ const second=await props.validate('different','open');assert.match(second,/may have been applied/);assert.equal(requests,1);assert.equal(variable.value,'old');
+});
+test('the edit dialog keeps normal successful edits and does not open for read-only variables',async()=>{
+ let props,opens=0,requests=0;class Dialog{constructor(value){props=value;}async open(){opens++;}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={capabilities:{supportsSetVariable:true},async sendRequest(_command,args){requests++;return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ await variable.open();assert.equal(await props.validate('','preview'),false);assert.equal(await props.validate('new','preview'),true);assert.equal(requests,0);assert.equal(await props.validate('new','open'),true);assert.equal(variable.value,'new');assert.equal(requests,1);
+ const readonly=new DebugVariable(()=>session,{name:'readonly',value:'old',variablesReference:0,presentationHint:{attributes:['readOnly']}},parent);await readonly.open();assert.equal(opens,1);
 });
