@@ -304,6 +304,9 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 	if view.State == "ISSUED" && (!nativePayHTTPHash(view.TermsNativeHash) || !nativePayHTTPHash(view.TermsABCIHash) || view.Invoice == nil) {
 		return errors.New("issued invoice lacks original proof-gated projection")
 	}
+	if view.Invoice == nil && (view.TermsNativeHash != "" || view.TermsABCIHash != "" || (view.Phase != "awaiting_merchant_approval" && view.Phase != "signed_not_submitted")) {
+		return errors.New("private invoice original operation projection missing")
+	}
 	if view.Invoice != nil {
 		original := map[string]string{
 			"genesis": request.Genesis, "nativeChainId": request.NativeChainID,

@@ -71,6 +71,11 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 	if err != nil || view.State != "PREPARED" || view.Terms.InvoiceID != f.terms.InvoiceID || view.OriginalOperation != view.IntentID || f.writes != 0 {
 		t.Fatal("normal product intent did not stop at original merchant approval", err, view)
 	}
+	unsignedRecovery := view
+	unsignedRecovery.Phase = "signed_not_submitted"
+	if err := validateNativeIntentReply(request, unsignedRecovery); err != nil {
+		t.Fatalf("original signed but undispatched recovery was rejected: %v", err)
+	}
 	if _, err = client.MerchantTermsReview(ctx, view.IntentID); err == nil {
 		t.Fatal("Cloud caller impersonated merchant reviewer")
 	}
@@ -109,6 +114,20 @@ func TestNativeInvoiceIntentPrivateHTTPMerchantMemberUnknownAndColdLookup(t *tes
 	restored, err := client.LookupInvoiceIntent(ctx, request)
 	if err != nil || restored.IntentID != view.IntentID || restored.TermsNativeHash == "" || restored.State != "PREPARED" || restored.Invoice["paidAtoms"] != "0" {
 		t.Fatal("cold normal bill lookup lost original hash or invented payment", err, restored)
+	}
+	missingProjection := restored
+	missingProjection.Invoice = nil
+	if err := validateNativeIntentReply(request, missingProjection); err == nil {
+		t.Fatal("accepted original operation hashes without their invoice projection")
+	}
+	for _, changed := range []NativeInvoiceIntentView{
+		func() NativeInvoiceIntentView { v := view; v.TermsNativeHash = restored.TermsNativeHash; return v }(),
+		func() NativeInvoiceIntentView { v := view; v.TermsABCIHash = restored.TermsABCIHash; return v }(),
+		func() NativeInvoiceIntentView { v := view; v.Phase = "unknown"; return v }(),
+	} {
+		if err := validateNativeIntentReply(request, changed); err == nil {
+			t.Fatal("accepted incomplete original operation as a new unsigned invoice")
+		}
 	}
 	for _, field := range []string{"genesis", "nativeChainId", "merchant", "invoiceId", "sessionId", "sourceOrder", "assetId", "unitVersion", "principalAtoms", "feeRule", "maxFeeAtoms", "expiresAtHeight", "termsNativeHash", "termsHash", "paidAtoms", "refundedAtoms", "netPaidAtoms", "status", "refundStatus"} {
 		other := restored
