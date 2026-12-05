@@ -391,6 +391,9 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(CommandContribution).toDynamicValue(context => ({
     registerCommands(registry) {
       taskRestoration.registerCommands(registry);
+      registry.registerCommand({ id: 'ynx.workbench.inspectSearchReleases', category: 'YNX', label: 'Check Search Replacement Release Status' }, {
+        execute: () => searchReplace.reportSearchModelReleases(context.container.get(MessageService)),
+      });
       registry.registerCommand({ id: 'ynx.workbench.selectGoToolchain' }, {
         execute: (...args) => selectNativeGoToolchain(window, ...args),
       });

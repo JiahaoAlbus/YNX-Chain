@@ -416,3 +416,74 @@ test('a swallowed clean model disposal failure stays unconfirmed after a saved r
  assert.equal(f.documents.get('a').dirty,false);assert.equal(disposals,1);assert.match(f.errors[0],/release.*unconfirmed/i);
  assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);assert.equal(disposals,1);
 });
+
+test('user can confirm an original clean reference was released without dispatching it again', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let releases=0;const notices=[],acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri),original=ref.dispose;ref.dispose=()=>{releases++;original();throw Error('reply lost');};return ref;};
+ f.widget.ynxSearchMessages.error=(message,...actions)=>{notices.push([message,...actions]);return 'Check release status';};
+ f.widget.ynxSearchMessages.info=message=>notices.push([message]);
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(releases,1);assert.ok(notices[0].includes('Check release status'));assert.match(notices.at(-1)[0],/release.*confirmed/i);
+ assert.doesNotThrow(()=>isolated.exports.assertNoPendingSearchReplacements());assert.equal(releases,1);
+});
+
+test('status inspection retains an original model whose disposal failed', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let disposals=0;const notices=[];f.documents.get('a').dispose=()=>{disposals++;throw Error('original disposal failed');};
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchMessages.error=()=> 'Check release status';f.widget.ynxSearchMessages.warn=message=>notices.push(message);
+ const previous=console.error;console.error=()=>{};
+ try {const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await new Promise(resolve=>setImmediate(resolve));} finally {console.error=previous;}
+ assert.equal(disposals,1);assert.match(notices[0],/remain unconfirmed/i);assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+ assert.equal(disposals,1);
+});
+
+test('status inspection respects other live references and refuses newly dirty content', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']),other=await f.collection.acquire('a');let releases=0,choose;const notices=[];
+ const acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri),original=ref.dispose;ref.dispose=()=>{releases++;original();throw Error('reply lost');};return ref;};
+ f.widget.ynxSearchMessages.error=()=>new Promise(resolve=>{choose=resolve;});f.widget.ynxSearchMessages.warn=message=>notices.push(message);f.widget.ynxSearchMessages.info=message=>notices.push(message);
+ try {
+  const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+  f.documents.get('a').dirty=true;choose('Check release status');await new Promise(resolve=>setImmediate(resolve));
+  assert.match(notices.at(-1),/unconfirmed|unsaved/i);assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+  f.documents.get('a').dirty=false;await isolated.exports.reportSearchModelReleases(f.widget.ynxSearchMessages);
+  assert.match(notices.at(-1),/release.*confirmed/i);assert.doesNotThrow(()=>isolated.exports.assertNoPendingSearchReplacements());assert.equal(releases,1);
+  assert.equal(f.collection.get('a'),other.object);
+ } finally {other.dispose();}
+});
+
+test('status inspection never infers release when the original reference remains', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let releases=0;const notices=[],acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri);ref.dispose=()=>{releases++;throw Error('release did not acknowledge');};return ref;};
+ f.widget.ynxSearchMessages.error=()=> 'Check release status';f.widget.ynxSearchMessages.warn=message=>notices.push(message);
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(releases,1);assert.match(notices[0],/unconfirmed/i);assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unconfirmed/i);assert.equal(releases,1);
+});
+
+test('status inspection preserves unknown when the original reference identity was not captured', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let releases=0;const notices=[],acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const original=await acquire(uri);return{object:original.object,dispose(){releases++;original.dispose();throw Error('wrapper reply lost');}};};
+ f.widget.ynxSearchMessages.error=()=> 'Check release status';f.widget.ynxSearchMessages.warn=message=>notices.push(message);
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(releases,1);assert.match(notices[0],/unconfirmed/i);assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unconfirmed/i);assert.equal(releases,1);
+});
+
+test('a later clean transition can be inspected after its original release reply is lost', async () => {
+ const isolated={exports:{}};vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/search-replace-transaction.js',import.meta.url),'utf8'),{module:isolated,require,AggregateError});
+ const f=fixture(['a']);let releases=0;const acquire=f.widget.ynxSearchWorkspace.textModelService.createModelReference;
+ f.widget.ynxSearchWorkspace.textModelService._models=f.collection;f.widget.ynxSearchWorkspace.saveAll=async()=>{};
+ f.widget.ynxSearchWorkspace.textModelService.createModelReference=async uri=>{const ref=await acquire(uri),original=ref.dispose;ref.dispose=()=>{releases++;original();throw Error('reply lost');};return ref;};
+ const pending=isolated.exports.replaceBatch(f.widget,undefined,f.deps);await f.gate.started;f.gate.release();await pending;
+ assert.throws(()=>isolated.exports.assertNoPendingSearchReplacements(),/unsaved|unconfirmed/i);
+ f.documents.get('a').setDirty(false);assert.equal(releases,1);
+ const result=isolated.exports.inspectSearchModelReleases();assert.equal(result.resolved,1);assert.equal(result.unresolved,0);
+ assert.doesNotThrow(()=>isolated.exports.assertNoPendingSearchReplacements());assert.equal(releases,1);
+});

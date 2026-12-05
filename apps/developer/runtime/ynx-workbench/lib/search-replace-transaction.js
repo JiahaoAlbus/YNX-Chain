@@ -2,6 +2,32 @@
 // extension edits. Saving remains a separate operation; a save error must not
 // discard the search results or pretend that all files reached disk.
 const activeReplacements = new Set(), retainedModels = new Map();
+function captureReleaseWitness(document, reference, modelKey, modelService) {
+  try {
+    const models = modelService?._models;
+    if (!models || typeof models.get !== 'function' || typeof models.toKey !== 'function' || models.get(modelKey) !== document) return;
+    const key = models.toKey(modelKey), references = models.references?.get(key);
+    if (!Array.isArray(references?.disposables) || !references.disposables.includes(reference)) return;
+    return { models, key, references, reference };
+  } catch { return; }
+}
+function inspectSearchModelReleases() {
+  let resolved = 0, unresolved = 0;
+  for (const record of [...retainedModels.values()]) {
+    try {
+      const witness = record.witness, refs = witness?.references;
+      if (!record.releaseDispatched || !record.releaseError || record.additionalReleaseErrors?.length || record.additionalPending ||
+          record.document.dirty !== false || !witness || record.modelService?._models !== witness.models ||
+          !Array.isArray(refs?.disposables) || refs.disposables.includes(witness.reference)) { unresolved++; continue; }
+      const current = witness.models.get(record.modelKey), currentRefs = witness.models.references.get(witness.key);
+      const otherReferences = current === record.document && currentRefs === refs && refs.disposables.length > 0 && !refs.disposed;
+      const modelRetired = current !== record.document && currentRefs !== refs && refs.disposables.length === 0 && refs.disposed;
+      if (!otherReferences && !modelRetired) { unresolved++; continue; }
+      record.listener?.dispose(); retainedModels.delete(record.document); resolved++;
+    } catch { unresolved++; }
+  }
+  return { resolved, unresolved };
+}
 function releaseModelReference(document, reference, modelKey, modelService) {
   reference.dispose();
   // The retained Theia ReferenceCollection logs exceptions from its final
@@ -19,6 +45,7 @@ function releaseCleanModel(record) {
   // A throwing disposal may already have released the reference. Keep its
   // outcome unknown instead of dispatching that same release a second time.
   record.releaseDispatched = true;
+  record.witness = captureReleaseWitness(record.document, record.reference, record.modelKey, record.modelService);
   try {
     releaseModelReference(record.document, record.reference, record.modelKey, record.modelService);
   } catch (error) { record.releaseError = error; return; }
@@ -199,7 +226,7 @@ async function replaceBatch(widget, node, dependencies) {
   widget.ynxReplacing = true;
   const operation = {}; activeReplacements.add(operation);
   const replacement = widget._replaceTerm, query = widget.searchTerm;
-  const references = [], retained = []; let dispatched = false, failed = false, failure;
+  const references = [], retained = [], releaseRecords = []; let dispatched = false, failed = false, failure;
   try {
     const options = JSON.stringify(widget.searchOptions ?? null), searchOptions = JSON.parse(options);
     const snapshots = rows.map(searchRowSnapshot);
@@ -278,23 +305,28 @@ async function replaceBatch(widget, node, dependencies) {
     try {
       for (const { ref, resource, modelKey } of references.reverse()) {
         if (dispatched && ref.object.dirty !== false) { const record = retainDirtyModel(ref, resource, modelKey, widget.ynxSearchWorkspace.textModelService); if (record) retained.push(record); }
-        else try { releaseModelReference(ref.object, ref, modelKey, widget.ynxSearchWorkspace.textModelService); }
-        catch (error) {
-          // Even a clean model may still be retained if disposal threw after
-          // dispatch. Preserve that unknown outcome and never release twice.
-          const previous = retainedModels.get(ref.object);
-          if (previous) (previous.additionalReleaseErrors ||= []).push(error);
-          else retainedModels.set(ref.object, { document: ref.object, reference: ref, resource, modelKey,
-            modelService: widget.ynxSearchWorkspace.textModelService, releaseDispatched: true, releaseError: error });
-          const message = 'Search model release is unconfirmed. Check the saved files before closing.';
-          failure = failed ? new AggregateError([failure, error], message, { cause: failure }) : new Error(message, { cause: error });
-          failed = true;
+        else {
+          const witness = captureReleaseWitness(ref.object, ref, modelKey, widget.ynxSearchWorkspace.textModelService);
+          try { releaseModelReference(ref.object, ref, modelKey, widget.ynxSearchWorkspace.textModelService); }
+          catch (error) {
+            // Even a clean model may still be retained if disposal threw after
+            // dispatch. Preserve that unknown outcome and never release twice.
+            const previous = retainedModels.get(ref.object);
+            if (previous) (previous.additionalReleaseErrors ||= []).push(error);
+            else retainedModels.set(ref.object, { document: ref.object, reference: ref, resource, modelKey,
+              modelService: widget.ynxSearchWorkspace.textModelService, releaseDispatched: true, releaseError: error, witness });
+            releaseRecords.push(retainedModels.get(ref.object));
+            const message = 'Search model release is unconfirmed. Check the saved files before closing.';
+            failure = failed ? new AggregateError([failure, error], message, { cause: failure }) : new Error(message, { cause: error });
+            failed = true;
+          }
         }
       }
     } finally { activeReplacements.delete(operation); widget.ynxReplacing = false; }
   }
   if (failed) {
     const action = 'Review unsaved files';
+    const inspect = 'Check release status';
     const review = () => reviewRetainedModels(retained, dependencies).catch(error => {
       // Keep the original models and let the user explicitly retry opening or
       // backing them up. Never dispatch the replacement a second time.
@@ -303,11 +335,20 @@ async function replaceBatch(widget, node, dependencies) {
         .then(choice => choice === action ? review() : undefined).catch(() => {}); } catch {}
     });
     try {
-      Promise.resolve(widget.ynxSearchMessages.error(failure?.message || 'The workspace replacement could not be completed.', ...(retained.length && dependencies.open ? [action] : [])))
-        .then(choice => choice === action && retained.length && dependencies.open ? review() : undefined)
+      Promise.resolve(widget.ynxSearchMessages.error(failure?.message || 'The workspace replacement could not be completed.', ...(retained.length && dependencies.open ? [action] : []), ...(releaseRecords.length ? [inspect] : [])))
+        .then(choice => {
+          if (choice === action && retained.length && dependencies.open) return review();
+          if (choice === inspect && releaseRecords.length) return reportSearchModelReleases(widget.ynxSearchMessages);
+        })
         .catch(error => { try { Promise.resolve(widget.ynxSearchMessages.error(error?.message || 'Could not review the original unsaved files. Search results and edits were retained.')).catch(() => {}); } catch {} });
     } catch {}
   }
+}
+function reportSearchModelReleases(messages) {
+  const result = inspectSearchModelReleases();
+  const text = result.unresolved ? 'Some search model releases remain unconfirmed or have unsaved edits. Check the original files before closing.' :
+    result.resolved ? 'Search model release confirmed. No release was repeated.' : 'No unconfirmed search model releases remain.';
+  try { return Promise.resolve((result.unresolved ? messages.warn : messages.info)?.call(messages, text)).catch(() => {}); } catch { return Promise.resolve(); }
 }
 function install() {
   const { inject } = require('@theia/core/shared/inversify');
@@ -362,4 +403,4 @@ function install() {
   Widget.prototype.doOpen = function (...args) { return openSearchResult(this, originalDoOpen, args); };
   Object.defineProperty(Widget.prototype, marker, { value: true });
 }
-module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, buildRegexReplacement, resolveMultilineMatch, createReplacementPreview, openSearchResult, replaceBatch, assertNoPendingSearchReplacements, install };
+module.exports = { collectMatches, expectedMatch, findEditorMatches, matchesCurrentSearch, buildRegexReplacement, resolveMultilineMatch, createReplacementPreview, openSearchResult, replaceBatch, assertNoPendingSearchReplacements, inspectSearchModelReleases, reportSearchModelReleases, install };
