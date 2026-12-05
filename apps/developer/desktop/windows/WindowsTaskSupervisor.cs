@@ -247,7 +247,7 @@ internal sealed class WindowsTaskSupervisor
         lock (gate)
         {
             if (operation == null && cursor >= 0 && journal.ActiveRequest() == request) return ColdSnapshot(request, cursor, false, null, true);
-            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request));
+            if (operation == null && cursor >= 0 && journal.UnreviewedExit(request) is uint oldCode) return ColdSnapshot(request, cursor, true, oldCode, journal.RetirementPending(request) || journal.ControlUncertain(request));
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
             if (state.Request != request || cursor < 0 || cursor > state.Output.Next) throw new IOException("Original task identity or output cursor changed.");
             var bytes = state.Output.Read(cursor);
@@ -270,18 +270,26 @@ internal sealed class WindowsTaskSupervisor
     public (string? Active, IReadOnlyDictionary<string, uint> Unreviewed) Discover()
     { lock (gate) return (journal.ActiveRequest(), journal.Unreviewed()); }
     public void RecordFailure(string request, string message) { lock (gate) journal.RecordFailure(request, message); }
+    public void MarkControlUncertain(string request)
+    {
+        lock (gate) {
+            if (operation?.Request == request) operation.Unknown = true;
+            journal.MarkControlUncertain(request);
+            journal.RecordFailure(request, "The original task accepted a control but its reply could not be delivered.");
+        }
+    }
     public void Acknowledge(string request)
     {
         lock (gate)
         {
             if (operation == null && journal.UnreviewedExit(request) != null) {
-                if (journal.RetirementPending(request)) throw new IOException("Original task retirement remains unresolved.");
+                if (journal.RetirementPending(request) || journal.ControlUncertain(request)) throw new IOException("Original task retirement remains unresolved.");
                 var transcript = journal.ReadTranscript(request);
                 if (transcript != null && (!transcript.Complete || !transcript.Sealed)) throw new IOException("Original task output completion remains unresolved.");
                 journal.Acknowledge(request); return;
             }
             var state = operation ?? throw new IOException("Original task owner is unavailable.");
-            if (state.Request != request || !state.Ended || state.Unknown || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
+            if (state.Request != request || !state.Ended || state.Unknown || journal.ControlUncertain(request) || journal.ActiveRequest() != null) throw new IOException("Original task completion is not proven.");
             try {
                 // Commit intent before touching the worker. If this owner
                 // crashes or cleanup fails, cold recovery must retain UNKNOWN.

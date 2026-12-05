@@ -29,6 +29,32 @@ internal static class WindowsTaskControlRaceTests
             if (!recovered.Unknown || !recovered.OutputUnavailable || recovered.FirstFailure != "Fixture control write failed." || Encoding.UTF8.GetString(recovered.Output.SelectMany(chunk => chunk.Bytes).ToArray()) != "READY") throw new IOException("Cold inspection lost the original failure or retained output.");
         } finally { worker?.Dispose(); }
       }
+      foreach (var finishBeforeReply in new[] { false, true }) foreach (var failFlush in new[] { false, true }) {
+        var journal = new FixtureJournal(); var request = Guid.NewGuid().ToString("D"); FaultWorker? worker = null;
+        var owner = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => worker = FaultWorker.Start(node, false), allowNewTasks: true);
+        try {
+          owner.Prepare(request);
+          var start = JsonSerializer.Serialize(new { op = "start", request, command = node, cwd = Environment.CurrentDirectory, args = Array.Empty<string>(), env = new Dictionary<string,string>(), cols = 80, rows = 24 });
+          await owner.StartAsync(request, start); var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+          while (owner.Inspect(request, 0).Next == 0) { if (DateTime.UtcNow > deadline) throw new IOException("Reply-loss fixture did not become ready."); await Task.Delay(10); }
+          worker!.ReleaseControl.TrySetResult(true);
+          var server = new WindowsTaskSupervisorServer(null!, owner);
+          var method = typeof(WindowsTaskSupervisorServer).GetMethod("DispatchAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+          using var stream = new FailedReplyStream(async () => {
+            if (!finishBeforeReply) return;
+            await worker.EmitExitAsync();
+            while (!owner.Inspect(request, 0).Ended) { if (DateTime.UtcNow > deadline) throw new IOException("Fixture did not finish before response loss."); await Task.Delay(10); }
+          }, failFlush);
+          var frame = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { op = "input", request, data = "original" }));
+          try { await (Task)method.Invoke(server, new object[] { stream, frame, CancellationToken.None })!; throw new Exception("Failed response was accepted."); } catch (IOException) { }
+          if (!finishBeforeReply) await worker.EmitExitAsync();
+          while (true) { var state = owner.Inspect(request, 0); if (state.Ended || state.Draining) break; if (DateTime.UtcNow > deadline) throw new IOException("Original exit was not observed."); await Task.Delay(10); }
+          if (!owner.Inspect(request, 0).Unknown) throw new IOException("A lost accepted-control reply became known.");
+          var cold = new WindowsTaskSupervisor(journal, Environment.CurrentDirectory, () => throw new IOException("Must not restart the worker."));
+          if (!cold.Inspect(request, 0).Unknown) throw new IOException("Cold recovery lost the uncertain control reply.");
+          try { cold.Acknowledge(request); throw new Exception("Uncertain control was acknowledged."); } catch (IOException) { }
+        } finally { worker?.Dispose(); }
+      }
       var missingJournal = new FixtureJournal(); var missingRequest = Guid.NewGuid().ToString("D"); FaultWorker? missingWorker = null;
       var missingOwner = WindowsTaskSupervisor.WithWorker(missingJournal, Environment.CurrentDirectory, _ => missingWorker = FaultWorker.Start(node), allowNewTasks: true);
       try {
@@ -245,6 +271,13 @@ internal static class WindowsTaskControlRaceTests
         public Task WaitForExitAsync() => process.WaitForExitAsync();
         public void VerifyTarget(int pid) { if (pid != process.Id) throw new IOException("Fixture target changed."); }
         public void Dispose() { if (!process.HasExited) process.Kill(); process.WaitForExit(); input.Dispose(); process.Dispose(); }
+    }
+    sealed class FailedReplyStream : MemoryStream
+    {
+        readonly Func<Task> before; readonly bool failFlush;
+        internal FailedReplyStream(Func<Task> before, bool failFlush) { this.before = before; this.failFlush = failFlush; }
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) { if (!failFlush) { await before(); throw new IOException("Fixture reply was lost."); } await base.WriteAsync(buffer, cancellationToken); }
+        public override async Task FlushAsync(CancellationToken cancellationToken) { if (failFlush) { await before(); throw new IOException("Fixture reply flush was lost."); } await base.FlushAsync(cancellationToken); }
     }
     sealed class FaultWriter : StreamWriter
     {

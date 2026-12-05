@@ -44,6 +44,22 @@ if (args.Length == 1 && args[0] == "--portable-journal-failure") {
     AddFailureFixture("binding", ""); AddFailureFixture("prepare", task); AddFailureFixture("failure", task, "original failure");
     var decoded = WindowsTaskJournal.Decode(Encoding.UTF8.GetBytes(string.Join("\n", portableRecords) + "\n"), projectId, fixtureWorkspace);
     Check(decoded.Active == task && decoded.Failures[task] == "original failure", "Original failure was not recovered from the journal.");
+    foreach (var markerAfterExit in new[] { false, true }) {
+        var receiptRecords = new List<string>(); var receiptPrevious = new string('0', 64);
+        void AddReceipt(string kind, string id, int? pid = null, uint? code = null) {
+            var line = JsonSerializer.Serialize(new WindowsTaskJournal.Record(1, projectId, fixtureWorkspace, id, kind, pid, code, receiptPrevious));
+            receiptRecords.Add(line); receiptPrevious = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(line))).ToLowerInvariant();
+        }
+        byte[] ReceiptBytes() => Encoding.UTF8.GetBytes(string.Join("\n", receiptRecords) + "\n");
+        AddReceipt("binding", ""); AddReceipt("prepare", task); AddReceipt("claim", task, 42); AddReceipt("target", task, 43);
+        if (!markerAfterExit) AddReceipt("control-uncertain", task);
+        AddReceipt("finish", task, code: 0);
+        if (markerAfterExit) AddReceipt("control-uncertain", task);
+        var state = WindowsTaskJournal.Decode(ReceiptBytes(), projectId, fixtureWorkspace);
+        Check(state.UncertainControls.Contains(task) && state.Unreviewed.ContainsKey(task), "Original uncertain control was not retained in the journal.");
+        AddReceipt("ack", task);
+        try { WindowsTaskJournal.Decode(ReceiptBytes(), projectId, fixtureWorkspace); throw new Exception("Uncertain control was acknowledged."); } catch (IOException) { }
+    }
     var journal = new FixtureJournal(); journal.Prepare(task); journal.RecordFailure(task, "original failure"); journal.RecordFailure(task, "later failure");
     var supervisor = WindowsTaskSupervisor.WithWorker(journal, Environment.CurrentDirectory, _ => throw new Exception("No worker may start."), false);
     var snapshot = supervisor.Inspect(task, 0);
@@ -798,6 +814,7 @@ else Console.WriteLine("Real PTY supervisor test not supplied; pipe and journal 
 
 sealed class FixtureJournal : IWindowsTaskJournal
 {
+    readonly HashSet<string> uncertainControls = new();
     string? active; readonly Dictionary<string, uint> unreviewed = new(); readonly HashSet<string> retiring = new(); readonly Dictionary<string, string> sealedTranscripts = new(); readonly Dictionary<string, MemoryStream> transcripts = new(); public int Starts, Targets, Finishes; public string? FirstFailure;
     public bool DenyAccess;
     public string? ActiveRequest() => DenyAccess ? throw new UnauthorizedAccessException("Fixture journal denied access.") : active;
@@ -813,7 +830,9 @@ sealed class FixtureJournal : IWindowsTaskJournal
     public IReadOnlyDictionary<string, uint> Unreviewed() => new Dictionary<string, uint>(unreviewed);
     public void BeginRetirement(string request) { if (!unreviewed.ContainsKey(request) || !retiring.Add(request)) throw new IOException(); }
     public bool RetirementPending(string request) => retiring.Contains(request);
-    public void Acknowledge(string request) { if (!unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
+    public void MarkControlUncertain(string request) { if (active != request && !unreviewed.ContainsKey(request)) throw new IOException(); uncertainControls.Add(request); }
+    public bool ControlUncertain(string request) => uncertainControls.Contains(request);
+    public void Acknowledge(string request) { if (uncertainControls.Contains(request) || !unreviewed.Remove(request)) throw new IOException(); retiring.Remove(request); }
     public void RecordFailure(string request, string message) { if (active == request && FirstFailure == null) FirstFailure = message; }
     string? IWindowsTaskJournal.FirstFailure(string request) => FirstFailure;
     public void AbandonPrepared(string request) { if (active != request) throw new IOException(); active = null; }

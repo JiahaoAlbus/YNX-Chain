@@ -42,7 +42,7 @@ internal sealed class WindowsTaskSupervisorServer
     }
     async Task DispatchAsync(Stream stream, byte[] bytes, CancellationToken cancellationToken)
     {
-        object response;
+        object response; string? acceptedControlRequest = null;
         try
         {
             using var document = JsonDocument.Parse(bytes); var frame = document.RootElement;
@@ -52,7 +52,7 @@ internal sealed class WindowsTaskSupervisorServer
             else if (op == "abandon-prepared") { owner.AbandonPrepared(request); response = new { op = "prepared-abandoned", request }; }
             else if (op == "failure") { var message = frame.GetProperty("message").GetString() ?? ""; if (message.Length > 2048) throw new ArgumentException("Failure exceeds its limit."); owner.RecordFailure(request, message); response = new { op = "failure-recorded", request }; }
             else if (op == "start") { await owner.StartAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); response = new { op = "admitted", request }; }
-            else if (op == "input" || op == "resize" || op == "cancel") { await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); response = new { op = "control-accepted", request }; }
+            else if (op == "input" || op == "resize" || op == "cancel") { await owner.ControlAsync(request, Encoding.UTF8.GetString(bytes)).ConfigureAwait(false); acceptedControlRequest = request; response = new { op = "control-accepted", request }; }
             else if (op == "inspect")
             {
                 if (!frame.GetProperty("cursor").TryGetInt64(out var cursor)) throw new ArgumentException("Invalid output cursor.");
@@ -66,6 +66,12 @@ internal sealed class WindowsTaskSupervisorServer
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException or IOException or UnauthorizedAccessException or KeyNotFoundException)
         { response = new { op = "error", message = "Original task control was not accepted; the original record was retained." }; }
         var output = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response) + "\n");
-        await stream.WriteAsync(output, cancellationToken).ConfigureAwait(false); await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        try { await stream.WriteAsync(output, cancellationToken).ConfigureAwait(false); await stream.FlushAsync(cancellationToken).ConfigureAwait(false); }
+        catch {
+            // A successful control followed by a failed response is not a
+            // delivered receipt. Persist this before accepting a new session.
+            if (acceptedControlRequest != null) { try { owner.MarkControlUncertain(acceptedControlRequest); } catch { } }
+            throw;
+        }
     }
 }
