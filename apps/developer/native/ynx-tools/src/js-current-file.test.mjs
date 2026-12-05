@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 const require=createRequire(import.meta.url);
 const {createJsCurrentFile}=require('./js-current-file.cjs');
 async function fixture(fn){
@@ -24,6 +25,39 @@ test('current-file Run and Debug hand literal file/cwd to official extension wit
  for(const [folder,configuration,options] of f.calls){assert.equal(folder,f.folder);assert.equal(configuration.type,'pwa-node');assert.equal(configuration.program,f.document.uri.fsPath);assert.equal(configuration.cwd,f.root);assert.equal(configuration.console,'integratedTerminal');assert.equal(configuration.runtimeExecutable,undefined);assert.equal(configuration.noDebug,options.noDebug);}
  assert.equal(f.calls[0][1].noDebug,true);assert.equal(f.calls[1][1].noDebug,false);
  const {readdir}=await import('node:fs/promises');assert.deepEqual(await readdir(f.root),['hello.js']);
+}));
+test('saved editor changes reach a real Node process through the current-file runner',()=>fixture(async f=>{
+ let output='',saves=0;f.document.version=1;f.document.isDirty=true;f.document.save=async()=>{saves++;await writeFile(f.document.uri.fsPath,'console.log("saved editor content");\n');f.document.version++;f.document.isDirty=false;return true;};
+ f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
+ assert.equal(await f.run(true),true);assert.equal(saves,1);assert.equal(output.trim(),'saved editor content');
+}));
+for(const receipt of [undefined,null,{},'saved',1])test(`an unconfirmed JavaScript save receipt cannot launch or be repeated: ${String(receipt)}`,()=>fixture(async f=>{
+ let saves=0,launches=0;f.document.save=async()=>{saves++;return receipt;};f.vscode.debug.startDebugging=async()=>{launches++;return true;};
+ await assert.rejects(f.run(),/save.*unconfirmed/i);await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(launches,0);
+}));
+for(const mode of ['throw','reject'])test(`an original JavaScript save ${mode} after dispatch is not replayed`,()=>fixture(async f=>{
+ const failure=Error('save result lost');let saves=0;f.document.save=()=>{saves++;if(mode==='throw')throw failure;return Promise.reject(failure);};
+ await assert.rejects(f.run(),error=>error===failure);await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+}));
+test('a late original save receipt permits an explicit later run without resuming the retired one',()=>fixture(async f=>{
+ let release,entered,saves=0;const ready=new Promise(resolve=>{entered=resolve;}),pendingReceipt=new Promise(resolve=>{release=resolve;});
+ f.document.save=()=>{saves++;entered();return pendingReceipt;};const pending=f.run().then(value=>({value}),error=>({error}));await ready;f.context.subscriptions.forEach(item=>item.dispose());
+ const first=await pending;assert.match(first.error?.message||'',/retired/i);const next=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});await assert.rejects(next(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+ release(true);await new Promise(resolve=>setImmediate(resolve));f.document.save=async()=>{saves++;return true;};assert.equal(await next(),true);assert.equal(saves,2);assert.equal(f.calls.length,1);
+}));
+test('a late malformed save receipt remains unconfirmed across replacement runners',()=>fixture(async f=>{
+ let release,entered,saves=0;const ready=new Promise(resolve=>{entered=resolve;}),pendingReceipt=new Promise(resolve=>{release=resolve;});
+ f.document.save=()=>{saves++;entered();return pendingReceipt;};const pending=f.run().then(value=>({value}),error=>({error}));await ready;f.context.subscriptions.forEach(item=>item.dispose());await pending;
+ const next=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});release({});await new Promise(resolve=>setImmediate(resolve));await assert.rejects(next(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+}));
+test('an unknown JavaScript save does not block a different project file',()=>fixture(async f=>{
+ let saves=0;f.document.save=async()=>{saves++;return undefined;};await assert.rejects(f.run(),/save.*unconfirmed/i);
+ const file=join(f.root,'other.js');await writeFile(file,'console.log("other");\n');const other={uri:{scheme:'file',fsPath:file},languageId:'javascript',save:async()=>true};f.vscode.window.activeTextEditor={document:other};
+ assert.equal(await f.run(),true);assert.equal(saves,1);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].program,file);
+}));
+test('a save thenable is observed only once',()=>fixture(async f=>{
+ let observations=0;f.document.save=()=>({then(resolve){observations++;resolve(true);}});
+ assert.equal(await f.run(),true);assert.equal(observations,1);assert.equal(f.calls.length,1);
 }));
 test('save cancellation, changed focus and revoked trust never launch; rejection releases start lock for retry',()=>fixture(async f=>{
  f.document.save=async()=>false;assert.equal(await f.run(),false);

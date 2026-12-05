@@ -79,10 +79,39 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
             !path.isAbsolute(environment.YNX_LOCAL_WORKSPACE || '')) throw Error('Open this file in its active local project before running it.');
       };
       validate();
+      const saveKey = JSON.stringify([workspacePath, projectId ?? null, originalFile]);
+      const priorSave = shared.unconfirmedSaves?.get(saveKey);
+      if (priorSave) throw Error('The original JavaScript save is unconfirmed. Review the file before running again.', { cause: priorSave.error });
       const admitted = await assertWorkspacePath(originalFile, folderPath);
       if (admitted.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project.');
       validate();
-      if (!await waitForSignal(() => { validate(); return document.save(); }, request.signal)) return false;
+      const originalSave = { dispatched: false, confirmed: false };
+      const retainSave = error => {
+        if (!originalSave.dispatched || originalSave.confirmed) return;
+        originalSave.error = error;
+        (shared.unconfirmedSaves ||= new Map()).set(saveKey, originalSave);
+      };
+      let saveReceipt;
+      try {
+        saveReceipt = await waitForSignal(() => {
+          validate(); originalSave.dispatched = true;
+          const receipt = Promise.resolve(document.save());
+          // Observe a late original boolean receipt, but never reissue the
+          // save or resume the retired run on its behalf.
+          void receipt.then(value => {
+            if (typeof value !== 'boolean') return;
+            originalSave.confirmed = true;
+            if (shared.unconfirmedSaves?.get(saveKey) === originalSave) shared.unconfirmedSaves.delete(saveKey);
+          }, () => {});
+          return receipt;
+        }, request.signal);
+      } catch (error) { retainSave(error); throw error; }
+      if (saveReceipt === false) return false;
+      if (saveReceipt !== true) {
+        const failure = Error('The original JavaScript save is unconfirmed. Review the file before running again.');
+        retainSave(failure);
+        throw failure;
+      }
       savedVersion = document.version; saved = true;
       validate();
       const location = await assertWorkspacePath(originalFile, folderPath);
