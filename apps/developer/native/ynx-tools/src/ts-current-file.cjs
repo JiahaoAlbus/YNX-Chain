@@ -1,9 +1,20 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const timers = require('node:timers');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
+const unconfirmedSaves = new WeakMap();
+const hostSaveOwners = new WeakMap();
 function createTsCurrentFile(api, context, environment = process.env) {
+  const startEvent = api.debug?.onDidStartDebugSession, endEvent = api.debug?.onDidTerminateDebugSession;
+  let saveOwner = api.workspace;
+  if (typeof startEvent === 'function' && typeof endEvent === 'function') {
+    let owners = hostSaveOwners.get(startEvent);
+    if (!owners) { owners = new WeakMap(); hostSaveOwners.set(startEvent, owners); }
+    saveOwner = owners.get(endEvent);
+    if (!saveOwner) { saveOwner = {}; owners.set(endEvent, saveOwner); }
+  }
   let pending, unresolved, generation = 0, disposed = false;
   const sessions = new Map(), failedCleanup = new Map();
   let activeRuns = 0, listenersReleased = false;
@@ -58,20 +69,33 @@ function createTsCurrentFile(api, context, environment = process.env) {
     if (pending?.session) void stop(pending);
     if (unresolved?.unresolvedPhase === 'debug' && unresolved.session) void stop(unresolved);
   }
-  function saveDocument(document, request, validate) {
+  function saveDocument(document, request, validate, admitted) {
     return new Promise((resolve, reject) => {
-      let settled = false;
+      let settled = false, saveTimer;
       const finish = (failed, value) => {
         if (settled) return;
         settled = true;
+        timers.clearTimeout(saveTimer);
         if (request.cancelSave === cancelled) request.cancelSave = undefined;
         failed ? reject(value) : resolve(value);
       };
       const cancelled = () => finish(true, Error('TypeScript run was cancelled.'));
       request.cancelSave = cancelled;
-      Promise.resolve().then(() => {
+      Promise.resolve().then(async () => {
         validate(); // A queued RPC must still belong to this original request.
-        return document.save();
+        const file=document.uri.fsPath,canonical=await fs.realpath(file),stat=await fs.stat(canonical,{bigint:true});
+        validate();if(settled)return;
+        if(canonical !== admitted.realFile || !stat.isFile()) throw Error('The TypeScript source changed or is not a regular file. Review it before saving.');
+        const keys=[JSON.stringify(['path',path.resolve(file)]),JSON.stringify(['path',canonical]),JSON.stringify(['inode',String(stat.dev),String(stat.ino)])];
+        let saves=unconfirmedSaves.get(saveOwner);if(!saves){saves=new Map();unconfirmedSaves.set(saveOwner,saves);}
+        const previous=keys.map(key=>saves.get(key)).find(Boolean);
+        if(previous)throw Error('The original TypeScript save is unconfirmed. Review the file before running again.',{cause:previous.error});
+        const record={};for(const key of keys)saves.set(key,record);
+        saveTimer = timers.setTimeout(() => finish(true, Error('The original TypeScript save is unconfirmed. Review the file before running again.')), 60000);
+        saveTimer.unref?.();
+        let receipt;try{receipt=Promise.resolve(document.save());}catch(error){record.error=error;throw error;}
+        void receipt.then(value=>{if(typeof value==='boolean')for(const key of keys)if(saves.get(key)===record)saves.delete(key);},error=>{record.error=error;});
+        return receipt;
       }).then(value => finish(false, value), error => finish(true, error));
     });
   }
@@ -202,12 +226,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
           if (candidate.isClosed || candidate.uri.scheme !== 'file' || candidate.uri.fsPath !== candidatePath)
             throw Error('The TypeScript file changed after saving. Run it again.');
         };
-        await assertWorkspacePath(candidatePath, folderPath);
+        const admittedCandidate = await assertWorkspacePath(candidatePath, folderPath);
         validateCandidate();
-        const saved = await saveDocument(candidate, request, validateCandidate);
+        const saved = await saveDocument(candidate, request, validateCandidate, admittedCandidate);
         if (candidate.isClosed) throw Error('The TypeScript file changed after saving. Run it again.');
         validate();
-        if (!saved) return false;
+        if (saved === false) return false;
+        if (saved !== true) throw Error('The original TypeScript save is unconfirmed. Review the file before running again.');
         if (candidate.isClosed || candidate.isDirty || candidate.uri.fsPath !== candidatePath) throw Error('The TypeScript file changed after saving. Run it again.');
         // Fence compilation inputs; unrelated project notes may still be edited.
         if (candidate === document || isInput(candidatePath))

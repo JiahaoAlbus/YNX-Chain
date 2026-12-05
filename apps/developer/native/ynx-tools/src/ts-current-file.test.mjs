@@ -413,11 +413,11 @@ test('new clean project inputs and dirty unrelated documents do not block a Type
  for(const model of f.api.workspace.textDocuments.slice(1))opened(model);
  f.emit('process',{execution:task,exitCode:0});assert.equal(await running,true);assert.equal(f.calls.length,2);assert.equal(opened,undefined);f.emit('debugEnd',f.debugSessions[0]);
 }));
-test('cancel retires a pending TypeScript save before its reply and allows retry without late revival', () => lifecycle(async f => {
+test('cancel retires a pending TypeScript save and allows retry after its original reply without late revival', () => lifecycle(async f => {
  let reply,result;const save=()=>new Promise(resolve=>reply=resolve);f.document.save=save;f.api.workspace.saveAll=save;
  const pending=f.runner.start().then(v=>{result=v;return v},e=>{result=e.message;return e.message});await waitUntil(()=>reply);f.runner.cancel();
  try{await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.match(result||'',/cancelled/);
-  f.document.save=async()=>false;f.api.workspace.saveAll=async()=>false;assert.equal(await f.runner.start(),false);reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);
+  f.document.save=async()=>false;f.api.workspace.saveAll=async()=>false;await assert.rejects(f.runner.start(),/save.*unconfirmed/i);reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(await f.runner.start(),false);assert.equal(f.calls.length,0);
  }finally{reply(false);await pending;}
 }));
 
@@ -432,12 +432,10 @@ test('closed or still dirty saved document blocks compilation and retry can ente
  }
  f.document.isClosed=false;f.document.isDirty=false;f.document.save=async()=>false;assert.equal(await f.runner.start(),false);
 }));
-test('a falsy rejected TypeScript save remains a failure and never starts compilation', () => lifecycle(async f => {
- for(const cause of [undefined,null,false,0,'']){
+for(const cause of [undefined,null,false,0,'']) test(`a falsy rejected TypeScript save (${String(cause)}) remains a failure and never starts compilation`, () => lifecycle(async f => {
   f.document.save=async()=>{throw cause;};const outcome=await f.runner.start().then(value=>({resolved:true,value}),error=>({resolved:false,error}));
   assert.equal(outcome.resolved,false);assert.equal(outcome.error,cause);assert.equal(f.calls.length,0);
- }
- f.document.save=async()=>false;assert.equal(await f.runner.start(),false);assert.equal(f.calls.length,0);
+  f.document.save=async()=>false;await assert.rejects(f.runner.start(),/save.*unconfirmed/i);assert.equal(f.calls.length,0);
 }));
 for(const kind of ['process','end'])test('a foreign TypeScript '+kind+' event cannot finish the owned compile', () => lifecycle(async f => {
  let finished=false;const running=f.runner.start(),result=running.then(()=>{finished=true;return 'unexpected';},error=>{finished=true;return error.message;}),owned=await f.waitTask(),foreign={task:owned.task,terminate(){}};
@@ -558,9 +556,10 @@ test('a late compile receipt after cancellation is terminated only once and rema
  const running=f.runner.start(),result=running.then(()=> 'unexpected',error=>error.message);await waitUntil(()=>execution);f.runner.cancel();release();await waitUntil(()=>stops===1);await new Promise(resolve=>setImmediate(resolve));f.runner.cancel();
  assert.equal(stops,1);assert.match(warnings[0],/not confirmed/i);assert.equal(await f.runner.start(),false);f.emit('process',{execution,exitCode:1});assert.match(await result,/cancelled/);
 }));
-test('late reply from a cancelled save cannot release or cancel a newer compile', () => lifecycle(async f => {
+test('late reply from a cancelled save cannot release or cancel a newer compile for another file', () => lifecycle(async f => {
  let reply;f.document.save=()=>new Promise(resolve=>reply=resolve);const first=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>reply);f.runner.cancel();assert.match(await first,/cancelled/);
- f.document.save=async()=>true;const retry=f.runner.start();const observed=retry.then(()=> 'unexpected',error=>error.message);const task=await f.waitTask();reply(true);await new Promise(resolve=>setImmediate(resolve));
+ const file=path.join(path.dirname(f.document.uri.fsPath),'other.ts');await fs.writeFile(file,'console.log(43)');const other={...f.document,uri:{scheme:'file',fsPath:file},save:async()=>true};f.api.window.activeTextEditor={document:other};
+ const retry=f.runner.start();const observed=retry.then(()=> 'unexpected',error=>error.message);const task=await f.waitTask();reply(true);await new Promise(resolve=>setImmediate(resolve));
  assert.equal(await f.runner.start(),false,'new compile remains owned');assert.equal(f.calls.length,1);f.emit('process',{execution:task,exitCode:1});assert.match(await observed,/compilation failed/);
 }));
 test('saved source changing while another project document saves never starts compilation', () => lifecycle(async f => {
