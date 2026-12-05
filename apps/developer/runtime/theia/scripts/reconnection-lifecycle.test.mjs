@@ -134,8 +134,8 @@ test('actual Socket.IO server echoes IDs while preserving the legacy boolean rep
   const { Server } = require('socket.io');
   const { io } = require('socket.io-client');
   const { WebsocketFrontendConnectionService } = require('@theia/core/lib/node/messaging/websocket-frontend-connection-service');
-  const { installOn } = require('../ynx-workbench/lib/reconnection-server');
-  installOn(WebsocketFrontendConnectionService.prototype);
+  require('../ynx-workbench/lib/backend-module'); // The production entry installs the adapter.
+
   const service = new WebsocketFrontendConnectionService(); service.logger = { info() {} };
   const http = createServer(), server = new Server(http); const clients = [];
   server.on('connection', socket => service.handleConnection(socket, () => {}));
@@ -167,4 +167,16 @@ test('actual Socket.IO server echoes IDs while preserving the legacy boolean rep
     });
     assert.equal(connected, 2);
   } finally { for (const client of clients) client.disconnect(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('owned backend package entry installs the reconnect adapter on the actual Theia service', async () => {
+  const { spawnSync } = require('node:child_process');
+  const { dirname, resolve } = require('node:path');
+  const manifest = require('../ynx-workbench/package.json');
+  assert.ok(manifest.theiaExtensions.some(extension => extension.backend === 'lib/backend-module'));
+  const backend = require.resolve('../ynx-workbench/lib/backend-module');
+  const modules = resolve(dirname(require.resolve('@theia/core/package.json')), '../..');
+  const script = `require('reflect-metadata'); const p=require('@theia/core/lib/node/messaging/websocket-frontend-connection-service').WebsocketFrontendConnectionService.prototype; const before=p.handleConnection; const entry=require(process.argv[1]); if (!entry.default || p.handleConnection === before) throw Error('Production backend entry did not install reconnect adapter');`;
+  const child = spawnSync(process.execPath, ['-e', script, backend], { env: { ...process.env, NODE_PATH: [modules, process.env.NODE_PATH].filter(Boolean).join(require('node:path').delimiter) }, encoding: 'utf8', timeout: 20000 });
+  assert.equal(child.status, 0, child.stderr || child.error?.message);
 });
