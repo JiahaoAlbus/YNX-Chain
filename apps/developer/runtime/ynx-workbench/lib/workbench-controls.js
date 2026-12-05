@@ -60,8 +60,8 @@ class WorkbenchControlsContribution {
   // views: {key: native AbstractViewContribution}; terminal is found by widget
   // predicate since each PTY has its own widget. Supply EditorManager so toolbar
   // visibility uses actual EditorWidgets, not URI guesses.
-  constructor({ commands, shell, editors, views, messages, contextMenus, contextKeys, debugConfigurations, translate = (key, text) => text }) {
-    Object.assign(this, { commands, shell, editors, views: views || {}, messages, contextMenus });
+  constructor({ commands, shell, editors, views, messages, contextMenus, contextKeys, debugConfigurations, workspace, preferences, translate = (key, text) => text }) {
+    Object.assign(this, { commands, shell, editors, views: views || {}, messages, contextMenus, workspace, preferences });
     this.translate = (key, text) => {
       const translated = translate(key, text);
       return typeof translated === 'string' && translated.trim() ? translated : text;
@@ -100,6 +100,14 @@ class WorkbenchControlsContribution {
     if (action.id === 'task:run:build' && language === 'solidity') return 'ynx.compileSolidity';
     if (language === 'go' && action.id === 'task:run:build') return 'ynx.go.build';
     if (language === 'go' && action.id === 'testing.runAll') return 'ynx.go.test';
+    if ((!editor || editor.isDisposed) && ['task:run:build', 'testing.runAll'].includes(action.id) && this.workspace && this.preferences) {
+      try {
+        const roots = this.workspace.tryGetRoots();
+        if (roots.length === 1 && roots[0].resource?.scheme === 'file' &&
+            this.preferences.inspect('ynx.go.project', roots[0].resource.toString())?.workspaceFolderValue !== undefined)
+          return action.id === 'task:run:build' ? 'ynx.go.build' : 'ynx.go.test';
+      } catch { return 'ynx.workbench.projectConfigurationUnavailable'; }
+    }
     return action.id;
   }
   async runProject(action) {
@@ -302,7 +310,8 @@ class WorkbenchControlsContribution {
     }
     const refresh = () => this.refresh();
     for (const event of [this.commands.onCommandsChanged, this.shell.onDidAddWidget, this.shell.onDidRemoveWidget,
-      this.shell.onDidChangeCurrentWidget, this.shell.onDidChangeActiveWidget, this.editors.onCurrentEditorChanged, this.debugConfigurations?.onDidChange]) {
+      this.shell.onDidChangeCurrentWidget, this.shell.onDidChangeActiveWidget, this.editors.onCurrentEditorChanged, this.debugConfigurations?.onDidChange,
+      this.workspace?.onWorkspaceChanged, this.preferences?.onPreferenceChanged]) {
       if (event) this.disposables.push(event(refresh));
     }
     // Tab overflow, panel collapse and resizing change discovery even without

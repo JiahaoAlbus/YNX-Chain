@@ -438,3 +438,51 @@ test('normal production prebuild runs the workbench interaction regressions', ()
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.match(manifest.scripts.prebuild, /(?:^|\s)scripts\/workbench-controls\.test\.mjs(?:\s|$)/);
 });
+
+test('a configured Go project can build and test with no editor selected', async () => {
+ const f=fixture(),root={resource:{scheme:'file',toString:()=> 'file:///project'}};
+ f.controls.workspace={tryGetRoots:()=>[root]};f.controls.preferences={inspect:(key,uri)=>{assert.equal(key,'ynx.go.project');assert.equal(uri,'file:///project');return {workspaceFolderValue:{mode:'module',target:'.',toolchain:{}}};}};
+ f.controls.editors.currentEditor=undefined;
+ for(const id of ['ynx.go.build','ynx.go.test'])f.commands.registerCommand({id},{execute:()=>f.calls.push([id,[]])});
+ const build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),runTests=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');
+ await f.controls.runProject(build);await f.controls.runProject(runTests);
+ assert.deepEqual(f.calls.map(call=>call[0]),['ynx.go.build','ynx.go.test']);f.controls.dispose();
+});
+
+test('configured project routing uses the real preference inspection scope', async () => {
+ const f=fixture(),{PreferenceServiceImpl}=require('@theia/core/lib/common/preferences/preference-service'),{PreferenceScope}=require('@theia/core/lib/common/preferences/preference-scope');
+ const config={mode:'module',target:'.',toolchain:{}},calls=[];
+ f.controls.workspace={tryGetRoots:()=>[{resource:{scheme:'file',toString:()=> 'file:///project'}}]};
+ f.controls.preferences={inspect:PreferenceServiceImpl.prototype.inspect,inspectInScope(key,scope,uri){calls.push([key,scope,uri]);return scope===PreferenceScope.Folder?config:undefined;}};
+ f.commands.registerCommand({id:'ynx.go.build'},{execute:()=>f.calls.push(['go-build',[]])});
+ await f.controls.runProject(PROJECT_ACTIONS.find(action=>action.id==='task:run:build'));
+ assert.deepEqual(f.calls.map(call=>call[0]),['go-build']);assert.ok(calls.some(([key,scope,uri])=>key==='ynx.go.project'&&scope===PreferenceScope.Folder&&uri==='file:///project'));f.controls.dispose();
+});
+
+test('project build does not infer Go from global, remote or multiple-workspace configuration', async () => {
+ const f=fixture(),build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build');let reads=0;
+ f.controls.preferences={inspect(){reads++;return {globalValue:{mode:'module'},workspaceFolderValue:undefined};}};
+ f.controls.workspace={tryGetRoots:()=>[{resource:{scheme:'file',toString:()=> 'file:///project'}}]};
+ await f.controls.runProject(build);assert.equal(f.calls.at(-1)[0],'task:run:build');assert.equal(reads,1);
+ f.controls.workspace.tryGetRoots=()=>[{resource:{scheme:'remote'}},{resource:{scheme:'file'}}];await f.controls.runProject(build);assert.equal(reads,1);
+ f.controls.workspace.tryGetRoots=()=>[{resource:{scheme:'remote'}}];await f.controls.runProject(build);assert.equal(reads,1);
+ f.controls.editors.currentEditor=f.editor;f.editor.editor={document:{languageId:'python'}};f.controls.preferences.inspect=()=>{assert.fail('active other language owns routing');};await f.controls.runProject(build);
+ assert.equal(f.calls.length,4);assert.ok(f.calls.every(call=>call[0]==='task:run:build'));f.controls.dispose();
+});
+
+test('unavailable Go commands or unreadable project settings do not dispatch a different build', async () => {
+ const f=fixture(),build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build');f.controls.workspace={tryGetRoots:()=>[{resource:{scheme:'file',toString:()=> 'file:///project'}}]};
+ f.controls.preferences={inspect:()=>({workspaceFolderValue:{mode:'module'}})};
+ await assert.rejects(f.controls.runProject(build),/Unavailable/);assert.equal(f.calls.length,0);
+ f.controls.preferences.inspect=()=>{throw Error('preference unavailable');};await assert.rejects(f.controls.runProject(build),/Unavailable/);assert.equal(f.calls.length,0);f.controls.dispose();
+});
+
+test('project toolbar readiness follows the current project configuration', () => {
+ const f=fixture(),button={},build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build');let configured=false;
+ f.controls.workspace={tryGetRoots:()=>[{resource:{scheme:'file',toString:()=> 'file:///project'}}]};
+ f.controls.preferences={inspect:()=>({workspaceFolderValue:configured?{mode:'module'}:undefined})};
+ f.controls.projectButtons=[{button,action:build,label:'Build'}];f.controls.refresh();assert.equal(button.disabled,false);
+ configured=true;f.controls.refresh();assert.equal(button.disabled,true);
+ const registration=f.commands.registerCommand({id:'ynx.go.build'},{execute(){}});f.controls.refresh();assert.equal(button.disabled,false);
+ registration.dispose();f.controls.refresh();assert.equal(button.disabled,true);f.controls.dispose();
+});

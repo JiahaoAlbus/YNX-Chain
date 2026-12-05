@@ -355,6 +355,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     commands: context.container.get(CommandRegistry), shell: context.container.get(ApplicationShell),
     contextKeys: context.container.get(ContextKeyService),
     editors: context.container.get(EditorManager), messages: context.container.get(MessageService),
+    workspace: context.container.get(WorkspaceService), preferences: context.container.get(PreferenceService),
     debugConfigurations: context.container.get(DebugConfigurationManager),
     translate: translateWorkbench, contextMenus: context.container.get(ContextMenuRenderer),
     views: { explorer: context.container.get(FileNavigatorContribution), search: context.container.get(SearchInWorkspaceFrontendContribution),
