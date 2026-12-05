@@ -63,7 +63,15 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
   const onInput = data => {
     if (!active || complete) { decoder = new StringDecoder('utf8'); if (!warned) { warned = true; note('Original task connection is unavailable; input was not sent.'); } return; }
     const value = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
-    for (let at = 0; at < value.length;) { let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--; once({ op: 'input', request, data: value.slice(at, end) }); at = end; }
+    const chunks = [];
+    for (let at = 0; at < value.length;) {
+      if (inFlight + chunks.length >= 32) { decoder = new StringDecoder('utf8'); note('Original task input was not sent.'); return; }
+      let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
+      chunks.push(value.slice(at, end)); at = end;
+    }
+    // Admit the entire input event before queueing any of its chunks, so a
+    // full queue cannot silently dispatch only the beginning of a paste.
+    for (const chunk of chunks) once({ op: 'input', request, data: chunk });
   };
   input.on('data', onInput); input.on('error', () => {});
   const resize = () => { if (active && output.columns && output.rows) once({ op: 'resize', request, cols: output.columns, rows: output.rows }); }; output.on('resize', resize);
