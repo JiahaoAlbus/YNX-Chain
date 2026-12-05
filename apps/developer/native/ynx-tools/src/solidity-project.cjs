@@ -12,9 +12,9 @@ async function captureSolidityProject(vscode, environment, targetDocument, optio
   if (!/^[a-f0-9-]{36}$/.test(sessionId || '') || !workspace || folders?.length !== 1 || !editor || editor.document.uri.scheme !== 'file' || !editor.document.uri.fsPath.endsWith('.sol'))
     throw Error('Open a Solidity file in one active YNX project before capturing its sources.');
   const root = folders[0].uri, rootKey = root.toString();
-  await assertWorkspaceDirectory(root.fsPath, workspace);
-  const rootPath = await assertWorkspacePath(editor.document.uri.fsPath, workspace);
-  const directory = await assertWorkspaceDirectory(root.fsPath, workspace);
+  await waitForSignal(() => assertWorkspaceDirectory(root.fsPath, workspace), options.signal);
+  const rootPath = await waitForSignal(() => assertWorkspacePath(editor.document.uri.fsPath, workspace), options.signal);
+  const directory = await waitForSignal(() => assertWorkspaceDirectory(root.fsPath, workspace), options.signal);
   if (directory.realDirectory !== rootPath.realWorkspace) throw Error('Open the admitted project root before capturing Solidity sources.');
   const assertRuntime = () => {
     options.signal?.throwIfAborted();
@@ -31,7 +31,7 @@ async function captureSolidityProject(vscode, environment, targetDocument, optio
   for (const uri of uris) {
     assertRuntime();
     if (uri.scheme !== 'file') throw Error('Solidity sources must be files inside the admitted project.');
-    const location = await assertWorkspacePath(uri.fsPath, workspace), key = relative(uri);
+    const location = await waitForSignal(() => assertWorkspacePath(uri.fsPath, workspace), options.signal), key = relative(uri);
     if (!key.endsWith('.sol') || key.length > 240 || /[\\:\u0000-\u001f\u007f]/.test(key) || key.startsWith('/') || key.split('/').some(part => !part || part === '.' || part === '..') || Object.hasOwn(sources, key)) throw Error('A Solidity source path is invalid or duplicated.');
     const document = await waitForSignal(() => vscode.workspace.openTextDocument(uri), options.signal), content = document.getText();
     if (Buffer.byteLength(content) > 65536 || (total += Buffer.byteLength(content)) > 262144) throw Error('Solidity sources exceed 64 KiB per file or 256 KiB per snapshot. No sources were copied.');
@@ -46,7 +46,7 @@ async function captureSolidityProject(vscode, environment, targetDocument, optio
       const current = vscode.workspace.textDocuments.find(item => item.uri.toString() === uri.toString());
       if (current !== document || current.isClosed || current.version !== row.documentVersion || digest(current.getText()) !== row.sha256)
         throw Error('A Solidity source changed during review. Capture the project again.');
-      const checked = await assertWorkspacePath(uri.fsPath, workspace);
+      const checked = await waitForSignal(() => assertWorkspacePath(uri.fsPath, workspace), options.signal);
       if (checked.realWorkspace !== location.realWorkspace || checked.realFile !== location.realFile) throw Error('A Solidity source path changed during review. Capture the project again.');
     }
     for (const { document, uri, row } of documents) {
