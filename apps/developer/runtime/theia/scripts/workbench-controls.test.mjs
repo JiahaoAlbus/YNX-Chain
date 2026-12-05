@@ -328,18 +328,37 @@ test('JavaScript menu exposes explicit official-extension current-file commands 
  assert.deepEqual(js.map(x=>x.item.commandId),['ynx.js.runActive','ynx.js.debugActive']);
  assert.ok(js.every(x=>x.item.when==='editorLangId == javascript'));
 });
-test('Go menu dispatches project Build/Run/Cancel commands without file or shell arguments', async () => {
+test('Go menu dispatches project Build/Run/Test/Cancel commands without file or shell arguments', async () => {
  const f=fixture(),items=[];
  f.controls.registerMenus({registerMenuAction:(path,item)=>{items.push({path,item});return{dispose(){}};}});
  const go=items.filter(x=>x.path.includes('go'));
- assert.deepEqual(go.map(x=>x.item.commandId),['ynx.go.build','ynx.go.run','ynx.go.cancel']);
+ assert.deepEqual(go.map(x=>x.item.commandId),['ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);
  assert.ok(go.every(x=>x.item.when==='editorLangId == go'));
  for(const {item} of go){
   await assert.rejects(f.controls.run(item.commandId),/Unavailable in this runtime/);
   const registration=f.commands.registerCommand({id:item.commandId},{execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push(item.commandId);}});
   await f.controls.run(item.commandId);registration.dispose();
  }
- assert.deepEqual(f.calls,['ynx.go.build','ynx.go.run','ynx.go.cancel']);f.controls.dispose();
+ assert.deepEqual(f.calls,['ynx.go.build','ynx.go.run','ynx.go.test','ynx.go.cancel']);f.controls.dispose();
+});
+test('Go project toolbar uses its existing build and test commands and respects availability',async()=>{
+ const f=fixture(),build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),runTests=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');
+ f.controls.editors.currentEditor=f.editor;f.editor.editor={document:{languageId:'go'}};
+ await assert.rejects(f.controls.runProject(build),/Unavailable in this runtime/);await assert.rejects(f.controls.runProject(runTests),/Unavailable in this runtime/);
+ let enabled=true;const buildRegistration=f.commands.registerCommand({id:'ynx.go.build'},{isEnabled:()=>enabled,execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push('go-build');}});
+ const testRegistration=f.commands.registerCommand({id:'ynx.go.test'},{isEnabled:()=>enabled,execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push('go-test');}});
+ await f.controls.runProject(build);await f.controls.runProject(runTests);assert.deepEqual(f.calls,['go-build','go-test']);
+ enabled=false;await assert.rejects(f.controls.runProject(runTests),/Currently unavailable/);assert.deepEqual(f.calls,['go-build','go-test']);
+ buildRegistration.dispose();testRegistration.dispose();f.controls.dispose();
+});
+test('Go Test menu click reaches the Go extension command once',async()=>{
+ const f=popupFixture('ynx.go.test');f.editor.editor={document:{languageId:'go'}};let tests=0;
+ const extension={exports:{}},api={commands:{registerCommand:(id,execute)=>f.commands.registerCommand({id},{execute})},window:{}};
+ const extensionSource=readFileSync(new URL('../../../native/ynx-go/src/extension.cjs',import.meta.url),'utf8');
+ vm.runInNewContext(extensionSource,{module:extension,exports:extension.exports,process,require:id=>id==='vscode'?api:id==='./go-tasks.cjs'?{createGoTasks:()=>({test:async()=>{tests++;return{exitCode:0};}})}:require(id)});
+ const context={subscriptions:[]};extension.exports.activate(context);
+ try{const popup=f.open();f.down(popup);f.up(popup);f.up(popup);await Promise.all(f.pending);assert.equal(tests,1);}
+ finally{for(const subscription of context.subscriptions)subscription.dispose?.();f.controls.dispose();}
 });
 test('Go command registration and enablement changes refresh toolbar state',()=>{
  const f=fixture();let changed=0,enabled=true;
