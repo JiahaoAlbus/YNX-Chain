@@ -102,3 +102,29 @@ test('trust revoked at the validation caller continuation prevents the first wri
  await assert.rejects(configurePython(f.api,f.env),/trusted/);
  assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
 });
+test('a pending Python setup from another project is not returned as the new project request',async t=>{
+ const f=await fixture(t);f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';let entered,release;const started=new Promise(resolve=>{entered=resolve;}),choice=new Promise(resolve=>{release=resolve;});
+ f.api.window.showQuickPick=()=>{entered();return choice;};const first=configurePython(f.api,f.env);await started;f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';
+ const second=configurePython(f.api,f.env);const outcome=second.then(()=>undefined,error=>error);
+ try{assert.notEqual(second,first);assert.match((await outcome).message,/another project/i);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);}finally{release(undefined);await Promise.allSettled([first,second]);}
+ f.api.window.showQuickPick=async items=>items[0];await configurePython(f.api,f.env);assert.deepEqual(f.updates,['languageServer','useEnvironmentsExtension']);assert.deepEqual(f.commands,['python.setInterpreter']);
+});
+test('a changed trust state cannot join a pending Python setup',async t=>{
+ const f=await fixture(t);let entered,release;const started=new Promise(resolve=>{entered=resolve;}),choice=new Promise(resolve=>{release=resolve;});f.api.window.showQuickPick=()=>{entered();return choice;};
+ const first=configurePython(f.api,f.env);await started;f.api.workspace.isTrusted=false;
+ try{await assert.rejects(configurePython(f.api,f.env),/earlier workspace state/i);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);}finally{release(undefined);await Promise.allSettled([first]);}
+});
+test('synchronous reentry during Python setup admission cannot open a second picker',async t=>{
+ const f=await fixture(t);let once=false,nested,pickers=0;Object.defineProperty(f.api.workspace,'isTrusted',{configurable:true,get(){if(!once){once=true;nested=configurePython(f.api,f.env);void nested.catch(()=>{});}return true;}});
+ f.api.window.showQuickPick=async()=>{pickers++;return undefined;};const first=configurePython(f.api,f.env);await first;await Promise.allSettled([nested]);assert.equal(pickers,1);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
+});
+test('Python setup is not dispatched if its project changes during synchronous admission',async t=>{
+ const f=await fixture(t);f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';let changed=false,pickers=0;
+ Object.defineProperty(f.api.workspace,'isTrusted',{configurable:true,get(){if(!changed){changed=true;f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';}return true;}});f.api.window.showQuickPick=async()=>{pickers++;return undefined;};
+ await assert.rejects(configurePython(f.api,f.env),/project.*changed/i);assert.equal(pickers,0);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
+});
+test('Python setup keeps the admitted project identity when workspace access changes it before dispatch',async t=>{
+ const f=await fixture(t),folders=f.api.workspace.workspaceFolders;f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';let reads=0,pickers=0;
+ Object.defineProperty(f.api.workspace,'workspaceFolders',{configurable:true,get(){if(++reads===4)f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';return folders;}});f.api.window.showQuickPick=async()=>{pickers++;return undefined;};
+ await assert.rejects(configurePython(f.api,f.env),/trusted local project/i);assert.equal(pickers,0);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
+});
