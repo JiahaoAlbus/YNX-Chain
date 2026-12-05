@@ -2292,10 +2292,11 @@ test('Go Test still detects source changes after the user switches editor tabs',
  }finally{await f.close();}
 });
 
-for(const real of [false,true])test(`${real?'real Go build':'Go test'} preserves literal task variables in its project target`,{skip:real&&!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+for(const stage of ['test','build','run','run-failure'])test(`${stage==='test'?'Go test':'real Go '+stage} preserves literal task variables in its project target`,{skip:stage!=='test'&&!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const real=stage!=='test';
  const toolchain=real?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(await realpath(process.env.YNX_TEST_REAL_GO_ROOT)):undefined,f=await requestFixture(toolchain,real);let output='';
  try{
-  const project=f.environment.YNX_LOCAL_WORKSPACE,target='pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');await mkdir(directory);await writeFile(file,'package main\nfunc main() {}\n');f.document.uri.fsPath=file;
+  const project=f.environment.YNX_LOCAL_WORKSPACE,target='pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');await mkdir(directory);await writeFile(file,stage==='run-failure'?'package main\nfunc main() { missingFunction() }\n':'package main\nfunc main() { println("ynx-original-program") }\n');f.document.uri.fsPath=file;
   await f.workflow.configure();f.saved={...f.saved,target};
   const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),converter=runtime('@theia/plugin-ext/lib/plugin/type-converters');
   const code=await readFile(runtime.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=code.indexOf('class ProcessTaskResolver');
@@ -2309,7 +2310,9 @@ for(const real of [false,true])test(`${real?'real Go build':'Go test'} preserves
    if(real){const child=spawn(resolved.command,resolved.args,{cwd:resolved.options.cwd,env:{...process.env,...resolved.options.env,GOMAXPROCS:'1'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});}
    else setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
   };
-  const result=real?await f.workflow.build():await f.workflow.test();assert.equal(result.exitCode,0,output);assert.deepEqual(f.executions,[real?'build':'test']);
+  if(stage==='run-failure'){await assert.rejects(f.workflow.run(),/Go build failed/);assert.match(output,/undefined: missingFunction/);assert.deepEqual(f.executions,['build']);return;}
+  const result=await f.workflow[stage]();assert.equal(result.exitCode,0,output);assert.deepEqual(f.executions,stage==='run'?['build','run']:[stage]);
+  if(stage==='run'){assert.match(output,/ynx-original-program/);const [build,run]=f.submitted;assert.equal(run.definition.runId,build.definition.runId);assert.equal(run.execution.command,build.execution.args[build.execution.args.indexOf('-o')+1]);}
  }finally{await f.close();}
 });
 
