@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cp, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
 import * as supervisor from './local-debug-session.mjs';
 import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
@@ -52,7 +54,23 @@ for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a r
   const value=await request('evaluate',{expression:'value',frameId:stack.body.stackFrames[0].id,context:'watch'});assert.equal(value.body.result,'40');
   const scopes=await request('scopes',{frameId:stack.body.stackFrames[0].id});let reference;
   for(const scope of scopes.body.scopes){const variables=await request('variables',{variablesReference:scope.variablesReference});if(variables.body.variables.some(variable=>variable.name==='value')){reference=scope.variablesReference;break;}}
-  assert.ok(reference,'the stopped frame must expose the original local variable');const changed=await request('setVariable',{variablesReference:reference,name:'value',value:'100'});assert.equal(changed.body.value,'100');
+  assert.ok(reference,'the stopped frame must expose the original local variable');
+  // Execute the retained Theia variable model and the production ordering
+  // adapter against this real debugpy session; only browser rendering is stubbed.
+  const runtimeRequire=createRequire(new URL('../runtime/theia/package.json',import.meta.url));runtimeRequire('reflect-metadata');
+  const expressionPath=runtimeRequire.resolve('@theia/debug/lib/browser/console/debug-console-items'),expressionRequire=createRequire(expressionPath),expressions={};
+  vm.runInNewContext(await readFile(expressionPath,'utf8'),{exports:expressions,require:id=>{
+   if(id==='@theia/core')return{nls:{localizeByDefault:value=>value,localize:(_key,value,...values)=>value.replace(/\{(\d+)\}/g,(_match,index)=>values[index])}};
+   if(['@theia/core/lib/browser','@theia/console/lib/browser/console-session','../debug-session','@theia/monaco-editor-core'].includes(id))return{};
+   return expressionRequire(id);
+  }});
+  const adapter=createRequire(import.meta.url)('../runtime/ynx-workbench/lib/debug-variable-fetch-adapter.js');adapter.fixVariableValue(expressions.DebugVariable.prototype);adapter.fixVariableSet(expressions.DebugVariable.prototype);
+  let changes=0,setCalls=0,dialogs=0;const session={capabilities:{supportsSetVariable:true},sendRequest:(name,args)=>{if(name==='setVariable')setCalls++;return request(name,args);},fireDidChange:()=>changes++};
+  class Dialog {constructor(properties){this.properties=properties;}async open(){dialogs++;assert.equal(await this.properties.validate('100','preview'),true);assert.equal(setCalls,0);assert.equal(await this.properties.validate('100','open'),true);}}
+  const nls={localize:(_key,value,...values)=>value.replace(/\{(\d+)\}/g,(_match,index)=>values[index]),localizeByDefault:value=>value};
+  adapter.fixVariableDialog(expressions.DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+  const parent=new expressions.ExpressionContainer({id:'locals',session:()=>session,variablesReference:reference});
+  const variable=new expressions.DebugVariable(()=>session,{name:'value',value:'40',variablesReference:0},parent);await variable.open();assert.equal(variable.value,'100');assert.equal(changes,1);assert.equal(dialogs,1);assert.equal(setCalls,1);
   await request('next',{threadId:stopped.body.threadId});const stepped=await wait(message=>message.type==='event'&&message.event==='stopped'&&message.seq!==stopped.seq);
   const afterStep=await request('stackTrace',{threadId:stepped.body.threadId});assert.equal(afterStep.body.stackFrames[0].line,3);
   const answer=await request('evaluate',{expression:'answer',frameId:afterStep.body.stackFrames[0].id,context:'watch'});assert.equal(answer.body.result,'102');
