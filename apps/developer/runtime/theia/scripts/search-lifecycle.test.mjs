@@ -124,10 +124,10 @@ test('the current search reports backend failure without exposing stale failures
 });
 test('real workspace search treats open filenames as literal exclusions',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-literal-'));try{
-  const open=['a[1].txt','b?.txt','c*.txt','d{e,f}.txt','trailing ','tab\t','unicode\u00a0','back\\slash.txt'],other=['a1.txt','bX.txt','cX.txt','de.txt','trailing','tab','unicode','backslash.txt'];
+  const windows=process.platform==='win32',open=windows?['a[1].txt','d{e,f}.txt']:['a[1].txt','b?.txt','c*.txt','d{e,f}.txt','trailing ','tab\t','unicode\u00a0','back\\slash.txt'],other=windows?['a1.txt','de.txt']:['a1.txt','bX.txt','cX.txt','de.txt','trailing','tab','unicode','backslash.txt'];
   for(const name of [...open,...other])await writeFile(join(dir,name),'needle\n');
   require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
-  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || 'rg';
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || require('@vscode/ripgrep').rgPath;
   const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8'),serviceStart=serviceSource.indexOf('let SearchInWorkspaceService');
   const serviceMethods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',serviceStart),serviceSource.indexOf('    async searchWithCallback',serviceStart)).trim(),Service=vm.runInNewContext(`(class {${serviceMethods}})`,{setTimeout});
   const service=Object.assign(new Service(),{pendingSearches:new Map(),pendingOnDones:new Map(),lastKnownSearchId:-1,logger,workspaceService:{opened:true,roots:Promise.resolve([{resource:URI.fromFilePath(dir)}])},searchServer:server});service.cancel=id=>server.cancel(id);server.setClient(service);
@@ -146,7 +146,7 @@ test('actual Theia search backend finds and locates a match in an isolated proje
   const file=join(dir,'example.txt');await writeFile(file,'first line\nneedle here\n');
   require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default;
   const {RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
-  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || 'rg';
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || require('@vscode/ripgrep').rgPath;
   const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8');
   const serviceMethods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',serviceSource.indexOf('let SearchInWorkspaceService')),serviceSource.indexOf('    async searchWithCallback',serviceSource.indexOf('let SearchInWorkspaceService'))).trim();
   const Service=vm.runInNewContext(`(class {${serviceMethods}})`,{setTimeout});

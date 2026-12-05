@@ -7,7 +7,10 @@ const installed = new WeakSet();
 // Open editor paths are filenames, not user-supplied glob patterns. An empty
 // glob alternative prevents trailing whitespace from being trimmed.
 function literalGlob(path) {
-  const escaped = path.replace(/[\\*?\[\]{}]/g, '\\$&');
+  // Character classes avoid treating the escape character as a Windows path
+  // separator. Literal backslashes can only occur in Unix filenames.
+  const literals = { '*': '[*]', '?': '[?]', '[': '[[]', ']': '[]]', '{': '[{]', '}': '[}]', '\\': '\\\\' };
+  const escaped = path.replace(/[\\*?\[\]{}]/g, value => literals[value]);
   return /\s$/u.test(escaped) ? escaped + '{,}' : escaped;
 }
 function install(prototype, CancellationTokenSource) {
