@@ -49,6 +49,33 @@ class LocalWorkspaceContext {
     try { webview.postMessage('ynx-open-folder:' + id); } catch (error) { finish(Error('The original project picker request is unconfirmed.', { cause: error }), true); }
     return pending;
   }
+  async inspectProjectReturn() {
+    const binding=this.projectBinding, root=this.boundRoot, failure=this.returnOpenFailure;
+    let observation='unknown', changed=false, listener;
+    const sameBinding = value => !!value && Object.keys(binding).every(key=>value[key]===binding[key]);
+    const stillOriginal = () => !this.stopped && this.returnOpenUnconfirmed === true && this.returnOpenFailure === failure && this.projectBinding === binding && this.boundRoot === root;
+    const readContext = () => this.waitForResult(()=>readProjectContext(this.context,this.contextTimeoutMs),this.contextTimeoutMs,'Original project verification timed out.');
+    const readRoots = () => this.waitForResult(()=>readProjectContext({getContext:()=>this.workspace.roots},this.contextTimeoutMs,this.workspace),this.contextTimeoutMs,'Workspace verification timed out.');
+    try {
+      if (!binding || !root || !stillOriginal() || typeof binding.projectId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(binding.projectId) || typeof this.workspace.onWorkspaceChanged !== 'function') throw Error('Original project identity is unavailable.');
+      listener=this.workspace.onWorkspaceChanged(()=>{changed=true;});
+      const first=await readContext();if(!stillOriginal() || !sameBinding(first))throw Error('Original project changed.');
+      const roots=await readRoots();
+      if(!Array.isArray(roots))throw Error('Workspace roots are unavailable.');
+      const uris=roots.map(item=>{const value=item?.resource?.toString();if(typeof value!=='string'||!value)throw Error('Workspace root is unavailable.');return value;});
+      const second=await readContext();
+      if(changed || !stillOriginal() || !sameBinding(second))throw Error('Project changed during inspection.');
+      observation=uris.length===1 && uris[0]===root.toString() ? 'matching' : 'different';
+    } catch { observation='unknown'; }
+    finally { try { listener?.dispose(); } catch { observation='unknown'; } }
+    const result={observation,request:'unconfirmed'};
+    if(!this.stopped) {
+      const label=observation==='matching' ? 'projectReturnMatching' : observation==='different' ? 'projectReturnDifferent' : 'projectReturnUnknown';
+      const text=observation==='matching' ? 'The workspace currently matches the original project. The earlier return request remains unconfirmed and was not repeated.' : observation==='different' ? 'The workspace currently differs from the original project. The earlier return request remains unconfirmed and was not repeated.' : 'The current project could not be verified. The earlier return request remains unconfirmed and was not repeated.';
+      try { Promise.resolve((observation==='matching'?this.messages.info:this.messages.warn)?.call(this.messages,this.translate(label,text))).catch(()=>{}); } catch {}
+    }
+    return result;
+  }
   registerCommands(registry) {
     registry.registerCommand({ id: 'ynx.workbench.openFolder', label: this.translate('openFolder', 'Open Folder…'), category: 'YNX' }, {
       isEnabled: () => this.canOpenFolder(),
@@ -84,6 +111,10 @@ class LocalWorkspaceContext {
         try { return await pending; }
         finally { if (this.returnOpen === pending) this.returnOpen = undefined; }
       },
+    });
+    registry.registerCommand({ id: 'ynx.workbench.inspectProjectReturn', label: this.translate('inspectProjectReturn', 'Check Current Project'), category: 'YNX' }, {
+      isEnabled: () => !this.stopped && this.returnOpenUnconfirmed === true && !!this.boundRoot,
+      execute: () => this.inspectProjectReturn(),
     });
   }
   onStart() {
@@ -187,7 +218,12 @@ class LocalWorkspaceContext {
       } catch (error) {
         if(!this.stopped && this.warningOwner===owner && owner.sequence===checkSequence) {
           this.warningOwner=undefined;this.lastWarning=undefined;
-          try { Promise.resolve(this.messages.error?.(this.translate('workspaceRecoveryUnconfirmed', 'Could not confirm the project change. Check the open project before retrying.'))).catch(()=>{}); } catch {}
+          const failure=this.returnOpenFailure, originalBinding=this.projectBinding;
+          const inspect=this.translate('inspectProjectReturn', 'Check Current Project');
+          try {
+            Promise.resolve(this.messages.error?.(this.translate('workspaceRecoveryUnconfirmed', 'Could not confirm the project change. Check the open project before retrying.'), ...(this.returnOpenUnconfirmed ? [inspect] : [])))
+              .then(choice=>{if(choice===inspect && !this.stopped && this.returnOpenUnconfirmed && this.returnOpenFailure===failure && this.projectBinding===originalBinding)return this.commands.executeCommand('ynx.workbench.inspectProjectReturn');}).catch(()=>{});
+          } catch {}
         }
         throw error;
       }

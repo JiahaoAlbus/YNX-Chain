@@ -16,6 +16,7 @@ const ownedModule = new Module(ownedPath); ownedModule.filename = ownedPath; own
 ownedModule._compile(readFileSync(ownedPath, 'utf8'), ownedPath);
 const { LocalWorkspaceContext } = ownedModule.exports;
 const boundPath = '/private/tmp/YNX 项目 #one';
+const projectId = '11111111-2222-4333-8444-555555555555';
 const bound = URI.fromComponents({ scheme: 'file', path: boundPath });
 const wrong = URI.fromComponents({ scheme: 'file', path: '/private/tmp/other-project' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -176,6 +177,65 @@ test('actual Theia void open remains unconfirmed and is never dispatched twice',
  await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);assert.equal(opens,1);
  await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(opens,1);assert.equal(finished,false);
  release();await settle();assert.equal(finished,true);assert.equal(opens,1);
+});
+test('a user can inspect the currently displayed original project without replaying an unconfirmed return',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();f.change([wrong]);await settle();let opens=0;const notices=[];
+ f.messages.info=message=>notices.push(message);f.workspace.open=()=>{opens++;};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);f.change([bound]);await settle();
+ const result=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');assert.equal(result.observation,'matching');assert.equal(result.request,'unconfirmed');assert.match(notices[0],/currently matches/i);assert.match(notices[0],/remains unconfirmed/i);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(opens,1);
+});
+test('read-only project inspection reports a different workspace and preserves the original request',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();f.change([wrong]);await settle();let opens=0;const notices=[];
+ f.workspace.open=()=>{opens++;};f.messages.warn=message=>{notices.push(message);};await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);
+ const result=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');assert.deepEqual(result,{observation:'different',request:'unconfirmed'});assert.match(notices[0],/currently differs/);assert.equal(opens,1);assert.equal(f.contribution.returnOpenUnconfirmed,true);
+});
+test('project inspection does not infer identity when the original project id is absent',async t=>{
+ const f=fixture(t);await f.contribution.onStart();f.workspace.open=()=>{};const notices=[];f.messages.warn=message=>notices.push(message);
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);const result=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');
+ assert.deepEqual(result,{observation:'unknown',request:'unconfirmed'});assert.match(notices[0],/could not be verified/i);
+});
+test('project inspection treats a malformed project id as unknown',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId:'not-an-id'})});await f.contribution.onStart();f.workspace.open=()=>{};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);const result=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');assert.equal(result.observation,'unknown');assert.equal(result.request,'unconfirmed');
+});
+test('a workspace change during read-only project inspection remains unknown',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();f.workspace.open=()=>{};await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);
+ let release,reads=0;Object.defineProperty(f.workspace,'roots',{get(){if(++reads===1)return new Promise(resolve=>{release=resolve;});return Promise.resolve([{resource:wrong}]);}});
+ const pending=f.commands.executeCommand('ynx.workbench.inspectProjectReturn');await settle();f.change([wrong]);release([{resource:bound}]);const result=await pending;
+ assert.deepEqual(result,{observation:'unknown',request:'unconfirmed'});assert.equal(f.contribution.returnOpenUnconfirmed,true);
+});
+test('replacement project identity during read-only inspection remains unknown',async t=>{
+ const current={mode:'local',workspace:boundPath,projectId},f=fixture(t,{getContext:async()=>current});await f.contribution.onStart();f.workspace.open=()=>{};await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);
+ let release;Object.defineProperty(f.workspace,'roots',{get(){return new Promise(resolve=>{release=resolve;});}});
+ const pending=f.commands.executeCommand('ynx.workbench.inspectProjectReturn');await settle();current.projectId='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';release([{resource:bound}]);
+ assert.deepEqual(await pending,{observation:'unknown',request:'unconfirmed'});assert.equal(f.contribution.returnOpenUnconfirmed,true);
+});
+test('late workspace inspection results cannot replace an unknown outcome',async t=>{
+ const f=fixture(t,{contextTimeoutMs:15,getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();f.workspace.open=()=>{};await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);
+ let release;Object.defineProperty(f.workspace,'roots',{get(){return new Promise(resolve=>{release=resolve;});}});
+ const result=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');assert.deepEqual(result,{observation:'unknown',request:'unconfirmed'});assert.equal(f.listeners,1);
+ release([{resource:bound}]);await settle();assert.equal(f.contribution.returnOpenUnconfirmed,true);assert.equal(result.observation,'unknown');
+});
+test('a late original workspace open does not become a receipt or allow redispatch',async t=>{
+ const source=readFileSync(require.resolve('@theia/workspace/lib/browser/workspace-service'),'utf8'),method=source.match(/\n    open\(uri, options\) \{[\s\S]*?\n    \}/)?.[0];
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();let release,opens=0;const gate=new Promise(resolve=>{release=resolve;});
+ f.workspace.open=new Function(`return class WorkspaceService {${method}\n}`)().prototype.open;f.workspace.doOpen=async()=>{opens++;await gate;};
+ await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/no confirmation/i);const status=await f.commands.executeCommand('ynx.workbench.inspectProjectReturn');assert.equal(status.observation,'matching');assert.equal(status.request,'unconfirmed');
+ release();await settle();await assert.rejects(f.commands.executeCommand('ynx.workbench.returnToProject'),/not repeated/i);assert.equal(opens,1);
+});
+test('the unconfirmed return warning offers a user-selected read-only project check',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();let opens=0,action;
+ f.workspace.open=()=>{opens++;};f.messages.error=(_message,offered)=>{action=offered;return Promise.resolve(offered);};f.choices.push('Return to Open Project');f.change([wrong]);await settle();await settle();
+ assert.equal(action,'Check Current Project');assert.ok(f.warnings.some(row=>String(row[0]).includes('currently differs')));assert.equal(opens,1);assert.equal(f.contribution.returnOpenUnconfirmed,true);
+});
+test('an obsolete return warning cannot inspect a replacement binding',async t=>{
+ const f=fixture(t,{getContext:async()=>({mode:'local',workspace:boundPath,projectId})});await f.contribution.onStart();let choose,inspections=0,opens=0;
+ f.workspace.open=()=>{opens++;};f.messages.error=(_message,action)=>new Promise(resolve=>{assert.equal(action,'Check Current Project');choose=resolve;});
+ const inspect=f.contribution.inspectProjectReturn.bind(f.contribution);f.contribution.inspectProjectReturn=()=>{inspections++;return inspect();};
+ f.choices.push('Return to Open Project');f.change([wrong]);await settle();assert.equal(typeof choose,'function');
+ f.contribution.projectBinding={...f.contribution.projectBinding,projectId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'};choose('Check Current Project');await settle();
+ assert.equal(inspections,0);assert.equal(opens,1);assert.equal(f.contribution.returnOpenUnconfirmed,true);
 });
 test('return to project does not open after its context verification resolves after stop',async t=>{
  let release,reads=0;const f=fixture(t,{getContext:async()=>{if(++reads>2)return new Promise(resolve=>release=resolve);return {mode:'local',workspace:boundPath,projectId:'original'};}});
