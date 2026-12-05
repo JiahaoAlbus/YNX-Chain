@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, cp, lstat, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, access, cp, lstat, realpath, symlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -367,6 +367,28 @@ test('supervised native compiler and executable perform a fresh build and run',{
  const compiler=process.platform==='darwin'?'/Library/Developer/CommandLineTools/usr/bin/clang++':'/usr/bin/c++';
  const build=launch(wrap(f,compiler,[...(process.platform==='darwin'?['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk']:[]),source,'-o',binary],process.platform==='darwin'?{DEVELOPER_DIR:'/Library/Developer/CommandLineTools'}:{}).wrapped);build.child.stdin.end();const built=await build.done;assert.equal(built.code,0,built.err);f.journal.assertClear();
  const run=launch(wrap(f,binary,[]).wrapped);run.child.stdin.end();const result=await run.done;assert.equal(result.code,0,result.err);assert.match(result.out,/supervised native 42/);f.journal.assertClear();
+});
+test('original supervisor preserves descriptor-bound compiler output through a real PTY',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const f=await fixture(t),helper=join(f.workspace,'output-helper'),source=join(f.workspace,'source.cpp'),outputDir=join(f.workspace,'output');
+ const {buildProcessHelper,verifyProcessHelper}=await import('./process-helper-build.mjs');
+ const helperSource=fileURLToPath(new URL('../../ynx-workbench/native/cpp-output-fd.c',import.meta.url));
+ await buildProcessHelper({source:helperSource,output:helper});await verifyProcessHelper({source:helperSource,output:helper});
+ await mkdir(outputDir,{mode:0o700});await writeFile(source,'int main(){return 0;}\n');const identity=await lstat(outputDir,{bigint:true});
+ const compiler='/Library/Developer/CommandLineTools/usr/bin/clang++',sdk='/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk';
+ const {request,wrapped}=wrap(f,helper,[outputDir,String(identity.dev),String(identity.ino),compiler,'-isysroot',sdk,source,'-o',join(outputDir,'program')]);
+ const pty=require('node-pty'),terminal=pty.spawn(wrapped.command,wrapped.args,{...wrapped.options,name:'xterm-256color',cols:80,rows:24});let output='';
+ terminal.onData(value=>{output+=value;});const exited=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{terminal.kill();reject(Error('supervised build timed out'));},15000);terminal.onExit(value=>{clearTimeout(timer);resolve(value);});});
+ assert.equal(exited.exitCode,0,output);assert.ok((await readFile(join(outputDir,'program'))).length>0);
+ assert.deepEqual(createCppTaskIntent(f.env).inspectSupervisedCompletion(request),{status:'ended',request,exit:{code:0,signal:null}});
+ const blockedDir=join(f.workspace,'blocked'),sentinel=join(f.workspace,'sentinel');await mkdir(blockedDir,{mode:0o700});await writeFile(sentinel,'KEEP');await symlink(sentinel,join(blockedDir,'program'));
+ const blockedIdentity=await lstat(blockedDir,{bigint:true}),blocked=wrap(f,helper,[blockedDir,String(blockedIdentity.dev),String(blockedIdentity.ino),compiler,'-isysroot',sdk,source,'-o',join(blockedDir,'program')]);
+ const blockedPty=pty.spawn(blocked.wrapped.command,blocked.wrapped.args,{...blocked.wrapped.options,name:'xterm-256color',cols:80,rows:24});blockedPty.onData(()=>{});
+ const blockedExit=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{blockedPty.kill();reject(Error('blocked build timed out'));},15000);blockedPty.onExit(value=>{clearTimeout(timer);resolve(value);});});
+ assert.equal(blockedExit.exitCode,125);assert.equal(await readFile(sentinel,'utf8'),'KEEP');
+ assert.deepEqual(createCppTaskIntent(f.env).inspectSupervisedCompletion(blocked.request),{status:'ended',request:blocked.request,exit:{code:125,signal:null}});
+ const missing=wrap(f,join(f.workspace,'missing-helper'),[]),missingPty=pty.spawn(missing.wrapped.command,missing.wrapped.args,{...missing.wrapped.options,name:'xterm-256color',cols:80,rows:24});missingPty.onData(()=>{});
+ const missingExit=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{missingPty.kill();reject(Error('missing helper timed out'));},15000);missingPty.onExit(value=>{clearTimeout(timer);resolve(value);});});
+ assert.notEqual(missingExit.exitCode,0);assert.deepEqual(createCppTaskIntent(f.env).inspectSupervisedCompletion(missing.request),{status:'unknown'});
 });
 test('the actual Theia shell resolver preserves argument quoting and the visible command',{skip:process.platform==='win32'},async t=>{
  require('reflect-metadata');const {ProcessTaskRunner}=require('@theia/task/lib/node/process/process-task-runner'),f=await fixture(t),request=randomUUID();f.journal.prepare(request);
