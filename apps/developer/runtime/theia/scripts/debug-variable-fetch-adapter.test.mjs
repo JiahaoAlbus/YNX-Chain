@@ -228,3 +228,19 @@ test('an in-flight debug edit cannot update its old variable after the stack fra
  const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),edit=variable.setValue('new'),result=edit.then(()=>undefined,error=>error);
  await new Promise(resolve=>setImmediate(resolve));session.currentFrame={id:2};release();assert.match((await result).message,/in flight/);assert.equal(requests,1);assert.equal(notifications,0);assert.equal(variable.value,'old');
 });
+test('a confirmed variable edit succeeds when its change event refreshes the stack frame',async()=>{
+ let props,notifications=0;class Dialog{constructor(value){props=value;}async open(){}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={currentFrame:{id:1},capabilities:{supportsSetVariable:true},async sendRequest(_command,args){return{body:{value:args.value,variablesReference:0}};},fireDidChange(){notifications++;this.currentFrame={id:1};}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);await variable.open();
+ assert.equal(await props.validate('new','open'),true);assert.equal(variable.value,'new');assert.equal(notifications,1);
+});
+test('the normal workbench frontend entry installs the debug variable edit adapter',async()=>{
+ const frontend=readFileSync(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),end=frontend.indexOf('const debugStatePersistence');assert.ok(end>0);
+ const classes=loadExpressions(),module={exports:{}},adapterSource=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');
+ const nls=require('@theia/core').nls;class Dialog{};vm.runInNewContext(adapterSource,{module,require:id=>id==='@theia/debug/lib/browser/console/debug-console-items'?classes:id==='@theia/core/lib/browser'?{SingleTextInputDialog:Dialog}:id==='@theia/core'?{nls}:{formatMessage:value=>value}});
+ let installs=0;vm.runInNewContext(frontend.slice(0,end),{require:id=>{if(id==='./debug-variable-fetch-adapter')return{install(){installs++;module.exports.install();}};if(id==='@theia/core/shared/inversify')return{};return{install(){}};}});assert.equal(installs,1);
+ const {ExpressionContainer,DebugVariable}=classes;let release;const requests=[],session={async sendRequest(_command,args){requests.push(args.value);if(args.value==='first')await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),first=variable.setValue('first'),second=variable.setValue('second');
+ try{await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests,['first']);release();await Promise.all([first,second]);assert.deepEqual(requests,['first','second']);}finally{release?.();await Promise.allSettled([first,second]);}
+});

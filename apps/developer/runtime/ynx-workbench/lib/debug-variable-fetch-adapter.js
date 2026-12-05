@@ -87,8 +87,9 @@ function fixVariableDialog(prototype, { SingleTextInputDialog, nls, formatMessag
         if (mode !== 'open') return true;
         if (!current()) return nls.localize('ynx/debug/editChanged', 'The debug context changed before this edit was sent. Refresh the variable before retrying.');
         try {
+          // setValue verifies its original context before applying the DAP
+          // response. Its change notification may then refresh the frame.
           await this.setValue(value);
-          if (!current()) return nls.localize('ynx/debug/editContextUnknown', 'The debug context changed during the edit. Its original outcome is unknown; review the original session.');
           return true;
         }
         catch (error) {
