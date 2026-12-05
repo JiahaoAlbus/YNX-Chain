@@ -32,7 +32,7 @@ const TEXT = {
   unconfirmedAcknowledgement: ['The original task acknowledgement is unconfirmed. Review its original status before retrying.', '原任务的确认结果尚未确定，请先核对原任务状态再重试。'],
   chooseAcknowledgement: ['Select the recovered task to acknowledge', '选择要确认的已恢复任务'],
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
-  buildComplete: ['C/C++ build completed in the private workbench output. Use Run C/C++ File to build and run.', 'C/C++ 构建已完成，输出位于工作台私有目录。请使用“运行 C/C++ 文件”来构建并运行。'],
+  buildComplete: ['C/C++ build completed: {0}. This private output may be removed when the workbench session ends.', 'C/C++ 构建已完成：{0}。工作台会话结束时可能会移除此私有输出。'],
   buildCustom: ['This action requires the generated C/C++ build configuration. Existing project tasks were preserved.', '此操作需要生成的 C/C++ 构建配置；现有项目任务已保留。'],
   unsafeExecution: ['C/C++ execution is unavailable because the executable identity cannot be held through launch. Build C/C++ File remains available.', '无法在启动全过程保持 C/C++ 可执行文件身份，运行已暂停；仍可使用“构建 C/C++ 文件”。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
@@ -549,7 +549,7 @@ function registerCppRun(vscode, context, env) {
             const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : await createCoreBuildTarget(env, owner.requestId);
             const target = await buildCaptured(scope, token, config, choice.digest, runOutput, onUnknown, owner);
             if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
-            if (buildOnly) { vscode.window.showInformationMessage(t('buildComplete')); return true; }
+            if (buildOnly) { vscode.window.showInformationMessage(t('buildComplete').replace('{0}', target.binary)); return true; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);

@@ -24,7 +24,7 @@ async function fixture(language='cpp') {
  await writeFile(root+'/hello','KEEP PREVIOUS OUTPUT');return{guard,resolver,state,root,task,messages,actions};
 }
 test('real process resolver resolves generated C/C++ builds and refuses unsafe legacy run dependencies',async()=>{
- for(const language of ['c','cpp']){const f=await fixture(language);const build=await f.guard.resolveTask(f.task(0));assert.equal(build.args[6],f.state.source);assert.equal(build.args[8],f.root+'/hello');await assert.rejects(f.guard.resolveTask(f.task(1)),/cannot confirm its build output/);assert.match(f.messages[0][0],/Run C\/C\+\+ File/);}
+ for(const language of ['c','cpp']){const f=await fixture(language);const build=await f.guard.resolveTask(f.task(0));assert.equal(build.args[6],f.state.source);assert.equal(build.args[8],f.root+'/hello');await assert.rejects(f.guard.resolveTask(f.task(1)),/cannot confirm its build output/);assert.match(f.messages[0][0],/Build C\/C\+\+ File/);}
 });
 test('Python active file blocks both direct build and dependent run without touching same-basename output',async()=>{
  const f=await fixture();f.state.source=f.root+'/hello.py';

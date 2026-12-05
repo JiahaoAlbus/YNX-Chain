@@ -175,9 +175,9 @@ test('build-only command compiles without running or overwriting project files',
  for(const core of [false,true])await t.test(core?'Core':'local',async t=>{
   const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));
   await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
-  let builds=0,runs=0;const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{if(task.name==='YNX: Build active C++')builds++;if(task.name==='YNX: Run active C++')runs++;return execute(task);};
+  let builds=0,runs=0,binary;const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{if(task.name==='YNX: Build active C++'){builds++;binary=task.execution.args.at(-1);}if(task.name==='YNX: Run active C++')runs++;return execute(task);};
   assert.equal(await f.commands.get('ynx.cpp.buildActive')(),true);assert.equal(builds,1);assert.equal(runs,0);
-  assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)));
+  assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)&&value.includes(binary)));assert.ok((await readFile(binary)).length>0);
  });
 });
 test('generated C++ run and debug refuse execution when output identity cannot be held through launch',async t=>{

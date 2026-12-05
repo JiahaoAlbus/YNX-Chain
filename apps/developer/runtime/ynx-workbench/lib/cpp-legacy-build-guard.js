@@ -24,7 +24,7 @@ function install(prototype) {
   installed.add(prototype);
   const original = prototype.run;
   prototype.run = function (config, ...args) {
-    if (unsafeLegacyBuild(config)) throw Error('The legacy C/C++ build could overwrite a project file. Use Run C/C++ File or configure a safe build output.');
+    if (unsafeLegacyBuild(config)) throw Error('The legacy C/C++ build could overwrite a project file. Use Build C/C++ File or configure a safe build output.');
     return original.call(this, config, ...args);
   };
 }
