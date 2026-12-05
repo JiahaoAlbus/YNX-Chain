@@ -183,7 +183,11 @@ class PythonTerminalLifecycle {
   }
   release(capability) {
     const entry = this.entries.get(capability); if (!entry) return;
-    this.entries.delete(capability); clearTimeout(entry.timeout); entry.close?.dispose(); entry.open?.dispose();
+    this.entries.delete(capability); clearTimeout(entry.timeout);
+    const failures = [];
+    for (const listener of [entry.close, entry.open]) try { listener?.dispose(); } catch (error) { failures.push(error); }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, 'Python terminal listener cleanup failed.', { cause: failures[0] });
   }
   abandon(capability) {
     const entry = this.entries.get(capability); if (!entry) return;

@@ -755,3 +755,13 @@ test('an ignored Python thread-refresh failure does not terminate the frontend p
  const child=spawnSync(process.execPath,['--unhandled-rejections=strict','-e',code,lifecyclePath],{encoding:'utf8',env:{...process.env,NODE_PATH:nodePath},timeout:5000});
  assert.equal(child.status,0,child.stderr);assert.equal(child.stdout,'retained');assert.match(child.stderr,/original refresh failure/);
 });
+test('Python terminal retirement disposes both listeners when the first cleanup fails',()=>{
+ const f=fixture(),capability='44444444-4444-4444-8444-444444444444',failure=Error('original close listener cleanup failed'),disposed=[];
+ f.lifecycle.entries.set(capability,{close:{dispose(){disposed.push('close');throw failure;}},open:{dispose(){disposed.push('open');}}});
+ assert.throws(()=>f.lifecycle.release(capability),error=>error===failure);assert.deepEqual(disposed,['close','open']);assert.equal(f.lifecycle.entries.has(capability),false);f.lifecycle.onStop();
+});
+test('Python terminal retirement retains both cleanup failures and its original first cause',()=>{
+ const f=fixture(),capability='55555555-5555-4555-8555-555555555555',first=Error('first listener failed'),second=Error('second listener failed'),disposed=[];
+ f.lifecycle.entries.set(capability,{close:{dispose(){disposed.push('close');throw first;}},open:{dispose(){disposed.push('open');throw second;}}});
+ assert.throws(()=>f.lifecycle.release(capability),error=>error instanceof AggregateError&&error.cause===first&&error.errors[0]===first&&error.errors[1]===second);assert.deepEqual(disposed,['close','open']);assert.equal(f.lifecycle.entries.has(capability),false);f.lifecycle.onStop();
+});
