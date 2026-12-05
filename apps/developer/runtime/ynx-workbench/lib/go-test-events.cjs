@@ -16,7 +16,9 @@ function panicFrames(output, packageName, testName) {
     if (!match) continue;
     const number = Number(match[2]), key = JSON.stringify([match[1], number]);
     if (!Number.isSafeInteger(number) || number < 1 || seen.has(key)) continue;
-    seen.add(key); diagnostics.push({ package: packageName, test: testName, file: match[1], line: number, message: 'panic: '+panic[1] });
+    // Test processes can print text indistinguishable from a panic stack.
+    // The failure is real, but its apparent source location is an inference.
+    seen.add(key); diagnostics.push({ package: packageName, test: testName, file: match[1], line: number, message: 'panic: '+panic[1]+' (inferred from output; verify location)' });
   }
   return diagnostics;
 }

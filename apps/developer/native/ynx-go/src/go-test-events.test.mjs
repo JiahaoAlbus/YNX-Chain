@@ -74,22 +74,22 @@ test('panic stack locations require a failed test and a goroutine stack',()=>{
  const stack='panic: broken\n\ngoroutine 4 [running]:\nsample.TestBad()\n\t/project/sample_test.go:7 +0x2c\n';
  event('pass','output',stack);assert.deepEqual(event('pass','pass'),[]);
  event('text','output','panic: just text\n\t/project/sample_test.go:8 +0x2c\n');assert.deepEqual(event('text','fail'),[]);
- event('bad','output',stack);assert.deepEqual(event('bad','fail'),[{package:'pkg',test:'bad',file:'/project/sample_test.go',line:7,message:'panic: broken'}]);
+ event('bad','output',stack);assert.deepEqual(event('bad','fail'),[{package:'pkg',test:'bad',file:'/project/sample_test.go',line:7,message:'panic: broken (inferred from output; verify location)'}]);
 });
 test('panic locations come only from the panic goroutine, not unrelated earlier or later stacks',()=>{
  const parser=createGoTestEvents(),event=(action,output)=>parser.accept({Package:'pkg',Test:'bad',Action:action,Output:output});
  event('output','\t/project/before.go:2 +0x1\npanic: broken\n\ngoroutine 4 [running]:\nsample.Bad()\n\t/project/bad_test.go:7 +0x2c\n\ngoroutine 9 [sleep]:\nsample.Other()\n\t/project/other.go:12 +0x10\n');
- assert.deepEqual(event('fail'),[{package:'pkg',test:'bad',file:'/project/bad_test.go',line:7,message:'panic: broken'}]);
+ assert.deepEqual(event('fail'),[{package:'pkg',test:'bad',file:'/project/bad_test.go',line:7,message:'panic: broken (inferred from output; verify location)'}]);
 });
 test('package failure reports an unfinished panic stack without claiming a test outcome',()=>{
  const parser=createGoTestEvents(),stack='panic: child crash\n\ngoroutine 9 [running]:\nsample.child()\n\t/project/sample_test.go:7 +0x2c\ncreated by sample.TestChild\n\t/project/sample_test.go:7 +0x20\n';
  assert.deepEqual(parser.accept({Package:'pkg',Test:'TestChild',Action:'output',Output:stack}),[]);
- assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/sample_test.go',line:7,message:'panic: child crash'}]);
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/sample_test.go',line:7,message:'panic: child crash (inferred from output; verify location)'}]);
 });
 test('a package initialization panic is located before any test starts',()=>{
  const parser=createGoTestEvents(),stack='panic: initialization failed\n\ngoroutine 1 [running]:\nsample.init.0()\n\t/project/value.go:2 +0x20\n';
  for(const line of stack.match(/[^\n]*\n/g))assert.deepEqual(parser.accept({Package:'pkg',Action:'output',Output:line}),[]);
- assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/value.go',line:2,message:'panic: initialization failed'}]);
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/value.go',line:2,message:'panic: initialization failed (inferred from output; verify location)'}]);
 });
 test('package output from before a test starts is discarded once a test runs',()=>{
  const parser=createGoTestEvents(),stack='panic: not a panic\n\ngoroutine 1 [running]:\n\t/project/fake.go:2 +0x20\n';
@@ -103,7 +103,7 @@ test('oversized initialization output is abandoned without affecting another pac
  const parser=createGoTestEvents();parser.accept({Package:'large',Action:'output',Output:'x'.repeat(262145)});
  assert.equal(parser.degraded,true);assert.deepEqual(parser.accept({Package:'large',Action:'fail'}),[]);
  parser.accept({Package:'other',Action:'output',Output:'panic: broken\n\ngoroutine 1 [running]:\n\t/project/other.go:3 +0x20\n'});
- assert.deepEqual(parser.accept({Package:'other',Action:'fail'}),[{package:'other',test:'Go test process',file:'/project/other.go',line:3,message:'panic: broken'}]);
+ assert.deepEqual(parser.accept({Package:'other',Action:'fail'}),[{package:'other',test:'Go test process',file:'/project/other.go',line:3,message:'panic: broken (inferred from output; verify location)'}]);
 });
 test('a passed test log containing panic-like text is not used for package failure',()=>{
  const parser=createGoTestEvents(),stack='panic: printed text\n\ngoroutine 1 [running]:\n\t/project/other.go:5 +0x1\n';
@@ -131,7 +131,19 @@ test('real Go initialization panic is located from the original test JSON stream
   for(let offset=0;offset<result.stdout.length;offset+=37){const part=stream.write(result.stdout.slice(offset,offset+37));terminal+=part.output;diagnostics.push(...part.diagnostics);}
   const end=stream.finish();terminal+=end.output;diagnostics.push(...end.diagnostics);
   assert.match(terminal,/panic: initialization failed/);assert.equal(end.degraded,false);
-  assert.ok(diagnostics.some(item=>item.test==='Go test process' && item.file.endsWith('/value.go') && item.line===2 && item.message==='panic: initialization failed'));
+  assert.ok(diagnostics.some(item=>item.test==='Go test process' && item.file.endsWith('/value.go') && item.line===2 && item.message==='panic: initialization failed (inferred from output; verify location)'));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('real Go output that imitates a panic remains explicitly unverified',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-printed-stack-'));
+ try{
+  const file=join(root,'value.go'),printed=`panic: printed text\n\ngoroutine 1 [running]:\nsample.init.0()\n\t${file}:3 +0x20\n`;
+  await writeFile(file,`package sample\nimport ("fmt"; "os")\nfunc init() { fmt.Print(${JSON.stringify(printed)}); os.Exit(1) }\n`);
+  await writeFile(join(root,'value_test.go'),'package sample\nimport "testing"\nfunc TestValue(t *testing.T) {}\n');
+  const result=spawnSync(join(process.env.YNX_TEST_REAL_GO_ROOT,'bin','go'),['test','-json','-count=1','.'],{cwd:root,encoding:'utf8',env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+  assert.equal(result.status,1,result.stderr);const stream=createGoTestJsonStream(),parsed=stream.write(result.stdout);stream.finish();
+  assert.match(parsed.output,/panic: printed text/);
+  assert.ok(parsed.diagnostics.some(item=>item.file===file&&item.line===3&&/inferred from output; verify location/.test(item.message)));
  }finally{await rm(root,{recursive:true,force:true});}
 });
 test('real Go JSON distinguishes failed subtest output from passing and skipped logs',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
