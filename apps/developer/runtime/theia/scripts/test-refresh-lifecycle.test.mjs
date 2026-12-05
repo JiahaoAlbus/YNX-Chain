@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+const require = createRequire(new URL('../package.json', import.meta.url));
+const source = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+const begin = source.indexOf('let DefaultTestService = class DefaultTestService'), end = source.indexOf('exports.DefaultTestService = DefaultTestService;', begin) + 'exports.DefaultTestService = DefaultTestService;'.length;
+class Emitter { constructor() { this.listeners = []; this.event = cb => { this.listeners.push(cb); return { dispose() {} }; }; } fire(value) { for (const listener of this.listeners) listener(value); } }
+const { CancellationTokenSource } = require('@theia/core/shared/vscode-languageserver-protocol');
+const ctx = { exports: {}, common_1: { Emitter }, vscode_languageserver_protocol_1: { CancellationTokenSource } };
+vm.runInNewContext(source.slice(begin, end), ctx); const Service = ctx.exports.DefaultTestService;
+const lifecycle = require('../ynx-workbench/lib/test-refresh-lifecycle'); lifecycle.installOn(Service.prototype, CancellationTokenSource);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('failed or synchronously throwing discovery ends and can be retried', async () => {
+  const service = new Service(), events = [], notices = [], failures = []; service.onDidChangeIsRefreshing(() => events.push(service.isRefreshing));
+  lifecycle.setNotification(errors => { failures.push(...errors); notices.push('failed'); });
+  try {
+    const originalFailure = Error('discovery failed'); service.controllers.set('bad', { refreshTests() { throw originalFailure; } }); service.refresh();
+    assert.equal(service.isRefreshing, true); await tick(); assert.equal(service.isRefreshing, false); assert.deepEqual(events, [true, false]); assert.deepEqual(notices, ['failed']); assert.equal(failures[0], originalFailure);
+    service.controllers.set('bad', { refreshTests() { return Promise.reject(Error('asynchronous provider failure')); } }); service.refresh(); await tick();
+    assert.equal(service.isRefreshing, false); assert.deepEqual(notices, ['failed', 'failed']);
+    service.controllers.set('bad', { refreshTests() { return Promise.resolve(); } }); service.refresh(); await tick();
+    assert.equal(service.isRefreshing, false); assert.deepEqual(events, [true, false, true, false, true, false]); assert.deepEqual(notices, ['failed', 'failed']);
+  } finally { lifecycle.setNotification(); }
+});
+
+test('concurrent discoveries retain the spinner until the last original request settles', async () => {
+  const service = new Service(), events = []; const pending = []; service.onDidChangeIsRefreshing(() => events.push(service.isRefreshing));
+  service.controllers.set('python', { refreshTests() { return new Promise(resolve => pending.push(resolve)); } });
+  service.refresh(); service.refresh(); pending[0](); await tick(); assert.equal(service.isRefreshing, true); assert.deepEqual(events, [true]);
+  pending[1](); await tick(); assert.equal(service.isRefreshing, false); assert.deepEqual(events, [true, false]);
+});
+
+test('cancelled discovery ignores a late failure and does not report a second completion', async () => {
+  const service = new Service(), events = [], notices = []; let fail, token;
+  lifecycle.setNotification(() => notices.push('failed'));
+  try {
+    service.onDidChangeIsRefreshing(() => events.push(service.isRefreshing));
+    service.controllers.set('python', { refreshTests(value) { token = value; return new Promise((_resolve, reject) => { fail = reject; }); } });
+    service.refresh(); service.cancelRefresh(); assert.equal(token.isCancellationRequested, true); fail(Error('late failure')); await tick();
+    assert.equal(service.isRefreshing, false); assert.deepEqual(events, [true, false]); assert.deepEqual(notices, []);
+  } finally { lifecycle.setNotification(); }
+});
+
+test('synchronous cancellation at the start does not dispatch discovery', () => {
+  const service = new Service(); let calls = 0;
+  service.controllers.set('python', { refreshTests() { calls++; } });
+  service.onDidChangeIsRefreshing(() => { if (service.isRefreshing) service.cancelRefresh(); });
+  service.refresh(); assert.equal(service.isRefreshing, false); assert.equal(calls, 0);
+});
+
+test('a cancelled old discovery cannot finish a newer refresh', async () => {
+  const service = new Service(), pending = [], notices = []; lifecycle.setNotification(() => notices.push('failed'));
+  try {
+    service.controllers.set('python', { refreshTests() { return new Promise((resolve, reject) => pending.push({ resolve, reject })); } });
+    service.refresh(); service.cancelRefresh(); service.refresh(); pending[0].reject(Error('old request failed')); await tick();
+    assert.equal(service.isRefreshing, true); assert.deepEqual(notices, []);
+    pending[1].resolve(); await tick(); assert.equal(service.isRefreshing, false);
+  } finally { lifecycle.setNotification(); }
+});
