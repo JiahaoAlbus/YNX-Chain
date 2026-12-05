@@ -122,6 +122,48 @@ function installOn(prototype, timeoutMs = 10000) {
     if (pending) { reportFailure(pending, 'input'); return; }
     if (!missingInputNotifications.has(widget)) { missingInputNotifications.add(widget); reportFailure(undefined, 'input'); }
   };
+  const protectInputChannel = (widget, pending, channel) => {
+    const current = () => !widget.isDisposed && !widget.connectionClosed && widget.waitForConnection === pending && !failedConnections.has(pending);
+    const failed = error => {
+      failedConnections.add(pending);
+      if (widget.waitForConnection === pending) reportInputFailure(widget, pending);
+      return error;
+    };
+    return new Proxy(channel, { get(target, key) {
+      if (key !== 'getWriteBuffer') {
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      return () => {
+        if (!current()) throw failed(Error('Original terminal input is unavailable or unconfirmed.'));
+        let buffer;
+        try { buffer = target.getWriteBuffer(); } catch (error) { throw failed(error); }
+        if (!buffer || (typeof buffer !== 'object' && typeof buffer !== 'function')) throw failed(Error('Original terminal input buffer is unavailable.'));
+        let wrapped, disposalStarted = false;
+        const disposeOnce = () => {
+          if (disposalStarted) return;
+          disposalStarted = true;
+          return buffer.dispose?.();
+        };
+        wrapped = new Proxy(buffer, { get(original, property) {
+          if (property === 'dispose') return disposeOnce;
+          const value = Reflect.get(original, property, original);
+          if (typeof value !== 'function') return value;
+          return (...args) => {
+            try {
+              if (property === 'commit' && !current()) throw Error('Original terminal input is unavailable or unconfirmed.');
+              const result = value.apply(original, args);
+              return result === original ? wrapped : result;
+            } catch (error) {
+              try { disposeOnce(); } catch (_) {}
+              throw failed(error);
+            }
+          };
+        } });
+        return wrapped;
+      };
+    } });
+  };
   const sendText = prototype.sendText;
   if (typeof sendText === 'function') { prototype.sendText = function (text) {
     if (this.options?.isPseudoTerminal) return sendText.call(this, text);
@@ -218,7 +260,7 @@ function installOn(prototype, timeoutMs = 10000) {
         }
         void target.openChannel(path, (openedPath, channel) => {
           if (failed || startConnectionLost || widget.isDisposed || widget.waitForConnection !== pending) { channel.close(); return; }
-          handler(openedPath, channel);
+          handler(openedPath, protectInputChannel(widget, pending, channel));
         }).catch(error => pending?.reject(error));
       };
     }}) : undefined;

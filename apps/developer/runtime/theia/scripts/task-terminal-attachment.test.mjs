@@ -494,3 +494,38 @@ test('an unavailable input notice cannot throw or hold a later connection', asyn
   widget.waitForConnection.resolve({getWriteBuffer(){return{writeString(text){sent.push(text);return this;},commit(){}};}});await flush();assert.deepEqual(sent,['new input']);
  } finally {setNotification(()=>{});}
 });
+
+test('actual Theia keyboard input reports a failed original channel without replay', async () => {
+ const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment');const f=missingTaskFixture(),notices=[],writes=[];let key;
+ f.records.set(17,Object.assign(Object.create(TaskTerminalProcess.prototype),{id:17}));f.widget.deviceStatusCodes=new Set();f.widget.disableEnterWhenAttachCloseListener=()=>false;
+ f.widget.term.onData=fn=>{key=fn;return{dispose(){key=undefined;}};};
+ f.widget.connectionProvider.openChannel=async(path,handler)=>handler(path,{onMessage(){},onClose(){},getWriteBuffer(){let text;return{writeString(value){text=value;return this;},commit(){writes.push(text);throw Error('original write result unknown');},dispose(){}};}});
+ setNotification(reason=>notices.push(reason));
+ try {await f.widget.start(17);assert.equal(typeof key,'function');assert.throws(()=>key('original'),/unknown/);await flush();assert.deepEqual(writes,['original']);assert.deepEqual(notices,['input']);
+  assert.throws(()=>key('later'),/unavailable|unconfirmed/i);assert.deepEqual(writes,['original']);
+ } finally {setNotification(()=>{});}
+});
+
+test('actual Theia keyboard callbacks reach the original PTY and reject a stale callback after reattach', {skip:process.platform!=='darwin',timeout:8000}, async () => {
+ const {TerminalProcess,ProcessManager,MultiRingBuffer}=require('@theia/process/lib/node');
+ const root=await realpath(await mkdtemp('/private/tmp/ynx-keyboard-pty-')),logger={debug(){},info(){},warn(){},error(){}},manager=new ProcessManager(logger);
+ const terminal=new TerminalProcess({command:'/bin/cat',args:[],options:{cwd:root,env:process.env,cols:80,rows:24}},manager,new MultiRingBuffer({size:4096}),logger);
+ const exit=new Promise(resolve=>terminal.terminal.onExit(resolve));let output='',signalOutput;terminal.terminal.onData(data=>{output+=data;signalOutput?.();});
+ const waitFor=async text=>{const deadline=Date.now()+3000;while(!output.includes(text)){if(Date.now()>deadline)throw Error('PTY output timed out');await new Promise((resolve,reject)=>{let timer=setTimeout(()=>{signalOutput=undefined;reject(Error('PTY output timed out'));},3000);signalOutput=()=>{clearTimeout(timer);signalOutput=undefined;resolve();};});}};
+ const f=missingTaskFixture();f.records.set(terminal.id,terminal);f.widget.deviceStatusCodes=new Set();f.widget.disableEnterWhenAttachCloseListener=()=>false;
+ const {BasicChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayWriteBuffer,Uint8ArrayReadBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
+ let key,channel,writes=[];f.widget.term.onData=fn=>{key=fn;return{dispose(){if(key===fn)key=undefined;}};};
+ f.widget.connectionProvider.openChannel=async(path,handler)=>{channel=new BasicChannel(()=>{const buffer=new Uint8ArrayWriteBuffer();buffer.onCommit(bytes=>{const value=new Uint8ArrayReadBuffer(bytes).readString();writes.push(value);terminal.write(value);});return buffer;});handler(path,channel);};
+ try {
+  await f.widget.start(terminal.id);const oldKey=key;oldKey('first-pty-line\n');await waitFor('first-pty-line');channel.onCloseEmitter.fire({reason:'test disconnect'});channel.close();assert.equal(key,undefined);
+  await f.widget.start(terminal.id);assert.equal(typeof key,'function');assert.throws(()=>oldKey('stale-pty-line\n'),/unavailable|unconfirmed/i);
+  key('second-pty-line\n');await waitFor('second-pty-line');assert.deepEqual(writes,['first-pty-line\n','second-pty-line\n']);assert.doesNotMatch(output,/stale-pty-line/);
+ } finally {terminal.kill();await exit;await rm(root,{recursive:true,force:true});}
+});
+
+test('a failed shared terminal buffer is disposed once on the actual sendText path', async () => {
+ const {setNotification}=require('../../ynx-workbench/lib/task-terminal-attachment');const f=missingTaskFixture();let disposals=0;
+ f.records.set(17,Object.assign(Object.create(TaskTerminalProcess.prototype),{id:17}));
+ f.widget.connectionProvider.openChannel=async(path,handler)=>handler(path,{onMessage(){},onClose(){},getWriteBuffer(){return{writeString(){return this;},commit(){throw Error('commit failed');},dispose(){disposals++;}};}});
+ setNotification(()=>{});try {await f.widget.start(17);f.widget.sendText('original');await flush();assert.equal(disposals,1);} finally {setNotification(()=>{});}
+});
