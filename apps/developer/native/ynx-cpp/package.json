@@ -14,6 +14,7 @@
     "onLanguage:c",
     "onLanguage:cpp",
     "onCommand:ynx.cpp.configureBuildTasks",
+    "onCommand:ynx.cpp.buildActive",
     "onCommand:ynx.cpp.runActive",
     "onCommand:ynx.cpp.debugActive",
     "onCommand:ynx.cpp.reconnectOriginalTask",
@@ -90,6 +91,11 @@
       }
     ],
     "commands": [
+      {
+        "command": "ynx.cpp.buildActive",
+        "title": "%buildActive%",
+        "category": "YNX C/C++"
+      },
       {
         "command": "ynx.cpp.configureBuildTasks",
         "title": "%configureBuildTasks%",

@@ -32,6 +32,8 @@ const TEXT = {
   unconfirmedAcknowledgement: ['The original task acknowledgement is unconfirmed. Review its original status before retrying.', '原任务的确认结果尚未确定，请先核对原任务状态再重试。'],
   chooseAcknowledgement: ['Select the recovered task to acknowledge', '选择要确认的已恢复任务'],
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
+  buildComplete: ['C/C++ build completed in the private workbench output. Use Run C/C++ File to build and run.', 'C/C++ 构建已完成，输出位于工作台私有目录。请使用“运行 C/C++ 文件”来构建并运行。'],
+  buildCustom: ['This action requires the generated C/C++ build configuration. Existing project tasks were preserved.', '此操作需要生成的 C/C++ 构建配置；现有项目任务已保留。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
   launch: ['Select the existing project debug configuration', '选择已有项目调试配置'],
   launchMissing: ['No usable C/C++ launch target is configured. Existing files were preserved; configure a target in launch.json.', '尚未配置可用的 C/C++ 调试目标。已有文件已保留，请在 launch.json 中配置目标。'],
@@ -508,13 +510,13 @@ function registerCppRun(vscode, context, env) {
     const binary = debugOutput?.binary || join(folder, stem); await access(binary, constants.X_OK);
     return { binary, folder };
   }
-  async function operation(debug) {
+  async function operation(debug, buildOnly = false) {
     const root = cppProjectRoot(env);
     if (!root) throw Error(t('project'));
     if (active.has(root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === root)) { vscode.window.showInformationMessage(t('busy')); return false; }
     // Own the project before any asynchronous save. A second Run must not
     // modify sources while the first request is preparing or compiling.
-    const owner = { kind: debug ? 'debug' : 'run', folder: root, requestId: randomUUID(), requests: new Set() };
+    const owner = { kind: debug ? 'debug' : buildOnly ? 'build' : 'run', folder: root, requestId: randomUUID(), requests: new Set() };
     const intent = captureSourceIntent(vscode);
     active.set(root, owner);
     const restoration = createCppRestorationGuard(vscode, root, owner.requests, { messages: { unavailable: t('restoreUnavailable'), ambiguous: t('restoreAmbiguous'), previous: t('restorePrevious'), changed: t('restoreChanged') } });
@@ -530,7 +532,10 @@ function registerCppRun(vscode, context, env) {
       scope.restoration = restoration;
       const config = await setup(scope); if (!config) return false;
       if (!debug) {
-        const choice = await chooseTask(scope, config); if (!choice) return false; const { task } = choice;
+        const pair = buildOnly ? await generatedPair(scope, config) : undefined;
+        if (buildOnly && !pair) throw Error(t('buildCustom'));
+        const choice = buildOnly ? { task: pair.build, generated: true, digest: pair.digest } : await chooseTask(scope, config);
+        if (!choice) return false; const { task } = choice;
         const completed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: choice.generated ? 'C/C++' : t('custom').replace('{0}', task.name), cancellable: true }, async (_progress, token) => {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
@@ -539,6 +544,7 @@ function registerCppRun(vscode, context, env) {
             const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : await createCoreBuildTarget(env, owner.requestId);
             const target = await buildCaptured(scope, token, config, choice.digest, runOutput, onUnknown, owner);
             if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
+            if (buildOnly) { vscode.window.showInformationMessage(t('buildComplete')); return true; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
@@ -641,6 +647,7 @@ function registerCppRun(vscode, context, env) {
   }
   function command(id, callback) { context.subscriptions.push(vscode.commands.registerCommand(id, require('./cpp-command-handler.cjs').createCppCommandHandler(vscode, callback, t))); }
   command('ynx.cpp.runActive', () => operation(false));
+  command('ynx.cpp.buildActive', () => operation(false, true));
   command('ynx.cpp.debugActive', () => operation(true));
   command('ynx.cpp.reconnectOriginalTask', () => restoreOriginalTerminals());
   command('ynx.cpp.acknowledgeRecoveredTask', async () => {

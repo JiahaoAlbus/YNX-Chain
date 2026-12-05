@@ -1,5 +1,6 @@
 {
   "configureBuildTasks": "Configure Build and Run Tasks",
+  "buildActive": "Build C/C++ File",
   "runActive": "Run C/C++ File",
   "debugActive": "Debug C/C++ File",
   "reconnectOriginalTask": "Reconnect Original Task Terminal",

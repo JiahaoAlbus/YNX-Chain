@@ -171,6 +171,34 @@ test('Core C++ current-file run preserves an existing same-name project file',as
  await writeFile(f.path,'#include <iostream>\nint main(){std::cout << "CORE_RUN";}\n');const existing=join(f.root,'main');await writeFile(existing,'core user data');
  assert.equal(await f.commands.get('ynx.cpp.runActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('CORE_RUN'));assert.equal(await readFile(existing,'utf8'),'core user data');
 });
+test('build-only command compiles without running or overwriting project files',async t=>{
+ for(const core of [false,true])await t.test(core?'Core':'local',async t=>{
+  const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));
+  await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+  let builds=0,runs=0;const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{if(task.name==='YNX: Build active C++')builds++;if(task.name==='YNX: Run active C++')runs++;return execute(task);};
+  assert.equal(await f.commands.get('ynx.cpp.buildActive')(),true);assert.equal(builds,1);assert.equal(runs,0);
+  assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)));
+ });
+});
+test('build-only command reports compiler failure without starting a program',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-failed-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'int main(){INVALID_CPP;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+ let runs=0;const execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{if(task.name==='YNX: Run active C++')runs++;return execute(task);};
+ assert.equal(await f.commands.get('ynx.cpp.buildActive')(),false);assert.equal(runs,0);assert.match(f.errors.join('\n'),/Build failed/);
+ assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(!f.output.some(value=>/build completed/i.test(value)));
+});
+test('cancelled build-only command does not dispatch a task or report success',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-cancel-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){return 0;}');
+ const token={isCancellationRequested:true,onCancellationRequested:emitter().event};f.vscode.window.withProgress=(_options,action)=>action({},token);
+ let dispatches=0;f.vscode.tasks.executeTask=async()=>{dispatches++;throw Error('unexpected task');};
+ assert.equal(await f.commands.get('ynx.cpp.buildActive')(),false);assert.equal(dispatches,0);assert.ok(!f.output.some(value=>/build completed/i.test(value)));
+});
+test('build-only command preserves custom project tasks without dispatching them',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-custom-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'int main(){return 0;}');await mkdir(join(f.root,'.vscode'));const path=join(f.root,'.vscode/tasks.json'),bytes='// user task\n{"version":"2.0.0","tasks":[]}';await writeFile(path,bytes);
+ let dispatches=0;f.vscode.tasks.executeTask=async()=>{dispatches++;throw Error('unexpected task');};
+ assert.equal(await f.commands.get('ynx.cpp.buildActive')(),false);assert.equal(dispatches,0);assert.equal(await readFile(path,'utf8'),bytes);assert.match(f.errors.join('\n'),/Existing project tasks were preserved/);
+});
 test('C++ current-file run preserves an existing same-name project file',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-output-preserve-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
  await writeFile(f.path,'#include <iostream>\nint main(){std::cout << "OWNED_RUN";}\n');const existing=join(f.root,'main');await writeFile(existing,'user data must stay');
