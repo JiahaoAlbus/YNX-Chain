@@ -559,12 +559,18 @@ function createGoTasks(api,context,environment,t=text=>text) {
     }
     return {exitCode};
    }
-   const buildExit=await executeGoTask(api,prepared.build,operation);await binding.verify();
+   const buildExit=await executeGoTask(api,prepared.build,operation);
+   if(kind==='build' && Number.isInteger(buildExit) && !operation.cancelled) {
+    try { await binding.verify();if(buildExit===0)await verifyEmbedSet();await operation.verify(true); }
+    catch(cause) {
+     const error=Error(t('Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.'),{cause});
+     error.code='YNX_GO_BUILD_UNVERIFIED';error.exitCode=buildExit;throw error;
+    }
+    return {exitCode:buildExit};
+   }
+   await binding.verify();
    if(operation.cancelled)return {cancelled:true};
    if(buildExit===0)await verifyEmbedSet();
-   // A completed build has no subsequent program dispatch. Browsing another
-   // tab must not hide its result, but project, configuration and saved input
-   // identities still have to match. Run retains the original editor owner.
    await operation.verify(kind==='build');
    if(buildExit===undefined)return {unknown:true};
    if(kind==='build')return {exitCode:buildExit};

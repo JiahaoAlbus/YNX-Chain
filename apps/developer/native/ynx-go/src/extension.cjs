@@ -20,9 +20,9 @@ function activate(context) {
    let message='The Go command failed. Check the task terminal and project configuration, then retry.';
    try {if(typeof error?.message==='string'&&error.message)message=error.message;}catch{}
    notice('showErrorMessage',message);
-   // Preserve a real process exit without presenting it as a verified test
+   // Preserve a real process exit without presenting it as a verified
    // outcome when its inputs could not be reconciled after execution.
-   try {if(method==='test' && error?.code==='YNX_GO_TEST_UNVERIFIED' && Number.isInteger(error.exitCode))return {inputUnverified:true,observedExitCode:error.exitCode};} catch {}
+   try {if(((method==='test' && error?.code==='YNX_GO_TEST_UNVERIFIED') || (method==='build' && error?.code==='YNX_GO_BUILD_UNVERIFIED')) && Number.isInteger(error.exitCode))return {inputUnverified:true,observedExitCode:error.exitCode};} catch {}
    if(method==='run')return false;
   }
  }));
