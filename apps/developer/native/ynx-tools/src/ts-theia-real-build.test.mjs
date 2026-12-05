@@ -7,14 +7,15 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const theia = createRequire(new URL('../../../runtime/theia/package.json', import.meta.url));
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const skip = process.platform === 'darwin' ? false : 'The native TypeScript output helper requires macOS.';
 
-async function runFlow(changeBeforeSpawn, delayReceipt = false) {
- const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-real-flow-'))), project=path.join(base,'project'), bundle=path.join(base,'bundle'), app=path.join(base,'app');
+async function runFlow(changeBeforeSpawn, delayReceipt = false, variablePath = false) {
+ const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-real-flow-'))), project=path.join(base,variablePath?'project-${workspaceFolder}':'project'), bundle=path.join(base,'bundle'), app=path.join(base,'app');
  let server, child;
  try {
   const src=path.join(bundle,'src'),runtime=path.join(bundle,'runtime'),backend=path.join(app,'lib/backend');
@@ -29,6 +30,11 @@ async function runFlow(changeBeforeSpawn, delayReceipt = false) {
   const types=theia('@theia/plugin-ext/lib/plugin/types-impl'),converter=theia('@theia/plugin-ext/lib/plugin/type-converters');
   const main=doc(file,source),dep=doc(dependency,value),folder={uri:types.URI.file(project)},handlers={},subscriptions=[],event=name=>fn=>(handlers[name]=fn,{dispose(){delete handlers[name];}});
   theia('reflect-metadata');const {TaskServerImpl}=theia('@theia/task/lib/node/task-server'),{TaskManager}=theia('@theia/task/lib/node/task-manager'),{ProcessTask}=theia('@theia/task/lib/node/process/process-task');
+  const resolverSource=await fs.readFile(theia.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=resolverSource.indexOf('class ProcessTaskResolver');
+  const Resolver=vm.runInNewContext('('+resolverSource.slice(start,resolverSource.indexOf('\n};',start)+2)+')',{uri_1:{default:theia('@theia/core/lib/common/uri').default}});
+  const resolver=new Resolver(),{VariableResolverService}=theia('@theia/variable-resolver/lib/browser/variable-resolver-service'),variables=new VariableResolverService();
+  variables.variableRegistry={getVariable:name=>name==='workspaceFolder'?{resolve:()=>project}:undefined};resolver.variableResolverService=variables;
+  const {GeneratedCppTaskGuard}=require('../../../runtime/ynx-workbench/lib/generated-cpp-task-guard'),guard=new GeneratedCppTaskGuard(resolver,{getRawTaskConfigurations:()=>[]},{error(){}},{},'en');
   const {createTsTaskWitness,install,installManager}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
   server=new TaskServerImpl();const mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype);installManager(mp,witness,'ynx-typescript');install(sp,witness);Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
   let ownedExecution,debugCalls=0,output='',errors='',dispatches=0,terminations=0,releaseReceipt,receiptWaiting,exitObserved;
@@ -42,7 +48,7 @@ async function runFlow(changeBeforeSpawn, delayReceipt = false) {
   }})};
   const api={window:{activeTextEditor:{document:main}},workspace:{isTrusted:true,getWorkspaceFolder:()=>folder,textDocuments:[main,dep]},extensions:{getExtension:()=>({activate:async()=>{}})},
    ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
-   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){dispatches++;ownedExecution={task,terminate(){terminations++;child.kill('SIGTERM');}};const {scope,source,...configuration}=converter.fromTask(task);await server.run({...configuration,_source:source,_scope:scope},'test');if(delayReceipt){receiptWaiting();await receiptGate;}return ownedExecution;}},
+   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){dispatches++;ownedExecution={task,terminate(){terminations++;child.kill('SIGTERM');}};const {scope,source,...configuration}=converter.fromTask(task);const resolved=await guard.resolveTask({...configuration,_source:source,_scope:scope});await server.run(resolved,'test');if(delayReceipt){receiptWaiting();await receiptGate;}return ownedExecution;}},
    debug:{onDidStartDebugSession:event('start'),onDidTerminateDebugSession:event('debugEnd'),async startDebugging(_folder,config){debugCalls++;const result=spawnSync(process.execPath,[config.program],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');handlers.start?.({configuration:config});return true;},async stopDebugging(){}}};
   const runner=require(path.join(src,'ts-current-file.cjs')).createTsCurrentFile(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
   const running=runner.start().then(value=>({value}),error=>({error}));if(delayReceipt){await receiptReady;runner.cancel();}
@@ -58,3 +64,12 @@ async function runFlow(changeBeforeSpawn, delayReceipt = false) {
 }
 for(const changed of [false,true])test(`real Theia task and TypeScript compiler ${changed?'reject changed input':'build and run matching input'}`,{skip,timeout:25000},()=>runFlow(changed));
 test('a cancelled delayed Theia receipt retains the original completed compiler output',{skip,timeout:25000},()=>runFlow(false,true));
+test('a project path containing a Theia variable stays literal throughout TypeScript compilation',{skip,timeout:25000},()=>runFlow(false,false,true));
+test('other task types retain Theia variable resolution',async()=>{
+ const {GeneratedCppTaskGuard}=require('../../../runtime/ynx-workbench/lib/generated-cpp-task-guard');let calls=0;
+ const guard=new GeneratedCppTaskGuard({async resolveTask(task){calls++;return {...task,args:['resolved']};}},{getRawTaskConfigurations:()=>[]},{},{},'en');
+ const original={type:'ynx-typescript',_source:'YNX',executionType:'process',ynxTsRequest:'a0000000-0000-4000-8000-000000000000',args:['${file}']};
+ assert.equal((await guard.resolveTask(original)).args[0],'${file}');
+ for(const change of [{type:'process'},{_source:'user'},{ynxTsRequest:'invalid'},{executionType:'shell'}])assert.deepEqual((await guard.resolveTask({...original,...change})).args,['resolved']);
+ assert.equal(calls,4);
+});
