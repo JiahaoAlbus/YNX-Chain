@@ -3,6 +3,20 @@ const { randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 
+// Generated TypeScript tasks inherit the host environment; they do not supply
+// task-specific variables or platform-specific process overrides.
+function validTsExecutionOptions(config) {
+  if (config.executionType !== undefined && config.executionType !== 'process') return false;
+  if (['windows', 'osx', 'linux'].some(key => config[key] !== undefined)) return false;
+  const options = config.options;
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) return false;
+  const overrides = options?.env;
+  if (overrides === undefined) return true;
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return false;
+  for (const key in overrides) return false;
+  return true;
+}
+
 // This backend-owned witness lives only as long as the original task server.
 // A missing record or backend restart is never evidence of non-execution.
 // Only the server's own pre-dispatch refusal or Task exit is conclusive.
@@ -18,6 +32,8 @@ function createTaskWitness(env, { type, requestKey, markerKey, label, exclusive 
     const request=config?.[requestKey];
     if(typeof root!=='string' || scope!==root || config?._source!=='YNX' || !uuid(request) || Object.hasOwn(config,markerKey) || entries.has(request) || entries.size>=8192)
       throw Error(`Original ${label} task identity is unavailable.`);
+    if(type==='ynx-typescript' && !validTsExecutionOptions(config))
+      throw Error('Original TypeScript task execution environment is unavailable.');
     // Reservation is synchronous and precedes the original server dispatch.
     // A pending reservation remains busy until the exact owned task exits.
     if(exclusive && [...entries.values()].some(entry=>entry.state==='pending' || entry.state==='running' || entry.state==='ended' && entry.managerBound && (!entry.runSettled || !sameProcess(entry,entry.task)))) {

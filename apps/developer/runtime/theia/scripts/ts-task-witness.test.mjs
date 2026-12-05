@@ -10,6 +10,14 @@ import {join} from 'node:path';
 const require=createRequire(import.meta.url),{createTsTaskWitness,createEvmTaskWitness,install,installManager}=require('../../ynx-workbench/lib/ts-task-witness');
 const root='/private/tmp/ynx-ts-witness-project',env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root};
 const config=request=>({type:'ynx-typescript',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxTsRequest:request});
+test('TypeScript task dispatch rejects environment and platform overrides before the runner',async()=>{
+ const witness=createTsTaskWitness(env),{TaskServerImpl}=require('@theia/task/lib/node/task-server');
+ const proto=Object.create(TaskServerImpl.prototype);install(proto,witness);const server=Object.create(proto);let launches=0;
+ server.runnerRegistry={getRunner(){launches++;throw Error('unexpected runner');}};
+ const overrides=[{options:{env:{YNX_WORKSPACE_MODE:'hosted'}}},{options:{env:'invalid'}},{options:{env:Object.create({NODE_OPTIONS:'invalid'})}},{osx:{options:{env:{YNX_WORKSPACE_MODE:'hosted'}}}},{windows:{command:'other'}},{linux:{command:'other'}},{executionType:'shell'}];
+ for(const extra of overrides){const request=randomUUID();await assert.rejects(server.run({...config(request),...extra}),/environment|execution/i);assert.equal(witness.query(request).status,'unknown');assert.equal(launches,0);}
+ const admitted=witness.admit({...config(randomUUID()),executionType:'process',options:{cwd:root,env:{}}});assert.equal(admitted.options.cwd,root);
+});
 test('backend witness records only the original task object and terminal event',async()=>{
  const witness=createTsTaskWitness(env),seen=[],proto={async run(value){seen.push(value);return value;},fireTaskCreatedEvent(){},fireTaskExitedEvent(){}};install(proto,witness);const server=Object.create(proto),request=randomUUID(),admitted=await server.run(config(request));
  assert.deepEqual(witness.query(request),{request,status:'unknown'});assert.notEqual(admitted.__ynxTsWitness,request);await assert.rejects(server.run(config(request)),/identity is unavailable/);
