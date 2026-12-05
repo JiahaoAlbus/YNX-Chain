@@ -1807,6 +1807,26 @@ test('first Go run saves an open module manifest and runs the real compiled prog
  }finally{await f.close();}
 });
 
+test('Go project toolbar reaches the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
+ const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');
+ const {CommandRegistry}=runtime('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]}),extension={exports:{}},subscriptions=[],warnings=[],errors=[];
+ let controls;
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nfunc Value() int { return 42 }\nfunc main() {}\n');
+  await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != 42 { t.Fatal("wrong value") } }\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  const api={commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})},window:{showWarningMessage:message=>warnings.push(message),showErrorMessage:message=>errors.push(message)}};
+  vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module:extension,exports:extension.exports,process,require:id=>id==='vscode'?api:id==='./go-tasks.cjs'?{createGoTasks:()=>f.workflow}:runtime(id)});extension.exports.activate({subscriptions});
+  const ui={exports:{}};vm.runInNewContext(await readFile(new URL('../../../runtime/ynx-workbench/lib/workbench-controls.js',import.meta.url),'utf8'),{module:ui,require:runtime,setInterval,clearInterval});
+  const {WorkbenchControlsContribution,PROJECT_ACTIONS}=ui.exports,editor={editor:{document:{languageId:'go'}}};controls=new WorkbenchControlsContribution({commands:registry,shell:{},editors:{currentEditor:editor},views:{}});
+  const build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),testAction=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');
+  assert.equal((await controls.runProject(build)).exitCode,0,output);assert.equal((await controls.runProject(testAction)).exitCode,0,output);assert.match(output,/PASS/);assert.deepEqual(warnings,[]);assert.deepEqual(errors,[]);
+  await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T) { if Value() != 0 { t.Fatal("expected fixture failure") } }\n');output='';
+  assert.equal((await controls.runProject(testAction)).exitCode,1,output);assert.match(output,/expected fixture failure/);assert.equal(warnings.length,1);assert.match(warnings[0],/tests failed with code 1/i);assert.deepEqual(errors,[]);assert.deepEqual(f.executions,['build','test','test']);
+ }finally{controls?.dispose();for(const subscription of subscriptions)subscription.dispose();await f.close();}
+});
+
 test('local Go run ignores inherited cross-compilation target and executes on the host',{skip:!process.env.YNX_TEST_REAL_GO_ROOT||process.platform!=='darwin',timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';const oldOS=process.env.GOOS,oldArch=process.env.GOARCH;
  try{
