@@ -12,8 +12,13 @@ function createSolidityFormatting(vscode, context, environment) {
   context.subscriptions.push(vscode.languages.registerDocumentFormattingEditProvider({ language: 'solidity', scheme: 'file' }, {
     async provideDocumentFormattingEdits(document, options, token) {
       if (disposed || token?.isCancellationRequested || vscode.workspace.isTrusted === false) return undefined;
+      const mode = environment.YNX_WORKSPACE_MODE;
+      const workspace = mode === 'local' ? environment.YNX_LOCAL_WORKSPACE : environment.YNX_CORE_WORKSPACE;
+      const projectId = mode === 'local' ? environment.YNX_LOCAL_PROJECT_ID : environment.YNX_CORE_SESSION_ID;
       const reviewed = await captureSolidityProject(vscode, environment, document);
       if (disposed || token?.isCancellationRequested || vscode.workspace.isTrusted === false) return undefined;
+      const workspaceChanged = () => environment.YNX_WORKSPACE_MODE !== mode || (mode === 'local' ? environment.YNX_LOCAL_WORKSPACE : environment.YNX_CORE_WORKSPACE) !== workspace || (mode === 'local' ? environment.YNX_LOCAL_PROJECT_ID : environment.YNX_CORE_SESSION_ID) !== projectId;
+      if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || workspaceChanged()) throw Error('The project changed while preparing Solidity formatting. Try again in the intended project.');
       if (pending) throw Error('A Solidity formatting request is already running.');
       const controller = new AbortController(); pending = controller;
       const cancellation = token?.onCancellationRequested?.(() => controller.abort());
@@ -22,8 +27,13 @@ function createSolidityFormatting(vscode, context, environment) {
         if (pending === controller) pending = undefined;
         return undefined;
       }
+      if (workspaceChanged()) {
+        cancellation?.dispose();
+        if (pending === controller) pending = undefined;
+        throw Error('The project changed while preparing Solidity formatting. Try again in the intended project.');
+      }
       const child = spawn(process.execPath, [path.join(root, 'node_modules/@nomicfoundation/solidity-language-server/out/index.js'), '--stdio'], {
-        cwd: environment.YNX_CORE_WORKSPACE, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: workspace, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...Object.fromEntries(['PATH', 'TMPDIR'].filter(key => process.env[key]).map(key => [key, process.env[key]])), OPENSSL_CONF: '/dev/null', NODE_OPTIONS: '--no-experimental-global-navigator --max-old-space-size=512' },
       });
       const stopped = new Promise(resolve => child.once('close', resolve));
