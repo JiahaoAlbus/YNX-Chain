@@ -611,7 +611,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const owner={binding,configuration};
    const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}
-    catch(error){if(owner.operation?.cleanupPending)throw error;return {exitCode:1,error:t(error?.message || 'Go build failed.')};}
+    catch(error){
+     if(owner.operation?.cleanupPending)throw error;
+     const message=t(error?.message || 'Go build failed.');
+     // The controller must fail when inputs cannot be verified, even when
+     // the real compiler exited successfully. Show that original exit
+     // separately so it is not confused with the controller's status.
+     const observed=error?.code==='YNX_GO_BUILD_UNVERIFIED' && Number.isInteger(error.exitCode)
+      ? `\r\n${t('Go build process exit code:')} ${error.exitCode}` : '';
+     return {exitCode:1,error:message+observed};
+    }
    },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
    owner.confirmOriginalExit=code=>terminal.confirmOriginalExit(code);
    const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);

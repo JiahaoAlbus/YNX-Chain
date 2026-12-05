@@ -56,5 +56,6 @@
   "Go tests failed with code {0}. See its task terminal output.": "Go 测试失败，退出码为 {0}。请查看任务终端输出。",
   "Go build failed with code {0}. See its task terminal output.": "Go 编译失败，退出码为 {0}。请查看任务终端输出。",
   "Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.": "Go 测试已结束，但无法验证项目或源文件。请查看任务终端并重新运行测试。",
-  "Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.": "Go 构建已结束，但无法验证项目或源文件。请查看任务终端并重新运行构建。"
+  "Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.": "Go 构建已结束，但无法验证项目或源文件。请查看任务终端并重新运行构建。",
+  "Go build process exit code:": "Go 构建进程退出码："
 }

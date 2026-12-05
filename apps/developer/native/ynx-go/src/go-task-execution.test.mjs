@@ -25,6 +25,26 @@ test('Go task-list terminal waits for the original build result after cancellati
  terminal.onDidClose(value=>exits.push(value));terminal.open();await new Promise(done=>setImmediate(done));terminal.close();terminal.close();assert.equal(cancels,1);assert.deepEqual(exits,[]);
  resolve({cancelled:true});await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[130]);
 });
+test('Go task-list shows the original build exit when its inputs cannot be verified',async()=>{
+ for(const code of [0,7]){
+  const f=await requestFixture();try{
+   await f.workflow.configure();const [task]=await f.provider.provideTasks();
+   f.hooks.execute=async(_task,execution,listeners)=>{await writeFile(f.document.uri.fsPath,'package main\n// changed during build\n');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:code});});return execution;};
+   const terminal=await task.execution.callback(task.definition),messages=[],exits=[];
+   terminal.onDidWrite(value=>messages.push(value));const closed=new Promise(resolve=>terminal.onDidClose(value=>{exits.push(value);resolve();}));terminal.open();await closed;
+   assert.deepEqual(exits,[1]);assert.match(messages.join(''),/could not be verified/);assert.match(messages.join(''),new RegExp(`Go build process exit code: ${code}\\b`));assert.deepEqual(f.executions,['build']);
+  }finally{await f.close();}
+ }
+});
+test('Go task-list shows the unverified original exit in Chinese',async()=>{
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ const f=await requestFixture(undefined,false,value=>bundle[value]||value);try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  f.hooks.execute=async(_task,execution,listeners)=>{await writeFile(f.document.uri.fsPath,'package main\n// changed\n');setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:7});});return execution;};
+  const terminal=await task.execution.callback(task.definition),messages=[];terminal.onDidWrite(value=>messages.push(value));const closed=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();assert.equal(await closed,1);
+  assert.match(messages.join(''),/无法验证项目或源文件/);assert.match(messages.join(''),/Go 构建进程退出码： 7/);
+ }finally{await f.close();}
+});
 test('Go task-list terminal retains an unconfirmed build rather than reporting completion',async()=>{
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  for(const run of [async()=>({unknown:true}),async()=>{throw Error('lost reply');}]){let cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},run,()=>{cancels++;}),exits=[],messages=[];terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[]);assert.equal(messages.length,1);terminal.close();assert.equal(cancels,1);}
