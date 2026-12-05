@@ -53,9 +53,21 @@ class PythonTerminalLifecycle {
         !session || !['python','debugpy'].includes(session.configuration?.type) || session.configuration.request !== 'launch' ||
         !belongsToProject(session, context.workspace)) throw Error('Python terminal needs the current local project launch.');
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
+    const workspace = context.workspace, projectId = context.projectId, hadLifecycle = this.threadLifecycles.has(session);
     this.installThreadLifecycle(session);
+    try {
+      if (this.stopped || this.sessions.getSession(sessionId) !== session || !sameLaunch(session, identity) || context.mode !== 'local' || context.workspace !== workspace || context.projectId !== projectId)
+        throw Error('Python terminal original session or project is no longer current.');
+    } catch (error) {
+      // Do not retire a lifecycle already owned by another active terminal.
+      if (!hadLifecycle) {
+        try { this.releaseThreadLifecycle(session); }
+        catch (cleanup) { throw new AggregateError([error, cleanup], 'Python terminal preparation and cleanup failed.', { cause: error }); }
+      }
+      throw error;
+    }
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, session, identity, workspace: context.workspace, projectId:context.projectId, phase: 'prepared' };
+    const entry = { sessionId, session, identity, workspace, projectId, phase: 'prepared' };
     entry.timeout = setTimeout(() => { try { this.abandon(capability); } catch (error) { try { console.error('Python terminal preparation cleanup is unconfirmed.', error); } catch {} } }, 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }

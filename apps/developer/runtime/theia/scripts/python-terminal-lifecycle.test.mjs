@@ -812,3 +812,33 @@ test('Python terminal shutdown during hook admission retires the returned subscr
  session.connection={on(name){f.lifecycle.onStop();return{dispose(){disposed.push(name);}};}};
  await assert.rejects(f.lifecycle.prepare('one'),/ended during/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited']);f.lifecycle.onStop();assert.deepEqual(disposed,['exited']);
 });
+test('Python terminal preparation rejects a replaced session during thread hook registration',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){if(name==='exited')f.sessions.set('one',{...session});return{dispose(){disposed.push(name);}};}};
+ try{await assert.rejects(f.lifecycle.prepare('one'),/original session/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited','terminated']);}finally{f.lifecycle.onStop();}
+});
+test('Python terminal preparation rejects a changed launch during thread hook registration',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};
+ session.connection={on(name){if(name==='exited')session.configuration.program='/private/tmp/project/replacement.py';return{dispose(){disposed.push(name);}};}};
+ try{await assert.rejects(f.lifecycle.prepare('one'),/original session/i);assert.equal(f.lifecycle.entries.size,0);assert.deepEqual(disposed,['exited','terminated']);}finally{f.lifecycle.onStop();}
+});
+test('Python terminal preparation rejects a changed project binding during hook registration',async()=>{
+ for(const change of ['projectId','mode']){
+  const f=fixture(),session=f.sessions.get('one'),disposed=[],context={mode:'local',workspace:'/private/tmp/project',projectId:'original'};f.lifecycle.context.getContext=async()=>context;session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};
+  session.connection={on(name){if(name==='exited'){if(change==='mode')context.mode='hosted';else context.projectId='replacement';}return{dispose(){disposed.push(name);}};}};
+  try{await assert.rejects(f.lifecycle.prepare('one'),/original session or project/i);assert.equal(f.lifecycle.entries.size,0);assert.deepEqual(disposed,['exited','terminated']);}finally{f.lifecycle.onStop();}
+ }
+});
+test('Python preparation failure does not retire an existing session lifecycle',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};
+ session.connection={on(name){return{dispose(){disposed.push(name);}};}};f.lifecycle.installThreadLifecycle(session);const owned=session.handleThread;let calls=0;f.lifecycle.sessions.getSession=()=>++calls===3?{...session}:session;
+ try{await assert.rejects(f.lifecycle.prepare('one'),/original session/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,owned);assert.deepEqual(disposed,[]);}finally{f.lifecycle.onStop();}
+ assert.deepEqual(disposed,['exited','terminated']);
+});
+test('Python preparation retains an uncertain cleanup after its original session changes',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),cleanup=Error('original hook cleanup failed');let disposals=0;session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};
+ session.connection={on(name){if(name==='exited')f.sessions.set('one',{...session});return{dispose(){disposals++;if(name==='exited')throw cleanup;}};}};
+ let failure;try{await f.lifecycle.prepare('one');assert.fail('stale session accepted');}catch(error){failure=error;}
+ assert.ok(failure instanceof AggregateError);assert.match(failure.cause.message,/original session/i);assert.equal(failure.errors[1],cleanup);assert.equal(f.lifecycle.entries.size,0);assert.equal(disposals,2);
+ f.sessions.set('one',session);await assert.rejects(f.lifecycle.prepare('one'),error=>error===cleanup);assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);assert.equal(disposals,2);
+});
