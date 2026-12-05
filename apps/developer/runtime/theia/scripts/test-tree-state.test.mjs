@@ -74,9 +74,20 @@ test('nested deltas retain framework targeting and missing controllers still war
 
 test('a colliding item ID is never refreshed as a controller', () => {
   const tree = new TestTree(), controller = { id: 'extension/python', tests: [] };
-  const other = { id: controller.id, controller: { id: 'python' }, testItem: { id: 'extension' } };
+  const other = { id: tree.createControllerNode({}, controller).id, controller: { id: 'python' }, testItem: { id: 'extension' } };
   tree.nodes.set(other.id, other); let refreshed = 0, warnings = 0;
   tree.refresh = () => refreshed++; tree.logger = { warn() { warnings++; } };
   tree.processDelta(controller, controller, { type: 1, path: ['new'] });
   assert.equal(refreshed, 0); assert.equal(warnings, 1);
+});
+
+test('path-like test IDs stay distinct from nested tests and controller IDs', () => {
+  const tree = new TestTree(), controller = { id: 'controller', label: 'Controller' };
+  const direct = { id: 'a/b/c', label: 'direct', tests: [], canResolveChildren: false };
+  const parent = { id: 'c', label: 'parent', tests: [], canResolveChildren: true };
+  const nested = { id: 'a/b', label: 'nested', parent, tests: [], canResolveChildren: false };
+  const directNode = tree.createTestNode(controller, {}, direct), nestedNode = tree.createTestNode(controller, {}, nested);
+  assert.notEqual(directNode.id, nestedNode.id);
+  const collidingController = { id: directNode.id, label: 'Other controller' };
+  assert.notEqual(tree.createControllerNode({}, collidingController).id, directNode.id);
 });
