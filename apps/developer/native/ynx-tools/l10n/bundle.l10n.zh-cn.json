@@ -5,6 +5,7 @@
   "Enter the original operation ID.": "请输入原操作 ID。",
   "Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.": "原 TypeScript 进程已退出（{0}）。输出身份：{1}。未删除任何输出。",
   "Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.": "原 TypeScript 操作尚未确认。输出身份：{0}。现有数据已保留。",
+  "The current backend refused this original task before dispatch; it was not started. This is not a durable recovery record. Existing output was retained.": "当前后端在派发前拒绝了此原任务；任务未启动。这不是持久恢复记录。现有输出已保留。",
   "No matching durable record was found. This does not establish whether the original operation started.": "未找到匹配的持久记录，无法据此确定原操作是否启动。",
   "The original TypeScript recovery result is invalid. Existing data was retained.": "原 TypeScript 恢复结果无效。现有数据已保留。",
   "Project": "项目",

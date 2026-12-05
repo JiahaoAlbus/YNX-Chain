@@ -18,11 +18,21 @@ test('an exact live backend witness is shown without presenting it as durable re
  const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
  assert.equal((await recovery.inspect(request)).state,'no_record');assert.equal(calls,1);assert.match(message,/running/i);assert.match(message,/not.*durable/i);assert.match(message,new RegExp(request));recovery.dispose();
 });
+test('inspection displays the exact backend pre-dispatch refusal without claiming durable recovery',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='';
+ const witness=require('../../../runtime/ynx-workbench/lib/ts-task-witness').createTsTaskWitness(env),{pathToFileURL}=require('node:url');
+ assert.throws(()=>witness.admit({type:'ynx-typescript',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxTsRequest:request,options:{env:{YNX_WORKSPACE_MODE:'foreign'}}}),/execution environment/i);
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{async executeCommand(_name,id){return witness.query(id);}},window:{showInformationMessage(value){message=value;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
+ assert.equal((await recovery.inspect(request)).state,'no_record');assert.match(message,/not started/i);assert.match(message,/not.*durable/i);assert.match(message,/retained/i);recovery.dispose();
+ const translations=require('../l10n/bundle.l10n.zh-cn.json'),chinese=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})}),translate:(text,...args)=>(translations[text]||text).replace(/\{(\d+)\}/g,(_match,index)=>args[index]??'')});
+ await chinese.inspect(request);assert.match(message,/任务未启动/);assert.match(message,/不是持久恢复记录/);assert.match(message,/输出已保留/);chinese.dispose();
+});
 test('foreign, unknown, malformed or unavailable live witnesses remain unknown',async()=>{
  const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='',response;
  const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{async executeCommand(){if(response instanceof Error)throw response;return response;}},window:{showInformationMessage(value){message=value;}}};
  const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
- for(response of [{request:randomUUID(),status:'running',taskId:1},{request,status:'unknown'},{request,status:'ended',taskId:-1},new Error('backend unavailable')]){await recovery.inspect(request);assert.match(message,/does not establish/i);}
+ for(response of [{request:randomUUID(),status:'running',taskId:1},{request,status:'unknown'},{request,status:'ended',taskId:-1},{request:randomUUID(),status:'not-started',reason:'invalid-execution'},{request,status:'not-started',reason:'busy'},new Error('backend unavailable')]){await recovery.inspect(request);assert.match(message,/does not establish/i);}
  response={request,status:'ended',taskId:5};await recovery.inspect(request);assert.match(message,/ended/i);assert.match(message,/not.*durable/i);assert.match(message,/output remain unconfirmed/i);recovery.dispose();
 });
 test('project change during live witness lookup never displays the old project',async()=>{

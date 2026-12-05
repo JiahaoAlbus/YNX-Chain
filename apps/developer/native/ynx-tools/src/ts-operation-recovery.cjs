@@ -62,7 +62,9 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
       else if (result.state === 'unknown' && result.intent?.request === request) message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', output);
       else if (result.state === 'unknown') message = t('A retained TypeScript record cannot be attributed to this operation ID. The requested outcome remains unknown and existing data was retained.');
       else if (result.state === 'no_record') {
-        if (liveWitness?.request === request && liveWitness.status === 'running' && Number.isSafeInteger(liveWitness.taskId) && liveWitness.taskId >= 0)
+        if (liveWitness?.request === request && liveWitness.status === 'not-started' && liveWitness.reason === 'invalid-execution')
+          message = t('The current backend refused this original task before dispatch; it was not started. This is not a durable recovery record. Existing output was retained.');
+        else if (liveWitness?.request === request && liveWitness.status === 'running' && Number.isSafeInteger(liveWitness.taskId) && liveWitness.taskId >= 0)
           message = t('The current backend reports that this original task is running (task {0}). This is not a durable recovery record; its outcome remains unconfirmed.', liveWitness.taskId);
         else if (liveWitness?.request === request && liveWitness.status === 'ended' && Number.isSafeInteger(liveWitness.taskId) && liveWitness.taskId >= 0)
           message = t('The current backend reports that this original task ended (task {0}). This is not a durable recovery record; exit details and output remain unconfirmed.', liveWitness.taskId);
