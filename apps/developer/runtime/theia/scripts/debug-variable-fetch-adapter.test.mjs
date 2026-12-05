@@ -130,3 +130,28 @@ test('the production adapter install wires empty values and variable resolution 
  const variables=await parent.doResolve();assert.equal(variables.length,1);assert.equal(variables[0].value,'old');
  await variables[0].setValue('""');assert.equal(variables[0].value,'');
 });
+test('edits to the same debug variable are dispatched in user order', async () => {
+ const classes=loadExpressions(),{ExpressionContainer,DebugVariable}=classes,module={exports:{}};
+ const source=readFileSync(new URL('../../ynx-workbench/lib/debug-variable-fetch-adapter.js',import.meta.url),'utf8');vm.runInNewContext(source,{module,require:()=>classes});module.exports.install();module.exports.install();
+ let release;const requests=[],session={capabilities:{supportsSetVariable:true},async sendRequest(command,args){requests.push(args.value);if(args.value==='first')await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ const first=variable.setValue('first'),second=variable.setValue('second');
+ try {await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(requests,['first']);release();await Promise.all([first,second]);assert.deepEqual(requests,['first','second']);assert.equal(variable.value,'second');} finally {release?.();await Promise.allSettled([first,second]);}
+});
+test('a failed original debug edit blocks queued edits until the variable is refreshed', async () => {
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);const error=Error('original edit outcome unknown'),requests=[];let reject;
+ const session={async sendRequest(_command,args){requests.push(args.value);return new Promise((_,fail)=>{reject=fail;});},fireDidChange(){assert.fail('failed edit cannot update display');}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
+ const first=variable.setValue('first'),second=variable.setValue('second');const results=Promise.allSettled([first,second]);
+ await new Promise(resolve=>setImmediate(resolve));reject(error);const settled=await results;assert.deepEqual(requests,['first']);assert.ok(settled.every(result=>result.status==='rejected'&&result.reason===error));await assert.rejects(variable.setValue('third'),value=>value===error);assert.equal(variable.value,'old');
+});
+test('a queued debug edit never switches to another session or parent reference', async () => {
+ for(const change of ['session','reference','parent']) {
+  const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release,current;const requests=[];
+  const original={async sendRequest(_command,args){requests.push(args.value);await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
+  current=original;const parent=new ExpressionContainer({id:'scope',session:()=>current,variablesReference:3}),variable=new DebugVariable(()=>current,{name:'text',value:'old',variablesReference:0},parent);
+  const first=variable.setValue('first'),second=variable.setValue('second'),secondResult=second.then(()=>undefined,error=>error);await new Promise(resolve=>setImmediate(resolve));
+  if(change==='session')current={async sendRequest(){assert.fail('replacement session received an old edit');},fireDidChange(){}};else if(change==='reference')parent.variablesReference=4;else variable.parent=new ExpressionContainer({id:'new-scope',session:()=>current,variablesReference:3});
+  release();await first;assert.match((await secondResult).message,/changed before its edit was sent/);assert.deepEqual(requests,['first']);
+ }
+});

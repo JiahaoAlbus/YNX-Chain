@@ -1,5 +1,7 @@
 const installed = Symbol.for('ynx.debug-variable-fetch');
 const valueInstalled = Symbol.for('ynx.debug-variable-empty-value');
+const setInstalled = Symbol.for('ynx.debug-variable-ordered-set');
+const pendingSets = new WeakMap();
 function fixVariableValue(prototype) {
   if (Object.hasOwn(prototype, valueInstalled)) return;
   const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
@@ -8,6 +10,25 @@ function fixVariableValue(prototype) {
     return this._value === '' ? '' : descriptor.get.call(this);
   } });
   Object.defineProperty(prototype, valueInstalled, { value: true });
+}
+function fixVariableSet(prototype) {
+  if (Object.hasOwn(prototype, setInstalled)) return;
+  const original = prototype.setValue;
+  if (typeof original !== 'function') throw Error('Review the retained debug variable edit contract.');
+  prototype.setValue = function (value) {
+    const variable = this, session = this.session, parent = this.parent, reference = parent?.variablesReference;
+    const previous = pendingSets.get(variable) || Promise.resolve();
+    const operation = previous.then(() => {
+      if (variable.session !== session || variable.parent !== parent || parent?.variablesReference !== reference)
+        throw Error('The original debug variable changed before its edit was sent.');
+      return original.call(variable, value);
+    });
+    // A rejected write can have reached the adapter. Keep later edits blocked
+    // on this instance until a new variables snapshot supplies a fresh object.
+    pendingSets.set(variable, operation); void operation.catch(() => {});
+    return operation;
+  };
+  Object.defineProperty(prototype, setInstalled, { value: true });
 }
 function uniqueVariableIds(items) {
   const seen = new Set();
@@ -46,5 +67,6 @@ function install() {
   const { ExpressionContainer, DebugVariable } = require('@theia/debug/lib/browser/console/debug-console-items');
   fixNamedVariableFetch(ExpressionContainer.prototype);
   fixVariableValue(DebugVariable.prototype);
+  fixVariableSet(DebugVariable.prototype);
 }
-module.exports = { fixNamedVariableFetch, fixVariableValue, install };
+module.exports = { fixNamedVariableFetch, fixVariableValue, fixVariableSet, install };
