@@ -549,6 +549,16 @@ test('Python input on a closed transport ends the original session instead of di
   assert.equal(f.calls.filter(x=>x.id==='input').length,0);assert.ok(events.some(value=>value.event==='output'&&/transport.*closed/i.test(value.body.output)));assert.ok(events.some(value=>value.event==='terminated'));
  }finally{f.dispose();}
 });
+test('Python terminal controls cannot write to an already ended transport',async()=>{
+ for(const control of ['input','resize']){
+  let pty;const cap='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',f=await asyncPythonAdapterFixture({openImmediately:true,onPty:value=>pty=value,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
+  try{const run=await f.open(),events=[];run.adapter.onDidSendMessage(value=>events.push(value));run.request();await flushPythonCallbacks();
+   const before=f.calls.filter(call=>call.id===control).length;run.socket.writableEnded=true;
+   if(control==='input')pty.handleInput('original input');else pty.setDimensions({columns:101,rows:30});await flushPythonCallbacks();
+   assert.equal(f.calls.filter(call=>call.id===control).length,before);assert.ok(events.some(value=>value.event==='output'&&/transport.*closed/i.test(value.body.output)));assert.ok(events.some(value=>value.event==='terminated'));
+  }finally{f.dispose();}
+ }
+});
 test('a Python activation completing on a closed transport cannot appear to start',async()=>{
  let release,entered;const waiting=new Promise(resolve=>entered=resolve),cap='ffffffff-ffff-4fff-8fff-ffffffffffff';
  const f=await asyncPythonAdapterFixture({openImmediately:true,command(id){if(id===COMMANDS.prepare)return Promise.resolve(cap);if(id===COMMANDS.activate){entered();return new Promise(resolve=>release=resolve);}}});

@@ -72,7 +72,8 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         const pending = new Map();
         const publishTermination = event => { if (!terminationPublished) { terminationPublished = true; emitter.fire(event || { type: 'event', seq: 0, event: 'terminated' }); } };
         const send = message => {
-          if (disposed || socket.destroyed) return;
+          if (disposed) return;
+          if (socket.destroyed || socket.writableEnded) throw Error('Python debug transport closed before sending the message');
           const frame = JSON.stringify(message) + '\n', limit = 8 * 1024 * 1024;
           // Match the supervisor's RPC limit and never replay a write whose
           // transport acceptance became uncertain after dispatch.
