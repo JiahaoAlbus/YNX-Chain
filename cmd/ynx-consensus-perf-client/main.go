@@ -374,7 +374,10 @@ func decodeTransactions(data []byte) ([]cmttypes.Tx, error) {
 		if err != nil || len(raw) == 0 || len(raw) > 64*1024 {
 			return nil, fmt.Errorf("transaction %d must be canonical base64 containing 1..65536 bytes", i)
 		}
-		if base64.StdEncoding.EncodeToString(raw) != encoded {
+		// Strict decoding enforces the standard alphabet, padding and zero
+		// trailing bits, but deliberately ignores CR/LF. Reject those here to
+		// retain the canonical-input check without allocating a second encoding.
+		if strings.ContainsAny(encoded, "\r\n") {
 			return nil, fmt.Errorf("transaction %d is not canonical base64", i)
 		}
 		hash := string(cmttypes.Tx(raw).Hash())
