@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import vm from 'node:vm';
 const require=createRequire(new URL('../package.json',import.meta.url));
 const {CancellationTokenSource}=require('@theia/core/lib/common/cancellation');
-const {install}=require('../ynx-workbench/lib/search-lifecycle');
+const {install,installLiteralFileLabels}=require('../ynx-workbench/lib/search-lifecycle');
 const source=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),'utf8');
 const method=source.slice(source.indexOf('    async search(searchTerm, searchOptions) {'),source.indexOf('    focusFirstResult() {')).trim();
 function prototype(original=false){const proto=vm.runInNewContext(`({${method}})`,{core_1:{CancellationTokenSource},setTimeout,clearTimeout});if(!original)install(proto,CancellationTokenSource);return proto;}
@@ -140,6 +140,21 @@ test('real workspace search treats open filenames as literal exclusions',{timeou
   await f.widget.search('needle',{matchCase:true,maxResults:open.length+other.length,exclude:['**/a1.txt']});try{await Promise.race([next,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('filtered search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.filter(name=>name!=='a1.txt')].sort());
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Theia search shows and opens a literal backslash filename in its original directory',{skip:process.platform==='win32'},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-search-label-'));try{
+  const file=join(root,'back\\slash.txt');await writeFile(file,'original result');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri');
+  const labelSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-label-provider'),'utf8'),labelStart=labelSource.indexOf('    getName(node) {'),labelEnd=labelSource.indexOf('    affects(node, event) {',labelStart);
+  const label=vm.runInNewContext(`({${labelSource.slice(labelStart,labelEnd).trim()}})`,{uri_1:{default:URI},search_in_workspace_result_tree_widget_1:{SearchInWorkspaceFileNode:{is:node=>typeof node.fileUri==='string'}}});
+  const treeStart=source.indexOf('    filenameAndPath(rootUriStr, uriStr) {'),treeEnd=source.indexOf('    getDepthPadding(depth) {',treeStart),tree=vm.runInNewContext(`({${source.slice(treeStart,treeEnd).trim()}})`,{uri_1:{default:URI}});
+  tree.labelProvider={getName:uri=>uri.displayName};const fileUri=URI.fromFilePath(file).toString(),rootUri=URI.fromFilePath(root).toString(),node={fileUri},foreign=URI.fromFilePath(join(root,'other')).toString();
+  const foreignBefore=tree.filenameAndPath(foreign,fileUri);installLiteralFileLabels(label,tree,URI);assert.deepEqual(tree.filenameAndPath(foreign,fileUri),foreignBefore);
+  assert.equal(label.getName(node),'back\\slash.txt');assert.equal(tree.filenameAndPath(rootUri,fileUri).path,'');assert.equal(await readFile(FileUri.fsPath(new URI(node.fileUri)),'utf8'),'original result');
+  const nested=join(root,'dir\\name');await mkdir(nested);const nestedFile=join(nested,'child.txt');await writeFile(nestedFile,'nested result');const nestedUri=URI.fromFilePath(nestedFile).toString();
+  assert.equal(label.getName({fileUri:nestedUri}),'child.txt');assert.equal(tree.filenameAndPath(rootUri,nestedUri).path,'dir\\name');assert.equal(await readFile(FileUri.fsPath(new URI(nestedUri)),'utf8'),'nested result');
+  const windowsLabel=vm.runInNewContext(`({${labelSource.slice(labelStart,labelEnd).trim()}})`,{uri_1:{default:URI},search_in_workspace_result_tree_widget_1:{SearchInWorkspaceFileNode:{is:item=>typeof item.fileUri==='string'}}}),windowsTree={filenameAndPath(){return {path:'native'};}};
+  installLiteralFileLabels(windowsLabel,windowsTree,URI,true);assert.equal(windowsLabel.getName(node),'slash.txt');assert.equal(windowsTree.filenameAndPath(rootUri,fileUri).path,'native');
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 test('actual Theia search backend finds and locates a match in an isolated project',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-real-'));try{

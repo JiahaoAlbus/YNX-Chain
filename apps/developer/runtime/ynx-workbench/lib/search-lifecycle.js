@@ -4,6 +4,35 @@
 // may publish results, finish the tree or cancel its backend search.
 const ownerKey = Symbol('ynx.search.owner');
 const installed = new WeakSet();
+const literalLabels = new WeakSet();
+function installLiteralFileLabels(labelPrototype, treePrototype, URI, windows = false) {
+  if (windows || literalLabels.has(labelPrototype)) return;
+  if (typeof labelPrototype?.getName !== 'function' || typeof treePrototype?.filenameAndPath !== 'function') throw Error('Review the workspace search label contract.');
+  const rawFilePath = value => {
+    if (typeof value !== 'string') return;
+    try {
+      const uri = new URI(value), path = uri.codeUri?.path;
+      if (uri.scheme === 'file' && !uri.authority && typeof path === 'string' && path.startsWith('/') && path.includes('\\') && !/^\/[a-z]:\//i.test(path)) return path;
+    } catch {}
+  };
+  const getName = labelPrototype.getName, filenameAndPath = treePrototype.filenameAndPath;
+  labelPrototype.getName = function(node) {
+    const raw = rawFilePath(node?.fileUri);
+    return raw === undefined ? getName.call(this, node) : raw.slice(raw.lastIndexOf('/') + 1);
+  };
+  treePrototype.filenameAndPath = function(root, file) {
+    const result = filenameAndPath.call(this, root, file), raw = rawFilePath(file);
+    if (raw === undefined) return result;
+    let rootUri; try { rootUri = new URI(root); } catch { return result; }
+    if (rootUri.scheme !== 'file' || rootUri.authority || typeof rootUri.codeUri?.path !== 'string') return result;
+    const base = rootUri.codeUri.path.replace(/\/$/, '') || '/', parent = raw.slice(0, raw.lastIndexOf('/')) || '/';
+    if (parent === base) return { ...result, name: raw.slice(raw.lastIndexOf('/') + 1), path: '' };
+    const prefix = base === '/' ? '/' : base + '/';
+    if (!parent.startsWith(prefix)) return result;
+    return { ...result, name: raw.slice(raw.lastIndexOf('/') + 1), path: parent.slice(prefix.length) };
+  };
+  literalLabels.add(labelPrototype);
+}
 // Open editor paths are filenames, not user-supplied glob patterns. An empty
 // glob alternative prevents trailing whitespace from being trimmed.
 function literalGlob(path) {
@@ -17,6 +46,8 @@ function install(prototype, CancellationTokenSource) {
   if (!prototype) {
     prototype = require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget').SearchInWorkspaceResultTreeWidget.prototype;
     CancellationTokenSource = require('@theia/core/lib/common/cancellation').CancellationTokenSource;
+    const label = require('@theia/search-in-workspace/lib/browser/search-in-workspace-label-provider').SearchInWorkspaceLabelProvider.prototype;
+    installLiteralFileLabels(label, prototype, require('@theia/core/lib/common/uri').default, require('@theia/core/lib/common/os').isWindows);
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
@@ -121,4 +152,4 @@ function install(prototype, CancellationTokenSource) {
   };
   installed.add(prototype);
 }
-module.exports = { install };
+module.exports = { install, installLiteralFileLabels };
