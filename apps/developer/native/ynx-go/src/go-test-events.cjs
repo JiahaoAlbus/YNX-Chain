@@ -39,4 +39,34 @@ function createGoTestEvents() {
     finish() { finished = true; active.clear(); size = 0; return []; },
   };
 }
-module.exports = { createGoTestEvents };
+// Converts go test's JSON stream back into terminal text without launching or
+// owning the process. Callers must bind this instance to one original task.
+function createGoTestJsonStream() {
+  const parser = createGoTestEvents(); let pending = '', degraded = false, raw = false, ended = false;
+  const result = (output, diagnostics = []) => ({ output, diagnostics, degraded });
+  return {
+    write(chunk) {
+      if (ended || typeof chunk !== 'string') throw Error('Invalid Go test output stream.');
+      if (raw) return result(chunk);
+      pending += chunk; let output = '', index; const diagnostics = [];
+      while ((index = pending.indexOf('\n')) >= 0) {
+        const line = pending.slice(0, index + 1); pending = pending.slice(index + 1);
+        if (line.length > 1048576) { degraded = true; raw = true; output += line + pending; pending = ''; break; }
+        let event;
+        try { event = JSON.parse(line); }
+        catch { degraded = true; output += line; continue; }
+        if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.Action !== 'string') { degraded = true; output += line; continue; }
+        if (typeof event.Output === 'string') output += event.Output;
+        if (!degraded) diagnostics.push(...parser.accept(event));
+      }
+      if (pending.length > 1048576) { degraded = true; raw = true; output += pending; pending = ''; }
+      return result(output, diagnostics);
+    },
+    finish() {
+      if (ended) throw Error('Go test output stream already ended.');
+      ended = true; parser.finish(); if (pending) degraded = true;
+      const tail = pending; pending = ''; return result(tail);
+    },
+  };
+}
+module.exports = { createGoTestEvents, createGoTestJsonStream };
