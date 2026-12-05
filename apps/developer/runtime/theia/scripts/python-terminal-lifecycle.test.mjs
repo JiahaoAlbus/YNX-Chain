@@ -690,7 +690,7 @@ test('Python session retirement restores thread handlers even when an observer c
  f.lifecycle.installThreadLifecycle(session);assert.notEqual(session.handleThread,handle);
  assert.throws(()=>f.lifecycle.releaseThreadLifecycle(session),error=>error===failure);
  assert.deepEqual(disposed,['exited','terminated']);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);
- f.lifecycle.installThreadLifecycle(session);assert.notEqual(session.handleThread,handle);
+ assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===failure);assert.equal(session.handleThread,handle);
  session.connection=undefined;assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);assert.equal(session.handleThread,handle);
 });
 test('Python coalesced thread refresh propagates synchronous failure to every waiter and permits retry',async()=>{
@@ -764,4 +764,31 @@ test('Python terminal retirement retains both cleanup failures and its original 
  const f=fixture(),capability='55555555-5555-4555-8555-555555555555',first=Error('first listener failed'),second=Error('second listener failed'),disposed=[];
  f.lifecycle.entries.set(capability,{close:{dispose(){disposed.push('close');throw first;}},open:{dispose(){disposed.push('open');throw second;}}});
  assert.throws(()=>f.lifecycle.release(capability),error=>error instanceof AggregateError&&error.cause===first&&error.errors[0]===first&&error.errors[1]===second);assert.deepEqual(disposed,['close','open']);assert.equal(f.lifecycle.entries.has(capability),false);f.lifecycle.onStop();
+});
+test('a Python thread hook registration failure restores earlier hooks and retains its first cause',()=>{
+ const f=fixture(),session=f.sessions.get('one'),failure=Error('original event registration failed'),disposed=[];const handle=()=>{},schedule=()=>{};
+ session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};session.connection={on(name){if(name==='terminated')throw failure;return{dispose(){disposed.push(name);}};}};
+ try{assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===failure);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited']);assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===failure);assert.deepEqual(disposed,['exited']);}finally{f.lifecycle.onStop();}
+});
+test('a falsy Python hook registration failure remains blocked during and after rollback',()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];let reentrant='not called',count=0;
+ const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){count++;if(name==='terminated')throw undefined;return{dispose(){disposed.push(name);try{f.lifecycle.installThreadLifecycle(session);reentrant='accepted';}catch(error){reentrant=error;}}};}};
+ try{let rejected=false;try{f.lifecycle.installThreadLifecycle(session);}catch(error){rejected=true;assert.equal(error,undefined);}assert.equal(rejected,true);assert.equal(reentrant,undefined);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited']);
+  rejected=false;try{f.lifecycle.installThreadLifecycle(session);}catch(error){rejected=true;assert.equal(error,undefined);}assert.equal(rejected,true);assert.equal(count,2);
+ }finally{f.lifecycle.onStop();}
+});
+test('Python hook admission retains registration and cleanup failures without repeating either',()=>{
+ const f=fixture(),session=f.sessions.get('one'),first=Error('registration failed'),cleanup=Error('rollback failed');let registrations=0,cleanups=0;
+ const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){registrations++;if(name==='terminated')throw first;return{dispose(){cleanups++;throw cleanup;}};}};
+ let original;try{f.lifecycle.installThreadLifecycle(session);assert.fail('failed admission accepted');}catch(error){original=error;}
+ assert.ok(original instanceof AggregateError);assert.equal(original.cause,first);assert.equal(original.errors[1],cleanup);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);
+ assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===original);f.lifecycle.onStop();assert.equal(registrations,2);assert.equal(cleanups,1);
+});
+test('an unconfirmed Python thread hook removal blocks duplicate registration',()=>{
+ const f=fixture(),session=f.sessions.get('one'),failure=Error('original listener removal failed');let registrations=0,disposals=0;
+ session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};session.connection={on(){registrations++;return{dispose(){disposals++;if(disposals===1)throw failure;}};}};
+ f.lifecycle.installThreadLifecycle(session);assert.throws(()=>f.lifecycle.releaseThreadLifecycle(session),error=>error===failure);
+ assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===failure);assert.equal(registrations,2);assert.equal(disposals,2);assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);
 });

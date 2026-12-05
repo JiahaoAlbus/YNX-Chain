@@ -60,7 +60,9 @@ class PythonTerminalLifecycle {
     this.entries.set(capability, entry); return capability;
   }
   installThreadLifecycle(session) {
-    if (this.threadLifecycles.has(session) || typeof session.handleThread !== 'function' || typeof session.scheduleUpdateThreads !== 'function') return;
+    const existing = this.threadLifecycles.get(session);
+    if (existing) { if (existing.admissionFailed) throw existing.admissionError; if (existing.retirementFailed) throw existing.retirementError; if (existing.retiring) throw Error('Python thread lifecycle retirement is in progress.'); return; }
+    if (typeof session.handleThread !== 'function' || typeof session.scheduleUpdateThreads !== 'function') return;
     const descriptor = Object.getOwnPropertyDescriptor(session, 'handleThread'), original = session.handleThread;
     const scheduleDescriptor = Object.getOwnPropertyDescriptor(session, 'scheduleUpdateThreads');
     if (descriptor && !descriptor.configurable || scheduleDescriptor && !scheduleDescriptor.configurable) return;
@@ -103,27 +105,47 @@ class PythonTerminalLifecycle {
       if (record.ended || reason === 'exited' && record.active.size === 0 && session.threadCount === 0) record.cancel();
       return result;
     };
-    Object.defineProperty(session, 'handleThread', { configurable: true, writable: true, value: record.wrapper });
-    Object.defineProperty(session, 'scheduleUpdateThreads', { configurable: true, writable: true, value: record.schedule });
-    for (const event of ['exited', 'terminated']) if (session.connection?.on) record.disposables.push(session.connection.on(event, cancel));
-    if (session.onDispose) record.disposables.push(session.onDispose(() => this.releaseThreadLifecycle(session)));
+    // Claim this session before installing hooks so partial admission can be
+    // rolled back without permitting a second registration of an unknown hook.
     this.threadLifecycles.set(session, record);
+    try {
+      Object.defineProperty(session, 'handleThread', { configurable: true, writable: true, value: record.wrapper });
+      Object.defineProperty(session, 'scheduleUpdateThreads', { configurable: true, writable: true, value: record.schedule });
+      for (const event of ['exited', 'terminated']) if (session.connection?.on) record.disposables.push(session.connection.on(event, cancel));
+      if (session.onDispose) record.disposables.push(session.onDispose(() => this.releaseThreadLifecycle(session)));
+    } catch (error) {
+      // Keep the claim visible during rollback: a throwing registration may
+      // have installed a listener without returning its disposable.
+      record.admissionFailed = true; record.admissionError = error;
+      try { this.releaseThreadLifecycle(session, true); }
+      catch (cleanup) { record.admissionError = new AggregateError([error, cleanup], 'Python thread lifecycle admission and cleanup failed.', { cause: error }); }
+      // Do not repeat any cleanup whose result may itself be unknown.
+      record.wrapper = undefined; record.schedule = undefined;
+      throw record.admissionError;
+    }
   }
-  releaseThreadLifecycle(session) {
+  releaseThreadLifecycle(session, retain = false) {
     const record = this.threadLifecycles.get(session); if (!record) return;
-    this.threadLifecycles.delete(session); record.ended = true; record.cancel();
+    if (record.retirementFailed) throw record.retirementError;
+    if (record.retiring) throw Error('Python thread lifecycle retirement is in progress.');
+    record.retiring = true; record.ended = true; record.cancel();
     const failures = [];
-    for (const disposable of record.disposables) try { disposable.dispose(); } catch (error) { failures.push(error); }
-    try { if (session.handleThread === record.wrapper) {
+    for (const disposable of record.disposables.splice(0)) try { disposable.dispose(); } catch (error) { failures.push(error); }
+    try { if (record.wrapper && session.handleThread === record.wrapper) {
       if (record.descriptor) Object.defineProperty(session, 'handleThread', record.descriptor);
       else delete session.handleThread;
     } } catch (error) { failures.push(error); }
-    try { if (session.scheduleUpdateThreads === record.schedule) {
+    try { if (record.schedule && session.scheduleUpdateThreads === record.schedule) {
       if (record.scheduleDescriptor) Object.defineProperty(session, 'scheduleUpdateThreads', record.scheduleDescriptor);
       else delete session.scheduleUpdateThreads;
     } } catch (error) { failures.push(error); }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length) throw new AggregateError(failures, 'Python thread lifecycle cleanup failed.', { cause: failures[0] });
+    record.retiring = false;
+    if (failures.length) {
+      const failure = failures.length === 1 ? failures[0] : new AggregateError(failures, 'Python thread lifecycle cleanup failed.', { cause: failures[0] });
+      if (!retain) { record.retirementFailed = true; record.retirementError = failure; record.wrapper = undefined; record.schedule = undefined; }
+      throw failure;
+    }
+    if (!retain) this.threadLifecycles.delete(session);
   }
   async bind(capability, id) {
     const entry = this.entries.get(capability), widget = entry?.widget;
