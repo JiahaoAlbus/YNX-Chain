@@ -8,6 +8,26 @@ const module = {exports:{}};
 const closeRequire = id => id === './bounded-project-context' ? require('../ynx-workbench/lib/bounded-project-context') : require(id);
 vm.runInNewContext(await readFile(new URL('../../ynx-workbench/lib/native-window-close.js', import.meta.url),'utf8'),{module,require:closeRequire,setTimeout,clearTimeout});
 const {NativeWindowClose}=module.exports;
+test('close failure is visible without reporting a user veto as an error',async t=>{
+ const target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage(){}}}}}, notices=[];
+ let failure=true, shutdowns=0;
+ const close=new NativeWindowClose({async isSafeToShutDown(){shutdowns++;return false;}},target,undefined,undefined,undefined,undefined,5000,undefined,async()=>{if(failure)throw Error('private draft failure');},1000,1000,1000,undefined,reason=>notices.push(reason));
+ t.after(()=>close.onStop());close.onStart({});
+ assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);
+ assert.deepEqual(notices,['failed']);assert.equal(shutdowns,0);
+ failure=false;
+ assert.equal(await target.__ynxLocalWorkbenchClose('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),false);
+ assert.deepEqual(notices,['failed']);assert.equal(shutdowns,1);
+});
+test('a close timeout reports once without retrying the original draft operation',async t=>{
+ let release,flushes=0;const notices=[],gate=new Promise(resolve=>{release=resolve;}),target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage(){}}}}};
+ const close=new NativeWindowClose({isSafeToShutDown:async()=>true},target,undefined,undefined,undefined,undefined,5000,undefined,()=>{flushes++;return gate;},1000,1000,20,undefined,reason=>notices.push(reason));
+ t.after(()=>{release();close.onStop();});close.onStart({});
+ assert.equal(await target.__ynxLocalWorkbenchClose('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false);
+ assert.deepEqual(notices,['timeout']);assert.equal(flushes,1);
+ release();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(notices,['timeout']);assert.equal(flushes,1);
+});
 test('a debug listener disposal failure rejects close and restores the dirty-editor veto',async()=>{
  const messages=[],target={webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}};
  const windows={allowVetoes:true,async isSafeToShutDown(){this.allowVetoes=false;return true;}};

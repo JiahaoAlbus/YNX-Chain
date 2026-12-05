@@ -280,6 +280,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     context.container.get(WindowService), window, context.container.get(ShellLayoutRestorer), context.container.get(LocalStorageService),
     current => debugStatePersistence.persistDebugState([context.container.get(DebugConfigurationManager), context.container.get(BreakpointManager), context.container.get(DebugWatchManager)], current),
     () => context.container.get(DebugSessionManager), 5000, context.container.get(LocalWorkspaceContextApi), async () => { searchReplace.assertNoPendingSearchReplacements(); await context.container.get(DraftRecoveryContribution).flush(); searchReplace.assertNoPendingSearchReplacements(); }, 1000, 1000, 55000, searchReplace.assertNoPendingSearchReplacements,
+    () => context.container.get(MessageService).error(String(nls.locale || '').startsWith('zh') ? '无法确认工作台已安全关闭。窗口仍保持打开；请检查未保存的更改和正在运行的任务。' : 'The workbench could not confirm a safe close. The window remains open; check unsaved changes and running tasks.'),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new NativeWorkbenchCommands(
     context.container.get(CommandRegistry), window, nls.locale, context.container.get(LocalWorkspaceContextApi),

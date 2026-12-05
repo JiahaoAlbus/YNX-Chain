@@ -18,7 +18,7 @@ function storeCloseLayout(layout, application) {
   finally { serializing = false; }
 }
 class NativeWindowClose {
-  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000, checkCloseSafety) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs, checkCloseSafety }); this.debugStops = new WeakMap(); this.retryCount = 0; }
+  constructor(windows, target = window, layout, storage, persistDebugState, getDebugManager, debugStopTimeout = 5000, context, flushDrafts, contextTimeoutMs = 1000, retryDelayMs = 1000, closeTimeoutMs = 55000, checkCloseSafety, notifyFailure) { Object.assign(this, { windows, target, layout, storage, persistDebugState, getDebugManager, debugStopTimeout, context, flushDrafts, contextTimeoutMs, retryDelayMs, closeTimeoutMs, checkCloseSafety, notifyFailure }); this.debugStops = new WeakMap(); this.retryCount = 0; }
   onStart(application) {
     if(this.stopped || this.close) return;
     if(this.starting) return this.starting;
@@ -67,11 +67,17 @@ class NativeWindowClose {
       }
       if (!this.pendingClose) {
         const entry = { expired: false, previousAllowVetoes: this.windows.allowVetoes, requestId, guarded: !!bridge && nativeGate === true };
+        const notify = reason => {
+          if (this.stopped || entry.notified) return;
+          entry.notified = true;
+          try { Promise.resolve(this.notifyFailure?.(reason)).catch(() => {}); } catch { /* Notification must not alter the close decision. */ }
+        };
         let expire;
         const deadline = new Promise(resolve => { expire = resolve; });
         entry.expire = () => {
           if (entry.expired) return;
           entry.expired = true; clearTimeout(entry.timer);
+          notify('timeout');
           if (entry.phaseResolve) { const reply = entry.phaseResolve; entry.phaseResolve = undefined; reply(false); }
           if (typeof entry.previousAllowVetoes === 'boolean') this.windows.allowVetoes = entry.previousAllowVetoes;
           expire(false);
@@ -102,7 +108,7 @@ class NativeWindowClose {
             finally { if (!entry.expired && !this.stopped) entry.arm(); }
           }
           current();
-          if (!safe) throw Error('Window shutdown was vetoed.');
+          if (!safe) return false;
           verifyDebugState = await this.persistDebugState?.(current); current();
           const verifyDebug = () => { if (typeof verifyDebugState === 'function') verifyDebugState(); };
           if (this.initialized) { await storeCloseLayout(this.layout, application); current(); }
@@ -110,10 +116,10 @@ class NativeWindowClose {
           await this.storage?.flush?.(); current(); verifyDebug(); this.checkCloseSafety?.();
           await this.stopDebugSessions(current); current(); verifyDebug(); this.checkCloseSafety?.();
           committed = true;
-        } catch { /* Keep the window open when any close step fails. */ }
+        } catch { if (!entry.expired) notify('failed'); }
         finally {
           try { verifyDebugState?.dispose?.(); }
-          catch { committed = false; }
+          catch { committed = false; if (!entry.expired) notify('failed'); }
           // DefaultWindowService consumes its veto permission on approval.
           // Persistence is part of this same close transaction: if it fails,
           // continued editing must receive the ordinary dirty-file veto again.
