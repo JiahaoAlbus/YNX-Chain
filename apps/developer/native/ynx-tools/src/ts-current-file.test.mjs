@@ -131,7 +131,7 @@ async function lifecycle(fn) {
   await project(async ({ root, file }) => {
     await fs.writeFile(file, 'console.log(42)');
     const uri = p => ({ scheme: 'file', fsPath: p });
-    const document = { uri: uri(file), languageId: 'typescript', version: 1, isDirty: false, save: async () => true };
+    const document = { uri: uri(file), languageId: 'typescript', version: 1, isDirty: false, save: async () => true, getText() { return require('node:fs').readFileSync(this.uri.fsPath, 'utf8'); } };
     const folder = { uri: uri(root) }, handlers = {}, calls = [], subscriptions = [], faults = {}, debugSessions = [];
     const event = key => handler => { handlers[key] = handler; return { dispose() { delete handlers[key]; } }; };
     const emit = (key, value) => handlers[key]?.(value);
@@ -377,6 +377,13 @@ test('TypeScript saves only admitted project documents instead of the global sav
  const foreign={uri:{scheme:'file',fsPath:path.join(root,'..','outside.ts')},isDirty:true,save:async()=>{saved.push('foreign');throw Error('foreign document must not be saved');}};
  f.api.workspace.textDocuments=[f.document,projectConfig,foreign];f.api.workspace.saveAll=async()=>{saved.push('GLOBAL');return false;};
  assert.equal(await f.runner.start(),false);assert.deepEqual(saved,['source','config']);assert.equal(f.calls.length,0);
+}));
+test('a successful source save with stale disk content never starts a TypeScript compile', () => lifecycle(async f => {
+ f.document.getText=()=> 'console.log("unsaved editor");';f.document.save=async()=>true;
+ let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);
+ await waitUntil(()=>outcome!==undefined || f.calls.length>0);
+ if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
+ assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
 }));
 test('editing a saved JSONC project configuration during compilation prevents stale launch', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),configPath=path.join(root,'tsconfig.base.jsonc');await fs.writeFile(configPath,'{}');await fs.writeFile(path.join(root,'tsconfig.json'),'{"extends":"./tsconfig.base.jsonc"}');

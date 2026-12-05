@@ -10,7 +10,7 @@ async function fixture(run) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-ts-save-owner-'))),file=join(root,'main.ts');
  try {
   await writeFile(file,'console.log(1);\n');
-  const document={uri:{scheme:'file',fsPath:file},languageId:'typescript',version:1,isDirty:false,isClosed:false},folder={uri:{scheme:'file',fsPath:root}};
+  const document={uri:{scheme:'file',fsPath:file},languageId:'typescript',version:1,isDirty:false,isClosed:false,getText:()=> 'console.log(1);\n'},folder={uri:{scheme:'file',fsPath:root}};
   const listeners=()=>({dispose(){}}),subscriptions=[];
   const api={window:{activeTextEditor:{document}},workspace:{isTrusted:true,getWorkspaceFolder:()=>folder,textDocuments:[document]},tasks:{onDidEndTaskProcess:listeners,onDidEndTask:listeners},debug:{onDidStartDebugSession:listeners,onDidTerminateDebugSession:listeners}};
   const runner=createTsCurrentFile(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root});
@@ -78,3 +78,8 @@ test('a stalled save times out without reissuing and accepts its late receipt',a
   reply(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(await f.runner.start(),false);assert.equal(saves,2);
  });
 });
+test('a successful save receipt cannot compile disk bytes different from the editor',()=>fixture(async f=>{
+ let dispatches=0;f.document.getText=()=> 'console.log("unsaved editor");\n';f.document.save=async()=>true;
+ f.api.tasks.executeTask=async()=>{dispatches++;throw Error('unexpected compilation');};
+ await assert.rejects(f.runner.start(),/disk file does not match the editor content/i);assert.equal(dispatches,0);
+}));

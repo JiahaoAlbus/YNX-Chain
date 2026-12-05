@@ -233,4 +233,4 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
     } finally { if (pending === request) pending = undefined; shared.starting = false; }
   };
 }
-module.exports = { createJsCurrentFile };
+module.exports = { createJsCurrentFile, verifySavedEditorContent };

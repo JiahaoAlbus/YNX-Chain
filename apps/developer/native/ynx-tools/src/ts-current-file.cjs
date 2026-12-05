@@ -4,6 +4,7 @@ const path = require('node:path');
 const timers = require('node:timers');
 const { randomUUID } = require('node:crypto');
 const { assertWorkspacePath } = require('./guards.cjs');
+const { verifySavedEditorContent } = require('./js-current-file.cjs');
 const unconfirmedSaves = new WeakMap();
 const hostSaveOwners = new WeakMap();
 function createTsCurrentFile(api, context, environment = process.env) {
@@ -237,6 +238,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // Fence compilation inputs; unrelated project notes may still be edited.
         if (candidate === document || isInput(candidatePath))
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
+        if (candidate === document) await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate);
       }
       savedInputsReady = true;
       trackingOpens = true;
