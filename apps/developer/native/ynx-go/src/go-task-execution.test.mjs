@@ -65,6 +65,36 @@ test('a reused Go task-list controller identity remains unconfirmed',async()=>{
   assert.deepEqual(exits,[]);assert.match(messages.join(''),/controller identity is unavailable/i);assert.deepEqual(f.executions,[]);original.close();duplicate.close();
  }finally{await f.close();}
 });
+test('a duplicate controller cannot complete or replace an active original Go build',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks(),instance=randomUUID();f.hooks.menuInstance=()=>instance;
+  let release,entered;const started=new Promise(resolve=>{entered=resolve;});
+  f.hooks.execute=async(_task,execution,listeners)=>{release=()=>{for(const listener of listeners)listener({execution,exitCode:0});};entered();return execution;};
+  const original=await task.execution.callback(task.definition),originalEnds=[],duplicateEnds=[];
+  original.onDidClose(value=>originalEnds.push(value));original.open();await started;
+  const duplicate=await task.execution.callback(task.definition);duplicate.onDidClose(value=>duplicateEnds.push(value));duplicate.open();
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(duplicateEnds,[]);assert.deepEqual(f.executions,['build']);
+  release();while(!originalEnds.length)await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(originalEnds,[0]);assert.deepEqual(duplicateEnds,[]);assert.deepEqual(f.executions,['build']);duplicate.close();
+ }finally{await f.close();}
+});
+test('a malformed backend controller identity remains unconfirmed without dispatch',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();f.hooks.menuInstance=()=> 'malformed';
+  const terminal=await task.execution.callback(task.definition),messages=[],ends=[];
+  terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+  assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[]);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a missing backend controller identity shows its original unconfirmed state in Chinese',async()=>{
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ const f=await requestFixture(undefined,false,value=>bundle[value]||value);try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();f.hooks.menuInstance=()=> 'malformed';
+  const terminal=await task.execution.callback(task.definition),messages=[],ends=[];
+  terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+  assert.match(messages.join(''),/无法确认原 Go 构建控制器身份/);assert.deepEqual(ends,[]);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
 test('invalid Go task-list controller failure is displayed in Chinese',async()=>{
  const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
  const f=await requestFixture(undefined,false,value=>bundle[value]||value);try{

@@ -634,8 +634,12 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const instance=resolved?.__ynxGoMenuExecution;
    // A reused instance may still belong to an earlier live controller. Its
    // outcome must remain unconfirmed rather than retiring that identity.
-   if(menuControllers.has(instance))return createGoMenuTerminal(api,async()=>{throw Error('The original Go build controller identity is unavailable.');},()=>{},t);
-   if(resolved?.type!==definition.type || resolved.target!==definition.target || resolved.runId!==definition.runId || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||''))
+   if(menuControllers.has(instance))return createGoMenuTerminal(api,async()=>{throw Error(t('The original Go build controller identity is unavailable.'));},()=>{},t);
+   // Without a backend-issued instance, this callback cannot establish which
+   // controller the host would complete. Do not manufacture an exit for it.
+   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||''))
+    return createGoMenuTerminal(api,async()=>{throw Error(t('The original Go build controller identity is unavailable.'));},()=>{},t);
+   if(resolved?.type!==definition.type || resolved.target!==definition.target || resolved.runId!==definition.runId)
     // Admission failed before the build workflow or any task dispatch. This
     // particular failure is definitive and must not leave a phantom task open.
     return createGoMenuTerminal(api,async()=>({exitCode:1,error:t('The original Go build controller identity is unavailable.')}),()=>{},t);
