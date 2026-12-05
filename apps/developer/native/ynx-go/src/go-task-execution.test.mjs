@@ -371,6 +371,42 @@ test('an unsaved new file in an embed package is not silently omitted',async()=>
   await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
+test('an unsaved new embedded file is detected through a case-only directory alias',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const file=join(alias,'new.txt'),inputs=[];
+  Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save an unrelated candidate')}];
+  await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a matching unsaved embedded editor opened during discovery blocks dispatch',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,assets=join(root,'assets');await mkdir(assets);const file=join(assets,'later.txt'),inputs=[];let calls=0;
+  Object.defineProperty(inputs,'patternDirectories',{value:[assets]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:assets,patterns:['*.txt']}]});
+  f.hooks.embedInputs=()=>{if(++calls===2)f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save an unrelated candidate')}];return inputs;};
+  await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a new embedded path under a missing directory and case alias blocks dispatch',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const file=join(alias,'new-directory','new.txt'),inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('must not save an unrelated candidate')}];
+  await assert.rejects(f.workflow.build(),/save new project files/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('a case-only alias for an unrelated new editor does not block the build',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,canonical=join(root,'Assets'),alias=join(root,'assets');await mkdir(canonical);
+  try{if(await realpath(alias)!==canonical){t.skip('case-sensitive filesystem');return;}}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  const file=join(alias,'notes.md'),inputs=[];Object.defineProperty(inputs,'patternDirectories',{value:[canonical]});Object.defineProperty(inputs,'patternRecords',{value:[{directory:canonical,patterns:['*.txt']}]});f.hooks.embedInputs=()=>inputs;
+  f.api.workspace.textDocuments=[f.document,{uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>assert.fail('unrelated editor must not be saved')}];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
 test('a clearly unrelated unsaved path does not block an embedded-resource build',async()=>{
  const f=await requestFixture();try{
   const root=f.environment.YNX_LOCAL_WORKSPACE,inputs=[];let saves=0;

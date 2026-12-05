@@ -404,12 +404,29 @@ function createGoTasks(api,context,environment,t=text=>text) {
    operation.embedInputs=new Set(embedInputs);
    // go list cannot enumerate an editor buffer which does not yet exist on
    // disk. Do not silently compile a partial wildcard match in that case.
-   for(const document of api.workspace.textDocuments||[]) {
+   const verifyNewEmbedCandidates=async documents=>{for(const document of documents) {
     const file=document?.uri?.fsPath;
-    if(document?.uri?.scheme!=='file' || document.isClosed || typeof file!=='string' || !embedInputs.patternDirectories?.some(dir=>containsPath(dir,file)))continue;
-    if(embedInputs.patternRecords && !couldMatchGoEmbed(file,embedInputs.patternRecords))continue;
+    if(document?.uri?.scheme!=='file' || document.isClosed || typeof file!=='string')continue;
+    let candidate=file;
+    if(!embedInputs.patternDirectories?.some(dir=>containsPath(dir,candidate))) {
+     // Resolve only plausible case/normalization aliases; never probe an
+     // unrelated editor outside the admitted project.
+     const folded=file.normalize('NFC').toLowerCase();
+     if(!embedInputs.patternDirectories?.some(dir=>containsPath(dir.normalize('NFC').toLowerCase(),folded)))continue;
+     let parent=path.dirname(file);const missing=[];
+     for(;;) {
+      if(!containsPath(binding.root.normalize('NFC').toLowerCase(),parent.normalize('NFC').toLowerCase())){parent=undefined;break;}
+      try{parent=await fs.realpath(parent);break;}
+      catch(error){if(error.code!=='ENOENT')throw error;const next=path.dirname(parent);if(next===parent){parent=undefined;break;}missing.unshift(path.basename(parent));parent=next;}
+     }
+     if(!parent)continue;
+     candidate=path.join(parent,...missing,path.basename(file));
+     if(!embedInputs.patternDirectories.some(dir=>containsPath(dir,candidate)))continue;
+    }
+    if(embedInputs.patternRecords && !couldMatchGoEmbed(candidate,embedInputs.patternRecords))continue;
     try { await fs.lstat(file); } catch(error) { if(error.code==='ENOENT')throw Error(t('Save new project files before running a package with embedded resources.')); throw error; }
-   }
+   }};
+   await verifyNewEmbedCandidates(api.workspace.textDocuments||[]);
    for(const file of embedInputs)operation.inputDescriptors.add(file);
    const collectEmbedEditors=async()=>{
     const editors=new Map(),identities=new Map(),key=stat=>`${stat.dev}:${stat.ino}`;
@@ -449,7 +466,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const embedEditors=await collectEmbedEditors();
    const sameDocuments=(left,right)=>left.length===right.length && new Set(left).size===left.length && left.every(document=>right.includes(document));
    const verifyEmbedEditors=async()=>{
-    const observed=[...(api.workspace.textDocuments||[])],current=await collectEmbedEditors(),after=api.workspace.textDocuments||[];
+    const observed=[...(api.workspace.textDocuments||[])];await verifyNewEmbedCandidates(observed);
+    const current=await collectEmbedEditors(),after=api.workspace.textDocuments||[];
     if(!sameDocuments(observed,after) || current.size!==embedEditors.size || [...current].some(([file,document])=>embedEditors.get(file)!==document))throw Error(t('Go embedded resource changed. Review it and run again.'));
     return observed;
    };
