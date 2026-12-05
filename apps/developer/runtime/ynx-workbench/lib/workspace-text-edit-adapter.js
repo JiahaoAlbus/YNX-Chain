@@ -85,7 +85,12 @@ function deferEditorEvents(editor, warn) {
     if (released) return; released = true;
     try { for (const entry of saved) restore(entry); } finally { fencedEditors.delete(editor); }
     for (const { emitter, original, args } of queue) {
-      try { original.apply(emitter, args); } catch (error) { warn('Workspace edit completed, but an editor listener failed: ' + error.message); }
+      try { original.apply(emitter, args); }
+      catch (error) {
+        const message = 'Workspace edit completed, but an editor listener failed: ' + (error?.message || String(error));
+        const fallback = warningError => { try { console.error(message, error, warningError); } catch {} };
+        try { Promise.resolve(warn(message)).catch(fallback); } catch (warningError) { fallback(warningError); }
+      }
     }
   };
 }

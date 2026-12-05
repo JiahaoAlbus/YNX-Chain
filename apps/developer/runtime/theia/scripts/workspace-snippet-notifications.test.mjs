@@ -8,7 +8,7 @@ const fixtureURL = new URL('./workspace-snippet-session.test.mjs', import.meta.u
 let fixtureSource = readFileSync(fixtureURL, 'utf8');
 fixtureSource = fixtureSource.slice(0, fixtureSource.indexOf("test('real prepare"));
 fixtureSource = fixtureSource.replaceAll('import.meta.url', JSON.stringify(fixtureURL.href));
-const { integrationFixture, Range } = await import('data:text/javascript;base64,' + Buffer.from(fixtureSource + '\nexport { integrationFixture, Range };').toString('base64'));
+const { integrationFixture, Range, Emitter } = await import('data:text/javascript;base64,' + Buffer.from(fixtureSource + '\nexport { integrationFixture, Range, Emitter };').toString('base64'));
 const { autorun } = await import(new URL('../node_modules/@theia/monaco-editor-core/esm/vs/base/common/observable.js', import.meta.url));
 const { applyTextTransaction } = require('../../ynx-workbench/lib/workspace-text-edit-adapter.js');
 // integrationFixture already uses the production editor + snippet notification
@@ -106,4 +106,33 @@ test('actual observer failure and failing warning sink cannot retain context pau
   release(); assert.equal(observable.get(), false); assert.equal(observable.set, original);
   assert.equal(Object.hasOwn(observable, 'set'), false); assert.equal(f.context._onDidChangeContext._isPaused, 0);
   release(); deferSnippetNotifications(f.controller)();
+});
+
+
+test('a failing warning sink does not drop later editor notifications', t => {
+  const f = integrationFixture(); t.after(() => f.dispose());
+  const { deferEditorEvents } = require('../../ynx-workbench/lib/workspace-text-edit-adapter.js');
+  const cursor = f.editor._onDidChangeCursorSelection, extra = new Emitter(), seen = [];
+  const original = cursor.fire; cursor.fire = () => { throw Error('original editor listener failed'); };
+  f.editor._onDidChangeExtra = extra; extra.event(() => seen.push('later'));
+  const logged = [], originalLog = console.error; console.error = (...args) => logged.push(args);
+  try {
+    const release = deferEditorEvents(f.editor, () => { throw Error('warning sink failed'); });
+    cursor.fire({}); extra.fire({}); assert.doesNotThrow(release); assert.deepEqual(seen, ['later']);
+    assert.match(logged[0][1].message, /original editor listener failed/); assert.match(logged[0][2].message, /warning sink failed/);
+  } finally { console.error = originalLog; cursor.fire = original; delete f.editor._onDidChangeExtra; extra.dispose(); }
+});
+
+
+test('an asynchronously rejected warning does not drop later editor notifications', async t => {
+  const f = integrationFixture(); t.after(() => f.dispose());
+  const { deferEditorEvents } = require('../../ynx-workbench/lib/workspace-text-edit-adapter.js');
+  const cursor = f.editor._onDidChangeCursorSelection, extra = new Emitter(), seen = [], original = cursor.fire;
+  const logged = [], originalLog = console.error; console.error = (...args) => logged.push(args);
+  cursor.fire = () => { throw Error('listener failure'); }; f.editor._onDidChangeExtra = extra; extra.event(() => seen.push('later'));
+  try {
+    const release = deferEditorEvents(f.editor, () => Promise.reject(Error('async warning failed')));
+    cursor.fire({}); extra.fire({}); release(); await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(seen, ['later']); assert.match(logged[0][1].message, /listener failure/); assert.match(logged[0][2].message, /async warning failed/);
+  } finally { console.error = originalLog; cursor.fire = original; delete f.editor._onDidChangeExtra; extra.dispose(); }
 });
