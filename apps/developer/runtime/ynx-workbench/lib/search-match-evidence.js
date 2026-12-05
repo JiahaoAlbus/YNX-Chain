@@ -25,6 +25,14 @@ function installOn(prototype, FileUri) {
       server.rawProcessFactory = function(...args) {
         const process = factory.apply(this, args), state = { files: new Map(), bytes: 0, count: 0, buffer: '', decoder: new StringDecoder('utf8'), failed: false };
         pending.set(process, state);
+        // The retained server does not consume stderr. Capture only a bounded
+        // prefix and expose a fixed message, never raw subprocess output.
+        if (process.errorStream?.on) {
+          state.stderr = '';
+          process.errorStream.on('data', chunk => {
+            if (state.stderr.length < 8192) state.stderr += String(chunk).slice(0, 8192 - state.stderr.length);
+          });
+        }
         // stdout can end before ripgrep's exit status is known. The retained
         // server otherwise presents invalid expressions and I/O failures as
         // successful empty searches. Codes 0 and 1 mean matches/no matches.
@@ -97,7 +105,8 @@ function installOn(prototype, FileUri) {
         if (error || !state?.closed) return target.onDone(id, error);
         void state.closed.then(({code, signal} = {}) => {
           const failure = signal && !state.killed ? 'Search process terminated unexpectedly.' :
-            !signal && Number.isInteger(code) && code > 1 ? `Search process failed (exit code ${code}).` :
+            !signal && Number.isInteger(code) && code > 1 ?
+              (/^rg: regex parse error:\r?$/m.test(state.stderr || '') ? 'Invalid search regular expression.' : `Search process failed (exit code ${code}).`) :
             !signal && !Number.isInteger(code) && !state.killed ? 'Search process outcome is unconfirmed.' : undefined;
           owner.client?.onDone(id, failure);
         });

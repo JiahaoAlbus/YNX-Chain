@@ -122,6 +122,13 @@ test('the current search reports backend failure without exposing stale failures
   f.callbacks.get(2).onDone(2,'backend failure');assert.deepEqual(errors,['Workspace search failed. Check the project and try again.']);assert.equal(f.widget.cancelIndicator,undefined);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('the current invalid expression receives actionable feedback while a stale one stays quiet',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-regex-error-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file),errors=[];f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.ynxSearchMessages={error:message=>errors.push(message)};
+  await f.widget.search('old',{});const stale=f.callbacks.get(1);await f.widget.search('new',{});stale.onDone(1,'Invalid search regular expression.');assert.deepEqual(errors,[]);
+  f.callbacks.get(2).onDone(2,'Invalid search regular expression.');assert.deepEqual(errors,['Invalid search regular expression. Check the expression and try again.']);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('real workspace search treats open filenames as literal exclusions',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-literal-'));try{
   const windows=process.platform==='win32',open=windows?['a[1].txt','d{e,f}.txt']:['a[1].txt','b?.txt','c*.txt','d{e,f}.txt','trailing ','tab\t','unicode\u00a0','back\\slash.txt'],other=windows?['a1.txt','de.txt']:['a1.txt','bX.txt','cX.txt','de.txt','trailing','tab','unicode','backslash.txt'];
@@ -154,10 +161,10 @@ test('the original ripgrep process supplies the complete match behind a trimmed 
 test('a real invalid regular expression reports search failure instead of no matches',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-invalid-regex-'));try{
   await writeFile(join(dir,'sample.txt'),'searchable text\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
-  let stderr='',exit;const server=new RipgrepSearchInWorkspaceServer({debug(){},error(){}},({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});child.stderr.on('data',chunk=>stderr+=chunk);return{outputStream:child.stdout,onError:fn=>child.on('error',fn),onClose:fn=>child.on('close',(code,signal)=>{exit=code;fn({code,signal});}),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  let stderr='',exit;const server=new RipgrepSearchInWorkspaceServer({debug(){},error(){}},({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});child.stderr.on('data',chunk=>stderr+=chunk);return{outputStream:child.stdout,errorStream:child.stderr,onError:fn=>child.on('error',fn),onClose:fn=>child.on('close',(code,signal)=>{exit=code;fn({code,signal});}),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
   const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);
   let done;const completed=new Promise(resolve=>done=resolve);server.setClient({onResult(){},onDone(_id,error){done(error);}});
-  await server.search('(',[URI.fromFilePath(dir).toString()],{useRegExp:true});const error=await completed;assert.ok(error,'invalid regex must be reported as a failure');assert.match(stderr,/regex parse error/i);assert.equal(exit,2);
+  await server.search('(',[URI.fromFilePath(dir).toString()],{useRegExp:true});const error=await completed;assert.equal(error,'Invalid search regular expression.');assert.match(stderr,/regex parse error/i);assert.equal(exit,2);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('real successful and empty searches wait for their own process without reporting failure',{timeout:10000},async()=>{

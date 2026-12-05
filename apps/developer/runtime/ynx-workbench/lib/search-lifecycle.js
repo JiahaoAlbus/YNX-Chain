@@ -83,8 +83,9 @@ function install(prototype, CancellationTokenSource) {
       if (this[ownerKey] !== owner || this.isDisposed === true) return;
       this.sortResultTree(); this.refreshModelChildren();
     };
-    const reportFailure = () => {
-      try { Promise.resolve(this.ynxSearchMessages?.error('Workspace search failed. Check the project and try again.')).catch(() => {}); } catch {}
+    const reportFailure = error => {
+      const message = error === 'Invalid search regular expression.' ? 'Invalid search regular expression. Check the expression and try again.' : 'Workspace search failed. Check the project and try again.';
+      try { Promise.resolve(this.ynxSearchMessages?.error(message)).catch(() => {}); } catch {}
     };
     const onResult = (id, result) => {
       if (!current() || completed) return;
@@ -136,13 +137,13 @@ function install(prototype, CancellationTokenSource) {
       if (!current()) return;
       searchId = await this.searchService.search(searchTerm, {
         onResult,
-        onDone: (id, error) => { if (!idKnown) earlyDone.push([id, error]); else if (id === searchId && current()) { finish(); if (error && this[ownerKey] === owner) reportFailure(); } },
+        onDone: (id, error) => { if (!idKnown) earlyDone.push([id, error]); else if (id === searchId && current()) { finish(); if (error && this[ownerKey] === owner) reportFailure(error); } },
       }, options);
       idKnown = true;
       if (!current()) { cancelBackend(); return; }
       for (const [id, result] of early) onResult(id, result);
       const done = earlyDone.find(([id]) => id === searchId);
-      if (done) { finish(); if (done[1] && this[ownerKey] === owner) reportFailure(); }
+      if (done) { finish(); if (done[1] && this[ownerKey] === owner) reportFailure(done[1]); }
     } catch (error) {
       if (current()) {
         finish();
