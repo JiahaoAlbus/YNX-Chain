@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,16 +11,34 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	cmttypes "github.com/cometbft/cometbft/types"
 )
 
 func TestWholeBroadcastPersistsOutcomeAndColdRead(t *testing.T) {
+	// The research-only fixture contains public wire bytes, not signing keys.
+	fixtureBytes, err := os.ReadFile("../../internal/ynxbatch/testdata/js-interop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Whole string `json:"whole"`
+	}
+	if err := json.Unmarshal(fixtureBytes, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := base64.StdEncoding.DecodeString(fixture.Whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := wholeAttemptTestBinary(t)
 	for _, tc := range []struct {
 		name, status, wantError string
 	}{
@@ -29,13 +48,19 @@ func TestWholeBroadcastPersistsOutcomeAndColdRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
+			wirePath := filepath.Join(t.TempDir(), "public-whole.wire")
+			if err := os.WriteFile(wirePath, wire, 0600); err != nil {
+				t.Fatal(err)
+			}
+			original, payload, attemptPath, err := originalWholeAttempt(wirePath, directory)
+			if err != nil {
+				t.Fatal(err)
+			}
 			root, err := os.OpenRoot(directory)
 			if err != nil {
 				t.Fatal(err)
 			}
-			const name = "public-attempt.json"
-			original := pqWholeAttempt{Schema: pqWholeAttemptSchema, BatchHash: "fixture-batch", ABCITransactionHash: "fixture-abci", NativeGenesisHash: "fixture-genesis", Status: "unknown", Error: "CheckTx response has not been recorded"}
-			payload := []byte("public fixture payload")
+			name := filepath.Base(attemptPath)
 			var calls int
 			httpClient := &http.Client{Transport: wholeBroadcastTestTransport(func(request *http.Request) (*http.Response, error) {
 				calls++
@@ -47,8 +72,11 @@ func TestWholeBroadcastPersistsOutcomeAndColdRead(t *testing.T) {
 				var requestBody struct {
 					ID     json.RawMessage `json:"id"`
 					Method string          `json:"method"`
+					Params struct {
+						Tx []byte `json:"tx"`
+					} `json:"params"`
 				}
-				if err := json.NewDecoder(request.Body).Decode(&requestBody); err != nil || requestBody.Method != "broadcast_tx_sync" {
+				if err := json.NewDecoder(request.Body).Decode(&requestBody); err != nil || requestBody.Method != "broadcast_tx_sync" || !bytes.Equal(requestBody.Params.Tx, payload) {
 					t.Fatalf("unexpected request: %+v %v", requestBody, err)
 				}
 				log := "accepted fixture"
@@ -109,6 +137,15 @@ func TestWholeBroadcastPersistsOutcomeAndColdRead(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(recovered, first) {
 				t.Fatalf("cold read changed outcome: %+v vs %+v: %v", recovered, first, err)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, binary, "read-pq-whole-attempt", "-wire", wirePath, "-attempt-dir", directory)
+			var diagnostics bytes.Buffer
+			command.Stderr = &diagnostics
+			readback, err := command.Output()
+			if err != nil || !bytes.Equal(output.Bytes(), readback) {
+				t.Fatalf("CLI cold read differs: stdout=%s stderr=%s err=%v", readback, diagnostics.String(), err)
+			}
 			var repeated bytes.Buffer
 			repeatErr := submitOriginalWhole(context.Background(), client, root, name, original, payload, &repeated)
 			if (tc.wantError == "" && repeatErr != nil) || (tc.wantError != "" && repeatErr == nil) || !bytes.Equal(output.Bytes(), repeated.Bytes()) || calls != 1 {
@@ -121,6 +158,10 @@ func TestWholeBroadcastPersistsOutcomeAndColdRead(t *testing.T) {
 			outcomeAfter, err := os.ReadFile(filepath.Join(directory, wholeAttemptOutcomeName(name)))
 			if err != nil || !bytes.Equal(outcome, outcomeAfter) {
 				t.Fatal("outcome record changed")
+			}
+			wireAfter, err := os.ReadFile(wirePath)
+			if err != nil || !bytes.Equal(wire, wireAfter) {
+				t.Fatal("original public wire changed")
 			}
 		})
 	}
