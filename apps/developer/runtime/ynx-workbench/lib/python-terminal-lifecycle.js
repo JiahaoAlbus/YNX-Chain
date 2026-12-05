@@ -61,12 +61,12 @@ class PythonTerminalLifecycle {
   }
   installThreadLifecycle(session) {
     const existing = this.threadLifecycles.get(session);
-    if (existing) { if (existing.admissionFailed) throw existing.admissionError; if (existing.retirementFailed) throw existing.retirementError; if (existing.retiring) throw Error('Python thread lifecycle retirement is in progress.'); return; }
+    if (existing) { if (existing.admissionFailed) throw existing.admissionError; if (existing.retirementFailed) throw existing.retirementError; if (existing.retiring) throw Error('Python thread lifecycle retirement is in progress.'); if (existing.ended) throw Error('Python debug session ended during terminal preparation.'); return; }
     if (typeof session.handleThread !== 'function' || typeof session.scheduleUpdateThreads !== 'function') return;
     const descriptor = Object.getOwnPropertyDescriptor(session, 'handleThread'), original = session.handleThread;
     const scheduleDescriptor = Object.getOwnPropertyDescriptor(session, 'scheduleUpdateThreads');
     if (descriptor && !descriptor.configurable || scheduleDescriptor && !scheduleDescriptor.configurable) return;
-    const record = { descriptor, scheduleDescriptor, active: new Set(), ended: false, disposables: [], waiting: [] };
+    const record = { descriptor, scheduleDescriptor, active: new Set(), ended: false, installing: true, disposables: [], waiting: [] };
     record.cancel = () => { clearTimeout(record.timer); for (const resolve of record.waiting.splice(0)) resolve(); };
     // Retained p-debounce has no cancellation API. Keep its 100 ms coalescing
     // behavior, while making this admitted session's queued refresh retireable.
@@ -111,8 +111,10 @@ class PythonTerminalLifecycle {
     try {
       Object.defineProperty(session, 'handleThread', { configurable: true, writable: true, value: record.wrapper });
       Object.defineProperty(session, 'scheduleUpdateThreads', { configurable: true, writable: true, value: record.schedule });
-      for (const event of ['exited', 'terminated']) if (session.connection?.on) record.disposables.push(session.connection.on(event, cancel));
-      if (session.onDispose) record.disposables.push(session.onDispose(() => this.releaseThreadLifecycle(session)));
+      const ensureCurrent = () => { if (record.ended || this.stopped || this.threadLifecycles.get(session) !== record) throw Error('Python debug session ended during terminal preparation.'); };
+      for (const event of ['exited', 'terminated']) if (session.connection?.on) { record.disposables.push(session.connection.on(event, cancel)); ensureCurrent(); }
+      if (session.onDispose) { record.disposables.push(session.onDispose(() => this.releaseThreadLifecycle(session))); ensureCurrent(); }
+      ensureCurrent(); record.installing = false;
     } catch (error) {
       // Keep the claim visible during rollback: a throwing registration may
       // have installed a listener without returning its disposable.
@@ -120,12 +122,15 @@ class PythonTerminalLifecycle {
       try { this.releaseThreadLifecycle(session, true); }
       catch (cleanup) { record.admissionError = new AggregateError([error, cleanup], 'Python thread lifecycle admission and cleanup failed.', { cause: error }); }
       // Do not repeat any cleanup whose result may itself be unknown.
-      record.wrapper = undefined; record.schedule = undefined;
+      record.wrapper = undefined; record.schedule = undefined; record.installing = false;
       throw record.admissionError;
     }
   }
   releaseThreadLifecycle(session, retain = false) {
     const record = this.threadLifecycles.get(session); if (!record) return;
+    // A synchronous end/disposal callback can run inside listener admission.
+    // Keep the claim until admission has received and retired that listener.
+    if (record.installing && !retain) { record.ended = true; record.cancel(); return; }
     if (record.retirementFailed) throw record.retirementError;
     if (record.retiring) throw Error('Python thread lifecycle retirement is in progress.');
     record.retiring = true; record.ended = true; record.cancel();

@@ -792,3 +792,23 @@ test('an unconfirmed Python thread hook removal blocks duplicate registration',(
  f.lifecycle.installThreadLifecycle(session);assert.throws(()=>f.lifecycle.releaseThreadLifecycle(session),error=>error===failure);
  assert.throws(()=>f.lifecycle.installThreadLifecycle(session),error=>error===failure);assert.equal(registrations,2);assert.equal(disposals,2);assert.throws(()=>f.lifecycle.onStop(),/not fully confirmed/);
 });
+test('Python terminal preparation rejects a session that exits during thread hook admission',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name,listener){if(name==='exited')listener({body:{}});return{dispose(){disposed.push(name);}};}};
+ try{await assert.rejects(f.lifecycle.prepare('one'),/ended during/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.ok(disposed.includes('exited'));}finally{f.lifecycle.onStop();}
+});
+test('Python terminal preparation rejects synchronous disposal during hook admission',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){return{dispose(){disposed.push(name);}};}};session.onDispose=listener=>{listener();return{dispose(){disposed.push('session');}};};
+ try{await assert.rejects(f.lifecycle.prepare('one'),/ended during/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited','terminated','session']);}finally{f.lifecycle.onStop();}
+});
+test('Python terminal preparation cannot reuse an ended thread lifecycle',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),listeners=new Map();session.handleThread=()=>{};session.scheduleUpdateThreads=()=>{};session.updateThreads=()=>{};
+ session.connection={on(name,listener){listeners.set(name,listener);return{dispose(){listeners.delete(name);}};}};
+ try{const capability=await f.lifecycle.prepare('one');f.lifecycle.abandon(capability);listeners.get('terminated')({body:{}});await assert.rejects(f.lifecycle.prepare('one'),/ended during/i);assert.equal(f.lifecycle.entries.size,0);}finally{f.lifecycle.onStop();}
+});
+test('Python terminal shutdown during hook admission retires the returned subscription once',async()=>{
+ const f=fixture(),session=f.sessions.get('one'),disposed=[];const handle=()=>{},schedule=()=>{};session.handleThread=handle;session.scheduleUpdateThreads=schedule;session.updateThreads=()=>{};
+ session.connection={on(name){f.lifecycle.onStop();return{dispose(){disposed.push(name);}};}};
+ await assert.rejects(f.lifecycle.prepare('one'),/ended during/i);assert.equal(f.lifecycle.entries.size,0);assert.equal(session.handleThread,handle);assert.equal(session.scheduleUpdateThreads,schedule);assert.deepEqual(disposed,['exited']);f.lifecycle.onStop();assert.deepEqual(disposed,['exited']);
+});
