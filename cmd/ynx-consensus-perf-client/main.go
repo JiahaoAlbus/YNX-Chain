@@ -49,6 +49,7 @@ type options struct {
 	inclusionMode                                                                string
 	observers                                                                    int
 	offeredRate                                                                  float64
+	reportOfferFinal                                                             bool
 	timeout, poll                                                                time.Duration
 	terminalStream                                                               bool
 	terminalSink                                                                 func(transactionResult) error
@@ -173,6 +174,7 @@ type report struct {
 	Concurrency          int                     `json:"concurrency"`
 	OfferedRate          float64                 `json:"configuredOfferedRate"`
 	ObserverConcurrency  int                     `json:"observerConcurrency"`
+	OfferToFinal         *offerFinalReport       `json:"offerToObservedFinalMs,omitempty"`
 	LoadMode             string                  `json:"loadMode"`
 	LoadQueues           pacedStatistics         `json:"loadQueues"`
 	DurableReadback      durableReaderStats      `json:"durableReadback"`
@@ -216,6 +218,7 @@ func main() {
 	flag.IntVar(&o.concurrency, "concurrency", 2, "maximum concurrent submit-and-observe workers (1..4)")
 	flag.IntVar(&o.observers, "observers", 4, "confirmation workers for paced mode (1..4)")
 	flag.Float64Var(&o.offeredRate, "offered-rate", 0, fmt.Sprintf("paced offers per second (0=legacy closed loop; positive at most %d)", maxTransactions))
+	flag.BoolVar(&o.reportOfferFinal, "report-offer-final", false, "report complete-plan offer-to-observed-final latency for paced rounds (in output file when -output is set)")
 	flag.DurationVar(&o.timeout, "timeout", 20*time.Second, "overall setup and workload timeout (positive, at most 30s)")
 	flag.DurationVar(&o.poll, "poll", 100*time.Millisecond, "transaction observation interval (50ms..1s)")
 	flag.IntVar(&o.rounds, "rounds", 1, "bounded rounds using retained fixture senders (1..32; total transactions at most 2048); each round waits for durable finality")
@@ -260,6 +263,9 @@ func validateOptions(o options) error {
 	}
 	if o.senderMode != "" && o.senderMode != "rounds" && o.senderMode != "ready-pool" {
 		return errors.New("unsupported sender mode")
+	}
+	if o.reportOfferFinal && ((o.senderMode != "" && o.senderMode != "rounds") || o.offeredRate <= 0 || pqWholeCaseSelected(o)) {
+		return errors.New("offer-to-final reporting requires paced rounds")
 	}
 	if o.senderMode == "ready-pool" && (o.rounds < 2 || o.offeredRate <= 0 || o.output == "") {
 		return errors.New("ready-pool requires paced submission, 2..32 nonce cycles and a new durable output")
@@ -1125,6 +1131,15 @@ func execute(o options) error {
 	}
 	if r.MeasurementStartedAt == nil && !o.reuseResultSlots {
 		r.Summary = summarize(r.Transactions, 0)
+	}
+	if o.reportOfferFinal && o.senderMode == "rounds" && r.MeasurementStartedAt != nil {
+		timings := make([]offerFinalInput, len(r.Transactions))
+		for i, transaction := range r.Transactions {
+			timings[i] = offerFinalInput{offered: transaction.OfferedAt != nil, final: qualifiedBusinessFinal(transaction), queueMs: transaction.QueueDelayMs, confirmationMs: transaction.ConfirmationMs}
+		}
+		result := summarizeOfferFinal(timings)
+		r.OfferToFinal = &result
+		r.SchemaVersion = 13
 	}
 	if output != nil {
 		encoder := json.NewEncoder(output)

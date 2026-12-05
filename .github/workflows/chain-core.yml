@@ -86,6 +86,37 @@ jobs:
           scripts/loadtest/ready-pacing-arguments.test.mjs
           scripts/loadtest/owned-process-race.test.mjs
           scripts/loadtest/same-control-readback.test.mjs
+      - name: Verify complete-plan offer-to-final latency statistics
+        env:
+          GOMAXPROCS: "1"
+          GOMEMLIMIT: "160MiB"
+        run: |
+          events="$RUNNER_TEMP/offer-final-statistics.jsonl"
+          status=0
+          go test -p 1 -count=1 -timeout=20s -json \
+            cmd/ynx-consensus-perf-client/offer_final_report.go \
+            cmd/ynx-consensus-perf-client/offer_final_report_test.go > "$events" || status=$?
+          cat "$events"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          python3 - "$events" <<'PY'
+          import json, sys
+          with open(sys.argv[1], 'rb') as source:
+              raw = source.read(1024 * 1024 + 1)
+          if not 0 < len(raw) <= 1024 * 1024 or not raw.endswith(b'\n'):
+              raise SystemExit('missing, oversized or truncated Go events')
+          events = [json.loads(line) for line in raw.splitlines()]
+          expected = {'TestOfferFinalUsesPerRowTotalsAndCompletePlan', 'TestOfferFinalRejectsMissingAndInvalidTiming', 'TestOfferFinalJSONPreservesIncompletePlan'}
+          if any(event.get('Action') in ('fail', 'skip', 'build-fail') or event.get('Package', 'command-line-arguments') != 'command-line-arguments' for event in events):
+              raise SystemExit('unexpected package or failed/skipped event')
+          for name in expected:
+              actions = [event['Action'] for event in events if event.get('Test') == name and event['Action'] in ('run', 'pass')]
+              if actions != ['run', 'pass']:
+                  raise SystemExit('missing or repeated test lifecycle: ' + name)
+          if {event['Test'] for event in events if event.get('Test') and event['Action'] in ('run', 'pass')} != expected:
+              raise SystemExit('unexpected test lifecycle')
+          if [event['Action'] for event in events if not event.get('Test') and event['Action'] in ('start', 'pass')] != ['start', 'pass']:
+              raise SystemExit('invalid package lifecycle')
+          PY
       - run: npm ci
       - run: npm run hardhat:build
       - name: Generate original contract selectors required by ABCI execution fixtures
