@@ -77,7 +77,7 @@ test('C/C++ source runs with the locked runtime dependency on macOS', { skip: pr
   // A child test runner must not inherit the parent's worker protocol.
   delete env.NODE_TEST_CONTEXT;
   const result = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', '--test-timeout=30000', 'src/build-tasks.test.mjs', 'src/cpp-run.test.mjs'],
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', '--test-timeout=30000', 'src/build-tasks.test.mjs', 'src/cpp-run.test.mjs', 'src/cpp-legacy-build-guard.test.mjs'],
       { cwd: extension, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });

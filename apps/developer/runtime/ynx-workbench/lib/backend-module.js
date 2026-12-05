@@ -17,6 +17,7 @@ require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-
 require('./terminal-output-unicode').install();
 require('./plugin-vscode-lifecycle-adapter').install();
 require('./cpp-task-end-reconciliation').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
+require('./cpp-legacy-build-guard').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype);
 const tsTaskWitness = require('./ts-task-witness').createTsTaskWitness();
 require('./ts-task-witness').install(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, tsTaskWitness);
 require('./ts-task-witness').installManager(require('@theia/task/lib/node/task-manager').TaskManager.prototype, tsTaskWitness, 'ynx-typescript');
