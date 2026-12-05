@@ -328,6 +328,16 @@ test('JavaScript menu exposes explicit official-extension current-file commands 
  assert.deepEqual(js.map(x=>x.item.commandId),['ynx.js.runActive','ynx.js.debugActive']);
  assert.ok(js.every(x=>x.item.when==='editorLangId == javascript'));
 });
+test('C/C++ menu exposes the protected build command for C and C++ without changing generic tasks',async()=>{
+ const f=fixture(),items=[];f.controls.registerMenus({registerMenuAction:(path,item)=>{items.push({path,item});return{dispose(){}};}});
+ const cpp=items.filter(value=>value.path.includes('cpp'));
+ assert.deepEqual(cpp.map(value=>value.item.commandId),['ynx.cpp.runActive','ynx.cpp.debugActive','ynx.cpp.buildActive']);
+ assert.ok(cpp.every(value=>value.item.when==='editorLangId == cpp || editorLangId == c'));
+ let calls=0;const registration=f.commands.registerCommand({id:'ynx.cpp.buildActive'},{execute:(...args)=>{assert.deepEqual(args,[]);calls++;}});
+ await f.controls.run(cpp[2].item.commandId);assert.equal(calls,1);
+ const build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build');f.controls.editors.currentEditor=f.editor;f.editor.editor={document:{languageId:'cpp'}};
+ assert.equal(f.controls.projectCommand(build),'task:run:build');registration.dispose();await assert.rejects(f.controls.run(cpp[2].item.commandId),/Unavailable/);f.controls.dispose();
+});
 test('Go menu dispatches Configure/Build/Run/Test/Cancel commands without file or shell arguments', async () => {
  const f=fixture(),items=[];
  f.controls.registerMenus({registerMenuAction:(path,item)=>{items.push({path,item});return{dispose(){}};}});

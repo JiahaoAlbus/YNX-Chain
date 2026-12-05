@@ -181,6 +181,18 @@ test('build-only command compiles without running or overwriting project files',
   assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)&&value.includes(binary)));assert.ok((await readFile(binary)).length>0);
  });
 });
+test('C++ workbench menu dispatches the extension build command to a real compiler',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-menu-build-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+ const {CommandRegistry}=runtimeRequire('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]});let calls=0;
+ registry.registerCommand({id:'ynx.cpp.buildActive'},{execute:()=>{calls++;return f.commands.get('ynx.cpp.buildActive')();}});
+ const {WorkbenchControlsContribution}=require('../../../runtime/ynx-workbench/lib/workbench-controls');
+ const editor={editor:{document:{languageId:'cpp'}}},controls=new WorkbenchControlsContribution({commands:registry,shell:{getWidgets:()=>[],getTabBarFor:()=>undefined},editors:{currentEditor:editor},views:{}}),items=[];
+ try{controls.registerMenus({registerMenuAction:(path,item)=>{items.push({path,item});return{dispose(){}};}});
+  const build=items.find(value=>value.path.includes('cpp')&&value.item.commandId==='ynx.cpp.buildActive');assert.ok(build);assert.equal(await controls.run(build.item.commandId),true);assert.equal(calls,1);
+  assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)));assert.deepEqual(f.errors,[]);
+ }finally{controls.dispose();}
+});
 test('generated C++ run and debug refuse execution when output identity cannot be held through launch',async t=>{
  for(const core of [false,true])for(const debug of [false,true])await t.test(`${core?'Core':'local'} ${debug?'debug':'run'}`,async t=>{
   const f=await fixture(join(tmpdir(),'ynx-cpp-execution-identity-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));

@@ -72,6 +72,7 @@ const entries = [
   ['debugJsFile', 'Debug JavaScript File', '调试 JavaScript 文件'],
   ['runCppFile', 'Run C/C++ File', '运行 C/C++ 文件'],
   ['debugCppFile', 'Debug C/C++ File', '调试 C/C++ 文件'],
+  ['buildCppFile', 'Build C/C++ File', '构建 C/C++ 文件'],
   ['runWithoutDebugging', 'Run Without Debugging', '无需调试直接运行'],
   ['runBuildTask', 'Run Build Task…', '运行生成任务…'],
   ['runTask', 'Run Task…', '运行任务…'],

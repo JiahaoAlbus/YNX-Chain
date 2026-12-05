@@ -8,7 +8,7 @@ const RUN_ACTIONS = Object.freeze([
   { id: 'task:run:build', label: 'Run Build Task…' },
   { id: 'workbench.action.tasks.runTask', label: 'Run Task…' },
 ]);
-const CPP_ACTIONS = Object.freeze([{ id: 'ynx.cpp.runActive', label: 'Run C/C++ File' }, { id: 'ynx.cpp.debugActive', label: 'Debug C/C++ File' }]);
+const CPP_ACTIONS = Object.freeze([{ id: 'ynx.cpp.runActive', label: 'Run C/C++ File' }, { id: 'ynx.cpp.debugActive', label: 'Debug C/C++ File' }, { id: 'ynx.cpp.buildActive', label: 'Build C/C++ File' }]);
 const JS_ACTIONS = Object.freeze([{ id: 'ynx.js.runActive', label: 'Run JavaScript File' }, { id: 'ynx.js.debugActive', label: 'Debug JavaScript File' }]);
 const TS_ACTIONS = Object.freeze([{ id: 'ynx.ts.runActive', label: 'Run TypeScript File' }, { id: 'ynx.ts.debugActive', label: 'Debug TypeScript File' }, { id: 'ynx.ts.cancel', label: 'Cancel TypeScript Build' }]);
 const GO_ACTIONS = Object.freeze([{ id: 'ynx.go.configure', label: 'Configure Go Project' }, { id: 'ynx.go.build', label: 'Build Go Project' }, { id: 'ynx.go.run', label: 'Run Go Project' }, { id: 'ynx.go.test', label: 'Test Go Project' }, { id: 'ynx.go.cancel', label: 'Cancel Go Task' }]);
@@ -164,7 +164,7 @@ class WorkbenchControlsContribution {
       when: 'editorLangId == python', order: String(index),
     }));
     for (const [index, action] of CPP_ACTIONS.entries()) this.disposables.push(menus.registerMenuAction([...RUN_MENU, 'cpp'], {
-      commandId: action.id, label: this.translate(index ? 'debugCppFile' : 'runCppFile', action.label),
+      commandId: action.id, label: this.translate(['runCppFile', 'debugCppFile', 'buildCppFile'][index], action.label),
       when: 'editorLangId == cpp || editorLangId == c', order: String(index),
     }));
     for (const [index, action] of JS_ACTIONS.entries()) this.disposables.push(menus.registerMenuAction([...RUN_MENU, 'javascript'], {
