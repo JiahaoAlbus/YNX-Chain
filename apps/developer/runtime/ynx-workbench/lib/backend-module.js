@@ -15,6 +15,9 @@ const { registerNativeWalletLocalizations } = require('./native-wallet-localizat
 const { TaskRunnerContribution } = require('@theia/task/lib/node/task-runner');
 const { ProcessTaskRunner } = require('@theia/task/lib/node/process/process-task-runner');
 const cppProductBuild = require('./cpp-product-build-runner');
+const goTestTerminal = require('./go-test-terminal.cjs');
+goTestTerminal.installServer(require('@theia/task/lib/node/task-server').TaskServerImpl.prototype, require('@theia/core/lib/common/uri').default);
+goTestTerminal.installTerminal(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
 require('./reconnection-server').install();
 require('./gcc-resource-adapter').install();
 require('./macos-bash-input').install(require('@theia/process/lib/node/terminal-process').TerminalProcess.prototype);
@@ -50,6 +53,7 @@ decorate(injectable(), YnxProcessUtils);
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
   bind(TaskRunnerContribution).toDynamicValue(context => ({ registerRunner(registry) {
     registry.registerRunner(cppProductBuild.TYPE, cppProductBuild.createProductBuildRunner(context.container.get(ProcessTaskRunner), process.env));
+    registry.registerRunner('ynx-go', goTestTerminal.createRunner(context.container.get(ProcessTaskRunner), process.env));
   } })).inSingletonScope();
   let windowsProjectChannel;
   if (process.platform === 'win32' && process.env.YNX_WORKSPACE_MODE === 'local') {

@@ -181,6 +181,18 @@ nativeFilePicker.install({
   },
 });
 module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => {
+  bind(FrontendApplicationContribution).toDynamicValue(context => {
+    let dispose;
+    return {
+      onStart() {
+        dispose = require('./go-test-marker-fence.cjs').install(
+          context.container.get(require('@theia/task/lib/common/task-watcher').TaskWatcher),
+          context.container.get(WorkspaceService),
+          context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI);
+      },
+      onStop() { dispose?.(); },
+    };
+  });
   bindNativeCreateFileService(rebind, FileService, { decorate, injectable });
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
     onStart() {
