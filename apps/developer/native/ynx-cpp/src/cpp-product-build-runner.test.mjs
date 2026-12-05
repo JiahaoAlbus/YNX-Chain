@@ -3,23 +3,28 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, readFile, symlink, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import vm from 'node:vm';
 const require=createRequire(import.meta.url),runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));
 const {createCppTaskIntent}=require('./cpp-task-intent.cjs'),{installedCompiler}=require('./build-tasks.cjs');
 const {TYPE,createProductBuildRunner,installMissingRunnerGuard}=require('../../../runtime/ynx-workbench/lib/cpp-product-build-runner');
 const {TaskServerImpl}=runtime('@theia/task/lib/node/task-server'),{TaskRunnerRegistry}=runtime('@theia/task/lib/node/task-runner');
 const {TaskManager}=runtime('@theia/task/lib/node/task-manager'),{ProcessTask}=runtime('@theia/task/lib/node/process/process-task');
 
-test('registered product build uses original supervisor and missing registration refuses dispatch',async t=>{
- const base=await mkdtemp('/private/tmp/ynx-cpp-product-runner-'),workspace=join(base,'workspace'),profile=join(base,'profile');t.after(()=>rm(base,{recursive:true,force:true}));
+for(const literal of [false,true])test(`registered product build uses original supervisor with ${literal?'literal variable parent':'ordinary parent'} and missing registration refuses dispatch`,async t=>{
+ const base=await mkdtemp(literal?'/private/tmp/ynx-cpp-${workspaceFolder}-':'/private/tmp/ynx-cpp-product-runner-'),workspace=join(base,'workspace'),profile=join(base,'profile');t.after(()=>rm(base,{recursive:true,force:true}));
  await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});const env={YNX_CORE_WORKSPACE:workspace,YNX_CORE_SESSION_ID:randomUUID(),THEIA_CONFIG_DIR:profile};
  const request=randomUUID(),outputId=randomUUID(),outDir=join(profile,'ynx-cpp-output-'+outputId),source=join(workspace,'main.cpp');await mkdir(outDir,{mode:0o700});await writeFile(source,'int main(){return 0;}');
  const tool=await installedCompiler({sysroot:'/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',language:'cpp'}),journal=createCppTaskIntent(env);journal.prepare(request);
  const {Task,ProcessExecution,URI}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),converter=runtime('@theia/plugin-ext/lib/plugin/type-converters');
  const task=new Task({type:TYPE,__ynxCppSupervision:1,__ynxExecutionRequest:request,__ynxCppOutputId:outputId},{uri:URI.file(workspace),name:'test',index:0},'YNX: Build active C++','YNX C/C++',new ProcessExecution(tool.compiler,['-std=c++17','-fmessage-length=0','-isysroot',tool.sdk,'-g','-O0',source,'-o',join(outDir,'program')],{cwd:workspace}),[]);
- const {source:taskSource,scope,...common}=converter.fromTask(task),config={...common,_scope:scope,_source:taskSource};assert.equal(config._scope,pathToFileURL(workspace).href);
+ const {source:taskSource,scope,...common}=converter.fromTask(task);
+ const resolverCode=await readFile(runtime.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=resolverCode.indexOf('class ProcessTaskResolver'),Resolver=vm.runInNewContext('('+resolverCode.slice(start,resolverCode.indexOf('\n};',start)+2)+')',{uri_1:{default:runtime('@theia/core/lib/common/uri').default}}),resolver=new Resolver();
+ const {VariableResolverService}=runtime('@theia/variable-resolver/lib/browser/variable-resolver-service'),variables=new VariableResolverService();variables.variableRegistry={getVariable:name=>name==='workspaceFolder'?{resolve:()=>workspace}:undefined};resolver.variableResolverService=variables;
+ const {GeneratedCppTaskGuard}=require('../../../runtime/ynx-workbench/lib/generated-cpp-task-guard'),guard=new GeneratedCppTaskGuard(resolver,{getRawTaskConfigurations:()=>[]},{},{},'en');
+ const config=await guard.resolveTask({...common,_scope:scope,_source:taskSource});assert.equal(fileURLToPath(config._scope),workspace);assert.equal(config.args[6],source);assert.equal(config.options.cwd,workspace);
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl();server.taskManager=manager;server.logger=logger;
  const supervisor=fileURLToPath(new URL('../../../runtime/ynx-workbench/lib/cpp-task-supervisor.cjs',import.meta.url));
  const proto={getResolvedCommand:c=>({command:c.command,args:c.args,options:{cwd:workspace,env:{...process.env}}}),getCommand:(_type,v)=>v.command};
