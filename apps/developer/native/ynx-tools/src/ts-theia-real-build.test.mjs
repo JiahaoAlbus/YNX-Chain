@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const theia = createRequire(new URL('../../../runtime/theia/package.json', import.meta.url));
@@ -26,7 +26,8 @@ async function runFlow(changeBeforeSpawn, delayReceipt = false) {
   const file=path.join(project,'main.ts'),dependency=path.join(project,'value.ts'),source='import { value } from "./value"; console.log(value);',value='export const value = 42;';
   await fs.writeFile(file,source);await fs.writeFile(dependency,value);
   const doc=(name,text)=>({uri:{scheme:'file',fsPath:name},languageId:'typescript',version:1,isDirty:false,isClosed:false,getText:()=>text,save:async()=>true});
-  const main=doc(file,source),dep=doc(dependency,value),folder={uri:{scheme:'file',fsPath:project}},handlers={},subscriptions=[],event=name=>fn=>(handlers[name]=fn,{dispose(){delete handlers[name];}});
+  const types=theia('@theia/plugin-ext/lib/plugin/types-impl'),converter=theia('@theia/plugin-ext/lib/plugin/type-converters');
+  const main=doc(file,source),dep=doc(dependency,value),folder={uri:types.URI.file(project)},handlers={},subscriptions=[],event=name=>fn=>(handlers[name]=fn,{dispose(){delete handlers[name];}});
   theia('reflect-metadata');const {TaskServerImpl}=theia('@theia/task/lib/node/task-server'),{TaskManager}=theia('@theia/task/lib/node/task-manager'),{ProcessTask}=theia('@theia/task/lib/node/process/process-task');
   const {createTsTaskWitness,install,installManager}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),witness=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
   server=new TaskServerImpl();const mp=Object.create(TaskManager.prototype),sp=Object.create(TaskServerImpl.prototype);installManager(mp,witness,'ynx-typescript');install(sp,witness);Object.setPrototypeOf(manager,mp);Object.setPrototypeOf(server,sp);server.logger=logger;server.taskManager=manager;
@@ -40,8 +41,8 @@ async function runFlow(changeBeforeSpawn, delayReceipt = false) {
    const task=new ProcessTask(manager,logger,{process:handle,config,command:'node',context:'test',label:'compile'});child.on('close',(code,signal)=>{for(const fn of [...listeners])fn({code,signal});});return task;
   }})};
   const api={window:{activeTextEditor:{document:main}},workspace:{isTrusted:true,getWorkspaceFolder:()=>folder,textDocuments:[main,dep]},extensions:{getExtension:()=>({activate:async()=>{}})},
-   ProcessExecution:class{constructor(command,args,options){Object.assign(this,{command,args,options});}},Task:class{constructor(definition,scope,name,source,execution){Object.assign(this,{definition,scope,name,source,execution});}},TaskRevealKind:{Always:1},TaskPanelKind:{Shared:1},
-   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){dispatches++;ownedExecution={task,terminate(){terminations++;child.kill('SIGTERM');}};await server.run({...task.definition,_source:task.source,_scope:pathToFileURL(project).toString(),executionType:'process',command:task.execution.command,args:task.execution.args,options:task.execution.options,label:'compile'},'test');if(delayReceipt){receiptWaiting();await receiptGate;}return ownedExecution;}},
+   ProcessExecution:types.ProcessExecution,Task:types.Task,TaskRevealKind:types.TaskRevealKind,TaskPanelKind:types.TaskPanelKind,
+   tasks:{onDidEndTaskProcess:event('process'),onDidEndTask:event('end'),async executeTask(task){dispatches++;ownedExecution={task,terminate(){terminations++;child.kill('SIGTERM');}};const {scope,source,...configuration}=converter.fromTask(task);await server.run({...configuration,_source:source,_scope:scope},'test');if(delayReceipt){receiptWaiting();await receiptGate;}return ownedExecution;}},
    debug:{onDidStartDebugSession:event('start'),onDidTerminateDebugSession:event('debugEnd'),async startDebugging(_folder,config){debugCalls++;const result=spawnSync(process.execPath,[config.program],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'42');handlers.start?.({configuration:config});return true;},async stopDebugging(){}}};
   const runner=require(path.join(src,'ts-current-file.cjs')).createTsCurrentFile(api,{subscriptions},{YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:project});
   const running=runner.start().then(value=>({value}),error=>({error}));if(delayReceipt){await receiptReady;runner.cancel();}
