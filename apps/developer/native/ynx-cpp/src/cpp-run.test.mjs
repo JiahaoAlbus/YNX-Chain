@@ -157,11 +157,28 @@ test('normal first-use command chooses actual compiler, captures source despite 
  f.vscode.window.activeTextEditor = { document: f.document }; f.document.version++; await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX repeat 43";}\n');
  assert.equal(await f.commands.get('ynx.cpp.runActive')(),true); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX repeat 43'));
 });
+test('C++ current-file run preserves an existing same-name project file',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-output-preserve-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'#include <iostream>\nint main(){std::cout << "OWNED_RUN";}\n');const existing=join(f.root,'main');await writeFile(existing,'user data must stay');
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('OWNED_RUN'));assert.ok((await readFile(existing)).equals(Buffer.from('user data must stay')),'same-name project file must be unchanged');
+});
+test('C++ current-file run does not follow a same-name project symlink',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-output-link-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ await writeFile(f.path,'#include <iostream>\nint main(){std::cout << "OWNED_RUN";}\n');const existing=join(f.root,'main'),target=join(f.root,'retained-data');await writeFile(target,'user data must stay');await symlink(target,existing);
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('OWNED_RUN'));assert.equal(await readFile(target,'utf8'),'user data must stay');assert.equal(await realpath(existing),target);
+});
+test('C current-file run preserves an existing same-name project file',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-c-output-preserve-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
+ f.document.languageId='c';f.document.uri.fsPath=join(f.root,'main.c');await writeFile(f.document.uri.fsPath,'#include <stdio.h>\nint main(void){puts("OWNED_C_RUN");return 0;}\n');
+ const existing=join(f.root,'main');await writeFile(existing,'C user data must stay');
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(f.output.some(value=>value.includes('OWNED_C_RUN')));assert.equal(await readFile(existing,'utf8'),'C user data must stay');
+});
 test('a failed rebuild never runs the previous actual native executable', async t => {
  const f = await fixture(join(tmpdir(),'ynx-cpp-rebuild-')); t.after(()=>rm(f.root,{recursive:true,force:true})); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "NEVER REPLAY";}\n');
- await f.commands.get('ynx.cpp.runActive')(); const binary = await readFile(join(f.root, 'main')); f.output.length = 0;
+ const runs=[],execute=f.vscode.tasks.executeTask;f.vscode.tasks.executeTask=task=>{if(task.name==='YNX: Run active C++')runs.push(task.execution.process);return execute(task);};
+ await f.commands.get('ynx.cpp.runActive')();assert.equal(runs.length,1);const binary=await readFile(runs[0]);f.output.length = 0;
  f.vscode.window.activeTextEditor = { document: f.document }; await writeFile(f.path, 'int main(){INVALID_CPP;}');
- await f.commands.get('ynx.cpp.runActive')(); assert.match(f.errors[0], /Build failed/); assert.ok(!f.output.includes('NEVER REPLAY')); assert.deepEqual(await readFile(join(f.root, 'main')), binary);
+ await f.commands.get('ynx.cpp.runActive')(); assert.match(f.errors[0], /Build failed/); assert.ok(!f.output.includes('NEVER REPLAY')); assert.equal(runs.length,1);assert.deepEqual(await readFile(runs[0]), binary);
 });
 test('cancelled C++ project configuration returns an unsuccessful run result',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-cancel-result-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');

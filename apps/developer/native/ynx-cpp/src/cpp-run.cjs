@@ -505,12 +505,17 @@ function registerCppRun(vscode, context, env) {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
           if (choice.generated) {
-            const target = await buildCaptured(scope, token, config, choice.digest, undefined, onUnknown, owner);
+            // Local runs use the existing exclusive session output rather
+            // than overwriting a same-name file in the selected project. Core
+            // sessions retain their existing path until they have an equally
+            // bound output owner; do not invent a local-session identity.
+            const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : undefined;
+            const target = await buildCaptured(scope, token, config, choice.digest, runOutput, onUnknown, owner);
             if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
-            code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), undefined, abandonPrepared, () => scope.restoration.assertCurrent());
+            code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), async () => { await validateScope(scope); await runOutput?.validate(true); }, request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), undefined, abandonPrepared, () => scope.restoration.assertCurrent());
           } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), customWitness, abandonPrepared, () => scope.restoration.assertCurrent()); }
           if (token.isCancellationRequested) { vscode.window.showInformationMessage(t('stopped')); return false; }
           else if (code === undefined) throw Error(t('taskEnded'));
