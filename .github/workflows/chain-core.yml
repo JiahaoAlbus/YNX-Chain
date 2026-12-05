@@ -86,6 +86,52 @@ jobs:
           scripts/loadtest/ready-pacing-arguments.test.mjs
           scripts/loadtest/owned-process-race.test.mjs
           scripts/loadtest/same-control-readback.test.mjs
+      - name: Verify ephemeral fixture port ranges
+        env:
+          GOMAXPROCS: "1"
+          GOMEMLIMIT: "160MiB"
+        run: |
+          # File-list test of the actual port validator; it does not generate
+          # accounts, keys, nodes or a network fixture.
+          events="$RUNNER_TEMP/ephemeral-port-ranges.jsonl"
+          status=0
+          env GO111MODULE=off GOENV=off GOFLAGS= GOPROXY=off GOSUMDB=off \
+            go test -p 1 -count=1 -timeout=20s -json \
+              internal/consensus/network_ports.go \
+              internal/consensus/network_ports_test.go > "$events" || status=$?
+          cat "$events"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          python3 - "$events" <<'PY'
+          import json, sys
+          with open(sys.argv[1], 'rb') as source:
+              raw = source.read(1024 * 1024 + 1)
+          if not 0 < len(raw) <= 1024 * 1024 or not raw.endswith(b'\n'):
+              raise SystemExit('missing, oversized or truncated Go events')
+          events = [json.loads(line) for line in raw.splitlines()]
+          parent = 'TestEphemeralPortRanges'
+          children = ('defaults', 'both_limits', 'adjacent', 'one_per_range',
+                      'below_minimum', 'crosses_maximum', 'above_maximum',
+                      'overlap_endpoint', 'same_range', 'max_P2P', 'max_RPC',
+                      'max_ABCI', 'near_max', 'min_int', 'zero_count',
+                      'negative_count', 'excessive_count')
+          expected = {parent} | {parent + '/' + name for name in children}
+          if any(e.get('Action') in ('fail', 'skip', 'build-fail') or e.get('Package', 'command-line-arguments') != 'command-line-arguments' for e in events):
+              raise SystemExit('unexpected package or failed/skipped event')
+          lifecycle = [(i, e['Action']) for i, e in enumerate(events) if not e.get('Test') and e['Action'] in ('start', 'pass')]
+          if [action for _, action in lifecycle] != ['start', 'pass']:
+              raise SystemExit('invalid package lifecycle')
+          spans = {}
+          for name in expected:
+              actions = [(i, e['Action']) for i, e in enumerate(events) if e.get('Test') == name and e['Action'] in ('run', 'pass')]
+              if [action for _, action in actions] != ['run', 'pass'] or not lifecycle[0][0] < actions[0][0] < actions[1][0] < lifecycle[1][0]:
+                  raise SystemExit('invalid test lifecycle: ' + name)
+              spans[name] = (actions[0][0], actions[1][0])
+          if {e['Test'] for e in events if e.get('Test') and e['Action'] in ('run', 'pass')} != expected:
+              raise SystemExit('unexpected or missing test names')
+          for name in expected - {parent}:
+              if not spans[parent][0] < spans[name][0] < spans[name][1] < spans[parent][1]:
+                  raise SystemExit('child outside parent: ' + name)
+          PY
       - name: Verify complete-plan offer-to-final latency statistics
         env:
           GOMAXPROCS: "1"

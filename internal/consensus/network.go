@@ -21,14 +21,6 @@ import (
 
 const EphemeralNetworkVersion = 1
 
-type EphemeralNetworkOptions struct {
-	RootDir         string
-	BaseP2P         int
-	BaseRPC         int
-	BaseABCI        int
-	ConsensusMaxGas int64
-}
-
 type EphemeralNetworkManifest struct {
 	Version            int                    `json:"version"`
 	Purpose            string                 `json:"purpose"`
@@ -230,22 +222,6 @@ func GenerateEphemeralNetwork(migration chain.ConsensusMigrationState, options E
 	}
 	completed = true
 	return manifest, nil
-}
-
-func validatePortRanges(options EphemeralNetworkOptions, count int) error {
-	seen := map[int]struct{}{}
-	for _, base := range []int{options.BaseP2P, options.BaseRPC, options.BaseABCI} {
-		if base < 1024 || base+count-1 > 65535 {
-			return fmt.Errorf("ephemeral network port range %d-%d is invalid", base, base+count-1)
-		}
-		for port := base; port < base+count; port++ {
-			if _, exists := seen[port]; exists {
-				return fmt.Errorf("ephemeral network port %d is reused", port)
-			}
-			seen[port] = struct{}{}
-		}
-	}
-	return nil
 }
 
 func savePrivateValidator(privateValidator *privval.FilePV) (err error) {
