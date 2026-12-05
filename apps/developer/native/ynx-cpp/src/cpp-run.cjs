@@ -481,7 +481,7 @@ function registerCppRun(vscode, context, env) {
   async function operation(debug) {
     const root = cppProjectRoot(env);
     if (!root) throw Error(t('project'));
-    if (active.has(root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === root)) { vscode.window.showInformationMessage(t('busy')); return; }
+    if (active.has(root) || (debug && vscode.debug.activeDebugSession?.workspaceFolder?.uri?.fsPath === root)) { vscode.window.showInformationMessage(t('busy')); return false; }
     // Own the project before any asynchronous save. A second Run must not
     // modify sources while the first request is preparing or compiling.
     const owner = { kind: debug ? 'debug' : 'run', folder: root, requestId: randomUUID(), requests: new Set() };
@@ -498,25 +498,27 @@ function registerCppRun(vscode, context, env) {
       intent.dispose();
       if (scope.root !== root) throw Error(t('project'));
       scope.restoration = restoration;
-      const config = await setup(scope); if (!config) return;
+      const config = await setup(scope); if (!config) return false;
       if (!debug) {
-        const choice = await chooseTask(scope, config); if (!choice) return; const { task } = choice;
-        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: choice.generated ? 'C/C++' : t('custom').replace('{0}', task.name), cancellable: true }, async (_progress, token) => {
+        const choice = await chooseTask(scope, config); if (!choice) return false; const { task } = choice;
+        const completed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: choice.generated ? 'C/C++' : t('custom').replace('{0}', task.name), cancellable: true }, async (_progress, token) => {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
           if (choice.generated) {
             const target = await buildCaptured(scope, token, config, choice.digest, undefined, onUnknown, owner);
-            if (!target) { vscode.window.showInformationMessage(t('stopped')); return; }
+            if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
             code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), undefined, abandonPrepared, () => scope.restoration.assertCurrent());
           } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), customWitness, abandonPrepared, () => scope.restoration.assertCurrent()); }
-          if (token.isCancellationRequested) vscode.window.showInformationMessage(t('stopped'));
+          if (token.isCancellationRequested) { vscode.window.showInformationMessage(t('stopped')); return false; }
           else if (code === undefined) throw Error(t('taskEnded'));
           else { const text = choice.generated ? t('complete').replace('{0}', String(code)) : t('customExit').replace('{0}', task.name).replace('{1}', String(code));
             if (code === 0) vscode.window.showInformationMessage(text); else vscode.window.showErrorMessage(text); }
+          return true;
         });
+        return completed === true;
       } else {
         const extension = vscode.extensions.getExtension('llvm-vs-code-extensions.lldb-dap');
         if (!extension) throw Error(t('debugger'));
@@ -541,7 +543,7 @@ function registerCppRun(vscode, context, env) {
           const configurations = vscode.workspace.getConfiguration('launch', scope.folder.uri).get('configurations', []).filter(item => item.type === 'lldb-dap');
           if (!configurations.length) { await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(launch.path))); throw Error(t('launchMissing')); }
           selected = (await vscode.window.showQuickPick(configurations.map(configuration => ({ label: configuration.name, configuration })), { title: t('launch') }))?.configuration;
-          if (!selected) return;
+          if (!selected) return false;
         }
         const terminalDefault = Boolean(pair) && isDeepStrictEqual(selected, launchConfiguration(scope.language)) && resolvedAdapter === adapter;
         if (pair && selected.preLaunchTask === 'YNX: Build active ' + (scope.language === 'c' ? 'C' : 'C++') && selected.program === '${fileDirname}/${fileBasenameNoExtension}') {
@@ -551,7 +553,7 @@ function registerCppRun(vscode, context, env) {
           const debugOutput = terminalDefault ? await createDebugBuildTarget(env, owner.requestId) : undefined;
           owner.debugOutput = debugOutput;
           const target = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'C/C++', cancellable: true }, (_progress, token) => buildCaptured(scope, token, config, pair.digest, debugOutput, onUnknown, owner));
-          if (!target) { vscode.window.showInformationMessage(t('stopped')); return; }
+          if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
           selected = { ...selected, program: target.binary, cwd: target.folder };
           delete selected.preLaunchTask; // Captured source was already built successfully.
         }
@@ -587,12 +589,13 @@ function registerCppRun(vscode, context, env) {
         owner.cancelLaunchDeadline = undefined;
         owner.onLaunchTimeout = undefined;
         sessionAccepted = Boolean(started) || owner.launchTimedOut;
-        if (owner.launchTimedOut) return; // A late launch completion cannot revive this run.
+        if (owner.launchTimedOut) return false; // A late launch completion cannot revive this run.
         if (!started) throw Error(t('launchFailed'));
         const session = vscode.debug.activeDebugSession;
         if (session?.workspaceFolder?.uri?.fsPath === scope.folder.uri.fsPath &&
             session.configuration?.__ynxCppRunId === owner.requestId && typeof session.id === 'string' && session.id &&
             (!owner.sessionId || owner.sessionId === session.id) && active.get(scope.root) === owner) owner.sessionId = session.id;
+        return true;
       }
     } finally {
       intent.dispose();

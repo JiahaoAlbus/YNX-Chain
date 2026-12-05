@@ -152,16 +152,35 @@ test('default debug output is exclusive to request and rejects foreign, reused o
 });
 test('normal first-use command chooses actual compiler, captures source despite editor welcome focus, and repeats a fresh build', async t => {
  const f = await fixture(join(tmpdir(),'ynx-cpp-first-use-')); t.after(()=>rm(f.root,{recursive:true,force:true})); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX first 42";}\n');
- await f.commands.get('ynx.cpp.runActive')(); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX first 42'));
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX first 42'));
  const config = JSON.parse(await readFile(join(f.root, '.vscode/tasks.json'))); assert.ok(config.tasks[0].args.includes('-g')); assert.ok(config.tasks[0].args.includes('-O0')); assert.ok(config.tasks[0].args.includes('-isysroot'));
  f.vscode.window.activeTextEditor = { document: f.document }; f.document.version++; await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX repeat 43";}\n');
- await f.commands.get('ynx.cpp.runActive')(); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX repeat 43'));
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX repeat 43'));
 });
 test('a failed rebuild never runs the previous actual native executable', async t => {
  const f = await fixture(join(tmpdir(),'ynx-cpp-rebuild-')); t.after(()=>rm(f.root,{recursive:true,force:true})); await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "NEVER REPLAY";}\n');
  await f.commands.get('ynx.cpp.runActive')(); const binary = await readFile(join(f.root, 'main')); f.output.length = 0;
  f.vscode.window.activeTextEditor = { document: f.document }; await writeFile(f.path, 'int main(){INVALID_CPP;}');
  await f.commands.get('ynx.cpp.runActive')(); assert.match(f.errors[0], /Build failed/); assert.ok(!f.output.includes('NEVER REPLAY')); assert.deepEqual(await readFile(join(f.root, 'main')), binary);
+});
+test('cancelled C++ project configuration returns an unsuccessful run result',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-cancel-result-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ let tasks=0;f.vscode.window.showQuickPick=async()=>undefined;f.vscode.tasks.executeTask=async()=>{tasks++;throw Error('unexpected task');};
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),false);assert.equal(tasks,0);assert.deepEqual(f.errors,[]);
+});
+test('native run bridge reports a cancelled C++ project configuration as unaccepted',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-native-cancel-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');f.vscode.window.showQuickPick=async()=>undefined;
+ const {CommandRegistry}=runtimeRequire('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]});
+ registry.registerCommand({id:'ynx.cpp.runActive'},{execute:()=>f.commands.get('ynx.cpp.runActive')()});
+ const {DebugSelectionContribution}=require('../../../runtime/ynx-workbench/lib/debug-selection'),{NativeWorkbenchCommands}=require('../../../runtime/ynx-workbench/lib/native-workbench-commands');
+ new DebugSelectionContribution(registry,{currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'cpp'}}}},{}).registerCommands(registry);
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ try{const result=await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876');assert.equal(result.accepted,false);assert.deepEqual(f.errors,[]);}finally{native.onStop();}
+});
+test('cancelled C++ build reports an unsuccessful run without dispatching a task',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-build-cancel-result-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ let tasks=0;const token={isCancellationRequested:true,onCancellationRequested:emitter().event};f.vscode.window.withProgress=(_options,action)=>action({},token);f.vscode.tasks.executeTask=async()=>{tasks++;throw Error('unexpected task');};
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),false);assert.equal(tasks,0);assert.deepEqual(f.errors,[]);assert.ok(f.output.some(value=>/stopped/i.test(value)));
 });
 test('Theia task and launch priority preserves commented user configs and does not create a shadow VSCode config', async () => {
  const f = await fixture(); await mkdir(join(f.root, '.theia')); const tasks = '// keep comments\n{"tasks":[]}'; await writeFile(join(f.root, '.theia/tasks.json'), tasks);
@@ -253,7 +272,7 @@ test('first-use debug uses same persisted process build without task discovery a
  f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
  f.vscode.tasks.fetchTasks=async()=>{throw Error('task cache must not gate first debug');};
  f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);selected=configuration;return true;};
- await f.commands.get('ynx.cpp.debugActive')();assert.deepEqual(f.errors,[]);assert.ok(selected.program.startsWith(f.env.TMPDIR+'/cpp-'));
+ assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(selected.program.startsWith(f.env.TMPDIR+'/cpp-'));
  assert.equal(selected.cwd,f.root);assert.equal(selected.preLaunchTask,undefined);assert.ok((await readFile(selected.program)).length>0);
 });
 test('real TasksExt early process/end lifecycle recreates public execution but settles 127 without kill',async()=>{
@@ -592,7 +611,7 @@ test('owned LLDB deadline is cancelled on success, stop or exit; stop rejection 
   if(mode==='failure'){reached();return new Promise(()=>{});}return Promise.resolve(true);
  };
  for(mode of ['success','stop','exit']){f.vscode.window.activeTextEditor={document:f.document};await f.commands.get('ynx.cpp.debugActive')();t.mock.timers.tick(60000);assert.equal(stops,0);terminated.fire(session);}
- mode='failure';const ready=new Promise(resolve=>{reached=resolve;});f.vscode.window.activeTextEditor={document:f.document};const pending=f.commands.get('ynx.cpp.debugActive')();await ready;t.mock.timers.tick(30000);await pending;await Promise.resolve();await Promise.resolve();
+ mode='failure';const ready=new Promise(resolve=>{reached=resolve;});f.vscode.window.activeTextEditor={document:f.document};const pending=f.commands.get('ynx.cpp.debugActive')();await ready;t.mock.timers.tick(30000);assert.equal(await pending,false);await Promise.resolve();await Promise.resolve();
  assert.equal(stops,1);assert.equal(state.active.size,1);assert.ok(f.errors.some(text=>/could not be stopped/.test(text)));
  f.vscode.window.activeTextEditor={document:f.document};await f.commands.get('ynx.cpp.debugActive')();assert.ok(f.output.some(text=>/already running/.test(text)));
  terminated.fire(session);assert.equal(state.active.size,0);
@@ -650,7 +669,7 @@ test('C++ duplicate run is refused before a second save can modify the active bu
  const f=await fixture(join(tmpdir(),'ynx-cpp-owner-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
  let entered,release,saves=0;const waiting=new Promise(resolve=>release=resolve),saving=new Promise(resolve=>entered=resolve);
  f.document.save=async()=>{saves++;if(saves===1){entered();return waiting;}return false;};
- const first=f.commands.get('ynx.cpp.runActive')();await saving;await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,1);assert.ok(f.output.some(text=>/already|running/i.test(text)));
+ const first=f.commands.get('ynx.cpp.runActive')();await saving;assert.equal(await f.commands.get('ynx.cpp.runActive')(),false);assert.equal(saves,1);assert.ok(f.output.some(text=>/already|running/i.test(text)));
  await f.commands.get('ynx.cpp.configureBuildTasks')();assert.equal(saves,1);
  release(false);await first;
 });
