@@ -180,6 +180,16 @@ test('build-only command compiles without running or overwriting project files',
   assert.deepEqual(f.errors,[]);assert.equal(await readFile(existing,'utf8'),'project data');assert.ok(f.output.some(value=>/build completed/i.test(value)));
  });
 });
+test('generated C++ run and debug refuse execution when output identity cannot be held through launch',async t=>{
+ for(const core of [false,true])for(const debug of [false,true])await t.test(`${core?'Core':'local'} ${debug?'debug':'run'}`,async t=>{
+  const f=await fixture(join(tmpdir(),'ynx-cpp-execution-identity-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));
+  await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'project data');
+  f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+  let tasks=0,launches=0;f.vscode.tasks.executeTask=async()=>{tasks++;throw Error('unexpected task');};f.vscode.debug.startDebugging=async()=>{launches++;return true;};
+  assert.equal(await f.commands.get(debug?'ynx.cpp.debugActive':'ynx.cpp.runActive')(),false);assert.equal(tasks,0);assert.equal(launches,0);
+  assert.match(f.errors.join('\n'),/executable identity cannot be held through launch/i);assert.equal(await readFile(existing,'utf8'),'project data');
+ });
+});
 test('build-only command reports compiler failure without starting a program',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-build-only-failed-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
  await writeFile(f.path,'int main(){INVALID_CPP;}');const existing=join(f.root,'main');await writeFile(existing,'project data');

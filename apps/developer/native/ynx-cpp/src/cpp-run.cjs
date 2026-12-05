@@ -34,6 +34,7 @@ const TEXT = {
   failed: ['Build failed or was cancelled. The previous executable was not run.', '构建失败或已取消，未运行旧的可执行文件。'],
   buildComplete: ['C/C++ build completed in the private workbench output. Use Run C/C++ File to build and run.', 'C/C++ 构建已完成，输出位于工作台私有目录。请使用“运行 C/C++ 文件”来构建并运行。'],
   buildCustom: ['This action requires the generated C/C++ build configuration. Existing project tasks were preserved.', '此操作需要生成的 C/C++ 构建配置；现有项目任务已保留。'],
+  unsafeExecution: ['C/C++ execution is unavailable because the executable identity cannot be held through launch. Build C/C++ File remains available.', '无法在启动全过程保持 C/C++ 可执行文件身份，运行已暂停；仍可使用“构建 C/C++ 文件”。'],
   debugger: ['C/C++ debugging needs the LLDB DAP extension and a working local lldb-dap executable.', 'C/C++ 调试需要 LLDB DAP 扩展与可用的本地 lldb-dap 可执行文件。'],
   launch: ['Select the existing project debug configuration', '选择已有项目调试配置'],
   launchMissing: ['No usable C/C++ launch target is configured. Existing files were preserved; configure a target in launch.json.', '尚未配置可用的 C/C++ 调试目标。已有文件已保留，请在 launch.json 中配置目标。'],
@@ -286,6 +287,9 @@ async function createCoreBuildTarget(env, request) {
 }
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map(), recoveredControls = new Map();
+  // The current task/debug launch APIs accept a path, not an already-held
+  // executable identity. Keep the gate closed until that contract exists.
+  function requireHeldExecutableIdentity() { throw Error(t('unsafeExecution')); }
   let workspaceEpoch = 0, disposed = false;
   context.subscriptions.push({ dispose() { disposed = true; } });
   if (vscode.workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { workspaceEpoch++; }));
@@ -536,6 +540,7 @@ function registerCppRun(vscode, context, env) {
         if (buildOnly && !pair) throw Error(t('buildCustom'));
         const choice = buildOnly ? { task: pair.build, generated: true, digest: pair.digest } : await chooseTask(scope, config);
         if (!choice) return false; const { task } = choice;
+        if (choice.generated && !buildOnly) requireHeldExecutableIdentity();
         const completed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: choice.generated ? 'C/C++' : t('custom').replace('{0}', task.name), cancellable: true }, async (_progress, token) => {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
@@ -587,6 +592,7 @@ function registerCppRun(vscode, context, env) {
         // the launch configuration's supported internal debug console.
         const terminalDefault = env.YNX_WORKSPACE_MODE === 'local' && Boolean(pair) && isDeepStrictEqual(selected, launchConfiguration(scope.language)) && resolvedAdapter === adapter;
         if (pair && selected.preLaunchTask === 'YNX: Build active ' + (scope.language === 'c' ? 'C' : 'C++') && selected.program === '${fileDirname}/${fileBasenameNoExtension}') {
+          requireHeldExecutableIdentity();
           // Any launch using the generated active-file build needs its own
           // output, including customized launch settings and Core projects.
           // Preserve the user's launch configuration and its other options.
