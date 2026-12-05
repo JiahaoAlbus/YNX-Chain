@@ -21,13 +21,23 @@ function panicFrames(output, packageName, testName) {
   return diagnostics;
 }
 function createGoTestEvents() {
-  const active = new Map(); let size = 0, overflow = false, saturated = false, finished = false;
+  // Keep package output only until the first test starts. Afterwards it can
+  // contain ordinary test logs and cannot prove an initialization panic.
+  const active = new Map(), initialization = new Map();
+  let size = 0, overflow = false, saturated = false, initializationSaturated = false, finished = false;
   return {
     get degraded() { return overflow; },
     accept(event) {
       if (finished || !event || typeof event !== 'object' || typeof event.Package !== 'string' || !event.Package || event.Package.length > 1024) return [];
       if (event.Test === undefined && ['pass', 'skip', 'fail'].includes(event.Action)) {
         const diagnostics = [], seen = new Set();
+        const initial = initialization.get(event.Package); initialization.delete(event.Package);
+        if (typeof initial === 'string') {
+          size -= Buffer.byteLength(initial);
+          if (event.Action === 'fail') for (const item of panicFrames(initial, event.Package, 'Go test process')) {
+            const id = JSON.stringify([item.file, item.line, item.message]); if (!seen.has(id)) { seen.add(id); diagnostics.push(item); }
+          }
+        }
         for (const [key, output] of active) {
           if (JSON.parse(key)[0] !== event.Package) continue;
           active.delete(key); if (typeof output === 'string') size -= Buffer.byteLength(output);
@@ -40,7 +50,26 @@ function createGoTestEvents() {
         if (!active.size) saturated = false;
         return diagnostics;
       }
+      if (event.Test === undefined && event.Action === 'output' && typeof event.Output === 'string') {
+        if (!initialization.has(event.Package)) {
+          if (initializationSaturated || initialization.size >= 256) { initializationSaturated = true; overflow = true; return []; }
+          initialization.set(event.Package, '');
+        }
+        const previous = initialization.get(event.Package);
+        if (typeof previous !== 'string') return [];
+        const nextSize = Buffer.byteLength(event.Output);
+        if (size + nextSize > 262144) { size -= Buffer.byteLength(previous); initialization.set(event.Package, null); overflow = true; return []; }
+        size += nextSize; initialization.set(event.Package, previous + event.Output); return [];
+      }
       if (typeof event.Test !== 'string' || !event.Test || event.Test.length > 1024) return [];
+      if (!initialization.has(event.Package)) {
+        if (initializationSaturated || initialization.size >= 256) { initializationSaturated = true; overflow = true; }
+        else initialization.set(event.Package, true);
+      } else {
+        const previous = initialization.get(event.Package);
+        if (typeof previous === 'string') size -= Buffer.byteLength(previous);
+        initialization.set(event.Package, true);
+      }
       const key = JSON.stringify([event.Package, event.Test]);
       if (event.Action === 'output' && typeof event.Output === 'string') {
         if (!active.has(key)) {
@@ -73,7 +102,7 @@ function createGoTestEvents() {
       return diagnostics;
     },
     // Truncated, cancelled, or otherwise unfinished tests are not failures.
-    finish() { finished = true; active.clear(); size = 0; return []; },
+    finish() { finished = true; active.clear(); initialization.clear(); size = 0; return []; },
   };
 }
 // Converts go test's JSON stream back into terminal text without launching or

@@ -86,6 +86,25 @@ test('package failure reports an unfinished panic stack without claiming a test 
  assert.deepEqual(parser.accept({Package:'pkg',Test:'TestChild',Action:'output',Output:stack}),[]);
  assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/sample_test.go',line:7,message:'panic: child crash'}]);
 });
+test('a package initialization panic is located before any test starts',()=>{
+ const parser=createGoTestEvents(),stack='panic: initialization failed\n\ngoroutine 1 [running]:\nsample.init.0()\n\t/project/value.go:2 +0x20\n';
+ for(const line of stack.match(/[^\n]*\n/g))assert.deepEqual(parser.accept({Package:'pkg',Action:'output',Output:line}),[]);
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/value.go',line:2,message:'panic: initialization failed'}]);
+});
+test('package output from before a test starts is discarded once a test runs',()=>{
+ const parser=createGoTestEvents(),stack='panic: not a panic\n\ngoroutine 1 [running]:\n\t/project/fake.go:2 +0x20\n';
+ parser.accept({Package:'pkg',Action:'output',Output:stack});parser.accept({Package:'pkg',Test:'TestWorks',Action:'run'});
+ parser.accept({Package:'pkg',Test:'TestWorks',Action:'pass'});assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);
+});
+test('package initialization output cannot create diagnostics for a passing or skipped package',()=>{
+ for(const action of ['pass','skip']){const parser=createGoTestEvents();parser.accept({Package:'pkg',Action:'output',Output:'panic: printed\n\ngoroutine 1 [running]:\n\t/project/fake.go:2 +0x20\n'});assert.deepEqual(parser.accept({Package:'pkg',Action:action}),[]);}
+});
+test('oversized initialization output is abandoned without affecting another package',()=>{
+ const parser=createGoTestEvents();parser.accept({Package:'large',Action:'output',Output:'x'.repeat(262145)});
+ assert.equal(parser.degraded,true);assert.deepEqual(parser.accept({Package:'large',Action:'fail'}),[]);
+ parser.accept({Package:'other',Action:'output',Output:'panic: broken\n\ngoroutine 1 [running]:\n\t/project/other.go:3 +0x20\n'});
+ assert.deepEqual(parser.accept({Package:'other',Action:'fail'}),[{package:'other',test:'Go test process',file:'/project/other.go',line:3,message:'panic: broken'}]);
+});
 test('a passed test log containing panic-like text is not used for package failure',()=>{
  const parser=createGoTestEvents(),stack='panic: printed text\n\ngoroutine 1 [running]:\n\t/project/other.go:5 +0x1\n';
  parser.accept({Package:'pkg',Test:'TestPass',Action:'output',Output:stack});parser.accept({Package:'pkg',Test:'TestPass',Action:'pass'});
@@ -101,6 +120,19 @@ test('package failure leaves an unrelated package test untouched',()=>{
  parser.accept({Package:'a',Test:'TestA',Action:'output',Output:stack('/project/a_test.go')});parser.accept({Package:'b',Test:'TestB',Action:'output',Output:stack('/project/b_test.go')});
  assert.deepEqual(parser.accept({Package:'a',Action:'fail'}).map(item=>item.file),['/project/a_test.go']);
  assert.deepEqual(parser.accept({Package:'b',Test:'TestB',Action:'fail'}).map(item=>item.file),['/project/b_test.go']);
+});
+test('real Go initialization panic is located from the original test JSON stream',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-init-panic-'));
+ try{
+  await writeFile(join(root,'value.go'),'package sample\nfunc init() { panic("initialization failed") }\n');
+  await writeFile(join(root,'value_test.go'),'package sample\nimport "testing"\nfunc TestValue(t *testing.T) {}\n');
+  const result=spawnSync(join(process.env.YNX_TEST_REAL_GO_ROOT,'bin','go'),['test','-json','-count=1','.'],{cwd:root,encoding:'utf8',env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+  assert.equal(result.status,1,result.stderr);const stream=createGoTestJsonStream();let terminal='',diagnostics=[];
+  for(let offset=0;offset<result.stdout.length;offset+=37){const part=stream.write(result.stdout.slice(offset,offset+37));terminal+=part.output;diagnostics.push(...part.diagnostics);}
+  const end=stream.finish();terminal+=end.output;diagnostics.push(...end.diagnostics);
+  assert.match(terminal,/panic: initialization failed/);assert.equal(end.degraded,false);
+  assert.ok(diagnostics.some(item=>item.test==='Go test process' && item.file.endsWith('/value.go') && item.line===2 && item.message==='panic: initialization failed'));
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 test('real Go JSON distinguishes failed subtest output from passing and skipped logs',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-json-'));
