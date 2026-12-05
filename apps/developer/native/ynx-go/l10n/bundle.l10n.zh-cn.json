@@ -7,6 +7,7 @@
   "Choose the installed Go toolchain": "选择已安装的 Go 工具链",
   "Local compilation and running; language service and debugging are separate.": "用于本地编译和运行；语言服务与调试需要单独配置。",
   "Open a Go source file inside this project to choose its package.": "请打开此项目内的 Go 源文件，以选择要运行的包。",
+  "The current Go file is untitled. Open a saved project source before building or testing.": "当前 Go 文件尚未命名。请先打开已保存的项目源文件，再构建或测试。",
   "Select a regular Go file inside this project.": "请选择此项目内的普通 Go 源文件。",
   "go.mod must be a regular project file.": "go.mod 必须是项目内的普通文件。",
   "Go project configured. Run Go Project builds and runs this package with local dependencies only. Cgo, language services and debugging are not configured by this command.": "Go 项目已配置。使用“编译并运行 Go 项目”可通过本地依赖编译和运行此包。此命令不配置 cgo、语言服务或调试器。",

@@ -2010,3 +2010,41 @@ test('a falsy Go listener cleanup failure stays unconfirmed after the original e
  const pending=executeGoTask(api,task,operation),result=pending.then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));onEnd({execution,exitCode:0});const outcome=await result;
  assert.equal(Object.hasOwn(outcome,'error'),true);assert.equal(outcome.error,undefined);assert.equal(operation.cleanupPending,true);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.deepEqual(disposed,['process','task','start']);
 });
+
+test('configured Go project builds and tests with no active editor while saving open sources', async () => {
+ const f=await requestFixture();
+ try {
+  await f.workflow.configure();f.switchEditor(undefined);let saves=0;
+  f.document.save=async()=>{saves++;f.document.isDirty=false;return true;};f.document.isDirty=true;f.api.workspace.textDocuments=[f.document];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.deepEqual(f.executions,['build']);
+  f.document.isDirty=true;assert.equal((await f.workflow.test()).exitCode,0);assert.equal(saves,2);assert.deepEqual(f.executions,['build','test']);
+ } finally {await f.close();}
+});
+
+test('project build refuses an active untitled Go buffer rather than compiling an older disk project', async () => {
+ const f=await requestFixture();
+ try {
+  await f.workflow.configure();
+  const untitled={languageId:'go',uri:{scheme:'untitled'},isDirty:true,isClosed:false};f.switchEditor(untitled);f.api.workspace.textDocuments=[untitled];
+  for (const kind of ['build','test','run']) await assert.rejects(f.workflow[kind](),/untitled.*Go|Go.*untitled/i);
+  assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});
+
+
+test('an unrelated untitled non-Go buffer does not block a configured project build', async () => {
+ const f=await requestFixture();
+ try {
+  await f.workflow.configure();const note={languageId:'plaintext',uri:{scheme:'untitled'},isDirty:true,isClosed:false};f.switchEditor(note);f.api.workspace.textDocuments=[note];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);
+ } finally {await f.close();}
+});
+
+test('the actual Go build command reports an untitled source in Chinese without dispatch', async () => {
+ const f=await requestFixture(),errors=[],bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ try {
+  await f.workflow.configure();const untitled={languageId:'go',uri:{scheme:'untitled'},isDirty:true,isClosed:false};f.switchEditor(untitled);f.api.workspace.textDocuments=[untitled];
+  const commands=await commandFixture(f.workflow,{showErrorMessage:message=>errors.push(message)},{t:message=>bundle[message]||message});
+  await commands.get('ynx.go.build')();assert.deepEqual(errors,['当前 Go 文件尚未命名。请先打开已保存的项目源文件，再构建或测试。']);assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});

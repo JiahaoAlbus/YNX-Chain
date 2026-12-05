@@ -298,6 +298,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     binding.assertCurrent();
     assertNoRecoveredTasks();
     if(active!==operation || operation.cancelled || !allowEditorSwitch && api.window?.activeTextEditor?.document!==operation.document)throw Error(t('The Go project changed. Configure or run it again.'));
+    if(operation.document?.languageId==='go' && operation.document.uri?.scheme==='untitled')throw Error(t('The current Go file is untitled. Open a saved project source before building or testing.'));
     for(const saved of operation.savedSources)if(saved.document.isClosed || saved.document.isDirty || saved.document.version!==saved.version || saved.document.uri.scheme!=='file' || saved.document.uri.fsPath!==saved.path)throw Error(t(operation.embedInputs?.has(saved.path)?'Go embedded resource changed. Review it and run again.':'Save the Go sources before running.'));
     // The live document collection can grow without an editor switch. A new
     // model has not crossed this request's save RPC, even if its dirty mirror
