@@ -548,7 +548,9 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // program or bypass the first-use save/configuration checks to test.
    if(kind==='test') {
     const exitCode=await executeGoTask(api,prepared.test,operation);
-    if(operation.cancelled) { await binding.verify();return {cancelled:true}; }
+    // Cancellation is returned only after the original task has finished its
+    // stop handshake. A project switch can already have retired the binding.
+    if(operation.cancelled)return {cancelled:true};
     if(exitCode===undefined) { await binding.verify();return {unknown:true}; }
     // Once the test has ended, browsing another tab does not change the
     // original project or its saved inputs. All other identity checks remain.
@@ -560,6 +562,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     return {exitCode};
    }
    const buildExit=await executeGoTask(api,prepared.build,operation);
+   if(operation.cancelled)return {cancelled:true};
    if(kind==='build' && Number.isInteger(buildExit) && !operation.cancelled) {
     try { await binding.verify();if(buildExit===0)await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {

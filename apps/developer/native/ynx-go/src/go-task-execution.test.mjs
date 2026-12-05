@@ -2043,6 +2043,22 @@ for(const action of ['cancel','workspace'])test(`real Go program stops its origi
   assert.equal(signalCount,1);assert.equal(program.signalCode,'SIGTERM');assert.deepEqual(f.executions,['build','run']);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
  }finally{releaseAck();if(program && program.exitCode===null && program.signalCode===null){program.kill('SIGTERM');await new Promise(resolve=>program.once('close',resolve));}await f.close();}
 });
+for(const kind of ['build','test'])test(`real Go ${kind} stops its original process when the project changes`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:60000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ let child,closed,signals=0,releaseAck,resolveReady,output='',timer;const ack=new Promise(resolve=>{releaseAck=resolve;}),ready=new Promise((resolve,reject)=>{resolveReady=resolve;timer=setTimeout(()=>reject(Error('The original Go task did not become ready.')),25000);});
+ try{
+  if(kind==='test')await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'owned_test.go'),'package main\nimport ("fmt"; "testing"; "time")\nfunc TestOriginal(t *testing.T){fmt.Println("original-test-ready");time.Sleep(time.Hour)}\n');
+  f.hooks.execute=async(task,execution,listeners)=>{
+   child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe'],detached:true});
+   closed=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>{for(const fn of listeners)fn({execution,exitCode:code??143});resolve({code,signal});});});
+   child.stdout.on('data',part=>{output+=part;if(kind==='test' && output.includes('original-test-ready'))resolveReady();});if(kind==='build')child.once('spawn',resolveReady);
+   execution.terminate=()=>{signals++;process.kill(-child.pid,'SIGTERM');return closed.then(()=>ack);};return execution;
+  };
+  const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)}),pending=commands.get(`ynx.go.${kind}`)();let settled=false;void pending.then(()=>{settled=true;});
+  await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();await closed;await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);releaseAck();
+  const result=await pending;assert.equal(result?.cancelled,true);assert.equal(signals,1);assert.equal(child.signalCode,'SIGTERM');assert.deepEqual(f.executions,[kind]);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
+ }finally{clearTimeout(timer);releaseAck();if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
+});
 
 test('Go project menu and toolbar reach the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
