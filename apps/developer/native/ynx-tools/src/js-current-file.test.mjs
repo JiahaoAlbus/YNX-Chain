@@ -55,6 +55,30 @@ test('an unknown JavaScript save does not block a different project file',()=>fi
  const file=join(f.root,'other.js');await writeFile(file,'console.log("other");\n');const other={uri:{scheme:'file',fsPath:file},languageId:'javascript',save:async()=>true};f.vscode.window.activeTextEditor={document:other};
  assert.equal(await f.run(),true);assert.equal(saves,1);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].program,file);
 }));
+test('an unknown JavaScript save cannot be replayed through an in-project alias of the same file',()=>fixture(async f=>{
+ const {symlink}=await import('node:fs/promises');const alias=join(f.root,'alias.js');await symlink(f.document.uri.fsPath,alias);let saves=0;
+ f.document.save=async()=>{saves++;return undefined;};await assert.rejects(f.run(),/save.*unconfirmed/i);
+ const other={uri:{scheme:'file',fsPath:alias},languageId:'javascript',save:async()=>{saves++;return true;}};f.vscode.window.activeTextEditor={document:other};
+ await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+}));
+test('an unknown JavaScript save cannot be replayed through a hard link to the same file',()=>fixture(async f=>{
+ const {link}=await import('node:fs/promises');const alias=join(f.root,'hardlink.js');await link(f.document.uri.fsPath,alias);let saves=0;
+ f.document.save=async()=>{saves++;return undefined;};await assert.rejects(f.run(),/save.*unconfirmed/i);
+ f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:alias},languageId:'javascript',save:async()=>{saves++;return true;}}};
+ await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+}));
+test('a project binding change cannot replay an unknown save to the same file',()=>fixture(async f=>{
+ let saves=0;f.environment.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';f.document.save=async()=>{saves++;return undefined;};
+ await assert.rejects(f.run(),/save.*unconfirmed/i);f.environment.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';
+ await assert.rejects(f.run(),/save.*unconfirmed/i);assert.equal(saves,1);assert.equal(f.calls.length,0);
+}));
+test('a late confirmed save releases both alias protections without resuming the retired run',()=>fixture(async f=>{
+ const {link}=await import('node:fs/promises');const alias=join(f.root,'hardlink.js');await link(f.document.uri.fsPath,alias);let release,entered,saves=0;
+ const ready=new Promise(resolve=>{entered=resolve;}),receipt=new Promise(resolve=>{release=resolve;});f.document.save=()=>{saves++;entered();return receipt;};
+ const old=f.run().then(value=>({value}),error=>({error}));await ready;f.context.subscriptions.forEach(item=>item.dispose());await old;
+ const next=createJsCurrentFile(f.vscode,f.environment,{subscriptions:[]});f.vscode.window.activeTextEditor={document:{uri:{scheme:'file',fsPath:alias},languageId:'javascript',save:async()=>{saves++;return true;}}};
+ await assert.rejects(next(),/save.*unconfirmed/i);release(true);await new Promise(resolve=>setImmediate(resolve));assert.equal(await next(),true);assert.equal(saves,2);assert.equal(f.calls.length,1);
+}));
 test('a save thenable is observed only once',()=>fixture(async f=>{
  let observations=0;f.document.save=()=>({then(resolve){observations++;resolve(true);}});
  assert.equal(await f.run(),true);assert.equal(observations,1);assert.equal(f.calls.length,1);

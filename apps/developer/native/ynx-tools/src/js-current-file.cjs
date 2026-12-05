@@ -79,17 +79,25 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
             !path.isAbsolute(environment.YNX_LOCAL_WORKSPACE || '')) throw Error('Open this file in its active local project before running it.');
       };
       validate();
-      const saveKey = JSON.stringify([workspacePath, projectId ?? null, originalFile]);
-      const priorSave = shared.unconfirmedSaves?.get(saveKey);
-      if (priorSave) throw Error('The original JavaScript save is unconfirmed. Review the file before running again.', { cause: priorSave.error });
       const admitted = await assertWorkspacePath(originalFile, folderPath);
       if (admitted.realWorkspace !== await realpath(workspacePath)) throw Error('This file belongs to another local project.');
       validate();
+      // A symlink or hard link can name the same underlying file. Retain both
+      // its canonical path and its observed device/inode while a save is
+      // unresolved, including across project bindings in this debug host.
+      let fileIdentity;
+      try { fileIdentity = await stat(admitted.realFile, { bigint: true }); if (!fileIdentity.isFile()) throw Error('Not a regular file.'); }
+      catch (cause) { throw Error('The JavaScript file changed or is unavailable. Save and run it again.', { cause }); }
+      validate();
+      const saveKeys = [JSON.stringify(['path', admitted.realFile]), JSON.stringify(['file', String(fileIdentity.dev), String(fileIdentity.ino)])];
+      const priorSave = saveKeys.map(key => shared.unconfirmedSaves?.get(key)).find(Boolean);
+      if (priorSave) throw Error('The original JavaScript save is unconfirmed. Review the file before running again.', { cause: priorSave.error });
       const originalSave = { dispatched: false, confirmed: false };
       const retainSave = error => {
         if (!originalSave.dispatched || originalSave.confirmed) return;
         originalSave.error = error;
-        (shared.unconfirmedSaves ||= new Map()).set(saveKey, originalSave);
+        const saves = shared.unconfirmedSaves ||= new Map();
+        for (const key of saveKeys) saves.set(key, originalSave);
       };
       let saveReceipt;
       try {
@@ -101,7 +109,7 @@ function createJsCurrentFile(vscode, environment = process.env, context) {
           void receipt.then(value => {
             if (typeof value !== 'boolean') return;
             originalSave.confirmed = true;
-            if (shared.unconfirmedSaves?.get(saveKey) === originalSave) shared.unconfirmedSaves.delete(saveKey);
+            for (const key of saveKeys) if (shared.unconfirmedSaves?.get(key) === originalSave) shared.unconfirmedSaves.delete(key);
           }, () => {});
           return receipt;
         }, request.signal);
