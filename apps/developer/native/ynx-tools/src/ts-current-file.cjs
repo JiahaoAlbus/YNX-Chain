@@ -186,6 +186,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     let version, job, failure, openedListener, verifiedSource, savedInputsReady = false, trackingOpens = false, verifiedInputsReady = false;
     const request = { epoch }, savedDocuments = [], verifiedInputs = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
+    const projectId = environment.YNX_LOCAL_PROJECT_ID, profile = environment.YNX_LOCAL_PROFILE, configDir = environment.THEIA_CONFIG_DIR;
     const within = (file, root) => {
       if (typeof file !== 'string' || typeof root !== 'string') return false;
       const relative = path.relative(root, file);
@@ -316,7 +317,20 @@ function createTsCurrentFile(api, context, environment = process.env) {
         job.awaitingExecution = false; job.earlyEvents = [];
         if (!job.taskEnded) {
           job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; reconcileOriginal(job);
-          try { Promise.resolve(api.window.showWarningMessage?.(`The original TypeScript task is unconfirmed. Operation ID: ${job.token}. Use Inspect Original TypeScript Operation to check it before retrying.`)).catch(() => {}); } catch {}
+          try {
+            const action = 'Inspect original task';
+            Promise.resolve(api.window.showWarningMessage?.(`The original TypeScript task is unconfirmed. Operation ID: ${job.token}. Use Inspect Original TypeScript Operation to check it before retrying.`, action)).then(selection => {
+              if (selection !== action) return;
+              if (disposed || environment.YNX_WORKSPACE_MODE !== 'local' || environment.YNX_LOCAL_WORKSPACE !== workspacePath || environment.YNX_LOCAL_PROJECT_ID !== projectId || environment.YNX_LOCAL_PROFILE !== profile || environment.THEIA_CONFIG_DIR !== configDir || !api.workspace.isTrusted || folder?.uri?.fsPath !== folderPath || api.workspace.getWorkspaceFolder(document.uri) !== folder) {
+                try { Promise.resolve(api.window.showWarningMessage?.('Open the original trusted project to inspect this TypeScript task.')).catch(() => {}); } catch {}
+                return;
+              }
+              const unavailable = () => { try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript task inspection is unavailable. Keep operation ID ${job.token} for later review.`)).catch(() => {}); } catch {} };
+              if (typeof api.commands?.executeCommand !== 'function') { unavailable(); return; }
+              try { return Promise.resolve(api.commands.executeCommand('ynx.ts.inspectOriginal', job.token)).catch(unavailable); }
+              catch { unavailable(); }
+            }).catch(() => {});
+          } catch {}
         }
         throw error;
       }

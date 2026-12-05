@@ -602,6 +602,33 @@ test('a lost compile receipt exposes the original request ID without retrying', 
  assert.equal(dispatches,1);assert.match(messages.join('\n'),new RegExp(task.definition.ynxTsRequest));assert.match(messages.join('\n'),/inspect/i);
  await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);
 }));
+test('the lost-receipt action inspects the original task without dispatching another', () => lifecycle(async f => {
+ let choose,task,dispatches=0;const inspections=[];f.api.window.showWarningMessage=(_message,...actions)=>{assert.ok(actions.includes('Inspect original task'));return new Promise(resolve=>choose=resolve);};
+ f.api.commands={async executeCommand(name,id){if(name==='ynx.internal.tsTaskWitness')return {request:id,status:'unknown'};assert.equal(name,'ynx.ts.inspectOriginal');inspections.push(id);}};
+ f.api.tasks.executeTask=async value=>{task=value;dispatches++;throw Error('lost receipt');};await assert.rejects(f.runner.start(),/lost receipt/i);choose('Inspect original task');await waitUntil(()=>inspections.length>0);
+ assert.deepEqual(inspections,[task.definition.ynxTsRequest]);assert.equal(dispatches,1);await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);
+}));
+test('a delayed lost-receipt action cannot inspect in a different project', () => lifecycle(async f => {
+ let choose,inspections=0;f.api.window.showWarningMessage=(_message,...actions)=>actions.length?new Promise(resolve=>choose=resolve):undefined;
+ f.api.commands={async executeCommand(name,id){if(name==='ynx.internal.tsTaskWitness')return {request:id,status:'unknown'};inspections++;}};
+ f.api.tasks.executeTask=async()=>{throw Error('lost receipt');};await assert.rejects(f.runner.start(),/lost receipt/i);f.api.workspace.getWorkspaceFolder=()=>({uri:{scheme:'file',fsPath:'/other'}});choose('Inspect original task');
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(inspections,0);
+}));
+test('a missing recovery command is shown without replaying the original task', () => lifecycle(async f => {
+ const messages=[];let dispatches=0;f.api.window.showWarningMessage=(message,...actions)=>{messages.push(message);return actions.length?Promise.resolve('Inspect original task'):undefined;};
+ f.api.tasks.executeTask=async()=>{dispatches++;throw Error('lost receipt');};await assert.rejects(f.runner.start(),/lost receipt/i);await waitUntil(()=>messages.length>1);
+ assert.match(messages[1],/inspection.*unavailable/i);assert.equal(dispatches,1);
+}));
+test('the lost-receipt action reaches recovery and displays the original live backend witness', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),folder=f.api.workspace.getWorkspaceFolder(f.document.uri),{randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:randomUUID()},witness=require('../../../runtime/ynx-workbench/lib/ts-task-witness').createTsTaskWitness(env);let choose,task,message='';
+ f.api.workspace.workspaceFolders=[folder];f.api.window.showWarningMessage=()=>new Promise(resolve=>choose=resolve);f.api.window.showInformationMessage=value=>{message=value;};
+ const recovery=require('./ts-operation-recovery.cjs').createTsOperationRecovery(f.api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
+ f.api.commands={async executeCommand(name,id){if(name==='ynx.internal.tsTaskWitness')return witness.query(id);if(name==='ynx.ts.inspectOriginal')return recovery.inspect(id);throw Error('unexpected command');}};
+ f.api.tasks.executeTask=async value=>{task=value;const config=witness.admit({...task.definition,_source:task.source,_scope:pathToFileURL(root).toString()}),original={id:7,options:{config}};witness.observe({taskId:7},original,false,{taskManager:{get:id=>id===7?original:undefined}});throw Error('lost receipt');};
+ try{await assert.rejects(f.runner.start(),/lost receipt/i);choose('Inspect original task');await waitUntil(()=>message.length>0);assert.match(message,new RegExp(task.definition.ynxTsRequest));assert.match(message,/running/i);assert.match(message,/not.*durable/i);}
+ finally{recovery.dispose();}
+}));
 test('a missing backend witness never retires a receiptless TypeScript task', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),{createTsTaskWitness}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),restarted=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let task;
  f.api.commands={async executeCommand(_name,request){return restarted.query(request);}};f.api.tasks.executeTask=async value=>{task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);f.emit('end',{execution:{task}});
