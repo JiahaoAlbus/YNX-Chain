@@ -43,6 +43,27 @@ class LocalPythonDefaults {
     // persisted interpreter selection retain their existing precedence.
     const schema = this.schema;
     if (!(schema.defaultOverrides instanceof Map) || typeof schema.getDefaultValue !== 'function' || typeof schema.changeFor !== 'function' || typeof schema.defaultValueChangedEmitter?.fire !== 'function') throw Error('Review the Python default cleanup contract.');
+    const binding = { mode: context.mode, platform: context.platform, workspace: context.workspace, workspaceUri: context.workspaceUri, projectId: context.projectId, pythonDefault: path };
+    let current; const priorQueries = pendingContexts.length;
+    try { current = await this.readContext(pendingContexts); }
+    catch (error) {
+      retryWhenProjectContextAvailable(this,error,()=>Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}));
+      if (pendingContexts.length > priorQueries) void pendingContexts.at(-1).then(() => {
+        if (!this.stopped) return Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();});
+      }).catch(()=>{});
+      return false;
+    }
+    if (this.stopped) return;
+    if (!current || Object.keys(binding).some(key => current[key] !== binding[key])) {
+      // Retry a changed local project once after this initialization retires.
+      // An unstable context cannot create an unbounded retry loop.
+      if (current?.mode === 'local' && !this.contextChangeRetry) {
+        this.contextChangeRetry = true;
+        void Promise.resolve(this.initialization).catch(()=>{}).then(()=>{if(!this.stopped)return this.initialize();}).catch(()=>{});
+      }
+      return false;
+    }
+    this.contextChangeRetry = false;
     const before = new Set([...(schema.defaultOverrides.get(KEY)?.values() || [])].flat());
     schema.registerOverride(KEY, undefined, path);
     const overrides = schema.defaultOverrides.get(KEY);
