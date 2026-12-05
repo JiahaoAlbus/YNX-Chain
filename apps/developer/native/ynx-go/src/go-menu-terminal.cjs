@@ -2,7 +2,7 @@
 
 // The task-list terminal is only a controller. The real build keeps its own
 // task identity and terminal, and its result determines this task's result.
-function createGoMenuTerminal(api, run, cancel) {
+function createGoMenuTerminal(api, run, cancel, t = text => text) {
   const output = new api.EventEmitter(), ended = new api.EventEmitter();
   let started = false, settled = false, cancelled = false, unconfirmed = false, exitObserved = false;
   const finishReconciled = () => { if (!settled && unconfirmed && exitObserved) { settled = true; ended.fire(1); } };
@@ -14,7 +14,7 @@ function createGoMenuTerminal(api, run, cancel) {
       started = true;
       Promise.resolve().then(() => cancelled ? { cancelled: true } : run()).then(result => {
         if (result?.unknown) { output.fire('Go build result is unconfirmed. Check the original task terminal.\r\n'); unconfirmed = true; finishReconciled(); }
-        else if (result?.cancelled) { settled = true; ended.fire(130); }
+        else if (result?.cancelled) { if(result.inputUnverified && Number.isInteger(result.observedExitCode))output.fire(`${t('Go build process exit code:')} ${result.observedExitCode}. ${t('Input verification was cancelled.')}\r\n`);settled = true; ended.fire(130); }
         else if (Number.isInteger(result?.exitCode)) { if(result.error)output.fire(result.error+'\r\n'); settled = true; ended.fire(result.exitCode); }
         else { settled = true; output.fire('Go build did not start. Check the project configuration.\r\n'); ended.fire(1); }
       }, error => {

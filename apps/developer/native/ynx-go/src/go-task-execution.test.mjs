@@ -372,8 +372,29 @@ for(const phase of [1,2,3])test(`cancelling Go embed discovery ${phase} stops th
    signal.addEventListener('abort',()=>reject(Object.assign(Error('Go list aborted'),{code:'ABORT_ERR'})),{once:true});entered();
   });
   const pending=f.workflow.build();await started;assert.equal(f.workflow.cancel(),true);
-  assert.equal((await pending).cancelled,true);assert.deepEqual(f.executions,phase===3?['build']:[]);assert.equal(f.workflow.status().running,false);
+  const result=await pending;assert.equal(result.cancelled,true);if(phase===3){assert.equal(result.observedExitCode,0);assert.equal(result.inputUnverified,true);}assert.deepEqual(f.executions,phase===3?['build']:[]);assert.equal(f.workflow.status().running,false);
   f.hooks.embedInputs=()=>[];assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,phase===3?['build','build']:['build']);
+ }finally{await f.close();}
+});
+test('Go task-list cancellation preserves the observed build exit and unverified status',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ const terminal=createGoMenuTerminal({EventEmitter:Emitter},async()=>({cancelled:true,observedExitCode:0,inputUnverified:true}),()=>{}),messages=[],ends=[];
+ terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(ends,[130]);assert.match(messages.join(''),/exit code:\s*0/i);assert.match(messages.join(''),/verification.*cancelled/i);
+});
+test('Go task-list cancellation reports the unverified build exit in Chinese',async()=>{
+ class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ const terminal=createGoMenuTerminal({EventEmitter:Emitter},async()=>({cancelled:true,observedExitCode:0,inputUnverified:true}),()=>{},text=>bundle[text]||text),messages=[];
+ terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));
+ assert.match(messages.join(''),/Go 构建进程退出码： 0/);assert.match(messages.join(''),/输入核验已取消/);
+});
+test('cancelling verification after Go tests preserves their observed exit',async()=>{
+ const f=await requestFixture();try{
+  let entered,calls=0;const started=new Promise(resolve=>{entered=resolve;});
+  f.hooks.embedInputs=(_go,_cwd,_env,_root,_test,signal)=>++calls!==3?[]:new Promise((_resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});entered();});
+  const pending=f.workflow.test();await started;f.workflow.cancel();const result=await pending;
+  assert.equal(result.cancelled,true);assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,0);assert.deepEqual(f.executions,['test']);
  }finally{await f.close();}
 });
 test('a Go embed discovery failure keeps the original error without starting a build',async()=>{
@@ -1553,6 +1574,12 @@ test('unknown Go task result is returned while warning remains open',async()=>{
  const commands=await commandFixture({test:async()=>result},{showWarningMessage:()=>{notices++;return new Promise(()=>{});}});
  const outcome=await Promise.race([commands.get('ynx.go.test')(),new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]);
  assert.equal(outcome,result);assert.equal(notices,1);
+});
+test('cancelled post-process verification reports the observed exit without blocking the command',async()=>{
+ const result={cancelled:true,inputUnverified:true,observedExitCode:0},warnings=[];
+ const commands=await commandFixture({build:async()=>result},{showWarningMessage:message=>{warnings.push(message);return new Promise(()=>{});}});
+ const outcome=await Promise.race([commands.get('ynx.go.build')(),new Promise(resolve=>setImmediate(()=>resolve('NOT_SETTLED')))]);
+ assert.equal(outcome,result);assert.match(warnings.join(''),/exited with code 0.*verification was cancelled/i);
 });
 test('a Go run cancelled before its first task returns an explicit unsuccessful result',async()=>{
  const commands=await commandFixture({run:async()=>undefined},{});assert.equal(await commands.get('ynx.go.run')(),false);

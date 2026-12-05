@@ -577,6 +577,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // original project or its saved inputs. All other identity checks remain.
     try { await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {
+     if(operation.cancelled && cause===operation.cancelController.signal.reason)return {cancelled:true,inputUnverified:true,observedExitCode:exitCode};
      const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
      error.code='YNX_GO_TEST_UNVERIFIED';error.exitCode=exitCode;throw error;
     }
@@ -587,6 +588,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    if(kind==='build' && Number.isInteger(buildExit) && !operation.cancelled) {
     try { await binding.verify();if(buildExit===0)await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {
+     if(operation.cancelled && cause===operation.cancelController.signal.reason)return {cancelled:true,inputUnverified:true,observedExitCode:buildExit};
      const error=Error(t('Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.'),{cause});
      error.code='YNX_GO_BUILD_UNVERIFIED';error.exitCode=buildExit;throw error;
     }
@@ -632,11 +634,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const instance=resolved?.__ynxGoMenuExecution;
    // A reused instance may still belong to an earlier live controller. Its
    // outcome must remain unconfirmed rather than retiring that identity.
-   if(menuControllers.has(instance))return createGoMenuTerminal(api,async()=>{throw Error('The original Go build controller identity is unavailable.');},()=>{});
+   if(menuControllers.has(instance))return createGoMenuTerminal(api,async()=>{throw Error('The original Go build controller identity is unavailable.');},()=>{},t);
    if(resolved?.type!==definition.type || resolved.target!==definition.target || resolved.runId!==definition.runId || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instance||''))
     // Admission failed before the build workflow or any task dispatch. This
     // particular failure is definitive and must not leave a phantom task open.
-    return createGoMenuTerminal(api,async()=>({exitCode:1,error:t('The original Go build controller identity is unavailable.')}),()=>{});
+    return createGoMenuTerminal(api,async()=>({exitCode:1,error:t('The original Go build controller identity is unavailable.')}),()=>{},t);
    const owner={binding,configuration};
    const terminal=createGoMenuTerminal(api,async()=>{
     try{return await execute('build',owner);}
@@ -650,7 +652,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
       ? `\r\n${t('Go build process exit code:')} ${error.exitCode}` : '';
      return {exitCode:1,error:message+observed};
     }
-   },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();});
+   },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();},t);
    owner.confirmOriginalExit=code=>terminal.confirmOriginalExit(code);
    const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);
    terminal.onDidClose(()=>{if(menuControllers.get(instance)===entry)menuControllers.delete(instance);});

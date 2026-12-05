@@ -13,7 +13,8 @@ function activate(context) {
  for(const [id,method] of [['ynx.go.configure','configure'],['ynx.go.build','build'],['ynx.go.run','run'],['ynx.go.test','test'],['ynx.go.cancel','cancel']])context.subscriptions.push(vscode.commands.registerCommand(id,async()=>{
   try {
    const result=await workflow[method]();
-   if(result?.unknown)notice('showWarningMessage','Go task ended without a process result. Check its task terminal before running again.');
+   if(result?.cancelled && result.inputUnverified && Number.isInteger(result.observedExitCode))notice('showWarningMessage','Go task exited with code {0}, but input verification was cancelled. Check its task terminal.',result.observedExitCode);
+   else if(result?.unknown)notice('showWarningMessage','Go task ended without a process result. Check its task terminal before running again.');
    else if(Number.isInteger(result?.exitCode) && result.exitCode!==0)notice('showWarningMessage',method==='test'?'Go tests failed with code {0}. See its task terminal output.':method==='build'?'Go build failed with code {0}. See its task terminal output.':'Go program exited with code {0}. See its task terminal output.',result.exitCode);
    return method==='run' && result===undefined ? false : result;
   }catch(error){
