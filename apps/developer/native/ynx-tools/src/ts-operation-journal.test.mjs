@@ -41,6 +41,31 @@ test('read-only lookup distinguishes no record from an original unresolved opera
  assert.throws(()=>f.journal.prepare(randomUUID(),f.output,f.source),/previous TypeScript operation/);assert.throws(()=>f.journal.recordObservedExit(randomUUID(),'f'.repeat(64),0,null),/does not match/);
  assert.equal(f.journal.read().state,'unknown');await fs.access(f.output);
 }));
+test('durable original intent retains project input identities and refuses a changed input',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID(),dependency=path.join(f.workspace,'value.ts');await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true});
+ const manifest=JSON.stringify([[dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(identity[key]))]]),intent=f.journal.prepare(id,f.output,f.source,manifest);
+ assert.equal(intent.projectInputs,manifest);const script="const j=require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.readRequest(process.argv[3])));";
+ const reader=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{encoding:'utf8'});assert.equal(reader.status,0,reader.stderr);const observed=JSON.parse(reader.stdout);assert.equal(observed.state,'unknown');assert.equal(observed.intent.projectInputs,manifest);
+ await fs.writeFile(dependency,'export const value=99;');assert.throws(()=>f.journal.claim(id),/project input changed/i);assert.equal(f.journal.readRequest(id).state,'unknown');await fs.access(f.output);
+}));
+test('invalid project input identities never create or claim a durable operation',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();for(const manifest of ['bad-json','x'.repeat(8193),JSON.stringify([['/outside','/outside','1','1','1','1','1','1']])]){
+  assert.throws(()=>f.journal.prepare(id,f.output,f.source,manifest),/project input identities/i);assert.equal(f.journal.read().state,'no_record');
+ }
+ const intent=f.journal.prepare(id,f.output,f.source,'[]'),record=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json');intent.projectInputs='bad-json';const damaged=JSON.stringify(intent);await fs.writeFile(record,damaged);
+ assert.equal(f.journal.readRequest(id).state,'unknown');assert.throws(()=>f.journal.claim(id),/original operation/i);assert.equal(await fs.readFile(record,'utf8'),damaged);await fs.access(f.output);
+}));
+test('original supervisor passes saved input identities to the real compiler after claim',{timeout:15000,skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.'},()=>fixture(async f=>{
+ const id=randomUUID(),dependency=path.join(f.workspace,'value.ts');await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true});
+ const manifest=JSON.stringify([[dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(identity[key]))]]);f.journal.prepare(id,f.output,f.source,manifest);
+ const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime'),app=path.join(f.base,'app'),backend=path.join(app,'lib/backend');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});await fs.mkdir(backend,{recursive:true});
+ for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
+ await fs.symlink(path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js'))),path.join(runtime,'typescript'),'dir');
+ const helperSource=fileURLToPath(new URL('../../../runtime/ynx-workbench/native/process-tree.c',import.meta.url)),helper=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-std=c17','-Wall','-Wextra','-Werror','-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',helperSource,'-o',path.join(backend,'ynx-process-tree')],{encoding:'utf8'});assert.equal(helper.status,0,helper.stderr);
+ const script="const fs=require('fs'),cp=require('child_process'),spawn=cp.spawn;cp.spawn=(...args)=>{fs.writeFileSync(process.argv[3],'export const value=99;');return spawn(...args)};require(process.argv[1]).main(process.argv[2]).then(r=>{if(r.code!==1)process.exitCode=2},()=>process.exitCode=3)";
+ const result=spawnSync(process.execPath,['-e',script,path.join(src,'ts-operation-owner.cjs'),id,dependency],{encoding:'utf8',env:{...process.env,...f.env,THEIA_APP_PROJECT_PATH:app},timeout:10000});assert.equal(result.status,0,result.stderr);assert.match(result.stderr,/project input changed/i);
+ const state=f.journal.readRequest(id);assert.equal(state.state,'exited');assert.equal(state.end.code,1);assert.equal(state.intent.projectInputs,manifest);assert.equal(await fs.readFile(dependency,'utf8'),'export const value=99;');
+}));
 test('source changed in place after preparation cannot be claimed as the original task',{skip:posixOnly},()=>fixture(async f=>{
  const id=randomUUID(),intent=f.journal.prepare(id,f.output,f.source),before=await fs.lstat(f.source,{bigint:true});await fs.writeFile(f.source,'console.log(43);');await fs.utimes(f.source,new Date(),new Date(Date.now()+2000));const after=await fs.lstat(f.source,{bigint:true});assert.equal(after.ino,before.ino);assert.equal(after.size,before.size);
  assert.ok(intent.sourceVersion);assert.throws(()=>f.journal.claim(id),/source.*changed/i);assert.equal(f.journal.read().state,'unknown');await assert.rejects(fs.access(path.join(f.profile,'ynx-ts-operations-v1','active','owner.json')));
@@ -202,7 +227,7 @@ test('two independent archive requests preserve one original completion',{skip:p
  assert.deepEqual(results.map(value=>value[0]).sort(),[0,1]);assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);
 }));
 test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
- const id=randomUUID();f.journal.prepare(id,f.output,f.source);
+ const id=randomUUID(),dependency=path.join(f.workspace,'value.ts');await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true}),manifest=JSON.stringify([[dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(identity[key]))]]);f.journal.prepare(id,f.output,f.source,manifest);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
  for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));
@@ -219,7 +244,7 @@ test('real compiler owner records its child exit after its creating host is kill
   for(let i=0;i<300;i++){try{await fs.access(ownerFile);claimed=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,10));}
   assert.equal(claimed,true);assert.equal(f.journal.read().state,'unknown');const hostExit=once(host,'exit');host.kill('SIGKILL');await hostExit;
   let state;for(let i=0;i<300;i++){state=f.journal.read();if(state.state==='exited')break;await new Promise(resolve=>setTimeout(resolve,20));}
-  assert.equal(state.state,'exited');assert.equal(state.end.code,0);assert.equal(state.end.signal,null);assert.equal(state.end.log.status,'complete');
+  assert.equal(state.state,'exited');assert.equal(state.intent.projectInputs,manifest);assert.equal(state.end.code,0);assert.equal(state.end.signal,null);assert.equal(state.end.log.status,'complete');
   const log=await require('./ts-operation-log.cjs').readOriginalCompilerLog(state.intent,{...f.env,THEIA_APP_PROJECT_PATH:app},state.end.log);assert.equal(log.status,'available');assert.match(log.text,/TypeScript 5\.9\.3/);
   let text='',shown=0;const folder={uri:{scheme:'file',fsPath:f.workspace}},recoveryApi={workspace:{isTrusted:true,workspaceFolders:[folder]},window:{showInformationMessage(){},createOutputChannel(){return{clear(){text='';},append(value){text+=value;},show(){shown++;},dispose(){}};}}};
   const recovery=require('./ts-operation-recovery.cjs').createTsOperationRecovery(recoveryApi,{...f.env,THEIA_APP_PROJECT_PATH:app});const inspected=await recovery.inspect(id);assert.equal(inspected.end.log.status,'complete');assert.equal(shown,1);assert.match(text,/TypeScript 5\.9\.3/);recovery.dispose();

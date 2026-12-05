@@ -15,6 +15,18 @@ const inside = (root, child) => { const relative = path.relative(root, child); r
 // it is never evidence about tasks dispatched by an older runtime.
 function createTsOperationJournal(env = process.env) {
   const root = env.YNX_LOCAL_WORKSPACE, profile = env.YNX_LOCAL_PROFILE, projectId = env.YNX_LOCAL_PROJECT_ID;
+  function parseInputs(value) {
+    if (typeof value !== 'string' || Buffer.byteLength(value) > 8192) throw fault('Original TypeScript project input identities are unavailable.');
+    let inputs;try { inputs = require('./ts-compile.cjs').parseProjectInputs(value); } catch { throw fault('Original TypeScript project input identities are unavailable.'); }
+    if (!Array.isArray(inputs) || inputs.some(input => !inside(root, input.realFile))) throw fault('Original TypeScript project input identities are unavailable.');
+    return inputs;
+  }
+  function verifyInputs(value) {
+    for (const input of parseInputs(value)) {
+      let resolved, stat;try { resolved=fs.realpathSync(input.path);stat=fs.lstatSync(input.realFile,{bigint:true}); } catch { throw fault('Original TypeScript project input changed.'); }
+      if (resolved!==input.realFile || !stat.isFile() || stat.isSymbolicLink() || ['dev','ino','mode','size','mtimeNs','ctimeNs'].some(key=>stat[key]!==input.identity[key])) throw fault('Original TypeScript project input changed.');
+    }
+  }
   function privateDirectory(directory) {
     const stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || fs.realpathSync(directory) !== directory) throw fault('Unsafe TypeScript task storage.');
@@ -75,6 +87,7 @@ function createTsOperationJournal(env = process.env) {
     try { intent = privateFile(path.join(active, 'intent.json')); }
     catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown' }; throw error; }
     if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode) || intent.sourceVersion !== undefined && !validSourceVersion(intent.sourceVersion)) return { state: 'unknown' };
+    if (intent.projectInputs !== undefined) { try { if (!validSourceVersion(intent.sourceVersion)) throw Error('Missing source version'); parseInputs(intent.projectInputs); } catch { return { state: 'unknown' }; } }
     let outputState = 'changed', outputError;
     try { const stat = fs.lstatSync(intent.output); if (stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid() && fs.realpathSync(intent.output) === intent.output && stat.dev === intent.outputDevice && stat.ino === intent.outputInode) outputState = 'same'; }
     catch (error) {
@@ -124,7 +137,7 @@ function createTsOperationJournal(env = process.env) {
     const result = readRequestAt(request, scope(false, true), true);
     return result.intent ? { ...result, outputState: 'unknown', outputError: 'WORKSPACE_UNAVAILABLE' } : result;
   }
-  function prepare(request, output, source) {
+  function prepare(request, output, source, projectInputs) {
     if (!UUID.test(request || '') || typeof output !== 'string' || !inside(root, output) || path.dirname(output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(output)) || fs.realpathSync(output) !== output) throw fault('Invalid TypeScript operation identity.');
     const outputStat = fs.lstatSync(output); if (!outputStat.isDirectory() || outputStat.isSymbolicLink() || outputStat.uid !== process.getuid()) throw fault('Unsafe TypeScript output.');
     if (typeof source !== 'string' || !inside(root, source) || fs.realpathSync(source) !== source) throw fault('Invalid TypeScript source.');
@@ -134,6 +147,9 @@ function createTsOperationJournal(env = process.env) {
     if (!sourceVersionStat.isFile() || sourceVersionStat.isSymbolicLink() || sourceVersionStat.dev !== BigInt(sourceStat.dev) || sourceVersionStat.ino !== BigInt(sourceStat.ino)) throw fault('Original TypeScript source changed.');
     const sourceVersion = { size: String(sourceVersionStat.size), mtimeNs: String(sourceVersionStat.mtimeNs), ctimeNs: String(sourceVersionStat.ctimeNs) };
     if (!validSourceVersion(sourceVersion)) throw fault('TypeScript source version cannot be recorded safely.');
+    if (projectInputs !== undefined) verifyInputs(projectInputs);
+    const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino, sourceVersion, ...(projectInputs === undefined ? {} : { projectInputs }) };
+    if (Buffer.byteLength(JSON.stringify(intent)) > 16384) throw fault('TypeScript task input record is too large.');
     const directory = scope(true), active = path.join(directory, 'active');
     const completed = path.join(directory, 'completed');
     const rejectReused = () => {
@@ -154,7 +170,6 @@ function createTsOperationJournal(env = process.env) {
     // Keep a reservation if an archive appeared during this operation; do not
     // erase a possibly concurrent original to make the next launch pass.
     rejectReused();
-    const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino, sourceVersion };
     writeExclusive(path.join(active, 'intent.json'), intent); syncDirectory(active); return intent;
   }
   function claim(request) {
@@ -166,6 +181,7 @@ function createTsOperationJournal(env = process.env) {
       const stat = fs.lstatSync(result.intent.source, { bigint: true }), version = result.intent.sourceVersion;
       if (!stat.isFile() || stat.isSymbolicLink() || stat.dev !== BigInt(result.intent.sourceDevice) || stat.ino !== BigInt(result.intent.sourceInode) || String(stat.size) !== version.size || String(stat.mtimeNs) !== version.mtimeNs || String(stat.ctimeNs) !== version.ctimeNs) throw fault('Original TypeScript source changed.');
     }
+    if (result.intent.projectInputs !== undefined) verifyInputs(result.intent.projectInputs);
     const capability = randomBytes(32).toString('hex'), active = path.join(scope(false), 'active');
     writeExclusive(path.join(active, 'owner.json'), { request, pid: process.pid, capabilityHash: createHash('sha256').update(capability).digest('hex') }); syncDirectory(active);
     return { capability, intent: result.intent };
