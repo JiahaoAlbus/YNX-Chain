@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -12,14 +12,31 @@ import * as supervisor from './local-debug-session.mjs';
 import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
-test('retained Python debug bootstrap runs a real breakpoint and evaluates a local variable', {skip:!process.env.YNX_TEST_DEBUGPY_ROOT || !process.env.YNX_TEST_PYTHON,timeout:30000},async()=>{
- const debugpy=await realpath(process.env.YNX_TEST_DEBUGPY_ROOT),python=await realpath(process.env.YNX_TEST_PYTHON);
+for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a real breakpoint ${sandbox?'under the project sandbox':'with the original adapter'}`, {skip:!process.env.YNX_TEST_DEBUGPY_ROOT || !process.env.YNX_TEST_PYTHON || sandbox && (process.platform!=='darwin' || process.env.YNX_TEST_DEBUGPY_SANDBOX!=='1'),timeout:30000},async()=>{
+ let debugpy=await realpath(process.env.YNX_TEST_DEBUGPY_ROOT);const python=await realpath(process.env.YNX_TEST_PYTHON);
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-项目-'))),program=join(root,'sample 路径.py');
- const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,released=false,stderr='';
+ const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,outside,released=false,stderr='';
  try{
-  await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\n');await allocation.release();released=true;
-  const bootstrap=new URL('./local-debugpy-bootstrap.py',import.meta.url);
-  child=spawn(python,[fileURLToPath(bootstrap),JSON.stringify({debugpy,ports:allocation.ports,args:[]})],{cwd:root,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},stdio:['pipe','pipe','pipe']});
+  await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\n');
+  const bootstrap=fileURLToPath(new URL('./local-debugpy-bootstrap.py',import.meta.url));let command=python,args,env={...process.env,PYTHONDONTWRITEBYTECODE:'1'};
+  if(sandbox){
+   const {localWorkbenchPathIdentities,localWorkbenchSandboxPolicy,localWorkbenchEnvironment}=await import('./local-workbench.mjs');
+   const {composedTreeDigest}=await import('../services/codeoss-service/src/composed-runtime.mjs');
+   const profile=join(root,'profile'),temporary=join(root,'tmp'),runtimeRoot=join(root,'runtime'),libs=join(temporary,'libs'),helper=join(root,'workspace-path-identity');
+   await Promise.all([profile,temporary,runtimeRoot].map(path=>mkdir(path,{mode:0o700})));await cp(dirname(debugpy),libs,{recursive:true,errorOnExist:true,force:false});
+   assert.equal(await composedTreeDigest(libs),'f4d77913f33c887299f3772dbe948cb567a2dc97cfdc171759797699045117ef');debugpy=join(libs,'debugpy');
+   const compiled=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(new URL('./macos/workspace-path-identity.c',import.meta.url)),'-o',helper],{encoding:'utf8'});assert.equal(compiled.status,0,compiled.stderr);
+   const context={id:'00000000-0000-4000-8000-000000000001',workspace:root,profile,temporary},input={node:await realpath(process.execPath),lockHelper:helper,runtime:{root:runtimeRoot},context,plugins:libs,port:43119,gitConfig:'/dev/null',python:{executable:python}};
+   const pathIdentities=await localWorkbenchPathIdentities({...input,helper}),base=localWorkbenchSandboxPolicy({...input,pathIdentities});
+   const policy=debugSessionPolicy(base,allocation.ports,bootstrap);env={...localWorkbenchEnvironment(input),PYTHONDONTWRITEBYTECODE:'1'};
+   outside=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-outside-')));const secret=join(outside,'sentinel.txt');await writeFile(secret,'owned fixture');
+   const deniedRead=spawnSync('/usr/bin/sandbox-exec',['-p',policy,python,'-c','import sys; open(sys.argv[1]).read()',secret],{cwd:root,env,encoding:'utf8',timeout:5000});
+   assert.notEqual(deniedRead.status,0);assert.match(deniedRead.stderr,/Operation not permitted|Permission denied/);
+   const deniedBind=spawnSync('/usr/bin/sandbox-exec',['-p',policy,python,'-c','import socket; s=socket.socket(); s.bind(("127.0.0.1",0))'],{cwd:root,env,encoding:'utf8',timeout:5000});
+   assert.notEqual(deniedBind.status,0);assert.match(deniedBind.stderr,/Operation not permitted|Permission denied/);
+   command='/usr/bin/sandbox-exec';args=['-p',policy,python,bootstrap,JSON.stringify({debugpy,ports:allocation.ports,args:[]})];
+  }else args=[bootstrap,JSON.stringify({debugpy,ports:allocation.ports,args:[]})];
+  await allocation.release();released=true;child=spawn(command,args,{cwd:root,env,stdio:['pipe','pipe','pipe']});
   closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));watchdog=setTimeout(()=>child.kill('SIGTERM'),15000);watchdog.unref();child.stderr.on('data',chunk=>stderr+=chunk.toString());
   const received=[],waiters=[];let sequence=0;
   const deliver=message=>{received.push(message);for(const waiter of [...waiters])if(waiter.match(message)){waiters.splice(waiters.indexOf(waiter),1);waiter.resolve(message);}};
@@ -35,7 +52,7 @@ test('retained Python debug bootstrap runs a real breakpoint and evaluates a loc
   const value=await request('evaluate',{expression:'value',frameId:stack.body.stackFrames[0].id,context:'watch'});assert.equal(value.body.result,'40');
   await request('continue',{threadId:stopped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');await request('disconnect',{terminateDebuggee:true});child.stdin.end();
   const exit=await closed;assert.equal(exit.code,0,stderr);
- }finally{clearTimeout(watchdog);if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}await rm(root,{recursive:true,force:true});}
+ }finally{clearTimeout(watchdog);if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}if(outside)await rm(outside,{recursive:true,force:true});await rm(root,{recursive:true,force:true});}
 });
 
 test('debug RPC preserves split Unicode and rejects malformed input without dispatching it', async () => {
