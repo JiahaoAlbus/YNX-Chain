@@ -35,7 +35,8 @@ func dispatchInterval(rate float64) (time.Duration, error) {
 type submitDispatchPacer struct {
 	interval time.Duration
 	gate     chan struct{}
-	last     time.Time // Accessed only while holding gate.
+	last     time.Time   // Accessed only while holding gate.
+	timer    *time.Timer // Retained only after consuming its tick; gate protected.
 }
 
 func newSubmitDispatchPacer(interval time.Duration) (*submitDispatchPacer, error) {
@@ -58,25 +59,43 @@ func (p *submitDispatchPacer) acquire(ctx context.Context) (time.Time, bool) {
 	}
 	defer func() { p.gate <- struct{}{} }()
 	if _, ok := dispatchContextTime(ctx); !ok {
+		p.discardTimer()
 		return time.Time{}, false
 	}
 	if !p.last.IsZero() {
 		if remaining := time.Until(p.last.Add(p.interval)); remaining > 0 {
-			timer := time.NewTimer(remaining)
-			defer timer.Stop()
+			timer := p.timer
+			p.timer = nil
+			if timer == nil {
+				timer = time.NewTimer(remaining)
+			} else {
+				timer.Reset(remaining)
+			}
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return time.Time{}, false
 			case <-timer.C:
+				p.timer = timer
 			}
 		}
 	}
 	now, ok := dispatchContextTime(ctx)
 	if !ok {
+		p.discardTimer()
 		return time.Time{}, false
 	}
 	p.last = now
 	return now, true
+}
+
+// discardTimer is only called while holding gate. A waiter canceled before it
+// acquires gate has not touched the timer owned by the active caller.
+func (p *submitDispatchPacer) discardTimer() {
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
 }
 
 func dispatchContextTime(ctx context.Context) (time.Time, bool) {

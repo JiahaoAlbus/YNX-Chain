@@ -145,3 +145,19 @@ func TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate(t *testing.T) {
 		t.Fatalf("PQ selection silently accepted a rounds-only option: %v", err)
 	}
 }
+
+func TestDispatchUnstartedSummaryPreservesPlanAndOriginalError(t *testing.T) {
+	r := report{Summary: summary{Offered: 3}, SetupErrors: []errorObservation{{Stage: "run", Message: "claim retained", Count: 1}}}
+	r.Summary.InclusionBlocks.Interpretation = "original empty-summary interpretation"
+	if !preserveUnstartedDispatchPlan(&r, 8) || r.Summary.Input != 8 || r.Summary.NotSubmitted != 8 || r.Summary.Offered != 3 || r.Summary.InclusionBlocks.Interpretation != "original empty-summary interpretation" || len(r.Transactions) != 0 || len(r.SetupErrors) != 1 || r.SetupErrors[0].Message != "claim retained" {
+		t.Fatalf("unstarted plan or original error lost: %+v", r)
+	}
+	withRows := report{Transactions: []transactionResult{{Status: "not_submitted"}}}
+	if preserveUnstartedDispatchPlan(&withRows, 8) {
+		t.Fatal("existing result rows were replaced by an aggregate")
+	}
+	empty := report{Summary: summary{Input: 7}}
+	if preserveUnstartedDispatchPlan(&empty, 0) || empty.Summary.Input != 7 {
+		t.Fatal("unknown plan changed the summary")
+	}
+}

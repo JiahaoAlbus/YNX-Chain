@@ -319,6 +319,181 @@ func TestSubmitDispatchPacerRejectsCancellationDuringDeadlineRead(t *testing.T) 
 	}
 }
 
+// waitStartContext exposes when acquire enters the timer select, allowing the
+// cancellation case to be exercised without guessing from a sleep duration.
+type waitStartContext struct {
+	context.Context
+	reads   atomic.Int32
+	waiting chan struct{}
+}
+
+func (c *waitStartContext) Done() <-chan struct{} {
+	if c.reads.Add(1) == 2 {
+		close(c.waiting)
+	}
+	return c.Context.Done()
+}
+
+func TestSubmitDispatchPacerDiscardsCanceledTimerAndReusesFreshTick(t *testing.T) {
+	p, err := newSubmitDispatchPacer(50 * time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, ok := p.acquire(context.Background()); !ok {
+			t.Fatal("initial eligibility was not recorded")
+		}
+	}
+	oldTimer := p.timer
+	if oldTimer == nil {
+		t.Fatal("consumed tick was not retained")
+	}
+	// No other goroutine holds gate while this fixture prepares a long wait.
+	p.interval = 5 * time.Second
+	base, cancel := context.WithCancel(context.Background())
+	ctx := &waitStartContext{Context: base, waiting: make(chan struct{})}
+	done := make(chan bool, 1)
+	go func() { _, ok := p.acquire(ctx); done <- ok }()
+	guard, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	defer cancel()
+	select {
+	case <-ctx.waiting:
+	case <-guard.Done():
+		t.Fatal("worker did not enter timer wait")
+	}
+	cancel()
+	select {
+	case ok := <-done:
+		if ok || p.timer != nil {
+			t.Fatal("canceled timer wait retained a timer or granted eligibility")
+		}
+	case <-guard.Done():
+		t.Fatal("canceled timer wait did not retire")
+	}
+	p.interval = 50 * time.Millisecond
+	p.last = time.Now()
+	if _, ok := p.acquire(context.Background()); !ok || p.timer == nil || p.timer == oldTimer {
+		t.Fatal("subsequent context did not allocate a fresh timer")
+	}
+	fresh := p.timer
+	if _, ok := p.acquire(context.Background()); !ok || p.timer != fresh {
+		t.Fatal("a subsequently consumed fresh timer was not reused")
+	}
+}
+
+func TestSubmitDispatchPacerDiscardsConsumedTickOnFinalCancellation(t *testing.T) {
+	p, err := newSubmitDispatchPacer(50 * time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, ok := p.acquire(context.Background()); !ok {
+			t.Fatal("initial eligibility was not recorded")
+		}
+	}
+	if p.timer == nil {
+		t.Fatal("consumed tick was not retained")
+	}
+	base, cancel := context.WithCancel(context.Background())
+	ctx := &deadlineBarrierContext{
+		Context: base, deadline: time.Now().Add(5 * time.Second),
+		entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	done := make(chan bool, 1)
+	go func() { _, ok := p.acquire(ctx); done <- ok }()
+	guard, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	defer cancel()
+	released := false
+	defer func() {
+		if !released {
+			close(ctx.release)
+		}
+	}()
+	select {
+	case <-ctx.entered:
+	case <-guard.Done():
+		t.Fatal("final context check did not reach the barrier")
+	}
+	cancel()
+	close(ctx.release)
+	released = true
+	select {
+	case ok := <-done:
+		if ok || p.timer != nil {
+			t.Fatal("cancellation at final check retained a timer or granted eligibility")
+		}
+	case <-guard.Done():
+		t.Fatal("final-check cancellation did not retire")
+	}
+}
+
+type timerSelectBarrierContext struct {
+	context.Context
+	reads   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *timerSelectBarrierContext) Done() <-chan struct{} {
+	if c.reads.Add(1) == 2 {
+		close(c.entered)
+		<-c.release
+	}
+	return c.Context.Done()
+}
+
+func TestSubmitDispatchPacerDoesNotReuseTickAfterCancelAndElapsedTimerDeadline(t *testing.T) {
+	for attempt := 0; attempt < 3; attempt++ {
+		p, err := newSubmitDispatchPacer(15 * time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := p.acquire(context.Background()); !ok {
+			t.Fatal("initial eligibility was not recorded")
+		}
+		target := p.last.Add(2 * p.interval)
+		base, cancel := context.WithCancel(context.Background())
+		ctx := &timerSelectBarrierContext{Context: base, entered: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan bool, 1)
+		go func() { _, ok := p.acquire(ctx); done <- ok }()
+		guard, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		select {
+		case <-ctx.entered:
+		case <-guard.Done():
+			cancel()
+			close(ctx.release)
+			stop()
+			t.Fatal("worker did not enter timer select")
+		}
+		cancel()
+		if !waitDispatchTestUntil(guard, target) {
+			close(ctx.release)
+			stop()
+			t.Fatal("timer did not reach the ready boundary")
+		}
+		close(ctx.release)
+		select {
+		case ok := <-done:
+			if ok || p.timer != nil {
+				stop()
+				t.Fatal("cancellation after the timer deadline retained a timer")
+			}
+		case <-guard.Done():
+			stop()
+			t.Fatal("worker did not retire")
+		}
+		p.last = time.Now()
+		before := p.last
+		at, ok := p.acquire(context.Background())
+		stop()
+		if !ok || p.timer == nil || at.Sub(before) < p.interval {
+			t.Fatal("subsequent context consumed a stale tick")
+		}
+	}
+}
+
 func waitDispatchTestUntil(ctx context.Context, target time.Time) bool {
 	timer := time.NewTimer(time.Until(target))
 	defer timer.Stop()
@@ -327,5 +502,28 @@ func waitDispatchTestUntil(ctx context.Context, target time.Time) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+// BenchmarkSubmitDispatchPacerWait measures an in-process eligibility wait;
+// it does not submit a transaction or measure network throughput.
+func BenchmarkSubmitDispatchPacerWait(b *testing.B) {
+	p, err := newSubmitDispatchPacer(2 * time.Millisecond)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, ok := p.acquire(ctx); !ok {
+		b.Fatal("initial eligibility was not recorded")
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if time.Until(p.last.Add(p.interval)) <= 0 {
+			b.Fatal("benchmark missed the intended positive-wait path")
+		}
+		if _, ok := p.acquire(ctx); !ok {
+			b.Fatal("eligibility wait failed")
+		}
 	}
 }

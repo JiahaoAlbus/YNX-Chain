@@ -846,6 +846,18 @@ func summarize(results []transactionResult, seconds float64) summary {
 	return s
 }
 
+// preserveUnstartedDispatchPlan records the known denominator when dispatch
+// preflight exits before per-transaction result slots have been initialized.
+// It does not invent transaction records or alter the original setup error.
+func preserveUnstartedDispatchPlan(r *report, planned int) bool {
+	if planned <= 0 || len(r.Transactions) != 0 {
+		return false
+	}
+	r.Summary.Input = planned
+	r.Summary.NotSubmitted = planned
+	return true
+}
+
 // RPC execution codes and inclusion proofs alone do not prove successful
 // business execution. Actual fee/nonce readback and publication must corroborate
 // it before it enters an effective inclusion count or block-rate calculation.
@@ -926,6 +938,7 @@ func execute(o options) error {
 	if o.segmentedIntents {
 		r.Interpretation = append(r.Interpretation, "Signed-input waves use private hash-chained segments persisted before dispatch. readySenders.intentSegments binds their completed inventory. Failed or missing receipt evidence is never a resubmission authorization. Workload and byte caps are unchanged.")
 	}
+	plannedDispatchCount := 0
 	runErr := func() error {
 		data, err := readBounded(o.manifest, 1024*1024)
 		if err != nil {
@@ -971,8 +984,9 @@ func execute(o options) error {
 			return err
 		}
 		if dispatchPacer != nil {
-			if err := validateDispatchPlan(dispatchPacer.interval, len(txs), o.rounds, maxTransactions, o.timeout); err != nil {
-				return fmt.Errorf("planned dispatch span: %w", err)
+			plannedDispatchCount = len(txs) * o.rounds
+			if err := validateRemainingDispatchPlan(ctx, dispatchPacer.interval, len(txs), o.rounds, maxTransactions); err != nil {
+				return fmt.Errorf("remaining dispatch window: %w", err)
 			}
 		}
 		if o.senderMode == "ready-pool" {
@@ -986,8 +1000,18 @@ func execute(o options) error {
 			if err != nil {
 				return err
 			}
+			if dispatchPacer != nil {
+				if err := validateRemainingDispatchPlan(ctx, dispatchPacer.interval, len(txs), o.rounds, maxTransactions); err != nil {
+					return fmt.Errorf("remaining dispatch window before claim: %w", err)
+				}
+			}
 			if err := claimSenderPool(o.manifest); err != nil {
 				return err
+			}
+			if dispatchPacer != nil {
+				if err := validateRemainingDispatchPlan(ctx, dispatchPacer.interval, len(txs), o.rounds, maxTransactions); err != nil {
+					return fmt.Errorf("remaining dispatch window after claim (claim retained): %w", err)
+				}
 			}
 		}
 		storageCount := len(txs) * o.rounds
@@ -1023,6 +1047,11 @@ func execute(o options) error {
 		if o.senderMode == "ready-pool" {
 			if err := validateReadyRemainingOfferPlan(ctx, len(txs), o.rounds, o.offeredRate); err != nil {
 				return err
+			}
+		}
+		if dispatchPacer != nil {
+			if err := validateRemainingDispatchPlan(ctx, dispatchPacer.interval, len(txs), o.rounds, maxTransactions); err != nil {
+				return fmt.Errorf("remaining dispatch window before workload: %w", err)
 			}
 		}
 		started := time.Now()
@@ -1171,6 +1200,9 @@ func execute(o options) error {
 	}
 	if r.MeasurementStartedAt == nil && !o.reuseResultSlots {
 		r.Summary = summarize(r.Transactions, 0)
+		if dispatchPacer != nil {
+			preserveUnstartedDispatchPlan(&r, plannedDispatchCount)
+		}
 	}
 	if o.reportOfferFinal && o.senderMode == "rounds" && r.MeasurementStartedAt != nil {
 		timings := make([]offerFinalInput, len(r.Transactions))

@@ -149,7 +149,14 @@ jobs:
               'TestSubmitDispatchPacerRejectsElapsedDeadlineBeforeNotification',
               'TestSubmitDispatchPacerSamplesAfterDelayedDeadlineRead',
               'TestSubmitDispatchPacerRejectsCancellationDuringDeadlineRead',
+              'TestSubmitDispatchPacerDiscardsCanceledTimerAndReusesFreshTick',
+              'TestSubmitDispatchPacerDiscardsConsumedTickOnFinalCancellation',
+              'TestSubmitDispatchPacerDoesNotReuseTickAfterCancelAndElapsedTimerDeadline',
               'TestDispatchPlanUsesAllRoundPermits',
+              'TestRemainingDispatchPlanRejectsMissingCanceledAndShortWindows',
+              'TestRemainingDispatchPlanChecksTimeAfterDeadlineRead',
+              'TestRemainingDispatchPlanChecksCancellationAfterDeadlineRead',
+              'TestRemainingDispatchPlanChecksTimeAfterErrorRead',
           }
           parent = 'TestDispatchPlanUsesAllRoundPermits'
           expected.update(parent + '/' + name for name in (
@@ -270,7 +277,7 @@ jobs:
             events="$RUNNER_TEMP/paced-offer-waiter-$mode.jsonl"
             test_status=0
             GODEBUG="asynctimerchan=$mode" go test -p 1 ./cmd/ynx-consensus-perf-client \
-              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved|TestPacedDispatchReusesPermitClockAcrossRounds)$' \
+              -run '^(TestPacedOfferWaiter(ReusesTimerAndDoesNotWakeEarly|CancellationRetiresTimer|ContextCheckOrder)|TestPacedSubmissionProceedsWhileConfirmationIsBlocked|TestPacedDeadlineDoesNotSubmitUnOfferedWork|TestPacedUnknownSubmissionIsNotObservedOrRetried|TestPacedWorkerQueuedOffersDrainAfterBlockedSubmit|TestPacedObservationQueueCapacityAndDrain|TestOfferFinalReportRejectsNonRoundsMode|TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate|TestDispatchUnstartedSummaryPreservesPlanAndOriginalError|TestPacedDispatchCancellationPreservesUnsubmitted|TestPacedDispatchUnknownNotRetriedOrObserved|TestPacedDispatchReusesPermitClockAcrossRounds)$' \
               -count=1 -timeout=20s -json > "$events" || test_status=$?
             display_status=0
             cat "$events" || display_status=$?
@@ -292,6 +299,7 @@ jobs:
               'TestPacedObservationQueueCapacityAndDrain',
               'TestOfferFinalReportRejectsNonRoundsMode',
               'TestDispatchRateRequiresPacedRoundsAndBoundedFiniteRate',
+              'TestDispatchUnstartedSummaryPreservesPlanAndOriginalError',
               'TestPacedDispatchCancellationPreservesUnsubmitted',
               'TestPacedDispatchUnknownNotRetriedOrObserved',
               'TestPacedDispatchReusesPermitClockAcrossRounds',
