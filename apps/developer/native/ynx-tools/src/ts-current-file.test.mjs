@@ -596,6 +596,12 @@ test('lost TypeScript receipt uses the backend witness before retiring the origi
  f.emit('end',{execution:{task:original.task}});server.fireTaskExitedEvent({taskId:71},serverTask);f.emit('end',{execution:{task:original.task}});releaseQuery();
  f.document.save=async()=>false;await waitUntil(async()=>{try{return await f.runner.start()===false;}catch{return false;}});assert.ok(queries>=2);await fs.access(original.task.execution.args[3]);
 }));
+test('a lost compile receipt exposes the original request ID without retrying', () => lifecycle(async f => {
+ const messages=[],lost=Error('original receipt lost');let task,dispatches=0;f.api.window.showWarningMessage=value=>{messages.push(value);};
+ f.api.tasks.executeTask=async value=>{dispatches++;task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);
+ assert.equal(dispatches,1);assert.match(messages.join('\n'),new RegExp(task.definition.ynxTsRequest));assert.match(messages.join('\n'),/inspect/i);
+ await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);
+}));
 test('a missing backend witness never retires a receiptless TypeScript task', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),{createTsTaskWitness}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),restarted=createTsTaskWitness({YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root}),lost=Error('original receipt lost');let task;
  f.api.commands={async executeCommand(_name,request){return restarted.query(request);}};f.api.tasks.executeTask=async value=>{task=value;throw lost;};await assert.rejects(f.runner.start(),error=>error===lost);f.emit('end',{execution:{task}});

@@ -12,6 +12,39 @@ const {createTsOperationJournal}=require('./ts-operation-journal.cjs');
 const {createTsOperationRecovery}=require('./ts-operation-recovery.cjs');
 const skip=process.platform==='win32'?'Windows requires the protected host storage owner.':false;
 
+test('an exact live backend witness is shown without presenting it as durable recovery',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='',calls=0;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{async executeCommand(name,id){calls++;assert.equal(name,'ynx.internal.tsTaskWitness');assert.equal(id,request);return {request:id,status:'running',taskId:12};}},window:{showInformationMessage(value){message=value;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
+ assert.equal((await recovery.inspect(request)).state,'no_record');assert.equal(calls,1);assert.match(message,/running/i);assert.match(message,/not.*durable/i);assert.match(message,new RegExp(request));recovery.dispose();
+});
+test('foreign, unknown, malformed or unavailable live witnesses remain unknown',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='',response;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{async executeCommand(){if(response instanceof Error)throw response;return response;}},window:{showInformationMessage(value){message=value;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});
+ for(response of [{request:randomUUID(),status:'running',taskId:1},{request,status:'unknown'},{request,status:'ended',taskId:-1},new Error('backend unavailable')]){await recovery.inspect(request);assert.match(message,/does not establish/i);}
+ response={request,status:'ended',taskId:5};await recovery.inspect(request);assert.match(message,/ended/i);assert.match(message,/not.*durable/i);assert.match(message,/output remain unconfirmed/i);recovery.dispose();
+});
+test('project change during live witness lookup never displays the old project',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let change,release,entered,shown=0;
+ const ready=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve),api={workspace:{isTrusted:true,workspaceFolders:[folder],onDidChangeWorkspaceFolders(fn){change=fn;return{dispose(){}};}},commands:{async executeCommand(){entered();await gate;return{request,status:'running',taskId:1};}},window:{showInformationMessage(){shown++;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})}),pending=recovery.inspect(request);await ready;api.workspace.workspaceFolders=[{uri:{scheme:'file',fsPath:'/other'}}];change();await assert.rejects(pending,/original trusted local project/i);release();assert.equal(shown,0);recovery.dispose();
+});
+test('recovery reads the actual backend witness and treats a restarted backend as unknown',async()=>{
+ const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};
+ const {createTsTaskWitness}=require('../../../runtime/ynx-workbench/lib/ts-task-witness'),{pathToFileURL}=require('node:url');let witness=createTsTaskWitness(env),message='';
+ const config=witness.admit({type:'ynx-typescript',_source:'YNX',_scope:pathToFileURL(root).toString(),ynxTsRequest:request}),task={id:17,options:{config}},server={taskManager:{get:id=>id===17?task:undefined}};witness.observe({taskId:17},task,false,server);
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{async executeCommand(_name,id){return witness.query(id);}},window:{showInformationMessage(value){message=value;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})});await recovery.inspect(request);assert.match(message,/running/i);assert.match(message,/not.*durable/i);
+ witness=createTsTaskWitness(env);await recovery.inspect(request);assert.match(message,/does not establish/i);recovery.dispose();
+});
+test('a stalled backend witness leaves the operation unknown without blocking inspection',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const root='/project',projectId=randomUUID(),request=randomUUID(),env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROFILE:'/profile',THEIA_CONFIG_DIR:'/profile',YNX_LOCAL_PROJECT_ID:projectId},folder={uri:{scheme:'file',fsPath:root}};let message='',queried=false;
+ const api={workspace:{isTrusted:true,workspaceFolders:[folder]},commands:{executeCommand(){queried=true;return new Promise(()=>{});}},window:{showInformationMessage(value){message=value;}}};
+ const recovery=createTsOperationRecovery(api,env,{platform:'darwin',journalFactory:()=>({readRequest:()=>({state:'no_record'})})}),pending=recovery.inspect(request);await new Promise(resolve=>setImmediate(resolve));assert.equal(queried,true);t.mock.timers.tick(2000);
+ assert.equal((await pending).state,'no_record');assert.match(message,/does not establish/i);recovery.dispose();
+});
+
 test('the command reads the exact original operation without changing its records or output',{skip},async()=>{
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'ynx-ts-inspect-'))),workspace=path.join(base,'workspace'),profile=path.join(base,'profile'),projectId=randomUUID();
  try {

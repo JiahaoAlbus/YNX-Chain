@@ -46,13 +46,28 @@ function createTsOperationRecovery(api, env = process.env, options = {}) {
         if (!['ENOENT','EACCES'].includes(error.code) || typeof journal.inspectUnavailableRequest !== 'function') throw error;
         result = journal.inspectUnavailableRequest(request);
       }
+      let liveWitness;
+      if (result.state === 'no_record' && typeof api.commands?.executeCommand === 'function') {
+        let timer;
+        try {
+          const query = Promise.resolve().then(() => api.commands.executeCommand('ynx.internal.tsTaskWitness', request)).catch(() => undefined);
+          liveWitness = await Promise.race([query, new Promise(resolve => { timer = setTimeout(resolve, 2000); }), projectChange.then(() => { current(); })]);
+        } finally { clearTimeout(timer); }
+        current();
+      }
       const output = result.outputState === 'unknown' && typeof result.outputError === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(result.outputError)
         ? `${result.outputState} (${result.outputError})` : result.outputState || 'unknown';
       let message;
       if (result.state === 'exited' && result.intent?.request === request) message = t('Original TypeScript process exited ({0}). Output identity: {1}. No output was removed.', result.end.signal || result.end.code, output);
       else if (result.state === 'unknown' && result.intent?.request === request) message = t('Original TypeScript operation is unresolved. Output identity: {0}. Existing data was retained.', output);
       else if (result.state === 'unknown') message = t('A retained TypeScript record cannot be attributed to this operation ID. The requested outcome remains unknown and existing data was retained.');
-      else if (result.state === 'no_record') message = t('No matching durable record was found. This does not establish whether the original operation started.');
+      else if (result.state === 'no_record') {
+        if (liveWitness?.request === request && liveWitness.status === 'running' && Number.isSafeInteger(liveWitness.taskId) && liveWitness.taskId >= 0)
+          message = t('The current backend reports that this original task is running (task {0}). This is not a durable recovery record; its outcome remains unconfirmed.', liveWitness.taskId);
+        else if (liveWitness?.request === request && liveWitness.status === 'ended' && Number.isSafeInteger(liveWitness.taskId) && liveWitness.taskId >= 0)
+          message = t('The current backend reports that this original task ended (task {0}). This is not a durable recovery record; exit details and output remain unconfirmed.', liveWitness.taskId);
+        else message = t('No matching durable record was found. This does not establish whether the original operation started.');
+      }
       else throw Error(t('The original TypeScript recovery result is invalid. Existing data was retained.'));
       if (result.state === 'exited' && result.end?.liveOutputOmitted === true) message += t(' Some live compiler output was omitted because the client stopped reading.');
       const logStatus = result.state === 'exited' && result.intent?.request === request ? result.end?.log?.status : undefined;

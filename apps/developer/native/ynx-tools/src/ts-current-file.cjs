@@ -314,7 +314,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // An RPC rejection does not establish that the original task did not
         // start. Keep its output and token until that exact task ends.
         job.awaitingExecution = false; job.earlyEvents = [];
-        if (!job.taskEnded) { job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; reconcileOriginal(job); }
+        if (!job.taskEnded) {
+          job.startError = error; job.unresolvedPhase = 'compile'; unresolved = job; reconcileOriginal(job);
+          try { Promise.resolve(api.window.showWarningMessage?.(`The original TypeScript task is unconfirmed. Operation ID: ${job.token}. Use Inspect Original TypeScript Operation to check it before retrying.`)).catch(() => {}); } catch {}
+        }
         throw error;
       }
       if (generation !== epoch || disposed) terminate(job);
