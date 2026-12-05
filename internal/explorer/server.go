@@ -327,7 +327,7 @@ func (s *Server) handleLatestBlocks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 	block, err := s.service.Block(r.Context(), r.PathValue("height"))
 	if err != nil {
-		writePublicError(w, http.StatusNotFound, "block_not_found", "That block was not found in the canonical index.")
+		writeIndexerDetailError(w, err, "block_not_found", "That block was not found in the canonical index.")
 		return
 	}
 	writeJSON(w, http.StatusOK, block)
@@ -348,7 +348,7 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTransaction(w http.ResponseWriter, r *http.Request) {
 	tx, err := s.service.TransactionDetail(r.Context(), r.PathValue("hash"))
 	if err != nil {
-		writePublicError(w, http.StatusNotFound, "transaction_not_found", "That transaction was not found in the canonical index.")
+		writeIndexerDetailError(w, err, "transaction_not_found", "That transaction was not found in the canonical index.")
 		return
 	}
 	writeJSON(w, http.StatusOK, tx)
@@ -437,7 +437,7 @@ func (s *Server) handleResourceAnalytics(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleFee(w http.ResponseWriter, r *http.Request) {
 	tx, err := s.service.Transaction(r.Context(), r.PathValue("hash"))
 	if err != nil {
-		writePublicError(w, http.StatusNotFound, "transaction_not_found", "Fee data is unavailable because the transaction was not found.")
+		writeIndexerDetailError(w, err, "transaction_not_found", "Fee data is unavailable because the transaction was not found.")
 		return
 	}
 	writeJSON(w, http.StatusOK, FeeDetailFromTx(tx))

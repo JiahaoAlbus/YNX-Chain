@@ -275,7 +275,7 @@ func (s *Service) BlocksPage(ctx context.Context, limit int, cursor string) (Blo
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
-	if err := s.indexerClient.getIndexerPageJSON(ctx, "/blocks/latest?"+query.Encode(), &out); err != nil {
+	if err := s.indexerClient.getIndexerJSON(ctx, "/blocks/latest?"+query.Encode(), &out); err != nil {
 		var pageErr *indexerPageError
 		if errors.As(err, &pageErr) && ((pageErr.status == http.StatusBadRequest && pageErr.code == "invalid_cursor") ||
 			(pageErr.status == http.StatusServiceUnavailable && (pageErr.code == "store_unavailable" || pageErr.code == "capacity_exhausted")) ||
@@ -289,7 +289,7 @@ func (s *Service) BlocksPage(ctx context.Context, limit int, cursor string) (Blo
 
 func (s *Service) Block(ctx context.Context, height string) (chain.Block, error) {
 	var block chain.Block
-	if err := s.indexerClient.getJSON(ctx, "/blocks/"+url.PathEscape(height), &block); err != nil {
+	if err := s.indexerClient.getIndexerJSON(ctx, "/blocks/"+url.PathEscape(height), &block); err != nil {
 		return chain.Block{}, err
 	}
 	return block, nil
@@ -315,7 +315,7 @@ func (s *Service) TransactionsPage(ctx context.Context, limit int, cursor string
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
-	if err := s.indexerClient.getIndexerPageJSON(ctx, "/txs?"+query.Encode(), &out); err != nil {
+	if err := s.indexerClient.getIndexerJSON(ctx, "/txs?"+query.Encode(), &out); err != nil {
 		return TransactionPage{}, err
 	}
 	return out, nil
@@ -323,7 +323,7 @@ func (s *Service) TransactionsPage(ctx context.Context, limit int, cursor string
 
 func (s *Service) Transaction(ctx context.Context, hash string) (chain.Transaction, error) {
 	var tx chain.Transaction
-	if err := s.indexerClient.getJSON(ctx, "/txs/"+url.PathEscape(hash), &tx); err != nil {
+	if err := s.indexerClient.getIndexerJSON(ctx, "/txs/"+url.PathEscape(hash), &tx); err != nil {
 		return chain.Transaction{}, err
 	}
 	return tx, nil
@@ -653,7 +653,7 @@ func (s *Service) AccountActivity(ctx context.Context, address string, limit int
 		query.Set("cursor", cursor)
 	}
 	var activity AccountActivity
-	if err := s.indexerClient.getIndexerPageJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
+	if err := s.indexerClient.getIndexerJSON(ctx, "/accounts/"+url.PathEscape(address)+"/activity?"+query.Encode(), &activity); err != nil {
 		return AccountActivity{}, err
 	}
 	// These fields are Explorer's projection of this page, never upstream

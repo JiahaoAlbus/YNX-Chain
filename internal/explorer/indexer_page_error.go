@@ -92,13 +92,20 @@ func readIndexerPageError(resp *http.Response) *indexerPageError {
 	}
 	return &indexerPageError{status: resp.StatusCode, code: code, retryAfter: retry}
 }
-func (c *client) getIndexerPageJSON(ctx context.Context, path string, out any) error {
+
+type indexerStatusError struct {
+	status int
+}
+
+func (e *indexerStatusError) Error() string { return fmt.Sprintf("indexer returned %d", e.status) }
+
+func (c *client) getIndexerJSON(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return err
 	}
 	// The configured Indexer is the selected source for this observation.
-	// A redirect must not transfer the cursor or source claim to another host.
+	// A redirect must not transfer the read or source claim to another host.
 	httpClient := *c.httpClient
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := httpClient.Do(req)
@@ -110,7 +117,7 @@ func (c *client) getIndexerPageJSON(ctx context.Context, path string, out any) e
 		if e := readIndexerPageError(resp); e != nil {
 			return e
 		}
-		return fmt.Errorf("indexer page returned %d", resp.StatusCode)
+		return &indexerStatusError{status: resp.StatusCode}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
@@ -128,4 +135,18 @@ func writeIndexerPageError(w http.ResponseWriter, err error) bool {
 	}
 	writePublicError(w, e.status, e.code, message)
 	return true
+}
+
+func writeIndexerDetailError(w http.ResponseWriter, err error, notFoundCode, notFoundMessage string) {
+	var status *indexerStatusError
+	if errors.As(err, &status) && status.status == http.StatusNotFound {
+		writePublicError(w, http.StatusNotFound, notFoundCode, notFoundMessage)
+		return
+	}
+	var retry *indexerPageError
+	if errors.As(err, &retry) && (retry.status == http.StatusServiceUnavailable || retry.status == http.StatusTooManyRequests) {
+		writeIndexerPageError(w, retry)
+		return
+	}
+	writePublicError(w, http.StatusBadGateway, "indexer_unavailable", "The canonical index is temporarily unavailable.")
 }
