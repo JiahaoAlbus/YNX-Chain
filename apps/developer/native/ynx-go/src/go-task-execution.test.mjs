@@ -217,6 +217,25 @@ test('Go build refuses an unsaved source editor with alternate project path casi
   await assert.rejects(f.workflow.build(),/Go source.*path|Save the Go sources/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);assert.equal(await readFile(source,'utf8'),'package main\n// original\n');
  }finally{await f.close();}
 });
+for(const name of ['go.mod','go.sum'])test(`Go build refuses an unsaved ${name} editor using alternate project casing`,async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,manifest=join(root,'go.mod'),file=join(root,name),alternate=join(root.toLowerCase(),name);
+  await writeFile(manifest,'module example.test/original\n\ngo 1.25\n');if(name==='go.sum')await writeFile(file,'original checksum\n');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};f.api.workspace.textDocuments=[f.document,document];
+  await assert.rejects(f.workflow.build(),/Go (?:project|module).*path|Save the Go sources/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);
+  assert.equal(await readFile(file,'utf8'),name==='go.mod'?'module example.test/original\n\ngo 1.25\n':'original checksum\n');
+ }finally{await f.close();}
+});
+test('a module editor opened through an alternate path during build prevents Go launch',async t=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,file=join(root,'go.mod'),alternate=join(root.toLowerCase(),'go.mod');await writeFile(file,'module example.test/original\n\ngo 1.25\n');
+  try{await readFile(alternate);}catch(error){if(error.code==='ENOENT'){t.skip('case-sensitive filesystem');return;}throw error;}
+  let saves=0;const document={uri:{scheme:'file',fsPath:alternate},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;return true;}};
+  f.hooks.execute=async(task,execution,listeners)=>{const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);f.api.workspace.textDocuments.push(document);setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;};
+  await assert.rejects(f.workflow.run(),/Go module.*path/i);assert.equal(saves,0);assert.deepEqual(f.executions,['build']);assert.equal(await readFile(file,'utf8'),'module example.test/original\n\ngo 1.25\n');
+ }finally{await f.close();}
+});
 test('Go build refuses two source editors linked to the same file before saving either',async()=>{
  const f=await requestFixture();try{
   const root=f.environment.YNX_LOCAL_WORKSPACE,first=join(root,'first.go'),second=join(root,'second.go');await writeFile(first,'package main\n// original\n');await (await import('node:fs/promises')).link(first,second);
@@ -1347,6 +1366,13 @@ test('Go embedded-resource failures reach the command user in Chinese',async()=>
  const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
  for(const message of ['Go embedded resource changed. Review it and run again.','Go embedded resources are unavailable. Save the original resource files before running.','Go embedded resource discovery is unavailable.','Earlier Go embedded resource discovery is still pending. Wait before retrying.','Save new project files before running a package with embedded resources.','The Go embedded resource has multiple open editors. Review them before running.','Invalid Go embedded resource listing.']){
   const errors=[];const commands=await commandFixture({build:async()=>{throw Error(message);}},{showErrorMessage:value=>errors.push(value)},{t:value=>bundle[value]||value});
+  await commands.get('ynx.go.build')();assert.ok(bundle[message],message);assert.deepEqual(errors,[bundle[message]]);
+ }
+});
+test('Go source and module identity failures reach the command user in Chinese',async()=>{
+ const bundle=JSON.parse(await readFile(new URL('../l10n/bundle.l10n.zh-cn.json',import.meta.url),'utf8'));
+ for(const message of ['Go source uses an alternate project path. Reopen the original file before running.','Go module file uses an alternate project path. Reopen the original file before running.','Multiple Go source editors refer to the same file. Review them before running.']){
+  const errors=[],commands=await commandFixture({build:async()=>{throw Error(message);}},{showErrorMessage:value=>errors.push(value)},{t:value=>bundle[value]||value});
   await commands.get('ynx.go.build')();assert.ok(bundle[message],message);assert.deepEqual(errors,[bundle[message]]);
  }
 });

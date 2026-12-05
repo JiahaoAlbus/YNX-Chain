@@ -316,14 +316,17 @@ function createGoTasks(api,context,environment,t=text=>text) {
     const observedDocuments=[...(api.workspace.textDocuments||[])],sourceIdentities=new Map();
     for(const document of new Set([...observedDocuments,operation.document])) {
      const file=document?.uri?.fsPath;
-     if(document?.isClosed || document?.uri?.scheme!=='file' || typeof file!=='string' || !file.endsWith('.go') ||
+     if(document?.isClosed || document?.uri?.scheme!=='file' || typeof file!=='string')continue;
+     const source=file.endsWith('.go'),folded=file.normalize('NFC').toLowerCase();
+     const moduleAlias=operation.inputDescriptors && [...operation.inputDescriptors].some(input=>['go.mod','go.sum'].includes(path.basename(input)) && input!==file && input.normalize('NFC').toLowerCase()===folded);
+     if((!source && !moduleAlias) ||
         !containsPath(binding.root.normalize('NFC').toLowerCase(),file.normalize('NFC').toLowerCase()))continue;
      let parent,actual;
      try {parent=await fs.realpath(path.dirname(file));actual=await fs.realpath(file);}
      catch(error){if(error.code!=='ENOENT')throw error;}
      if(parent && containsPath(binding.root,parent) && (parent!==path.dirname(file) || actual && actual!==file))
-      throw Error(t('Go source uses an alternate project path. Reopen the original file before running.'));
-     if(actual && containsPath(binding.root,actual)) {
+      throw Error(t(source?'Go source uses an alternate project path. Reopen the original file before running.':'Go module file uses an alternate project path. Reopen the original file before running.'));
+     if(source && actual && containsPath(binding.root,actual)) {
       let stat;try{stat=await fs.lstat(file,{bigint:true});}catch(error){if(error.code!=='ENOENT')throw error;}
       if(stat?.isFile()) {
        const identity=`${stat.dev}:${stat.ino}`,previous=sourceIdentities.get(identity);
