@@ -176,10 +176,10 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
 async function requestFixture(selectedToolchain, actualAdmission=false, translate) {
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
- const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};return handle;}};
+ const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){const output=/\/program-[a-f0-9-]+$/.test(args[0]);if(output)await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);if(output){const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};}else if(hooks.afterSourceClose){const close=handle.close.bind(handle);handle.close=async()=>{await close();await hooks.afterSourceClose?.(args[0]);};}return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-embed-inputs.cjs'?(actualAdmission?require(name):{...require(name),listGoEmbedInputs:async(...args)=>hooks.embedInputs?hooks.embedInputs(...args):[]}):name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
  const file=join(root,'hello.go');await writeFile(file,'package main; func main() {}');
- const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
+ const document={uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,getText(){return require('node:fs').readFileSync(this.uri.fsPath,'utf8');},save:async()=>true},folder={uri:{scheme:'file',fsPath:root}},listeners=new Set(),startListeners=new Set(),editorListeners=new Set(),workspaceListeners=new Set();
  let saved,picks=0,notices=0,workflow,provider;
  const executions=[],submitted=[];
  class Task {constructor(definition,scope,name,source,execution,matchers){Object.assign(this,{definition,scope,name,source,execution,matchers});}}
@@ -197,6 +197,10 @@ async function requestFixture(selectedToolchain, actualAdmission=false, translat
    if(task.definition.stage==='build' && hooks.buildExit===0){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);}
    setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:task.definition.stage==='build'?hooks.buildExit:task.definition.stage==='test'?(hooks.testExit??0):0});});return execution;
   }} };
+ // Plain fixture documents emulate the TextDocument.getText API. Tests that
+ // model an unsaved buffer supply their own captured text explicitly.
+ let fixtureDocuments=api.workspace.textDocuments;
+ Object.defineProperty(api.workspace,'textDocuments',{configurable:true,get(){for(const item of fixtureDocuments||[])if(item && !item.getText && item.uri?.scheme==='file')item.getText=function(){return require('node:fs').readFileSync(this.uri.fsPath,'utf8');};return fixtureDocuments;},set(value){fixtureDocuments=value;}});
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  if(actualAdmission)Object.assign(environment,{YNX_IDE_GO_ROOT:toolchain.root,YNX_IDE_GO_ENTRY:toolchain.executable,YNX_IDE_GO_VERSION:toolchain.version,YNX_IDE_GO_SHA:toolchain.binarySha256});
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment,translate);open();
@@ -212,6 +216,58 @@ test('Go project commands preserve unknown restoration when the execution snapsh
  }finally{await f.close();}
 });
 
+test('a saved Go editor does not test externally replaced source as its own',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
+ const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
+ try{
+  const intended='package main\nfunc Value() int { return 1 }\nfunc main() {}\n',replacement='package main\nfunc Value() int { return 2 }\nfunc main() {}\n';
+  await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'value_test.go'),'package main\nimport "testing"\nfunc TestValue(t *testing.T){if Value()!=2 {t.Fatal("not replacement")}}\n');
+  f.document.getText=()=>intended;f.document.save=async()=>{await writeFile(f.document.uri.fsPath,intended);await writeFile(f.document.uri.fsPath,replacement);return true;};f.api.workspace.textDocuments=[f.document];
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  await assert.rejects(f.workflow.test(),/disk.*editor|editor.*disk/i);assert.deepEqual(f.executions,[]);assert.equal(output,'');assert.equal(await readFile(f.document.uri.fsPath,'utf8'),replacement);
+ }finally{await f.close();}
+});
+for(const bom of [false,true])test(`saved Go source with CRLF ${bom?'and BOM':'without BOM'} can run`,async()=>{
+ const f=await requestFixture();try{
+  const text='package main\r\nfunc main() { println("你好") }\r\n';f.document.getText=()=>text;f.document.save=async()=>{await writeFile(f.document.uri.fsPath,(bom?'\ufeff':'')+text);return true;};f.api.workspace.textDocuments=[f.document];
+  assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);
+ }finally{await f.close();}
+});
+test('Go source changed while its verification handle closes is not dispatched',async()=>{
+ const f=await requestFixture();try{
+  let text='package main; func main() {}';f.document.getText=()=>text;f.api.workspace.textDocuments=[f.document];
+  f.hooks.afterSourceClose=async file=>{if(file===f.document.uri.fsPath){text='package main; func main() { println(1) }';f.document.version++;}};
+  await assert.rejects(f.workflow.test(),/disk.*editor/i);assert.deepEqual(f.executions,[]);
+ }finally{await f.close();}
+});
+test('Go source replaced while its verification handle closes is not adopted as the saved input',async()=>{
+ const f=await requestFixture();try{
+  const intended='package main; func main() {}',replacement='package main; func main() { println(1) }';let changed=false;
+  f.document.getText=()=>intended;f.document.save=async()=>{await writeFile(f.document.uri.fsPath,intended);return true;};f.api.workspace.textDocuments=[f.document];
+  f.hooks.afterSourceClose=async file=>{if(!changed&&file===f.document.uri.fsPath){changed=true;await writeFile(file,replacement);}};
+  await assert.rejects(f.workflow.test(),/disk.*editor/i);assert.equal(changed,true);assert.deepEqual(f.executions,[]);assert.equal(await readFile(f.document.uri.fsPath,'utf8'),replacement);
+ }finally{await f.close();}
+});
+test('unavailable saved Go editor content cannot authorize a task',async()=>{
+ const f=await requestFixture();try{f.document.getText=()=>undefined;f.api.workspace.textDocuments=[f.document];await assert.rejects(f.workflow.test(),/disk.*editor/i);assert.deepEqual(f.executions,[]);}finally{await f.close();}
+});
+test('a real Theia Go document rejects different saved bytes before task dispatch',async()=>{
+ const f=await requestFixture();try{
+  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{DocumentDataExt}=runtime('@theia/plugin-ext/lib/plugin/document-data'),{URI}=runtime('@theia/core/shared/vscode-uri');
+  const intended='package main; func main() {}',replacement='package main; func main() { println(1) }';
+  const proxy={$trySaveDocument:async()=>{await writeFile(f.document.uri.fsPath,replacement);return true;}};
+  const document=new DocumentDataExt(proxy,URI.file(f.document.uri.fsPath),[intended],'\n','go',1,false,'utf8').document;
+  f.api.workspace.textDocuments=[document];f.switchEditor(document);
+  await assert.rejects(f.workflow.test(),/disk.*editor/i);assert.deepEqual(f.executions,[]);assert.equal(await readFile(f.document.uri.fsPath,'utf8'),replacement);
+ }finally{await f.close();}
+});
+test('a saved Go module with different disk content does not authorize a task',async()=>{
+ const f=await moduleSaveFixture();try{
+  const original='module example.test/editor\ngo 1.25\n',replacement='module example.test/other\ngo 1.25\n';
+  f.descriptor.getText=()=>original;f.descriptor.save=async()=>{await writeFile(f.descriptor.uri.fsPath,replacement);f.descriptor.isDirty=false;return true;};
+  await assert.rejects(f.workflow.test(),/disk.*editor/i);assert.deepEqual(f.executions,[]);assert.equal(await readFile(f.descriptor.uri.fsPath,'utf8'),replacement);
+ }finally{await f.close();}
+});
 test('Go Project Test uses the actual offline compiler and reports a real test failure',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),actualAdmission=process.env.YNX_TEST_REAL_GO_VERIFY==='1';
  const toolchain=actualAdmission?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root):{root,executable:join(root,'bin','go'),version:'real fixture'},f=await requestFixture(toolchain,actualAdmission);let output='';
@@ -1232,7 +1288,7 @@ test('first Go run proceeds while its informational notification stays open or r
    class ProcessExecution {constructor(command,args,options){Object.assign(this,{command,args,options});}}
    const api={
     workspace:{isTrusted:true,workspaceFolders:[folder],textDocuments:[],getConfiguration:()=>({inspect:()=>({workspaceFolderValue:saved}),update:async(key,value)=>{saved=value;}})},
-    window:{activeTextEditor:{document:{uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,save:async()=>true}},showQuickPick:async items=>items[0],showInformationMessage:()=>{notices++;return notification();}},
+    window:{activeTextEditor:{document:{uri:{scheme:'file',fsPath:file},version:1,isDirty:false,isClosed:false,getText:()=>require('node:fs').readFileSync(file,'utf8'),save:async()=>true}},showQuickPick:async items=>items[0],showInformationMessage:()=>{notices++;return notification();}},
     CancellationTokenSource:class {token={};cancel(){}dispose(){}},ConfigurationTarget:{WorkspaceFolder:3},
     commands:{executeCommand:async id=>{assert.equal(id,'ynx.workbench.awaitTaskRestoration');return 1;}},
     tasks:{taskExecutions:[],registerTaskProvider:()=>({dispose(){}}),onDidEndTaskProcess:fn=>{listeners.add(fn);return{dispose:()=>listeners.delete(fn)};},onDidEndTask:()=>({dispose(){}}),executeTask:async task=>{launches++;const execution={task,terminate(){}};setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:1});});return execution;}},

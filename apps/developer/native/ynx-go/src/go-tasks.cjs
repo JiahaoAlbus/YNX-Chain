@@ -290,6 +290,34 @@ function createGoTasks(api,context,environment,t=text=>text) {
    return ['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key])).join(':');
   } catch(error){if(error.code==='ENOENT' && allowMissing)return 'absent';throw Error(t('Save the Go sources before running.'),{cause:error});}
  }
+ async function verifySavedText(document,file,operation) {
+  const name=path.basename(file);
+  if(!file.endsWith('.go') && name!=='go.mod' && name!=='go.sum')return;
+  let handle,failure,verified,validationFailed=false;
+  try {
+   if(typeof document.getText!=='function')throw Error('Editor content is unavailable.');
+   const text=document.getText(),version=document.version;
+   if(typeof text!=='string')throw Error('Editor content is unavailable.');
+   const expected=Buffer.from(text,'utf8');if(expected.toString('utf8')!==text)throw Error('Editor content is not valid UTF-8.');
+   const flags=require('node:fs').constants;
+   handle=await fs.open(file,flags.O_RDONLY|flags.O_NOFOLLOW|flags.O_NONBLOCK);
+   const before=await handle.stat({bigint:true});
+   if(!before.isFile() || (before.size!==BigInt(expected.length) && before.size!==BigInt(expected.length+3)))throw Error('File size changed.');
+   const actual=Buffer.alloc(Number(before.size));
+   for(let offset=0;offset<actual.length;){const {bytesRead}=await handle.read(actual,offset,actual.length-offset,offset);if(!bytesRead)throw Error('File was truncated.');offset+=bytesRead;}
+   const after=await handle.stat({bigint:true}),current=await fs.lstat(file,{bigint:true});
+   if(['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].some(key=>before[key]!==after[key] || before[key]!==current[key]))throw Error('File changed during verification.');
+   const bom=actual.length===expected.length+3 && actual[0]===0xef && actual[1]===0xbb && actual[2]===0xbf;
+   if(!(bom?actual.subarray(3).equals(expected):actual.equals(expected)))throw Error('Editor and file differ.');
+   try{operation.assertCurrent();}catch(error){validationFailed=true;throw error;}
+   if(document.isClosed || document.isDirty || document.version!==version || document.uri?.scheme!=='file' || document.uri.fsPath!==file || document.getText()!==text)throw Error('Editor changed during verification.');
+   verified={version,text,identity:['dev','ino','uid','mode','size','mtimeNs','ctimeNs'].map(key=>String(before[key])).join(':')};
+  } catch(cause) {
+   failure=operation.cancelController.signal.aborted?operation.cancelController.signal.reason:validationFailed?cause:Error(t('The Go disk source does not match the editor. Save the Go sources and run again.'),{cause});
+  } finally {if(handle)try{await handle.close();}catch(error){if(failure)throw new AggregateError([failure,error],'Go source verification and file cleanup failed.',{cause:failure});throw error;}}
+  if(failure)throw failure;
+  return verified;
+ }
  async function tasks(binding,config,runId=randomUUID(),prepare=true,needsOutput=true,localExecution=false) {
   const toolchain=await verifyToolchain(config.toolchain,environment),cwd=await targetDirectory(binding,config.target);
   const dirs=await cacheDirectories(binding,prepare);
@@ -427,10 +455,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
     catch(error){if(operation.cancelled)return {cancelled:true};throw error;}
     if(operation.cancelled)return {cancelled:true};await operation.verify();
     if(saved!==true || document.isClosed || document.isDirty || document.uri.scheme!=='file' || document.uri.fsPath!==savingPath)throw Error(t('Save the Go sources before running.'));
-    operation.savedSources.push({document,path:savingPath,version:document.version});
+    const verified=await verifySavedText(document,savingPath,operation);
+    operation.assertCurrent();
+    if(document.isClosed || document.isDirty || document.version!==verified.version || document.uri?.scheme!=='file' || document.uri.fsPath!==savingPath || document.getText()!==verified.text)throw Error(t('The Go disk source does not match the editor. Save the Go sources and run again.'));
+    const verifiedIdentity=await descriptorIdentity(savingPath);
+    operation.assertCurrent();
+    if(verifiedIdentity!==verified.identity || document.isClosed || document.isDirty || document.version!==verified.version || document.uri?.scheme!=='file' || document.uri.fsPath!==savingPath || document.getText()!==verified.text)throw Error(t('The Go disk source does not match the editor. Save the Go sources and run again.'));
+    operation.savedSources.push({document,path:savingPath,version:verified.version});
     // Capture after save so the editor's legitimate atomic replacement is
     // accepted, then reject any later disk or editor change before dispatch.
-    operation.descriptorProofs.set(savingPath,await descriptorIdentity(savingPath));
+    operation.descriptorProofs.set(savingPath,verifiedIdentity);
    }
    // Resolve actual embedded files only after saving the Go sources that name
    // them. Do not save unrelated project documents or guess glob semantics.
