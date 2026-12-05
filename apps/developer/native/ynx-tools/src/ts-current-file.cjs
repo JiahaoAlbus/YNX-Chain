@@ -238,7 +238,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         // Fence compilation inputs; unrelated project notes may still be edited.
         if (candidate === document || isInput(candidatePath))
           savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
-        if (candidate === document) verifiedSource = await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate);
+        if (candidate === document) verifiedSource = await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate, { allowUtf16: true });
       }
       savedInputsReady = true;
       trackingOpens = true;

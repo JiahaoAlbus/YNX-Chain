@@ -15,12 +15,13 @@ async function fileVersion(file) {
     return [link, target].map(value => ['dev', 'ino', 'uid', 'mode', 'size', 'mtimeNs', 'ctimeNs'].map(key => String(value[key])).join(':')).join('|');
   } catch (cause) { throw Error('The JavaScript file changed or is unavailable. Save and run it again.', { cause }); }
 }
-async function verifySavedEditorContent(file, document, validate) {
+async function verifySavedEditorContent(file, document, validate, { allowUtf16 = false } = {}) {
   if (typeof document.getText !== 'function') throw Error('The saved editor content is unavailable. Review the file before running.');
   const text = document.getText();
   if (typeof text !== 'string') throw Error('The saved editor content is unavailable. Review the file before running.');
   const expected = Buffer.from(text, 'utf8');
   if (expected.toString('utf8') !== text) throw Error('The disk file does not match the editor content. Save and run it again.');
+  const utf16 = allowUtf16 ? Buffer.from(text, 'utf16le') : undefined;
   let handle, verifiedIdentity, failed = false, failure, validationFailed = false;
   const check = () => { try { validate(); } catch (error) { validationFailed = true; throw error; } };
   try {
@@ -28,7 +29,7 @@ async function verifySavedEditorContent(file, document, validate) {
     handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
     check();
     const before = await handle.stat({ bigint: true });
-    if (!before.isFile() || (before.size !== BigInt(expected.length) && before.size !== BigInt(expected.length + 3))) throw Error('Content size changed.');
+    if (!before.isFile() || (before.size !== BigInt(expected.length) && before.size !== BigInt(expected.length + 3) && (!utf16 || before.size !== BigInt(utf16.length + 2)))) throw Error('Content size changed.');
     const actual = Buffer.alloc(Number(before.size));
     for (let offset = 0; offset < actual.length;) {
       const { bytesRead } = await handle.read(actual, offset, actual.length - offset, offset);
@@ -38,7 +39,9 @@ async function verifySavedEditorContent(file, document, validate) {
     const after = await handle.stat({ bigint: true });
     if (['dev', 'ino', 'mode', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== after[key])) throw Error('Content changed while reading.');
     const bom = actual.length === expected.length + 3 && actual[0] === 0xef && actual[1] === 0xbb && actual[2] === 0xbf;
-    if (!(bom ? actual.subarray(3).equals(expected) : actual.equals(expected))) throw Error('Content differs.');
+    const little = utf16 && actual.length === utf16.length + 2 && actual[0] === 0xff && actual[1] === 0xfe && actual.subarray(2).equals(utf16);
+    const big = utf16 && actual.length === utf16.length + 2 && actual[0] === 0xfe && actual[1] === 0xff && actual.subarray(2).equals(Buffer.from(utf16).swap16());
+    if (!(bom ? actual.subarray(3).equals(expected) : actual.equals(expected)) && !little && !big) throw Error('Content differs.');
     check();
     if (document.getText() !== text) throw Error('Editor content changed.');
     verifiedIdentity = after;

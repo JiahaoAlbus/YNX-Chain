@@ -393,6 +393,19 @@ test('external source change while debugger activates never starts compilation',
  if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
  assert.match(outcome,/source changed before compilation/i);assert.equal(f.calls.length,0);
 }));
+for(const encoding of ['utf16le','utf16be'])test(`saved ${encoding} TypeScript source reaches the real compiler`, () => lifecycle(async f => {
+ const text='console.log(42)';let bytes=Buffer.from(text,'utf16le');if(encoding==='utf16be')bytes=Buffer.from(bytes).swap16();
+ await fs.writeFile(f.document.uri.fsPath,Buffer.concat([Buffer.from(encoding==='utf16le'?[0xff,0xfe]:[0xfe,0xff]),bytes]));f.document.getText=()=>text;
+ let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);
+ await waitUntil(()=>outcome!==undefined || f.calls.length>0);if(!f.calls.length){await running;assert.fail(outcome);}
+ const task=f.calls[0],[root,file,output]=task.task.execution.args.slice(1);const emitted=compile(ts,root,file,output);
+ assert.equal(execFileSync(process.execPath,[emitted],{encoding:'utf8'}).trim(),'42');
+ f.emit('process',{execution:task,exitCode:1});await running;assert.match(outcome,/compilation failed/i);
+}));
+for(const bytes of [Buffer.from([0xff,0xfe,0x61]),Buffer.from([0xff,0xfe,0x62,0x00])])test('invalid or mismatched UTF-16 source never starts compilation', () => lifecycle(async f => {
+ await fs.writeFile(f.document.uri.fsPath,bytes);f.document.getText=()=> 'a';
+ await assert.rejects(f.runner.start(),/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
+}));
 test('editing a saved JSONC project configuration during compilation prevents stale launch', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),configPath=path.join(root,'tsconfig.base.jsonc');await fs.writeFile(configPath,'{}');await fs.writeFile(path.join(root,'tsconfig.json'),'{"extends":"./tsconfig.base.jsonc"}');
  const config={uri:{scheme:'file',fsPath:configPath},version:1,isDirty:false,save:async()=>true};f.api.workspace.textDocuments=[f.document,config];
