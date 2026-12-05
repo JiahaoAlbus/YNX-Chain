@@ -108,14 +108,15 @@ jobs:
           expected = {'TestOfferFinalUsesPerRowTotalsAndCompletePlan', 'TestOfferFinalRejectsMissingAndInvalidTiming', 'TestOfferFinalJSONPreservesIncompletePlan'}
           if any(event.get('Action') in ('fail', 'skip', 'build-fail') or event.get('Package', 'command-line-arguments') != 'command-line-arguments' for event in events):
               raise SystemExit('unexpected package or failed/skipped event')
+          lifecycle = [(i, event['Action']) for i, event in enumerate(events) if not event.get('Test') and event['Action'] in ('start', 'pass')]
+          if [action for _, action in lifecycle] != ['start', 'pass']:
+              raise SystemExit('invalid package lifecycle')
           for name in expected:
-              actions = [event['Action'] for event in events if event.get('Test') == name and event['Action'] in ('run', 'pass')]
-              if actions != ['run', 'pass']:
+              actions = [(i, event['Action']) for i, event in enumerate(events) if event.get('Test') == name and event['Action'] in ('run', 'pass')]
+              if [action for _, action in actions] != ['run', 'pass'] or not lifecycle[0][0] < actions[0][0] < actions[1][0] < lifecycle[1][0]:
                   raise SystemExit('missing or repeated test lifecycle: ' + name)
           if {event['Test'] for event in events if event.get('Test') and event['Action'] in ('run', 'pass')} != expected:
               raise SystemExit('unexpected test lifecycle')
-          if [event['Action'] for event in events if not event.get('Test') and event['Action'] in ('start', 'pass')] != ['start', 'pass']:
-              raise SystemExit('invalid package lifecycle')
           PY
       - run: npm ci
       - run: npm run hardhat:build
