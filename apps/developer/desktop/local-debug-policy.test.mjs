@@ -7,17 +7,17 @@ import { dirname, join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import * as supervisor from './local-debug-session.mjs';
 import { observeJsDebugOutputFailure, jsDebugRetirementFailure, notifyJsDebugOutputFailure } from './local-js-debug-session.mjs';
 const { debugSessionPolicy, dapDecoder, resolveDebugWorkingDirectory } = supervisor;
 
-for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a real breakpoint ${sandbox?'under the project sandbox':'with the original adapter'}`, {skip:!process.env.YNX_TEST_DEBUGPY_ROOT || !process.env.YNX_TEST_PYTHON || sandbox && (process.platform!=='darwin' || process.env.YNX_TEST_DEBUGPY_SANDBOX!=='1'),timeout:30000},async()=>{
+for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,literal:true}])test(`retained Python debug bootstrap runs a real breakpoint ${sandbox?'under the project sandbox':'with the original adapter'}${literal?' with literal project URI':''}`, {skip:!process.env.YNX_TEST_DEBUGPY_ROOT || !process.env.YNX_TEST_PYTHON || sandbox && (process.platform!=='darwin' || process.env.YNX_TEST_DEBUGPY_SANDBOX!=='1'),timeout:30000},async()=>{
  let debugpy=await realpath(process.env.YNX_TEST_DEBUGPY_ROOT);const python=await realpath(process.env.YNX_TEST_PYTHON);
- const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-项目-'))),program=join(root,'sample 路径.py');
- const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,outside,released=false,stderr='';
+ const root=await realpath(await mkdtemp(join(tmpdir(),literal?'ynx-debug-$literal-':'ynx-debug-项目-'))),program=join(root,'sample 路径.py');
+ const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,outside,released=false,stderr='',terminalLifecycle,terminalCapability;
  try{
   await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\n');
   const bootstrap=fileURLToPath(new URL('./local-debugpy-bootstrap.py',import.meta.url));let command=python,args,env={...process.env,PYTHONDONTWRITEBYTECODE:'1'};
@@ -46,7 +46,16 @@ for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a r
   const wait=match=>{const existing=received.find(match);if(existing)return Promise.resolve(existing);return new Promise((resolve,reject)=>{const waiter={match,resolve};waiters.push(waiter);closed.then(exit=>{if(waiters.includes(waiter)){waiters.splice(waiters.indexOf(waiter),1);reject(Error(`debugpy exited ${JSON.stringify(exit)}: ${stderr}`));}});});};
   const request=(command,args={})=>{const seq=++sequence,body=JSON.stringify({type:'request',seq,command,arguments:args});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);return wait(message=>message.type==='response'&&message.request_seq===seq).then(message=>{assert.equal(message.success,true,`${command}: ${message.message||stderr}`);return message;});};
   await request('initialize',{clientID:'ynx-local-test',adapterID:'python',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});
-  const launch=request('launch',{name:'isolated',type:'python',request:'launch',program,cwd:root,console:'internalConsole',justMyCode:true});
+  const configuration={name:'isolated',type:'python',request:'launch',program,cwd:root,console:'internalConsole',justMyCode:true};
+  if(literal){
+   const runtimeRequire=createRequire(new URL('../runtime/theia/package.json',import.meta.url)),ownedPath=fileURLToPath(new URL('../runtime/ynx-workbench/lib/python-terminal-lifecycle.js',import.meta.url)),ownedRequire=createRequire(ownedPath),owned={exports:{}};
+   vm.runInNewContext(await readFile(ownedPath,'utf8'),{module:owned,exports:owned.exports,require:id=>id==='./python-terminal-widget'?{PythonTerminalWidget:class{}}:id.startsWith('@theia/')?runtimeRequire(id):ownedRequire(id),globalThis:{crypto:globalThis.crypto},setTimeout,clearTimeout,console});
+   const explicitUri=pathToFileURL(root).href,URI=runtimeRequire('@theia/core/lib/common/uri').default;assert.notEqual(explicitUri,new URI().withScheme('file').withPath(root).normalizePath().toString());
+   const session={configuration,options:{workspaceFolderUri:explicitUri}},sessions={getSession:id=>id==='original'?session:undefined},terminals={onDidCreateTerminal:()=>({dispose(){}})};
+   terminalLifecycle=new owned.exports.PythonTerminalLifecycle({getContext:async()=>({mode:'local',workspace:root,projectId:'original'})},terminals,{},sessions);
+   terminalCapability=await terminalLifecycle.prepare('original');
+  }
+  const launch=request('launch',configuration);
   await wait(message=>message.type==='event'&&message.event==='initialized');
   const breakpoint=await request('setBreakpoints',{source:{path:program},breakpoints:[{line:2}]});assert.equal(breakpoint.body.breakpoints[0].verified,true);
   await request('configurationDone');await launch;const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
@@ -76,7 +85,7 @@ for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a r
   const answer=await request('evaluate',{expression:'answer',frameId:afterStep.body.stackFrames[0].id,context:'watch'});assert.equal(answer.body.result,'102');
   await request('continue',{threadId:stepped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');assert.ok(received.some(message=>message.type==='event'&&message.event==='output'&&message.body.output.includes('102')));
   await request('disconnect',{terminateDebuggee:true});child.stdin.end();const exit=await closed;assert.equal(exit.code,0,stderr);assert.deepEqual(streamErrors,[]);
- }finally{clearTimeout(watchdog);if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}if(outside)await rm(outside,{recursive:true,force:true});await rm(root,{recursive:true,force:true});}
+ }finally{clearTimeout(watchdog);try{if(terminalCapability)terminalLifecycle.abandon(terminalCapability);terminalLifecycle?.onStop();}finally{if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}if(outside)await rm(outside,{recursive:true,force:true});await rm(root,{recursive:true,force:true});}}
 });
 
 test('debug RPC preserves split Unicode and rejects malformed input without dispatching it', async () => {
