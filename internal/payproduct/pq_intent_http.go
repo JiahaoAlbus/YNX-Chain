@@ -405,11 +405,25 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 				return errors.New("private invoice original settlement evidence unavailable")
 			}
 			var refundTotal uint64
+			pendingRefund := false
 			refundIDs := make(map[string]bool)
 			for hash, rawOperation := range operations {
 				operation, ok := rawOperation.(map[string]any)
-				if !ok || operation["kind"] != "invoice_refund" || operation["status"] != "confirmed" {
+				if !ok {
+					return errors.New("private invoice original operation invalid")
+				}
+				if operation["kind"] != "invoice_refund" {
 					continue
+				}
+				switch operation["status"] {
+				case "unknown", "submitted":
+					pendingRefund = true
+					continue
+				case "confirmed_failed":
+					continue
+				case "confirmed":
+				default:
+					return errors.New("private invoice original refund status invalid")
 				}
 				wireText, ok := operation["member"].(string)
 				wire, wireErr := base64.StdEncoding.Strict().DecodeString(wireText)
@@ -430,7 +444,7 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 				refundIDs[refund.RefundID] = true
 				refundTotal += refund.Amount
 			}
-			if refundTotal != refunded {
+			if refundTotal != refunded || (refundStatus == "unknown") != pendingRefund {
 				return errors.New("private invoice refund total differs from original operations")
 			}
 		}

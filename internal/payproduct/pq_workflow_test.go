@@ -263,6 +263,20 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 			proofSource.corrupt = false
 		}
 		if step == 2 {
+			unknown, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
+			if e != nil || unknown.Invoice["refundStatus"] != "unknown" {
+				t.Fatalf("original UNKNOWN refund unavailable: %v", e)
+			}
+			changed := unknown
+			raw, _ := json.Marshal(unknown.Invoice)
+			changed.Invoice = nil
+			if e = json.Unmarshal(raw, &changed.Invoice); e != nil {
+				t.Fatal(e)
+			}
+			changed.Invoice["refundStatus"] = "none"
+			if e = validateNativeIntentReply(intentRequest, changed); e == nil {
+				t.Fatal("accepted UNKNOWN refund as none")
+			}
 			cold, err := OpenStore(parent.store.path, parent.key)
 			if err != nil {
 				t.Fatal(err)
@@ -328,6 +342,18 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 	clientResult, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
 	if e != nil || clientResult.Invoice["netPaidAtoms"] != "70" {
 		t.Fatal("private client rejected original independently verified 100/30/70", e)
+	}
+	{
+		changed := clientResult
+		raw, _ := json.Marshal(clientResult.Invoice)
+		changed.Invoice = nil
+		if e = json.Unmarshal(raw, &changed.Invoice); e != nil {
+			t.Fatal(e)
+		}
+		changed.Invoice["refundStatus"] = "unknown"
+		if e = validateNativeIntentReply(intentRequest, changed); e == nil {
+			t.Fatal("accepted UNKNOWN refund without pending operation")
+		}
 	}
 	{
 		changed := clientResult
