@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import vm from 'node:vm';
 const require=createRequire(new URL('../package.json',import.meta.url));
 const {CancellationTokenSource}=require('@theia/core/lib/common/cancellation');
@@ -120,6 +120,25 @@ test('the current search reports backend failure without exposing stale failures
   const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file),errors=[];f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.ynxSearchMessages={error:message=>errors.push(message)};
   await f.widget.search('old',{});const stale=f.callbacks.get(1);await f.widget.search('new',{});stale.onDone(1,'old failure');assert.deepEqual(errors,[]);
   f.callbacks.get(2).onDone(2,'backend failure');assert.deepEqual(errors,['Workspace search failed. Check the project and try again.']);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('real workspace search treats open filenames as literal exclusions',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-literal-'));try{
+  const open=['a[1].txt','b?.txt','c*.txt','d{e,f}.txt','trailing ','tab\t','unicode\u00a0','back\\slash.txt'],other=['a1.txt','bX.txt','cX.txt','de.txt','trailing','tab','unicode','backslash.txt'];
+  for(const name of [...open,...other])await writeFile(join(dir,name),'needle\n');
+  require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=process.env.YNX_TEST_RG || 'rg';
+  const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8'),serviceStart=serviceSource.indexOf('let SearchInWorkspaceService');
+  const serviceMethods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',serviceStart),serviceSource.indexOf('    async searchWithCallback',serviceStart)).trim(),Service=vm.runInNewContext(`(class {${serviceMethods}})`,{setTimeout});
+  const service=Object.assign(new Service(),{pendingSearches:new Map(),pendingOnDones:new Map(),lastKnownSearchId:-1,logger,workspaceService:{opened:true,roots:Promise.resolve([{resource:URI.fromFilePath(dir)}])},searchServer:server});service.cancel=id=>server.cancel(id);server.setClient(service);
+  const f=fixture(prototype(),join(dir,open[0])),results=[];let done;const completed=new Promise(resolve=>done=resolve);
+  f.widget.progressService.showProgress=async()=>({cancel:done});f.widget.searchService=service;f.widget.editorManager.all=open.map(name=>({editor:{uri:URI.fromFilePath(join(dir,name))}}));
+  f.widget.searchInOpenEditors=()=>({numberOfResults:open.length,matches:open.map(name=>({root:URI.fromFilePath(dir).toString(),fileUri:URI.fromFilePath(join(dir,name)).toString(),matches:[{line:1,character:1,length:6,lineText:'needle'}]}))});f.widget.appendToResultTree=result=>results.push(result);
+  await f.widget.search('needle',{matchCase:true,maxResults:open.length+other.length});let timer;try{await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other].sort());
+  results.length=0;f.widget.getExcludeGlobs=patterns=>patterns||[];const next=new Promise(resolve=>done=resolve);
+  await f.widget.search('needle',{matchCase:true,maxResults:open.length+other.length,exclude:['**/a1.txt']});try{await Promise.race([next,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('filtered search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.filter(name=>name!=='a1.txt')].sort());
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('actual Theia search backend finds and locates a match in an isolated project',{timeout:10000},async()=>{

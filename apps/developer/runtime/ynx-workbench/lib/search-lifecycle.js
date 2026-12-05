@@ -4,6 +4,12 @@
 // may publish results, finish the tree or cancel its backend search.
 const ownerKey = Symbol('ynx.search.owner');
 const installed = new WeakSet();
+// Open editor paths are filenames, not user-supplied glob patterns. An empty
+// glob alternative prevents trailing whitespace from being trimmed.
+function literalGlob(path) {
+  const escaped = path.replace(/[\\*?\[\]{}]/g, '\\$&');
+  return /\s$/u.test(escaped) ? escaped + '{,}' : escaped;
+}
 function install(prototype, CancellationTokenSource) {
   if (!prototype) {
     prototype = require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget').SearchInWorkspaceResultTreeWidget.prototype;
@@ -86,7 +92,11 @@ function install(prototype, CancellationTokenSource) {
       // unlimited. Finish with the retained editor matches instead.
       if (limited && remaining === 0) { finish(); return; }
       this.editorManager.all.forEach(editor => {
-        const path = editor.editor.uri.path.toString(); options.exclude = options.exclude ? options.exclude.concat(path) : [path];
+        const uri = editor.editor.uri, raw = uri.codeUri?.path;
+        // Theia Path normalizes a literal backslash to a separator even on
+        // Unix. The underlying file URI retains that filename byte.
+        const path = literalGlob(typeof raw === 'string' && raw.includes('\\') ? raw : uri.path.toString());
+        options.exclude = options.exclude ? options.exclude.concat(path) : [path];
       });
       if (limited) options.maxResults = remaining;
       if (!current()) return;
