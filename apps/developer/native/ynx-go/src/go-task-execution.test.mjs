@@ -217,6 +217,15 @@ test('Go build refuses an unsaved source editor with alternate project path casi
   await assert.rejects(f.workflow.build(),/Go source.*path|Save the Go sources/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);assert.equal(await readFile(source,'utf8'),'package main\n// original\n');
  }finally{await f.close();}
 });
+test('Go build refuses two source editors linked to the same file before saving either',async()=>{
+ const f=await requestFixture();try{
+  const root=f.environment.YNX_LOCAL_WORKSPACE,first=join(root,'first.go'),second=join(root,'second.go');await writeFile(first,'package main\n// original\n');await (await import('node:fs/promises')).link(first,second);
+  let saves=0;const make=(file,text)=>{const document={uri:{scheme:'file',fsPath:file},isClosed:false,isDirty:true,version:1,save:async()=>{saves++;await writeFile(file,text);document.isDirty=false;return true;}};return document;};
+  f.api.workspace.textDocuments=[f.document,make(first,'first editor'),make(second,'second editor')];
+  await assert.rejects(f.workflow.build(),/multiple.*Go source|Go source.*multiple/i);assert.equal(saves,0);assert.deepEqual(f.executions,[]);
+  assert.equal(await readFile(first,'utf8'),'package main\n// original\n');assert.equal(await readFile(second,'utf8'),'package main\n// original\n');
+ }finally{await f.close();}
+});
 test('a source editor opened through an alternate project path during build prevents launch',async t=>{
  const f=await requestFixture();try{
   const root=f.environment.YNX_LOCAL_WORKSPACE,source=join(root,'Extra.go'),alternate=join(root.toLowerCase(),'extra.go');await writeFile(source,'package main\n// original\n');

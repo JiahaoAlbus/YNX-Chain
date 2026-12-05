@@ -313,8 +313,8 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // A case-only alias can point inside this project even when path.relative
     // classifies its editor as external. Never compile an older disk version
     // while such an editor is omitted from the owned save/identity checks.
-    const observedDocuments=[...(api.workspace.textDocuments||[])];
-    for(const document of observedDocuments) {
+    const observedDocuments=[...(api.workspace.textDocuments||[])],sourceIdentities=new Map();
+    for(const document of new Set([...observedDocuments,operation.document])) {
      const file=document?.uri?.fsPath;
      if(document?.isClosed || document?.uri?.scheme!=='file' || typeof file!=='string' || !file.endsWith('.go') ||
         !containsPath(binding.root.normalize('NFC').toLowerCase(),file.normalize('NFC').toLowerCase()))continue;
@@ -323,6 +323,14 @@ function createGoTasks(api,context,environment,t=text=>text) {
      catch(error){if(error.code!=='ENOENT')throw error;}
      if(parent && containsPath(binding.root,parent) && (parent!==path.dirname(file) || actual && actual!==file))
       throw Error(t('Go source uses an alternate project path. Reopen the original file before running.'));
+     if(actual && containsPath(binding.root,actual)) {
+      let stat;try{stat=await fs.lstat(file,{bigint:true});}catch(error){if(error.code!=='ENOENT')throw error;}
+      if(stat?.isFile()) {
+       const identity=`${stat.dev}:${stat.ino}`,previous=sourceIdentities.get(identity);
+       if(previous && previous!==document)throw Error(t('Multiple Go source editors refer to the same file. Review them before running.'));
+       sourceIdentities.set(identity,document);
+      }
+     }
     }
     const currentDocuments=api.workspace.textDocuments||[];
     if(observedDocuments.length!==currentDocuments.length || observedDocuments.some((document,index)=>currentDocuments[index]!==document))throw Error(t('Save the Go sources before running.'));
