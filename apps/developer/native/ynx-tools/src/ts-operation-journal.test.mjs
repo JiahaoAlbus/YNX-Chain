@@ -48,12 +48,28 @@ test('durable original intent retains project input identities and refuses a cha
  const reader=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{encoding:'utf8'});assert.equal(reader.status,0,reader.stderr);const observed=JSON.parse(reader.stdout);assert.equal(observed.state,'unknown');assert.equal(observed.intent.projectInputs,manifest);
  await fs.writeFile(dependency,'export const value=99;');assert.throws(()=>f.journal.claim(id),/project input changed/i);assert.equal(f.journal.readRequest(id).state,'unknown');await fs.access(f.output);
 }));
+test('a valid large project input manifest survives durable cross-process lookup and claim',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID(),entries=[];
+ for(let i=0;i<40;i++){
+  const file=path.join(f.workspace,`${String(i).padStart(2,'0')}-${'x'.repeat(160)}.ts`);await fs.writeFile(file,'export {};');const stat=await fs.lstat(file,{bigint:true});
+  entries.push([file,file,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(stat[key]))]);
+ }
+ const manifest=JSON.stringify(entries);assert.ok(Buffer.byteLength(manifest)>8192);assert.ok(Buffer.byteLength(manifest)<=32768);
+ const intent=f.journal.prepare(id,f.output,f.source,manifest);assert.equal(intent.projectInputs,manifest);const record=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json');assert.ok((await fs.stat(record)).size>16384);
+ const script="const j=require(process.argv[1]).createTsOperationJournal(JSON.parse(process.argv[2]));process.stdout.write(JSON.stringify(j.readRequest(process.argv[3])));";
+ const reader=spawnSync(process.execPath,['-e',script,journalPath,JSON.stringify(f.env),id],{encoding:'utf8'});assert.equal(reader.status,0,reader.stderr);const observed=JSON.parse(reader.stdout);assert.equal(observed.state,'unknown');assert.equal(observed.intent.projectInputs,manifest);
+ assert.equal(f.journal.claim(id).intent.projectInputs,manifest);await fs.access(f.output);
+}));
 test('invalid project input identities never create or claim a durable operation',{skip:posixOnly},()=>fixture(async f=>{
- const id=randomUUID();for(const manifest of ['bad-json','x'.repeat(8193),JSON.stringify([['/outside','/outside','1','1','1','1','1','1']])]){
+ const id=randomUUID();for(const manifest of ['bad-json','['+' '.repeat(32767)+']',JSON.stringify([['/outside','/outside','1','1','1','1','1','1']])]){
   assert.throws(()=>f.journal.prepare(id,f.output,f.source,manifest),/project input identities/i);assert.equal(f.journal.read().state,'no_record');
  }
  const intent=f.journal.prepare(id,f.output,f.source,'[]'),record=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json');intent.projectInputs='bad-json';const damaged=JSON.stringify(intent);await fs.writeFile(record,damaged);
  assert.equal(f.journal.readRequest(id).state,'unknown');assert.throws(()=>f.journal.claim(id),/original operation/i);assert.equal(await fs.readFile(record,'utf8'),damaged);await fs.access(f.output);
+}));
+test('an oversized durable intent remains unreadable and is retained',{skip:posixOnly},()=>fixture(async f=>{
+ const id=randomUUID();f.journal.prepare(id,f.output,f.source,'[]');const record=path.join(f.profile,'ynx-ts-operations-v1','active','intent.json'),content='x'.repeat(131073);await fs.writeFile(record,content);
+ assert.throws(()=>f.journal.readRequest(id),/Unsafe TypeScript task record/i);assert.equal((await fs.stat(record)).size,content.length);await fs.access(f.output);
 }));
 test('original supervisor passes saved input identities to the real compiler after claim',{timeout:15000,skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.'},()=>fixture(async f=>{
  const id=randomUUID(),dependency=path.join(f.workspace,'value.ts');await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true});
@@ -227,7 +243,8 @@ test('two independent archive requests preserve one original completion',{skip:p
  assert.deepEqual(results.map(value=>value[0]).sort(),[0,1]);assert.equal(f.journal.readRequest(id).state,'exited');await fs.access(f.output);
 }));
 test('real compiler owner records its child exit after its creating host is killed', { timeout: 15000, skip:process.platform==='darwin'?false:'The secure local compiler helper requires macOS.' },()=>fixture(async f=>{
- const id=randomUUID(),dependency=path.join(f.workspace,'value.ts');await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true}),manifest=JSON.stringify([[dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(identity[key]))]]);f.journal.prepare(id,f.output,f.source,manifest);
+ const id=randomUUID(),entries=[];for(let i=0;i<40;i++){const dependency=path.join(f.workspace,`${String(i).padStart(2,'0')}-${'x'.repeat(160)}.ts`);await fs.writeFile(dependency,'export const value=42;');const identity=await fs.lstat(dependency,{bigint:true});entries.push([dependency,dependency,...['dev','ino','mode','size','mtimeNs','ctimeNs'].map(key=>String(identity[key]))]);}
+ const manifest=JSON.stringify(entries);assert.ok(Buffer.byteLength(manifest)>8192);assert.ok(Buffer.byteLength(manifest)<=32768);f.journal.prepare(id,f.output,f.source,manifest);
  const src=path.join(f.base,'extension','src'),runtime=path.join(f.base,'extension','runtime');await fs.mkdir(src,{recursive:true});await fs.mkdir(runtime,{recursive:true});
  for(const name of ['ts-operation-journal.cjs','ts-operation-owner.cjs','ts-operation-log.cjs','ts-compile.cjs'])await fs.copyFile(new URL('./'+name,import.meta.url),path.join(src,name));
  const typescript=path.dirname(path.dirname(require.resolve('../../../services/language-service/node_modules/typescript/lib/typescript.js')));

@@ -10,13 +10,14 @@ const recordChanged = () => Object.assign(fault('TypeScript task record changed.
 const versionNumber = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,31})$/.test(value);
 const validSourceVersion = value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === 'ctimeNs,mtimeNs,size' && versionNumber(value.size) && !value.size.startsWith('-') && versionNumber(value.mtimeNs) && versionNumber(value.ctimeNs);
 const inside = (root, child) => { const relative = path.relative(root, child); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
+const MAX_INPUT_MANIFEST = 32768, MAX_INTENT_BYTES = 131072;
 
 // Only this project-bound profile is used. An absent record reports absence;
 // it is never evidence about tasks dispatched by an older runtime.
 function createTsOperationJournal(env = process.env) {
   const root = env.YNX_LOCAL_WORKSPACE, profile = env.YNX_LOCAL_PROFILE, projectId = env.YNX_LOCAL_PROJECT_ID;
   function parseInputs(value) {
-    if (typeof value !== 'string' || Buffer.byteLength(value) > 8192) throw fault('Original TypeScript project input identities are unavailable.');
+    if (typeof value !== 'string' || Buffer.byteLength(value) > MAX_INPUT_MANIFEST) throw fault('Original TypeScript project input identities are unavailable.');
     let inputs;try { inputs = require('./ts-compile.cjs').parseProjectInputs(value); } catch { throw fault('Original TypeScript project input identities are unavailable.'); }
     if (!Array.isArray(inputs) || inputs.some(input => !inside(root, input.realFile))) throw fault('Original TypeScript project input identities are unavailable.');
     return inputs;
@@ -33,12 +34,12 @@ function createTsOperationJournal(env = process.env) {
     return stat;
   }
   function syncDirectory(directory) { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
-  function privateFile(file, allowedLinks = 1) {
+  function privateFile(file, allowedLinks = 1, maxBytes = 16384) {
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== allowedLinks || stat.size > 16384) throw fault('Unsafe TypeScript task record.');
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== allowedLinks || stat.size > maxBytes) throw fault('Unsafe TypeScript task record.');
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
-      const same = opened => opened.isFile() && opened.uid === process.getuid() && !(opened.mode & 0o077) && opened.nlink === allowedLinks && opened.size <= 16384 && ['dev','ino','mode','size','mtimeMs','ctimeMs'].every(key => opened[key] === stat[key]);
+      const same = opened => opened.isFile() && opened.uid === process.getuid() && !(opened.mode & 0o077) && opened.nlink === allowedLinks && opened.size <= maxBytes && ['dev','ino','mode','size','mtimeMs','ctimeMs'].every(key => opened[key] === stat[key]);
       if (!same(fs.fstatSync(fd))) throw recordChanged();
       const bytes = fs.readFileSync(fd, 'utf8');
       if (!same(fs.fstatSync(fd))) throw recordChanged();
@@ -84,7 +85,7 @@ function createTsOperationJournal(env = process.env) {
   function readAt(active) {
     try { privateDirectory(active); } catch (error) { if (error.code === 'ENOENT') return { state: 'no_record' }; throw error; }
     let intent;
-    try { intent = privateFile(path.join(active, 'intent.json')); }
+    try { intent = privateFile(path.join(active, 'intent.json'), 1, MAX_INTENT_BYTES); }
     catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return { state: 'unknown' }; throw error; }
     if (!matches(intent) || typeof intent.output !== 'string' || path.dirname(intent.output) !== root || !/^\.ynx-ts-run-[A-Za-z0-9]{6}$/.test(path.basename(intent.output)) || typeof intent.source !== 'string' || !inside(root, intent.source) || path.resolve(intent.source) !== intent.source || !Number.isSafeInteger(intent.outputDevice) || !Number.isSafeInteger(intent.outputInode) || !Number.isSafeInteger(intent.sourceDevice) || !Number.isSafeInteger(intent.sourceInode) || intent.sourceVersion !== undefined && !validSourceVersion(intent.sourceVersion)) return { state: 'unknown' };
     if (intent.projectInputs !== undefined) { try { if (!validSourceVersion(intent.sourceVersion)) throw Error('Missing source version'); parseInputs(intent.projectInputs); } catch { return { state: 'unknown' }; } }
@@ -149,7 +150,7 @@ function createTsOperationJournal(env = process.env) {
     if (!validSourceVersion(sourceVersion)) throw fault('TypeScript source version cannot be recorded safely.');
     if (projectInputs !== undefined) verifyInputs(projectInputs);
     const intent = { version: 1, projectId, workspace: root, request, output, outputDevice: outputStat.dev, outputInode: outputStat.ino, source, sourceDevice: sourceStat.dev, sourceInode: sourceStat.ino, sourceVersion, ...(projectInputs === undefined ? {} : { projectInputs }) };
-    if (Buffer.byteLength(JSON.stringify(intent)) > 16384) throw fault('TypeScript task input record is too large.');
+    if (Buffer.byteLength(JSON.stringify(intent)) > MAX_INTENT_BYTES) throw fault('TypeScript task input record is too large.');
     const directory = scope(true), active = path.join(directory, 'active');
     const completed = path.join(directory, 'completed');
     const rejectReused = () => {
