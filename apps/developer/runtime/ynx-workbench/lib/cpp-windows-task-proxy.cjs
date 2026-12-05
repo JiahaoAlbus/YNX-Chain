@@ -8,7 +8,7 @@ const receiptUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0
 // the original ConPTY; reconnects inspect that same request and never resend
 // start or previously submitted input.
 async function bridge({ channel, request, command, args, cwd, env, input, output, intervalMs = 200, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, controlReceiptUncertain = false, unknownWarned = false, outputGap = false, trackedControls = false;
+  let cursor = 0, active = false, complete = false, outputFailed = false, queue = Promise.resolve(), inFlight = 0, warned = false, controlUncertain = false, controlReceiptUncertain = false, unknownWarned = false, outputGap = false, trackedControls = false, inputOverflow = false;
   let decoder = new StringDecoder('utf8');
   output.on('error', () => { outputFailed = true; });
   function note(text) { if (!outputFailed) output.write('\r\n[' + text + ']\r\n'); }
@@ -61,11 +61,12 @@ async function bridge({ channel, request, command, args, cwd, env, input, output
     void result.finally(() => { inFlight--; });
   }
   const onInput = data => {
+    if (inputOverflow) { note('Original task input remains closed; reopen recovery before entering more.'); return; }
     if (!active || complete) { decoder = new StringDecoder('utf8'); if (!warned) { warned = true; note('Original task connection is unavailable; input was not sent.'); } return; }
     const value = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
     const chunks = [];
     for (let at = 0; at < value.length;) {
-      if (inFlight + chunks.length >= 32) { decoder = new StringDecoder('utf8'); note('Original task input was not sent.'); return; }
+      if (inFlight + chunks.length >= 32) { inputOverflow = true; decoder = new StringDecoder('utf8'); note('Original task input was not sent. Reopen recovery before entering more.'); return; }
       let end = Math.min(at + 4096, value.length); if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
       chunks.push(value.slice(at, end)); at = end;
     }
