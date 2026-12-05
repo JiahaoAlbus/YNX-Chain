@@ -183,7 +183,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
     const epoch = ++generation;
     const document = api.window.activeTextEditor?.document;
     const folder = document && api.workspace.getWorkspaceFolder(document.uri);
-    let version, job, failure, openedListener, verifiedSource, savedInputsReady = false, trackingOpens = false;
+    let version, job, failure, openedListener, verifiedSource, savedInputsReady = false, trackingOpens = false, verifiedInputsReady = false;
     const request = { epoch }, savedDocuments = [], verifiedInputs = [];
     const originalFile = document?.uri?.fsPath, folderPath = folder?.uri?.fsPath, workspacePath = environment.YNX_LOCAL_WORKSPACE;
     const within = (file, root) => {
@@ -196,6 +196,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       if (disposed || generation !== epoch) throw Error('TypeScript run was cancelled.');
       if (environment.YNX_LOCAL_WORKSPACE !== workspacePath || folder?.uri?.fsPath !== folderPath || document?.uri?.fsPath !== originalFile) throw Error('The active project or file changed. Run the intended TypeScript file again.');
       for (const saved of savedDocuments) if (saved.dirtyAtOpen || saved.document.isClosed || saved.document.isDirty || saved.document.version !== saved.version || saved.document.uri.scheme !== 'file' || saved.document.uri.fsPath !== saved.path) throw Error('The TypeScript file changed after saving. Run it again.');
+      if (verifiedInputsReady && savedDocuments.some(saved => !saved.verified)) throw Error('A TypeScript project input opened after verification. Run it again.');
       if (savedInputsReady) for (const candidate of api.workspace.textDocuments || []) {
         const file = candidate?.uri?.fsPath;
         if (candidate?.uri?.scheme === 'file' && candidate.isDirty && isInput(file) && (within(file, folderPath) || within(file, workspacePath)))
@@ -236,10 +237,10 @@ function createTsCurrentFile(api, context, environment = process.env) {
         if (saved !== true) throw Error('The original TypeScript save is unconfirmed. Review the file before running again.');
         if (candidate.isClosed || candidate.isDirty || candidate.uri.fsPath !== candidatePath) throw Error('The TypeScript file changed after saving. Run it again.');
         // Fence compilation inputs; unrelated project notes may still be edited.
-        if (candidate === document || isInput(candidatePath))
-          savedDocuments.push({ document: candidate, path: candidatePath, version: candidate.version });
         if (candidate === document || isInput(candidatePath)) {
+          const saved = { document: candidate, path: candidatePath, version: candidate.version };savedDocuments.push(saved);
           const verified = await verifySavedEditorContent(admittedCandidate.realFile, candidate, validateCandidate, { allowUtf16: true });
+          saved.verified = true;
           verifiedInputs.push({ path: candidatePath, realFile: admittedCandidate.realFile, identity: verified });
           if (candidate === document) verifiedSource = verified;
         }
@@ -262,6 +263,13 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const extension = api.extensions.getExtension('ms-vscode.js-debug');
       if (!extension) throw Error('Enable the JavaScript Debugger to run TypeScript.');
       await extension.activate(); validate();
+      for (const input of savedDocuments) {
+        if (input.verified) continue;
+        const admitted = await assertWorkspacePath(input.path, folderPath); validate();
+        const identity = await verifySavedEditorContent(admitted.realFile, input.document, validate, { allowUtf16: true });
+        input.verified = true; verifiedInputs.push({ path: input.path, realFile: admitted.realFile, identity });
+      }
+      verifiedInputsReady = true; validate();
       for (const input of verifiedInputs) {
         if (input.path === originalFile) continue; // The active source is checked below.
         let current, resolved;
@@ -287,6 +295,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const expectedType=task.definition.type,expectedSource=task.source,expectedScheme=folder.uri.scheme,expectedFolder=folder.uri.fsPath,expectedProcess=task.execution?.process ?? task.execution?.command,expectedArgs=[...task.execution.args],expectedCwd=task.execution.options?.cwd;
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
       try {
+        verifiedInputsReady = false; // Later editor opens remain tracked by version, not added to this dispatched task.
         const execution = await api.tasks.executeTask(task);
         if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
         const returned=execution.task;

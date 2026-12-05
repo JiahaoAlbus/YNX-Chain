@@ -470,9 +470,18 @@ test('a newly opened dirty project dependency prevents launching a stale TypeScr
 test('a dependency opened while project documents save stays tracked through compilation', () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
  let release;f.document.save=()=>new Promise(resolve=>release=resolve);f.api.workspace.textDocuments=[f.document];
- const running=f.runner.start();await waitUntil(()=>release);const model={uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false};f.api.workspace.textDocuments.push(model);release(true);
- const task=await f.waitTask(),[workspace,source,output]=task.task.execution.args.slice(1);compile(ts,workspace,source,output);model.version++;await fs.writeFile(dependency,'export const value = 99;');
+ const running=f.runner.start();await waitUntil(()=>release);const model={uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false,getText:()=>require('node:fs').readFileSync(dependency,'utf8')};f.api.workspace.textDocuments.push(model);release(true);
+ const task=await f.waitTask(),args=task.task.execution.args,[workspace,source,output]=args.slice(1),expectedProjectInputs=require('./ts-compile.cjs').parseProjectInputs(args[11]);assert.equal(expectedProjectInputs.length,1);assert.equal(expectedProjectInputs[0].path,dependency);
+ compile(ts,workspace,source,output,{expectedProjectInputs});model.version++;await fs.writeFile(dependency,'export const value = 99;');
  f.emit('process',{execution:task,exitCode:0});await assert.rejects(running,/changed after saving/i);assert.equal(f.calls.length,1);
+}));
+test('a stale clean dependency opened while the original save is pending prevents compilation', () => lifecycle(async f => {
+ const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');
+ let release;f.document.save=()=>new Promise(resolve=>release=resolve);f.api.workspace.textDocuments=[f.document];
+ let outcome;const running=f.runner.start().then(()=>outcome='unexpected success',error=>outcome=error.message);await waitUntil(()=>release);
+ f.api.workspace.textDocuments.push({uri:{scheme:'file',fsPath:dependency},version:1,isDirty:false,getText:()=> 'export const value = 99;'});release(true);
+ await waitUntil(()=>outcome!==undefined || f.calls.length>0);if(f.calls.length)f.emit('process',{execution:f.calls[0],exitCode:1});await running;
+ assert.match(outcome,/disk file does not match the editor content/i);assert.equal(f.calls.length,0);
 }));
 for(const dirtyAtOpen of [false,true])test(`a newly opened dependency ${dirtyAtOpen?'already dirty':'edited'} then saved during compilation prevents stale launch`, () => lifecycle(async f => {
  const root=path.dirname(f.document.uri.fsPath),dependency=path.join(root,'value.ts');await fs.writeFile(dependency,'export const value = 42;');await fs.writeFile(f.document.uri.fsPath,'import { value } from "./value"; console.log(value);');
