@@ -10,9 +10,13 @@ function installOn(prototype, FileUri) {
   if (typeof prototype.setClient !== 'function') throw Error('Review the search backend client contract.');
   const original = prototype.setClient, owners = new WeakMap();
   prototype.setClient = function(client) {
-    if (!client || (typeof client !== 'object' && typeof client !== 'function')) return original.call(this, client);
+    if (!client || (typeof client !== 'object' && typeof client !== 'function')) {
+      const owner = owners.get(this); if (owner) owner.client = undefined;
+      return original.call(this, client);
+    }
     const server = this; let owner = owners.get(server);
     if (!owner) { owner = { records: new Map(), pending: new WeakMap() }; owners.set(server, owner); }
+    owner.client = client;
     const { records, pending } = owner;
     if (!owner.installed) {
       const factory = server.rawProcessFactory, searches = server.ongoingSearches, set = searches?.set;
@@ -21,6 +25,14 @@ function installOn(prototype, FileUri) {
       server.rawProcessFactory = function(...args) {
         const process = factory.apply(this, args), state = { files: new Map(), bytes: 0, count: 0, buffer: '', decoder: new StringDecoder('utf8'), failed: false };
         pending.set(process, state);
+        // stdout can end before ripgrep's exit status is known. The retained
+        // server otherwise presents invalid expressions and I/O failures as
+        // successful empty searches. Codes 0 and 1 mean matches/no matches.
+        if (typeof process.onClose === 'function') state.closed = new Promise(resolve => process.onClose(resolve));
+        if (typeof process.kill === 'function') {
+          const kill = process.kill;
+          process.kill = function(...args) { state.killed = true; return kill.apply(this, args); };
+        }
         const read = value => value && typeof value.text === 'string' ? value.text : value && typeof value.bytes === 'string' ? Buffer.from(value.bytes, 'base64').toString() : undefined;
         const capture = chunk => {
           if (state.failed) return;
@@ -80,7 +92,16 @@ function installOn(prototype, FileUri) {
         }
         return target.onResult(id, result);
       };
-      if (key === 'onDone') return (id, error) => { records.delete(id); return target.onDone(id, error); };
+      if (key === 'onDone') return (id, error) => {
+        const state = records.get(id); records.delete(id);
+        if (error || !state?.closed) return target.onDone(id, error);
+        void state.closed.then(({code, signal} = {}) => {
+          const failure = signal && !state.killed ? 'Search process terminated unexpectedly.' :
+            !signal && Number.isInteger(code) && code > 1 ? `Search process failed (exit code ${code}).` :
+            !signal && !Number.isInteger(code) && !state.killed ? 'Search process outcome is unconfirmed.' : undefined;
+          owner.client?.onDone(id, failure);
+        });
+      };
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
     return original.call(server, wrapped);
