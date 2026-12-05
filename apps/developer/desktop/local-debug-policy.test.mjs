@@ -38,9 +38,9 @@ for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a r
   }else args=[bootstrap,JSON.stringify({debugpy,ports:allocation.ports,args:[]})];
   await allocation.release();released=true;child=spawn(command,args,{cwd:root,env,stdio:['pipe','pipe','pipe']});
   closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));watchdog=setTimeout(()=>child.kill('SIGTERM'),15000);watchdog.unref();child.stderr.on('data',chunk=>stderr+=chunk.toString());
-  const received=[],waiters=[];let sequence=0;
+  const received=[],waiters=[],streamErrors=[];let sequence=0;
   const deliver=message=>{received.push(message);for(const waiter of [...waiters])if(waiter.match(message)){waiters.splice(waiters.indexOf(waiter),1);waiter.resolve(message);}};
-  const decode=dapDecoder(deliver);child.stdout.on('data',chunk=>decode(chunk));
+  const decode=dapDecoder(deliver);supervisor.observeDebugAdapterOutput(child.stdout,decode,error=>streamErrors.push(error));
   const wait=match=>{const existing=received.find(match);if(existing)return Promise.resolve(existing);return new Promise((resolve,reject)=>{const waiter={match,resolve};waiters.push(waiter);closed.then(exit=>{if(waiters.includes(waiter)){waiters.splice(waiters.indexOf(waiter),1);reject(Error(`debugpy exited ${JSON.stringify(exit)}: ${stderr}`));}});});};
   const request=(command,args={})=>{const seq=++sequence,body=JSON.stringify({type:'request',seq,command,arguments:args});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);return wait(message=>message.type==='response'&&message.request_seq===seq).then(message=>{assert.equal(message.success,true,`${command}: ${message.message||stderr}`);return message;});};
   await request('initialize',{clientID:'ynx-local-test',adapterID:'python',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});
@@ -50,8 +50,14 @@ for(const sandbox of [false,true])test(`retained Python debug bootstrap runs a r
   await request('configurationDone');await launch;const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
   const stack=await request('stackTrace',{threadId:stopped.body.threadId});assert.equal(stack.body.stackFrames[0].source.path,program);
   const value=await request('evaluate',{expression:'value',frameId:stack.body.stackFrames[0].id,context:'watch'});assert.equal(value.body.result,'40');
-  await request('continue',{threadId:stopped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');await request('disconnect',{terminateDebuggee:true});child.stdin.end();
-  const exit=await closed;assert.equal(exit.code,0,stderr);
+  const scopes=await request('scopes',{frameId:stack.body.stackFrames[0].id});let reference;
+  for(const scope of scopes.body.scopes){const variables=await request('variables',{variablesReference:scope.variablesReference});if(variables.body.variables.some(variable=>variable.name==='value')){reference=scope.variablesReference;break;}}
+  assert.ok(reference,'the stopped frame must expose the original local variable');const changed=await request('setVariable',{variablesReference:reference,name:'value',value:'100'});assert.equal(changed.body.value,'100');
+  await request('next',{threadId:stopped.body.threadId});const stepped=await wait(message=>message.type==='event'&&message.event==='stopped'&&message.seq!==stopped.seq);
+  const afterStep=await request('stackTrace',{threadId:stepped.body.threadId});assert.equal(afterStep.body.stackFrames[0].line,3);
+  const answer=await request('evaluate',{expression:'answer',frameId:afterStep.body.stackFrames[0].id,context:'watch'});assert.equal(answer.body.result,'102');
+  await request('continue',{threadId:stepped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');assert.ok(received.some(message=>message.type==='event'&&message.event==='output'&&message.body.output.includes('102')));
+  await request('disconnect',{terminateDebuggee:true});child.stdin.end();const exit=await closed;assert.equal(exit.code,0,stderr);assert.deepEqual(streamErrors,[]);
  }finally{clearTimeout(watchdog);if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}if(outside)await rm(outside,{recursive:true,force:true});await rm(root,{recursive:true,force:true});}
 });
 
