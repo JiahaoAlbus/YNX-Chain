@@ -336,11 +336,18 @@ function createTsCurrentFile(api, context, environment = process.env) {
       const task = new api.Task({ type: 'ynx-typescript', ynxTsRequest: job.token }, folder, 'Compile TypeScript File', 'YNX',
         new api.ProcessExecution(process.execPath, [path.join(__dirname, 'ts-compile.cjs'), location.realWorkspace, location.realFile, output, outputIdentity.dev.toString(), outputIdentity.ino.toString(), sourceIdentity.dev.toString(), sourceIdentity.ino.toString(), sourceIdentity.size.toString(), sourceIdentity.mtimeNs.toString(), sourceIdentity.ctimeNs.toString(), inputManifest], { cwd: location.realWorkspace }), ['$tsc']);
       const expectedType=task.definition.type,expectedSource=task.source,expectedScheme=folder.uri.scheme,expectedFolder=folder.uri.fsPath,expectedProcess=task.execution?.process ?? task.execution?.command,expectedArgs=[...task.execution.args],expectedCwd=task.execution.options?.cwd;
+      const environmentFingerprint = value => {
+        if (value === undefined) return '[]';
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+        const entries=[];for (const key in value) { if (typeof value[key] !== 'string') return undefined; entries.push([key,value[key]]); }
+        entries.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);return JSON.stringify(entries);
+      };
+      const expectedEnvironment=environmentFingerprint(task.execution.options?.env);
       task.presentationOptions = { reveal: api.TaskRevealKind.Always, panel: api.TaskPanelKind.Shared, clear: true, showReuseMessage: false };
       const acceptReceipt = execution => {
         if(!execution || typeof execution !== 'object' || typeof execution.terminate !== 'function') throw Error('Original TypeScript task receipt is unavailable.');
         const returned=execution.task,actual=returned?.execution;
-        if(returned?.definition?.type!==expectedType || returned.definition.ynxTsRequest!==job.token || returned.source!==expectedSource || returned.scope?.uri?.scheme!==expectedScheme || returned.scope?.uri?.fsPath!==expectedFolder || !actual || (actual.process ?? actual.command)!==expectedProcess || !Array.isArray(actual.args) || actual.args.length!==expectedArgs.length || actual.args.some((value,index)=>value!==expectedArgs[index]) || actual.options?.cwd!==expectedCwd)
+        if(returned?.definition?.type!==expectedType || returned.definition.ynxTsRequest!==job.token || returned.source!==expectedSource || returned.scope?.uri?.scheme!==expectedScheme || returned.scope?.uri?.fsPath!==expectedFolder || !actual || (actual.process ?? actual.command)!==expectedProcess || !Array.isArray(actual.args) || actual.args.length!==expectedArgs.length || actual.args.some((value,index)=>value!==expectedArgs[index]) || actual.options?.cwd!==expectedCwd || expectedEnvironment===undefined || environmentFingerprint(actual.options?.env)!==expectedEnvironment)
           throw Error('Original TypeScript task receipt does not match the requested task.');
         job.execution = execution; job.ownedExecution = execution; job.awaitingExecution = false;
         if(job.eventOverflow) throw Error('Original TypeScript task events exceeded their safe limit.');

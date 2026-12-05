@@ -616,6 +616,14 @@ for(const field of ['command','args','cwd'])test('a compile receipt with differe
  let stops=0;f.api.tasks.executeTask=async task=>{const execution={...task.execution};if(field==='command')execution.command='/foreign/runtime';if(field==='args')execution.args=[...execution.args,'foreign'];if(field==='cwd')execution.options={cwd:'/foreign'};const handle={task:{...task,execution},terminate(){stops++;}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
  await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
 }));
+for(const env of [{YNX_WORKSPACE_MODE:'hosted'},Object.create({YNX_WORKSPACE_MODE:'hosted'}),'invalid'])test('a compile receipt with altered execution environment remains unresolved', () => lifecycle(async f => {
+ let stops=0;f.api.tasks.executeTask=async task=>{const execution={...task.execution,options:{...task.execution.options,env}},handle={task:{...task,execution},terminate(){stops++;}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
+ await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
+}));
+test('an empty environment in a compile receipt remains equivalent to no overrides', () => lifecycle(async f => {
+ f.api.tasks.executeTask=async task=>{const execution={...task.execution,options:{...task.execution.options,env:{}}},handle={task:{...task,execution},terminate(){}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
+ await assert.rejects(f.runner.start(),/compilation failed/i);
+}));
 for(const field of ['type','source','scope'])test('a mutated original task '+field+' cannot validate its own altered receipt', () => lifecycle(async f => {
  let stops=0;f.api.tasks.executeTask=async task=>{if(field==='type')task.definition.type='foreign';if(field==='source')task.source='foreign';if(field==='scope')task.scope={uri:{scheme:'file',fsPath:'/foreign'}};const handle={task,terminate(){stops++;}};setImmediate(()=>f.emit('process',{execution:handle,exitCode:1}));return handle;};
  await assert.rejects(f.runner.start(),/receipt.*does not match/i);f.runner.cancel();assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);
@@ -760,6 +768,12 @@ test('a foreign late compile receipt cannot be terminated or retire the original
  const running=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>release);f.runner.cancel();assert.match(await running,/cancelled/i);
  const foreign={task:{...task,definition:{...task.definition,ynxTsRequest:'foreign'}},terminate(){stops++;}};release(foreign);await new Promise(resolve=>setImmediate(resolve));
  f.emit('end',{execution:foreign});await assert.rejects(f.runner.start(),/compile.*unresolved/i);assert.equal(dispatches,1);assert.equal(stops,0);await fs.access(task.execution.args[3]);
+}));
+test('a late compile receipt with altered environment cannot be terminated', () => lifecycle(async f => {
+ let release,task,stops=0;f.api.tasks.executeTask=value=>{task=value;return new Promise(resolve=>release=resolve);};
+ const running=f.runner.start().then(()=> 'unexpected',error=>error.message);await waitUntil(()=>release);f.runner.cancel();assert.match(await running,/cancelled/i);
+ const altered={...task.execution,options:{...task.execution.options,env:{YNX_WORKSPACE_MODE:'hosted'}}},foreign={task:{...task,execution:altered},terminate(){stops++;}};release(foreign);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,0);await assert.rejects(f.runner.start(),/compile.*unresolved/i);await fs.access(task.execution.args[3]);
 }));
 test('an original compile that ended before its late receipt is not terminated or deleted', () => lifecycle(async f => {
  let release,execution,stops=0;f.api.tasks.executeTask=task=>{execution={task,terminate(){stops++;}};return new Promise(resolve=>release=resolve);};
