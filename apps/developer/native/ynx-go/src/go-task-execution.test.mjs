@@ -1804,3 +1804,28 @@ test('local Go test runs on the host despite an inherited cross-compilation targ
   const result=await f.workflow.test();assert.equal(result.exitCode,0,output);assert.match(output,/PASS/);assert.deepEqual(f.executions,['test']);assert.equal(f.submitted[0].execution.options.env.GOOS,'darwin');assert.equal(f.submitted[0].execution.options.env.GOARCH,process.arch==='x64'?'amd64':process.arch);
  }finally{if(oldOS===undefined)delete process.env.GOOS;else process.env.GOOS=oldOS;if(oldArch===undefined)delete process.env.GOARCH;else process.env.GOARCH=oldArch;await f.close();}
 });
+test('Go task completion preserves listener cleanup failure without hanging or skipping other listeners',async()=>{
+ const failure=Error('original listener cleanup failed'),disposed=[],operation={cancelled:false},task={definition:{type:'ynx-go',runId:'original',stage:'build',target:'.'},source:'YNX Go',scope:2};let onEnd;
+ const execution={task,terminate(){return Promise.resolve();}},api={tasks:{onDidEndTaskProcess(fn){onEnd=fn;return{dispose(){disposed.push('process');throw failure;}};},onDidEndTask(){return{dispose(){disposed.push('task');}};},onDidStartTask(){return{dispose(){disposed.push('start');}};},async executeTask(){return execution;}}};
+ const pending=executeGoTask(api,task,operation),result=pending.then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));
+ assert.doesNotThrow(()=>onEnd({execution,exitCode:0}));const outcome=await Promise.race([result,new Promise(resolve=>setTimeout(()=>resolve({pending:true}),100))]);assert.equal(outcome.error,failure);assert.deepEqual(disposed,['process','task','start']);assert.equal(operation.cleanupPending,true);assert.equal(operation.cleanupFailure,failure);
+});
+test('Go task preserves every listener cleanup failure without retrying a disposer',async()=>{
+ const first=Error('first cleanup failed'),second=Error('second cleanup failed'),disposed=[],operation={cancelled:false},task={definition:{type:'ynx-go',runId:'original',stage:'build',target:'.'},source:'YNX Go',scope:2};let onEnd;
+ const execution={task,terminate(){return Promise.resolve();}},api={tasks:{onDidEndTaskProcess(fn){onEnd=fn;return{dispose(){disposed.push('process');throw first;}};},onDidEndTask(){return{dispose(){disposed.push('task');throw second;}};},onDidStartTask(){return{dispose(){disposed.push('start');}};},async executeTask(){return execution;}}};
+ const pending=executeGoTask(api,task,operation),result=pending.then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));onEnd({execution,exitCode:0});const outcome=await result;
+ assert.ok(outcome.error instanceof AggregateError);assert.equal(outcome.error.cause,first);assert.deepEqual(outcome.error.errors,[first,second]);assert.equal(operation.cleanupPending,true);assert.deepEqual(disposed,['process','task','start']);onEnd({execution,exitCode:0});assert.deepEqual(disposed,['process','task','start']);
+});
+test('a failed Go listener cleanup retains the original unknown launch and does not release it',async()=>{
+ const original=Error('original launch reply lost'),failure=Error('listener cleanup failed'),disposed=[],operation={cancelled:false};let onStart,onEnd,rejectLaunch,released=0;
+ const task={definition:{type:'ynx-go',runId:'original',stage:'build',target:'.'},source:'YNX Go',scope:2},execution={task,terminate(){return Promise.resolve();}};
+ operation.onCleanup=()=>{released++;};const api={tasks:{onDidEndTaskProcess(fn){onEnd=fn;return{dispose(){disposed.push('process');throw failure;}};},onDidEndTask(){return{dispose(){disposed.push('task');}};},onDidStartTask(fn){onStart=fn;return{dispose(){disposed.push('start');}};},executeTask(){return new Promise((_,reject)=>{rejectLaunch=reject;});}}};
+ const pending=executeGoTask(api,task,operation),result=pending.then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));onStart({execution});rejectLaunch(original);const outcome=await result;assert.equal(outcome.error,original);assert.equal(operation.cleanupPending,true);
+ await new Promise(resolve=>setImmediate(resolve));assert.doesNotThrow(()=>onEnd({execution,exitCode:0}));assert.equal(operation.cleanupPending,true);assert.equal(operation.failure,original);assert.equal(operation.cleanupFailure,failure);assert.equal(released,0);assert.deepEqual(disposed,['process','task','start']);onEnd({execution,exitCode:0});assert.deepEqual(disposed,['process','task','start']);
+});
+test('a falsy Go listener cleanup failure stays unconfirmed after the original exit',async()=>{
+ const disposed=[],operation={cancelled:false},task={definition:{type:'ynx-go',runId:'original',stage:'build',target:'.'},source:'YNX Go',scope:2};let onEnd;
+ const execution={task,terminate(){return Promise.resolve();}},api={tasks:{onDidEndTaskProcess(fn){onEnd=fn;return{dispose(){disposed.push('process');throw undefined;}};},onDidEndTask(){return{dispose(){disposed.push('task');}};},onDidStartTask(){return{dispose(){disposed.push('start');}};},async executeTask(){return execution;}}};
+ const pending=executeGoTask(api,task,operation),result=pending.then(value=>({value}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));onEnd({execution,exitCode:0});const outcome=await result;
+ assert.equal(Object.hasOwn(outcome,'error'),true);assert.equal(outcome.error,undefined);assert.equal(operation.cleanupPending,true);assert.equal(Object.hasOwn(operation,'cleanupFailure'),true);assert.deepEqual(disposed,['process','task','start']);
+});

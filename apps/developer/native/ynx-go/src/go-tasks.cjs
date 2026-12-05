@@ -564,19 +564,31 @@ function executeGoTask(api,task,operation) {
       definition.target===original.target && candidate.source===original.source && scopeKey(candidate.scope)===original.scope;
    };
    const ownedExecution={task,terminate:()=>terminateOwned(),current:()=>execution};
-   const cleanup=()=>{processEnd.dispose();taskEnd.dispose();startListener?.dispose();if(operation.execution===ownedExecution)operation.execution=undefined;};
+   let cleanupResult;
+   const cleanup=()=>{
+    if(cleanupResult)return cleanupResult;
+    // Keep the first attempt's outcome: a throwing disposer may already have
+    // acted, and one failed listener must not skip the remaining listeners.
+    cleanupResult={pending:true};const failures=[];
+    for(const listener of [processEnd,taskEnd,startListener])try{listener?.dispose();}catch(error){failures.push(error);}
+    if(failures.length){cleanupResult={failed:true,error:failures.length===1?failures[0]:new AggregateError(failures,'Go task listener cleanup failed.',{cause:failures[0]})};operation.cleanupPending=true;if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=cleanupResult.error;}
+    else {cleanupResult={failed:false};if(operation.execution===ownedExecution)operation.execution=undefined;}
+    return cleanupResult;
+   };
    const finish=(error,code,failed=false)=>{
     // Rejections may carry any JavaScript value. Their truthiness cannot
     // establish process completion or release an observed live execution.
     if(failed && !Object.hasOwn(operation,'failure'))operation.failure=error;
     if(done){
      if(failed){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;return;}
-     if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.(observedCode);}
+     if(operation.cleanupPending){const result=cleanup();if(!result.failed && !result.pending){operation.cleanupPending=false;operation.onCleanup?.(observedCode);}}
      return;
     }
     done=true;
     if(failed && (execution || dispatched)){operation.cleanupPending=true;reject(error);terminateOwned();return;}
-    cleanup();failed?reject(error):resolve(code);
+    const result=cleanup();
+    if(result.failed){if(!failed && !Object.hasOwn(operation,'failure'))operation.failure=result.error;reject(failed?error:result.error);return;}
+    failed?reject(error):resolve(code);
    };
    function terminateOwned(){
     if(!execution || terminationRequested)return;
@@ -586,7 +598,7 @@ function executeGoTask(api,task,operation) {
      terminationPending=false;
      if(!observedEnd){finish(error,undefined,true);return;}
      if(!Object.hasOwn(operation,'failure'))operation.failure=error;
-     if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){operation.cleanupPending=false;cleanup();operation.onCleanup?.(observedCode);}return;}
+     if(done){if(!Object.hasOwn(operation,'cleanupFailure'))operation.cleanupFailure=error;if(operation.cleanupPending){const result=cleanup();if(!result.failed && !result.pending){operation.cleanupPending=false;operation.onCleanup?.(observedCode);}}return;}
      done=true;cleanup();reject(error);
     };
     try {if(!matches({execution}) || execution.terminate!==originalTerminate)throw Error('The original Go task identity changed. Check its task terminal before retrying.');const outcome=originalTerminate.call(execution);if(outcome && typeof outcome.then==='function')Promise.resolve(outcome).then(succeeded,failed);else failed(Error('Go cancellation acknowledgement is unavailable. The original task remains unconfirmed.'));}
