@@ -3,9 +3,47 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, Module } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const filename = require.resolve('./solidity-format.cjs');
+
+test('cancelling a real core project capture releases a pending editor search without launching the formatter', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-format-capture-')));
+  let rejectSearch, cancel, entered, provider, starts = 0;
+  const searching = new Promise(resolve => { entered = resolve; });
+  const search = new Promise((_resolve, reject) => { rejectSearch = reject; });
+  try {
+    const file = join(root, 'Example.sol'); await writeFile(file, 'contract Example {}\n');
+    const uri = fsPath => ({ scheme: 'file', fsPath, toString: () => `file://${fsPath}` });
+    const document = { uri: uri(file) }, folder = { uri: uri(root) };
+    const original = new Module(filename); original.filename = filename;
+    original.paths = Module._nodeModulePaths(require('node:path').dirname(filename));
+    original.require = name => {
+      if (name === 'node:fs') return { existsSync: () => true };
+      if (name === 'node:child_process') return { spawn() { starts++; throw Error('unexpected formatter launch'); } };
+      if (name.endsWith('node_modules/vscode-jsonrpc/node')) return {};
+      return require(name);
+    };
+    original._compile(readFileSync(filename, 'utf8'), filename);
+    const vscode = {
+      workspace: { isTrusted: true, workspaceFolders: [folder], findFiles() { entered(); return search; } },
+      languages: { registerDocumentFormattingEditProvider(_selector, value) { provider = value; return { dispose() {} }; } },
+    };
+    const environment = { YNX_WORKSPACE_MODE: 'core', YNX_CORE_WORKSPACE: root, YNX_CORE_SESSION_ID: '12345678-1234-1234-1234-123456789abc' };
+    original.exports.createSolidityFormatting(vscode, { extensionPath: '/fixture', subscriptions: [] }, environment);
+    const token = { isCancellationRequested: false, onCancellationRequested(callback) { cancel = callback; return { dispose() {} }; } };
+    const result = provider.provideDocumentFormattingEdits(document, {}, token);
+    await searching;
+    token.isCancellationRequested = true; cancel();
+    assert.equal(await result, undefined);
+    assert.equal(starts, 0);
+    rejectSearch(Error('late editor search failure'));
+    await new Promise(resolve => setImmediate(resolve));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 for (const action of ['cancel', 'dispose']) test(`formatter ${action} interrupts a pending source capture`, async () => {
   let provider, entered, cancel, release, starts = 0;
