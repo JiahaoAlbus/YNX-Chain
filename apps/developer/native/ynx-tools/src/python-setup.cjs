@@ -51,29 +51,35 @@ async function configurePythonOnce(api, environment, t, markUnconfirmed, admissi
     if (realRoot !== root || realFolder !== root)
       throw Error(t('Open one trusted local project to configure Python.'));
   }
+  function assertPythonExtension() {
+    if (!api.extensions.getExtension('ms-python.python'))
+      throw Error(t('Install the Python extension before configuring Python.'));
+    // Extension discovery can synchronously invoke other contributions.
+    assertCurrentProject();
+  }
   await assertProject();
-  assertCurrentProject();
-  if (!api.extensions.getExtension('ms-python.python'))
-    throw Error(t('Install the Python extension before configuring Python.'));
+  assertPythonExtension();
   const selected = await api.window.showQuickPick([{ label: t('Jedi · bundled Python language service'),
     detail: t('Configure this project, then choose its Python interpreter. Other project settings are preserved.') }],
     { title: t('Configure Python for this project') });
   if (!selected) return;
   await assertProject();
-  assertCurrentProject();
+  assertPythonExtension();
   // The normal configuration API changes these keys at project scope only.
   // Interpreter selection remains the installed Python extension's own UI.
   const config = api.workspace.getConfiguration('python', folder.uri);
+  assertPythonExtension();
   try { await config.update('languageServer', 'Jedi', api.ConfigurationTarget.WorkspaceFolder); }
   catch (error) { markUnconfirmed(error); throw error; }
+  assertPythonExtension();
   if (!api.extensions.getExtension('ms-python.vscode-python-envs')) {
     await assertProject();
-    assertCurrentProject();
+    assertPythonExtension();
     try { await config.update('useEnvironmentsExtension', false, api.ConfigurationTarget.WorkspaceFolder); }
     catch (error) { markUnconfirmed(error); throw error; }
   }
   await assertProject();
-  assertCurrentProject();
+  assertPythonExtension();
   try { await api.commands.executeCommand('python.setInterpreter'); }
   catch (error) { markUnconfirmed(error); throw error; }
 }

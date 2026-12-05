@@ -128,3 +128,24 @@ test('Python setup keeps the admitted project identity when workspace access cha
  Object.defineProperty(f.api.workspace,'workspaceFolders',{configurable:true,get(){if(++reads===4)f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';return folders;}});f.api.window.showQuickPick=async()=>{pickers++;return undefined;};
  await assert.rejects(configurePython(f.api,f.env),/trusted local project/i);assert.equal(pickers,0);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
 });
+test('Python setup does not write settings after the Python extension disappears during selection',async t=>{
+ const f=await fixture(t);let installed=true;f.api.extensions.getExtension=id=>id==='ms-python.python'&&installed?{}:undefined;
+ f.api.window.showQuickPick=async items=>{installed=false;return items[0];};
+ await assert.rejects(configurePython(f.api,f.env),/Install the Python extension/i);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
+});
+test('Python setup stops after a confirmed setting if the Python extension disappears',async t=>{
+ const f=await fixture(t);let installed=true;f.api.extensions.getExtension=id=>id==='ms-python.python'&&installed?{}:undefined;
+ f.api.workspace.getConfiguration=()=>({async update(key){f.updates.push(key);installed=false;}});
+ await assert.rejects(configurePython(f.api,f.env),/Install the Python extension/i);assert.deepEqual(f.updates,['languageServer']);assert.deepEqual(f.commands,[]);
+ installed=true;f.api.workspace.getConfiguration=()=>({async update(key){f.updates.push(key);}});await configurePython(f.api,f.env);assert.deepEqual(f.updates,['languageServer','languageServer','useEnvironmentsExtension']);assert.deepEqual(f.commands,['python.setInterpreter']);
+});
+test('Python extension discovery cannot move the project before the first setting write',async t=>{
+ const f=await fixture(t);f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000001';let calls=0;
+ f.api.extensions.getExtension=id=>{if(id==='ms-python.python'){if(++calls===3)f.env.YNX_LOCAL_PROJECT_ID='00000000-0000-4000-8000-000000000002';return{};}return undefined;};
+ await assert.rejects(configurePython(f.api,f.env),/trusted local project/i);assert.deepEqual(f.updates,[]);assert.deepEqual(f.commands,[]);
+});
+test('Python setup does not open the interpreter selector after the extension disappears during a later setting',async t=>{
+ const f=await fixture(t);let installed=true;f.api.extensions.getExtension=id=>id==='ms-python.python'&&installed?{}:undefined;
+ f.api.workspace.getConfiguration=()=>({async update(key){f.updates.push(key);if(key==='useEnvironmentsExtension')installed=false;}});
+ await assert.rejects(configurePython(f.api,f.env),/Install the Python extension/i);assert.deepEqual(f.updates,['languageServer','useEnvironmentsExtension']);assert.deepEqual(f.commands,[]);
+});
