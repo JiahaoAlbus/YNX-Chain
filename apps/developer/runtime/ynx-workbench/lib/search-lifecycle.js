@@ -62,10 +62,21 @@ function install(prototype, CancellationTokenSource) {
       const limited = Number.isSafeInteger(options.maxResults) && options.maxResults > 0;
       let remaining = limited ? options.maxResults : undefined;
       const matches = limited ? [] : open.matches;
+      const seen = new Set();
       if (limited) for (const match of open.matches) {
         if (!Array.isArray(match.matches)) throw Error('The open-editor search result is invalid.');
         if (!remaining) break;
-        const selected = match.matches.slice(0, remaining); remaining -= selected.length;
+        const selected = [];
+        for (const hit of match.matches) {
+          if (!remaining) break;
+          // Theia uses this identity to merge the same result from split
+          // editor views. Only visible, distinct results consume the budget.
+          const key = typeof match.fileUri === 'string'
+            ? JSON.stringify([match.root, `${match.fileUri}-${hit.line}-${hit.character}-${hit.length}`]) : undefined;
+          if (key !== undefined && seen.has(key)) continue;
+          if (key !== undefined) seen.add(key);
+          selected.push(hit); remaining--;
+        }
         if (selected.length) matches.push({ ...match, matches: selected });
       }
       this.forceVisibleRootNode = matches.some(match => match.root === this.defaultRootName) && this.workspaceService.opened;
