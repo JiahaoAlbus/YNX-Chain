@@ -379,6 +379,32 @@ func validateNativeIntentReply(request NativeInvoiceProductIntent, view NativeIn
 			(status != "committed_paid" && paid != 0) || (refundStatus != "unknown" && refundStatus != knownRefund) {
 			return errors.New("private invoice financial projection invalid")
 		}
+		if status == "committed_paid" {
+			settlementHash, _ := view.Invoice["settlementNativeHash"].(string)
+			settlement, found := operations[settlementHash].(map[string]any)
+			settlementText, memberOK := settlement["member"].(string)
+			settlementMember, memberErr := base64.StdEncoding.Strict().DecodeString(settlementText)
+			settlementTransport, settlementAction, actionErr := nativePayHTTPMember(settlementMember)
+			settlementPayload, payloadErr := ynxauth.DecodeActionPayload(settlementAction.Kind, settlementAction.Payload)
+			settlementTerms, termsOK := settlementPayload.(ynxauth.InvoiceSettlePayload)
+			effectRaw, effectErr := json.Marshal(settlement["effect"])
+			var effect consensus.PQInvoiceEffect
+			if !nativePayHTTPHash(settlementHash) || !found || !memberOK || memberErr != nil || actionErr != nil || payloadErr != nil || !termsOK ||
+				consensus.SignedTransactionHash(settlementMember) != settlementHash || consensus.SignedTransactionHash(settlementTransport) != settlement["abciHash"] ||
+				settlementAction.Kind != ynxauth.ActionInvoiceSettle || settlementAction.Owner != settlement["owner"] ||
+				hex.EncodeToString(settlementAction.ChainID) != request.Genesis || strconv.FormatUint(settlementAction.NativeChainID, 10) != request.NativeChainID ||
+				settlementTerms.Merchant != view.Merchant || settlementTerms.InvoiceID != view.Terms.InvoiceID || hex.EncodeToString(settlementTerms.TermsHash) != view.SigningMessageHash || settlementTerms.Amount != principal ||
+				effectErr != nil || strictJSON(effectRaw, &effect) != nil ||
+				settlement["kind"] != "invoice_settle" || settlement["status"] != "confirmed" || settlement["nativeHash"] != settlementHash ||
+				settlement["merchant"] != view.Merchant || settlement["invoiceId"] != view.Terms.InvoiceID ||
+				effect.Kind != "invoice_settle" || effect.NativeHash != settlementHash || effect.ABCIHash != settlement["abciHash"] ||
+				effect.Merchant != view.Merchant || effect.InvoiceID != view.Terms.InvoiceID || effect.SessionID != view.Terms.SessionID ||
+				effect.Genesis != request.Genesis || strconv.FormatUint(effect.NativeChainID, 10) != request.NativeChainID ||
+				effect.TermsHash != view.SigningMessageHash || effect.AssetID != view.Terms.AssetID || effect.UnitVersion != view.Terms.UnitVersion ||
+				effect.Recipient != view.Terms.Recipient || effect.Paid != paid || effect.Principal != principal || effect.Height <= 0 {
+				return errors.New("private invoice original settlement evidence unavailable")
+			}
+		}
 	}
 	// Reuse the original CORE codec for all terms, including IDs, fees and height.
 	raw, _ := json.Marshal(view.Terms)

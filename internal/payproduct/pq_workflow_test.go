@@ -298,6 +298,25 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 		if _, err = service.Reconcile(ctx, f.Merchant, f.Terms.InvoiceID, op.NativeHash); err != nil || writes != step+1 {
 			t.Fatal("finality replay changed original dispatch", err, writes)
 		}
+		if step == 0 {
+			original, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			forged := original
+			raw, _ := json.Marshal(original.Invoice)
+			forged.Invoice = nil
+			if e = json.Unmarshal(raw, &forged.Invoice); e != nil {
+				t.Fatal(e)
+			}
+			forged.Invoice["status"] = "committed_paid"
+			forged.Invoice["paidAtoms"] = "100"
+			forged.Invoice["netPaidAtoms"] = "100"
+			forged.Invoice["settlementNativeHash"] = "0x" + strings.Repeat("a", 64)
+			if e = validateNativeIntentReply(intentRequest, forged); e == nil {
+				t.Fatal("accepted paid status without original settlement operation")
+			}
+		}
 		if archiveMode {
 			assertNativeArchiveStep(t, service, privateClient, source, f, step, confirmed)
 		}
@@ -305,6 +324,23 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 	intentResult, e := intents.ReadInvoiceIntent(ctx, originalIntent.IntentID)
 	if e != nil || intentResult.State != "ISSUED" || intentResult.OriginalOperation != originalIntent.OriginalOperation || intentResult.Invoice["netPaidAtoms"] != "70" {
 		t.Fatal("normal original intent reader lost independent finalized 100/30/70", e, intentResult)
+	}
+	clientResult, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
+	if e != nil || clientResult.Invoice["netPaidAtoms"] != "70" {
+		t.Fatal("private client rejected original independently verified 100/30/70", e)
+	}
+	for _, field := range []string{"member", "status", "nativeHash", "abciHash", "owner"} {
+		changed := clientResult
+		raw, _ := json.Marshal(clientResult.Invoice)
+		changed.Invoice = nil
+		if e = json.Unmarshal(raw, &changed.Invoice); e != nil {
+			t.Fatal(e)
+		}
+		settlement := changed.Invoice["operations"].(map[string]any)[changed.Invoice["settlementNativeHash"].(string)].(map[string]any)
+		settlement[field] = "different-original"
+		if e = validateNativeIntentReply(intentRequest, changed); e == nil {
+			t.Fatalf("accepted altered original settlement %s", field)
+		}
 	}
 	state, err := service.Read(ctx, f.Merchant, f.Terms.InvoiceID)
 	if err != nil {
