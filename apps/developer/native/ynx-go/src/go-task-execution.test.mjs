@@ -2082,3 +2082,43 @@ test('stale toolchain recovery refuses configuration changes during input discov
   await assert.rejects(f.workflow.build(),/project changed/i);assert.equal(f.saved,changed);assert.deepEqual(f.executions,[]);
  } finally {await f.close();}
 });
+
+test('stale Go toolchain can be used for one build while a project README is active', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;
+  const readme={languageId:'markdown',uri:{scheme:'file',fsPath:join(f.environment.YNX_LOCAL_WORKSPACE,'README.md')},isDirty:false,isClosed:false};
+  await writeFile(readme.uri.fsPath,'project notes');f.switchEditor(readme);f.api.workspace.textDocuments=[readme];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.deepEqual(f.executions,['build']);assert.equal(f.saved,stale);
+ } finally {await f.close();}
+});
+
+test('stale toolchain recovery saves the active Go module before building', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,mode:'module',toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;
+  const file=join(f.environment.YNX_LOCAL_WORKSPACE,'go.mod');await writeFile(file,'module old.example\n');let saves=0;
+  const document={languageId:'go.mod',uri:{scheme:'file',fsPath:file},version:1,isDirty:true,isClosed:false,async save(){saves++;await writeFile(file,'module new.example\n');this.isDirty=false;return true;}};
+  f.switchEditor(document);f.api.workspace.textDocuments=[document];
+  assert.equal((await f.workflow.build()).exitCode,0);assert.equal(saves,1);assert.equal(await readFile(file,'utf8'),'module new.example\n');assert.equal(f.saved,stale);assert.deepEqual(f.executions,['build']);
+ } finally {await f.close();}
+});
+
+test('README-based stale recovery refuses a project setting changed in the picker', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;
+  const readme={languageId:'markdown',uri:{scheme:'file',fsPath:join(f.environment.YNX_LOCAL_WORKSPACE,'README.md')},isDirty:false,isClosed:false};await writeFile(readme.uri.fsPath,'notes');f.switchEditor(readme);f.api.workspace.textDocuments=[readme];
+  const changed={...stale,target:'other'};f.hooks.pick=async items=>{f.saved=changed;return items[0];};
+  await assert.rejects(f.workflow.build(),/project changed/i);assert.equal(f.saved,changed);assert.deepEqual(f.executions,[]);
+ } finally {await f.close();}
+});
+
+test('saved-target recovery supports each declared project metadata language', async () => {
+ const f=await requestFixture();try {
+  await f.workflow.configure();const stale={...f.saved,toolchain:{...f.saved.toolchain,root:'/old/runtime/go'}};f.saved=stale;
+  const file=join(f.environment.YNX_LOCAL_WORKSPACE,'metadata.txt');await writeFile(file,'notes');
+  for(const languageId of ['markdown','plaintext','json','jsonc','yaml','go.mod','go.sum']) {
+   const document={languageId,uri:{scheme:'file',fsPath:file},isDirty:false,isClosed:false};f.switchEditor(document);f.api.workspace.textDocuments=[document];
+   assert.equal((await f.workflow.build()).exitCode,0);assert.equal(f.saved,stale);
+  }
+  assert.equal(f.executions.length,7);assert.ok(f.executions.every(stage=>stage==='build'));
+ } finally {await f.close();}
+});

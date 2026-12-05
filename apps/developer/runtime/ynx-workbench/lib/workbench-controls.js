@@ -12,6 +12,8 @@ const CPP_ACTIONS = Object.freeze([{ id: 'ynx.cpp.runActive', label: 'Run C/C++ 
 const JS_ACTIONS = Object.freeze([{ id: 'ynx.js.runActive', label: 'Run JavaScript File' }, { id: 'ynx.js.debugActive', label: 'Debug JavaScript File' }]);
 const TS_ACTIONS = Object.freeze([{ id: 'ynx.ts.runActive', label: 'Run TypeScript File' }, { id: 'ynx.ts.debugActive', label: 'Debug TypeScript File' }, { id: 'ynx.ts.cancel', label: 'Cancel TypeScript Build' }]);
 const GO_ACTIONS = Object.freeze([{ id: 'ynx.go.configure', label: 'Configure Go Project' }, { id: 'ynx.go.build', label: 'Build Go Project' }, { id: 'ynx.go.run', label: 'Run Go Project' }, { id: 'ynx.go.test', label: 'Test Go Project' }, { id: 'ynx.go.cancel', label: 'Cancel Go Task' }]);
+// Keep this list aligned with the Go extension's saved-target recovery.
+const PROJECT_METADATA_LANGUAGES = new Set(['markdown', 'plaintext', 'json', 'jsonc', 'yaml', 'go.mod', 'go.sum']);
 const PYTHON_ACTIONS = Object.freeze([{ id: 'python.execInTerminal', label: 'Run Python File' }, { id: 'debugpy.debugInTerminal', label: 'Debug Python File' }]);
 const PROJECT_ACTIONS = Object.freeze([
   { id: 'core.save', label: 'Save', icon: 'save' },
@@ -100,7 +102,7 @@ class WorkbenchControlsContribution {
     if (action.id === 'task:run:build' && language === 'solidity') return 'ynx.compileSolidity';
     if (language === 'go' && action.id === 'task:run:build') return 'ynx.go.build';
     if (language === 'go' && action.id === 'testing.runAll') return 'ynx.go.test';
-    if ((!editor || editor.isDisposed) && ['task:run:build', 'testing.runAll'].includes(action.id) && this.workspace && this.preferences) {
+    if ((!editor || editor.isDisposed || PROJECT_METADATA_LANGUAGES.has(language)) && ['task:run:build', 'testing.runAll'].includes(action.id) && this.workspace && this.preferences) {
       try {
         const roots = this.workspace.tryGetRoots();
         if (roots.length === 1 && roots[0].resource?.scheme === 'file' &&

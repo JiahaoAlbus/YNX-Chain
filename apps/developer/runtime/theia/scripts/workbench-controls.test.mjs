@@ -486,3 +486,24 @@ test('project toolbar readiness follows the current project configuration', () =
  const registration=f.commands.registerCommand({id:'ynx.go.build'},{execute(){}});f.controls.refresh();assert.equal(button.disabled,false);
  registration.dispose();f.controls.refresh();assert.equal(button.disabled,true);f.controls.dispose();
 });
+
+test('configured Go project build and test remain available while a README is active', async () => {
+ const f=fixture(),root={resource:{scheme:'file',toString:()=> 'file:///project'}};
+ f.controls.workspace={tryGetRoots:()=>[root]};f.controls.preferences={inspect:()=>({workspaceFolderValue:{mode:'module',target:'.',toolchain:{}}})};
+ f.controls.editors.currentEditor=f.editor;f.editor.editor={document:{languageId:'markdown'}};
+ for(const id of ['ynx.go.build','ynx.go.test'])f.commands.registerCommand({id},{execute:()=>f.calls.push([id,[]])});
+ await f.controls.runProject(PROJECT_ACTIONS.find(action=>action.id==='task:run:build'));
+ await f.controls.runProject(PROJECT_ACTIONS.find(action=>action.id==='testing.runAll'));
+ assert.deepEqual(f.calls.map(call=>call[0]),['ynx.go.build','ynx.go.test']);f.controls.dispose();
+});
+
+test('configured Go routing follows project metadata without taking other language builds', async () => {
+ const f=fixture(),root={resource:{scheme:'file',toString:()=> 'file:///project'}};f.controls.workspace={tryGetRoots:()=>[root]};f.controls.preferences={inspect:()=>({workspaceFolderValue:{mode:'module'}})};f.controls.editors.currentEditor=f.editor;
+ for(const language of ['markdown','plaintext','json','jsonc','yaml','go.mod','go.sum']) {
+  f.editor.editor={document:{languageId:language}};assert.equal(f.controls.projectCommand(PROJECT_ACTIONS.find(action=>action.id==='task:run:build')),'ynx.go.build');
+ }
+ for(const language of ['python','javascript','typescript','cpp']) {
+  f.editor.editor={document:{languageId:language}};assert.equal(f.controls.projectCommand(PROJECT_ACTIONS.find(action=>action.id==='task:run:build')),'task:run:build');
+ }
+ f.controls.dispose();
+});

@@ -7,6 +7,7 @@ const pendingRestorationQueries=new WeakMap(),pendingScopeQueries=new WeakMap(),
 const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\u0000-\u001f\u007f]/.test(value) && (value==='.' || !value.split('/').some(part=>!part || part==='.' || part==='..') && !value.startsWith('/'));
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
+ const mayReuseSavedTarget=document=>!document || ['markdown','plaintext','json','jsonc','yaml','go.mod','go.sum'].includes(document.languageId);
  let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
  const recoveredStops=new WeakMap(),foreignProofs=new WeakMap(),menuControllers=new Map();
  async function discoverEmbedInputs(command,cwd,env,root,includeTests,signal) {
@@ -190,7 +191,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
    const chosen=await waitForSignal(()=>api.window.showQuickPick([{label:toolchain.version,description:toolchain.root,toolchain}],{title:t('Choose the installed Go toolchain'),placeHolder:t('Local compilation and running; language service and debugging are separate.')},pickerCancellation.token),abort.signal);
    if(!chosen)return;abort.signal.throwIfAborted();
    await verify();await verifyToolchain(toolchain,environment);await verify();
-   if(!editor && request && staleConfiguration) {
+   if(mayReuseSavedTarget(editor) && request && staleConfiguration) {
     // The saved target identifies the package, but a stale toolchain choice
     // must not be silently overwritten while no source editor is available.
     const target=staleConfiguration.target,directory=await targetDirectory(binding,target);
@@ -368,7 +369,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
      // Runtime metadata, permissions and unsafe binary failures remain errors.
      if(error.code!=='YNX_GO_CONFIGURATION_STALE')throw error;
      await operation.verify();
-     if(!operation.document) {operation.retainedConfiguration=JSON.stringify(config);staleConfiguration=JSON.parse(operation.retainedConfiguration);}
+     if(mayReuseSavedTarget(operation.document)) {operation.retainedConfiguration=JSON.stringify(config);staleConfiguration=JSON.parse(operation.retainedConfiguration);}
      config=undefined;
     }
    }
