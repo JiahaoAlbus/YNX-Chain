@@ -31,6 +31,16 @@ test('saved editor changes reach a real Node process through the current-file ru
  f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
  assert.equal(await f.run(true),true);assert.equal(saves,1);assert.equal(output.trim(),'saved editor content');
 }));
+test('saved syntax errors reach the real Node diagnostic in the selected file',()=>fixture(async f=>{
+ let stderr='',exitCode,saves=0;f.document.version=1;f.document.isDirty=true;
+ f.document.save=async()=>{saves++;await writeFile(f.document.uri.fsPath,'const value = ;\n');f.document.version++;f.document.isDirty=false;return true;};
+ f.vscode.debug.startDebugging=async(folder,configuration)=>{
+  assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});
+  child.stderr.on('data',part=>stderr+=part);exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});return true;
+ };
+ assert.equal(await f.run(true),true);assert.equal(saves,1);assert.ok(Number.isInteger(exitCode)&&exitCode>0);
+ assert.ok(stderr.includes(f.document.uri.fsPath+':1'));assert.match(stderr,/SyntaxError/);
+}));
 test('a stalled save releases the runner while retaining the original file as unconfirmed',t=>fixture(async f=>{
  t.mock.timers.enable({apis:['setTimeout']});
  try {
