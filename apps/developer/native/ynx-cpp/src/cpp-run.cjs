@@ -252,6 +252,36 @@ async function createDebugBuildTarget(env, request) {
     }
   } };
 }
+async function createCoreBuildTarget(env, request) {
+  const workspace = env.YNX_CORE_WORKSPACE, profile = env.THEIA_CONFIG_DIR, session = env.YNX_CORE_SESSION_ID;
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const binding = () => env.YNX_WORKSPACE_MODE !== 'local' && !env.YNX_LOCAL_WORKSPACE && !env.YNX_LOCAL_PROFILE && !env.YNX_LOCAL_PROJECT_ID &&
+    env.YNX_CORE_WORKSPACE === workspace && env.THEIA_CONFIG_DIR === profile && env.YNX_CORE_SESSION_ID === session &&
+    uuid.test(session || '') && uuid.test(request || '') && isAbsolute(workspace || '') && isAbsolute(profile || '') &&
+    basename(workspace) === 'workspace' && basename(profile) === 'profile' && dirname(workspace) === dirname(profile);
+  const check = async (path, privateMode) => {
+    const stat = await lstat(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (privateMode && (stat.mode & 0o077)) || await realpath(path) !== path)
+      throw Error('C/C++ Core build storage is unavailable or changed');
+    return stat;
+  };
+  if (!binding()) throw Error('C/C++ Core project binding is unavailable');
+  const initialWorkspace = await check(workspace, false), initialProfile = await check(profile, true);
+  const directory = join(profile, 'ynx-cpp-output-' + request);
+  await mkdir(directory, { mode: 0o700 });
+  const initialOutput = await check(directory, true), binary = join(directory, 'program');
+  return { binary, async validate(requireBinary = false) {
+    if (!binding()) throw Error('C/C++ Core project binding changed');
+    const now = [await check(workspace, false), await check(profile, true), await check(directory, true)];
+    if (now.some((stat, i) => stat.dev !== [initialWorkspace, initialProfile, initialOutput][i].dev || stat.ino !== [initialWorkspace, initialProfile, initialOutput][i].ino))
+      throw Error('C/C++ Core build storage changed');
+    if (requireBinary) {
+      const stat = await lstat(binary);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o022) || await realpath(binary) !== binary)
+        throw Error('C/C++ Core build executable changed');
+    }
+  } };
+}
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map(), recoveredControls = new Map();
   let workspaceEpoch = 0, disposed = false;
@@ -505,11 +535,8 @@ function registerCppRun(vscode, context, env) {
           let code;
           const ownName = 'YNX: Run active ' + (scope.language === 'c' ? 'C' : 'C++');
           if (choice.generated) {
-            // Local runs use the existing exclusive session output rather
-            // than overwriting a same-name file in the selected project. Core
-            // sessions retain their existing path until they have an equally
-            // bound output owner; do not invent a local-session identity.
-            const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : undefined;
+            // Build into a request-owned private directory, never a project file.
+            const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : await createCoreBuildTarget(env, owner.requestId);
             const target = await buildCaptured(scope, token, config, choice.digest, runOutput, onUnknown, owner);
             if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
             const { binary, folder } = target;
@@ -650,4 +677,4 @@ function registerCppRun(vscode, context, env) {
   });
   return { active };
 }
-module.exports = { registerCppRun, sourceContext, executeAndWait, terminalLaunchConfiguration, createDebugBuildTarget, CPP_TRANSLATIONS };
+module.exports = { registerCppRun, sourceContext, executeAndWait, terminalLaunchConfiguration, createDebugBuildTarget, createCoreBuildTarget, CPP_TRANSLATIONS };

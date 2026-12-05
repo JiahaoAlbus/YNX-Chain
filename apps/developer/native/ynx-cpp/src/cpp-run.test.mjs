@@ -10,7 +10,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { createLocalIpcSession } from '../../../desktop/local-workbench-ipc.mjs';
 const require = createRequire(import.meta.url);
-const { registerCppRun, sourceContext, executeAndWait, createDebugBuildTarget } = require('./cpp-run.cjs');
+const { registerCppRun, sourceContext, executeAndWait, createDebugBuildTarget, createCoreBuildTarget } = require('./cpp-run.cjs');
 const ipcSessions = [], testProfiles = [];
 after(async () => { for (const ipc of ipcSessions) await ipc.cleanup({ confirmedExited: true }); for (const profile of testProfiles) await rm(profile,{recursive:true,force:true}); });
 const { createBuildTasks, createLaunchConfiguration, installedCompiler } = require('./build-tasks.cjs');
@@ -20,8 +20,10 @@ runtimeRequire('reflect-metadata');
 const { Task, ProcessExecution } = runtimeRequire('@theia/plugin-ext/lib/plugin/types-impl');
 const converter = runtimeRequire('@theia/plugin-ext/lib/plugin/type-converters');
 const { TasksExtImpl } = runtimeRequire('@theia/plugin-ext/lib/plugin/tasks/tasks');
-async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
- const root = await realpath(await mkdtemp(prefix)), path = join(root, 'main.cpp');
+async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-', { core = false } = {}) {
+ const base = await realpath(await mkdtemp(prefix)), root = core ? join(base, 'workspace') : base;
+ if (core) await mkdir(root, { mode: 0o700 });
+ const path = join(root, 'main.cpp');
  const document = { uri: { scheme: 'file', fsPath: path }, languageId: 'cpp', version: 1, isDirty: false, save: async () => true };
  const folder = { uri: { scheme: 'file', fsPath: root }, name: 'test' }, errors = [], output = [], commands = new Map(), end = emitter(), ended = emitter();
  const token = { isCancellationRequested: false, onCancellationRequested: emitter().event };
@@ -46,14 +48,15 @@ async function fixture(prefix = '/private/tmp/ynx-cpp-first-use-') {
   child.once('exit', code => { end.fire({ execution, exitCode: code }); ended.fire({ execution }); });
   return execution;
  } } };
- const profile=await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-profile-')));testProfiles.push(profile);
- const env = { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: '12345678-1234-1234-1234-123456789abc', YNX_LOCAL_PROFILE:profile, THEIA_CONFIG_DIR:profile };
- await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:env.YNX_LOCAL_PROJECT_ID}),{mode:0o600});
+ const profile=core ? join(base,'profile') : await realpath(await mkdtemp(join(tmpdir(),'ynx-cpp-profile-')));if(core)await mkdir(profile,{mode:0o700});testProfiles.push(profile);
+ const id='12345678-1234-1234-1234-123456789abc';
+ const env = core ? { YNX_CORE_WORKSPACE:root, YNX_CORE_SESSION_ID:id, THEIA_CONFIG_DIR:profile } : { YNX_WORKSPACE_MODE: 'local', YNX_LOCAL_WORKSPACE: root, YNX_LOCAL_PROJECT_ID: id, YNX_LOCAL_PROFILE:profile, THEIA_CONFIG_DIR:profile };
+ if(!core)await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace:root,profile,projectId:id}),{mode:0o600});
  const journal=require('./cpp-task-intent.cjs').createCppTaskIntent(env);
  ended.event(({execution})=>{const request=execution.task.definition.__ynxExecutionRequest;if(request)journal.finish(request);});
- const ipc = await createLocalIpcSession({ workspace: root, id: env.YNX_LOCAL_PROJECT_ID }); ipcSessions.push(ipc); env.TMPDIR = ipc.path;
+ const ipc = await createLocalIpcSession({ workspace: root, id }); ipcSessions.push(ipc); env.TMPDIR = ipc.path;
  const context = { subscriptions: [] }; registerCppRun(vscode, context, env);
- return { root, path, document, folder, vscode, env, errors, output, commands, end, ended };
+ return { base, root, path, document, folder, vscode, env, errors, output, commands, end, ended };
 }
 test('a recovery view closed during creation does not prevent reopening its original task', {skip:process.platform!=='darwin'}, async t => {
  const f=await fixture(),request=randomUUID(),socketName='cpp-'+randomBytes(8).toString('hex')+'.sock',socketPath=join(f.env.TMPDIR,socketName),token=randomBytes(32).toString('hex');
@@ -156,6 +159,17 @@ test('normal first-use command chooses actual compiler, captures source despite 
  const config = JSON.parse(await readFile(join(f.root, '.vscode/tasks.json'))); assert.ok(config.tasks[0].args.includes('-g')); assert.ok(config.tasks[0].args.includes('-O0')); assert.ok(config.tasks[0].args.includes('-isysroot'));
  f.vscode.window.activeTextEditor = { document: f.document }; f.document.version++; await writeFile(f.path, '#include <iostream>\nint main(){std::cout << "YNX repeat 43";}\n');
  assert.equal(await f.commands.get('ynx.cpp.runActive')(),true); assert.deepEqual(f.errors, []); assert.ok(f.output.includes('YNX repeat 43'));
+});
+test('Core build output rejects a changed session or replaced output directory',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-core-binding-'),{core:true});t.after(()=>rm(f.base,{recursive:true,force:true}));
+ const target=await createCoreBuildTarget(f.env,randomUUID());await target.validate();
+ const session=f.env.YNX_CORE_SESSION_ID;f.env.YNX_CORE_SESSION_ID=randomUUID();await assert.rejects(target.validate(),/binding changed/);f.env.YNX_CORE_SESSION_ID=session;
+ const directory=dirname(target.binary);await rename(directory,directory+'-original');await mkdir(directory,{mode:0o700});await assert.rejects(target.validate(),/storage changed/);
+});
+test('Core C++ current-file run preserves an existing same-name project file',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-cpp-core-output-'),{core:true});t.after(()=>rm(f.base,{recursive:true,force:true}));
+ await writeFile(f.path,'#include <iostream>\nint main(){std::cout << "CORE_RUN";}\n');const existing=join(f.root,'main');await writeFile(existing,'core user data');
+ assert.equal(await f.commands.get('ynx.cpp.runActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(f.output.includes('CORE_RUN'));assert.equal(await readFile(existing,'utf8'),'core user data');
 });
 test('C++ current-file run preserves an existing same-name project file',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-output-preserve-'));t.after(()=>rm(f.root,{recursive:true,force:true}));
