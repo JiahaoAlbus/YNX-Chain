@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+require('reflect-metadata');
+const {TaskServerImpl}=require('@theia/task/lib/node/task-server');
+const {TaskManager}=require('@theia/task/lib/node/task-manager');
+const {ProcessTaskRunner}=require('@theia/task/lib/node/process/process-task-runner');
+const {ProcessTask}=require('@theia/task/lib/node/process/process-task');
+const {ProblemMatcherRegistry}=require('@theia/task/lib/browser/task-problem-matcher-registry');
+const pty=require('node-pty');
+const metadata=require('../../../native/ynx-go/package.json');
+
+for(const json of [false,true])test(`original Theia Go task ${json?'exposes JSON to terminal':'keeps terminal logs without a failed-test marker'}`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-task-output-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await writeFile(join(root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestPass(t *testing.T){t.Log("ordinary log")}\nfunc TestSkip(t *testing.T){t.Skip("skip log")}\nfunc TestBad(t *testing.T){t.Error("bad result")}\n`);
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),runner=new ProcessTaskRunner();
+ runner.logger=logger;let terminalText='',id=1;const output=[];
+ runner.taskTerminalProcessFactory=options=>{
+  const terminal=pty.spawn(options.command,options.args,{...options.options,name:'xterm',cols:100,rows:24});
+  const stream=new PassThrough(),listeners=new Set();terminal.onData(data=>{terminalText+=data;stream.write(data);});
+  terminal.onExit(event=>{stream.end();for(const fn of [...listeners])fn({code:event.exitCode,signal:event.signal||undefined});});
+  return {id:id++,pid:terminal.pid,outputStream:stream,onStart:fn=>queueMicrotask(fn),onError(){},onClose:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},kill:()=>terminal.kill()};
+ };
+ runner.taskFactory=options=>{const task=new ProcessTask(manager,logger,options);task.onOutput(event=>output.push(event));return task;};
+ server.logger=logger;server.taskManager=manager;server.runnerRegistry={getRunner:()=>runner};
+ let finish;const finished=new Promise(resolve=>{finish=resolve;}),markers=[];
+ server.clients=[{onTaskCreated(){},onDidStartTaskProcess(){},onDidEndTaskProcess(){},onTaskExit:finish,onDidProcessTaskOutput:event=>markers.push(...event.problems)}];
+ const registry=new ProblemMatcherRegistry(),contribution=metadata.contributes.problemMatchers.find(item=>item.name==='ynx-go-compile');
+ const matcher=await registry.getProblemMatcherFromContribution(contribution);
+ const task=await server.run({type:'ynx-go',executionType:'process',stage:'test',target:'.',label:'Go test',command:join(process.env.YNX_TEST_REAL_GO_ROOT,'bin/go'),args:['test','-count=1',json?'-json':'-v','.'],options:{cwd:root,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}}},'go-fixture',{customization:{problemMatcher:[matcher]}});
+ const exit=await finished;assert.equal(exit.taskId,task.taskId);assert.equal(exit.code,1);
+ assert.match(terminalText,/ordinary log/);assert.match(terminalText,/skip log/);assert.match(terminalText,/bad result/);
+ assert.ok(output.some(event=>event.taskId===task.taskId&&/sample_test.go:5: bad result/.test(event.line)));
+ if(json)assert.ok(output.some(event=>event.taskId===task.taskId&&JSON.parse(event.line).Action==='fail'));
+ assert.equal(markers.length,0);server.dispose();
+});
