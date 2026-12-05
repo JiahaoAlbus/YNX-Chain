@@ -577,7 +577,9 @@ function registerCppRun(vscode, context, env) {
           selected = (await vscode.window.showQuickPick(configurations.map(configuration => ({ label: configuration.name, configuration })), { title: t('launch') }))?.configuration;
           if (!selected) return false;
         }
-        const terminalDefault = Boolean(pair) && isDeepStrictEqual(selected, launchConfiguration(scope.language)) && resolvedAdapter === adapter;
+        // The terminal-device broker is bound to a local project; Core uses
+        // the launch configuration's supported internal debug console.
+        const terminalDefault = env.YNX_WORKSPACE_MODE === 'local' && Boolean(pair) && isDeepStrictEqual(selected, launchConfiguration(scope.language)) && resolvedAdapter === adapter;
         if (pair && selected.preLaunchTask === 'YNX: Build active ' + (scope.language === 'c' ? 'C' : 'C++') && selected.program === '${fileDirname}/${fileBasenameNoExtension}') {
           // Any launch using the generated active-file build needs its own
           // output, including customized launch settings and Core projects.

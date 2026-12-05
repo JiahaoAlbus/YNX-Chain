@@ -306,6 +306,17 @@ test('first-use debug uses same persisted process build without task discovery a
  assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);assert.deepEqual(f.errors,[]);assert.ok(selected.program.startsWith(f.env.TMPDIR+'/cpp-'));
  assert.equal(selected.cwd,f.root);assert.equal(selected.preLaunchTask,undefined);assert.ok((await readFile(selected.program)).length>0);
 });
+test('Core default C++ debugging uses its own build output without requesting a local terminal',async t=>{
+ const f=await fixture(join(tmpdir(),'ynx-core-cpp-default-debug-'),{core:true});t.after(()=>rm(f.base,{recursive:true,force:true}));
+ await writeFile(f.path,'int main(){return 0;}');const existing=join(f.root,'main');await writeFile(existing,'core project data');
+ f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};f.vscode.workspace.getConfiguration=()=>({get:()=>'/Library/Developer/CommandLineTools/usr/bin/lldb-dap'});
+ const original=f.vscode.commands.executeCommand;let localTerminalRequests=0;
+ f.vscode.commands.executeCommand=async(id,...args)=>{if(id==='ynx.cpp.prepareDebugTerminal'){localTerminalRequests++;throw Error('local terminal requires local project');}return original(id,...args);};
+ let selected;f.vscode.debug.startDebugging=async(_folder,configuration)=>{selected=configuration;return true;};
+ assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);assert.deepEqual(f.errors,[]);assert.equal(localTerminalRequests,0);
+ assert.equal(await readFile(existing,'utf8'),'core project data');assert.ok(selected.program.startsWith(f.env.THEIA_CONFIG_DIR+'/ynx-cpp-output-'));
+ assert.equal(selected.console,'internalConsole');assert.equal(selected.preLaunchTask,undefined);assert.ok((await readFile(selected.program)).length>0);
+});
 test('customized C++ debug using the generated build preserves same-name project files',async t=>{
  for(const core of [false,true]) await t.test(core?'Core':'local',async t=>{
   const f=await fixture(join(tmpdir(),'ynx-cpp-debug-preserve-'),{core});t.after(()=>rm(f.base,{recursive:true,force:true}));
