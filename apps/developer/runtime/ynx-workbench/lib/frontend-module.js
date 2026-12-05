@@ -15,6 +15,7 @@ debugStatePersistence.install();
 require('./test-range-adapter').install();
 require('./test-tree-state-adapter').install();
 require('./test-profile-selection').install();
+require('./test-result-selection').install();
 require('./test-run-empty-state-adapter').install();
 const { FrontendApplicationContribution, KeybindingContribution } = require('@theia/core/lib/browser');
 const { CommonCommands } = require('@theia/core/lib/browser/common-commands');
@@ -250,10 +251,13 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => ({
     onStart() {
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
+      require('./test-profile-selection').setNotification(() => context.container.get(MessageService).warn(
+        String(nls.locale || '').startsWith('zh') ? '测试提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test provider or profile changed. No tests were started; refresh the test list and try again.'));
       require('./task-terminal-attachment').setMessageLocale(() => nls.locale);
       require('./task-terminal-attachment').setNotification(() => context.container.get(MessageService).error(
         String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.'));
     },
+    onStop() { require('./test-profile-selection').setNotification(); },
   })).inSingletonScope();
   bind(OriginalProcessTaskResolver).to(ProcessTaskResolver).inSingletonScope();
   rebind(ProcessTaskResolver).toDynamicValue(context => new GeneratedCppTaskGuard(

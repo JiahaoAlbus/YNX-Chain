@@ -1,5 +1,8 @@
 'use strict';
 const installed = Symbol.for('ynx.test-profile-selection');
+let notify = () => {};
+function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
+function notifyChanged() { try { Promise.resolve(notify()).catch(() => {}); } catch {} }
 function installOn(prototype, title) {
   if (prototype[installed]) return;
   prototype.runTestsWithProfile = function (items) {
@@ -12,10 +15,13 @@ function installOn(prototype, title) {
     }
     for (const [controller, tests] of grouped) {
       this.pickProfile(controller.testRunProfiles, title()).then(profile => {
+        if (!profile) return;
         // A picker may remain open while an extension is removed or replaced.
         // Its old profile must not dispatch into a different controller.
-        if (profile && this.getControllers().includes(controller) && controller.testRunProfiles.includes(profile))
-          profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
+        if (!this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile)) {
+          notifyChanged(); return;
+        }
+        profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
       });
     }
   };
@@ -26,4 +32,4 @@ function install() {
   const { nls } = require('@theia/core/lib/common/nls');
   installOn(DefaultTestService.prototype, () => nls.localizeByDefault('Pick a test profile to use'));
 }
-module.exports = { install, installOn };
+module.exports = { install, installOn, setNotification };

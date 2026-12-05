@@ -186,12 +186,28 @@ test('a delayed test profile choice cannot run after its controller or profile i
   class Emitter { constructor() { this.event = () => ({ dispose() {} }); } fire() {} }
   const serviceContext = { exports: {}, common_1: { Emitter } };
   vm.runInNewContext(serviceSource.slice(start, end), serviceContext);
-  require('../../ynx-workbench/lib/test-profile-selection').installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick profile');
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  const notices = []; selection.setNotification(() => notices.push('changed'));
+  selection.installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick profile');
   const service = new serviceContext.exports.DefaultTestService(); let resolveChoice, runs = 0;
   const profile = { run() { runs++; } }, controller = { id: 'python', testRunProfiles: [profile] }, item = { controller };
   service.controllers.set(controller.id, controller); service.pickProfile = () => new Promise(resolve => { resolveChoice = resolve; });
   service.runTestsWithProfile([item]); service.controllers.delete(controller.id); resolveChoice(profile); await new Promise(resolve => setImmediate(resolve));
   assert.equal(runs, 0);
   service.controllers.set(controller.id, controller); service.runTestsWithProfile([item]); controller.testRunProfiles = []; resolveChoice(profile); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(runs, 0);
+  assert.equal(runs, 0); assert.deepEqual(notices, ['changed', 'changed']); selection.setNotification();
+});
+
+test('cancelling a profile picker stays silent and notification failures do not dispatch', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), profile = { run() { assert.fail('stale selection dispatched'); } }, controller = { testRunProfiles: [profile] };
+  let notices = 0; selection.setNotification(() => { notices++; return Promise.reject(Error('notification unavailable')); });
+  try {
+    service.controllers = [controller]; service.pickProfile = async () => undefined;
+    service.runTestsWithProfile([{ controller }]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 0);
+    service.pickProfile = async () => profile; service.controllers = [];
+    service.runTestsWithProfile([{ controller }]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 1);
+  } finally { selection.setNotification(); }
 });
