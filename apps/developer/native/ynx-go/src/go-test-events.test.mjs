@@ -81,6 +81,27 @@ test('panic locations come only from the panic goroutine, not unrelated earlier 
  event('output','\t/project/before.go:2 +0x1\npanic: broken\n\ngoroutine 4 [running]:\nsample.Bad()\n\t/project/bad_test.go:7 +0x2c\n\ngoroutine 9 [sleep]:\nsample.Other()\n\t/project/other.go:12 +0x10\n');
  assert.deepEqual(event('fail'),[{package:'pkg',test:'bad',file:'/project/bad_test.go',line:7,message:'panic: broken'}]);
 });
+test('package failure reports an unfinished panic stack without claiming a test outcome',()=>{
+ const parser=createGoTestEvents(),stack='panic: child crash\n\ngoroutine 9 [running]:\nsample.child()\n\t/project/sample_test.go:7 +0x2c\ncreated by sample.TestChild\n\t/project/sample_test.go:7 +0x20\n';
+ assert.deepEqual(parser.accept({Package:'pkg',Test:'TestChild',Action:'output',Output:stack}),[]);
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[{package:'pkg',test:'Go test process',file:'/project/sample_test.go',line:7,message:'panic: child crash'}]);
+});
+test('a passed test log containing panic-like text is not used for package failure',()=>{
+ const parser=createGoTestEvents(),stack='panic: printed text\n\ngoroutine 1 [running]:\n\t/project/other.go:5 +0x1\n';
+ parser.accept({Package:'pkg',Test:'TestPass',Action:'output',Output:stack});parser.accept({Package:'pkg',Test:'TestPass',Action:'pass'});
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);
+});
+test('a test-level panic is not duplicated by the following package failure',()=>{
+ const parser=createGoTestEvents(),stack='panic: failed\n\ngoroutine 1 [running]:\n\t/project/x_test.go:5 +0x1\n';
+ parser.accept({Package:'pkg',Test:'TestFail',Action:'output',Output:stack});assert.equal(parser.accept({Package:'pkg',Test:'TestFail',Action:'fail'}).length,1);
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);
+});
+test('package failure leaves an unrelated package test untouched',()=>{
+ const parser=createGoTestEvents(),stack=file=>`panic: broken\n\ngoroutine 1 [running]:\n\t${file}:5 +0x1\n`;
+ parser.accept({Package:'a',Test:'TestA',Action:'output',Output:stack('/project/a_test.go')});parser.accept({Package:'b',Test:'TestB',Action:'output',Output:stack('/project/b_test.go')});
+ assert.deepEqual(parser.accept({Package:'a',Action:'fail'}).map(item=>item.file),['/project/a_test.go']);
+ assert.deepEqual(parser.accept({Package:'b',Test:'TestB',Action:'fail'}).map(item=>item.file),['/project/b_test.go']);
+});
 test('real Go JSON distinguishes failed subtest output from passing and skipped logs',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-json-'));
  try{

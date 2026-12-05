@@ -1,16 +1,46 @@
 'use strict';
 
-// A go test -json consumer, not an execution or terminal owner. A test's
-// output is only returned after that exact package/test reports failure.
-// Output from a failed test can also contain ordinary t.Log context.
+// A go test -json consumer, not an execution or terminal owner. Test output is
+// attributed only after its failure; an unfinished panic stack is labelled as
+// a process failure only after a package failure. Output can include t.Log.
+function panicFrames(output, packageName, testName) {
+  const diagnostics = [], seen = new Set(), panic = /^panic: ([^\r\n]*)/m.exec(output);
+  const afterPanic = panic ? output.slice(panic.index + panic[0].length) : '';
+  const goroutine = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterPanic);
+  if (!panic || !goroutine) return diagnostics;
+  const afterHeader = afterPanic.slice(goroutine.index + goroutine[0].length);
+  const next = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterHeader);
+  const primary = next ? afterHeader.slice(0, next.index) : afterHeader;
+  for (const line of primary.split(/\r?\n/)) {
+    const match = /^\t([^\u0000-\u001f\u007f]+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?\s*$/.exec(line);
+    if (!match) continue;
+    const number = Number(match[2]), key = JSON.stringify([match[1], number]);
+    if (!Number.isSafeInteger(number) || number < 1 || seen.has(key)) continue;
+    seen.add(key); diagnostics.push({ package: packageName, test: testName, file: match[1], line: number, message: 'panic: '+panic[1] });
+  }
+  return diagnostics;
+}
 function createGoTestEvents() {
   const active = new Map(); let size = 0, overflow = false, saturated = false, finished = false;
   return {
     get degraded() { return overflow; },
     accept(event) {
-      if (finished || !event || typeof event !== 'object' ||
-          typeof event.Package !== 'string' || !event.Package || typeof event.Test !== 'string' || !event.Test ||
-          event.Package.length > 1024 || event.Test.length > 1024) return [];
+      if (finished || !event || typeof event !== 'object' || typeof event.Package !== 'string' || !event.Package || event.Package.length > 1024) return [];
+      if (event.Test === undefined && ['pass', 'skip', 'fail'].includes(event.Action)) {
+        const diagnostics = [], seen = new Set();
+        for (const [key, output] of active) {
+          if (JSON.parse(key)[0] !== event.Package) continue;
+          active.delete(key); if (typeof output === 'string') size -= Buffer.byteLength(output);
+          // Package failure can terminate a test without a per-test result.
+          // Report the stack as a process failure, not a guessed test outcome.
+          if (event.Action === 'fail' && typeof output === 'string') for (const item of panicFrames(output, event.Package, 'Go test process')) {
+            const id = JSON.stringify([item.file, item.line, item.message]); if (!seen.has(id)) { seen.add(id); diagnostics.push(item); }
+          }
+        }
+        if (!active.size) saturated = false;
+        return diagnostics;
+      }
+      if (typeof event.Test !== 'string' || !event.Test || event.Test.length > 1024) return [];
       const key = JSON.stringify([event.Package, event.Test]);
       if (event.Action === 'output' && typeof event.Output === 'string') {
         if (!active.has(key)) {
@@ -39,21 +69,7 @@ function createGoTestEvents() {
       // Go's test2json reports panic frames separately from t.Error output.
       // Only a failed test with a recognisable goroutine stack admits frames;
       // the task backend still confines each resulting path to the project.
-      const panic = /^panic: ([^\r\n]*)/m.exec(output);
-      const afterPanic = panic ? output.slice(panic.index + panic[0].length) : '';
-      const goroutine = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterPanic);
-      if (panic && goroutine) {
-        const afterHeader = afterPanic.slice(goroutine.index + goroutine[0].length);
-        const next = /^goroutine \d+ \[[^\r\n]+\]:/m.exec(afterHeader);
-        const primary = next ? afterHeader.slice(0, next.index) : afterHeader;
-        for (const line of primary.split(/\r?\n/)) {
-          const match = /^\t([^\u0000-\u001f\u007f]+\.go):(\d+)(?:\s+\+0x[0-9a-f]+)?\s*$/.exec(line);
-          if (!match) continue;
-          const number = Number(match[2]);
-          if (!Number.isSafeInteger(number) || number < 1) continue;
-          diagnostics.push({ package: event.Package, test: event.Test, file: match[1], line: number, message: 'panic: '+panic[1] });
-        }
-      }
+      diagnostics.push(...panicFrames(output, event.Package, event.Test));
       return diagnostics;
     },
     // Truncated, cancelled, or otherwise unfinished tests are not failures.
