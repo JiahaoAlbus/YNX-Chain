@@ -183,8 +183,9 @@ test('actual injected native Go bridge cancellation becomes a serializable resul
  assert.equal((await retry).effective,'after-reopen');assert.equal(posted.length,2);
 });
 
-async function requestFixture(selectedToolchain, actualAdmission=false, translate) {
- const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-'))),require=createRequire(import.meta.url),module={exports:{}};
+async function requestFixture(selectedToolchain, actualAdmission=false, translate, projectName) {
+ const parent=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-request-')));if(projectName)await mkdir(join(parent,projectName));
+ const root=projectName?await realpath(join(parent,projectName)):parent,require=createRequire(import.meta.url),module={exports:{}};
  const toolchain=selectedToolchain||{root:'/fixture/go',executable:'/fixture/go/bin/go'},helpers=require('./go-toolchain.cjs'),hooks={buildExit:0};
  const originalFS=require('node:fs/promises'),observedFS={...originalFS,async realpath(...args){if(hooks.realpath)return hooks.realpath(...args);return originalFS.realpath(...args);},async lstat(...args){const stat=await originalFS.lstat(...args);if(/\/program-[a-f0-9-]+$/.test(args[0]))await hooks.afterOutputStat?.(args[0]);return stat;},async open(...args){const output=/\/program-[a-f0-9-]+$/.test(args[0]);if(output)await hooks.beforeOpen?.(...args);const handle=await originalFS.open(...args);if(output){const read=handle.read.bind(handle);handle.read=async(...values)=>{await hooks.headerRead?.();return read(...values);};}else if(hooks.afterSourceClose){const close=handle.close.bind(handle);handle.close=async()=>{await close();await hooks.afterSourceClose?.(args[0]);};}return handle;}};
  vm.runInNewContext(await readFile(new URL('./go-tasks.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,AbortController,Buffer,setTimeout:(callback,delay,...args)=>setTimeout(callback,hooks.scopeTimeoutMs??delay,...args),clearTimeout,require:name=>name==='node:fs/promises'?observedFS:name==='node:crypto'?{...require(name),randomUUID:()=>hooks.randomUUID?.()??require(name).randomUUID()}:name==='./go-embed-inputs.cjs'?(actualAdmission?require(name):{...require(name),listGoEmbedInputs:async(...args)=>hooks.embedInputs?hooks.embedInputs(...args):[]}):name==='./go-toolchain.cjs'?(actualAdmission?helpers:{...helpers,admittedToolchain:async()=>toolchain,verifyToolchain:async saved=>{if(hooks.verify)return hooks.verify(saved,toolchain);if(saved?.root!==toolchain.root)return helpers.verifyToolchain(saved,{YNX_IDE_GO_ROOT:toolchain.root});return toolchain;}}):require(name)});
@@ -214,7 +215,7 @@ async function requestFixture(selectedToolchain, actualAdmission=false, translat
  const environment={YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'00000000-0000-4000-8000-000000000001',YNX_WORKSPACE_MODE:'local'};
  if(actualAdmission)Object.assign(environment,{YNX_IDE_GO_ROOT:toolchain.root,YNX_IDE_GO_ENTRY:toolchain.executable,YNX_IDE_GO_VERSION:toolchain.version,YNX_IDE_GO_SHA:toolchain.binarySha256});
  const open=()=>workflow=module.exports.createGoTasks(api,{subscriptions:[]},environment,translate);open();
- return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(root,{recursive:true,force:true});}};
+ return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(parent,{recursive:true,force:true});}};
 }
 
 test('Go project commands preserve unknown restoration when the execution snapshot is missing',async()=>{
@@ -2292,11 +2293,11 @@ test('Go Test still detects source changes after the user switches editor tabs',
  }finally{await f.close();}
 });
 
-for(const stage of ['test','build','run','run-failure'])test(`${stage==='test'?'Go test':'real Go '+stage} preserves literal task variables in its project target`,{skip:stage!=='test'&&!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+for(const stage of ['test','build','run','run-failure','run-root'])test(`${stage==='test'?'Go test':'real Go '+stage} preserves literal task variables in its project target`,{skip:stage!=='test'&&!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
  const real=stage!=='test';
- const toolchain=real?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(await realpath(process.env.YNX_TEST_REAL_GO_ROOT)):undefined,f=await requestFixture(toolchain,real);let output='';
+ const toolchain=real?await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(await realpath(process.env.YNX_TEST_REAL_GO_ROOT)):undefined,f=await requestFixture(toolchain,real,undefined,stage==='run-root'?'project-${workspaceFolder}':undefined);let output='';
  try{
-  const project=f.environment.YNX_LOCAL_WORKSPACE,target='pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');await mkdir(directory);await writeFile(file,stage==='run-failure'?'package main\nfunc main() { missingFunction() }\n':'package main\nfunc main() { println("ynx-original-program") }\n');f.document.uri.fsPath=file;
+  const project=f.environment.YNX_LOCAL_WORKSPACE,target=stage==='run-root'?'.':'pkg-${workspaceFolder}',directory=join(project,target),file=join(directory,'hello.go');if(target!=='.')await mkdir(directory);await writeFile(file,stage==='run-failure'?'package main\nfunc main() { missingFunction() }\n':'package main\nfunc main() { println("ynx-original-program") }\n');f.document.uri.fsPath=file;
   await f.workflow.configure();f.saved={...f.saved,target};
   const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url));runtime('reflect-metadata');const types=runtime('@theia/plugin-ext/lib/plugin/types-impl'),converter=runtime('@theia/plugin-ext/lib/plugin/type-converters');
   const code=await readFile(runtime.resolve('@theia/task/lib/browser/process/process-task-resolver'),'utf8'),start=code.indexOf('class ProcessTaskResolver');
@@ -2306,13 +2307,13 @@ for(const stage of ['test','build','run','run-failure'])test(`${stage==='test'?'
   f.hooks.execute=async(task,execution,listeners)=>{
    const original=new types.Task(task.definition,{uri:types.URI.file(project)},task.name,task.source,new types.ProcessExecution(task.execution.command,task.execution.args,task.execution.options));
    const {scope,source,...dto}=converter.fromTask(original),resolved=await guard.resolveTask({...dto,_scope:scope,_source:source});
-   assert.equal(resolved.options.cwd,directory);
+   assert.equal(resolved.options.cwd,directory);assert.deepEqual(resolved.options.env,task.execution.options.env);
    if(real){const child=spawn(resolved.command,resolved.args,{cwd:resolved.options.cwd,env:{...process.env,...resolved.options.env,GOMAXPROCS:'1'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});}
    else setImmediate(()=>{for(const listener of listeners)listener({execution,exitCode:0});});return execution;
   };
   if(stage==='run-failure'){await assert.rejects(f.workflow.run(),/Go build failed/);assert.match(output,/undefined: missingFunction/);assert.deepEqual(f.executions,['build']);return;}
-  const result=await f.workflow[stage]();assert.equal(result.exitCode,0,output);assert.deepEqual(f.executions,stage==='run'?['build','run']:[stage]);
-  if(stage==='run'){assert.match(output,/ynx-original-program/);const [build,run]=f.submitted;assert.equal(run.definition.runId,build.definition.runId);assert.equal(run.execution.command,build.execution.args[build.execution.args.indexOf('-o')+1]);}
+  const action=stage==='run-root'?'run':stage,result=await f.workflow[action]();assert.equal(result.exitCode,0,output);assert.deepEqual(f.executions,action==='run'?['build','run']:[action]);
+  if(action==='run'){assert.match(output,/ynx-original-program/);const [build,run]=f.submitted;assert.equal(run.definition.runId,build.definition.runId);assert.equal(run.execution.command,build.execution.args[build.execution.args.indexOf('-o')+1]);if(stage==='run-root')assert.match(build.execution.options.env.GOCACHE,/\$\{workspaceFolder\}/);}
  }finally{await f.close();}
 });
 
