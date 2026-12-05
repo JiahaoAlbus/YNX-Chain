@@ -151,9 +151,9 @@ test('a queued debug edit never switches to another session or parent reference'
   const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release,current;const requests=[];
   const original={async sendRequest(_command,args){requests.push(args.value);await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};
   current=original;const parent=new ExpressionContainer({id:'scope',session:()=>current,variablesReference:3}),variable=new DebugVariable(()=>current,{name:'text',value:'old',variablesReference:0},parent);
-  const first=variable.setValue('first'),second=variable.setValue('second'),secondResult=second.then(()=>undefined,error=>error);await new Promise(resolve=>setImmediate(resolve));
+  const first=variable.setValue('first'),second=variable.setValue('second'),firstResult=first.then(()=>undefined,error=>error),secondResult=second.then(()=>undefined,error=>error);await new Promise(resolve=>setImmediate(resolve));
   if(change==='session')current={async sendRequest(){assert.fail('replacement session received an old edit');},fireDidChange(){}};else if(change==='reference')parent.variablesReference=4;else variable.parent=new ExpressionContainer({id:'new-scope',session:()=>current,variablesReference:3});
-  release();await first;assert.match((await secondResult).message,/changed before its edit was sent/);assert.deepEqual(requests,['first']);
+  release();const error=await firstResult;assert.match(error.message,/changed while its edit was in flight/);assert.equal(await secondResult,error);assert.deepEqual(requests,['first']);assert.equal(variable.value,'old');
  }
 });
 test('a refreshed variable cannot dispatch while the original snapshot edit is pending',async()=>{
@@ -203,4 +203,28 @@ test('the edit dialog keeps normal successful edits and does not open for read-o
  const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent);
  await variable.open();assert.equal(await props.validate('','preview'),false);assert.equal(await props.validate('new','preview'),true);assert.equal(requests,0);assert.equal(await props.validate('new','open'),true);assert.equal(variable.value,'new');assert.equal(requests,1);
  const readonly=new DebugVariable(()=>session,{name:'readonly',value:'old',variablesReference:0,presentationHint:{attributes:['readOnly']}},parent);await readonly.open();assert.equal(opens,1);
+});
+test('the variable dialog cannot report success when its original debug session has ended or changed',async()=>{
+ let props;class Dialog{constructor(value){props=value;}async open(){}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ for(const change of ['ended','replaced','frame']){
+  let requests=0,current;const session={currentFrame:{id:1},capabilities:{supportsSetVariable:true},async sendRequest(_command,args){requests++;return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};current=session;
+  const parent=new ExpressionContainer({id:'scope',session:()=>current,variablesReference:3}),variable=new DebugVariable(()=>current,{name:'text',value:'old',variablesReference:0},parent);await variable.open();
+  if(change==='frame')session.currentFrame={id:2};else current=change==='ended'?undefined:{capabilities:{supportsSetVariable:true},async sendRequest(){requests++;return{body:{value:'new',variablesReference:0}};},fireDidChange(){}};
+  const result=await props.validate('new','open');assert.equal(typeof result,'string');assert.match(result,/context changed/i);assert.equal(requests,0);assert.equal(variable.value,'old');
+ }
+});
+test('the variable dialog retains an unknown original edit when its context changes during dispatch',async()=>{
+ let props,release,requests=0,current,replacementNotifications=0;class Dialog{constructor(value){props=value;}async open(){}}
+ const {ExpressionContainer,DebugVariable}=loadExpressions(),nls={localize:(_key,value)=>value,localizeByDefault:value=>value};adapter.fixVariableSet(DebugVariable.prototype);adapter.fixVariableDialog(DebugVariable.prototype,{SingleTextInputDialog:Dialog,nls,formatMessage:value=>value});
+ const session={capabilities:{supportsSetVariable:true},async sendRequest(_command,args){requests++;await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){}};current=session;
+ const parent=new ExpressionContainer({id:'scope',session:()=>current,variablesReference:3}),variable=new DebugVariable(()=>current,{name:'text',value:'old',variablesReference:0},parent);await variable.open();
+ const edit=props.validate('new','open');await new Promise(resolve=>setImmediate(resolve));current={capabilities:{supportsSetVariable:true},fireDidChange(){replacementNotifications++;}};release();const result=await edit;assert.equal(typeof result,'string');assert.match(result,/(?:outcome is unknown|may have been applied)/i);assert.equal(requests,1);assert.equal(replacementNotifications,0);assert.equal(variable.value,'old');
+ const retry=await props.validate('another','open');assert.match(retry,/context changed/i);assert.equal(requests,1);
+});
+test('an in-flight debug edit cannot update its old variable after the stack frame changes',async()=>{
+ const {ExpressionContainer,DebugVariable}=loadExpressions();adapter.fixVariableSet(DebugVariable.prototype);let release,requests=0,notifications=0;
+ const session={currentFrame:{id:1},async sendRequest(_command,args){requests++;await new Promise(resolve=>{release=resolve;});return{body:{value:args.value,variablesReference:0}};},fireDidChange(){notifications++;}};
+ const parent=new ExpressionContainer({id:'scope',session:()=>session,variablesReference:3}),variable=new DebugVariable(()=>session,{name:'text',value:'old',variablesReference:0},parent),edit=variable.setValue('new'),result=edit.then(()=>undefined,error=>error);
+ await new Promise(resolve=>setImmediate(resolve));session.currentFrame={id:2};release();assert.match((await result).message,/in flight/);assert.equal(requests,1);assert.equal(notifications,0);assert.equal(variable.value,'old');
 });
