@@ -116,10 +116,10 @@ async function openPrevious(manager, picker, messages, outputs, text = {}) {
       if (!valid(id, record, widget)) continue;
       items.push({label:`${text[record.config.stage] || record.config.stage} — ${record.ctx}`,description:record.finished ? (text.finished || 'Finished') : (text.running || 'Running or unconfirmed'),terminalId:id,record,widget});
     }
+    const gate = hydration.get(manager);
+    const unidentified = Array.isArray(terminals.all) && terminals.all.some(widget => widget?.kind === 'task' && !widget.isDisposed && !records.has(widget.terminalId) &&
+      (!widget.taskConfig || widget.taskConfig.type === 'ynx-go' && widget.taskConfig._source === 'YNX Go'));
     if (!items.length) {
-      const gate = hydration.get(manager);
-      const unidentified = Array.isArray(terminals.all) && terminals.all.some(widget => widget?.kind === 'task' && !widget.isDisposed && !records.has(widget.terminalId) &&
-        (!widget.taskConfig || widget.taskConfig.type === 'ynx-go' && widget.taskConfig._source === 'YNX Go'));
       if (!gate?.ready || unidentified || gate.failedContexts.size) {
         // A click is an explicit retry of a read-only query. Never issue a
         // second request while the original one is still pending.
@@ -129,9 +129,8 @@ async function openPrevious(manager, picker, messages, outputs, text = {}) {
       } else notify('info', text.empty || 'No retained task output from another project is available.');
       return false;
     }
-    const gate = hydration.get(manager);
-    if (gate?.failedContexts.size) {
-      if (!gate.pending) gate.retry?.(gate.failedContexts.values().next().value);
+    if (!gate?.ready || gate.pending || gate.failedContexts.size || unidentified) {
+      if (gate && !gate.pending && (!gate.ready || gate.failedContexts.size)) gate.retry?.(gate.failedContexts.values().next().value);
       notify('warn', text.partial || 'Some original task results remain unconfirmed; the list may be incomplete.');
     }
     const selected = await picker.show(items, {placeholder:text.placeholder || 'Choose original project task output'});

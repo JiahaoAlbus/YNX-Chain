@@ -130,6 +130,25 @@ test('previous project output can be opened while its original task is still run
   const outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}};
   assert.equal(await ownership.openPrevious(manager,{show:async items=>{assert.match(items[0].description,/running/i);return items[0];}},{},outputs),true);assert.deepEqual(opened,[]);assert.match(channels[0].text,/still running/);
 });
+test('available old output is marked incomplete while other task identities are still being recovered', async () => {
+  const ownership=require('../../ynx-workbench/lib/go-task-terminal-ownership');
+  class Manager { init(){} updateTerminalOnTaskExit(){} getTaskTerminalWidgets(){return this.terminalService.all;} async getWidgetToRunTask(){} }
+  ownership.installOn(Manager.prototype);
+  const manager=new Manager(),watcher=new TaskWatcher(),client=watcher.getTaskClient(),warnings=[];
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'test',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  const widget={kind:'task',terminalId:12,taskId:71,taskConfig:config,buffer:{length:1,getLines(){return ['old output'];}}};
+  manager.taskWatcher=watcher;manager.terminalService={all:[widget],onDidCreateTerminal(){},getByTerminalId(id){return this.all.find(item=>item.terminalId===id);}};
+  manager.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};
+  let release;manager.taskServer={getTasks:()=>new Promise(resolve=>{release=resolve;})};manager.init();await tick();
+  client.onTaskCreated({taskId:71,terminalId:12,ctx:'file:///original',config});
+  const channels=[],outputs={getChannels:()=>channels,getChannel(name){const channel={name,append(){},show(){}};channels.push(channel);return channel;}};
+  assert.equal(await ownership.openPrevious(manager,{show:async items=>items[0]},{warn:value=>warnings.push(value)},outputs),true);
+  assert.match(warnings[0],/incomplete/i);
+  release([]);await tick();
+  manager.terminalService.all.push({kind:'task',terminalId:13});
+  assert.equal(await ownership.openPrevious(manager,{show:async items=>items[0]},{warn:value=>warnings.push(value)},outputs),true);
+  assert.match(warnings[1],/incomplete/i);
+});
 test('a task already running at workbench reconnect is recovered before its terminal can be reused', async () => {
   const source=readFileSync(require.resolve('@theia/task/lib/browser/task-terminal-widget-manager'),'utf8');
   const begin=source.indexOf('var TaskTerminalWidget;'),end=source.indexOf('exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;',begin)+'exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;'.length;
