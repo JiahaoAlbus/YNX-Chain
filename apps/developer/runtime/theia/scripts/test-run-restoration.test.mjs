@@ -26,6 +26,18 @@ test('a newly attached controller with existing results refreshes the root', () 
  const tree = new Tree(); tree.refreshes = []; let changed; tree.testService = { getControllers: () => [], onControllersChanged(fn) { changed = fn; } }; tree.init();
  const existing = controller('python'); changed({ added: [existing.value] }); assert.equal(tree.runs.has(existing.run), true); assert.ok(tree.refreshes.includes(tree.ROOT));
 });
+test('reconnecting the same provider keeps its existing run and single result listener',async()=>{
+ const tree=new Tree(),existing=controller('python'),states=new Set(),properties=new Set(),changes=new Set(),controllers=[];let changed;
+ existing.value.onRunsChanged=fn=>{changes.add(fn);return{dispose:()=>changes.delete(fn)};};
+ existing.run.onDidChangeTestState=fn=>{states.add(fn);return{dispose:()=>states.delete(fn)};};
+ existing.run.onDidChangeProperty=fn=>{properties.add(fn);return{dispose:()=>properties.delete(fn)};};
+ tree.refreshes=[];tree.testService={getControllers:()=>controllers,onControllersChanged:fn=>{changed=fn;}};tree.init();
+ controllers.push(existing.value);changed({added:[existing.value]});const original=tree.runs.get(existing.run).node;
+ controllers.length=0;changed({removed:[existing.value.id]});controllers.push(existing.value);changed({added:[existing.value]});
+ assert.equal(tree.runs.get(existing.run).node,original);assert.equal(states.size,1);assert.equal(properties.size,1);
+ assert.equal(changes.size,1);existing.value.testRuns=[];for(const notify of changes)notify({removed:[existing.run]});
+ assert.equal(tree.runs.has(existing.run),false);assert.equal(states.size,0);assert.equal(properties.size,0);
+});
 
 test('queued-only restored runs expand when their first result arrives', async () => {
  const existing = controller('python'), tree = new Tree(); let changed;

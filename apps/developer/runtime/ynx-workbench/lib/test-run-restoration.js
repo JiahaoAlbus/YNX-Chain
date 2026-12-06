@@ -5,6 +5,9 @@ function installOn(prototype) {
   const addRun = prototype.addRun;
   if (typeof addRun !== 'function') throw Error('Review the test run restoration contract.');
   prototype.addRun = function (run) {
+    // A controller can reconnect with the same retained run objects. Reusing
+    // the original node preserves selection and avoids orphaning listeners.
+    if (this.runs.has(run)) return;
     const result = addRun.call(this, run);
     const info = this.runs.get(run);
     // A run restored with existing results does not receive the "first test"
