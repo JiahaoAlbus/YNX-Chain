@@ -44,7 +44,7 @@ async function captureWorkspaceIdentity() {
   }
   // Without a stable native project identity, a switch away and back cannot
   // prove that a path names the same original workspace.
-  return JSON.stringify({ workspace: before, epoch: state.epoch });
+  return JSON.stringify({ workspace: before, mode: context?.mode ?? 'unverified', epoch: state.epoch });
 }
 function eventSetupFailure(error, failures) {
   const failure = new AggregateError([error,...failures], 'Workspace event setup and rollback failed.', {cause:error});

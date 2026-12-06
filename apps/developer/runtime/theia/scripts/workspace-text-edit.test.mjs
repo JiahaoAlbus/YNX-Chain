@@ -98,6 +98,15 @@ test('a hosted workspace switch cannot be inferred safe merely from the same pat
  await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values();changed.fire();changed.fire();await h.undoRedo.undo(h.resources[0]);
  assert.deepEqual(h.values(),edited);assert.match(h.warnings.at(-1),/workspace changed/i);
 });
+for (const [originalMode, nextMode] of [['hosted','core'],['core','hosted']]) test(`undo preserves edits when workspace mode changes from ${originalMode} to ${nextMode}`,async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>'file:///owned'}}],workspace:{resource:{toString:()=>'file:///owned'}}};
+ let mode=originalMode;const unbind=bindWorkspaceBoundary(service,{getContext:async()=>({mode})});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));
+ mode=nextMode;await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),edited);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ mode=originalMode;await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['twice one','twice two']);
+});
 test('a late original project reply cannot authorize undo across a workspace switch',async t=>{
  const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
  const original={mode:'local',platform:'darwin',workspace:'/owned',projectId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workspaceUri:'file:///owned'};
