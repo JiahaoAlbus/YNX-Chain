@@ -25,6 +25,25 @@ function fixture(proto,file){
  });
  return {widget,requests,callbacks,cancelled,updates,releaseFirst:()=>releaseFirst()};
 }
+test('editing an unsearchable dirty document removes stale hits and warns the user',()=>{
+ const start=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {');
+ const end=source.indexOf('    searchInOpenEditors(',start);
+ const original=vm.runInNewContext(`({${source.slice(start,end).trim()}})`);
+ original.search=async()=>{};install(original,CancellationTokenSource);
+ const warnings=[],removed=[];let finished=0;
+ const uri={toString:()=> 'file:///project/a.txt'};
+ const widget=Object.assign(Object.create(original),{
+  resultTree:new Map(),defaultRootName:'outside',ynxSearchMessages:{warn:message=>warnings.push(message)},
+  searchInEditor:()=>undefined,getFileNodesByUri:()=>[{id:'stale'}],removeFileNode:node=>removed.push(node.id),
+  handleSearchCompleted:()=>finished++,searchTerm:'needle',searchOptions:{},
+ });
+ widget.searchActiveEditor({editor:{uri,document:{dirty:true}}},'needle',{});
+ assert.deepEqual(removed,['stale']);assert.equal(finished,1);assert.equal(warnings.length,1);
+ widget.searchActiveEditor({editor:{uri,document:{dirty:true,findMatches(){return [];}}}},'needle',{});
+ widget.shouldApplySearch=()=>false;
+ widget.searchActiveEditor({editor:{uri,document:{dirty:true}}},'needle',{});
+ assert.equal(warnings.length,1);
+});
 test('a newer project search cannot receive results or dispatch from an older delayed search',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-life-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'old\nnew\n');

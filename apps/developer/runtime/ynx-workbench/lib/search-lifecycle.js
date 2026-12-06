@@ -112,7 +112,15 @@ function install(prototype, CancellationTokenSource) {
     // for matches in the other files. Recalculate the shared budget whenever
     // a limited search changes, using the same cancellation and result path.
     if (Number.isSafeInteger(options?.maxResults) && options.maxResults > 0) return this.search(term, options);
-    return searchActiveEditor.call(this, editor, term, options);
+    const document = editor?.editor?.document;
+    const incomplete = document && (editor.editor.uri?.scheme !== 'file' || document.dirty !== false) &&
+      typeof document.findMatches !== 'function' &&
+      (typeof this.shouldApplySearch !== 'function' || this.shouldApplySearch(editor, options));
+    const result = searchActiveEditor.call(this, editor, term, options);
+    if (incomplete) {
+      try { Promise.resolve(this.ynxSearchMessages?.warn('Some open files could not be searched. Save them and search again, or open them in a text editor.')).catch(() => {}); } catch {}
+    }
+    return result;
   };
   prototype.search = async function(searchTerm, searchOptions) {
     if (!this[workspaceObserverKey] && typeof this.workspaceService?.onWorkspaceChanged === 'function') {
