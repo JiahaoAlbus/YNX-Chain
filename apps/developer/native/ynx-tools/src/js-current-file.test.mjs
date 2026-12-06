@@ -32,6 +32,19 @@ test('saved editor changes reach a real Node process through the current-file ru
  f.vscode.debug.startDebugging=async(folder,configuration)=>{assert.equal(folder,f.folder);const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
  assert.equal(await f.run(true),true);assert.equal(saves,1);assert.equal(output.trim(),'saved editor content');
 }));
+test('workbench and plugin dispatch preserve the selected JavaScript file through a real Node run',()=>fixture(async f=>{
+ require('reflect-metadata');const {CommandRegistry}=require('@theia/core/lib/common/command'),{WaitUntilEvent}=require('@theia/core/lib/common/event'),{CommandRegistryImpl}=require('@theia/plugin-ext/lib/plugin/command-registry'),TheiaURI=require('@theia/core/lib/common/uri').default,{URI}=require('@theia/plugin-ext/lib/plugin/types-impl');
+ const {DebugSelectionContribution}=require('../../../runtime/ynx-workbench/lib/debug-selection'),{createRunCommandHandler}=require('./run-command-handler.cjs');
+ f.document.uri=URI.file(f.document.uri.fsPath);f.vscode.window.showErrorMessage=()=>{};const second={uri:URI.file(join(f.root,'other.js')),languageId:'javascript'};await writeFile(second.uri.fsPath,'console.log("WRONG FILE");\n');
+ let output='',starts=0;f.vscode.debug.startDebugging=async(_folder,configuration)=>{starts++;const child=spawn(process.execPath,[configuration.program],{cwd:configuration.cwd,stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0);return true;};
+ const plugin=new CommandRegistryImpl({getProxy:()=>({$registerCommand(){},$registerHandler(){},$unregisterCommand(){},$unregisterHandler(){}})});plugin.registerCommand({id:'ynx.js.runActive'},createRunCommandHandler(f.vscode,()=>f.run(true),value=>value));
+ const commands=new CommandRegistry({getContributions:()=>[]});commands.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};commands.registerCommand({id:'ynx.js.runActive'},{execute:arg=>plugin.$executeCommand('ynx.js.runActive',JSON.parse(JSON.stringify(arg)))});
+ const editor=document=>({uri:new TheiaURI(document.uri.toString()),document:{languageId:'javascript'}}),editors={currentEditor:{editor:editor(f.document)}};new DebugSelectionContribution(commands,editors,{}).registerCommands(commands);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),subscription=commands.onWillExecuteCommand(event=>{if(event.commandId==='ynx.js.runActive'){event.waitUntil(gate);entered();}});
+ try{const pending=commands.executeCommand('ynx.workbench.runEditorFile');await waiting;editors.currentEditor={editor:editor(second)};f.vscode.window.activeTextEditor={document:second};release();await assert.rejects(pending,/active file changed/i);assert.equal(starts,0);}
+ finally{subscription.dispose();release();}
+ editors.currentEditor={editor:editor(f.document)};f.vscode.window.activeTextEditor={document:f.document};assert.equal(await commands.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(starts,1);assert.equal(output.trim(),'42');
+}));
 test('a different disk file after a successful save is not run as the editor content',()=>fixture(async f=>{
  const intended='console.log("editor content");\n',replacement='console.log("other content");\n';let output='';
  f.document.getText=()=>intended;f.document.version=1;f.document.isDirty=false;
