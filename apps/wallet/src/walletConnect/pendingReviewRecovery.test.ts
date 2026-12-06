@@ -38,6 +38,32 @@ test("write readback failure and original expiry cannot authorize execution",asy
  const s=storage(),f=fixture();let time=f.now;const store=new PendingReviewRecovery(s,()=>time);await store.capture("request",f.event as any,account,"session",new Date(time),time+1000);time+=1001;await assert.rejects(store.decide("request",f.event));
  const unreliable={...storage(),setItem:async()=>{}};await assert.rejects(new PendingReviewRecovery(unreliable).capture("request",f.event as any,account,"session",new Date(f.now),f.now+120000),{code:"WALLETCONNECT_RECOVERY_WRITE_UNCONFIRMED"});
 });
+test("expired decided and unconfirmed originals survive reconciliation and cold restart",async()=>{
+ for(const state of ["decided","outcome-unconfirmed"] as const){
+  const s=storage(),f=fixture();let now=f.now;const original=new PendingReviewRecovery(s,()=>now),binding=pendingSessionBinding(f.session);
+  await original.capture("request",f.event as any,account,binding,new Date(now),now+1000);
+  if(state==="decided")await original.decide("request",f.event);else await original.end("request",f.event);
+  const before=await original.get(f.event as any);now+=1001;await original.reconcilePending([]);
+  const cold=new PendingReviewRecovery(s,()=>now);assert.deepEqual(await cold.get(f.event as any),before);
+  await assert.rejects(cold.recover("request",f.event,account,binding),{code:"WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE"});
+  await assert.rejects(cold.capture("request",f.event as any,account,binding,new Date(now),now+1000),{code:"WALLETCONNECT_REQUEST_ALREADY_DECIDED_OR_CHANGED"});
+ }
+});
+test("reconciliation still removes expired undecided drafts absent from the original SDK",async()=>{
+ const s=storage(),f=fixture();let now=f.now;const store=new PendingReviewRecovery(s,()=>now),live={...f.event,id:12};
+ await store.capture("request",f.event as any,account,"session",new Date(now),now+1000);
+ await store.capture("request",live as any,account,"session",new Date(now),now+1000);now+=1001;
+ await store.reconcilePending([`request:${topic}:${live.id}`]);const cold=new PendingReviewRecovery(s,()=>now);
+ assert.equal(await cold.get(f.event as any),null);assert.equal((await cold.get(live as any))?.state,"undecided");
+ await assert.rejects(cold.recover("request",live,account,"session"),{code:"WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE"});
+});
+test("full unresolved recovery storage refuses new captures without evicting originals",async()=>{
+ const s=storage(),f=fixture();let now=f.now;const store=new PendingReviewRecovery(s,()=>now);
+ for(let id=0;id<128;id++){const event={...f.event,id};await store.capture("request",event as any,account,"session",new Date(now),now+1000);await store.end("request",event);}
+ now+=1001;await store.reconcilePending([]);const cold=new PendingReviewRecovery(s,()=>now);
+ await assert.rejects(cold.capture("request",{...f.event,id:128} as any,account,"session",new Date(now),now+1000),{code:"WALLETCONNECT_REQUEST_RECOVERY_UNAVAILABLE"});
+ assert.equal((await cold.get({...f.event,id:0} as any))?.state,"outcome-unconfirmed");assert.equal((await cold.get({...f.event,id:127} as any))?.state,"outcome-unconfirmed");
+});
 test("a damaged identified review is quarantined without inventing its deadline or blocking unrelated fresh requests",async()=>{
  const s=storage(),f=fixture(),store=new PendingReviewRecovery(s);await store.capture("request",f.event as any,account,"session",new Date(f.now),f.now+120000);const key="ynx.wallet.walletconnect.pending-reviews.v1",encoded=JSON.parse(s.values.get(key)!);delete encoded.records[0].deadline;s.values.set(key,JSON.stringify(encoded));const restored=new PendingReviewRecovery(s);
  await assert.rejects(restored.decide("request",f.event));await assert.rejects(restored.capture("request",f.event as any,account,"session",new Date(f.now),f.now+120000));const fresh={...f.event,id:12};await restored.capture("request",fresh as any,account,"session",new Date(f.now),f.now+120000);await restored.decide("request",fresh);await assert.rejects(new PendingReviewRecovery(s).capture("request",f.event as any,account,"session",new Date(f.now),f.now+120000));assert.equal(JSON.parse(s.values.get(key)!).quarantined.length,1);

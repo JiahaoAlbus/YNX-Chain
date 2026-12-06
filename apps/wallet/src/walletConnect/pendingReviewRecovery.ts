@@ -39,7 +39,9 @@ export class PendingReviewRecovery {
     return valid.filter(record=>!this.#quarantined.has(record.key));
   }
   async #write(records:PendingReviewRecord[]):Promise<void>{const encoded=JSON.stringify({version:2,records,quarantined:[...this.#quarantined].sort()});if(encoded.length>1_048_576)throw failure("WALLETCONNECT_RECOVERY_LIMIT");await this.storage.setItem(KEY,encoded);if(await this.storage.getItem(KEY)!==encoded)throw failure("WALLETCONNECT_RECOVERY_WRITE_UNCONFIRMED");}
-  async reconcilePending(keys:readonly string[]):Promise<void>{return this.#serialize(async()=>{const records=await this.#read(),live=new Set(keys);await this.#write(records.filter(record=>record.deadline>this.now()||live.has(record.key)));});}
+  // A review deadline cannot prove the outcome of a decision or an attempted
+  // response. Keep those originals even when the SDK no longer lists them.
+  async reconcilePending(keys:readonly string[]):Promise<void>{return this.#serialize(async()=>{const records=await this.#read(),live=new Set(keys);await this.#write(records.filter(record=>record.state!=="undecided"||record.deadline>this.now()||live.has(record.key)));});}
   capture(kind:Kind,event:WalletConnectRequest|WalletConnectProposal,account:string,session:string|null,receivedAt:Date,deadline:number,eligible=true):Promise<PendingReviewRecord>{return this.#serialize(async()=>{
     const records=await this.#read(),key=pendingReviewKey(kind,event),digest=fingerprint(kind,event),existing=records.find(record=>record.key===key);
     if(this.#quarantined.has(key))throw failure("WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE");
