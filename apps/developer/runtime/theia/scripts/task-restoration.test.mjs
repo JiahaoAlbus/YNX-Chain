@@ -147,17 +147,38 @@ test('a task already running at workbench reconnect is recovered before its term
   selected=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(selected.widget,replacement);
   const channels=[],outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}};
   assert.equal(await ownership.openPrevious(manager,{show:async items=>items[0]},{},outputs),true);assert.match(channels[0].text,/original output/);
-  const unknown=new Manager(),unknownWidget={kind:'task',terminalId:44,busy:false,dedicated:false},unknownService={all:[unknownWidget],lastUsedTerminal:unknownWidget,onDidCreateTerminal(){}};let failedQueries=0;
+  const unknown=new Manager(),unknownWidget={kind:'task',terminalId:44,busy:false,dedicated:false},unknownService={all:[unknownWidget],lastUsedTerminal:unknownWidget,onDidCreateTerminal(){},getByTerminalId(id){return this.all.find(item=>item.terminalId===id);}};let failedQueries=0,releaseRetry;
   unknown.taskWatcher=new TaskWatcher();unknown.terminalService=unknownService;unknown.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};
-  unknown.taskServer={getTasks(){failedQueries++;return Promise.reject(Error('snapshot unavailable'));}};unknown.newTaskTerminal=async()=>replacement;unknown.init();await tick();
+  unknown.taskServer={getTasks(){failedQueries++;return failedQueries===1?Promise.reject(Error('snapshot unavailable')):new Promise(resolve=>{releaseRetry=resolve;});}};unknown.newTaskTerminal=async()=>replacement;unknown.init();await tick();
   assert.equal((await unknown.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
   assert.equal((await unknown.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);assert.equal(failedQueries,1);
+  const warnings=[];const notification={warn:value=>warnings.push(value),info:value=>warnings.push(value)},noPick={show:async()=>assert.fail('Unconfirmed state must not offer a guessed task')};
+  assert.equal(await ownership.openPrevious(unknown,noPick,notification,outputs),false);await tick();assert.equal(failedQueries,2);assert.match(warnings[0],/unconfirmed/i);
+  assert.equal(await ownership.openPrevious(unknown,noPick,notification,outputs),false);assert.equal(failedQueries,2);releaseRetry([]);await tick();
+  assert.equal(await ownership.openPrevious(unknown,noPick,notification,outputs),false);assert.match(warnings[2],/unconfirmed/i);
   const empty=new Manager(),oldWidget={...widget,busy:false},emptyService={all:[oldWidget],lastUsedTerminal:oldWidget,onDidCreateTerminal(){}};
   empty.taskWatcher=new TaskWatcher();empty.terminalService=emptyService;empty.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};
   empty.taskServer={getTasks:async()=>[]};empty.newTaskTerminal=async()=>replacement;empty.init();await tick();
   assert.equal((await empty.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
   emptyService.all=[unknownWidget];emptyService.lastUsedTerminal=unknownWidget;
   assert.equal((await empty.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
+});
+test('the user can retry a failed original-project task query after switching projects', async () => {
+  const ownership=require('../../ynx-workbench/lib/go-task-terminal-ownership');
+  class Manager { init(){} updateTerminalOnTaskExit(){} getTaskTerminalWidgets(){return this.terminalService.all;} async getWidgetToRunTask(){} }
+  ownership.installOn(Manager.prototype);const manager=new Manager(),watcher=new TaskWatcher(),listeners=new Set(),queries=[],warnings=[];let current='file:///original',release,originalQueries=0;
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'test',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  const widget={kind:'task',terminalId:12,taskId:71,taskConfig:config,busy:false,buffer:{length:1,getLines(){return ['old project output'];}},onDidDispose(){}};
+  manager.taskWatcher=watcher;manager.terminalService={all:[widget],onDidCreateTerminal(){},getByTerminalId(id){return this.all.find(value=>value.terminalId===id);}};
+  manager.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=>current}},onWorkspaceChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}};
+  manager.taskServer={getTasks(ctx){queries.push(ctx);if(ctx!=='file:///original')return Promise.resolve([]);if(++originalQueries===1)return Promise.reject(Error('old backend query failed'));return new Promise(resolve=>{release=resolve;});}};
+  manager.init();await tick();current='file:///new';for(const fn of [...listeners])fn();await tick();assert.deepEqual(queries,['file:///original','file:///new']);
+  const channels=[],outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}},messages={warn:value=>warnings.push(value)};
+  assert.equal(await ownership.openPrevious(manager,{show:async()=>assert.fail('original task is not confirmed yet')},messages,outputs),false);await tick();
+  assert.deepEqual(queries,['file:///original','file:///new','file:///original']);assert.match(warnings[0],/unconfirmed/i);
+  assert.equal(await ownership.openPrevious(manager,{show:async()=>assert.fail('original query is still pending')},messages,outputs),false);assert.equal(originalQueries,2);
+  release([{taskId:71,terminalId:12,ctx:'file:///original',config}]);await tick();assert.deepEqual(queries,['file:///original','file:///new','file:///original','file:///new']);
+  assert.equal(await ownership.openPrevious(manager,{show:async items=>items[0]},messages,outputs),true);assert.match(channels[0].text,/old project output/);
 });
 function deferred() {
   let resolve, reject;

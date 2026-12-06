@@ -7,7 +7,7 @@ function installOn(prototype) {
   if ([init, update, list, select].some(fn => typeof fn !== 'function')) throw Error('Review the task terminal ownership contract.');
   installed.add(prototype);
   prototype.init = function (...args) {
-    const records = new Map(), manager = this, gate = {ready:false, epoch:0, pending:false}; owners.set(this, records); hydration.set(this, gate);
+    const records = new Map(), manager = this, gate = {ready:false, epoch:0, pending:false, failedContexts:new Set()}; owners.set(this, records); hydration.set(this, gate);
     const retain = event => {
       const key = identity(event), id = event?.terminalId;
       if (!key || !Number.isSafeInteger(id) || id < 0 || records.has(id)) return;
@@ -33,17 +33,19 @@ function installOn(prototype) {
     });
     const result = init.apply(this, args);
     const current = () => manager.workspaceService?.workspace?.resource?.toString();
-    const hydrate = () => {
+    const hydrate = requestedContext => {
       gate.ready = false;
       if (gate.pending) return;
       gate.pending = true;
+      let attempted;
       void (async () => {
         await manager.workspaceService?.ready;
         for (;;) {
-          const epoch = gate.epoch, ctx = current();
+          const epoch = gate.epoch, ctx = requestedContext || current(); requestedContext = undefined; attempted = ctx;
           if (typeof ctx !== 'string' || !ctx || typeof manager.taskServer?.getTasks !== 'function') throw Error('Original task snapshot is unavailable.');
           const snapshot = await manager.taskServer.getTasks(ctx);
           if (!Array.isArray(snapshot)) throw Error('Original task snapshot is unavailable.');
+          gate.failedContexts.delete(ctx);
           for (const info of snapshot) {
             if (info?.ctx !== ctx) continue;
             const record = retain(info); if (!record) continue;
@@ -54,8 +56,9 @@ function installOn(prototype) {
           }
           if (gate.epoch === epoch && current() === ctx) { gate.ready = true; return; }
         }
-      })().catch(error => { try { void Promise.resolve(manager.logger?.error?.('Original task snapshot is unavailable; retained terminals cannot be reused.', error)).catch(() => {}); } catch {} }).finally(() => { gate.pending = false; });
+      })().catch(error => { if (typeof attempted === 'string' && attempted) gate.failedContexts.add(attempted); try { void Promise.resolve(manager.logger?.error?.('Original task snapshot is unavailable; retained terminals cannot be reused.', error)).catch(() => {}); } catch {} }).finally(() => { gate.pending = false; });
     };
+    gate.retry = hydrate;
     manager.workspaceService?.onWorkspaceChanged?.(() => { gate.epoch++; hydrate(); });
     hydrate();
     return result;
@@ -113,7 +116,24 @@ async function openPrevious(manager, picker, messages, outputs, text = {}) {
       if (!valid(id, record, widget)) continue;
       items.push({label:`${text[record.config.stage] || record.config.stage} — ${record.ctx}`,description:record.finished ? (text.finished || 'Finished') : (text.running || 'Running or unconfirmed'),terminalId:id,record,widget});
     }
-    if (!items.length) { notify('info', text.empty || 'No retained task output from another project is available.'); return false; }
+    if (!items.length) {
+      const gate = hydration.get(manager);
+      const unidentified = Array.isArray(terminals.all) && terminals.all.some(widget => widget?.kind === 'task' && !widget.isDisposed && !records.has(widget.terminalId) &&
+        (!widget.taskConfig || widget.taskConfig.type === 'ynx-go' && widget.taskConfig._source === 'YNX Go'));
+      if (!gate?.ready || unidentified || gate.failedContexts.size) {
+        // A click is an explicit retry of a read-only query. Never issue a
+        // second request while the original one is still pending.
+        if (gate && !gate.pending && (!gate.ready || gate.failedContexts.size)) gate.retry?.(gate.failedContexts.values().next().value);
+        notify('warn', gate?.pending ? (text.unconfirmed || 'Original task state is unconfirmed. Check again after the query completes.') :
+          (text.identityUnknown || 'Original task identity is unconfirmed. Existing terminal output was retained.'));
+      } else notify('info', text.empty || 'No retained task output from another project is available.');
+      return false;
+    }
+    const gate = hydration.get(manager);
+    if (gate?.failedContexts.size) {
+      if (!gate.pending) gate.retry?.(gate.failedContexts.values().next().value);
+      notify('warn', text.partial || 'Some original task results remain unconfirmed; the list may be incomplete.');
+    }
     const selected = await picker.show(items, {placeholder:text.placeholder || 'Choose original project task output'});
     if (!selected) return false;
     if (changed || current() !== initial || !items.includes(selected) || !valid(selected.terminalId, selected.record, selected.widget)) {
@@ -137,7 +157,7 @@ function registerCommands(registry, resolve, locale) {
   const zh = String(locale || '').toLowerCase().startsWith('zh');
   registry.registerCommand({id:'ynx.workbench.openPreviousGoTask',category:'YNX',label:zh ? '查看其他项目的 Go 任务输出' : 'Open Previous Go Task Output'}, {
     execute: () => {
-      const text = zh ? {build:'构建',test:'测试',run:'运行',finished:'已结束',running:'运行中或未确认',placeholder:'选择原项目任务输出',empty:'没有可查看的其他项目任务输出。',changed:'项目或原终端已变化，未打开任务输出。',snapshotLabel:'Go 输出快照',snapshot:'输出快照；再次打开可更新。',truncated:'较早的终端行未显示。'} : {};
+      const text = zh ? {build:'构建',test:'测试',run:'运行',finished:'已结束',running:'运行中或未确认',placeholder:'选择原项目任务输出',empty:'没有可查看的其他项目任务输出。',unconfirmed:'原任务状态尚未确认，请待查询结束后再次查看。',identityUnknown:'无法确认原终端对应的任务，已有输出已保留。',partial:'部分原任务状态尚未确认，列表可能不完整。',changed:'项目或原终端已变化，未打开任务输出。',snapshotLabel:'Go 输出快照',snapshot:'输出快照；再次打开可更新。',truncated:'较早的终端行未显示。'} : {};
       const {manager, picker, messages, outputs} = resolve();
       return openPrevious(manager, picker, messages, outputs, text);
     },
