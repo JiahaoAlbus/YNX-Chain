@@ -65,7 +65,13 @@ class DebugSelectionContribution {
     });
     for (const [id, debug] of [['ynx.workbench.runCurrentFile', false], ['ynx.workbench.debugCurrentFile', true]]) {
       registry.registerCommand({ id }, {
-        execute: () => this.commands.executeCommand(this.currentFileCommand(debug)),
+        execute: () => {
+          const selected = this.configurations?.current;
+          // Theia may wait on command listeners before its debug handler runs.
+          // Pass the selected options so a later selection cannot replace them.
+          if (selected) return this.commands.executeCommand(debug ? 'workbench.action.debug.start' : 'workbench.action.debug.run', selected);
+          return this.commands.executeCommand(this.currentFileCommand(debug));
+        },
         isEnabled: () => this.commands.isEnabled(this.currentFileCommand(debug)),
       });
     }

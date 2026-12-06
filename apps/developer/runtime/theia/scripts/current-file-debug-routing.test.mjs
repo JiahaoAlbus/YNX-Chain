@@ -26,6 +26,18 @@ test('a selected debug configuration remains bound while Theia command dispatch 
  const picker={runConfiguration(){}};installDebugPickReporting(picker,()=>{});const provider=Object.assign(Object.create(picker),{debugConfigurationManager:configurations,commandRegistry:commands});
  try{const pending=provider.runConfiguration(first);await started;configurations.current=second;release();await pending;assert.equal(launched.length,1);assert.equal(launched[0].configuration.program,'first.py');assert.equal(configurations.current,second);}finally{subscription.dispose();release?.();}
 });
+for (const debug of [false,true]) test(`workbench ${debug?'debug':'run'} retains its selected configuration while command dispatch waits`,async()=>{
+ const {readFileSync}=require('node:fs'),vm=require('node:vm'),file=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=file.indexOf('    async start(noDebug, debugSessionOptions) {'),end=file.indexOf('    async runTo(',start);
+ const Frontend=vm.runInNewContext(`(class { ${file.slice(start,end)} })`),{DebugSessionOptions}=require('@theia/debug/lib/browser/debug-session-options'),{WaitUntilEvent}=require('@theia/core/lib/common/event');
+ const registry=new CommandRegistry({getContributions:()=>[]}),first={name:'first',configuration:{name:'first',type:'debugpy',request:'launch',program:'first.py'}},second={name:'second',configuration:{name:'second',type:'debugpy',request:'launch',program:'second.py'}},configurations={current:first},launched=[];
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ const frontend=Object.assign(new Frontend(),{configurations,manager:{async start(value){launched.push(value);}}}),target=debug?'workbench.action.debug.start':'workbench.action.debug.run';
+ registry.registerCommand({id:target},{execute:config=>frontend.start(!debug,DebugSessionOptions.is(config)?config:undefined)});
+ new DebugSelectionContribution(registry,{},configurations).registerCommands(registry);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ const sub=registry.onWillExecuteCommand(event=>{if(event.commandId===target){event.waitUntil(gate);entered();}});
+ try{const pending=registry.executeCommand(debug?'ynx.workbench.debugCurrentFile':'ynx.workbench.runCurrentFile');await waiting;configurations.current=second;release();await pending;assert.equal(launched.length,1);assert.equal(launched[0].configuration.program,'first.py');assert.equal(launched[0].configuration.noDebug,!debug);}finally{sub.dispose();release();}
+});
 test('selected compound and dynamic debug configurations retain their Theia launch options',async()=>{
  const {readFileSync}=require('node:fs'),vm=require('node:vm'),pickerSource=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),pickStart=pickerSource.indexOf('    async getPicks(filter, token) {'),pickEnd=pickerSource.indexOf('\n    /**',pickStart),runStart=pickerSource.indexOf('    runConfiguration(configurationOptions) {'),runEnd=pickerSource.indexOf('\n    /**',runStart);
  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=source.indexOf('    async start(noDebug, debugSessionOptions) {'),end=source.indexOf('    async runTo(',start),Frontend=vm.runInNewContext(`(class { ${source.slice(start,end)} })`);
