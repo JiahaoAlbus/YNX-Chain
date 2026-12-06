@@ -926,13 +926,29 @@ test('actual Python widget recovers a lost finish reply through the lifecycle st
   if(id===COMMANDS.beginCreation)return owner.lifecycle.beginCreation(...args);
   if(id===COMMANDS.bind)return owner.lifecycle.bind(...args);
   if(id===COMMANDS.activate)return owner.lifecycle.activate(...args);
-  if(id===COMMANDS.finish){owner.lifecycle.finish(...args);return Promise.reject(lost);}
+  if(id===COMMANDS.finish)return owner.registry.executeCommand(id,...args).then(()=>Promise.reject(lost));
   if(id===COMMANDS.status)return Promise.resolve(owner.lifecycle.status(...args));
  }});
  try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();
   run.socket.emit('data',JSON.stringify({kind:'dap',message:{type:'event',event:'terminated'}})+'\n'+JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
   assert.deepEqual(widget.exitStatus,{code:0,reason:2});assert.equal(owner.lifecycle.status(cap,0),true);assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);assert.ok(messages.some(value=>value.event==='terminated'));
   widget.close();assert.equal(widget.killCalls||0,0);
+ }finally{f.dispose();owner.lifecycle.onStop();}
+});
+test('Python adapter retains its original terminal when the local host restarts before exit',async()=>{
+ const owner=fixture(),{createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'/private/tmp/project',YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'};
+ let host=createLocalProjectApi({},class TerminalProcess {},env,'darwin'),cap,widget;owner.lifecycle.context.getContext=async()=>host.getContext();
+ const f=await asyncPythonAdapterFixture({openImmediately:true,idPromise:Promise.resolve('plugin-terminal-1'),onPty(){widget=owner.create(cap);},command(id,args){
+  if(id===COMMANDS.prepare)return owner.registry.executeCommand(id,'one').then(value=>(cap=value));
+  if([COMMANDS.beginCreation,COMMANDS.bind,COMMANDS.activate,COMMANDS.finish,COMMANDS.status].includes(id))return owner.registry.executeCommand(id,...args);
+ }});
+ try{const run=await f.open(),messages=[];run.adapter.onDidSendMessage(value=>messages.push(value));run.request();await flushPythonCallbacks();
+  assert.equal(owner.lifecycle.entries.get(cap).phase,'running');host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');
+  run.socket.emit('data',JSON.stringify({kind:'terminalExit',exitCode:0})+'\n');await flushPythonCallbacks();
+  assert.equal(widget.exitStatus,undefined);assert.equal(widget.isDisposed,false);assert.equal(owner.lifecycle.entries.get(cap).phase,'running');
+  assert.equal(f.calls.filter(value=>value.id===COMMANDS.finish).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.status).length,1);assert.equal(f.calls.filter(value=>value.id===COMMANDS.abandon).length,0);
+  assert.ok(messages.some(value=>value.event==='output'&&/unconfirmed/i.test(value.body.output)),JSON.stringify(messages));widget.close();
  }finally{f.dispose();owner.lifecycle.onStop();}
 });
 test('a stalled Python status query reports an unconfirmed outcome without replay', {timeout:4000},async()=>{

@@ -325,7 +325,15 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     finally { clearTimeout(timer); }
                   }
                   if (disposed) return;
-                  if (accepted !== true) { if (failed) throw originalError; throw Error('Python terminal exit acknowledgement is unconfirmed.'); }
+                  if (accepted !== true) {
+                    if (failed) {
+                      // Keep the original failure for diagnostics while making
+                      // the unresolved terminal outcome visible to the user.
+                      emitter.fire({ type: 'event', seq: 0, event: 'output', body: { category: 'stderr', output: 'Python terminal exit acknowledgement is unconfirmed. Check the original terminal.\n' } });
+                      throw originalError;
+                    }
+                    throw Error('Python terminal exit acknowledgement is unconfirmed.');
+                  }
                   terminalResultPublished = true;
                 }
                 if (deferredTermination) { const event = deferredTermination; deferredTermination = undefined; publishTermination(event); }
