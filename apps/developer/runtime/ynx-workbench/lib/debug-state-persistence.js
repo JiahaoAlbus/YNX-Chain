@@ -6,12 +6,23 @@ const installed = new WeakSet();
 const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
-const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap();
+const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap(), exceptionEdits = new WeakSet();
 function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
   if (breakpointRestores.has(prototype)) return;
-  const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
-  if (typeof prototype.load !== 'function' || typeof removeAll !== 'function' || typeof set !== 'function' || !enabled?.get || !enabled?.set || !enabled.configurable || !URI || !DebugExceptionBreakpoint) throw Error('Review the retained breakpoint restore contract.');
+  const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, update = prototype.updateBreakpoint, enable = prototype.enableBreakpoint, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
+  if (typeof prototype.load !== 'function' || typeof removeAll !== 'function' || typeof set !== 'function' || typeof update !== 'function' || typeof enable !== 'function' || !enabled?.get || !enabled?.set || !enabled.configurable || !URI || !DebugExceptionBreakpoint) throw Error('Review the retained breakpoint restore contract.');
+  const matchesException = require('@theia/debug/lib/browser/breakpoint/breakpoint-marker').ExceptionBreakpoint.matches;
   breakpointRestores.add(prototype);
+  prototype.enableBreakpoint = function(bp, value) { if (this.exceptionBreakpoints.includes(bp)) exceptionEdits.add(bp); return enable.call(this, bp, value); };
+  prototype.updateBreakpoint = function(bp, values) {
+    if (this.exceptionBreakpoints.includes(bp)) exceptionEdits.add(bp);
+    if (!this.exceptionBreakpoints.includes(bp) || !values || !Object.hasOwn(values, 'condition')) return update.call(this, bp, values);
+    // Exception conditions live on the marker itself, whereas source and
+    // function conditions are stored in raw DAP breakpoint fields.
+    const { condition, ...rest } = values; bp.origin.condition = condition;
+    if (Object.keys(rest).length) return update.call(this, bp, rest);
+    this.fireBreakpointChanged(bp);
+  };
   prototype.removeBreakpoints = function(...args) { breakpointClears.set(this, (breakpointClears.get(this) || 0) + 1); return removeAll.apply(this, args); };
   prototype.setBreakpoints = function(uri, values) {
     if (Array.isArray(values) && values.length === 0) { let files = breakpointEmptyFiles.get(this); if (!files) { files = new Map(); breakpointEmptyFiles.set(this, files); } files.set(uri.toString(), (files.get(uri.toString()) || 0) + 1); }
@@ -72,7 +83,18 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
     }
     if (current() && data.exceptionBreakpoints) {
       const live = this.exceptionBreakpoints, ids = new Set(live.map(bp => bp.id)), removed = new Set([...categoryBaseline.get('exceptionBreakpoints')].filter(id => !ids.has(id)));
-      this.exceptionBreakpoints = [...data.exceptionBreakpoints.filter(bp => !ids.has(bp.id) && !removed.has(bp.id)).map(bp => DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions())), ...live];
+      const saved = data.exceptionBreakpoints.filter(bp => !ids.has(bp.id) && !removed.has(bp.id)), restored = [];
+      for (const bp of saved) {
+        const candidates = live.filter(value => matchesException(value.origin.raw, bp.raw));
+        const duplicates = saved.filter(value => matchesException(value.raw, bp.raw));
+        if (candidates.length === 1 && duplicates.length === 1) {
+          const existing = candidates[0];
+          // Preserve the active session-bound object; a deliberate edit made
+          // during loading has priority over the older stored configuration.
+          if (!exceptionEdits.has(existing)) { existing.origin.enabled = bp.enabled; existing.origin.condition = bp.condition; }
+        } else restored.push(DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions()));
+      }
+      this.exceptionBreakpoints = [...restored, ...live];
       this.fireOnDidChangeMarkers(this.constructor.EXCEPTION_URI);
     }
   };
