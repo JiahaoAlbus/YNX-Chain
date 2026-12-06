@@ -31,7 +31,7 @@ class PythonTerminalLifecycle {
     this.entries = new Map(); this.threadLifecycles = new Map(); this.stopped = false; this.disposables = []; this.contextTimeoutMs = 1000;
   }
   registerCommands(registry) {
-    for (const [operation, id] of Object.entries(COMMANDS)) this.disposables.push(registry.registerCommand({ id }, { execute: (...args) => this[operation](...args) }));
+    for (const [operation, id] of Object.entries(COMMANDS)) this.disposables.push(registry.registerCommand({ id }, { execute: (...args) => operation === 'finish' ? this.finishWithContext(...args) : this[operation](...args) }));
   }
   initialize() {
     if (this.stopped) return;
@@ -236,6 +236,22 @@ class PythonTerminalLifecycle {
       throw Error('Python terminal original project changed.');
     entry.phase = 'running'; return true;
   }
+  async finishWithContext(capability, code) {
+    const entry = this.entries.get(capability);
+    if (entry?.phase !== 'running' || this.stopped) return this.finish(capability, code);
+    // Reserve this exact completion while the read-only host check is pending.
+    // No completion event has been dispatched if the check fails or times out.
+    entry.phase = 'finish-checking';
+    try {
+      const context = await readProjectContext(this.context, this.contextTimeoutMs);
+      if (this.stopped || this.entries.get(capability) !== entry || entry.phase !== 'finish-checking') throw Error('Python terminal result is stale or invalid.');
+      if (!sameProject(context, entry.projectIdentity)) throw Error('Python terminal original project changed.');
+      entry.phase = 'running';
+      return this.finish(capability, code);
+    } finally {
+      if (this.entries.get(capability) === entry && entry.phase === 'finish-checking') entry.phase = 'running';
+    }
+  }
   finish(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     if (entry?.phase === 'finish-unknown') throw entry.finishError;
@@ -288,7 +304,7 @@ class PythonTerminalLifecycle {
     // Disposing it can issue a second backend close, especially for code 0.
     // Keep the original widget and error until its own disposal resolves it.
     if (entry.phase === 'finish-unknown') throw entry.finishError;
-    if (entry.phase === 'finishing') throw Error('Python terminal exit delivery is in progress.');
+    if (entry.phase === 'finishing' || entry.phase === 'finish-checking') throw Error('Python terminal exit delivery is in progress.');
     if (entry.phase === 'abandon-unknown') throw entry.abandonError;
     if (entry.phase === 'creation-unknown') throw entry.abandonError;
     if (entry.phase === 'abandon-waiting') throw entry.abandonError;
@@ -340,7 +356,7 @@ class PythonTerminalLifecycle {
   onStop() {
     this.stopped = true; const failures = [];
     for (const session of [...this.threadLifecycles.keys()]) try { this.releaseThreadLifecycle(session); } catch (error) { failures.push(error); }
-    for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','abandon-unknown','abandon-waiting','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
+    for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','finish-checking','abandon-unknown','abandon-waiting','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
     try { this.retireCreationListener(); } catch (error) { failures.push(error); }
     for (const disposable of this.disposables.splice(0)) try { disposable.dispose(); } catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failures, 'Python terminal shutdown was not fully confirmed.');

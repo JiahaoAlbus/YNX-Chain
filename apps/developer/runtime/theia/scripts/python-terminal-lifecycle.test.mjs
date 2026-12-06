@@ -400,6 +400,30 @@ for(const phase of ['bind','activate']) test(`Python terminal ${phase} rejects a
  try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
  finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
 });
+test('Python terminal exit cannot target a reused terminal ID after a host restart',async()=>{
+ const f=fixture(),{createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'/private/tmp/project',YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'};
+ let host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');f.lifecycle.context.getContext=async()=>host.getContext();
+ const cap=await f.lifecycle.prepare('one'),original=f.create(cap);await f.lifecycle.bind(cap,original.id);await f.lifecycle.activate(cap);
+ host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');const newer=f.create(undefined);newer._terminalId=original.terminalId;
+ try{await assert.rejects(f.registry.executeCommand(COMMANDS.finish,cap,0),/original project changed/i);assert.equal(newer.exitStatus,undefined);assert.equal(original.exitStatus,undefined);}
+ finally{original.close();newer.close();f.lifecycle.onStop();}
+});
+test('Python terminal completion reserves its original request during a delayed host check',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ let release,entered,deliveries=0;const waiting=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});f.lifecycle.context.getContext=()=>{entered();return waiting;};
+ const client=f.watcher.getTerminalClient.bind(f.watcher);f.watcher.getTerminalClient=()=>({onTerminalExitChanged(event){deliveries++;client().onTerminalExitChanged(event);}});
+ const first=f.registry.executeCommand(COMMANDS.finish,cap,0);await started;
+ try{await assert.rejects(f.registry.executeCommand(COMMANDS.finish,cap,0),/stale or invalid/i);assert.throws(()=>f.lifecycle.abandon(cap),/in progress/i);assert.equal(deliveries,0);
+ release({mode:'local',workspace:'/private/tmp/project'});assert.equal(await first,true);assert.equal(deliveries,1);assert.equal(f.lifecycle.status(cap,0),true);
+ }finally{release({mode:'local',workspace:'/private/tmp/project'});widget.close();f.lifecycle.onStop();}
+});
+test('Python terminal completion rejects a late host reply after its widget closes',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ let release,entered,deliveries=0;const waiting=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});f.lifecycle.context.getContext=()=>{entered();return waiting;};
+ f.watcher.getTerminalClient=()=>({onTerminalExitChanged(){deliveries++;}});const pending=f.registry.executeCommand(COMMANDS.finish,cap,0);await started;widget.close();release({mode:'local',workspace:'/private/tmp/project'});
+ try{await assert.rejects(pending,/stale or invalid/i);assert.equal(deliveries,0);assert.equal(f.lifecycle.entries.has(cap),false);}finally{f.lifecycle.onStop();}
+});
 for(const [field,value] of [['type','node'],['request','attach'],['program','/private/tmp/project/other.py'],['cwd','/private/tmp/project/sub']])test(`Python terminal refuses a changed original launch ${field}`,async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);try{
   const session=f.sessions.get('one');session.configuration[field]=value;
