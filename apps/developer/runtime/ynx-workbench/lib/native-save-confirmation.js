@@ -184,6 +184,19 @@ function installDebugSaveAll(prototype, isDirty) {
     }
     return true;
   };
+  const resolve = prototype.resolveConfiguration;
+  if (typeof resolve === 'function') prototype.resolveConfiguration = async function(options, ...args) {
+    const requiresSave = !options?.configuration?.parentSessionId && !options?.configuration?.suppressSaveBeforeStart;
+    const result = await resolve.call(this, options, ...args);
+    if (!requiresSave || !result?.configuration) return result;
+    const widgets = this.shell?.widgets;
+    if (!Array.isArray(widgets)) throw Error('Editor save state is unavailable.');
+    if (widgets.some(widget => isDirty(widget))) {
+      try { Promise.resolve(this.messageService?.warn('Editor changes appeared after the debug save. Save them before starting debug.')).catch(() => {}); } catch {}
+      return undefined;
+    }
+    return result;
+  };
 }
 function installSaveAll(prototype, isDirty) {
   if (installedAll.has(prototype)) return;

@@ -131,11 +131,27 @@ async function debugFixture(widgets,canSaveAll,saveAll) {
  const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c);
  assert.ok(a>=0&&b>a&&c>b&&d>c);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
+ Manager.prototype.resolveConfiguration=async function(o){await this.onResolve?.();return o;};
  require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty);
  const manager=new Manager(),notices=[];let launches=0;
- Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
+ Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  return {manager,notices,launches:()=>launches};
 }
+test('an edit after debug save but before configuration resolution prevents startup',async()=>{
+ const widget={dirty:true},f=await debugFixture([widget],()=>true,async()=>{widget.dirty=false;});
+ f.manager.fireWillStartDebugSession=async()=>{widget.dirty=true;};
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(widget.dirty,true);assert.equal(f.notices.length,1);
+});
+test('an edit during asynchronous debug configuration resolution prevents startup',async()=>{
+ const widget={dirty:false},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);f.manager.onResolve=async()=>{entered();await gate;};
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch'}});await started;widget.dirty=true;release();
+ assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);
+});
+for(const flag of ['suppressSaveBeforeStart','parentSessionId'])test(`debug retains the explicit ${flag} save behavior`,async()=>{
+ const widget={dirty:true},f=await debugFixture([widget],()=>true,()=>assert.fail('Explicit configuration skips this save.'));
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch',[flag]:flag==='parentSessionId'?'parent':true}}),'started');assert.equal(f.launches(),1);assert.equal(widget.dirty,true);assert.deepEqual(f.notices,[]);
+});
 test('debug start refuses unsaved editor content even when the shell reports no saveable items',async()=>{
  const widget={dirty:true},f=await debugFixture([widget],()=>false,()=>assert.fail('No save is available'));
  assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(widget.dirty,true);assert.equal(f.notices.length,1);
