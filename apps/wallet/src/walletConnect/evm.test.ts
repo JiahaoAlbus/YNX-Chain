@@ -28,6 +28,13 @@ test("message review exposes an initial invisible BOM while preserving exact byt
   const review=await prepareEvmRequest(account,"personal_sign",[hex,account],async()=>{throw Error("unexpected network")});
   assert.equal(review.review.messageHex,hex);assert.equal(review.review.messageText,"\\ufeffhi");
 });
+test("message review makes hidden control characters visible without changing bytes",async()=>{
+  const raw="A\u0000B\u0008C\rD\tE\u007fF\u0085G\nH";
+  const hex="0x"+Buffer.from(raw,"utf8").toString("hex");
+  const review=await prepareEvmRequest(account,"personal_sign",[hex,account],async()=>{throw Error("unexpected network")});
+  assert.equal(review.review.messageHex,hex);
+  assert.equal(review.review.messageText,"A\\u0000B\\u0008C\\u000dD\\u0009E\\u007fF\\u0085G\nH");
+});
 
 test("connection/signing does not require a positive balance", async () => {
   const review = await prepareEvmRequest(account, "personal_sign", ["0x6869", account], async () => { throw new Error("RPC must not be called"); });
