@@ -193,7 +193,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
           context.container.get(WorkspaceService),
           context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI,
           context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace), context.container.get(FileService),
-          {onAmbiguous:()=>context.container.get(MessageService).warn(String(nls.locale||'').startsWith('zh') ? 'Go 任务身份冲突，相关诊断未显示。请先检查原任务状态。' : 'Go task identities conflict, so related diagnostics were not shown. Check the original tasks first.')});
+          {onAmbiguous:()=>context.container.get(MessageService).warn(String(nls.locale||'').startsWith('zh') ? 'Go 任务身份冲突，相关诊断未显示。请先检查原任务状态。' : 'Go task identities conflict, so related diagnostics were not shown. Check the original tasks first.'),
+           onResolved:()=>context.container.get(MessageService).info(String(nls.locale||'').startsWith('zh') ? '冲突的 Go 任务均已确认结束，可以重新运行以获取诊断。' : 'The conflicting Go tasks have ended. Run again to obtain diagnostics.')});
       },
       onStop() { dispose?.(); },
     };
