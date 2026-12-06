@@ -120,6 +120,8 @@ export class NativeContractClient{
     guard();address(target);
     if(typeof calldata!=="string"||calldata.length>8194||!/^0x(?:[0-9a-f]{2}){4,}$/.test(calldata))return fail("NATIVE_CONTRACT_CALLDATA_REQUIRED");
     const artifact=await this.lookupBFT(target,guard);
+    const known=BFT_READ_ABI[artifact.name]!.find(([signature,_output,count])=>abiSignatureID(signature).slice(0,10)===calldata.slice(0,10)&&calldata.length===10+64*count);
+    if(!known)return fail("NATIVE_CONTRACT_FUNCTION_UNAVAILABLE");
     const result=await this.request("POST","/ide/call",{address:target,calldata},guard);
     if(!object(result)||Object.keys(result).sort().join(",")!=="address,encodedResult,opcodeStepCount,runtimeMode"||result.address!==target||result.runtimeMode!==artifact.runtimeMode||
       typeof result.encodedResult!=="string"||result.encodedResult.length>65538||!/^0x(?:[0-9a-f]{2})*$/.test(result.encodedResult)||
@@ -127,7 +129,6 @@ export class NativeContractClient{
     const after=parseBFTNativeContract(await this.request("GET","/ide/contracts/"+target,undefined,guard),target);
     if(after.auditHash!==artifact.auditHash)return fail("NATIVE_CONTRACT_CHANGED_REVIEW_AGAIN");
     await this.verifyChain(guard);guard();
-    const known=BFT_READ_ABI[artifact.name]!.find(([signature,_output,count])=>abiSignatureID(signature).slice(0,10)===calldata.slice(0,10)&&calldata.length===10+64*count);
     let returnValue:string|null=null;
     if(known){try{returnValue=String(AbiCoder.defaultAbiCoder().decode([known[1]],result.encodedResult)[0]);if(returnValue.length>32768)throw new Error()}
       catch{return fail("NATIVE_CONTRACT_READ_BINDING_MISMATCH")}}

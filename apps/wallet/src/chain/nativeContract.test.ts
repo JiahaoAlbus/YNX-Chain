@@ -118,6 +118,13 @@ test("BFT uses address/calldata and /ide/contracts; no legacy fallback or state-
   assert.deepEqual(calls[2]!.body,{address:bft.address,calldata:"0x06661abd"});
   await assert.rejects(()=>client.readBFT(bft.address,"count()",guard),/NATIVE_CONTRACT_CALLDATA_REQUIRED/);
 });
+test("BFT rejects unlisted selectors and wrong argument lengths before read execution",async()=>{
+  for(const calldata of ["0xdeadbeef","0x06661abd"+"00".repeat(32)]){
+    const f=fixture(bft,{address:bft.address,encodedResult:result.encodedResult,opcodeStepCount:24,runtimeMode:bft.runtimeMode});
+    await assert.rejects(f.client.readBFT(bft.address,calldata,guard),/NATIVE_CONTRACT_FUNCTION_UNAVAILABLE/);
+    assert.equal(f.calls.some(call=>call.route==="/ide/call"),false);
+  }
+});
 
 test("BFT read responses cannot smuggle writes, exceed the original interpreter bound or outlive their artifact",async()=>{
   const valid={address:bft.address,encodedResult:result.encodedResult,opcodeStepCount:24,runtimeMode:bft.runtimeMode};
