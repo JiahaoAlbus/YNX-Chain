@@ -220,8 +220,11 @@ export class WalletConnectRuntime {
   }
   async respond(result: unknown): Promise<void> {
     const pending = this.#snapshot.request; if (!pending) throw new Error("No WalletConnect request is awaiting review.");
+    const client=this.#require(),generation=this.#reviewGeneration;
+    if(this.pendingRecovery)await this.pendingRecovery.assertDecided(pending);
+    if(this.#reviewGeneration!==generation||this.#snapshot.request!==pending||this.#client!==client)throw new Error("The original request changed before the response.");
     this.#set({request:null});
-    await this.#require().respondSessionRequest({ topic: pending.topic, response: { jsonrpc: "2.0", id: pending.id, result } });
+    await client.respondSessionRequest({ topic: pending.topic, response: { jsonrpc: "2.0", id: pending.id, result } });
   }
   bindReviewedRequest(review:{topic:string;requestId:number;account:string;method:string;params:unknown;peer:{metadata:{url:string}};expiresAt:string},reviewedEvent:WalletConnectRequest|null) {
     const pending=this.#snapshot.request,client=this.#require(),generation=this.#reviewGeneration;

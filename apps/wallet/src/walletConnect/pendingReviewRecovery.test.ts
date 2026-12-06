@@ -74,6 +74,26 @@ test("native cold pending restores no automatic response and refuses decided or 
  assert.equal(Boolean(runtime.snapshot().request),mode==="undecided");assert.equal(sdk.responses.some(r=>"result" in r.response),false);if(mode!=="undecided")assert.equal(sdk.responses.length,1);
  }
 });
+test("direct SDK response cannot bypass the durable original decision",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s),binding=pendingSessionBinding(f.session);
+ await recovery.capture("request",f.event as any,account,binding,new Date(f.now),f.now+120000);
+ const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);assert(runtime.snapshot().request);
+ await assert.rejects(runtime.respond([account]),{code:"WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE"});
+ assert.equal(sdk.responses.length,0);assert(runtime.snapshot().request);assert.equal((await recovery.get(f.event as any))?.state,"undecided");
+});
+test("direct SDK response uses the decided original and refuses a late lock",async()=>{
+ for(const lock of [false,true]){
+  const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s),binding=pendingSessionBinding(f.session);
+  await recovery.capture("request",f.event as any,account,binding,new Date(f.now),f.now+120000);
+  const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+  await runtime.start();await runtime.resumeAfterUnlock(account);assert(runtime.snapshot().request);await recovery.decide("request",f.event);
+  let release!:()=>void,entered!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve),check=recovery.assertDecided.bind(recovery);
+  recovery.assertDecided=async event=>{await check(event);entered();await gate;};const response=runtime.respond([account]);await started;
+  if(lock)runtime.pauseForLock(account);release();if(lock){await assert.rejects(response,/original request changed/);assert.equal(sdk.responses.length,0);}else{await response;assert.equal(sdk.responses.length,1);}
+  assert.equal((await recovery.get(f.event as any))?.state,"decided");
+ }
+});
 test("original proposal needs both eligible pending record and explicit non-quarantined journal review",async()=>{
  for(const quarantined of [false,true]){const s=storage(),f=fixture(),store=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s);await store.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000,true);await journal.review(pairTopic,f.expiry);if(quarantined)await journal.record(pairTopic,f.expiry);
  const sdk=client(f,[],[f.proposal.params]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,new PendingReviewRecovery(s));await runtime.start();await runtime.resumeAfterUnlock(account);
