@@ -45,6 +45,11 @@ function install(prototype, options = {}) {
     if (reconnectable && !lease) throw Error('C/C++ backend liveness is unavailable.');
     const targetEnv = { ...(resolved.options?.env || process.env) }, nodeEnvironment = {};
     for (const key of Object.keys(targetEnv)) if (platform === 'win32' ? /^NODE_/i.test(key) : key.startsWith('NODE_')) { nodeEnvironment[key] = targetEnv[key]; delete targetEnv[key]; }
+    // The product build's supervisor and any trusted system interpreter it
+    // launches must not load caller-supplied code before validating output.
+    // Do not change the environment of user-defined supervised tasks.
+    if (platform === 'darwin' && config.type === 'ynx-cpp-build-v1')
+      for (const key of Object.keys(targetEnv)) if (/^(?:DYLD_|PYTHON)/.test(key)) delete targetEnv[key];
     for (const key of Object.keys(targetEnv)) if (/^YNX_WINDOWS_(?:PROJECT|TASK)_PIPE$/i.test(key)) delete targetEnv[key];
     if (platform === 'win32') {
       createWindowsTaskChannel(env); // Validate the trusted owner binding before dispatch.

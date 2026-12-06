@@ -255,6 +255,21 @@ function launch(wrapped,options={}) {
  const child=spawn(wrapped.command,wrapped.args,{...wrapped.options,stdio:['pipe','pipe','pipe'],...options});let out='',err='';child.stdout?.on('data',b=>out+=b);child.stderr?.on('data',b=>err+=b);
  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal,out,err}));});return{child,done};
 }
+test('product C/C++ build does not pass loader injection variables into the original supervisor',{skip:process.platform!=='darwin',timeout:30000},async t=>{
+ const f=await fixture(t),source=join(f.workspace,'injection.c'),library=join(f.workspace,'injection.dylib');
+ await writeFile(source,'#include <unistd.h>\n__attribute__((constructor)) static void notice(void){write(2,"INJECTED\\n",9);}\n');
+ const sdk=await realpath('/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'),build=spawnSync('/Library/Developer/CommandLineTools/usr/bin/clang',['-dynamiclib','-isysroot',sdk,source,'-o',library],{encoding:'utf8'});assert.equal(build.status,0,build.stderr);
+ const proto={getResolvedCommand(){return{command:'/usr/bin/true',args:[],options:{cwd:f.workspace,env:{...process.env,DYLD_INSERT_LIBRARIES:library,PYTHONPATH:f.workspace,CPP_TEST:'retained'}}};},getCommand(_type,value){return value.command;}};
+ install(proto,{env:f.env,node:process.execPath,script:supervisor,ptyEntry:require.resolve('node-pty'),platform:'darwin'});const request=randomUUID();f.journal.prepare(request);
+ const config={type:'ynx-cpp-build-v1',__ynxCppSupervision:1,__ynxExecutionRequest:request,_scope:pathToFileURL(f.workspace).toString()},wrapped=proto.getResolvedCommand(config);
+ assert.equal(wrapped.options.env.DYLD_INSERT_LIBRARIES,undefined);assert.equal(wrapped.options.env.PYTHONPATH,undefined);assert.equal(wrapped.options.env.CPP_TEST,'retained');
+ const result=await launch(wrapped).done;assert.equal(result.code,0,result.err);assert.doesNotMatch(result.err,/INJECTED/);
+});
+test('user-defined supervised tasks retain their requested loader and Python environment',async t=>{
+ const f=await fixture(t),expected={DYLD_INSERT_LIBRARIES:'/user/chosen/library',PYTHONPATH:'/user/chosen/python'};
+ const {wrapped}=wrap(f,'/usr/bin/true',[],expected,{platform:'darwin'});
+ assert.equal(wrapped.options.env.DYLD_INSERT_LIBRARIES,expected.DYLD_INSERT_LIBRARIES);assert.equal(wrapped.options.env.PYTHONPATH,expected.PYTHONPATH);
+});
 test('an unauthenticated liveness peer cannot close the original backend connection',{skip:process.platform!=='darwin'},async t=>{
  const f=await fixture(t),root=`/private/tmp/yi-${process.getuid()}`;try{await mkdir(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}const ipc=await mkdtemp(join(root,'13572468-'));t.after(()=>rm(ipc,{recursive:true,force:true}));
  const lease=await require('../../ynx-workbench/lib/cpp-task-liveness.js').createBackendLiveness(f.journal,ipc);t.after(()=>lease.close());
