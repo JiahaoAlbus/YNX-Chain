@@ -146,6 +146,7 @@ func (s *Server) routes() {
 	s.handleFunc("POST /api/seller/products/{id}/native-listing", s.publishNativeListing)
 	s.handleFunc("POST /api/seller/listing/read", s.readNativeListing)
 	s.handleFunc("GET /api/seller/products", s.sellerProducts)
+	s.handleFunc("POST /api/seller/products/read", s.sellerProductsRead)
 	s.handleFunc("PUT /api/seller/products/{id}", s.updateProduct)
 	s.handleFunc("POST /api/seller/products/{id}/publish", s.publishProduct)
 	s.handleFunc("POST /api/seller/products/{id}/unpublish", s.unpublishProduct)
@@ -1031,6 +1032,26 @@ func (s *Server) sellerProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 200, map[string]any{"products": v})
+}
+func (s *Server) sellerProductsRead(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.auth(w, r, "seller")
+	if !ok {
+		return
+	}
+	var in struct{ StoreID string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if !invoiceRecoveryID.MatchString(in.StoreID) {
+		fail(w, http.StatusBadRequest, ErrInvalidState)
+		return
+	}
+	products, err := s.store.SellerProducts(sess.Account, in.StoreID)
+	if err != nil {
+		fail(w, status(err), err)
+		return
+	}
+	write(w, http.StatusOK, map[string]any{"StoreID": in.StoreID, "products": products, "QueryOnly": true})
 }
 func (s *Server) updateProduct(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.auth(w, r, "seller")

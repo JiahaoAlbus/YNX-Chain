@@ -80,7 +80,7 @@ func originalNativeSellerRoute(method, p string, parts []string) bool {
 		return false
 	}
 	switch p {
-	case "/api/seller/stores", "/api/seller/products", "/api/seller/mutations/lookup", "/api/seller/listing/read", "/api/seller/inventory/batch", "/api/seller/inventory/read":
+	case "/api/seller/stores", "/api/seller/products", "/api/seller/products/read", "/api/seller/mutations/lookup", "/api/seller/listing/read", "/api/seller/inventory/batch", "/api/seller/inventory/read":
 		return true
 	}
 	if len(parts) < 6 || parts[1] != "api" || parts[2] != "seller" || parts[4] == "" {
