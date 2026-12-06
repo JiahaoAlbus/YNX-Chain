@@ -1,19 +1,22 @@
 'use strict';
 const { identity } = require('./go-foreign-task-result');
-const installed = new WeakSet(), owners = new WeakMap(), selecting = new WeakSet();
+const installed = new WeakSet(), owners = new WeakMap(), selecting = new WeakSet(), hydration = new WeakMap();
 function installOn(prototype) {
   if (installed.has(prototype)) return;
   const init = prototype.init, update = prototype.updateTerminalOnTaskExit, list = prototype.getTaskTerminalWidgets, select = prototype.getWidgetToRunTask;
   if ([init, update, list, select].some(fn => typeof fn !== 'function')) throw Error('Review the task terminal ownership contract.');
   installed.add(prototype);
   prototype.init = function (...args) {
-    const records = new Map(); owners.set(this, records);
+    const records = new Map(), manager = this, gate = {ready:false, epoch:0, pending:false}; owners.set(this, records); hydration.set(this, gate);
+    const retain = event => {
+      const key = identity(event), id = event?.terminalId;
+      if (!key || !Number.isSafeInteger(id) || id < 0 || records.has(id)) return;
+      const record = { key, ctx:event.ctx, taskId:event.taskId, config:event.config, finished:false }; records.set(id, record); return record;
+    };
     // Observe the original identity before the framework's exit listener can
     // mark the terminal reusable. A missing or mismatched exit proves nothing.
     this.taskWatcher.onTaskCreated(event => {
-      const key = identity(event), id = event?.terminalId;
-      if (!key || !Number.isSafeInteger(id) || id < 0 || records.has(id)) return;
-      records.set(id, { key, ctx:event.ctx, taskId:event.taskId, config:event.config, finished:false });
+      retain(event);
     });
     this.taskWatcher.onTaskExit(event => {
       const record = records.get(event?.terminalId);
@@ -28,7 +31,34 @@ function installOn(prototype) {
         }
       });
     });
-    return init.apply(this, args);
+    const result = init.apply(this, args);
+    const current = () => manager.workspaceService?.workspace?.resource?.toString();
+    const hydrate = () => {
+      gate.ready = false;
+      if (gate.pending) return;
+      gate.pending = true;
+      void (async () => {
+        await manager.workspaceService?.ready;
+        for (;;) {
+          const epoch = gate.epoch, ctx = current();
+          if (typeof ctx !== 'string' || !ctx || typeof manager.taskServer?.getTasks !== 'function') throw Error('Original task snapshot is unavailable.');
+          const snapshot = await manager.taskServer.getTasks(ctx);
+          if (!Array.isArray(snapshot)) throw Error('Original task snapshot is unavailable.');
+          for (const info of snapshot) {
+            if (info?.ctx !== ctx) continue;
+            const record = retain(info); if (!record) continue;
+            const widget = manager.terminalService.getByTerminalId?.(info.terminalId);
+            if (widget?.kind === 'task' && !widget.isDisposed && (widget.taskId === undefined || widget.taskId === info.taskId) &&
+                (!widget.taskConfig || identity({taskId:info.taskId,ctx,config:widget.taskConfig}) === record.key))
+              manager.updateTerminalOnTaskExit(widget, false, false);
+          }
+          if (gate.epoch === epoch && current() === ctx) { gate.ready = true; return; }
+        }
+      })().catch(error => { try { void Promise.resolve(manager.logger?.error?.('Original task snapshot is unavailable; retained terminals cannot be reused.', error)).catch(() => {}); } catch {} }).finally(() => { gate.pending = false; });
+    };
+    manager.workspaceService?.onWorkspaceChanged?.(() => { gate.epoch++; hydrate(); });
+    hydrate();
+    return result;
   };
   prototype.updateTerminalOnTaskExit = function (terminal, ...args) {
     const records = owners.get(this), record = records?.get(terminal?.terminalId);
@@ -49,7 +79,10 @@ function installOn(prototype) {
   };
   prototype.getTaskTerminalWidgets = function (...args) {
     const widgets = list.apply(this, args), records = owners.get(this);
-    return selecting.has(this) && records ? widgets.filter(widget => !records.has(widget.terminalId)) : widgets;
+    if (!selecting.has(this) || !records) return widgets;
+    if (!hydration.get(this)?.ready) return [];
+    // A missing configuration does not identify a restored terminal as free.
+    return widgets.filter(widget => !records.has(widget.terminalId) && widget.taskConfig && !(widget.taskConfig.type === 'ynx-go' && widget.taskConfig._source === 'YNX Go'));
   };
   prototype.getWidgetToRunTask = function (...args) {
     // The pinned manager chooses an existing widget synchronously, before its

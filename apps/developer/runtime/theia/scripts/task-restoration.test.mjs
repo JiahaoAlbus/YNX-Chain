@@ -82,7 +82,7 @@ test('a running original Go terminal cannot be reused after the workspace change
   const replaced=ownership.openPrevious(manager,{show:items=>{picks=items;return new Promise(resolve=>{choose=resolve;});}},alerts,outputs);
   terminalService.all=[{kind:'task',terminalId:12,taskId:72}];choose(picks[0]);assert.equal(await replaced,false);assert.equal(channels.length,2);assert.equal(messages.length,2);
   terminalService.all=[original];
-  for(const fn of disposeListeners)fn();const next={kind:'task',terminalId:12,busy:false,dedicated:false};terminalService.all=[next];terminalService.lastUsedTerminal=next;
+  for(const fn of disposeListeners)fn();const next={kind:'task',terminalId:12,busy:false,dedicated:false,taskConfig:{type:'shell'}};terminalService.all=[next];terminalService.lastUsedTerminal=next;
   const afterClose=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(afterClose.widget,next);
   assert.equal(await ownership.openPrevious(manager,{show:async()=>assert.fail('No previous output should be selectable')},alerts,outputs),false);assert.equal(messages.length,3);
 });
@@ -97,6 +97,35 @@ test('previous project output can be opened while its original task is still run
   client.onTaskCreated({taskId:71,terminalId:12,ctx:'file:///original',config});
   const outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}};
   assert.equal(await ownership.openPrevious(manager,{show:async items=>{assert.match(items[0].description,/running/i);return items[0];}},{},outputs),true);assert.deepEqual(opened,[]);assert.match(channels[0].text,/still running/);
+});
+test('a task already running at workbench reconnect is recovered before its terminal can be reused', async () => {
+  const source=readFileSync(require.resolve('@theia/task/lib/browser/task-terminal-widget-manager'),'utf8');
+  const begin=source.indexOf('var TaskTerminalWidget;'),end=source.indexOf('exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;',begin)+'exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;'.length;
+  const isolated={exports:{},common_1:require('@theia/task/lib/common/task-protocol'),core_1:{nls:{localize:(_key,text)=>text}},uri_1:{default:class URI {}}};vm.runInNewContext(source.slice(begin,end),isolated);
+  const ownership=require('../../ynx-workbench/lib/go-task-terminal-ownership'),Manager=isolated.exports.TaskTerminalWidgetManager;ownership.installOn(Manager.prototype);
+  const manager=new Manager(),watcher=new TaskWatcher();let release,workspaceChanged,current='file:///original';const queries=[];
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'build',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  const widget={kind:'task',terminalId:12,taskId:71,taskConfig:config,busy:false,dedicated:false,buffer:{length:1,getLines(){return ['original output'];}},onDidDispose(){},scrollToBottom(){},writeLine(){},close(){}};
+  const replacement={kind:'task'},terminalService={all:[widget],lastUsedTerminal:widget,onDidCreateTerminal(){},getByTerminalId(id){return this.all.find(item=>item.terminalId===id);}};
+  manager.taskWatcher=watcher;manager.terminalService=terminalService;manager.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=>current}},onWorkspaceChanged(fn){workspaceChanged=fn;return{dispose(){}};}};
+  manager.taskServer={getTasks(ctx){queries.push(ctx);return new Promise(resolve=>{release=resolve;});}};manager.newTaskTerminal=async()=>replacement;manager.init();await tick();
+  assert.deepEqual(queries,['file:///original']);let selected=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(selected.widget,replacement);
+  current='file:///new';workspaceChanged();assert.deepEqual(queries,['file:///original']);release([{taskId:71,terminalId:12,ctx:'file:///original',config}]);await tick();
+  assert.equal(widget.busy,true);assert.deepEqual(queries,['file:///original','file:///new']);release([]);await tick();
+  selected=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(selected.widget,replacement);
+  const channels=[],outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}};
+  assert.equal(await ownership.openPrevious(manager,{show:async items=>items[0]},{},outputs),true);assert.match(channels[0].text,/original output/);
+  const unknown=new Manager(),unknownWidget={kind:'task',terminalId:44,busy:false,dedicated:false},unknownService={all:[unknownWidget],lastUsedTerminal:unknownWidget,onDidCreateTerminal(){}};let failedQueries=0;
+  unknown.taskWatcher=new TaskWatcher();unknown.terminalService=unknownService;unknown.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};
+  unknown.taskServer={getTasks(){failedQueries++;return Promise.reject(Error('snapshot unavailable'));}};unknown.newTaskTerminal=async()=>replacement;unknown.init();await tick();
+  assert.equal((await unknown.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
+  assert.equal((await unknown.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);assert.equal(failedQueries,1);
+  const empty=new Manager(),oldWidget={...widget,busy:false},emptyService={all:[oldWidget],lastUsedTerminal:oldWidget,onDidCreateTerminal(){}};
+  empty.taskWatcher=new TaskWatcher();empty.terminalService=emptyService;empty.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};
+  empty.taskServer={getTasks:async()=>[]};empty.newTaskTerminal=async()=>replacement;empty.init();await tick();
+  assert.equal((await empty.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
+  emptyService.all=[unknownWidget];emptyService.lastUsedTerminal=unknownWidget;
+  assert.equal((await empty.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}})).widget,replacement);
 });
 function deferred() {
   let resolve, reject;
