@@ -125,6 +125,10 @@ test("BFT rejects unlisted selectors and wrong argument lengths before read exec
     assert.equal(f.calls.some(call=>call.route==="/ide/call"),false);
   }
 });
+test("BFT does not display a decoded value when its ABI result has trailing words",async()=>{
+  const f=fixture(bft,{address:bft.address,encodedResult:result.encodedResult+"00".repeat(32),opcodeStepCount:24,runtimeMode:bft.runtimeMode});
+  await assert.rejects(f.client.readBFT(bft.address,"0x06661abd",guard),/NATIVE_CONTRACT_READ_BINDING_MISMATCH/);
+});
 
 test("BFT read responses cannot smuggle writes, exceed the original interpreter bound or outlive their artifact",async()=>{
   const valid={address:bft.address,encodedResult:result.encodedResult,opcodeStepCount:24,runtimeMode:bft.runtimeMode};

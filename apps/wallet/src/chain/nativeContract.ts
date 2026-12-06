@@ -130,7 +130,7 @@ export class NativeContractClient{
     if(after.auditHash!==artifact.auditHash)return fail("NATIVE_CONTRACT_CHANGED_REVIEW_AGAIN");
     await this.verifyChain(guard);guard();
     let returnValue:string|null=null;
-    if(known){try{returnValue=String(AbiCoder.defaultAbiCoder().decode([known[1]],result.encodedResult)[0]);if(returnValue.length>32768)throw new Error()}
+    if(known){try{const coder=AbiCoder.defaultAbiCoder(),decoded=coder.decode([known[1]],result.encodedResult)[0];if(coder.encode([known[1]],[decoded])!==result.encodedResult)throw new Error();returnValue=String(decoded);if(returnValue.length>32768)throw new Error()}
       catch{return fail("NATIVE_CONTRACT_READ_BINDING_MISMATCH")}}
     return Object.freeze({artifact,encodedResult:result.encodedResult,opcodeStepCount:result.opcodeStepCount,returnValue,origin:this.origin,asOf:this.now().toISOString(),truthfulStatus:"bft-bounded-static-read-no-sign-no-broadcast"});
   }
