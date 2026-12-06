@@ -3,9 +3,26 @@ const installed = Symbol.for('ynx.test-profile-selection');
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
 function notifyChanged() { try { Promise.resolve(notify()).catch(() => {}); } catch {} }
+function currentItems(controller, items) {
+  try {
+    if (!Array.isArray(controller.tests)) return false;
+    return items.every(item => {
+      const seen = new Set(); let current = item;
+      while (current) {
+        if (seen.has(current) || current.controller !== controller) return false;
+        seen.add(current);
+        const parent = current.parent, siblings = parent ? parent.tests : controller.tests;
+        if (!Array.isArray(siblings) || !siblings.includes(current)) return false;
+        current = parent;
+      }
+      return seen.size > 0;
+    });
+  } catch { return false; }
+}
 function installOn(prototype, title) {
   if (prototype[installed]) return;
   prototype.runTestForController = async function (controller, profileKind, items) {
+    items = Array.from(items);
     const profiles = controller.testRunProfiles.filter(profile => profile.kind === profileKind);
     let profile, retired = false, observer;
     try {
@@ -21,7 +38,7 @@ function installOn(prototype, title) {
         }
       }
       if (!profile) return;
-      if (retired || !this.getControllers().includes(controller) || !controller.testRunProfiles.includes(profile) || profile.kind !== profileKind) {
+      if (retired || !this.getControllers().includes(controller) || !controller.testRunProfiles.includes(profile) || profile.kind !== profileKind || !currentItems(controller, items)) {
         notifyChanged(); return;
       }
       profile.run(`Test run #${this.testRunCounter++}`, items, [], true);
@@ -44,7 +61,7 @@ function installOn(prototype, title) {
         if (!profile) return;
         // A picker may remain open while an extension is removed or replaced.
         // Its old profile must not dispatch into a different controller.
-        if (retired || !this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile)) {
+        if (retired || !this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile) || !currentItems(controller, tests)) {
           notifyChanged(); return;
         }
         profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);

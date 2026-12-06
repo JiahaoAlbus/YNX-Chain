@@ -147,6 +147,7 @@ test('actual test service sends each selected controller only its own tests', as
   first.testRunProfiles = [{ run: (_name, items) => calls.push(['first', items]) }];
   second.testRunProfiles = [{ run: (_name, items) => calls.push(['second', items]) }];
   const a = { id: 'a', controller: first }, b = { id: 'b', controller: second };
+  first.tests = [a]; second.tests = [b];
   service.controllers.set(first.id, first); service.controllers.set(second.id, second);
   service.pickProfile = async profiles => profiles[0]; service.runTestsWithProfile([a, b]); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2); assert.deepEqual(Array.from(calls[0][1]), [a]); assert.deepEqual(Array.from(calls[1][1]), [b]);
@@ -198,6 +199,43 @@ test('a delayed test profile choice cannot run after its controller or profile i
   assert.equal(runs, 0); assert.deepEqual(notices, ['changed', 'changed']); selection.setNotification();
 });
 
+test('a removed test is not dispatched after the profile picker closes', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), notices = []; let resolveChoice, runs = 0;
+  const profile = { run() { runs++; } }, controller = { testRunProfiles: [profile], tests: [] };
+  const item = { id: 'original', controller, parent: undefined, tests: [] }; controller.tests.push(item); service.controllers.push(controller);
+  selection.setNotification(() => notices.push('changed'));
+  try {
+    service.pickProfile = () => new Promise(resolve => { resolveChoice = resolve; });
+    service.runTestsWithProfile([item]); controller.tests = []; resolveChoice(profile);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(runs, 0); assert.deepEqual(notices, ['changed']);
+  } finally { selection.setNotification(); }
+});
+
+test('profile selection snapshots selected tests and checks nested identity on both entry points', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } onControllersChanged() { return { dispose() {} }; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), calls = [], notices = []; let choose;
+  const first = { kind: 1, run(_name, items) { calls.push(items); } }, second = { kind: 1, run() {} };
+  const controller = { testRunProfiles: [first, second], tests: [] }, parent = { controller, tests: [] }, item = { controller, parent, tests: [] };
+  parent.tests.push(item); controller.tests.push(parent); service.controllers.push(controller);
+  service.pickProfile = () => new Promise(resolve => { choose = resolve; }); selection.setNotification(() => notices.push('changed'));
+  try {
+    const items = [item], pending = service.runTestForController(controller, 1, items);
+    items.push(parent); choose(first); await pending; assert.deepEqual(calls[0], [item]);
+    service.runTestsWithProfile([item]); parent.tests = [{ controller, parent, tests: [] }]; choose(first);
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(calls.length, 1); assert.equal(notices.length, 1);
+    parent.tests = [item]; const removed = service.runTestForController(controller, 1, [item]); controller.tests = []; choose(first); await removed;
+    assert.equal(calls.length, 1); assert.equal(notices.length, 2);
+    controller.tests = [parent]; service.runTestsWithProfile([item]); choose(first); await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls[1], [item]);
+  } finally { selection.setNotification(); }
+});
+
 test('cancelling a profile picker stays silent and notification failures do not dispatch', async () => {
   const selection = require('../../ynx-workbench/lib/test-profile-selection');
   class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
@@ -224,7 +262,7 @@ test('normal test run does not dispatch after its provider or profile changes du
   try {
     const service = new serviceContext.exports.DefaultTestService(); let choose, runs = 0;
     const first = { kind: 1, run() { runs++; } }, second = { kind: 1, run() { runs++; } };
-    const controller = { id: 'python', testRunProfiles: [first, second] }, item = { controller };
+    const controller = { id: 'python', testRunProfiles: [first, second], tests: [] }, item = { controller }; controller.tests.push(item);
     service.controllers.set(controller.id, controller); service.pickProfile = () => new Promise(resolve => { choose = resolve; });
     let pending = service.runTestForController(controller, 1, [item]);
     service.controllers.delete(controller.id); service.onControllersChangedEmitter.fire({ removed: [controller.id] });
