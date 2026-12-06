@@ -10,6 +10,23 @@ const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/c
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
+test('a failed original local file watch marks the watcher unavailable',async()=>{
+ const source=await readFile(require.resolve('@theia/filesystem/lib/browser/file-service'),'utf8');
+ const start=source.indexOf('    watch(resource, options ='),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);
+ const Service=vm.runInNewContext(`(class FileService {${source.slice(start,end)}})`,{disposable_1:{Disposable:{create:dispose=>({dispose})}}});
+ const expected=Error('watch failed');let logged;const reported=new Promise(resolve=>logged=resolve);
+ Service.prototype.doWatch=async()=>{throw expected;};
+ require('../../ynx-workbench/lib/native-save-confirmation').installFileWatchGuard(Service.prototype);
+ const service=new Service();service.resolveWatcherExcludes=()=>[];service.logger={error:logged};service.watcherErrorHandler={watchHandlesExhausted:false,handleError(){this.watchHandlesExhausted=true;}};
+ const disposable=service.watch({scheme:'file'},{recursive:false,excludes:[]});assert.equal(await reported,expected);assert.equal(service.watcherErrorHandler.watchHandlesExhausted,true);disposable.dispose();
+});
+test('the watcher guard preserves successful and non-file subscriptions',async()=>{
+ class Service {async doWatch(resource){if(resource.fail)throw resource.fail;return resource.value;}}
+ require('../../ynx-workbench/lib/native-save-confirmation').installFileWatchGuard(Service.prototype);
+ const service=new Service();let errors=0;service.watcherErrorHandler={handleError(){errors++;}};
+ const result={dispose(){}};assert.equal(await service.doWatch({scheme:'file',value:result}),result);
+ const failure=Error('remote provider');await assert.rejects(service.doWatch({scheme:'remote',fail:failure}),error=>error===failure);assert.equal(errors,0);
+});
 async function debugFixture(widgets,canSaveAll,saveAll) {
  const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c);
  assert.ok(a>=0&&b>a&&c>b&&d>c);

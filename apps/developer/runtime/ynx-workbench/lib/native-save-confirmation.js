@@ -6,7 +6,23 @@ const installed = new WeakSet();
 const installedAll = new WeakSet();
 const installedDebug = new WeakSet();
 const installedDebugTask = new WeakSet();
+const installedFileWatch = new WeakSet();
 const debugFileBindings = new WeakMap();
+function installFileWatchGuard(prototype) {
+  if (installedFileWatch.has(prototype)) return;
+  if (typeof prototype.doWatch !== 'function') throw Error('Review the file watcher contract.');
+  const original = prototype.doWatch;
+  prototype.doWatch = async function(resource, ...args) {
+    try { return await original.call(this, resource, ...args); }
+    catch (error) {
+      if (resource?.scheme === 'file') {
+        try { Promise.resolve(this.watcherErrorHandler?.handleError()).catch(() => {}); } catch {}
+      }
+      throw error;
+    }
+  };
+  installedFileWatch.add(prototype);
+}
 function bindDebugFileChanges(manager, fileService) {
   if (!manager || typeof fileService?.onDidFilesChange !== 'function') throw Error('File change observation is unavailable.');
   const previous = debugFileBindings.get(manager); if (previous) previous.active = false;
@@ -121,6 +137,7 @@ function install(prototype, isDirty) {
     installSaveAll(require('@theia/core/lib/browser/shell/application-shell').ApplicationShell.prototype, isDirty);
     installDebugSaveAll(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty);
     installDebugTaskGuard(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty, require('@theia/core/lib/browser/saveable').Saveable.get);
+    installFileWatchGuard(require('@theia/filesystem/lib/browser/file-service').FileService.prototype);
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.save !== 'function' || typeof isDirty !== 'function') throw Error('Review the framework save confirmation contract.');
@@ -132,4 +149,4 @@ function install(prototype, isDirty) {
     return saved;
   };
 }
-module.exports = { install, installSaveAll, installDebugSaveAll, installDebugTaskGuard, bindDebugFileChanges };
+module.exports = { install, installSaveAll, installDebugSaveAll, installDebugTaskGuard, installFileWatchGuard, bindDebugFileChanges };
