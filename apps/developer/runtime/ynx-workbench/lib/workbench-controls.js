@@ -89,10 +89,10 @@ class WorkbenchControlsContribution {
     const state = commandState(this.commands, id);
     return { ...state, reason: state.reason ? this.translate(state.reason === 'Unavailable in this runtime' ? 'unavailableRuntime' : 'currentlyUnavailable', state.reason) : '' };
   }
-  async run(id) {
+  async run(id, ...args) {
     const state = this.state(id);
     if (!state.enabled) throw new Error(state.reason);
-    return this.commands.executeCommand(id);
+    return this.commands.executeCommand(id, ...args);
   }
   projectCommand(action) {
     // Discover the existing project compiler; do not manufacture a task or
@@ -254,9 +254,12 @@ class WorkbenchControlsContribution {
     if (this.stopped || !widget || widget.isDisposed || this.editors.currentEditor !== widget)
       throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
     this.closeRunMenu();
+    const uri = widget.editor?.uri, value = uri?.toString?.(), language = widget.editor?.document?.languageId;
+    if (uri?.scheme !== 'file' || typeof value !== 'string' || !value.startsWith('file:') || typeof language !== 'string')
+      throw new Error('No current-file runner is available for this editor.');
     // Keep language selection, trust, toolchain configuration and execution in
     // the existing current-file command. The triangle never opens its menu.
-    return this.run('ynx.workbench.runEditorFile');
+    return this.run('ynx.workbench.runEditorFile', { __ynxToolbarUri: value, __ynxToolbarLanguage: language, __ynxToolbarWidget: typeof widget.id === 'string' ? widget.id : null });
   }
   registerToolbarItems(toolbar) {
     const React = require('react');

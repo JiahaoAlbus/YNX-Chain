@@ -8,6 +8,24 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('toolbar run cannot select a different editor while its outer command waits',async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]}),runs=[];
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ for(const id of ['ynx.js.runActive','ynx.ts.runActive'])registry.registerCommand({id},{execute:()=>runs.push(id)});
+ const editor=(uri,languageId)=>({editor:{uri:{scheme:'file',toString:()=>uri},document:{languageId}}}),first=editor('file:///first.js','javascript'),second=editor('file:///second.ts','typescript'),editors={currentEditor:first};
+ new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ const controls={stopped:false,editors,commands:registry,state:()=>({enabled:true}),closeRunMenu(){},translate:(_key,text)=>text,run:WorkbenchControlsContribution.prototype.run};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
+ try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,first);await waiting;editors.currentEditor=second;release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
+});
+test('toolbar run cannot adopt a replacement widget for the same file',async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]}),runs=[];
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};registry.registerCommand({id:'ynx.js.runActive'},{execute:()=>runs.push('run')});
+ const make=id=>({id,editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}}),first=make('first'),editors={currentEditor:first};new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ const controls={stopped:false,editors,commands:registry,state:()=>({enabled:true}),closeRunMenu(){},translate:(_key,text)=>text,run:WorkbenchControlsContribution.prototype.run};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
+ try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,first);await waiting;editors.currentEditor=make('replacement');release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
+});
 test('Go editor identity crosses the actual Theia command RPC to the extension',{timeout:5000},async t=>{
  const vm=require('node:vm'),{readFileSync}=require('node:fs'),{RPCProtocolImpl}=require('@theia/plugin-ext/lib/common/rpc-protocol'),{MAIN_RPC_CONTEXT,PLUGIN_RPC_CONTEXT}=require('@theia/plugin-ext/lib/common/plugin-api-rpc'),{BasicChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayReadBuffer,Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer'),{CommandRegistryImpl}=require('@theia/plugin-ext/lib/plugin/command-registry'),{URI}=require('vscode-uri'),TheiaURI=require('@theia/core/lib/common/uri').default,{WaitUntilEvent}=require('@theia/core/lib/common/event');
  let left,right;const channel=receiver=>new BasicChannel(()=>{const writer=new Uint8ArrayWriteBuffer();writer.onCommit(bytes=>receiver().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return writer;});left=channel(()=>right);right=channel(()=>left);

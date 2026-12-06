@@ -90,7 +90,7 @@ test('document replacement and command revocation between down and up cannot run
   f.up(access); assert.equal(f.calls.length, 0); f.controls.dispose();
 });
 function fixture() {
-  const commands = new CommandRegistry(), calls = [], views = {}, editor = {};
+  const commands = new CommandRegistry(), calls = [], views = {}, editor = {editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}};
   commands.registerCommand({id:'ynx.workbench.runEditorFile'},{execute:(...args)=>calls.push(['ynx.workbench.runEditorFile',args])});
   for (const action of RUN_ACTIONS) commands.registerCommand({ id: action.id }, { execute: (...args) => calls.push([action.id, args]) });
   for (const view of VIEWS) {

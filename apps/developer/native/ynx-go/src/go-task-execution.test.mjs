@@ -1607,7 +1607,7 @@ async function currentGoButtonFixture(toolchain,actualAdmission=false) {
  const contribution=new DebugSelectionContribution(api.commands,editors,configurations);
  contribution.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
  const {WorkbenchControlsContribution}=require('../../../runtime/ynx-workbench/lib/workbench-controls.js');
- const clickTriangle=()=>WorkbenchControlsContribution.prototype.runEditor.call({editors,run:id=>api.commands.executeCommand(id),closeRunMenu(){},translate:(_key,text)=>text},editors.currentEditor);
+ const clickTriangle=()=>WorkbenchControlsContribution.prototype.runEditor.call({editors,run:(id,...args)=>api.commands.executeCommand(id,...args),closeRunMenu(){},translate:(_key,text)=>text},editors.currentEditor);
  return {...f,api,handlers,calls,warnings,errors,editors,configurations,contribution,clickTriangle,workflow:f.workflow};
 }
 test('toolbar runs the selected Go package with the admitted compiler',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
