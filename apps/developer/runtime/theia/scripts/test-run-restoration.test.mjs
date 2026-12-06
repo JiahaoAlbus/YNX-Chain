@@ -41,6 +41,19 @@ test('disposing a results tree retires provider and run listeners without deleti
  const late=controller('new');controllers.push(late.value);serviceEvents.fire({added:[late.value]});changes.fire({added:[late.run]});
  assert.equal(tree.runs.has(late.run),false);assert.deepEqual(original.value.testRuns,[original.run]);assert.equal(tree.controllerListeners.size,0);assert.equal(tree.runs.size,0);
 });
+test('real Theia test service restores results when a disposed results tree reopens',async()=>{
+ await import('./python-terminal-test-fixture.mjs');
+ const {TestRunTree}=require('@theia/test/lib/browser/view/test-run-widget'),{DefaultTestService}=require('@theia/test/lib/browser/test-service'),{Emitter}=require('@theia/core/lib/common/event');
+ require('../ynx-workbench/lib/test-controller-lifecycle').installControllerLifecycle(TestRunTree.prototype,{results:true});require('../ynx-workbench/lib/test-run-restoration').installOn(TestRunTree.prototype);
+ const service=new DefaultTestService(),changes=new Emitter(),states=new Emitter(),properties=new Emitter(),item={id:'test'},controller={id:'python',testRuns:[],onRunsChanged:changes.event};
+ const run={controller,items:[item],getTestState:()=>({state:3}),onDidChangeTestState:states.event,onDidChangeProperty:properties.event};controller.testRuns.push(run);
+ const registration=service.registerTestController(controller),first=new TestRunTree();first.logger={debug(){},error(){}};first.testService=service;first.init();
+ try{await new Promise(resolve=>setImmediate(resolve));assert.equal(first.runs.has(run),true);first.dispose();assert.equal(first.runs.size,0);assert.equal(controller.testRuns[0],run);
+  const second=new TestRunTree();second.logger={debug(){},error(){}};second.testService=service;second.init();try{const nodes=await second.resolveChildren(second.ROOT);assert.equal(nodes.length,1);assert.equal(nodes[0].run,run);assert.equal((await second.resolveChildren(nodes[0]))[0].item,item);
+   const next={...run};controller.testRuns.push(next);changes.fire({added:[next]});await new Promise(resolve=>setImmediate(resolve));assert.equal(second.runs.has(next),true);assert.equal(first.runs.size,0);
+  }finally{second.dispose();}
+ }finally{registration.dispose();changes.dispose();states.dispose();properties.dispose();}
+});
 test('reconnecting the same provider keeps its existing run and single result listener',async()=>{
  const tree=new Tree(),existing=controller('python'),states=new Set(),properties=new Set(),changes=new Set(),controllers=[];let changed;
  existing.value.onRunsChanged=fn=>{changes.add(fn);return{dispose:()=>changes.delete(fn)};};
