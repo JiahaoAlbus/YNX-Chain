@@ -10,6 +10,23 @@ const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/c
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
+test('remote watch readiness waits for the original native acknowledgement',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider();let finish;provider.server={watch:()=>new Promise(resolve=>{finish=resolve;}),unwatch:async()=>{}};
+ const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});let settled=false;
+ const ready=handle.ynxNativeWatchReady().then(value=>{settled=true;return value;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
+ finish({ynxNativeWatchReady:1});assert.equal(await ready,true);handle.dispose();provider.dispose();
+});
+test('remote watch readiness rejects old replies and a changed subscription',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider(),pending=[];provider.server={watch:()=>new Promise(resolve=>pending.push(resolve)),unwatch:async()=>{}};
+ const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});
+ const old=handle.ynxNativeWatchReady();provider.reconnect();pending[0]({ynxNativeWatchReady:1});await assert.rejects(old,/retired|changed/);
+ const current=handle.ynxNativeWatchReady();pending[1](undefined);await assert.rejects(current,/acknowledgement is unavailable/);
+ handle.dispose();await assert.rejects(handle.ynxNativeWatchReady(),/retired/);provider.dispose();
+});
 test('remote file watch rejection reports the original live subscription error',async()=>{
  require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);

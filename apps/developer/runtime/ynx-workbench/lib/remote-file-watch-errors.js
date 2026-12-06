@@ -12,11 +12,17 @@ function install(prototype) {
     let current = attempts.get(provider); if (!current) { current = new Map(); attempts.set(provider, current); }
     const token = {}, server = provider.server; current.set(id, token);
     const request = server.watch(id, entry.uri, entry.options);
-    Promise.resolve(request).catch(error => {
+    const ready = Promise.resolve(request).then(result => {
+      if (current.get(id) !== token || provider.watchOptions.get(id) !== entry || provider.server !== server)
+        throw Error('The original file watch request was retired.');
+      if (result?.ynxNativeWatchReady !== 1) throw Error('The original native file watch acknowledgement is unavailable.');
+      return true;
+    }, error => {
       console.error('The original remote file watch request failed:', error);
-      if (current.get(id) !== token || provider.watchOptions.get(id) !== entry || provider.server !== server) return;
-      provider.onFileWatchErrorEmitter.fire();
+      if (current.get(id) === token && provider.watchOptions.get(id) === entry && provider.server === server) provider.onFileWatchErrorEmitter.fire();
+      throw error;
     });
+    entry.attempt = { token, ready }; void ready.catch(() => {});
   };
   prototype.watch = function(resource, options) {
     const id = this.watcherSequence++, entry = { uri: resource.toString(), options };
@@ -26,6 +32,13 @@ function install(prototype) {
     const toUnwatch = Disposable.create(() => {
       this.watchOptions.delete(id); attempts.get(this)?.delete(id); this.server.unwatch(id);
     });
+    Object.defineProperty(toUnwatch, 'ynxNativeWatchReady', { value: async () => {
+      const attempt = entry.attempt;
+      if (!attempt || this.watchOptions.get(id) !== entry) throw Error('The original file watch request was retired.');
+      await attempt.ready;
+      if (entry.attempt !== attempt || this.watchOptions.get(id) !== entry) throw Error('The original file watch request changed.');
+      return true;
+    } });
     this.toDispose.push(toUnwatch); return toUnwatch;
   };
   prototype.reconnect = function() {

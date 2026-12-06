@@ -202,18 +202,32 @@ test('actual provider server preserves native watch startup failure', { timeout:
   reject(failure); await assert.rejects(pending, error => error === failure); assert.equal(errors, 1); assert.equal(server.watchers.has(9), false);
 });
 
+test('actual remote provider receives original native watch readiness', { timeout: 10000 }, async t => {
+  const { FileSystemProviderServer, RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype); adapter.installServer(FileSystemProviderServer.prototype);
+  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+  let finish; const disk = new DiskFileSystemProvider(); disk.watcher = { watchFileChanges: () => new Promise(resolve => { finish = resolve; }), unwatchFileChanges: async () => {} };
+  const server = new FileSystemProviderServer(); server.provider = disk; const remote = new RemoteFileSystemProvider(); remote.server = server;
+  t.after(() => { remote.dispose(); server.dispose(); disk.dispose(); });
+  const watch = remote.watch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] }); t.after(() => watch.dispose());
+  let settled = false; const pending = watch.ynxNativeWatchReady().then(value => { settled = true; return value; });
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false); finish(14); assert.equal(await pending, true);
+});
+
 test('actual disk provider forwards real native changes', { timeout: 15000, skip: process.platform !== 'darwin' }, async t => {
   const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype);
-  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider'); adapter.installServer(FileSystemProviderServer.prototype);
+  const { FileSystemProviderServer, RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider'); adapter.installServer(FileSystemProviderServer.prototype);
+  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
   const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-watch-existing-'))), source = join(root, 'source.py'), marker = join(root, 'ready.txt');
   t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
   const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } })), disk = new DiskFileSystemProvider(), changes = [];
   disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} };
   disk.init(); const listener = disk.onDidChangeFile(batch => changes.push(...batch));
-  const server = new FileSystemProviderServer(); server.provider = disk;
-  t.after(async () => { await server.unwatch(51); server.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
-  assert.deepEqual(await server.watch(51, uri(root).toString(), { recursive: true, excludes: [] }), { ynxNativeWatchReady: 1 });
+  const server = new FileSystemProviderServer(); server.provider = disk; const remote = new RemoteFileSystemProvider(); remote.server = server;
+  const watch = remote.watch(uri(root), { recursive: true, excludes: [] });
+  t.after(async () => { watch.dispose(); remote.dispose(); server.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
+  assert.equal(await watch.ynxNativeWatchReady(), true);
   await writeFile(marker, 'ready\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(marker).toString())); changes.length = 0;
   await writeFile(source, 'after\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(source).toString()));
 });
