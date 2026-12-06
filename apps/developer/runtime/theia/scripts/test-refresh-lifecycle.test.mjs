@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const require = createRequire(new URL('../package.json', import.meta.url));
 const source = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
 const begin = source.indexOf('let DefaultTestService = class DefaultTestService'), end = source.indexOf('exports.DefaultTestService = DefaultTestService;', begin) + 'exports.DefaultTestService = DefaultTestService;'.length;
-class Emitter { constructor() { this.listeners = []; this.event = cb => { this.listeners.push(cb); return { dispose() {} }; }; } fire(value) { for (const listener of this.listeners) listener(value); } }
+class Emitter { constructor() { this.listeners = []; this.event = cb => { this.listeners.push(cb); return { dispose: () => { this.listeners = this.listeners.filter(value => value !== cb); } }; }; } fire(value) { for (const listener of [...this.listeners]) listener(value); } }
 const { CancellationTokenSource } = require('@theia/core/shared/vscode-languageserver-protocol');
 const ctx = { exports: {}, common_1: { Emitter }, vscode_languageserver_protocol_1: { CancellationTokenSource } };
 vm.runInNewContext(source.slice(begin, end), ctx); const Service = ctx.exports.DefaultTestService;
@@ -39,7 +39,7 @@ test('cancelled discovery ignores a late failure and does not report a second co
   try {
     service.onDidChangeIsRefreshing(() => events.push(service.isRefreshing));
     service.controllers.set('python', { refreshTests(value) { token = value; return new Promise((_resolve, reject) => { fail = reject; }); } });
-    service.refresh(); service.cancelRefresh(); assert.equal(token.isCancellationRequested, true); fail(Error('late failure')); await tick();
+    service.refresh(); assert.equal(service.onControllersChangedEmitter.listeners.length,1);service.cancelRefresh();assert.equal(service.onControllersChangedEmitter.listeners.length,0); assert.equal(token.isCancellationRequested, true); fail(Error('late failure')); await tick();
     assert.equal(service.isRefreshing, false); assert.deepEqual(events, [true, false]); assert.deepEqual(notices, []);
   } finally { lifecycle.setNotification(); }
 });
@@ -70,5 +70,12 @@ test('replacement with the same provider ID does not inherit the original refres
  const service=new Service(),notices=[];let oldCalls=0,newCalls=0,independentCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
  try{service.controllers.set('first',{refreshTests(){service.controllers.set('python',{refreshTests(){newCalls++;}});}});service.controllers.set('python',{refreshTests(){oldCalls++;}});service.controllers.set('other',{refreshTests(){independentCalls++;}});
   service.refresh();await tick();assert.equal(oldCalls,0);assert.equal(newCalls,0);assert.equal(independentCalls,1);assert.equal(service.isRefreshing,false);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
+ }finally{lifecycle.setNotification();}
+});
+test('a removed and re-registered provider cannot make its old discovery look current',async()=>{
+ const service=new Service(),notices=[];let finish,calls=0;lifecycle.setNotification(errors=>notices.push(errors));
+ try{const original={id:'python',refreshTests(){calls++;return new Promise(resolve=>finish=resolve);}};service.controllers.set(original.id,original);service.refresh();assert.equal(calls,1);
+  service.controllers.delete(original.id);service.onControllersChangedEmitter.fire({removed:[original.id]});service.controllers.set(original.id,original);service.onControllersChangedEmitter.fire({added:[original]});finish();await tick();
+  assert.equal(calls,1);assert.equal(service.isRefreshing,false);assert.equal(service.onControllersChangedEmitter.listeners.length,0);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
  }finally{lifecycle.setNotification();}
 });
