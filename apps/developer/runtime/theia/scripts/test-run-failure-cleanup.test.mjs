@@ -108,6 +108,19 @@ test('selected test state and output retain their original identity through a re
   assert.equal(change.args[2][0].__ynxTestItemV1, token); assert.equal(change.args[3][0].__ynxTestItemV1, token);
   assert.equal(change.args[3][0].output, 'original output'); f.controller.dispose();
 });
+test('synchronously flushed test output carries its original identity', () => {
+  const f = fixture(), original = f.items[0]; let run;
+  f.controller.deltaBuilder.flush();
+  const token = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === original.id).value.__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, request => { run = f.controller.createTestRun(request); }, true);
+  f.controller.runTestsForUI(profile.profileId, '', [[...original.path, { __ynxTestItemV1: token }]], [], false);
+  const originalChange = run.changeBatcher.changeOccurred; run.changeBatcher.startTime = Date.now() - 1000;
+  run.appendOutput('original output', undefined, original);
+  assert.equal(run.changeBatcher.changeOccurred, originalChange);
+  const change = f.notifications.filter(n => n.name === '$notifyTestStateChanged').at(-1);
+  assert.equal(change.args[3][0].output, 'original output'); assert.equal(change.args[3][0].__ynxTestItemV1, token);
+  run.end(); f.controller.dispose();
+});
 test('selected suites bind existing and dynamically discovered child results to their original objects', () => {
   const f = fixture(), parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child'); let run;
   parent.children.add(child); f.controller.items.add(parent); f.controller.deltaBuilder.flush();

@@ -66,6 +66,8 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
     const wire = await readFile(output, 'utf8'), split = wire.indexOf('\r\n\r\n'); assert.notEqual(split, -1);
     const body = wire.slice(split + 4), length = Number(/^content-length:\s*(\d+)/i.exec(wire)?.[1]); assert.equal(Buffer.byteLength(body), length);
     const response = JSON.parse(body).params; assert.deepEqual(Object.keys(response.result), [item.id]);
+    // Exercise Theia's synchronous flush path after a delayed event loop.
+    run.changeBatcher.startTime = Date.now() - 1000;
     run.appendOutput('Python provider output\n', undefined, item);
     if (response.result[item.id].outcome === 'success') run.passed(item);
     else if (response.result[item.id].outcome === 'failure') run.failed(item, { message: 'Python unittest assertion failed' });

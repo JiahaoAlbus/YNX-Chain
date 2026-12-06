@@ -657,10 +657,27 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     const output = run.appendOutput;
     run.appendOutput = function (...values) {
       if (!this.ended) {
-        const result = output.apply(this, values), receipt = receiptFor(values[2]);
-        const last = this.testOutputDeltas?.at(-1);
-        if (receipt !== undefined && last?.itemPath) last.__ynxTestItemV1 = receipt;
-        return result;
+        const receipt = receiptFor(values[2]);
+        if (receipt === undefined) return output.apply(this, values);
+        const batcher = this.changeBatcher, change = batcher?.changeOccurred, owner = this;
+        if (typeof change !== 'function') throw Error('Original test output batching is unavailable.');
+        const descriptor = Object.getOwnPropertyDescriptor(batcher, 'changeOccurred'); let annotated = false;
+        const beforeFlush = function (...args) {
+          if (!annotated) {
+            annotated = true;
+            const last = owner.testOutputDeltas?.at(-1);
+            if (last?.itemPath) last.__ynxTestItemV1 = receipt;
+          }
+          return change.apply(this, args);
+        };
+        Object.defineProperty(batcher, 'changeOccurred', { configurable: true, writable: true, value: beforeFlush });
+        try { return output.apply(this, values); }
+        finally {
+          if (batcher.changeOccurred === beforeFlush) {
+            if (descriptor) Object.defineProperty(batcher, 'changeOccurred', descriptor);
+            else delete batcher.changeOccurred;
+          }
+        }
       }
     };
     run.end = function () {
