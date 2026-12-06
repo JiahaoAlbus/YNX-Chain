@@ -158,6 +158,25 @@ test('bulk disable while breakpoint restore is pending also applies to restored 
  release({breakpointsEnabled:true,breakpoints:{[uri.toString()]:[{id:'saved',uri:uri.toString(),enabled:true,raw:{line:1}}]},functionBreakpoints:[{id:'fn',enabled:true,raw:{name:'fn'}}]});await pending;
  assert.equal(manager.getBreakpoints(uri)[0].origin.enabled,false);assert.equal(manager.getFunctionBreakpoints()[0].origin.enabled,false);
 });
+test('merged breakpoint changes persist through the original project store and reopen',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-breakpoint-reopen-')));
+ try{
+  const workspace=join(root,'project'),profile=join(root,'profile'),projectId=randomUUID();await mkdir(workspace,{mode:0o700});await mkdir(profile,{mode:0o700});
+  await writeFile(join(profile,'ynx-local-project.json'),JSON.stringify({schemaVersion:1,workspace,profile,projectId}),{mode:0o600});
+  const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:workspace,YNX_LOCAL_PROFILE:profile,YNX_LOCAL_PROJECT_ID:projectId,THEIA_CONFIG_DIR:profile},ui=target([]),storage=new LocalWorkbenchStorage({},new LocalWorkbenchStorageStore(env),{error:assert.fail},ui);
+  const uri=URI.fromFilePath(join(workspace,'main.c')),origin=(id,line)=>({id,uri:uri.toString(),enabled:true,raw:{line}});
+  await storage.setData('breakpoints',{breakpointsEnabled:true,breakpoints:{[uri.toString()]:[origin('saved',3)]}});await storage.flush();
+  const create=()=>{const value=new Manager();value.toDebugSourceBreakpoint=bp=>({id:bp.id,uri,origin:bp,get line(){return this.origin.raw.line;},get column(){return this.origin.raw.column;}});return value;};
+  let release,entered;const gate=new Promise(resolve=>release=resolve),reading=new Promise(resolve=>entered=resolve),manager=create();
+  manager.storage={async getData(...args){const data=await storage.getData(...args);entered();await gate;return data;},setData:(...args)=>storage.setData(...args)};
+  const pending=manager.load();await reading;manager.addBreakpoint(origin('new',8));manager.enableAllBreakpoints(false);release();await pending;
+  const verify=await persistDebugState([manager]);await storage.flush();verify();verify.dispose();
+  const reopened=new LocalWorkbenchStorage({},new LocalWorkbenchStorageStore(env),{error:assert.fail},ui),next=create();next.storage=reopened;await next.load();
+  assert.deepEqual(next.getBreakpoints(uri).map(bp=>[bp.origin.raw.line,bp.origin.enabled]),[[3,false],[8,false]]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 
 test('breakpoint mutations during close are preserved while transient marker events do not veto close', async () => {
  const source = readFileSync(require.resolve('@theia/debug/lib/browser/breakpoint/breakpoint-manager'), 'utf8');
