@@ -9,7 +9,7 @@ const validTarget=value=>typeof value==='string' && value.length<=240 && !/[\\:\
 const containsPath=(parent,child)=>{const relative=path.relative(parent,child);return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);};
 function createGoTasks(api,context,environment,t=text=>text) {
  const mayReuseSavedTarget=document=>!document || ['markdown','plaintext','json','jsonc','yaml','go.mod','go.sum'].includes(document.languageId);
- let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation;
+ let active,disposed=false,configuring=false,configurationAbort,recoveryCancellation,workspaceEpoch=0;
  async function saveOriginal(document,file,operation,validate=()=>{}) {
   const signal=operation.cancelController.signal,owner=api.workspace,keys=[JSON.stringify(['path',path.resolve(file)])];
   try {
@@ -171,7 +171,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   assertCurrent('Open one trusted local Go project.');
   if(realRoot!==root || realFolder!==root)throw Error(t('Open one trusted local Go project.'));
   const stat=await fs.lstat(root);assertCurrent('Open one trusted local Go project.');
-  const binding={root,id,folder,dev:stat.dev,ino:stat.ino,assertCurrent};
+  const binding={root,id,folder,folderPath,dev:stat.dev,ino:stat.ino,assertCurrent};
   binding.verify=async()=>{
    assertCurrent();
    const [current,physical]=await Promise.all([fs.lstat(root),fs.realpath(root)]);
@@ -375,6 +375,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   operation.onCleanup=code=>{if(active===operation)active=undefined;menuOwner?.confirmOriginalExit?.(code);};active=operation;
   try {
    const binding=await project();
+   operation.binding=binding;
    if(menuOwner) {
     await menuOwner.binding.verify();
     if(binding.root!==menuOwner.binding.root || binding.id!==menuOwner.binding.id || binding.folder!==menuOwner.binding.folder || binding.dev!==menuOwner.binding.dev || binding.ino!==menuOwner.binding.ino)throw Error(t('The Go project changed. Configure or run it again.'));
@@ -691,19 +692,38 @@ function createGoTasks(api,context,environment,t=text=>text) {
    // switch may have retired its binding in the meantime; that must not turn
    // the confirmed stop into a project-change error or restart the program.
    if(operation.cancelled)return {cancelled:true};
-   await binding.verify();
+   if(operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:exitCode};
+   try { await binding.verify(); }
+   catch(error) { if(operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:exitCode}; throw error; }
    return exitCode===undefined ? {unknown:true} : {exitCode};
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
  function cancelOriginal(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;}
- const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active?.detached)return false;return cancelOriginal();},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();cancelOriginal();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ function cancelDetached(operation){
+  if(operation.pendingCancel)return operation.pendingCancel;
+  const binding=operation.binding,epoch=workspaceEpoch;
+  if(!binding)return false;
+  const folders=api.workspace.workspaceFolders,folder=folders?.[0];
+  if(!Array.isArray(folders) || folders.length!==1 || folder?.uri?.scheme!=='file' || folder.uri.fsPath!==binding.folderPath)return false;
+  const pending=Promise.resolve().then(project).then(async current=>{
+   if(current.root!==binding.root || current.id!==binding.id || current.dev!==binding.dev || current.ino!==binding.ino)throw Error(t('The Go project changed. Configure or run it again.'));
+   await current.verify();
+   if(active!==operation || disposed || !operation.detached || workspaceEpoch!==epoch)return false;
+   current.assertCurrent();return cancelOriginal();
+  });
+  operation.pendingCancel=pending;
+  const release=()=>{if(!operation.cancelled && operation.pendingCancel===pending)operation.pendingCancel=undefined;};
+  void pending.then(release,release);return pending;
+ }
+ const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active?.detached)return cancelDetached(active);return cancelOriginal();},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();cancelOriginal();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{
+  workspaceEpoch++;
   recoveryCancellation?.cancelController.abort();
-  // Once the original build or test has been handed to the task host, keep
+  // Once the original build, test or program has been handed to the task host, keep
   // that exact task and its terminal alive. Its exit remains an observation
   // of the old project, not a verified build of the newly selected workspace.
-  if(active && !active.cancelled && ['build','test'].includes(active.kind) && active.dispatchedStage===active.kind) active.detached=true;
+  if(active && !active.cancelled && ['build','test','run'].includes(active.kind) && active.dispatchedStage===active.kind) active.detached=true;
   else if(active || configurationAbort)lifetime.cancel();
  }));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{

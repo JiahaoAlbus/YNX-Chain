@@ -2347,7 +2347,7 @@ test('first Go run saves an open module manifest and runs the real compiled prog
   const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.match(output,/original-module-run/);assert.equal(saves,1);assert.equal(f.saved.mode,'module');assert.deepEqual(f.executions,['build','run']);assert.equal(f.submitted[0].execution.options.env.GO111MODULE,'on');assert.deepEqual(Array.from(f.submitted[0].execution.args.slice(0,2)),['build','-mod=readonly']);
  }finally{await f.close();}
 });
-for(const action of ['cancel','workspace'])test(`real Go program stops its original process on ${action}`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:120000},async()=>{
+for(const action of ['cancel'])test(`real Go program stops its original process on ${action}`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:120000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
  let program,programClosed,signalCount=0,readyResolve,releaseAck,output='';const ready=new Promise(resolve=>{readyResolve=resolve;}),ack=new Promise(resolve=>{releaseAck=resolve;});
  try{
@@ -2370,6 +2370,90 @@ for(const action of ['cancel','workspace'])test(`real Go program stops its origi
   assert.equal(result.value?.cancelled,true);
   assert.equal(signalCount,1);assert.equal(program.signalCode,'SIGTERM');assert.deepEqual(f.executions,['build','run']);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
  }finally{releaseAck();if(program && program.exitCode===null && program.signalCode===null){program.kill('SIGTERM');await new Promise(resolve=>program.once('close',resolve));}await f.close();}
+});
+test('a dispatched Go program remains attached to its original project after a workspace change',{timeout:4000},async()=>{
+ const f=await requestFixture();let finish,started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  f.hooks.execute=async(task,execution,listeners)=>{
+   if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;}
+   execution.terminate=()=>{terminations++;return Promise.resolve();};finish=code=>{for(const fn of listeners)fn({execution,exitCode:code});};started();return execution;
+  };
+  const pending=f.workflow.run();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(terminations,0);assert.equal(f.workflow.cancel(),false);finish(0);const result=await pending;
+  assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);assert.deepEqual(f.executions,['build','run']);
+ }finally{finish?.(1);await f.close();}
+});
+test('returning to the original Go project permits one verified cancellation of its running program',{timeout:4000},async()=>{
+ const f=await requestFixture(),folder=f.api.workspace.workspaceFolders[0];let started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  f.hooks.execute=async(task,execution,listeners)=>{
+   if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;}
+   execution.terminate=()=>{terminations++;for(const fn of listeners)fn({execution,exitCode:143});return Promise.resolve();};started();return execution;
+  };
+  const pending=f.workflow.run();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();assert.equal(f.workflow.cancel(),false);assert.equal(terminations,0);
+  f.api.workspace.workspaceFolders=[{uri:{...folder.uri}}];f.workspaceChanged();const first=f.workflow.cancel(),second=f.workflow.cancel();assert.equal(first,second);assert.equal(await first,true);
+  assert.equal((await pending).cancelled,true);assert.equal(terminations,1);assert.deepEqual(f.executions,['build','run']);
+ }finally{await f.close();}
+});
+test('a second project switch during original task cancellation prevents the stop',{timeout:4000},async()=>{
+ const f=await requestFixture(),folder=f.api.workspace.workspaceFolders[0];let started,finish,release,entered,terminations=0;
+ const ready=new Promise(resolve=>{started=resolve;}),checking=new Promise(resolve=>{entered=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+ try{
+  f.hooks.execute=(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};finish=()=>{for(const fn of listeners)fn({execution,exitCode:0});};started();return execution;};
+  const pending=f.workflow.build();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();f.api.workspace.workspaceFolders=[folder];f.workspaceChanged();
+  let delayed=false;f.hooks.realpath=async value=>{if(!delayed && value===f.environment.YNX_LOCAL_WORKSPACE){delayed=true;entered();await gate;}return realpath(value);};
+  const stop=f.workflow.cancel();await checking;f.api.workspace.workspaceFolders=[];f.workspaceChanged();f.api.workspace.workspaceFolders=[folder];f.workspaceChanged();release();
+  assert.equal(await stop,false);assert.equal(terminations,0);finish();assert.equal((await pending).detached,true);assert.deepEqual(f.executions,['build']);
+ }finally{release();finish?.();await f.close();}
+});
+test('a replacement directory at the old project path cannot authorize stopping the original task',{timeout:4000},async()=>{
+ const f=await requestFixture(),folder=f.api.workspace.workspaceFolders[0],root=f.environment.YNX_LOCAL_WORKSPACE,moved=root+'-original';let started,finish,terminations=0,movedOwned=false;
+ const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  f.hooks.execute=(_task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};finish=()=>{for(const fn of listeners)fn({execution,exitCode:0});};started();return execution;};
+  const pending=f.workflow.build();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await rename(root,moved);movedOwned=true;await mkdir(root);
+  f.api.workspace.workspaceFolders=[{uri:{...folder.uri}}];f.workspaceChanged();await assert.rejects(f.workflow.cancel(),/project changed/i);assert.equal(terminations,0);
+  finish();assert.equal((await pending).detached,true);assert.deepEqual(f.executions,['build']);
+ }finally{finish?.();await f.close();if(movedOwned)await rm(moved,{recursive:true,force:true});}
+});
+test('a workspace change during the Go build does not launch the old project program',{timeout:4000},async()=>{
+ const f=await requestFixture();let started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  f.hooks.execute=(task,execution,listeners)=>{execution.terminate=()=>{terminations++;for(const fn of listeners)fn({execution,exitCode:143});return Promise.resolve();};started();return execution;};
+  const pending=f.workflow.run();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();const result=await pending;
+  assert.equal(result.cancelled,true);assert.equal(terminations,1);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
+test('a real Go program continues its original output after a workspace change',{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:90000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ let child,closed,started,signals=0,output='',timer;const ready=new Promise((resolve,reject)=>{started=resolve;timer=setTimeout(()=>reject(Error('The original Go program did not start.')),30000);});
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport ("fmt"; "time")\nfunc main(){fmt.Println("original-ready");time.Sleep(700*time.Millisecond);fmt.Println("original-after-switch")}\n');
+  f.hooks.execute=(task,execution,listeners)=>{
+   const processHandle=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe'],detached:true});
+   const result=new Promise((resolve,reject)=>{processHandle.once('error',reject);processHandle.once('close',(code,signal)=>{for(const fn of listeners)fn({execution,exitCode:code??undefined});resolve({code,signal});});});
+   processHandle.stdout.on('data',part=>{output+=part;if(task.definition.stage==='run' && output.includes('original-ready'))started();});processHandle.stderr.on('data',part=>{output+=part;});
+   execution.terminate=()=>{signals++;process.kill(-processHandle.pid,'SIGTERM');return result;};if(task.definition.stage==='run'){child=processHandle;closed=result;}return execution;
+  };
+  const pending=f.workflow.run();await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();assert.equal(f.workflow.cancel(),false);
+  const result=await pending,exit=await closed;assert.equal(signals,0);assert.equal(exit.code,0,output);assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);assert.match(output,/original-after-switch/);assert.deepEqual(f.executions,['build','run']);
+ }finally{clearTimeout(timer);if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
+});
+test('a real Go program can be stopped after returning to its original project',{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:90000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true),folder=f.api.workspace.workspaceFolders[0];
+ let child,closed,started,signals=0,output='',timer;const ready=new Promise((resolve,reject)=>{started=resolve;timer=setTimeout(()=>reject(Error('The original Go program did not start.')),30000);});
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport ("fmt"; "time")\nfunc main(){fmt.Println("original-ready");time.Sleep(time.Hour)}\n');
+  f.hooks.execute=(task,execution,listeners)=>{
+   const handle=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe'],detached:true});
+   const result=new Promise((resolve,reject)=>{handle.once('error',reject);handle.once('close',(code,signal)=>{for(const fn of listeners)fn({execution,exitCode:code??143});resolve({code,signal});});});
+   handle.stdout.on('data',part=>{output+=part;if(task.definition.stage==='run' && output.includes('original-ready'))started();});handle.stderr.on('data',part=>{output+=part;});
+   execution.terminate=()=>{signals++;process.kill(-handle.pid,'SIGTERM');return result;};if(task.definition.stage==='run'){child=handle;closed=result;}return execution;
+  };
+  const pending=f.workflow.run();await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();assert.equal(f.workflow.cancel(),false);assert.equal(signals,0);
+  f.api.workspace.workspaceFolders=[{uri:{...folder.uri}}];f.workspaceChanged();assert.equal(await f.workflow.cancel(),true);const result=await pending,exit=await closed;
+  assert.equal(result.cancelled,true);assert.equal(signals,1);assert.equal(exit.signal,'SIGTERM');assert.deepEqual(f.executions,['build','run']);
+ }finally{clearTimeout(timer);if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
 });
 for(const kind of ['build','test'])test(`real Go ${kind} stops its original process on explicit cancellation`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:60000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
