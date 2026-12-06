@@ -5,17 +5,25 @@ function setNotification(callback) { notify = typeof callback === 'function' ? c
 function notifyChanged() { try { Promise.resolve(notify()).catch(() => {}); } catch {} }
 function currentItems(controller, items) {
   try {
-    if (!Array.isArray(controller.tests)) return false;
+    const collections = new Map(), verified = new Set();
     return items.every(item => {
       const seen = new Set(); let current = item;
       while (current) {
+        if (verified.has(current)) break;
         if (seen.has(current) || current.controller !== controller) return false;
         seen.add(current);
-        const parent = current.parent, siblings = parent ? parent.tests : controller.tests;
-        if (!Array.isArray(siblings) || !siblings.includes(current)) return false;
+        const parent = current.parent, owner = parent || controller;
+        if (!collections.has(owner)) {
+          const siblings = owner.tests;
+          if (!Array.isArray(siblings)) return false;
+          collections.set(owner, new Set(siblings));
+        }
+        if (!collections.get(owner).has(current)) return false;
         current = parent;
       }
-      return seen.size > 0;
+      if (!item) return false;
+      for (const node of seen) verified.add(node);
+      return true;
     });
   } catch { return false; }
 }

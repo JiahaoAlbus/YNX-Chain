@@ -233,7 +233,21 @@ test('profile selection snapshots selected tests and checks nested identity on b
     assert.equal(calls.length, 1); assert.equal(notices.length, 2);
     controller.tests = [parent]; service.runTestsWithProfile([item]); choose(first); await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls[1], [item]);
+    parent.parent = item; item.tests = [parent]; const cycle = service.runTestForController(controller, 1, [item]); choose(first); await cycle;
+    assert.equal(calls.length, 2); assert.equal(notices.length, 3);
   } finally { selection.setNotification(); }
+});
+
+test('running a large test suite checks the shared test collection once', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), items = []; let reads = 0, received;
+  const profile = { kind: 1, run(_name, selected) { received = selected; } };
+  const controller = { testRunProfiles: [profile], get tests() { reads++; return items; } };
+  for (let i = 0; i < 1000; i++) items.push({ id: String(i), controller, tests: [] });
+  service.controllers.push(controller); await service.runTestForController(controller, 1, items);
+  assert.equal(received.length, items.length); assert.ok(reads <= 3, `shared collection read ${reads} times`);
 });
 
 test('cancelling a profile picker stays silent and notification failures do not dispatch', async () => {
