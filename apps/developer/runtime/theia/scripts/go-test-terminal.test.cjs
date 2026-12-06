@@ -134,6 +134,24 @@ test('compiler diagnostics still pass through original Theia collector', {timeou
  const info=await f.server.run(f.config(),'compile',{customization:{problemMatcher:[matcher]}});const exit=await f.wait(info.taskId);assert.equal(exit.code,1);
  assert.match(f.texts.get(info.terminalId)||'',/undefined: missing/);assert.ok(f.markers.some(e=>e.taskId===info.taskId&&e.problems.some(p=>/undefined: missing/.test(p.marker?.message||''))));
 });
+test('real Go compiler tasks keep another package problem through the Theia frontend', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),vm=require('node:vm'),URI=load('@theia/core/lib/common/uri').default,{TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager');
+ const watcher=new TaskWatcher(),problems=new ProblemManager(),root=URI.fromFilePath(f.root),sourceText=await fs.readFile(load.resolve('@theia/task/lib/browser/task-service'),'utf8');
+ const begin=sourceText.indexOf('        this.taskWatcher.onOutputProcessed(async (event) => {'),end=sourceText.indexOf('        this.taskWatcher.onBackgroundTaskEnded(',begin);assert.ok(begin>=0&&end>begin);
+ const listen=vm.runInNewContext(`(function(){${sourceText.slice(begin,end)}})`,{common_2:load('@theia/task/lib/common'),uri_1:{default:URI},vscode_languageserver_protocol_1:load('@theia/core/shared/vscode-languageserver-protocol')});
+ const service={taskWatcher:watcher,problemManager:problems,isEventForThisClient:ctx=>ctx===root.toString(),getRunningTasks:async()=>[],taskDefinitionRegistry:{compareTasks:()=>false},monacoWorkspace:{getTextDocument:()=>undefined}};listen.call(service);f.server.clients.push(watcher.getTaskClient());
+ const removeStart=sourceText.indexOf('    async removeProblemMarkers(option) {'),removeEnd=sourceText.indexOf('    /**',removeStart),{removeProblemMarkers}=vm.runInNewContext(`({${sourceText.slice(removeStart,removeEnd).trim()}})`,{uri_1:{default:URI}});
+ const matcherStart=sourceText.indexOf('    async resolveProblemMatchers(task, customizationObject) {'),matcherEnd=sourceText.indexOf('    async getTaskCustomization(task) {'),matcherProto=vm.runInNewContext(`({${sourceText.slice(matcherStart,matcherEnd).trim()}})`,{uri_1:{default:URI}});
+ require('../../ynx-workbench/lib/go-diagnostic-path').install(matcherProto,URI,load('@theia/task/lib/common/problem-matcher-protocol').FileLocationKind);
+ const registry=new ProblemMatcherRegistry(),meta=load(path.join(source,'apps/developer/native/ynx-go/package.json')),shared=await registry.getProblemMatcherFromContribution(meta.contributes.problemMatchers.find(value=>value.name==='ynx-go-compile'));registry.matchers.set(shared.name,shared);registry.onReady=async()=>{};
+ Object.assign(service,{problemMatcherRegistry:registry,variableResolverService:{resolve:async()=>f.root},workspaceService:{tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:()=>({dispose(){}})}});Object.setPrototypeOf(service,matcherProto);
+ const configs=[];for(const target of ['first','second']){const dir=path.join(f.root,target);await fs.mkdir(dir);await fs.writeFile(path.join(dir,'main.go'),'package sample\nfunc bad(){ missing() }\n');const config=f.config();config.target=target;config.options.cwd=dir;configs.push(config);
+  const matcher=await service.resolveProblemMatchers(config,{problemMatcher:['$ynx-go-compile']});const info=await f.server.run(config,root.toString(),{customization:{problemMatcher:matcher}});assert.equal((await f.wait(info.taskId)).code,1);
+  for(let n=0;n<100&&problems.findMarkers().length<configs.length;n++)await new Promise(resolve=>setTimeout(resolve,10));assert.equal(problems.findMarkers().length,configs.length);
+ }
+ const matcher=await service.resolveProblemMatchers(configs[0],{problemMatcher:['$ynx-go-compile']});await removeProblemMarkers.call(service,{customization:{problemMatcher:matcher}});await fs.writeFile(path.join(f.root,'first','main.go'),'package sample\nfunc good(){}\n');
+ const retry=await f.server.run(configs[0],root.toString(),{customization:{problemMatcher:matcher}});assert.equal((await f.wait(retry.taskId)).code,0);assert.deepEqual(problems.findMarkers().map(value=>value.uri),[URI.fromFilePath(path.join(f.root,'second','main.go')).toString()]);
+});
 test('project switch before failure never publishes a marker to the old or new project', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"time")\nfunc TestBad(t *testing.T){time.Sleep(700*time.Millisecond);t.Error("old project")}\n`);
  const info=await f.server.run(f.config(),'original');f.env.YNX_LOCAL_WORKSPACE=path.join(f.root,'other');await f.wait(info.taskId);assert.equal(f.markers.length,0);
