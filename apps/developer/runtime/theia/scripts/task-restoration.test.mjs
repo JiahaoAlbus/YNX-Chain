@@ -51,6 +51,27 @@ function testForeignTaskCompletion() {
   });
 }
 const test = (name, body) => nodeTest(name, { timeout: 4000 }, body);
+test('a running original Go terminal cannot be reused after the workspace changes during connection', async () => {
+  const source=readFileSync(require.resolve('@theia/task/lib/browser/task-terminal-widget-manager'),'utf8');
+  const begin=source.indexOf('var TaskTerminalWidget;'),end=source.indexOf('exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;',begin)+'exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;'.length;
+  const isolated={exports:{},common_1:require('@theia/task/lib/common/task-protocol'),core_1:{nls:{localize:(_key,text)=>text}},uri_1:{default:class URI {}}};
+  vm.runInNewContext(source.slice(begin,end),isolated);
+  require('../../ynx-workbench/lib/go-task-terminal-ownership').installOn(isolated.exports.TaskTerminalWidgetManager.prototype);
+  const manager=new isolated.exports.TaskTerminalWidgetManager(),watcher=new TaskWatcher(),client=watcher.getTaskClient();
+  const created=[];let opened,reuseMessages=0;const disposeListeners=[];const original={kind:'task',terminalId:12,taskId:71,busy:true,dedicated:false,onDidOpen(fn){opened=fn;return{dispose(){}};},onDidOpenFailure(){return{dispose(){}};},onDidDispose(fn){disposeListeners.push(fn);},scrollToBottom(){},writeLine(){reuseMessages++;},close(){}};
+  const replacement={kind:'task'},terminalService={all:[original],lastUsedTerminal:original,onDidCreateTerminal(fn){created.push(fn);}};
+  manager.taskWatcher=watcher;manager.terminalService=terminalService;manager.workspaceService={workspace:{resource:{toString:()=> 'file:///new'}}};manager.taskServer={getTasks:async()=>[]};manager.newTaskTerminal=async()=>replacement;manager.init();
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'build',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  client.onTaskCreated({taskId:71,terminalId:12,ctx:'file:///original',config});for(const fn of created)fn(original);await opened();
+  assert.equal(original.busy,true);
+  const selected=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(selected.widget,replacement);
+  client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config:{...config,__ynxGoExecution:'33333333-4444-4555-8666-777777777777'},code:0});assert.equal(original.busy,true);
+  client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config});assert.equal(original.busy,true);
+  client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config,code:0});assert.equal(original.busy,false);assert.equal(reuseMessages,0);
+  const afterExit=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(afterExit.widget,replacement);
+  for(const fn of disposeListeners)fn();const next={kind:'task',terminalId:12,busy:false,dedicated:false};terminalService.all=[next];terminalService.lastUsedTerminal=next;
+  const afterClose=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(afterClose.widget,next);
+});
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });

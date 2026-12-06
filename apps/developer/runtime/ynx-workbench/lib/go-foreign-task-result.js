@@ -36,4 +36,4 @@ function installOn(prototype) {
   };
 }
 function install() { installOn(require('@theia/task/lib/browser/task-service').TaskService.prototype); }
-module.exports = { install, installOn };
+module.exports = { install, installOn, identity };

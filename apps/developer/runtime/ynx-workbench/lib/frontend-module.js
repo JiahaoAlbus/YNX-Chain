@@ -8,6 +8,7 @@ require('./task-terminal-attachment').install();
 require('./go-menu-cancellation').install();
 require('./go-diagnostic-path').install();
 require('./go-foreign-task-result').install();
+require('./go-task-terminal-ownership').install();
 const taskRestoration = require('./task-restoration');
 taskRestoration.install();
 require('./tree-cycle-guard').install();
