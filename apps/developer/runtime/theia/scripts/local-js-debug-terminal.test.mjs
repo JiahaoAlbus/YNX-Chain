@@ -262,6 +262,25 @@ test('lost original shell creation reply blocks another debug launch in the same
  await assert.rejects(value.runInTerminal(request),error=>error===lost);
  await assert.rejects(value.runInTerminal(request),/unresolved/);assert.equal(creates,1);assert.equal(terminals,1);contribution.onStop();
 });
+test('a falsy lost shell creation reply retains the original JavaScript terminal',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let creates=0,closes=0,terminal;
+ class Widget{}Widget.prototype.start=async function(){return this.shellTerminalServer.create();};installOn(Widget.prototype);
+ value.terminalServer={async newTerminal(){terminal=new Widget();terminal.options={};terminal.terminalId=-1;terminal.shellTerminalServer={async create(){creates++;throw undefined;},async close(){closes++;}};return terminal;},async open(){}};
+ manager.onDidCreateDebugSessionEmitter.fire(value);const request={arguments:{kind:'integrated',args:[],env:{}}};
+ const first=await value.runInTerminal(request).then(()=>({ok:true}),error=>({error}));
+ assert.equal(Object.hasOwn(first,'error'),true);assert.equal(first.error,undefined);
+ assert.equal(contribution.records.get(value).unconfirmedTerminals.has(terminal),true);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);assert.equal(creates,1);assert.equal(closes,0);contribution.onStop();
+});
+test('an uncertain JavaScript shell start is retained even when a numeric terminal id appeared',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let creates=0,closes=0,terminal;
+ const lost=Error('original shell start unknown');class Widget{}Widget.prototype.start=async function(){this.terminalId=77;return this.shellTerminalServer.create();};installOn(Widget.prototype);
+ value.terminalServer={async newTerminal(){terminal=new Widget();terminal.options={};terminal.terminalId=-1;terminal.shellTerminalServer={async create(){creates++;throw lost;},async close(){closes++;}};return terminal;},async open(){}};
+ manager.onDidCreateDebugSessionEmitter.fire(value);const request={arguments:{kind:'integrated',args:[],env:{}}};
+ await assert.rejects(value.runInTerminal(request),error=>error===lost);
+ assert.equal(contribution.records.get(value).unconfirmedTerminals.has(terminal),true);
+ await assert.rejects(value.runInTerminal(request),/unresolved/);assert.equal(creates,1);assert.equal(closes,0);contribution.onStop();
+});
 test('project switch during terminal creation prevents starting the old project command',async()=>{
  const {manager,contribution}=fixture(),value=session();let workspace='/project',release,entered,starts=0,commands=0,disposed=0;
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);

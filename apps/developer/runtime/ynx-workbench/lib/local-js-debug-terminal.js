@@ -1,7 +1,7 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
 const { readProjectContext } = require('./bounded-project-context');
-const { beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, getUncertainTerminalStart } = require('./task-terminal-attachment');
+const { beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, hasUncertainTerminalStart } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
 // then unconditionally disposes the widget. Retain that finalization sequence
 // for this owned terminal, but use its existing wait-on-exit close interaction.
@@ -134,10 +134,20 @@ class LocalJsDebugTerminalContribution {
           // A timed-out start may still create a shell. Its original widget
           // and result must remain available; neither close nor retry it.
           if (startUnknown) { record.inputFailed = true; (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error; }
-          const uncertainStart = getUncertainTerminalStart(terminal);
+          const uncertainStart = hasUncertainTerminalStart(terminal);
           if (inputDispatched || uncertainStart) record.inputFailed = true;
-          if (uncertainStart && (!Number.isSafeInteger(terminal.terminalId) || terminal.terminalId < 0)) {
-            (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error;
+          // An ID observed after an uncertain start is not proof that this
+          // widget still owns that process. Keep the original for recovery.
+          if (uncertainStart) {
+            (record.unconfirmedTerminals ||= new Set()).add(terminal);
+            // An attachment may already have dispatched its own close. Reuse
+            // only that recorded outcome; never initiate a new close by ID.
+            if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0 && hasOwnedTerminalClose(terminal, terminal.terminalId)) {
+              try { await owner.closeTerminal(terminal); } catch (cleanup) {
+                throw new AggregateError([error, cleanup], 'JavaScript terminal launch and cleanup failed.', { cause: error });
+              }
+            }
+            throw error;
           }
           try { await owner.closeTerminal(terminal); } catch (cleanup) {
             record.inputFailed = true;
