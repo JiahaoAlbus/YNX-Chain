@@ -12,6 +12,9 @@ const result={address:target,function:"readValue",signature:"readValue()",select
 // Standard Go encoding/json + SHA-256 generated this synthetic record using the
 // original public pinned bytecode. This is not a remote node/state receipt.
 const bft=JSON.parse(readFileSync(new URL("./testdata/bft-contract-go-audit-v1.json",import.meta.url),"utf8"));
+// Public pinned ERC-20 bytecode with synthetic account/height/audit fields;
+// this fixture is not an observation of a deployed contract.
+const bftToken=JSON.parse(readFileSync(new URL("./testdata/bft-erc20-public-audit-v1.json",import.meta.url),"utf8"));
 function fixture(meta:unknown=artifact,read:unknown=result){
   const calls:{route:string;method:string;body:any}[]=[];
   const client=new NativeContractClient(origin,async(url,init)=>{
@@ -128,6 +131,13 @@ test("BFT rejects unlisted selectors and wrong argument lengths before read exec
 test("BFT does not display a decoded value when its ABI result has trailing words",async()=>{
   const f=fixture(bft,{address:bft.address,encodedResult:result.encodedResult+"00".repeat(32),opcodeStepCount:24,runtimeMode:bft.runtimeMode});
   await assert.rejects(f.client.readBFT(bft.address,"0x06661abd",guard),/NATIVE_CONTRACT_READ_BINDING_MISMATCH/);
+});
+test("BFT balanceOf accepts canonical account encoding and refuses nonzero address padding",async()=>{
+  const valid="0x70a08231"+"0".repeat(24)+"1".repeat(40),invalid="0x70a08231"+"f".repeat(24)+"1".repeat(40);
+  const response={address:bftToken.address,encodedResult:result.encodedResult,opcodeStepCount:24,runtimeMode:bftToken.runtimeMode};
+  const good=fixture(bftToken,response);assert.equal((await good.client.readBFT(bftToken.address,valid,guard)).returnValue,"12");
+  const bad=fixture(bftToken,response);await assert.rejects(bad.client.readBFT(bftToken.address,invalid,guard),/NATIVE_CONTRACT_INVALID_CALLDATA/);
+  assert.equal(bad.calls.some(call=>call.route==="/ide/call"),false);
 });
 
 test("BFT read responses cannot smuggle writes, exceed the original interpreter bound or outlive their artifact",async()=>{

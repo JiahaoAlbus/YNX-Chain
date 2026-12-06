@@ -122,6 +122,7 @@ export class NativeContractClient{
     const artifact=await this.lookupBFT(target,guard);
     const known=BFT_READ_ABI[artifact.name]!.find(([signature,_output,count])=>abiSignatureID(signature).slice(0,10)===calldata.slice(0,10)&&calldata.length===10+64*count);
     if(!known)return fail("NATIVE_CONTRACT_FUNCTION_UNAVAILABLE");
+    if(known[0]==="balanceOf(address)"&&!/^0{24}[0-9a-f]{40}$/.test(calldata.slice(10)))return fail("NATIVE_CONTRACT_INVALID_CALLDATA");
     const result=await this.request("POST","/ide/call",{address:target,calldata},guard);
     if(!object(result)||Object.keys(result).sort().join(",")!=="address,encodedResult,opcodeStepCount,runtimeMode"||result.address!==target||result.runtimeMode!==artifact.runtimeMode||
       typeof result.encodedResult!=="string"||result.encodedResult.length>65538||!/^0x(?:[0-9a-f]{2})*$/.test(result.encodedResult)||
