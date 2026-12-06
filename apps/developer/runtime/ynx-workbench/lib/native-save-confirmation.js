@@ -15,18 +15,31 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
     const before = this.shell?.widgets;
     if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
     const prior = new Map(before.map(widget => [widget, isDirty(widget)]));
-    const observers = [], observed = new Set(); let changed = false, result, failed = false, failure;
+    const observers = [], observed = new Set(); let changed = false, result, failed = false, failure, observationFailed = false, observationFailure;
     try {
-      for (const widget of new Set(before)) {
+      const observe = (widget, added) => {
+        if (added && isDirty(widget)) changed = true;
         const saveable = getSaveable(widget);
-        if (typeof saveable?.onContentChanged !== 'function' || observed.has(saveable)) continue;
+        if (typeof saveable?.onContentChanged !== 'function' || observed.has(saveable)) return;
         observed.add(saveable);
         const observer = saveable.onContentChanged(() => { changed = true; });
         if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
         observers.push(observer);
-      }
+      };
+      for (const widget of new Set(before)) observe(widget, false);
+      if (typeof this.shell?.onDidAddWidget !== 'function') throw Error('Editor change observation is unavailable.');
+      const added = this.shell.onDidAddWidget(widget => {
+        try { observe(widget, true); }
+        catch (error) { if (!observationFailed) { observationFailed = true; observationFailure = error; } }
+      });
+      if (typeof added?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+      observers.unshift(added);
+      const current = this.shell.widgets;
+      if (!Array.isArray(current)) throw Error('Editor save state is unavailable.');
+      for (const widget of current) if (!prior.has(widget)) observe(widget, true);
       result = await original.apply(this, args);
       if (result === true) {
+        if (observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
         const after = this.shell?.widgets;
         if (!Array.isArray(after)) throw Error('Editor save state is unavailable.');
         if (changed || [...before, ...after].some(widget => isDirty(widget) && !prior.get(widget))) {

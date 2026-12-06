@@ -40,11 +40,11 @@ async function prelaunchFixture(widget,t) {
  assert.ok(a>=0&&b>a&&c>b&&d>c&&e>d&&f>e);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)} ${source.slice(e,f)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}},task_service_1:{TaskEndedTypes:{TaskExited:1,BackgroundTaskEnded:2}}});
  const adapter=require('../../ynx-workbench/lib/native-save-confirmation');adapter.installDebugSaveAll(Manager.prototype,w=>!!w.dirty);adapter.installDebugTaskGuard?.(Manager.prototype,w=>!!w.dirty,w=>w.saveable);
- const manager=new Manager(),notices=[];let child,started,launches=0;const taskStarted=new Promise(resolve=>started=resolve);
+ const manager=new Manager(),notices=[],widgets=[widget],added=new Set();let child,started,launches=0;const taskStarted=new Promise(resolve=>started=resolve);
  t.after(()=>{if(child && child.exitCode===null && child.signalCode===null)child.kill();});
  const taskService={startUserAction:()=>1,runWorkspaceTask:async()=>{child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.once("data",()=>process.exit(0))'],{stdio:['pipe','ignore','pipe']});started();return{taskId:1};},getExitCode:()=>new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);}),isBackgroundTaskEnded:()=>new Promise(()=>{})};
- Object.assign(manager,{shell:{get widgets(){return[widget];},canSaveAll:()=>false},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
- return {manager,taskStarted,finish:()=>child.stdin.end('done'),notices,launches:()=>launches};
+ Object.assign(manager,{shell:{get widgets(){return[...widgets];},canSaveAll:()=>false,onDidAddWidget(fn){added.add(fn);return{dispose(){added.delete(fn);}};}},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
+ return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},addedListeners:()=>added.size,notices,launches:()=>launches};
 }
 test('a new unsaved edit during the original prelaunch process stops debug startup',{timeout:5000},async t=>{
  const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
@@ -60,22 +60,44 @@ test('an edit saved during the original prelaunch process still stops debug star
  await f.taskStarted;widget.dirty=true;for(const fn of [...listeners])fn();widget.dirty=false;f.finish();
  assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);
 });
+test('an existing file opened, edited, saved and closed during prelaunch still stops debug startup',{timeout:5000},async t=>{
+ const initial={dirty:false},listeners=new Set(),other={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}};
+ const f=await prelaunchFixture(initial,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;f.add(other);other.dirty=true;for(const fn of [...listeners])fn();other.dirty=false;f.remove(other);f.finish();
+ assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);assert.equal(f.addedListeners(),0);
+});
+test('opening an unchanged existing editor during prelaunch does not block debug',{timeout:5000},async t=>{
+ const listeners=new Set(),other={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}};
+ const f=await prelaunchFixture({dirty:false},t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;f.add(other);f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);assert.equal(listeners.size,0);assert.equal(f.addedListeners(),0);
+});
+test('a later editor observation failure does not break opening the editor or admit debug',{timeout:5000},async t=>{
+ const failure=Error('original editor observer failed'),other={dirty:false,saveable:{onContentChanged(){throw failure;}}};
+ const f=await prelaunchFixture({dirty:false},t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;assert.doesNotThrow(()=>f.add(other));f.finish();await assert.rejects(pending,error=>error.message==='Editor change observation is unavailable.'&&error.cause===failure);
+ assert.equal(f.launches(),0);assert.equal(f.addedListeners(),0);
+});
+test('missing editor-add observation prevents prelaunch dispatch',async()=>{
+ let runs=0;class Manager{async runTask(){runs++;return true;}}const manager=new Manager();manager.shell={widgets:[]};
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugTaskGuard(Manager.prototype,w=>!!w.dirty,w=>w.saveable);
+ await assert.rejects(manager.runTask('file:///project','build',true),/observation is unavailable/);assert.equal(runs,0);
+});
 test('prelaunch failure preserves its cause and removes editor observers',async()=>{
  const failure=Error('original task failed');let disposed=0;class Manager{async runTask(){throw failure;}}
- const widget={dirty:false,saveable:{onContentChanged(){return{dispose(){disposed++;}};}}},manager=new Manager();manager.shell={widgets:[widget]};
+ const widget={dirty:false,saveable:{onContentChanged(){return{dispose(){disposed++;}};}}},manager=new Manager();manager.shell={widgets:[widget],onDidAddWidget:()=>({dispose(){}})};
  require('../../ynx-workbench/lib/native-save-confirmation').installDebugTaskGuard(Manager.prototype,w=>w.dirty,w=>w.saveable);
  await assert.rejects(manager.runTask('file:///project','build',true),error=>error===failure);assert.equal(disposed,1);
 });
 test('an editor observer cleanup failure cannot admit debug startup',async()=>{
  const failure=Error('original observer cleanup failed');class Manager{async runTask(){return true;}}
- const widget={dirty:false,saveable:{onContentChanged(){return{dispose(){throw failure;}};}}},manager=new Manager();manager.shell={widgets:[widget]};
+ const widget={dirty:false,saveable:{onContentChanged(){return{dispose(){throw failure;}};}}},manager=new Manager();manager.shell={widgets:[widget],onDidAddWidget:()=>({dispose(){}})};
  require('../../ynx-workbench/lib/native-save-confirmation').installDebugTaskGuard(Manager.prototype,w=>w.dirty,w=>w.saveable);
  await assert.rejects(manager.runTask('file:///project','build',true),error=>error instanceof AggregateError&&error.errors.includes(failure));
 });
 test('the pinned Theia saveable and content event fence a prelaunch task',async()=>{
  const source=await readFile(require.resolve('@theia/core/lib/browser/saveable'),'utf8'),start=source.indexOf('    function isSource(arg) {'),marker='    Saveable.get = get;',end=source.indexOf(marker,start)+marker.length;assert.ok(start>=0&&end>start);
  const getSaveable=vm.runInNewContext(`(()=>{const Saveable={};${source.slice(start,end)};return Saveable.get;})()`,{common_1:{isObject:value=>value!==null&&typeof value==='object'}}),{Emitter}=require('@theia/core/lib/common/event'),events=new Emitter(),widget={saveable:{dirty:false,onDirtyChanged:()=>({dispose(){}}),onContentChanged:events.event}};
- let release;const gate=new Promise(resolve=>release=resolve);class Manager{async runTask(){await gate;return true;}}const manager=new Manager();manager.shell={widgets:[widget]};manager.messageService={warn(){}};
+ let release;const gate=new Promise(resolve=>release=resolve);class Manager{async runTask(){await gate;return true;}}const manager=new Manager();manager.shell={widgets:[widget],onDidAddWidget:()=>({dispose(){}})};manager.messageService={warn(){}};
  require('../../ynx-workbench/lib/native-save-confirmation').installDebugTaskGuard(Manager.prototype,w=>!!w.saveable?.dirty,getSaveable);
  const pending=manager.runTask('file:///project','build',true);events.fire();release();assert.equal(await pending,false);events.dispose();
 });
