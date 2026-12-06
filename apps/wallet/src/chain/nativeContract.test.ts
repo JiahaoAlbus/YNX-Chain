@@ -100,6 +100,48 @@ test("late cancelled reads and transports ignoring abort cannot publish or wait 
   const hung=new NativeContractClient(origin,async()=>new Promise(()=>{}),5);
   await assert.rejects(()=>hung.lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
 });
+test("oversized contract streams stop at the response limit without waiting for the rest",async()=>{
+  let reads=0,cancelled=false;
+  const stream=new ReadableStream<Uint8Array>({
+    pull(controller){reads++;if(reads===1)controller.enqueue(new Uint8Array(524289));else return new Promise<void>(()=>{})},
+    cancel(){cancelled=true},
+  },{highWaterMark:0});
+  const client=new NativeContractClient(origin,async()=>new Response(stream),50);
+  await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_RESPONSE_TOO_LARGE/);
+  assert.equal(reads,1);assert.equal(cancelled,true);
+});
+test("contract stream preserves split UTF-8 and the original character limit",async()=>{
+  const client=new NativeContractClient(origin,async(url,init)=>{
+    if(url.endsWith("/contracts/"+target))return new Response(JSON.stringify(artifact));
+    const id=JSON.parse(String(init.body)).id;
+    const bytes=new TextEncoder().encode(JSON.stringify({jsonrpc:"2.0",id,result:"0x1917",ignored:"界".repeat(50000)}));
+    assert.ok(bytes.length>131072);
+    let offset=0;return new Response(new ReadableStream<Uint8Array>({pull(controller){
+      if(offset===bytes.length){controller.close();return}const end=Math.min(offset+4097,bytes.length);
+      controller.enqueue(bytes.subarray(offset,end));offset=end;
+    }}));
+  });
+  assert.equal((await client.lookup(target,guard)).address,target);
+});
+test("timed-out contract stream requests cancellation without awaiting cleanup",async()=>{
+  let cancelled=false;
+  const body=new ReadableStream<Uint8Array>({pull(){return new Promise<void>(()=>{})},cancel(){cancelled=true;return new Promise<void>(()=>{})}},{highWaterMark:0});
+  const client=new NativeContractClient(origin,async()=>new Response(body),10);
+  await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
+  assert.equal(cancelled,true);
+});
+test("non-streaming mobile transport retains the original response limit",async()=>{
+  for(const oversized of [false,true]){
+    const client=new NativeContractClient(origin,async(url,init)=>{
+      if(url.endsWith("/contracts/"+target))return {ok:true,redirected:false,url:"",text:async()=>JSON.stringify(artifact)} as Response;
+      const id=JSON.parse(String(init.body)).id;
+      const raw=JSON.stringify({jsonrpc:"2.0",id,result:"0x1917",ignored:oversized?"a".repeat(131073):"ok"});
+      return {ok:true,redirected:false,url:"",text:async()=>raw} as Response;
+    });
+    if(oversized)await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_RESPONSE_TOO_LARGE/);
+    else assert.equal((await client.lookup(target,guard)).address,target);
+  }
+});
 test("BFT metadata revalidates original code identity, Go audit encoding and deterministic contract address",()=>{
   assert.equal(parseBFTNativeContract(bft,bft.address).auditHash,bft.auditHash);
   for(const change of [{name:"InventedRuntime"},{sourceHash:"a".repeat(64)},{deployedBytecode:"0x6000"},{deployer:"0x"+"2".repeat(40)},

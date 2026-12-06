@@ -8,6 +8,36 @@ type Guard=()=>void;
 export class NativeContractError extends Error{constructor(readonly code:string){super(code);this.name="NativeContractError"}}
 const fail=(code:string):never=>{throw new NativeContractError(code)};
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const MAX_CONTRACT_RESPONSE_CHARS=131072;
+// UTF-8 can use up to four bytes for a JS string code point. Preserve the
+// existing character limit while bounding streaming reads before completion.
+const MAX_CONTRACT_RESPONSE_BYTES=4*MAX_CONTRACT_RESPONSE_CHARS;
+async function readContractText(response:Response,signal:AbortSignal):Promise<string>{
+  if(typeof response.body?.getReader!=="function"){
+    const raw=await response.text();
+    if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
+    return raw;
+  }
+  const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,raw="";
+  const cancel=()=>{try{void Promise.resolve(reader.cancel()).catch(()=>{})}catch{}try{reader.releaseLock()}catch{}};
+  signal.addEventListener("abort",cancel,{once:true});
+  try{
+    if(signal.aborted)fail("NATIVE_CONTRACT_READ_TIMEOUT");
+    while(true){
+      const chunk=await reader.read();
+      if(signal.aborted)fail("NATIVE_CONTRACT_READ_TIMEOUT");
+      if(chunk.done)break;
+      if(!(chunk.value instanceof Uint8Array))fail("NATIVE_CONTRACT_INVALID_RESPONSE");
+      size+=chunk.value.byteLength;
+      if(size>MAX_CONTRACT_RESPONSE_BYTES)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
+      raw+=decoder.decode(chunk.value,{stream:true});
+      if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
+    }
+    raw+=decoder.decode();
+    if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
+    return raw;
+  }finally{signal.removeEventListener("abort",cancel);cancel()}
+}
 function text(value:unknown,max=256):string{if(typeof value!=="string"||!value||value.trim()!==value||value.length>max||/[\x00-\x1f\x7f]/.test(value))return fail("NATIVE_CONTRACT_INVALID_RESPONSE");return value}
 function address(value:unknown):string{const result=text(value);if(!/^0x[0-9a-f]{40}$/.test(result))return fail("NATIVE_CONTRACT_INVALID_ADDRESS");return result}
 function hash(value:unknown):string{const result=text(value);if(!/^[0-9a-f]{64}$/.test(result))return fail("NATIVE_CONTRACT_INVALID_ARTIFACT");return result}
@@ -173,7 +203,7 @@ export class NativeContractClient{
       const value=await Promise.race([(async()=>{
         const url=this.origin+route,response=await this.fetcher(url,{method,redirect:"error",credentials:"omit",signal:abort.signal,headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},...(body===undefined?{}:{body:JSON.stringify(body)})});
         if(!response.ok||response.redirected||response.url&&response.url!==url)fail("NATIVE_CONTRACT_READ_UNAVAILABLE");
-        const raw=await response.text();if(raw.length>131072)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
+        const raw=await readContractText(response,abort.signal);
         try{return JSON.parse(raw)}catch{return fail("NATIVE_CONTRACT_INVALID_RESPONSE")}
       })(),stopped]);guard();return value;
     }catch(error){guard();if(error instanceof NativeContractError)throw error;return fail("NATIVE_CONTRACT_READ_UNAVAILABLE")}
