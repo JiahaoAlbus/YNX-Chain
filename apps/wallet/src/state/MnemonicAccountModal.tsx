@@ -58,6 +58,7 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
         // The owner closes on a confirmed save. A callback can also return
         // after handling a failure, so its return alone is not proof of saving.
         await onConfirmBackup(material,current);current();setInput("");
+        setError(copy("If Wallet did not finish saving, close this view to check its status.","如果 Wallet 尚未完成保存，请关闭此页面查看状态。"));
       }else{await onImport(material,current);current();dismiss()}
     }catch{
       if(owner.current===session&&session.alive)setError(copy("The phrase could not be verified or saved. Check it and try again.","无法核对或保存恢复短语。请检查后重试。"));

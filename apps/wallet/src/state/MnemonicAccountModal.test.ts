@@ -48,6 +48,7 @@ test("import is single flight and late completion after close cannot reopen",asy
 test("backup callback completion alone does not claim persistence or close",async()=>{
   const f=fixture();f.render();f.capture.resolve();await Promise.resolve();let tree=f.render();f.find(tree,"TextInput").props.onChangeText("public fixture");tree=f.render();
   f.all(tree).filter(item=>item.type==="Pressable")[0].props.onPress();await Promise.resolve();await Promise.resolve();assert.equal(f.confirms,1);assert.equal(f.closes,0);
+  assert.ok(JSON.stringify(f.render()).includes("close this view to check its status"));
 });
 test("late protection completion after closing never reveals material",async()=>{
   const f=fixture();let tree=f.render();f.find(tree,"Pressable").props.onPress();assert.equal(f.closes,1);f.capture.resolve();await Promise.resolve();await Promise.resolve();tree=f.render();
