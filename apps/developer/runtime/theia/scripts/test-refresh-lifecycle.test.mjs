@@ -91,3 +91,9 @@ test('provider retirement does not erase an independent discovery failure',async
   assert.equal(notices.length,1);assert.ok(notices[0].includes(failure));assert.ok(notices[0].some(error=>/provider changed/i.test(error.message)));assert.equal(service.isRefreshing,false);
  }finally{lifecycle.setNotification();}
 });
+test('retired provider with an unresolved reply cannot leave discovery spinning',async()=>{
+ const service=new Service(),notices=[],events=[];let rejectOld,finishOther,calls=0;lifecycle.setNotification(errors=>notices.push(errors));
+ try{service.onDidChangeIsRefreshing(()=>events.push(service.isRefreshing));const old={id:'old',refreshTests(){calls++;return new Promise((_,reject)=>rejectOld=reject);}},other={id:'other',refreshTests:()=>new Promise(resolve=>finishOther=resolve)};service.controllers.set(old.id,old);service.controllers.set(other.id,other);service.refresh();service.controllers.delete(old.id);service.onControllersChangedEmitter.fire({removed:[old.id]});await tick();assert.equal(service.isRefreshing,true);finishOther();await tick();assert.equal(service.isRefreshing,false);assert.deepEqual(events,[true,false]);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);assert.equal(calls,1);
+  rejectOld(Error('late original failure'));await tick();assert.equal(notices.length,1);assert.equal(calls,1);
+ }finally{lifecycle.setNotification();}
+});

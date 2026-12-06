@@ -11,7 +11,7 @@ function installOn(prototype, CancellationTokenSource) {
     this.refreshing.add(source);
     if (this.refreshing.size === 1) this.onDidChangeIsRefreshingEmitter.fire();
     if (!this.refreshing.has(source)) return;
-    let tasks, controllers, observer, cancellationObserver; const retired = new Set();
+    let tasks, controllers, observer, cancellationObserver; const retired = new Set(), pendingRetirement = new Map();
     const disposeObservers = () => {
       const failures = [];
       for (const listener of [observer, cancellationObserver]) try { listener?.dispose(); } catch (error) { failures.push(error); }
@@ -21,20 +21,22 @@ function installOn(prototype, CancellationTokenSource) {
       controllers = this.getControllers();
       observer = this.onControllersChanged(delta => {
         for (const removed of delta.removed || []) for (const controller of controllers)
-          if (removed === controller || typeof removed === 'string' && removed === controller.id) retired.add(controller);
+          if (removed === controller || typeof removed === 'string' && removed === controller.id) { retired.add(controller); pendingRetirement.get(controller)?.(); }
       });
-      cancellationObserver = source.token.onCancellationRequested(() => { disposeObservers(); });
+      cancellationObserver = source.token.onCancellationRequested(() => { for (const retire of pendingRetirement.values()) retire(); disposeObservers(); });
       tasks = controllers.map(controller => {
         if (!this.refreshing.has(source)) return Promise.resolve();
         try {
           if (retired.has(controller) || !this.getControllers().includes(controller)) throw Error('A test provider changed before discovery started.');
           if (!this.refreshing.has(source)) return Promise.resolve();
-          return Promise.resolve(controller.refreshTests(source.token)).then(value => {
+          let retire; const retirement = new Promise(resolve => { retire = resolve; }); pendingRetirement.set(controller, retire);
+          const operation = Promise.resolve(controller.refreshTests(source.token)).then(value => {
             if (retired.has(controller) || !this.getControllers().includes(controller)) throw Error('A test provider changed during discovery.');
             return value;
           });
+          return Promise.race([operation, retirement.then(() => { throw Error('A test provider changed during discovery; its original request is unconfirmed.'); })]).finally(() => pendingRetirement.delete(controller));
         }
-        catch (error) { return Promise.reject(error); }
+        catch (error) { pendingRetirement.delete(controller); return Promise.reject(error); }
       });
     } catch (error) { tasks = [Promise.reject(error)]; }
     void Promise.allSettled(tasks).then(results => {
