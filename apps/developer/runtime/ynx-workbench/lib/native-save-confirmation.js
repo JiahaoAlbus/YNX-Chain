@@ -6,24 +6,43 @@ const installed = new WeakSet();
 const installedAll = new WeakSet();
 const installedDebug = new WeakSet();
 const installedDebugTask = new WeakSet();
-function installDebugTaskGuard(prototype, isDirty) {
+function installDebugTaskGuard(prototype, isDirty, getSaveable) {
   if (installedDebugTask.has(prototype)) return;
-  if (typeof prototype.runTask !== 'function' || typeof isDirty !== 'function') throw Error('Review the debug prelaunch task contract.');
+  if (typeof prototype.runTask !== 'function' || typeof isDirty !== 'function' || typeof getSaveable !== 'function') throw Error('Review the debug prelaunch task contract.');
   const original = prototype.runTask; installedDebugTask.add(prototype);
   prototype.runTask = async function(...args) {
     if (args[2] !== true) return original.apply(this, args);
     const before = this.shell?.widgets;
     if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
     const prior = new Map(before.map(widget => [widget, isDirty(widget)]));
-    const result = await original.apply(this, args);
-    if (result !== true) return result;
-    const after = this.shell?.widgets;
-    if (!Array.isArray(after)) throw Error('Editor save state is unavailable.');
-    if ([...before, ...after].some(widget => isDirty(widget) && !prior.get(widget))) {
-      try { Promise.resolve(this.messageService?.warn('An editor gained unsaved changes while the pre-launch task ran. Debugging did not start; save changes and review the task before retrying.')).catch(() => {}); } catch {}
-      return false;
+    const observers = [], observed = new Set(); let changed = false, result, failed = false, failure;
+    try {
+      for (const widget of new Set(before)) {
+        const saveable = getSaveable(widget);
+        if (typeof saveable?.onContentChanged !== 'function' || observed.has(saveable)) continue;
+        observed.add(saveable);
+        const observer = saveable.onContentChanged(() => { changed = true; });
+        if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+        observers.push(observer);
+      }
+      result = await original.apply(this, args);
+      if (result === true) {
+        const after = this.shell?.widgets;
+        if (!Array.isArray(after)) throw Error('Editor save state is unavailable.');
+        if (changed || [...before, ...after].some(widget => isDirty(widget) && !prior.get(widget))) {
+          try { Promise.resolve(this.messageService?.warn('An editor changed while the pre-launch task ran. Debugging did not start; review the task and editor before retrying.')).catch(() => {}); } catch {}
+          result = false;
+        }
+      }
+    } catch (error) { failed = true; failure = error; }
+    const cleanup = [];
+    for (const observer of observers) try { observer.dispose(); } catch (error) { cleanup.push(error); }
+    if (failed) {
+      if (cleanup.length) throw new AggregateError([failure, ...cleanup], 'Pre-launch task and editor observation cleanup failed.', { cause: failure });
+      throw failure;
     }
-    return true;
+    if (cleanup.length) throw new AggregateError(cleanup, 'Editor observation cleanup failed.');
+    return result;
   };
 }
 function installDebugSaveAll(prototype, isDirty) {
@@ -62,7 +81,7 @@ function install(prototype, isDirty) {
     isDirty = require('@theia/core/lib/browser/saveable').Saveable.isDirty;
     installSaveAll(require('@theia/core/lib/browser/shell/application-shell').ApplicationShell.prototype, isDirty);
     installDebugSaveAll(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty);
-    installDebugTaskGuard(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty);
+    installDebugTaskGuard(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty, require('@theia/core/lib/browser/saveable').Saveable.get);
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.save !== 'function' || typeof isDirty !== 'function') throw Error('Review the framework save confirmation contract.');
