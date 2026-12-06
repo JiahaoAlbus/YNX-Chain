@@ -49,8 +49,8 @@ const bridge=require('../../ynx-workbench/lib/go-test-terminal.cjs');
 bridge.installServer(TaskServerImpl.prototype,load('@theia/core/lib/common/uri').default);
 bridge.installTerminal(TerminalProcess.prototype);
 const logger={debug(){},info(){},warn(){},error(){}};
-async function setup(t){
- const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-go-terminal-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+async function setup(t,{preserve=false}={}){
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'ynx-go-terminal-')));if(!preserve)t.after(()=>fs.rm(root,{recursive:true,force:true}));
  await fs.writeFile(path.join(root,'sample_test.go'),`package sample\nimport ("testing";"time")\nfunc TestPass(t *testing.T){t.Log("pass 中文")}\nfunc TestSkip(t *testing.T){t.Skip("skip")}\nfunc TestBad(t *testing.T){t.Error("bad result")}\nfunc TestSlow(t *testing.T){t.Log("ready");time.Sleep(time.Minute)}\n`);
  const manager=new TaskManager(logger),pm=new ProcessManager(logger),delegate=new ProcessTaskRunner(),server=new TaskServerImpl();delegate.logger=logger;
  const texts=new Map(),processes=new Map(),taskRefs=new Map(),finish=new Map(),completed=new Map(),markers=[],exits=[];
@@ -326,6 +326,11 @@ test('a symlinked test file outside the original project does not create an exte
  const f=await setup(t),outside=await fs.mkdtemp(path.join(os.tmpdir(),'ynx-go-outside-'));t.after(()=>fs.rm(outside,{recursive:true,force:true}));
  await fs.writeFile(path.join(outside,'external_test.go'),`package sample\nimport "testing"\nfunc TestExternal(t *testing.T){t.Error("outside project")}\n`);await fs.rm(path.join(f.root,'sample_test.go'));await fs.symlink(path.join(outside,'external_test.go'),path.join(f.root,'external_test.go'));
  const info=await f.server.run(f.config(),'outside'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';assert.equal(exit.code,1);assert.match(text,/outside project/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.markers.length,0);
+});
+test('a post-test panic warns in the original Go task terminal without a guessed marker',{timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t,{preserve:true});await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestOne(t *testing.T){}\nfunc TestMain(m *testing.M){m.Run();panic("after tests")}\n`);
+ const info=await f.server.run(f.config(),'post-test-panic'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.notEqual(exit.code,0);assert.match(text,/panic: after tests/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.markers.length,0);assert.equal(f.taskRefs.size,1);
 });
 test('a vanished test source reports incomplete diagnostics without inventing a marker',{timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("os"; "testing")\nfunc TestMissing(t *testing.T){if err:=os.Remove("sample_test.go");err!=nil{t.Fatal(err)};t.Error("original failing assertion")}\n`);

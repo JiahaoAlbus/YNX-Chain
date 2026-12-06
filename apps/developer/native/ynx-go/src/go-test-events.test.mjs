@@ -172,6 +172,22 @@ test('package failure leaves an unrelated package test untouched',()=>{
  assert.deepEqual(parser.accept({Package:'a',Action:'fail'}).map(item=>item.file),['/project/a_test.go']);
  assert.deepEqual(parser.accept({Package:'b',Test:'TestB',Action:'fail'}).map(item=>item.file),['/project/b_test.go']);
 });
+test('post-test panic-like process output warns only on package failure and never invents a marker',()=>{
+ for(const action of ['pass','skip','fail']){
+  const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'TestOne',Action:'run'});parser.accept({Package:'pkg',Test:'TestOne',Action:'pass'});
+  parser.accept({Package:'pkg',Action:'output',Output:'ordinary text\npan'});parser.accept({Package:'pkg',Action:'output',Output:'ic: printed or actual\n'});
+  assert.deepEqual(parser.accept({Package:'pkg',Action:action}),[]);assert.equal(parser.degraded,action==='fail');
+ }
+ const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'TestOne',Action:'run'});parser.accept({Package:'pkg',Action:'output',Output:'ordinary failure output\n'});
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);assert.equal(parser.degraded,false);
+});
+test('real Go post-test process panic is reported or marked incomplete',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-post-test-panic-')),file=join(root,'main_test.go');
+ await writeFile(file,'package sample\nimport "testing"\nfunc TestOne(t *testing.T) {}\nfunc TestMain(m *testing.M) { m.Run(); panic("after tests") }\n');
+ const go=admittedParserTestGo(),result=spawnSync(go,['test','-json','-fullpath','.'],{cwd:root,encoding:'utf8',timeout:55000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+ if(result.error)throw result.error;assert.notEqual(result.status,0);const parser=createGoTestJsonStream(),parsed=parser.write(result.stdout),end=parser.finish();
+ assert.match(parsed.output,/panic: after tests/);assert.ok(parsed.diagnostics.some(item=>item.file===file)||parsed.degraded||end.degraded,'a failed process without a marker must be reported as incomplete');
+});
 test('real Go initialization panic is located from the original test JSON stream',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-init-panic-'));
  try{

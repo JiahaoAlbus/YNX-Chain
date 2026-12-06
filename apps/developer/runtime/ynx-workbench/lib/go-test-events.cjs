@@ -25,7 +25,7 @@ function panicFrames(output, packageName, testName) {
 function createGoTestEvents() {
   // Keep package output only until the first test starts. Afterwards it can
   // contain ordinary test logs and cannot prove an initialization panic.
-  const active = new Map(), initialization = new Map();
+  const active = new Map(), initialization = new Map(), postTestOutput = new Map();
   let size = 0, overflow = false, saturated = false, initializationSaturated = false, finished = false;
   return {
     get degraded() { return overflow; },
@@ -33,6 +33,10 @@ function createGoTestEvents() {
       if (finished || !event || typeof event !== 'object' || typeof event.Package !== 'string' || !event.Package || event.Package.length > 1024) return [];
       if (event.Test === undefined && ['pass', 'skip', 'fail'].includes(event.Action)) {
         const diagnostics = [], seen = new Set();
+        const later = postTestOutput.get(event.Package); postTestOutput.delete(event.Package);
+        // Output after tests begin can be ordinary printed text. Do not turn it
+        // into a source marker, but disclose a possible process panic on failure.
+        if (event.Action === 'fail' && later?.panic) overflow = true;
         const initial = initialization.get(event.Package); initialization.delete(event.Package);
         if (typeof initial === 'string') {
           size -= Buffer.byteLength(initial);
@@ -60,6 +64,15 @@ function createGoTestEvents() {
           initialization.set(event.Package, '');
         }
         const previous = initialization.get(event.Package);
+        if (previous === true) {
+          const prior = postTestOutput.get(event.Package) || { tail: '', panic: false };
+          const text = prior.tail + event.Output;
+          const panic = prior.panic || /(?:^|\n)panic: /.test(text);
+          // Retain only enough to recognise a panic prefix split across events.
+          const tail = text.length > 8 ? '~' + text.slice(-8) : text;
+          postTestOutput.set(event.Package, { tail, panic });
+          return [];
+        }
         if (typeof previous !== 'string') return [];
         const nextSize = Buffer.byteLength(event.Output);
         if (size + nextSize > 262144) { size -= Buffer.byteLength(previous); initialization.set(event.Package, null); overflow = true; return []; }
@@ -116,7 +129,7 @@ function createGoTestEvents() {
       return diagnostics;
     },
     // Truncated, cancelled, or otherwise unfinished tests are not failures.
-    finish() { finished = true; active.clear(); initialization.clear(); size = 0; return []; },
+    finish() { finished = true; active.clear(); initialization.clear(); postTestOutput.clear(); size = 0; return []; },
   };
 }
 // Converts go test's JSON stream back into terminal text without launching or
