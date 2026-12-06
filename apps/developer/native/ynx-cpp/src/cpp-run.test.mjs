@@ -285,13 +285,14 @@ test('cancelled C++ project configuration returns an unsuccessful run result',as
  assert.equal(await f.commands.get('ynx.cpp.runActive')(),false);assert.equal(tasks,0);assert.deepEqual(f.errors,[]);
 });
 test('native run bridge reports a cancelled C++ project configuration as unaccepted',async t=>{
- const f=await fixture(join(tmpdir(),'ynx-cpp-native-cancel-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');f.vscode.window.showQuickPick=async()=>undefined;
+ const f=await fixture(join(tmpdir(),'ynx-cpp-native-cancel-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');let picks=0;f.vscode.window.showQuickPick=async()=>{picks++;return undefined;};
  const {CommandRegistry}=runtimeRequire('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]});
- registry.registerCommand({id:'ynx.cpp.runActive'},{execute:()=>f.commands.get('ynx.cpp.runActive')()});
+ const uri=runtimeRequire('vscode-uri').URI.file(f.path);f.document.uri=uri;
+ registry.registerCommand({id:'ynx.cpp.runActive'},{execute:(...args)=>f.commands.get('ynx.cpp.runActive')(...args)});
  const {DebugSelectionContribution}=require('../../../runtime/ynx-workbench/lib/debug-selection'),{NativeWorkbenchCommands}=require('../../../runtime/ynx-workbench/lib/native-workbench-commands');
- new DebugSelectionContribution(registry,{currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'cpp'}}}},{}).registerCommands(registry);
+ new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document:{languageId:'cpp'}}}},{}).registerCommands(registry);
  const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
- try{const result=await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876');assert.equal(result.accepted,false);assert.deepEqual(f.errors,[]);}finally{native.onStop();}
+ try{const result=await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876');assert.equal(result.accepted,false);assert.equal(picks,1);assert.deepEqual(f.errors,[]);}finally{native.onStop();}
 });
 test('cancelled C++ build reports an unsuccessful run without dispatching a task',async t=>{
  const f=await fixture(join(tmpdir(),'ynx-cpp-build-cancel-result-'));t.after(()=>rm(f.root,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');

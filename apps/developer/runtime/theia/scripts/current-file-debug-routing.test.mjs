@@ -54,6 +54,21 @@ test('a matching real Theia and VS Code file URI admits the original run, includ
  const registry=new CommandRegistry({getContributions:()=>[]});let runs=0;registry.registerCommand({id:'ynx.js.runActive'},{execute:createRunCommandHandler(vscode,async()=>++runs,value=>value)});
  new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),1);assert.equal(runs,1);
 });
+for(const [entry,target] of [['ynx.workbench.runEditorFile','ynx.cpp.runActive'],['ynx.workbench.debugCurrentFile','ynx.cpp.debugActive']])test(`${entry} does not run a different C++ editor after delayed command dispatch`,async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{createCppCommandHandler}=require('../../../native/ynx-cpp/src/cpp-command-handler.cjs');
+ const registry=new CommandRegistry({getContributions:()=>[]});registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ const editor=path=>({uri:{scheme:'file',toString:()=>`file://${path}`},document:{languageId:'cpp'}}),first=editor('/first.cpp'),second=editor('/second.cpp'),editors={currentEditor:{editor:first}},messages=[],launched=[];
+ const vscode={window:{activeTextEditor:{document:{uri:first.uri}},showErrorMessage:value=>messages.push(value)}};
+ registry.registerCommand({id:target},{execute:createCppCommandHandler(vscode,async()=>{launched.push(true);return true;},value=>value)});new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),subscription=registry.onWillExecuteCommand(event=>{if(event.commandId===target){event.waitUntil(gate);entered();}});
+ try{const pending=registry.executeCommand(entry);await waiting;editors.currentEditor={editor:second};vscode.window.activeTextEditor={document:{uri:second.uri}};release();assert.equal(await pending,false);assert.deepEqual(launched,[]);assert.match(messages[0],/active file changed/i);}finally{subscription.dispose();release();}
+});
+test('a matching C++ editor URI starts the original product command',async()=>{
+ const TheiaURI=require('@theia/core/lib/common/uri').default,{URI}=require('vscode-uri'),{createCppCommandHandler}=require('../../../native/ynx-cpp/src/cpp-command-handler.cjs');
+ const uri=URI.file('/tmp/项目 #?.cpp'),editors={currentEditor:{editor:{uri:new TheiaURI(uri.toString()),document:{languageId:'cpp'}}}},vscode={window:{activeTextEditor:{document:{uri}},showErrorMessage(){}}};
+ const registry=new CommandRegistry({getContributions:()=>[]});let runs=0;registry.registerCommand({id:'ynx.cpp.runActive'},{execute:createCppCommandHandler(vscode,async()=>{runs++;return true;},value=>value)});
+ new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(runs,1);
+});
 test('selected compound and dynamic debug configurations retain their Theia launch options',async()=>{
  const {readFileSync}=require('node:fs'),vm=require('node:vm'),pickerSource=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),pickStart=pickerSource.indexOf('    async getPicks(filter, token) {'),pickEnd=pickerSource.indexOf('\n    /**',pickStart),runStart=pickerSource.indexOf('    runConfiguration(configurationOptions) {'),runEnd=pickerSource.indexOf('\n    /**',runStart);
  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=source.indexOf('    async start(noDebug, debugSessionOptions) {'),end=source.indexOf('    async runTo(',start),Frontend=vm.runInNewContext(`(class { ${source.slice(start,end)} })`);
@@ -88,8 +103,9 @@ test('native run command preserves cancellation and original launch failure thro
 test('native C++ run reports an unsuccessful runner outcome',async()=>{
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands'),registry=new CommandRegistry({getContributions:()=>[]});
  const {createCppCommandHandler}=require('../../../native/ynx-cpp/src/cpp-command-handler.cjs');let notice;
- registry.registerCommand({id:'ynx.cpp.runActive'},{execute:createCppCommandHandler({window:{showErrorMessage:message=>{notice=message;return new Promise(()=>{});}}},async()=>{throw Error('Original compile failure');},value=>value)});
- const uri={scheme:'file'},document={languageId:'cpp'};new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
+ const uri={scheme:'file',toString:()=> 'file:///main.cpp'},document={languageId:'cpp'};
+ registry.registerCommand({id:'ynx.cpp.runActive'},{execute:createCppCommandHandler({window:{activeTextEditor:{document:{uri}},showErrorMessage:message=>{notice=message;return new Promise(()=>{});}}},async()=>{throw Error('Original compile failure');},value=>value)});
+ new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
  const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
  try{assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,false);assert.equal(notice,'Original compile failure');}finally{native.onStop();}
 });

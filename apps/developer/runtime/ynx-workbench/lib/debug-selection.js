@@ -44,7 +44,7 @@ class DebugSelectionContribution {
     return pair?.[Number(debug)] || (debug ? 'select.debug.configuration' : 'workbench.action.debug.run');
   }
   executeFileCommand(command) {
-    if (/^ynx\.(?:js|ts)\.(?:run|debug)Active$/.test(command)) {
+    if (/^ynx\.(?:js|ts|cpp)\.(?:run|debug)Active$/.test(command)) {
       const uri = this.editors?.currentEditor?.editor?.uri;
       const value = uri?.toString?.();
       if (uri?.scheme !== 'file' || typeof value !== 'string' || !value.startsWith('file:')) throw Error('The active file identity is unavailable.');
