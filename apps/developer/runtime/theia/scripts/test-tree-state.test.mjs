@@ -370,7 +370,7 @@ test('old test results cannot attach to a replacement while output remains visib
     assert.deepEqual(notices, ['result-stale', 'result-stale']);
   } finally { selection.setNotification(); }
 });
-test('replacing a test item preserves old run results on the original frontend object', () => {
+test('replacing a test item preserves old run results on the original frontend object', async () => {
   const source = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'), 'utf8'), collections = require('@theia/test/lib/common/collections');
   const itemStart = source.indexOf('class TestItemCollection '), itemEnd = source.indexOf('exports.TestItemImpl = TestItemImpl;', itemStart) + 'exports.TestItemImpl = TestItemImpl;'.length;
   const context = { exports: {}, collections_1: collections, tree_delta_1: require('@theia/test/lib/common/tree-delta'), core_1: { URI: { fromComponents: value => value } } };
@@ -378,15 +378,26 @@ test('replacing a test item preserves old run results on the original frontend o
   const controllerStart = source.indexOf('class TestControllerImpl {'), controllerEnd = source.indexOf('class TestingMainImpl {', controllerStart);
   vm.runInNewContext(source.slice(controllerStart, controllerEnd) + '\nthis.Controller = TestControllerImpl;', context);
   const controller = new context.Controller({}, 'provider', 'Provider');
+  const runStart = source.indexOf('class TestRunImpl {'), runEnd = source.indexOf('tslib_1.__decorate([', runStart);
+  context.vscode_languageserver_protocol_1 = require('@theia/core/shared/vscode-languageserver-protocol');
+  vm.runInNewContext(source.slice(runStart, runEnd) + '\nthis.Run = TestRunImpl;', context);
   class Main { withController() { return controller; } $notifyDelta(_id, deltas) { controller.applyDelta(deltas); } }
   require('../../ynx-workbench/lib/test-profile-selection').installIdentityOn(Main.prototype); const main = new Main();
   const old = '12345678-1234-4123-8123-123456789abc', replacement = 'abcdef12-1234-4123-8123-123456789abc';
   main.$notifyDelta('provider', [{ type: 1, path: ['test'], value: { id: 'test', label: 'old', children: [], __ynxTestItemV1: old } }]);
-  const original = controller.findItem(['test']), originalResults = new Map([[original, { state: 3 }]]);
+  const original = controller.findItem(['test']), run = new context.Run(controller, {}, 'run', 'original run');
+  run.applyChanges([{ itemPath: ['test'], state: 3 }], []); assert.equal(run.getTestState(original).state, 3);
   main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { label: 'renamed' } }]); assert.equal(controller.findItem(['test']), original);
   main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { id: 'test', label: 'new', children: [], __ynxTestItemV1: replacement } }]);
   const current = controller.findItem(['test']); assert.notEqual(current, original); assert.equal(current.label, 'new');
-  assert.equal(originalResults.get(original).state, 3); assert.equal(originalResults.has(current), false);
+  assert.equal(run.getTestState(original).state, 3); assert.equal(run.getTestState(current), undefined);
+  const treeSource = readFileSync(require.resolve('@theia/test/lib/browser/view/test-run-widget'), 'utf8');
+  const treeStart = treeSource.indexOf('class TestRunNode {'), treeEnd = treeSource.indexOf('exports.TestRunTree = TestRunTree;', treeStart) + 'exports.TestRunTree = TestRunTree;'.length;
+  class DisposableCollection { constructor() { this.items = []; } push(value) { this.items.push(value); } dispose() { for (const value of this.items) value.dispose(); } }
+  const treeContext = { exports: {}, tree_1: { TreeImpl: class {} }, core_1: { DisposableCollection }, test_service_1: { TestExecutionState: { Queued: 1 } } };
+  vm.runInNewContext(treeSource.slice(treeStart, treeEnd), treeContext); const tree = new treeContext.exports.TestRunTree(); tree.addRun(run);
+  const [runNode] = await tree.resolveChildren(tree.ROOT), [resultNode] = await tree.resolveChildren(runNode);
+  assert.equal(resultNode.item, original); assert.notEqual(resultNode.item, current);
   main.$notifyDelta('provider', [{ type: 1, path: ['suite'], value: { id: 'suite', children: [{ id: 'child', label: 'old child', children: [], __ynxTestItemV1: old }], __ynxTestItemV1: old } }]);
   const suite = controller.findItem(['suite']), oldChild = controller.findItem(['suite', 'child']);
   main.$notifyDelta('provider', [{ type: 0, path: ['suite'], childDeltas: [{ type: 3, path: ['child'], value: { id: 'child', label: 'new child', children: [], __ynxTestItemV1: replacement } }] }]);

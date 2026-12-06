@@ -594,7 +594,11 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
           observeCollection(value.children); value.children.forEach(retire);
         }
       };
-      retire(item); return add.call(this, item, ...args);
+      // A provider may refresh a collection by adding the same object again.
+      // Retire its identity only when this is an actual attachment change.
+      const unchanged = item && typeof item === 'object' && typeof this.get === 'function' && this.get(item.id) === item;
+      if (!unchanged) retire(item);
+      return add.call(this, item, ...args);
     };
   };
   observeCollection(controller.items);

@@ -151,6 +151,17 @@ test('removing and re-adding the same test object retires its old receipt', asyn
   f.controller.runTestsForUI(profile.profileId, '', [[...path, { __ynxTestItemV1: latest }]], [], false);
   assert.equal(calls, 1); f.controller.dispose();
 });
+test('refreshing an unchanged registered test preserves its receipt', () => {
+  const f = fixture(), original = f.items[0]; let calls = 0;
+  f.controller.deltaBuilder.flush();
+  const first = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === original.id).value.__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, () => { calls++; }, true), path = original.path;
+  f.controller.items.add(original); f.controller.deltaBuilder.flush();
+  const updates = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]);
+  const latest = updates.filter(delta => delta.value?.id === original.id).at(-1).value.__ynxTestItemV1;
+  assert.equal(latest, first);
+  f.controller.runTestsForUI(profile.profileId, '', [[...path, { __ynxTestItemV1: first }]], [], false); assert.equal(calls, 1); f.controller.dispose();
+});
 test('a stale exclusion cannot silently broaden a selected test run', async () => {
   const f = fixture(); let calls = 0;
   const parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child');
