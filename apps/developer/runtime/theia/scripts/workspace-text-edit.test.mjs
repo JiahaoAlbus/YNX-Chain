@@ -61,6 +61,48 @@ test('a workspace switch while installing history rolls back the whole edit',asy
  await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/workspace changed/i);
  assert.deepEqual(h.values(),['twice one','twice two']);for(const resource of h.resources)assert.equal(h.undoRedo.getElements(resource).past.length,0);
 });
+test('workspace switching while undo acquires models preserves the original edit and history',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const original=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));
+ let release,entered;const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),get=h.workspace.textModelService.createModelReference;
+ h.workspace.textModelService.createModelReference=async uri=>{entered();await pending;return get(uri);};
+ const operation=h.undoRedo.undo(h.resources[0]);await started;changed.fire();changed.fire();release();await operation;
+ assert.deepEqual(h.values(),original);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+});
+test('workspace switching while redo acquires models preserves history and allows a later retry',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values();await h.undoRedo.undo(h.resources[0]);
+ const original=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));let release,entered;
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),get=h.workspace.textModelService.createModelReference;
+ h.workspace.textModelService.createModelReference=async uri=>{entered();await pending;return get(uri);};
+ const operation=h.undoRedo.redo(h.resources[0]);await started;changed.fire();changed.fire();release();await operation;
+ assert.deepEqual(h.values(),original);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ h.workspace.textModelService.createModelReference=get;await h.undoRedo.redo(h.resources[0]);assert.deepEqual(h.values(),edited);
+});
+test('workspace switching during native undo preparation preserves models and history',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const original=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));
+ let release,entered;const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),prepare=h.undoRedo._invokeWorkspacePrepare;
+ h.undoRedo._invokeWorkspacePrepare=async function(...args){entered();await pending;return prepare.apply(this,args);};
+ const operation=h.undoRedo.undo(h.resources[0]);await started;changed.fire();release();await operation;
+ assert.deepEqual(h.values(),original);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+});
+test('workspace switching while hydrating undo releases all original model references',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const original=h.values();let release,entered,calls=0,disposed=0;
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),get=h.workspace.textModelService.createModelReference;
+ h.workspace.textModelService.createModelReference=async uri=>{const ref=await get(uri),wrapped={object:ref.object,dispose(){disposed++;ref.dispose();}};if(++calls===2){entered();await pending;}return wrapped;};
+ const operation=h.undoRedo.undo(h.resources[0]);await started;changed.fire();release();await operation;
+ assert.deepEqual(h.values(),original);assert.equal(calls,2);assert.equal(disposed,2);assert.match(h.warnings.at(-1),/workspace changed/i);
+});
 test('real Monaco revalidates regex context and zero-width matches at their original ranges',t=>{
  const {matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb','old','new','cat ','catapult','   ']);
  const document=index=>({textEditorModel:h.models.get(h.resources[index].toString())});

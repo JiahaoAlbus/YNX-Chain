@@ -247,13 +247,14 @@ function installUndoGuards(service, warn) {
       if (transaction.busy) { warn('This workspace edit is already being restored.'); return; }
       transaction.busy = true; let references = [];
       try {
+        transaction.assertWorkspaceCurrent = transaction.captureWorkspaceCurrent?.();
         references = await transaction.acquire(direction);
         transaction.assertReady(direction);
         transaction.fenceRecovery={direction,history:snapshotHistory(this,historyResources(this,transaction.records.map(row=>row.resource)))};
         return await original.call(this, resource, ...args);
       } catch (error) { warn(`Cannot ${direction} the workspace edit: ${error.message} No files or undo history were changed.`); }
       finally {
-        transaction.fenceRecovery=undefined;const failures=disposeReferences(references);transaction.busy=false;
+        transaction.fenceRecovery=undefined;transaction.assertWorkspaceCurrent=undefined;const failures=disposeReferences(references);transaction.busy=false;
         if(failures.length) retainReleaseFailure(transaction,failures,warn,'Workspace edit reference release is unconfirmed');
       }
     };
@@ -361,20 +362,24 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     const snippetHandles = [];
     const transaction = {
       busy: false,
-      records,
+      records, captureWorkspaceCurrent: dependencies.captureWorkspaceCurrent,
       async acquire(direction) {
-        const acquired = [];
+        const acquired = [], models = [];
         try {
           for (const row of records) {
+            this.assertWorkspaceCurrent?.();
             if (!row.model || row.model.isDisposed()) {
               const expected = direction === 'undo' ? row.after : row.before;
               if (!readClosed || await readClosed(row.resource, row.encoding) !== expected.value) throw Error('A closed affected file changed or is unavailable.');
+              this.assertWorkspaceCurrent?.();
             }
             const reference = await workspace.textModelService.createModelReference(row.resource); acquired.push(reference);
+            this.assertWorkspaceCurrent?.();
             const model = reference.object.textEditorModel;
             if (model.uri.toString() !== row.resource.toString()) throw Error('A workspace edit resource changed identity.');
-            element.setModel(model);
+            models.push(model);
           }
+          this.assertWorkspaceCurrent?.();for (const model of models) element.setModel(model);
           return acquired;
         } catch (error) {
           const failures=disposeReferences(acquired);
@@ -383,6 +388,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
         }
       },
       assertReady(direction) {
+        this.assertWorkspaceCurrent?.();
         const side = direction === 'undo' ? 'past' : 'future', expected = direction === 'undo' ? 'after' : 'before';
         for (const row of records) {
           if (undoRedo.getElements(row.resource)[side].at(-1) !== element) throw Error('Another affected file has later edits or a changed undo history.');
@@ -516,7 +522,7 @@ function install() {
   if (typeof originalBulk !== 'function' || typeof originalText !== 'function') throw Error('Review the Theia workspace edit contract before installing YNX transactions.');
   function dependencies(workspace) {
     const undoRedo = StandaloneServices.get(IUndoRedoService);
-    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, assertWorkspaceCurrent: captureWorkspaceBoundary(),
+    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, assertWorkspaceCurrent: captureWorkspaceBoundary(), captureWorkspaceCurrent: captureWorkspaceBoundary,
       readClosed: (resource, encoding) => readClosedDocument(workspace.fileService, TheiaURI.fromComponents(resource), encoding),
       rollbackEdits: (model, edits) => TextModel.prototype.applyEdits.call(model, edits),
       minimalEdits: (uri, values) => StandaloneServices.get(IEditorWorkerService).computeMoreMinimalEdits(uri, values),
