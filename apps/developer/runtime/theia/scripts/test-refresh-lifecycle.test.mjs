@@ -97,3 +97,31 @@ test('retired provider with an unresolved reply cannot leave discovery spinning'
   rejectOld(Error('late original failure'));await tick();assert.equal(notices.length,1);assert.equal(calls,1);
  }finally{lifecycle.setNotification();}
 });
+test('a re-registered provider waits for its unconfirmed original discovery', async () => {
+ const service = new Service(), notices = []; let finish, calls = 0, otherCalls = 0;
+ lifecycle.setNotification(errors => notices.push(errors));
+ try {
+  const original = { id: 'python', refreshTests() { calls++; return calls === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(); } };
+  service.controllers.set(original.id, original); service.refresh();
+  service.controllers.delete(original.id); service.onControllersChangedEmitter.fire({ removed: [original.id] }); await tick();
+  service.controllers.set(original.id, original); service.onControllersChangedEmitter.fire({ added: [original] });
+  service.controllers.set('other', { id: 'other', refreshTests() { otherCalls++; return Promise.resolve(); } });
+  service.refresh(); await tick();
+  assert.equal(calls, 1); assert.equal(otherCalls, 1); assert.equal(notices.length, 2); assert.match(notices[1][0].message, /unconfirmed/i);
+  finish(); await tick(); service.refresh(); await tick();
+  assert.equal(calls, 2); assert.equal(otherCalls, 2); assert.equal(notices.length, 2);
+ } finally { lifecycle.setNotification(); }
+});
+test('a new provider with the same ID can discover while the old provider is unconfirmed', async () => {
+ const service = new Service(), notices = []; let finishOld, oldCalls = 0, newCalls = 0;
+ lifecycle.setNotification(errors => notices.push(errors));
+ try {
+  const old = { id: 'python', refreshTests() { oldCalls++; return new Promise(resolve => { finishOld = resolve; }); } };
+  const replacement = { id: 'python', refreshTests() { newCalls++; return Promise.resolve(); } };
+  service.controllers.set(old.id, old); service.refresh(); service.controllers.delete(old.id);
+  service.onControllersChangedEmitter.fire({ removed: [old.id] }); await tick();
+  service.controllers.set(replacement.id, replacement); service.onControllersChangedEmitter.fire({ added: [replacement] });
+  service.refresh(); await tick(); assert.equal(oldCalls, 1); assert.equal(newCalls, 1); assert.equal(notices.length, 1);
+  finishOld(); await tick(); assert.equal(notices.length, 1);
+ } finally { lifecycle.setNotification(); }
+});
