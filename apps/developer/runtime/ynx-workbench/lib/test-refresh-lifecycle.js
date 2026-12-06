@@ -15,7 +15,11 @@ function installOn(prototype, CancellationTokenSource) {
     try {
       tasks = this.getControllers().map(controller => {
         if (!this.refreshing.has(source)) return Promise.resolve();
-        try { return Promise.resolve(controller.refreshTests(source.token)); }
+        try {
+          if (!this.getControllers().includes(controller)) throw Error('A test provider changed before discovery started.');
+          if (!this.refreshing.has(source)) return Promise.resolve();
+          return Promise.resolve(controller.refreshTests(source.token));
+        }
         catch (error) { return Promise.reject(error); }
       });
     } catch (error) { tasks = [Promise.reject(error)]; }

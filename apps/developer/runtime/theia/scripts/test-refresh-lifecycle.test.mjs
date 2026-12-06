@@ -60,3 +60,15 @@ test('a cancelled old discovery cannot finish a newer refresh', async () => {
     pending[1].resolve(); await tick(); assert.equal(service.isRefreshing, false);
   } finally { lifecycle.setNotification(); }
 });
+test('refresh does not dispatch to a provider removed during earlier provider startup',async()=>{
+ const service=new Service(),notices=[],events=[];let removedCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
+ try{service.onDidChangeIsRefreshing(()=>events.push(service.isRefreshing));service.controllers.set('first',{refreshTests(){service.controllers.delete('removed');return Promise.resolve();}});service.controllers.set('removed',{refreshTests(){removedCalls++;return Promise.resolve();}});
+  service.refresh();await tick();assert.equal(removedCalls,0);assert.equal(service.isRefreshing,false);assert.deepEqual(events,[true,false]);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
+ }finally{lifecycle.setNotification();}
+});
+test('replacement with the same provider ID does not inherit the original refresh request',async()=>{
+ const service=new Service(),notices=[];let oldCalls=0,newCalls=0,independentCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
+ try{service.controllers.set('first',{refreshTests(){service.controllers.set('python',{refreshTests(){newCalls++;}});}});service.controllers.set('python',{refreshTests(){oldCalls++;}});service.controllers.set('other',{refreshTests(){independentCalls++;}});
+  service.refresh();await tick();assert.equal(oldCalls,0);assert.equal(newCalls,0);assert.equal(independentCalls,1);assert.equal(service.isRefreshing,false);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
+ }finally{lifecycle.setNotification();}
+});
