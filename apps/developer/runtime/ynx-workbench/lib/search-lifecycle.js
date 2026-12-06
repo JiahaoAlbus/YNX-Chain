@@ -51,6 +51,15 @@ function install(prototype, CancellationTokenSource) {
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  const findEnd = prototype.findEndCharacterPosition;
+  if (typeof findEnd === 'function') prototype.findEndCharacterPosition = function(node) {
+    const match = node?.__ynxOriginalMatch;
+    if (typeof match === 'string' && match.length === node.length && Number.isSafeInteger(node.line) && node.line > 0 && Number.isSafeInteger(node.character) && node.character > 0) {
+      const lines = match.split(/\r\n|\r|\n/);
+      return { line: node.line + lines.length - 2, character: lines.length === 1 ? node.character - 1 + match.length : lines[lines.length - 1].length };
+    }
+    return findEnd.call(this, node);
+  };
   const renderResultLine = prototype.renderResultLineNode;
   if (typeof renderResultLine === 'function') prototype.renderResultLineNode = function(node) {
     const preview = node?.lineText;
