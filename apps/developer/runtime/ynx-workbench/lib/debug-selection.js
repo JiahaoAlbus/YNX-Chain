@@ -43,6 +43,15 @@ class DebugSelectionContribution {
     const pair = this.fileCommands();
     return pair?.[Number(debug)] || (debug ? 'select.debug.configuration' : 'workbench.action.debug.run');
   }
+  executeFileCommand(command) {
+    if (/^ynx\.(?:js|ts)\.(?:run|debug)Active$/.test(command)) {
+      const uri = this.editors?.currentEditor?.editor?.uri;
+      const value = uri?.toString?.();
+      if (uri?.scheme !== 'file' || typeof value !== 'string' || !value.startsWith('file:')) throw Error('The active file identity is unavailable.');
+      return this.commands.executeCommand(command, { __ynxExpectedEditorUri: value });
+    }
+    return this.commands.executeCommand(command);
+  }
   registerCommands(registry) {
     // The framework's plugin view mapping supplies context IDs, not this
     // executable VS Code command. Reveal the existing view; a toggle would
@@ -56,7 +65,7 @@ class DebugSelectionContribution {
       execute: () => {
         const command = this.fileCommands()?.[0];
         if (!command) throw Error('No current-file runner is available for this editor.');
-        return this.commands.executeCommand(command);
+        return this.executeFileCommand(command);
       },
       isEnabled: () => { const command = this.fileCommands()?.[0]; return !!command && this.commands.isEnabled(command); },
     });
@@ -70,7 +79,7 @@ class DebugSelectionContribution {
           // Theia may wait on command listeners before its debug handler runs.
           // Pass the selected options so a later selection cannot replace them.
           if (selected) return this.commands.executeCommand(debug ? 'workbench.action.debug.start' : 'workbench.action.debug.run', selected);
-          return this.commands.executeCommand(this.currentFileCommand(debug));
+          return this.executeFileCommand(this.currentFileCommand(debug));
         },
         isEnabled: () => this.commands.isEnabled(this.currentFileCommand(debug)),
       });

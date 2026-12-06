@@ -38,6 +38,22 @@ for (const debug of [false,true]) test(`workbench ${debug?'debug':'run'} retains
  const sub=registry.onWillExecuteCommand(event=>{if(event.commandId===target){event.waitUntil(gate);entered();}});
  try{const pending=registry.executeCommand(debug?'ynx.workbench.debugCurrentFile':'ynx.workbench.runCurrentFile');await waiting;configurations.current=second;release();await pending;assert.equal(launched.length,1);assert.equal(launched[0].configuration.program,'first.py');assert.equal(launched[0].configuration.noDebug,!debug);}finally{sub.dispose();release();}
 });
+for (const [entry,target,language] of [['ynx.workbench.runEditorFile','ynx.js.runActive','javascript'],['ynx.workbench.debugCurrentFile','ynx.js.debugActive','javascript'],['ynx.workbench.runEditorFile','ynx.ts.runActive','typescript'],['ynx.workbench.debugCurrentFile','ynx.ts.debugActive','typescript']]) test(`${entry} does not run a different ${language} editor after delayed command dispatch`,async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
+ const registry=new CommandRegistry({getContributions:()=>[]});registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ const editor=path=>({uri:{scheme:'file',toString:()=>`file://${path}`},document:{languageId:language}}),first=editor('/first.js'),second=editor('/second.js'),editors={currentEditor:{editor:first}},launched=[];
+ const vscode={window:{activeTextEditor:{document:{uri:first.uri}},showErrorMessage(){}}};
+ registry.registerCommand({id:target},{execute:createRunCommandHandler(vscode,async()=>{launched.push(vscode.window.activeTextEditor.document.uri.toString());},value=>value)});
+ new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),subscription=registry.onWillExecuteCommand(event=>{if(event.commandId===target){event.waitUntil(gate);entered();}});
+ try{const pending=registry.executeCommand(entry);await waiting;editors.currentEditor={editor:second};vscode.window.activeTextEditor={document:{uri:second.uri}};release();await assert.rejects(pending,/active file changed/i);assert.deepEqual(launched,[]);}finally{subscription.dispose();release();}
+});
+test('a matching real Theia and VS Code file URI admits the original run, including special characters',async()=>{
+ const TheiaURI=require('@theia/core/lib/common/uri').default,{URI}=require('vscode-uri'),{createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
+ const uri=URI.file('/tmp/项目 #?.js'),editors={currentEditor:{editor:{uri:new TheiaURI(uri.toString()),document:{languageId:'javascript'}}}},vscode={window:{activeTextEditor:{document:{uri}},showErrorMessage(){}}};
+ const registry=new CommandRegistry({getContributions:()=>[]});let runs=0;registry.registerCommand({id:'ynx.js.runActive'},{execute:createRunCommandHandler(vscode,async()=>++runs,value=>value)});
+ new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),1);assert.equal(runs,1);
+});
 test('selected compound and dynamic debug configurations retain their Theia launch options',async()=>{
  const {readFileSync}=require('node:fs'),vm=require('node:vm'),pickerSource=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),pickStart=pickerSource.indexOf('    async getPicks(filter, token) {'),pickEnd=pickerSource.indexOf('\n    /**',pickStart),runStart=pickerSource.indexOf('    runConfiguration(configurationOptions) {'),runEnd=pickerSource.indexOf('\n    /**',runStart);
  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=source.indexOf('    async start(noDebug, debugSessionOptions) {'),end=source.indexOf('    async runTo(',start),Frontend=vm.runInNewContext(`(class { ${source.slice(start,end)} })`);
@@ -58,8 +74,9 @@ test('native run command preserves cancellation and original launch failure thro
  const {createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
  const registry=new CommandRegistry({getContributions:()=>[]}),messages=[],failure=Error('Original debugger refused launch');let action=async()=>false;
- registry.registerCommand({id:'ynx.js.runActive'},{execute:createRunCommandHandler({window:{showErrorMessage:message=>{messages.push(message);return Promise.reject(Error('notification unavailable'));}}},()=>action(),value=>value)});
- const document={languageId:'javascript'},uri={scheme:'file'};new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
+ const document={languageId:'javascript'},uri={scheme:'file',toString:()=> 'file:///main.js'};
+ registry.registerCommand({id:'ynx.js.runActive'},{execute:createRunCommandHandler({window:{activeTextEditor:{document:{uri}},showErrorMessage:message=>{messages.push(message);return Promise.reject(Error('notification unavailable'));}}},()=>action(),value=>value)});
+ new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
  const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
  try{
   const id='fbcf6585-a642-40b7-bc06-57d8f7aff876';assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',id)).accepted,false);
@@ -87,7 +104,7 @@ test('Theia debug command retains an ambiguous JavaScript launch after an early 
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-js-routing-')));
  try {
   const file=join(root,'main.js');await writeFile(file,'console.log(42);\n');
-  const uri=fsPath=>({scheme:'file',fsPath}),document={uri:uri(file),languageId:'javascript',getText:()=> 'console.log(42);\n',save:async()=>true},folder={uri:uri(root)};
+  const uri=fsPath=>({scheme:'file',fsPath,toString:()=>require('vscode-uri').URI.file(fsPath).toString()}),document={uri:uri(file),languageId:'javascript',getText:()=> 'console.log(42);\n',save:async()=>true},folder={uri:uri(root)};
   let onStart,onEnd,dispatches=0;const warnings=[];
   const vscode={workspace:{isTrusted:true,getWorkspaceFolder:()=>folder},window:{activeTextEditor:{document},showWarningMessage:value=>warnings.push(value)},extensions:{getExtension:()=>({activate:async()=>{}})},debug:{
    onDidStartDebugSession:fn=>{onStart=fn;return{dispose(){}};},onDidTerminateDebugSession:fn=>{onEnd=fn;return{dispose(){}};},
@@ -134,7 +151,7 @@ test('debug-view compatibility preserves an existing implementation and propagat
   await assert.rejects(failed.executeCommand('workbench.view.debug'), /view unavailable/);
 });
 test('current-file routing follows language and preserves explicit launch selections', () => {
-  const editors = { currentEditor: { editor: { uri: { scheme: 'file' }, document: { languageId: 'javascript' } } } };
+  const editors = { currentEditor: { editor: { uri: { scheme: 'file', toString:()=> 'file:///main.js' }, document: { languageId: 'javascript' } } } };
   const configurations = {};
   const called = [], handlers = new Map();
   const commands = { executeCommand: id => called.push(id), isEnabled: () => true };
@@ -155,7 +172,7 @@ test('current-file routing follows language and preserves explicit launch select
   assert.equal(contribution.currentFileCommand(true), 'select.debug.configuration');
 });
 test('triangle current-editor route ignores selected launch configuration and refuses non-file or unsupported editors',()=>{
- const editors={currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'go'}}}},configurations={current:{name:'unrelated Node launch'}};
+ const editors={currentEditor:{editor:{uri:{scheme:'file',toString:()=> 'file:///main.go'},document:{languageId:'go'}}}},configurations={current:{name:'unrelated Node launch'}};
  const called=[],handlers=new Map();let enabled=true;
  const c=new DebugSelectionContribution({executeCommand:id=>called.push(id),isEnabled:()=>enabled},editors,configurations);
  c.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
