@@ -120,6 +120,19 @@ test('ring stream respects its configured decoder for non-UTF-8 readers',()=>{
  const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:32});ring.enq('A中B','utf16le');
  const stream=new MultiRingBufferReadableStream(ring,ring.getReader(),'utf16le');stream.deq(1);assert.equal(stream.read(),'A中B');stream.destroy();
 });
+test('a real PTY preserves unread output through a wrapped ring and one-byte reads',{skip:process.platform!=='darwin',timeout:10000},async t=>{
+ require('reflect-metadata');const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer'),{TerminalProcess}=require('@theia/process/lib/node');
+ const ring=new MultiRingBuffer({size:8}),receiver=Object.assign(Object.create(TerminalProcess.prototype),{emitOnStarted(){},emitOnClose(){},onTerminalExit(){}});
+ const created=receiver.createPseudoTerminal('/bin/sh',{args:['-c','stty -echo; printf abcdef; IFS= read -r line; printf ghij; IFS= read -r line'],options:{name:'xterm',cols:80,rows:24,env:{PATH:'/usr/bin:/bin',TERM:'xterm'}}},ring);
+ let exited=false,stage=0,reader,received='';t.after(()=>{created.inputStream.destroy();if(!exited)created.terminal.kill();});
+ let resolve,reject;const completed=new Promise((ok,fail)=>{resolve=ok;reject=fail;});
+ created.terminal.onData(data=>{try{received+=data;
+  if(stage===0&&received.includes('abcdef')){assert.equal(received,'abcdef');reader=ring.getReader();assert.equal(ring.deq(reader,5),'abcde');stage=1;received='';created.terminal.write('next\n');}
+  else if(stage===1&&received.includes('ghij')){assert.equal(received,'ghij');const stream=new MultiRingBufferReadableStream(ring,reader),chunks=[];stream.more=true;stream.push=value=>{chunks.push(Buffer.from(value));return true;};stream.deq(1);assert.equal(Buffer.concat(chunks).toString(),'fghij');assert.ok(chunks.every(chunk=>chunk.length===1));stream.destroy();stage=2;created.terminal.write('done\n');}
+ }catch(error){reject(error);}});
+ created.terminal.onExit(({exitCode})=>{exited=true;if(stage===2&&exitCode===0)resolve();else reject(Error(`Unexpected PTY exit: ${exitCode}, stage ${stage}`));});
+ await completed;
+});
 test('real Theia macOS PTY carries a wrapped emoji through the terminal channel',{skip:process.platform!=='darwin',timeout:12000},async t=>{
  require('reflect-metadata');const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),{TerminalProcess}=require('@theia/process/lib/node'),{TerminalBackendContribution}=require('@theia/terminal/lib/node/terminal-backend-contribution');
  require('../../ynx-workbench/lib/macos-bash-input').install(TerminalProcess.prototype,'darwin');const ring=new MultiRingBuffer({size:64});
