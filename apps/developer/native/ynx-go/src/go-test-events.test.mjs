@@ -6,6 +6,23 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 const {createGoTestEvents,createGoTestJsonStream}=createRequire(import.meta.url)('./go-test-events.cjs');
+test('failed Go examples without a source location mark diagnostics incomplete',()=>{
+ const parser=createGoTestEvents(),event=(action,output)=>parser.accept({Package:'pkg',Test:'ExampleValue',Action:action,Output:output});
+ event('output','--- FAIL: ExampleValue (0.00s)\ngot:\nactual\nwant:\nexpected\n');assert.deepEqual(event('fail'),[]);assert.equal(parser.degraded,true);
+ for(const action of ['pass','skip']){const other=createGoTestEvents();other.accept({Package:'pkg',Test:'ExampleValue',Action:'output',Output:'got:\nactual\nwant:\nexpected\n'});other.accept({Package:'pkg',Test:'ExampleValue',Action:action});assert.equal(other.degraded,false);}
+});
+test('failed Go example output that resembles a source diagnostic is not a marker',()=>{
+ const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'ExampleValue',Action:'output',Output:'--- FAIL: ExampleValue (0.00s)\ngot:\nheader\n    /project/sample_test.go:9: ordinary output\nwant:\nexpected\n'});
+ assert.deepEqual(parser.accept({Package:'pkg',Test:'ExampleValue',Action:'fail'}),[]);assert.equal(parser.degraded,true);
+});
+test('failed Go example output resembling a panic is not inferred as a source location',()=>{
+ const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'ExampleValue',Action:'output',Output:'got:\npanic: printed\n\ngoroutine 1 [running]:\n\t/project/sample_test.go:9 +0x2\nwant:\nexpected\n'});
+ assert.deepEqual(parser.accept({Package:'pkg',Test:'ExampleValue',Action:'fail'}),[]);assert.equal(parser.degraded,true);
+});
+test('an unfinished Go example cannot turn its printed panic text into a package marker',()=>{
+ const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'ExampleValue',Action:'output',Output:'panic: printed\n\ngoroutine 1 [running]:\n\t/project/sample_test.go:9 +0x2\n'});
+ assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);assert.equal(parser.degraded,true);
+});
 test('a failed test keeps multiline output with its original location',()=>{
  const parser=createGoTestEvents(),output='    /project/a_test.go:4: first\n        second\n        /project/not_a_location.go:999: example text\n    /project/b_test.go:9: another failure\n';
  parser.accept({Package:'pkg',Test:'TestMulti',Action:'output',Output:output});

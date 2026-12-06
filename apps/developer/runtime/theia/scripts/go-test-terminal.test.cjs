@@ -73,6 +73,12 @@ test('real Theia original task keeps readable output, early lines and original t
  assert.equal(f.markers.length,1);assert.equal(f.markers[0].taskId,info.taskId);assert.equal(f.markers[0].ctx,'fixture');assert.equal(f.markers[0].problems[0].resource.path.fsPath(),path.join(f.root,'sample_test.go'));assert.match(f.markers[0].problems[0].marker.message,/bad result/);
  assert.deepEqual(config.args,['test','-count=1','-v','.']);
 });
+test('real Go example mismatch discloses missing Problems location on the original task', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),printed=JSON.stringify(`header\n    ${path.join(f.root,'sample_test.go')}:9: ordinary output`);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "fmt"\nfunc Value(){}\nfunc Good(){}\nfunc ExampleValue(){\n fmt.Println(${printed})\n // Output: expected\n}\nfunc ExampleGood(){\n fmt.Println("good")\n // Output: good\n}\n`);
+ const info=await f.server.run(f.config(),'example'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'',session=bridge.getSession(f.taskRefs.get(info.taskId));
+ assert.equal(exit.code,1);assert.match(text,/--- FAIL: ExampleValue/);assert.match(text,/got:\r?\nheader/);assert.match(text,/ordinary output/);assert.match(text,/want:\r?\nexpected/);assert.match(text,/--- PASS: ExampleGood/);
+ assert.equal(session.diagnostics.length,0);assert.equal(f.markers.length,0);assert.equal((text.match(/Go test diagnostics incomplete/g)||[]).length,1);assert.equal(session.degraded,true);
+});
 test('real Go test output preserves existing CRLF without adding a second carriage return', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);
  await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"fmt")\nfunc TestLineEndings(t *testing.T){fmt.Print("YNX_CRLF\\r\\nYNX_LF\\n")}\n`);

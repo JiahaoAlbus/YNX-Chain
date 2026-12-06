@@ -41,10 +41,12 @@ function createGoTestEvents() {
           }
         }
         for (const [key, output] of active) {
-          if (JSON.parse(key)[0] !== event.Package) continue;
+          const [packageName, testName] = JSON.parse(key);
+          if (packageName !== event.Package) continue;
           active.delete(key); if (typeof output === 'string') size -= Buffer.byteLength(output);
           // Package failure can terminate a test without a per-test result.
           // Report the stack as a process failure, not a guessed test outcome.
+          if (event.Action === 'fail' && testName.startsWith('Example')) { overflow = true; continue; }
           if (event.Action === 'fail' && typeof output === 'string') for (const item of panicFrames(output, event.Package, 'Go test process')) {
             const id = JSON.stringify([item.file, item.line, item.message]); if (!seen.has(id)) { seen.add(id); diagnostics.push(item); }
           }
@@ -89,8 +91,10 @@ function createGoTestEvents() {
       if (!active.size) saturated = false;
       if (typeof output !== 'string') return [];
       if (event.Action !== 'fail') return [];
-      const diagnostics = []; let previous;
-      for (const line of output.split(/\r?\n/)) {
+      const diagnostics = [], example = event.Test.startsWith('Example'); let previous;
+      // An example's got/want body is arbitrary program output, not testing.T
+      // diagnostics; it may itself contain strings resembling file locations.
+      for (const line of example ? [] : output.split(/\r?\n/)) {
         // Go's testing package indents subsequent lines of one log by an
         // additional four spaces. Keep them with their original location,
         // even if a continuation itself resembles another file location.
@@ -104,7 +108,11 @@ function createGoTestEvents() {
       // Go's test2json reports panic frames separately from t.Error output.
       // Only a failed test with a recognisable goroutine stack admits frames;
       // the task backend still confines each resulting path to the project.
-      diagnostics.push(...panicFrames(output, event.Package, event.Test));
+      if (!example) diagnostics.push(...panicFrames(output, event.Package, event.Test));
+      // Go's example-output mismatch reports got/want but no source line.
+      // Preserve the terminal output and disclose that Problems is incomplete
+      // rather than inventing a file or silently reporting complete coverage.
+      if (!diagnostics.length && example) overflow = true;
       return diagnostics;
     },
     // Truncated, cancelled, or otherwise unfinished tests are not failures.
