@@ -4,6 +4,7 @@
 // may publish results, finish the tree or cancel its backend search.
 const ownerKey = Symbol('ynx.search.owner');
 const workspaceObserverKey = Symbol('ynx.search.workspaceObserver');
+const workspaceRefreshKey = Symbol('ynx.search.workspaceRefresh');
 const installed = new WeakSet();
 const literalLabels = new WeakSet();
 function installLiteralFileLabels(labelPrototype, treePrototype, URI, windows = false) {
@@ -100,7 +101,7 @@ function install(prototype, CancellationTokenSource) {
         this.changeEmitter.fire(this.resultTree);
         // Roots have already changed when this event fires. Preserve the
         // user's query while binding a fresh search to the new workspace.
-        if (this.searchTerm && this.workspaceService.opened && this.isDisposed !== true) {
+        if (this[workspaceRefreshKey] && this.searchTerm && this.workspaceService.opened && this.isDisposed !== true) {
           const pending = this.search(this.searchTerm, this.searchOptions), owner = this[ownerKey];
           void pending.catch(() => {
             if (this[ownerKey] !== owner || this.isDisposed === true) return;
@@ -115,6 +116,7 @@ function install(prototype, CancellationTokenSource) {
     if (previous) previous.cancel();
     this.cancelIndicator = undefined;
     this.searchTerm = searchTerm; this.searchOptions = searchOptions;
+    this[workspaceRefreshKey] = searchTerm !== '';
     const options = { ...searchOptions, exclude: this.getExcludeGlobs(searchOptions.exclude, !searchOptions.includeIgnored) };
     this.resultTree.clear(); this.forceVisibleRootNode = false;
     if (searchTerm === '') { this.refreshModelChildren(); return; }
@@ -133,7 +135,10 @@ function install(prototype, CancellationTokenSource) {
       clearTimeout(refreshTimer);
       early.length = 0;
       cancelProgress(); cancelBackend();
-      if (this[ownerKey] === owner) { this.cancelIndicator = undefined; this.changeEmitter.fire(this.resultTree); }
+      if (this[ownerKey] === owner) {
+        if (!completed) this[workspaceRefreshKey] = false;
+        this.cancelIndicator = undefined; this.changeEmitter.fire(this.resultTree);
+      }
     });
     const finish = () => {
       if (!current() || completed) return;

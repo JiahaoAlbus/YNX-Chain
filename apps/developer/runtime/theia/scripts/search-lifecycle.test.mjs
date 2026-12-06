@@ -84,6 +84,18 @@ test('switching projects reruns the existing query against the new workspace',as
   assert.deepEqual([...f.widget.resultTree.keys()],['project-b']);assert.deepEqual(f.cancelled,[1]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('a user-cancelled search does not restart on project switch, but a new query does',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-user-stop-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),listeners=new Set();
+  f.widget.toDispose={push(){}};f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
+  f.widget.progressService.showProgress=async()=>({cancel(){}});
+  await f.widget.search('needle',{});f.widget.cancelIndicator.cancel();
+  for(const listener of [...listeners])listener();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.requests,['needle']);assert.deepEqual(f.cancelled,[1]);assert.equal(f.widget.resultTree.size,0);
+  await f.widget.search('needle',{});for(const listener of [...listeners])listener();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.requests,['needle','needle','needle']);f.callbacks.get(3).onDone(3);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('the real search service reruns against the new project after a workspace change',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-real-switch-'));try{
   const first=join(dir,'first'),second=join(dir,'second');await mkdir(first);await mkdir(second);
