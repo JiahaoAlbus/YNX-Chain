@@ -212,9 +212,10 @@ class WorkbenchControlsContribution {
     if (!this.contextMenus) throw new Error(this.translate('unavailableRuntime', 'Unavailable in this runtime'));
     this.closeRunMenu();
     const rect = button.getBoundingClientRect();
-    let access, cleanup = () => {};
+    let access, cleanup = () => {}, projectSubscriptions = [];
     const retire = () => {
       cleanup();
+      for (const subscription of projectSubscriptions.splice(0)) subscription?.dispose();
       // A delayed hide from a previous popup must not retire its successor.
       if (this.popup === access) {
         this.popup = undefined; this.popupCleanup = undefined;
@@ -227,6 +228,9 @@ class WorkbenchControlsContribution {
     });
     this.popup = access; this.popupCleanup = retire;
     this.popupEditor = widget; this.popupDocument = widget?.editor?.document;
+    for (const event of [this.workspace?.onWorkspaceChanged, this.workspace?.onWorkspaceLocationChanged]) {
+      if (typeof event === 'function') projectSubscriptions.push(event(() => { if (this.popup === access) this.closeRunMenu(); }));
+    }
     const menu = access.menu;
     if (menu?.node && menu.contentNode) {
       const select = event => {

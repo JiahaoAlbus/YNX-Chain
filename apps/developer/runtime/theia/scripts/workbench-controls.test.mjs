@@ -83,6 +83,12 @@ test('old popup hide, editor switch and stop cannot dispatch or retire a newer p
   f.controls.editors.currentEditor = f.editor; const final = f.open(); f.controls.dispose();
   f.down(final); f.up(final); assert.equal(f.calls.length, 0); assert.equal(final.listeners.size, 0);
 });
+test('a project switch retires an open Run menu before its pending click dispatches',async()=>{
+ const f=popupFixture('ynx.go.test');let change;f.controls.workspace={onWorkspaceChanged:listener=>{change=listener;return{dispose(){change=undefined;}};}};
+ f.commands.registerCommand({id:'ynx.go.test'},{execute:()=>f.calls.push('test')});
+ let popup=f.open();f.down(popup);change();f.up(popup);await Promise.all(f.pending);assert.deepEqual(f.calls,[]);assert.equal(popup.disposed,true);
+ popup=f.open();f.down(popup);f.up(popup);await Promise.all(f.pending);assert.deepEqual(f.calls,['test']);f.controls.dispose();assert.equal(change,undefined);
+});
 test('document replacement and command revocation between down and up cannot run a stale request', () => {
   const f = popupFixture(); f.editor.editor = { document: { uri: 'file:///first.cpp' } };
   let access = f.open(); f.editor.editor.document = { uri: 'file:///second.cpp' };
