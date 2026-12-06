@@ -34,6 +34,33 @@ function fixture(t, texts = ['twice\r\n中文🧩', 'twice\nsecond line', 'twice
  function close(uri){const model=models.get(uri.toString());save();modelService.destroyModel(uri);models.delete(uri.toString());}
  return {modelService,workspace,dependencies,models,undoRedo,warnings,resources,edits,values,save,close,disk};
 }
+test('a workspace switch during preparation does not edit the original models',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();let release,entered;
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
+ const pending=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),original=h.dependencies.minimalEdits;
+ h.dependencies.minimalEdits=async(...args)=>{entered();await pending;return original(...args);};
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();
+ const operation=applyTextTransaction(h.workspace,h.edits(),h.dependencies);await started;changed.fire();changed.fire();release();
+ await assert.rejects(operation,/workspace changed/i);assert.deepEqual(h.values(),['twice one','twice two']);
+});
+test('a workspace switch during commit rolls back every original model and history',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();
+ const model=h.models.get(h.resources[0].toString()),apply=model.applyEdits;let calls=0;
+ h.dependencies.rollbackEdits=(target,edits)=>TextModel.prototype.applyEdits.call(target,edits);
+ model.applyEdits=function(...args){const result=apply.apply(this,args);if(++calls===1)changed.fire();return result;};
+ try{await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/workspace changed/i);}
+ finally{model.applyEdits=apply;}
+ assert.deepEqual(h.values(),['twice one','twice two']);for(const resource of h.resources)assert.equal(h.undoRedo.getElements(resource).past.length,0);
+});
+test('a workspace switch while installing history rolls back the whole edit',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();
+ const push=h.undoRedo.pushElement;h.undoRedo.pushElement=function(...args){const result=push.apply(this,args);changed.fire();return result;};
+ h.dependencies.rollbackEdits=(target,edits)=>TextModel.prototype.applyEdits.call(target,edits);
+ await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/workspace changed/i);
+ assert.deepEqual(h.values(),['twice one','twice two']);for(const resource of h.resources)assert.equal(h.undoRedo.getElements(resource).past.length,0);
+});
 test('real Monaco revalidates regex context and zero-width matches at their original ranges',t=>{
  const {matchesCurrentSearch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['ab','cb','old','new','cat ','catapult','   ']);
  const document=index=>({textEditorModel:h.models.get(h.resources[index].toString())});
@@ -111,7 +138,7 @@ test('multi-file replacement handles trimmed multiline previews and mixed line e
  await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['prefix A\r\nB\r\nsuffix','prefix A\nB\nsuffix']);
 });
 test('multiline match resolution refuses changed previews, positions, lengths and regex context',t=>{
- const {resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['before A\nB\nafter','before C\nB\nafter']);
+ const {resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['before A\nB\nafter','before C\nB\nafter','before A\nB\tafter','before A\nBcafter']);
  const document=index=>({textEditorModel:h.models.get(h.resources[index].toString())});
  const row={line:1,character:8,length:4,lineText:'before A\nB'},options={multiline:true,useRegExp:false};
  const resolve=(doc,match=row,query='A\nB\n',opts=options)=>resolveMultilineMatch(doc,match,query,opts,'');
@@ -122,6 +149,9 @@ test('multiline match resolution refuses changed previews, positions, lengths an
  assert.equal(resolve(document(0),{...row,character:7}),undefined);
  assert.deepEqual(resolve(document(0),row,'(?<=before )A\nB\n',{multiline:true,useRegExp:true}),new Range(1,8,3,1));
  assert.equal(resolve(document(0),row,'(?<=other )A\nB\n',{multiline:true,useRegExp:true}),undefined);
+ assert.equal(resolve(document(2),row,'(?<=before )A\nB(?:\n|\t)',{multiline:true,useRegExp:true}),undefined);
+ assert.equal(resolve(document(3),row,'(?<=before )A\nBc',{multiline:true,useRegExp:true}),undefined);
+ assert.deepEqual(resolve(document(3),row,'(?<=before )A\nBc',{multiline:true,useRegExp:true,matchCase:true}),new Range(1,8,2,3));
 });
 test('replace all handles a single real Monaco file with a trimmed multiline preview',async t=>{
  const {replaceBatch,resolveMultilineMatch}=require('../../ynx-workbench/lib/search-replace-transaction'),h=fixture(t,['prefix A\nB\nsuffix']),uri=h.resources[0],errors=[];

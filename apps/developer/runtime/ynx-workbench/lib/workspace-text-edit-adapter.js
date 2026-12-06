@@ -1,6 +1,20 @@
 // Preserve one ordinary cross-file text edit as one Monaco workspace undo
 // element. Upstream Theia 1.76 applies each resource to a separate text stack.
 const unconfirmedEventRelease = Symbol('unconfirmed workspace event release');
+let workspaceBoundary;
+function bindWorkspaceBoundary(workspace) {
+  if (workspaceBoundary || typeof workspace?.onWorkspaceChanged !== 'function') throw Error('Workspace edit project observation is unavailable.');
+  const state = { epoch: 0, disposed: false };
+  const listener = workspace.onWorkspaceChanged(() => { state.epoch++; });
+  if (!listener || typeof listener.dispose !== 'function') throw Error('Workspace edit project observation is unavailable.');
+  workspaceBoundary = state;
+  return () => { if (state.disposed) return; state.disposed = true; if (workspaceBoundary === state) workspaceBoundary = undefined; listener.dispose(); };
+}
+function captureWorkspaceBoundary() {
+  const state = workspaceBoundary, epoch = state?.epoch;
+  if (!state || state.disposed) throw Error('The original workspace cannot be verified. No files were changed.');
+  return () => { if (state.disposed || workspaceBoundary !== state || state.epoch !== epoch) throw Error('The original workspace changed; the edit cannot continue.'); };
+}
 function eventSetupFailure(error, failures) {
   const failure = new AggregateError([error,...failures], 'Workspace event setup and rollback failed.', {cause:error});
   failure[unconfirmedEventRelease] = true;
@@ -283,20 +297,23 @@ function assertSupported(edits, ResourceTextEdit, allowTextSnippets = false) {
 }
 async function applyTextTransaction(workspace, edits, dependencies) {
   const { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, minimalEdits, selections, warn, readClosed } = dependencies;
+  const assertWorkspaceCurrent = dependencies.assertWorkspaceCurrent || (() => {});
   const byResource = new Map();
   for (const edit of edits) { const key = edit.resource.toString(); if (!byResource.has(key)) byResource.set(key, []); byResource.get(key).push(edit); }
   if (byResource.size > 2048) throw Error('A workspace text edit exceeds 2048 resources. No files were changed.');
   const references = [], prepared = [], snippetPlans = []; let characters = 0, resultCharacters = 0, transactionForRelease, applied=false, failed=false, originalFailure;
   try {
+    assertWorkspaceCurrent();
     // All model resolution and worker work precedes any stack or buffer edit.
     for (const [key, values] of byResource) {
-      const reference = await workspace.textModelService.createModelReference(URI.parse(key)); references.push(reference);
+      const reference = await workspace.textModelService.createModelReference(URI.parse(key)); references.push(reference); assertWorkspaceCurrent();
       const document = reference.object, model = document.textEditorModel, version = model.getVersionId(), before = state(model);
       if (values.some(edit => typeof edit.versionId === 'number' && edit.versionId !== version)) throw Error('A workspace edit target changed. Review the edits again.');
       if ((characters += before.value.length) > 8 * 1024 * 1024) throw Error('Workspace text edit models exceed 16 MiB of UTF-16 text. No files were changed.');
       const snippet = dependencies.prepareSnippet ? await dependencies.prepareSnippet(document, values) : undefined;
       if (snippet) snippetPlans.push(snippet);
       const minimal = snippet ? snippet.operations : await minimalEdits(model.uri, values.map(edit => workspace.transformSnippetStringToInsertText(edit)));
+      assertWorkspaceCurrent();
       if (!Array.isArray(minimal)) throw Error('Workspace edit calculation is unavailable. No files were changed.');
       const operations = []; let eol;
       for (const edit of minimal) {
@@ -322,6 +339,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     }
     if (!prepared.length) return { totalEdits: 0, totalFiles: 0 };
     for (const row of prepared) {
+      assertWorkspaceCurrent();
       if (row.model.getVersionId() !== row.version || !matches(row.model, row.before)) throw Error('A workspace edit target changed during preparation. No files were changed.');
       row.snippet?.validateBeforeCommit();
     }
@@ -415,6 +433,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     let mutationFailed=false,mutationFailure;
     try {
       for (let index = 0; index < prepared.length; index++) {
+        assertWorkspaceCurrent();
         const row = prepared[index], inverse = row.operations.length ? row.model.applyEdits(row.operations, true) : [];
         row.inverse = inverse;
         if (row.eol !== undefined) row.model.setEOL(row.eol);
@@ -422,6 +441,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       // Install native snippet presentation only after all documents contain
       // the batch result. Cursor listeners must never see half-applied text.
       for (let index = 0; index < prepared.length; index++) {
+        assertWorkspaceCurrent();
         const row = prepared[index], inverse = row.inverse;
         if (row.snippet) {
           const handle = row.snippet.adopt(inverse);
@@ -436,7 +456,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       for (const row of prepared) {
         if (row.model.getInitialUndoRedoSnapshot() === null) row.model._overwriteInitialUndoRedoSnapshot(undoRedo.createSnapshot(row.model.uri));
       }
-      undoRedo.pushElement(element, dependencies.undoRedoGroup, dependencies.undoRedoSource);
+      assertWorkspaceCurrent(); undoRedo.pushElement(element, dependencies.undoRedoGroup, dependencies.undoRedoSource); assertWorkspaceCurrent();
       for (const [prior, closedData] of priorTyping) prior._data = closedData;
       applied=true;
     } catch (error) {
@@ -496,7 +516,7 @@ function install() {
   if (typeof originalBulk !== 'function' || typeof originalText !== 'function') throw Error('Review the Theia workspace edit contract before installing YNX transactions.');
   function dependencies(workspace) {
     const undoRedo = StandaloneServices.get(IUndoRedoService);
-    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo,
+    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, assertWorkspaceCurrent: captureWorkspaceBoundary(),
       readClosed: (resource, encoding) => readClosedDocument(workspace.fileService, TheiaURI.fromComponents(resource), encoding),
       rollbackEdits: (model, edits) => TextModel.prototype.applyEdits.call(model, edits),
       minimalEdits: (uri, values) => StandaloneServices.get(IEditorWorkerService).computeMoreMinimalEdits(uri, values),
@@ -540,4 +560,4 @@ function install() {
   };
   Object.defineProperty(MonacoWorkspace.prototype, transactionMarker, { value: true });
 }
-module.exports = { install, setNotification: notify => { notification = notify; }, applyTextTransaction, assertSupported, readClosedDocument, relocateResources, deferEditorEvents, deferWorkspaceSnippetEvents };
+module.exports = { install, bindWorkspaceBoundary, captureWorkspaceBoundary, setNotification: notify => { notification = notify; }, applyTextTransaction, assertSupported, readClosedDocument, relocateResources, deferEditorEvents, deferWorkspaceSnippetEvents };

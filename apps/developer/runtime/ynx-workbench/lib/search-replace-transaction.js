@@ -155,9 +155,20 @@ function resolveMultilineMatch(document, row, query, options, defaultWordSeparat
   const actual = model.getValueInRange(range), normalized = actual.replace(/\r\n/g, '\n');
   const original = expectedMatch(row), preview = original.replace(/\r\n/g, '\n');
   if (row.length !== actual.length && row.length !== normalized.length || !normalized.startsWith(preview)) return undefined;
-  // A trimmed regex preview cannot prove which whitespace originally matched.
-  // Never replace a later edit merely because it matches the same expression.
-  if (original.length < row.length && (options.useRegExp || options.matchWholeWord || normalized !== query.replace(/\r\n/g, '\n'))) return undefined;
+  // A trimmed preview normally cannot prove the omitted text. Admit only a
+  // suffix fixed by the original query; never rely on a fresh match alone.
+  if (original.length < row.length) {
+    if (options.matchWholeWord) return undefined;
+    if (options.useRegExp) {
+      // A literal consuming expression (optionally preceded by a simple
+      // lookbehind) proves its omitted suffix. Under case-insensitive search,
+      // only a whitespace suffix is invariant across possible matches.
+      const literal = /^(?:\(\?<=[^()\\]*\))?([^\\.^$*+?()[\]{}|]*)$/u.exec(query)?.[1];
+      const suffix = literal?.slice(preview.length);
+      if (literal === undefined || literal.length !== normalized.length || suffix !== normalized.slice(preview.length) ||
+          (!options.matchCase && !/^[ \t\r\n]*$/.test(suffix))) return undefined;
+    } else if (normalized !== query.replace(/\r\n/g, '\n')) return undefined;
+  }
   return range;
 }
 function resolveTarget(target, document, query, options, dependencies) {

@@ -443,6 +443,12 @@ test('the real frontend module binds terminal inspection and lifecycle to one co
   const commands=container.getAll(CommandContribution)[0],lifecycle=container.getAll(FrontendApplicationContribution)[0];assert.equal(commands,lifecycle);
   const handlers=new Map();commands.registerCommands({registerCommand(command,handler){handlers.set(command.id,handler);}});
   await handlers.get('ynx.debug.inspectUnconfirmedJsTerminals').execute();assert.match(notices[0],/does not confirm/i);
+  const workspaceEntries=entries.filter(entry=>typeof entry.factory==='function' && String(entry.factory).includes('bindWorkspaceBoundary'));assert.equal(workspaceEntries.length,1);
+  const {Emitter}=r('@theia/core/lib/common/event'),{WorkspaceService}=r('@theia/workspace/lib/browser'),changed=new Emitter();
+  const startup=workspaceEntries[0].factory({container:{get:id=>id===WorkspaceService?{onWorkspaceChanged:changed.event}:{warn(){},error(){}}}});
+  try{startup.onStart();const guard=r('../../ynx-workbench/lib/workspace-text-edit-adapter').captureWorkspaceBoundary();assert.doesNotThrow(guard);changed.fire();assert.throws(guard,/workspace changed/i);
+   startup.onStop();startup.onStart();const next=r('../../ynx-workbench/lib/workspace-text-edit-adapter').captureWorkspaceBoundary();assert.doesNotThrow(next);assert.throws(guard,/workspace changed/i);}
+  finally{startup.onStop();changed.dispose();}
  }finally{
   loader.deregister();if(oldPng)Module._extensions['.png']=oldPng;else delete Module._extensions['.png'];
   if(oldPath===undefined)delete process.env.NODE_PATH;else process.env.NODE_PATH=oldPath;Module._initPaths();

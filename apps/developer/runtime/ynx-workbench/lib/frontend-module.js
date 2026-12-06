@@ -271,8 +271,11 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       onStop() { uninstallExtension?.(); uninstall?.(); conflictNotifier?.dispose(); },
     };
   }).inSingletonScope();
-  bind(FrontendApplicationContribution).toDynamicValue(context => ({
+  bind(FrontendApplicationContribution).toDynamicValue(context => {
+    let releaseWorkspaceBoundary;
+    return {
     onStart() {
+      releaseWorkspaceBoundary ||= workspaceTextEdits.bindWorkspaceBoundary(context.container.get(WorkspaceService));
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
       require('./test-profile-selection').setNotification(() => context.container.get(MessageService).warn(
         String(nls.locale || '').startsWith('zh') ? '测试提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test provider or profile changed. No tests were started; refresh the test list and try again.'));
@@ -286,8 +289,11 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
         reason === 'input' ? (String(nls.locale || '').startsWith('zh') ? '终端输入未确认，请检查原终端状态后再重试。' : 'Terminal input was not confirmed. Check the original terminal before retrying.') :
           (String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.')));
     },
-    onStop() { require('./test-profile-selection').setNotification(); require('./test-refresh-lifecycle').setNotification(); },
-  })).inSingletonScope();
+    onStop() {
+      const release = releaseWorkspaceBoundary; releaseWorkspaceBoundary = undefined;
+      try { release?.(); } finally { require('./test-profile-selection').setNotification(); require('./test-refresh-lifecycle').setNotification(); }
+    },
+  }; }).inSingletonScope();
   bind(OriginalProcessTaskResolver).to(ProcessTaskResolver).inSingletonScope();
   rebind(ProcessTaskResolver).toDynamicValue(context => new GeneratedCppTaskGuard(
     context.container.get(OriginalProcessTaskResolver), context.container.get(TaskConfigurations), context.container.get(MessageService), context.container.get(CommandRegistry), nls.locale,
