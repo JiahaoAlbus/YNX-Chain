@@ -166,7 +166,7 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
     return result;
   };
 }
-function installDebugSaveAll(prototype, isDirty) {
+function installDebugSaveAll(prototype, isDirty, getSaveable) {
   if (installedDebug.has(prototype)) return;
   if (typeof prototype.saveAll !== 'function' || typeof isDirty !== 'function') throw Error('Review the debug save confirmation contract.');
   const original = prototype.saveAll; installedDebug.add(prototype);
@@ -187,11 +187,43 @@ function installDebugSaveAll(prototype, isDirty) {
   const resolve = prototype.resolveConfiguration;
   if (typeof resolve === 'function') prototype.resolveConfiguration = async function(options, ...args) {
     const requiresSave = !options?.configuration?.parentSessionId && !options?.configuration?.suppressSaveBeforeStart;
-    const result = await resolve.call(this, options, ...args);
+    if (!requiresSave) return resolve.call(this, options, ...args);
+    const observers = [], observed = new Set(); let changed = false, observationFailure, observationFailed = false;
+    const observe = widget => {
+      const saveable = getSaveable?.(widget);
+      if (!saveable || observed.has(saveable) || typeof saveable.onContentChanged !== 'function') return;
+      observed.add(saveable);
+      const observer = saveable.onContentChanged(() => { changed = true; });
+      if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+      observers.push(observer);
+    };
+    let result, failure, failed = false;
+    try {
+      const before = this.shell?.widgets;
+      if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
+      for (const widget of before) observe(widget);
+      if (typeof this.shell.onDidAddWidget === 'function') {
+        const observer = this.shell.onDidAddWidget(widget => { try { observe(widget); if (isDirty(widget)) changed = true; } catch (error) { if (!observationFailed) { observationFailed = true; observationFailure = error; } } });
+        if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+        observers.push(observer);
+      }
+      const current = this.shell?.widgets;
+      if (!Array.isArray(current)) throw Error('Editor save state is unavailable.');
+      for (const widget of current) { observe(widget); if (!before.includes(widget) && isDirty(widget)) changed = true; }
+      result = await resolve.call(this, options, ...args);
+      if (observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
+    } catch (error) {
+      failed = true; failure = error;
+    } finally {
+      const cleanup = [];
+      for (const observer of observers) try { observer.dispose(); } catch (error) { cleanup.push(error); }
+      if (cleanup.length) throw new AggregateError(failed ? [failure, ...cleanup] : cleanup, 'Debug configuration observation cleanup failed.', failed ? { cause: failure } : undefined);
+    }
+    if (failed) throw failure;
     if (!requiresSave || !result?.configuration) return result;
     const widgets = this.shell?.widgets;
     if (!Array.isArray(widgets)) throw Error('Editor save state is unavailable.');
-    if (widgets.some(widget => isDirty(widget))) {
+    if (changed || widgets.some(widget => isDirty(widget))) {
       try { Promise.resolve(this.messageService?.warn('Editor changes appeared after the debug save. Save them before starting debug.')).catch(() => {}); } catch {}
       return undefined;
     }
@@ -214,7 +246,7 @@ function install(prototype, isDirty) {
     prototype = require('@theia/core/lib/browser/common-frontend-contribution').CommonFrontendContribution.prototype;
     isDirty = require('@theia/core/lib/browser/saveable').Saveable.isDirty;
     installSaveAll(require('@theia/core/lib/browser/shell/application-shell').ApplicationShell.prototype, isDirty);
-    installDebugSaveAll(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty);
+    installDebugSaveAll(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty, require('@theia/core/lib/browser/saveable').Saveable.get);
     installDebugTaskGuard(require('@theia/debug/lib/browser/debug-session-manager').DebugSessionManager.prototype, isDirty, require('@theia/core/lib/browser/saveable').Saveable.get);
     installFileWatchGuard(require('@theia/filesystem/lib/browser/file-service').FileService.prototype);
   }

@@ -132,7 +132,7 @@ async function debugFixture(widgets,canSaveAll,saveAll) {
  assert.ok(a>=0&&b>a&&c>b&&d>c);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
  Manager.prototype.resolveConfiguration=async function(o){await this.onResolve?.();return o;};
- require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty);
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty,widget=>widget.saveable);
  const manager=new Manager(),notices=[];let launches=0;
  Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  return {manager,notices,launches:()=>launches};
@@ -147,6 +147,18 @@ test('an edit during asynchronous debug configuration resolution prevents startu
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);f.manager.onResolve=async()=>{entered();await gate;};
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch'}});await started;widget.dirty=true;release();
  assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);
+});
+test('an editor changed and saved during debug configuration resolution prevents startup',async()=>{
+ const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);f.manager.onResolve=async()=>{entered();await gate;};
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch'}});await started;for(const listener of listeners)listener();widget.dirty=false;release();
+ assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);
+});
+test('an editor opened and changed during debug configuration resolution is observed and released',async()=>{
+ const widgets=[{dirty:false}],listeners=new Set(),f=await debugFixture(widgets,()=>false,()=>assert.fail('No save required.'));let added;
+ f.manager.shell.onDidAddWidget=fn=>{added=fn;return{dispose(){added=undefined;}};};
+ f.manager.onResolve=async()=>{const widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}};widgets.push(widget);added(widget);for(const listener of listeners)listener();widgets.pop();};
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);assert.equal(added,undefined);
 });
 for(const flag of ['suppressSaveBeforeStart','parentSessionId'])test(`debug retains the explicit ${flag} save behavior`,async()=>{
  const widget={dirty:true},f=await debugFixture([widget],()=>true,()=>assert.fail('Explicit configuration skips this save.'));
