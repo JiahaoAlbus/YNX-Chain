@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { composedTreeDigest } from '../../../services/codeoss-service/src/composed-runtime.mjs';
+import { adaptPythonSaveConfirmation } from './python-save-confirmation.mjs';
 const require = createRequire(import.meta.url), semver = require('semver');
 const apiVersion = require('@theia/plugin-ext-vscode/lib/common/plugin-vscode-types').VSCODE_DEFAULT_API_VERSION;
 const developer = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -48,6 +49,16 @@ for (const [publisher, id, version, source] of [
   await cp(source, target, { recursive: true, errorOnExist: true, force: false });
   if (await composedTreeDigest(target) !== digest || await composedTreeDigest(source) !== digest) throw Error('Installed component changed during copy.');
   if (publisher === 'ms-python' && id === 'python') {
+    const bundle = join(target, 'out/client/extension.js'), originalBundle = await readFile(bundle);
+    if (createHash('sha256').update(originalBundle).digest('hex') !== 'c310f28e15b193fa92c1f1a61343e4ef089f82da68a882c7dfbb92ec837a0531')
+      throw Error('Retained Python extension bundle changed.');
+    const adaptedBundle = Buffer.from(adaptPythonSaveConfirmation(originalBundle.toString('utf8')));
+    await writeFile(join(target, 'out/client/extension.upstream.js'), originalBundle, { flag: 'wx' });
+    await writeFile(bundle, adaptedBundle);
+    await writeFile(join(target, 'YNX-PYTHON-SAVE-ADAPTATION.json'), JSON.stringify({ upstreamSha256: createHash('sha256').update(originalBundle).digest('hex'),
+      derivedSha256: createHash('sha256').update(adaptedBundle).digest('hex'),
+      modification: 'Stop file execution when a dirty document save is unconfirmed; retain the original bundle.',
+      licensing: 'Original MIT license and component notices retained.' }, null, 2) + '\n', { flag: 'wx' });
     const runner = join(target, 'python_files/run-jedi-language-server.py'), bytes = await readFile(runner);
     if (createHash('sha256').update(bytes).digest('hex') !== 'f203bf320e958c92c9e62e7f2d331b12d7a9a61b6e17dc648de7a203ba2493c5')
       throw Error('Retained Jedi launcher changed.');
@@ -73,7 +84,7 @@ for (const [publisher, id, version, source] of [
   const bytes = await readFile(archive);
   receipts.push({ namespace: publisher, name: id, version: metadata.version, license: metadata.license, engines: metadata.engines,
     installedPayload: target, sourceTreeSha256: digest, payloadTreeSha256: await composedTreeDigest(target), bytes: bytes.length,
-    sha256: createHash('sha256').update(bytes).digest('hex'), source: 'Locally assembled retained MIT extension; Python launcher has a declared project-cache adaptation; not a registry archive.',
+    sha256: createHash('sha256').update(bytes).digest('hex'), source: 'Locally assembled retained MIT extension; Python cache and save-confirmation adaptations are declared; not a registry archive.',
     lifecycleScriptsExecuted: false, activationVerified: false, apiVersionRangeMatched: apiVersion });
 }
 await writeFile(join(destination, 'extension-inputs.json'), JSON.stringify(receipts, null, 2) + '\n', { flag: 'wx' });
