@@ -1590,10 +1590,10 @@ test('standalone Configure retires on away-and-back without awaiting a picker re
 });
 
 // Join the real toolbar method/current-editor handler, Go registration and
-// retained requestFixture's original Go workflow/task callbacks. Toolchain and
-// task-process boundaries stay fixture controls, not a real compiler or App run.
-async function currentGoButtonFixture() {
- const f=await requestFixture(),require=createRequire(import.meta.url),handlers=new Map(),calls=[],warnings=[],errors=[];
+// retained requestFixture's original Go workflow/task callbacks. The default
+// fixture controls toolchain and process boundaries; opt-in tests use Go itself.
+async function currentGoButtonFixture(toolchain,actualAdmission=false) {
+ const f=await requestFixture(toolchain,actualAdmission),require=createRequire(import.meta.url),handlers=new Map(),calls=[],warnings=[],errors=[];
  const api=f.api;
  api.window.showWarningMessage=async message=>warnings.push(message);api.window.showErrorMessage=async message=>errors.push(message);
  const restore=api.commands.executeCommand;
@@ -1610,6 +1610,17 @@ async function currentGoButtonFixture() {
  const clickTriangle=()=>WorkbenchControlsContribution.prototype.runEditor.call({editors,run:id=>api.commands.executeCommand(id),closeRunMenu(){},translate:(_key,text)=>text},editors.currentEditor);
  return {...f,api,handlers,calls,warnings,errors,editors,configurations,contribution,clickTriangle,workflow:f.workflow};
 }
+test('toolbar runs the selected Go package with the admitted compiler',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await currentGoButtonFixture(toolchain,true);let output='';
+ try{
+  const project=f.environment.YNX_LOCAL_WORKSPACE,dir=join(project,'sub'),file=join(dir,'main.go');await mkdir(dir);
+  await writeFile(join(project,'go.mod'),'module example.test/toolbar\n\ngo 1.25\n');await writeFile(f.document.uri.fsPath,'package main\nfunc main(){println("ROOT_PACKAGE")}\n');await writeFile(file,'package main\nfunc main(){println("TOOLBAR_PACKAGE")}\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  await f.workflow.configure();const saved=JSON.stringify(f.saved),uri=createRequire(import.meta.url)('node:url').pathToFileURL(file).toString(),doc={uri:{scheme:'file',fsPath:file,toString:()=>uri},languageId:'go',version:1,isDirty:false,isClosed:false,getText:()=>createRequire(import.meta.url)('node:fs').readFileSync(file,'utf8'),save:async()=>true};
+  f.switchEditor(doc);f.editors.currentEditor.editor.uri={scheme:'file',toString:()=>uri};
+  assert.equal((await f.clickTriangle()).exitCode,0);assert.match(output,/TOOLBAR_PACKAGE/);assert.doesNotMatch(output,/ROOT_PACKAGE/);assert.equal(f.submitted[0].definition.target,'sub');assert.equal(JSON.stringify(f.saved),saved);assert.deepEqual(f.errors,[]);
+ }finally{await f.close();}
+});
 test('native Go Run preserves cancelled setup and an original lost task without replay',{timeout:4000},async()=>{
  const f=await currentGoButtonFixture(),require=createRequire(import.meta.url),{NativeWorkbenchCommands}=require('../../../runtime/ynx-workbench/lib/native-workbench-commands.js');
  f.api.commands.getCommand=id=>f.handlers.has(id)?{id}:undefined;const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(f.api.commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
