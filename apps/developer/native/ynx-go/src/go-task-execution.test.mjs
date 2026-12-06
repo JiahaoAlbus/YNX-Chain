@@ -2424,6 +2424,25 @@ test('a workspace change during the Go build does not launch the old project pro
   assert.equal(result.cancelled,true);assert.equal(terminations,1);assert.deepEqual(f.executions,['build']);
  }finally{await f.close();}
 });
+test('a real Go project accepts interactive input through its original PTY',{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ const pty=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url))('node-pty');let processHandle,buildChild,output='',sent=false,exited=false;
+ try{
+  await writeFile(f.document.uri.fsPath,'package main\nimport ("bufio"; "fmt"; "os"; "strings")\nfunc main(){fmt.Print("name? "); s,_:=bufio.NewReader(os.Stdin).ReadString(\'\\n\'); fmt.Println("hello",strings.TrimSpace(s))}\n');
+  f.hooks.execute=(task,execution,listeners)=>{
+   const env=Object.fromEntries(Object.entries({...process.env,...task.execution.options.env,GOMAXPROCS:'2',TERM:'xterm'}).filter(([,value])=>typeof value==='string'));
+   if(task.definition.stage==='build'){
+    buildChild=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env,stdio:['ignore','pipe','pipe']});buildChild.stdout.on('data',value=>output+=value);buildChild.stderr.on('data',value=>output+=value);
+    buildChild.once('error',error=>{output+=String(error);for(const listener of listeners)listener({execution,exitCode:1});});buildChild.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});
+    execution.terminate=()=>{buildChild.kill('SIGTERM');return Promise.resolve();};return execution;
+   }
+   processHandle=pty.spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env,name:'xterm',cols:80,rows:24});
+   processHandle.onData(value=>{output+=value;if(!sent&&output.includes('name? ')){sent=true;processHandle.write('Ada\n');}});
+   processHandle.onExit(({exitCode})=>{exited=true;for(const listener of listeners)listener({execution,exitCode});});execution.terminate=()=>{processHandle.kill();return Promise.resolve();};return execution;
+  };
+  const result=await f.workflow.run();assert.equal(result.exitCode,0,output);assert.equal(sent,true);assert.match(output,/hello Ada/);assert.deepEqual(f.executions,['build','run']);
+ }finally{if(processHandle&&!exited)processHandle.kill();if(buildChild&&buildChild.exitCode===null&&buildChild.signalCode===null)buildChild.kill('SIGTERM');await f.close();}
+});
 test('a real Go program continues its original output after a workspace change',{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:90000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
  let child,closed,started,signals=0,output='',timer;const ready=new Promise((resolve,reject)=>{started=resolve;timer=setTimeout(()=>reject(Error('The original Go program did not start.')),30000);});
