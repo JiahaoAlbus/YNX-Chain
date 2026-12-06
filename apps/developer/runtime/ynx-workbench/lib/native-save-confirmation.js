@@ -350,8 +350,11 @@ function install(prototype, isDirty) {
   installed.add(prototype);
   prototype.save = async function(options) {
     const widget = this.shell.currentWidget;
+    const editor = widget?.editor, document = editor?.document;
     const saved = await this.saveResourceService.save(widget, options);
-    if (this.shell.currentWidget !== widget || isDirty(widget)) throw Error('The original editor still has unconfirmed changes.');
+    if (this.shell.currentWidget !== widget || widget?.isDisposed ||
+        editor && (widget.editor !== editor || editor.document !== document) || isDirty(widget))
+      throw Error('The original editor still has unconfirmed changes.');
     return saved;
   };
 }

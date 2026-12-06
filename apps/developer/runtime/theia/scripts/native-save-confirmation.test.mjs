@@ -463,6 +463,13 @@ async function fixture(t,save,{mac=false,isDirty=widget=>!!widget?.dirty}={}){
  const commands=new CommandRegistry({getContributions:()=>[]});commands.registerCommand({id:'core.save'},{execute:()=>instance.save({formatType:1})});
  const messages=[],target=mac?{webkit:{messageHandlers:{ynxLocalWorkbench:{postMessage:value=>messages.push(value)}}}}:{chrome:{webview:{}}},native=new NativeWorkbenchCommands(commands,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();t.after(()=>native.onStop());return{target,widget,Framework,instance,messages};
 }
+for(const change of ['document','editor','disposed'])test(`ordinary save cannot confirm after the original ${change} changes`,async t=>{
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),original={dirty:true},replacement={dirty:false};
+ const f=await fixture(t,async widget=>{entered();await gate;original.dirty=false;return{scheme:'file'};},{isDirty:widget=>!!widget?.editor?.document?.dirty});
+ f.widget.editor={document:original};const pending=f.target.__ynxWindowsWorkbenchCommand('core.save',request);await waiting;
+ if(change==='document')f.widget.editor.document=replacement;else if(change==='editor')f.widget.editor={document:replacement};else f.widget.isDisposed=true;release();
+ const result=await pending;assert.equal(result.accepted,false);assert.equal(replacement.dirty,false);
+});
 test('native save waits for the original file write before confirming',async t=>{
  const directory=await realpath(await mkdtemp(join(tmpdir(),'ynx-save-confirm-')));t.after(()=>rm(directory,{recursive:true,force:true}));const file=join(directory,'existing.txt');await writeFile(file,'before');let release;const gate=new Promise(ok=>release=ok);
  const f=await fixture(t,async widget=>{await gate;await writeFile(file,'after');widget.dirty=false;return{scheme:'file'};});let settled=false;const saving=f.target.__ynxWindowsWorkbenchCommand('core.save',request).then(result=>(settled=true,result));
