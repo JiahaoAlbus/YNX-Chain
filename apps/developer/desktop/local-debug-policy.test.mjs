@@ -55,10 +55,20 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
    terminalLifecycle=new owned.exports.PythonTerminalLifecycle({getContext:async()=>({mode:'local',workspace:root,projectId:'original'})},terminals,{},sessions);
    terminalCapability=await terminalLifecycle.prepare('original');
   }
-  const launch=request('launch',configuration);
+  let launch, pickNotifications;
+  if (!sandbox) {
+   // Exercise the actual Theia picker methods and YNX acknowledgement adapter
+   // against this debugpy process. Only the command transport is controlled.
+   const runtimeRequire=createRequire(new URL('../runtime/theia/package.json',import.meta.url)),selection=runtimeRequire.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),pickerSource=await readFile(selection,'utf8');
+   const pickStart=pickerSource.indexOf('    async getPicks(filter, token) {'),pickEnd=pickerSource.indexOf('\n    /**',pickStart),runStart=pickerSource.indexOf('    runConfiguration(configurationOptions) {'),runEnd=pickerSource.indexOf('\n    /**',runStart);
+   const prototype=vm.runInNewContext(`(class { ${pickerSource.slice(pickStart,pickEnd)} ${pickerSource.slice(runStart,runEnd)} }).prototype`,{quick_input_service_1:{filterItems:items=>items},debug_commands_1:{DebugCommands:{START:{id:'workbench.action.debug.start'}}}}),selected={name:'isolated',configuration},notifications=[];
+   createRequire(import.meta.url)('../runtime/ynx-workbench/lib/debug-selection.js').installDebugPickReporting(prototype,message=>notifications.push(message));
+   const provider=Object.assign(Object.create(prototype),{debugConfigurationManager:{all:[selected],provideDynamicDebugConfigurations:async()=>({})},resolveRootFolderName:()=>'',commandRegistry:{executeCommand(id){assert.equal(id,'workbench.action.debug.start');assert.equal(provider.debugConfigurationManager.current,selected);return request('launch',configuration);}}});
+   const picks=await provider.getPicks('',{});assert.equal(picks.length,1);launch=picks[0].execute();pickNotifications=notifications;
+  } else launch=request('launch',configuration);
   await wait(message=>message.type==='event'&&message.event==='initialized');
   const breakpoint=await request('setBreakpoints',{source:{path:program},breakpoints:[{line:2}]});assert.equal(breakpoint.body.breakpoints[0].verified,true);
-  await request('configurationDone');await launch;const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
+  await request('configurationDone');await launch;if(pickNotifications)assert.deepEqual(pickNotifications,[]);const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
   const stack=await request('stackTrace',{threadId:stopped.body.threadId});assert.equal(stack.body.stackFrames[0].source.path,program);
   const value=await request('evaluate',{expression:'value',frameId:stack.body.stackFrames[0].id,context:'watch'});assert.equal(value.body.result,'40');
   const scopes=await request('scopes',{frameId:stack.body.stackFrames[0].id});let reference;
