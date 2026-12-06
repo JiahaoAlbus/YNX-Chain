@@ -5,6 +5,7 @@ import { readFile, mkdtemp, writeFile, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/core/lib/common/command');
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
@@ -33,6 +34,29 @@ test('debug start retains dirty editors removed or added during the original sav
 test('debug save failure is not repeated or treated as success',async()=>{
  const widget={dirty:true};let calls=0;const f=await debugFixture([widget],()=>true,async()=>{calls++;throw Error('original save failed');});
  assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(calls,1);assert.equal(f.notices.length,1);
+});
+async function prelaunchFixture(widget,t) {
+ const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c),e=source.indexOf('    async runTask(workspaceFolderUri, taskName, checkErrors) {'),f=source.indexOf('    async doPostTaskAction(',e);
+ assert.ok(a>=0&&b>a&&c>b&&d>c&&e>d&&f>e);
+ const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)} ${source.slice(e,f)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}},task_service_1:{TaskEndedTypes:{TaskExited:1,BackgroundTaskEnded:2}}});
+ const adapter=require('../../ynx-workbench/lib/native-save-confirmation');adapter.installDebugSaveAll(Manager.prototype,w=>!!w.dirty);adapter.installDebugTaskGuard?.(Manager.prototype,w=>!!w.dirty);
+ const manager=new Manager(),notices=[];let child,started,launches=0;const taskStarted=new Promise(resolve=>started=resolve);
+ t.after(()=>{if(child && child.exitCode===null && child.signalCode===null)child.kill();});
+ const taskService={startUserAction:()=>1,runWorkspaceTask:async()=>{child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.once("data",()=>process.exit(0))'],{stdio:['pipe','ignore','pipe']});started();return{taskId:1};},getExitCode:()=>new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);}),isBackgroundTaskEnded:()=>new Promise(()=>{})};
+ Object.assign(manager,{shell:{get widgets(){return[widget];},canSaveAll:()=>false},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
+ return {manager,taskStarted,finish:()=>child.stdin.end('done'),notices,launches:()=>launches};
+}
+test('a new unsaved edit during the original prelaunch process stops debug startup',{timeout:5000},async t=>{
+ const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;widget.dirty=true;f.finish();assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);
+});
+test('a completed prelaunch process starts debug when editor state remains unchanged',{timeout:5000},async t=>{
+ const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);
+});
+test('an explicitly suppressed save retains its existing dirty state through prelaunch',{timeout:5000},async t=>{
+ const widget={dirty:true},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build',suppressSaveBeforeStart:true}});
+ await f.taskStarted;f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);
 });
 async function frameworkClass(){
  const source=await readFile(require.resolve('@theia/core/lib/browser/common-frontend-contribution'),'utf8');
@@ -76,7 +100,7 @@ test('the pinned save service, native command and file write share one completio
 });
 test('owned frontend and prebuild include the save confirmation adapter',async()=>{
  const frontend=await readFile(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),adapter=await readFile(new URL('../../ynx-workbench/lib/native-save-confirmation.js',import.meta.url),'utf8'),pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
- assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(adapter,/installDebugSaveAll\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
+ assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(adapter,/installDebugSaveAll\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(adapter,/installDebugTaskGuard\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
 });
 async function allFixture(t,widgets,save){
  const source=await readFile(require.resolve('@theia/core/lib/browser/shell/application-shell'),'utf8'),start=source.indexOf('    async saveAll(options) {'),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);
