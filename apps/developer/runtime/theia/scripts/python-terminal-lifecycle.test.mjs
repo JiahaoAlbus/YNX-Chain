@@ -700,6 +700,25 @@ test('Python terminal creation admission precedes its single create and bind cal
  }finally{f.dispose();}
 });
 
+test('cancel after plugin creation retains the original late widget until its start settles',async()=>{
+ const owner=fixture();let cap,widget;
+ const f=await asyncPythonAdapterFixture({idPromise:new Promise(()=>{}),command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation)return owner.lifecycle.beginCreation(...args);
+  if(id===COMMANDS.abandon)return owner.lifecycle.abandon(...args);
+ }});
+ try{
+  const run=await f.open();run.request();await flushPythonCallbacks();
+  assert.equal(f.calls.filter(call=>call.id==='createTerminal').length,1);run.cancel();await flushPythonCallbacks();
+  assert.equal(owner.lifecycle.entries.get(cap)?.phase,'creation-unknown');
+  widget=owner.create(cap,true,false);assert.equal(widget.isDisposed,false);
+  widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+  await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,true);assert.equal(widget.killCalls,1);assert.equal(owner.lifecycle.entries.has(cap),false);
+  assert.equal(f.calls.some(call=>call.id==='showTerminal'),false);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();f.dispose();try{owner.lifecycle.onStop();}catch{}}
+});
+
 test('Python cancellation during terminal identity resolution cannot bind or show its old widget',async()=>{
  let reply;const identity=new Promise(resolve=>reply=resolve),cap='22222222-2222-4222-8222-222222222222';
  const f=await asyncPythonAdapterFixture({idPromise:identity,command:id=>id===COMMANDS.prepare?Promise.resolve(cap):undefined});
@@ -762,6 +781,7 @@ test('actual Python widget recovers a lost finish reply through the lifecycle st
  const owner=fixture(),lost=Error('finish reply lost');let cap,widget;
  const f=await asyncPythonAdapterFixture({openImmediately:true,idPromise:Promise.resolve('plugin-terminal-1'),onPty(){widget=owner.create(cap);},command(id,args){
   if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation)return owner.lifecycle.beginCreation(...args);
   if(id===COMMANDS.bind)return owner.lifecycle.bind(...args);
   if(id===COMMANDS.activate)return owner.lifecycle.activate(...args);
   if(id===COMMANDS.finish){owner.lifecycle.finish(...args);return Promise.reject(lost);}
