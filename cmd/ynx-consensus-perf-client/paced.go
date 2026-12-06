@@ -93,6 +93,14 @@ func runPacedWorkersDispatch(ctx context.Context, o options, started time.Time, 
 						continue
 					}
 				}
+				// If the deadline has elapsed but notification is still pending,
+				// keep queued work unsubmitted. An already-notified cancellation
+				// still reaches submit, which records its original context error.
+				// Preemption after this check can still race the callback.
+				if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) && ctx.Err() == nil {
+					pendingSubmit.Add(-1)
+					continue
+				}
 				pendingSubmit.Add(-1)
 				start, ok := submit(index)
 				if !start.IsZero() {
