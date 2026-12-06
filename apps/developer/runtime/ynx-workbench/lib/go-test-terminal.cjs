@@ -27,6 +27,7 @@ function installTerminal(prototype) {
       return result;
     };
     const reportIncomplete=()=>{if(session.degraded&&!session.warned){session.warned=true;enqueue.call(ring,'\r\n[YNX] Go test diagnostics incomplete. Check the original task terminal output.\r\n');}};
+    session.reportIncomplete=reportIncomplete;
     ring.enq=function(data,...rest){
       if(typeof data==='string' && /^\x1b\]133;[^\x07]*\x07$/.test(data))return enqueue.call(this,data,...rest);
       if(raw || typeof data!=='string'){session.degraded=true;const result=enqueue.call(this,data,...rest);reportIncomplete();return result;}
@@ -97,11 +98,13 @@ function installServer(prototype, URI) {
     task.onExit(session.complete);
     session.flush=()=>{
       if(!session.same()||session.latest.get(key)!==session.generation){session.pending.length=0;return;}
+      const incomplete=()=>{session.degraded=true;session.reportIncomplete?.();};
       while(session.pending.length && (!session.closed || !!session.exitEvidence) && !session.cancelled && server.taskManager?.get(task.id)===task) {
-        const item=session.pending.shift();if(typeof item.file!=='string'||!path.isAbsolute(item.file))continue;
+        const item=session.pending.shift();if(typeof item.file!=='string'||!path.isAbsolute(item.file)){incomplete();continue;}
         const file=path.resolve(item.file);
-        let actual;try{actual=fs.realpathSync(file);if(!fs.statSync(actual).isFile())continue;}catch{continue;}
-        const within=path.relative(session.realRoot,actual);if(!within||within==='..'||within.startsWith('..'+path.sep)||path.isAbsolute(within)||!session.same())continue;
+        let actual;try{actual=fs.realpathSync(file);if(!fs.statSync(actual).isFile()){incomplete();continue;}}catch{incomplete();continue;}
+        const within=path.relative(session.realRoot,actual);if(!session.same()){session.pending.length=0;return;}
+        if(!within||within==='..'||within.startsWith('..'+path.sep)||path.isAbsolute(within)){incomplete();continue;}
         const problem={resource:URI.fromFilePath(file),description:{owner:session.owner,applyTo:0},marker:{severity:1,source:'Go test',message:`${item.test}: ${item.message}`,range:{start:{line:item.line-1,character:0},end:{line:item.line-1,character:2147483647}}}};
         session.generation.didPublish=true;server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[problem]});if(done)remember();
       }

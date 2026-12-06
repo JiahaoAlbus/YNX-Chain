@@ -325,7 +325,12 @@ test('real native watcher labels changed Go test results and a passing retest cl
 test('a symlinked test file outside the original project does not create an external marker', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t),outside=await fs.mkdtemp(path.join(os.tmpdir(),'ynx-go-outside-'));t.after(()=>fs.rm(outside,{recursive:true,force:true}));
  await fs.writeFile(path.join(outside,'external_test.go'),`package sample\nimport "testing"\nfunc TestExternal(t *testing.T){t.Error("outside project")}\n`);await fs.rm(path.join(f.root,'sample_test.go'));await fs.symlink(path.join(outside,'external_test.go'),path.join(f.root,'external_test.go'));
- const info=await f.server.run(f.config(),'outside'),exit=await f.wait(info.taskId);assert.equal(exit.code,1);assert.match(f.texts.get(info.terminalId)||'',/outside project/);assert.equal(f.markers.length,0);
+ const info=await f.server.run(f.config(),'outside'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';assert.equal(exit.code,1);assert.match(text,/outside project/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.markers.length,0);
+});
+test('a vanished test source reports incomplete diagnostics without inventing a marker',{timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("os"; "testing")\nfunc TestMissing(t *testing.T){if err:=os.Remove("sample_test.go");err!=nil{t.Fatal(err)};t.Error("original failing assertion")}\n`);
+ const info=await f.server.run(f.config(),'missing-source'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.equal(exit.code,1);assert.match(text,/original failing assertion/);assert.match(text,/Go test diagnostics incomplete/);assert.equal(f.markers.length,0);
 });
 test('a helper and project file with the same basename never point at the wrong source', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.mkdir(path.join(f.root,'helper'));
