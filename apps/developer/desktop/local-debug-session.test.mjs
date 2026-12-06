@@ -226,7 +226,7 @@ function actualApi(f) {
   let terminalService;
   const widgets=new Map(),created=new Emitter(),watcher=new TerminalWatcher();let terminalId=0;
   const lifecycle=new PythonTerminalLifecycle({getContext:async()=>({mode:'local',workspace:f.project})},
-    {onDidCreateTerminal:created.event,getById:id=>widgets.get(id)},watcher,{getSession:id=>native.sessions.get(id)});
+    {onDidCreateTerminal:created.event,getById:id=>widgets.get(id),get all(){return [...widgets.values()];}},watcher,{getSession:id=>native.sessions.get(id)});
   const commands=new CommandRegistry({getContributions:()=>[]});lifecycle.registerCommands(commands);lifecycle.initialize();
   const main=Object.create(terminalMain);main.toIconClass=()=>undefined;main.getTerminalLocation=()=>undefined;
   main.terminals={newTerminal:async options=>{
