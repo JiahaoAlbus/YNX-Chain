@@ -1,0 +1,18 @@
+name: seller-settlement-scope
+on:
+  push:
+    branches: [main, "codex/shop-*"]
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+  pull_request:
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+  workflow_dispatch:
+jobs:
+  store-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/seller-console/test/settlement-scope.test.mjs apps/seller-console/test/ui.test.mjs apps/seller-console/test/request-context.test.mjs
