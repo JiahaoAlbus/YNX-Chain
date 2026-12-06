@@ -94,6 +94,13 @@ test('failure acquiring a second actual context service resumes the first and re
   } finally { key._service = oldService; emitter.pause = pause; }
   deferSnippetNotifications(a.controller)();
 });
+test('a snippet context that pauses before throwing is restored to its original nesting depth', t => {
+  const f=integrationFixture();t.after(()=>f.dispose());const emitter=f.context._onDidChangeContext,original=emitter.pause,failure=Error('pause failed after taking effect');
+  original.call(emitter);emitter.pause=function(){original.call(this);throw failure;};
+  try{assert.throws(()=>deferSnippetNotifications(f.controller),error=>error===failure);assert.equal(emitter._isPaused,1);assert.equal(Object.hasOwn(f.controller._inSnippetObservable,'set'),false);}
+  finally{emitter.pause=original;emitter.resume();}
+  assert.equal(emitter._isPaused,0);deferSnippetNotifications(f.controller)();
+});
 test('failed snippet fence acquisition resumes every prior context and preserves both errors', t => {
   const a=integrationFixture(),b=integrationFixture(),c=integrationFixture();t.after(()=>{a.dispose();b.dispose();c.dispose();});
   const next=a.controller._hasNextTabstop,prev=a.controller._hasPrevTabstop,oldNext=next._service,oldPrev=prev._service;next._service=b.context;prev._service=c.context;

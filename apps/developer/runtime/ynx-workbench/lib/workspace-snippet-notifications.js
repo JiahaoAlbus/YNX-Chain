@@ -30,7 +30,17 @@ function deferSnippetNotifications(controller, warn = () => {}) {
       pending = { value };
     } });
     installed = true;
-    for (const emitter of emitters) { emitter.pause(); paused.push(emitter); }
+    for (const emitter of emitters) {
+      const depth = emitter._isPaused;
+      try { emitter.pause(); }
+      catch (error) {
+        // A pause may have taken effect before it threw. Only undo our own
+        // single observed increment; never release a pre-existing pause.
+        if (emitter._isPaused === depth + 1) paused.push(emitter);
+        throw error;
+      }
+      paused.push(emitter);
+    }
   } catch (error) {
     const cleanupFailures = [];
     let restored = !installed;
