@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import {mnemonicCopy} from "../i18n/mnemonicCopy";
+import {SUPPORTED_LOCALES} from "../i18n/i18n";
 
 const source=readFileSync(new URL("./MnemonicAccountModal.tsx",import.meta.url),"utf8");
 const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -21,7 +23,7 @@ function fixture(mode:"backup"|"import"="backup",locale="en"){
   const modules:Record<string,unknown>={react,"react/jsx-runtime":{jsx,jsxs:jsx,Fragment:"Fragment"},
     "react-native":{AppState:app,Modal:"Modal",Pressable:"Pressable",ScrollView:"ScrollView",Text:"Text",TextInput:"TextInput",View:"View",StyleSheet:{create:(v:unknown)=>v}},
     "expo-screen-capture":{preventScreenCaptureAsync:()=>capture.promise,allowScreenCaptureAsync:(key:string)=>{allowed.push(key);return Promise.resolve()}},
-    "../i18n/setupCopy":{setupCopy:(_locale:string,key:string)=>key},"../security/operationLifecycle":{RECOVERY_DISPLAY_MS:60000},
+    "../i18n/mnemonicCopy":{mnemonicCopy},"../security/operationLifecycle":{RECOVERY_DISPLAY_MS:60000},
     "../security/mnemonicAccount":{importMobileMnemonic:({phrase}:{phrase:string},guard:()=>void)=>{guard();if(phrase!=="public fixture")throw Error("invalid");return{phrase}}}};
   const mod:{exports:any}={exports:{}};
   new Function("require","module","exports","setTimeout","clearTimeout",code)((id:string)=>{if(!Object.hasOwn(modules,id))throw Error("Unexpected module");return modules[id]},mod,mod.exports,(fn:()=>void)=>(timers.push(fn),fn),()=>{});
@@ -66,4 +68,13 @@ test("Traditional Chinese recovery view preserves the safety and passphrase warn
   assert.ok(b.includes("儲存前先備份"));assert.ok(b.includes("切勿提供給客服、AI 或網站"));assert.ok(b.includes("60 秒"));
   const imported=fixture("import","zh-Hant");imported.render();imported.capture.resolve();await Promise.resolve();const i=JSON.stringify(imported.render());
   assert.ok(i.includes("匯入復原詞組"));assert.ok(i.includes("不支援附加密碼"));assert.ok(i.includes("復原詞組"));
+});
+test("every supported locale supplies every recovery label and safety warning",()=>{
+  const keys=Object.keys(mnemonicCopy("en")).sort();
+  for(const locale of SUPPORTED_LOCALES){
+    const copy=mnemonicCopy(locale);
+    assert.deepEqual(Object.keys(copy).sort(),keys,locale);
+    for(const value of Object.values(copy))assert.ok(typeof value==="string"&&value.trim().length>0,locale);
+    if(locale!=="en")assert.notEqual(copy.importBody,mnemonicCopy("en").importBody,locale);
+  }
 });

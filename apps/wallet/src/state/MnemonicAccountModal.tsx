@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {AppState,Modal,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from "react-native";
 import {allowScreenCaptureAsync,preventScreenCaptureAsync} from "expo-screen-capture";
-import {setupCopy} from "../i18n/setupCopy";
+import {mnemonicCopy} from "../i18n/mnemonicCopy";
 import type {WalletLocale} from "../i18n/i18n";
 import {RECOVERY_DISPLAY_MS} from "../security/operationLifecycle";
 import {importMobileMnemonic,type MnemonicAccountMaterial} from "../security/mnemonicAccount";
@@ -23,7 +23,7 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
   if(owner.current!==session){owner.current.alive=false;owner.current=session}
   const [ready,setReady]=useState(false),[input,setInput]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
   const [active,setActive]=useState(AppState.currentState==="active");
-  const copy=(en:string,hans:string,hant:string)=>locale==="zh-Hant"?hant:locale==="zh-Hans"?hans:en;
+  const copy=mnemonicCopy(locale);
   const current=()=>{
     if(owner.current!==session||!session.alive||!session.protected||!visible||AppState.currentState!=="active")throw Error("Recovery view expired");
     assertCurrent();
@@ -43,7 +43,7 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
     void preventScreenCaptureAsync(session.key).then(()=>{
       if(owner.current===session&&session.alive){session.protected=true;setReady(true)}
       else void allowScreenCaptureAsync(session.key).catch(()=>{});
-    }).catch(()=>{if(owner.current===session&&session.alive)setError(copy("Screen protection is unavailable. Close this view and try again.","屏幕保护不可用。请关闭此页面后重试。","螢幕保護無法使用。請關閉此頁面後再試。"))});
+    }).catch(()=>{if(owner.current===session&&session.alive)setError(copy.protectionError)});
     return()=>{session.alive=false;session.protected=false;clearTimeout(timer);subscription.remove();void allowScreenCaptureAsync(session.key).catch(()=>{})};
   },[session,visible]);
   const run=async()=>{
@@ -58,30 +58,30 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
         // The owner closes on a confirmed save. A callback can also return
         // after handling a failure, so its return alone is not proof of saving.
         await onConfirmBackup(material,current);current();setInput("");
-        setError(copy("If Wallet did not finish saving, close this view to check its status.","如果 Wallet 尚未完成保存，请关闭此页面查看状态。","如果 Wallet 尚未完成儲存，請關閉此頁面查看狀態。"));
+        setError(copy.unresolved);
       }else{await onImport(material,current);current();dismiss()}
     }catch{
-      if(owner.current===session&&session.alive)setError(copy("The phrase could not be verified or saved. Check it and try again.","无法核对或保存恢复短语。请检查后重试。","無法驗證或儲存復原詞組。請檢查後再試。"));
+      if(owner.current===session&&session.alive)setError(copy.invalid);
     }finally{if(owner.current===session&&session.alive){session.busy=false;setBusy(false)}}
   };
   const protectedView=visible&&ready&&active&&session.protected&&session.alive;
   return <Modal visible={visible} transparent animationType="slide" onRequestClose={dismiss}>
     <View style={styles.overlay}><ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
-      <Text style={styles.title}>{mode==="backup"?(locale==="zh-Hant"?"儲存前先備份":setupCopy(locale,"backupTitle")):copy("Import recovery phrase","导入恢复短语","匯入復原詞組")}</Text>
+      <Text style={styles.title}>{mode==="backup"?copy.backupTitle:copy.importTitle}</Text>
       {protectedView?<>
-        <Text style={styles.body}>{mode==="backup"?(locale==="zh-Hant"?"請將此復原詞組離線抄寫保存，切勿提供給客服、AI 或網站。已停用剪貼簿匯出，YNX 無法找回詞組。此頁面會在 60 秒後或 Wallet 進入背景時關閉。":setupCopy(locale,"backupBody")):copy("Enter your English recovery phrase. Passphrase-protected phrases are not supported.","请输入英文恢复短语。此版本不支持附加密码的短语。","請輸入英文復原詞組。此版本不支援附加密碼的詞組。")}</Text>
+        <Text style={styles.body}>{mode==="backup"?copy.backupBody:copy.importBody}</Text>
         {mode==="backup"&&backup?<Text selectable={false} style={styles.phrase}>{backup.phrase}</Text>:null}
-        <Text style={styles.body}>{mode==="backup"?copy("Re-enter the phrase to confirm your backup.","请重新输入短语以确认备份。","請重新輸入詞組以確認備份。"):copy("Recovery phrase","恢复短语","復原詞組")}</Text>
+        <Text style={styles.body}>{mode==="backup"?copy.confirm:copy.phrase}</Text>
         <TextInput value={input} onChangeText={value=>{if(owner.current===session&&session.alive&&!session.busy)setInput(value)}}
-          accessibilityLabel={copy("Recovery phrase","恢复短语","復原詞組")} editable={!busy} secureTextEntry contextMenuHidden autoCorrect={false} spellCheck={false}
+          accessibilityLabel={copy.phrase} editable={!busy} secureTextEntry contextMenuHidden autoCorrect={false} spellCheck={false}
           autoCapitalize="none" autoComplete="off" importantForAutofill="no" style={styles.input}/>
         <Pressable accessibilityRole="button" accessibilityState={{disabled:busy||!input}} disabled={busy||!input} onPress={()=>void run()} style={[styles.button,busy&&styles.disabled]}>
-          <Text style={styles.buttonText}>{mode==="backup"?(locale==="zh-Hant"?"確認備份並儲存":setupCopy(locale,"save")):copy("Review account","核对账户","檢查帳戶")}</Text>
+          <Text style={styles.buttonText}>{mode==="backup"?copy.save:copy.review}</Text>
         </Pressable>
       </>:null}
       {error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}
-      {!protectedView&&!error?<Text style={styles.body}>{copy("Protecting this recovery view…","正在保护恢复页面…","正在保護復原頁面…")}</Text>:null}
-      <Pressable accessibilityRole="button" onPress={dismiss} style={styles.button}><Text style={styles.buttonText}>{copy("Close","关闭","關閉")}</Text></Pressable>
+      {!protectedView&&!error?<Text style={styles.body}>{copy.protecting}</Text>:null}
+      <Pressable accessibilityRole="button" onPress={dismiss} style={styles.button}><Text style={styles.buttonText}>{copy.close}</Text></Pressable>
     </ScrollView></View>
   </Modal>;
 }
