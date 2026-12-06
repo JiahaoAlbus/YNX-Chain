@@ -66,6 +66,38 @@ test('watcher binding leaves hosted mode and other OS backends untouched', () =>
   }
 });
 
+test('actual local watcher service waits for the original native subscription', async () => {
+  const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+  const { requireNativeWatcherReadiness } = require('../../ynx-workbench/lib/local-filesystem-watcher');
+  const service = new ParcelFileSystemWatcherService(); let finish;
+  const started = new Promise(resolve => { finish = resolve; });
+  service.createWatcher = () => ({ whenStarted: started, whenDisposed: new Promise(() => {}), removeRef() {} });
+  requireNativeWatcherReadiness(service); let settled = false;
+  const pending = service.watchFileChanges(1, 'file:///isolated-existing-source.py', { ignored: [] }).then(id => { settled = true; return id; });
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  finish(true); assert.equal(await pending, 0); assert.equal(service.watcherHandles.has(0), true);
+});
+
+test('actual local watcher service does not acknowledge a retired subscription', async () => {
+  const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+  const { requireNativeWatcherReadiness } = require('../../ynx-workbench/lib/local-filesystem-watcher');
+  const service = new ParcelFileSystemWatcherService(); let removed = 0;
+  service.createWatcher = () => ({ whenStarted: Promise.resolve(false), whenDisposed: new Promise(() => {}), removeRef() { removed++; } });
+  requireNativeWatcherReadiness(service);
+  await assert.rejects(service.watchFileChanges(1, 'file:///isolated-existing-source.py', { ignored: [] }), /native file watcher did not start/i);
+  assert.equal(removed, 1); assert.equal(service.watcherHandles.size, 0);
+});
+
+test('actual local watcher service preserves startup failure and removes its original handle', async () => {
+  const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+  const { requireNativeWatcherReadiness } = require('../../ynx-workbench/lib/local-filesystem-watcher');
+  const service = new ParcelFileSystemWatcherService(), failure = Error('controlled native startup failure'); let removed = 0;
+  service.createWatcher = () => ({ whenStarted: Promise.reject(failure), whenDisposed: new Promise(() => {}), removeRef() { removed++; } });
+  requireNativeWatcherReadiness(service);
+  await assert.rejects(service.watchFileChanges(1, 'file:///isolated-existing-source.py', { ignored: [] }), error => error === failure);
+  assert.equal(removed, 1); assert.equal(service.watcherHandles.size, 0);
+});
+
 test('actual FileService reports local watch setup failure before debug prelaunch', { timeout: 10000 }, async t => {
   const { installFileWatchGuard, installDebugTaskGuard, bindDebugFileChanges } = require('../../ynx-workbench/lib/native-save-confirmation');
   const { FileSystemWatcherErrorHandler } = require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler');
@@ -145,7 +177,7 @@ test('actual disk provider forwards real native changes', { timeout: 15000, skip
   const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-watch-existing-'))), source = join(root, 'source.py'), marker = join(root, 'ready.txt');
   t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
-  const service = new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } }), disk = new DiskFileSystemProvider(), changes = [];
+  const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } })), disk = new DiskFileSystemProvider(), changes = [];
   disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} };
   disk.init(); const listener = disk.onDidChangeFile(batch => changes.push(...batch));
   const watch = disk.watch(uri(root), { recursive: true, excludes: [] });
