@@ -28,7 +28,7 @@ function installOn(prototype, CancellationTokenSource) {
             if (pending) { pending.markUnknown(); pending.retire(); }
           }
       });
-      cancellationObserver = source.token.onCancellationRequested(() => { for (const pending of pendingRetirement.values()) pending.retire(); disposeObservers(); });
+      cancellationObserver = source.token.onCancellationRequested(() => { for (const pending of pendingRetirement.values()) { pending.markUnknown(); pending.retire(); } disposeObservers(); });
       tasks = controllers.map(controller => {
         if (!this.refreshing.has(source)) return Promise.resolve();
         try {

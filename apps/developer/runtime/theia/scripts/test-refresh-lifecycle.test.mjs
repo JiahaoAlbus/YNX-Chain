@@ -51,14 +51,24 @@ test('synchronous cancellation at the start does not dispatch discovery', () => 
   service.refresh(); assert.equal(service.isRefreshing, false); assert.equal(calls, 0);
 });
 
-test('a cancelled old discovery cannot finish a newer refresh', async () => {
+test('a cancelled old discovery cannot finish a replacement provider refresh', async () => {
   const service = new Service(), pending = [], notices = []; lifecycle.setNotification(() => notices.push('failed'));
   try {
     service.controllers.set('python', { refreshTests() { return new Promise((resolve, reject) => pending.push({ resolve, reject })); } });
-    service.refresh(); service.cancelRefresh(); service.refresh(); pending[0].reject(Error('old request failed')); await tick();
+    service.refresh(); service.cancelRefresh(); service.controllers.set('python', { refreshTests() { return new Promise((resolve, reject) => pending.push({ resolve, reject })); } }); service.refresh(); pending[0].reject(Error('old request failed')); await tick();
     assert.equal(service.isRefreshing, true); assert.deepEqual(notices, []);
     pending[1].resolve(); await tick(); assert.equal(service.isRefreshing, false);
   } finally { lifecycle.setNotification(); }
+});
+test('a cancelled provider request is not repeated until its original reply arrives',async()=>{
+ const service=new Service(),notices=[];let finish,calls=0,otherCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
+ try{
+  service.controllers.set('python',{id:'python',refreshTests(){calls++;return calls===1?new Promise(resolve=>finish=resolve):Promise.resolve();}});
+  service.controllers.set('other',{id:'other',refreshTests(){otherCalls++;return Promise.resolve();}});
+  service.refresh();await tick();service.cancelRefresh();service.refresh();await tick();
+  assert.equal(calls,1);assert.equal(otherCalls,2);assert.equal(service.isRefreshing,false);assert.ok(notices.some(errors=>errors.some(error=>/unconfirmed/i.test(error.message))));
+  finish();await tick();service.refresh();await tick();assert.equal(calls,2);assert.equal(otherCalls,3);
+ }finally{lifecycle.setNotification();}
 });
 test('refresh does not dispatch to a provider removed during earlier provider startup',async()=>{
  const service=new Service(),notices=[],events=[];let removedCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
