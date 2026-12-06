@@ -61,7 +61,7 @@ func locateExample(request locationRequest) locationResult {
 			if found.Status != "" {
 				return locationResult{Status: "ambiguous"}
 			}
-			found = locationResult{Status: "candidate", Path: source.Path, Line: files.Position(function.Name.Pos()).Line}
+			found = locationResult{Status: "candidate", Path: source.Path, Line: files.PositionFor(function.Name.Pos(), false).Line}
 		}
 	}
 	if found.Status == "" {

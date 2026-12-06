@@ -19,6 +19,14 @@ func TestLocateExampleUsesGoSyntaxAndOriginalLine(t *testing.T) {
 	}
 }
 
+func TestLocateExampleIgnoresLineDirectives(t *testing.T) {
+	text := "package sample\n//line imaginary.go:1000\nfunc ExampleValue() {}\n"
+	got := locateExample(locationRequest{Name: "ExampleValue", Files: []sourceSnapshot{{Path: examplePath("sample_test.go"), Text: text}}})
+	if got.Status != "candidate" || got.Path != examplePath("sample_test.go") || got.Line != 3 {
+		t.Fatalf("expected physical source line, got %#v", got)
+	}
+}
+
 func TestLocateExampleRejectsAmbiguousOrUnparseableSnapshots(t *testing.T) {
 	source := "package sample\nfunc ExampleValue() {}\n"
 	first := sourceSnapshot{Path: examplePath("first_test.go"), Text: source}
