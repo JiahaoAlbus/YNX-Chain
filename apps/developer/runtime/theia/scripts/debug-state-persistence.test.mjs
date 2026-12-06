@@ -176,12 +176,32 @@ test('exception breakpoint condition edits reach the actual debug protocol reque
  }finally{dialogs.SingleTextInputDialog=originalDialog;}
  const uri=new URI('file:///project/source.c');manager.toDebugSourceBreakpoint=bp=>({id:bp.id,uri,origin:bp});manager.setBreakpoints(uri,[{id:'source',uri:uri.toString(),enabled:true,raw:{line:1}}]);const source=manager.getBreakpoints(uri)[0];manager.updateBreakpoint(source,{condition:'x == 1'});assert.equal(source.origin.raw.condition,'x == 1');
 });
+test('exception breakpoint requests contain only the active session filters and respect global disable',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager');const manager=new BreakpointManager();
+ const filterA={filter:'cpp_throw',label:'C++ Throw',default:true},filterB={filter:'python_raised',label:'Python Raised',default:true},shared={filter:'shared',label:'Shared',default:true};
+ manager.addExceptionBreakpoints([filterA,shared],'cpp');manager.addExceptionBreakpoints([filterB,shared],'python');let updates;manager.updateSessionData=(_id,_capabilities,value)=>{updates=value;};
+ const text=readFileSync(require.resolve('@theia/debug/lib/browser/debug-session'),'utf8'),start=text.indexOf('    async sendExceptionBreakpoints() {'),end=text.indexOf('    async sendFunctionBreakpoints(',start),proto=vm.runInNewContext(`({${text.slice(start,end).trim()}})`);
+ require('../ynx-workbench/lib/debug-state-persistence').guardExceptionSession?.(proto);
+ const sent=[],session={id:'cpp',breakpoints:manager,capabilities:{supportsExceptionFilterOptions:true},async sendRequest(command,body){sent.push({command,body});return{body:{breakpoints:[{verified:true},{verified:false}]}};}};
+ await proto.sendExceptionBreakpoints.call(session);assert.deepEqual(Array.from(sent[0].body.filterOptions,value=>value.filterId),['cpp_throw','shared']);
+ assert.equal(updates.get(manager.getExceptionBreakpoint(filterA).id).verified,true);assert.equal(updates.get(manager.getExceptionBreakpoint(shared).id).verified,false);assert.equal(updates.has(manager.getExceptionBreakpoint(filterB).id),false);
+ manager.breakpointsEnabled=false;await proto.sendExceptionBreakpoints.call(session);assert.equal(sent[1].body.filterOptions.length,0);
+ session.id='python';session.capabilities.supportsExceptionFilterOptions=false;manager.breakpointsEnabled=true;await proto.sendExceptionBreakpoints.call(session);assert.deepEqual(Array.from(sent[2].body.filters),['shared','python_raised']);
+ const failure=Error('adapter rejected filter');let logged;session.id='cpp';session.logger={error(_message,error){logged=error;}};session.sendRequest=async()=>{throw failure;};await proto.sendExceptionBreakpoints.call(session);
+ assert.equal(logged,failure);assert.equal(updates.get(manager.getExceptionBreakpoint(filterA).id).verified,false);assert.equal(updates.get(manager.getExceptionBreakpoint(shared).id).message,failure.message);assert.equal(updates.has(manager.getExceptionBreakpoint(filterB).id),false);
+});
+test('the production debug-state installation connects session-scoped exception filtering',async()=>{
+ const fixture=new URL('./python-terminal-test-fixture.mjs',import.meta.url).href,pkg=new URL('../package.json',import.meta.url).href;
+ const script=`await import(${JSON.stringify(fixture)});window.location={href:'http://127.0.0.1:43119'};globalThis.UIEvent=class{};const {createRequire,registerHooks}=await import('node:module');registerHooks({load(url,context,next){return url.endsWith('.css')?{format:'module',source:'export {};',shortCircuit:true}:next(url,context);}});const r=createRequire(${JSON.stringify(pkg)});r('reflect-metadata');const {DebugSession}=r('@theia/debug/lib/browser/debug-session');const before=DebugSession.prototype.sendExceptionBreakpoints;r('../ynx-workbench/lib/debug-state-persistence').install();if(DebugSession.prototype.sendExceptionBreakpoints===before)throw Error('Debug session was not connected');`;
+ await promisify(execFile)(process.execPath,['--input-type=module','-e',script],{timeout:15000});
+});
 test('real LLDB honors exception conditions sent by the Theia debug session',{skip:process.platform!=='darwin'||!process.env.YNX_TEST_LLDB_DAP,timeout:60000},async()=>{
  assert.equal(process.env.YNX_TEST_LLDB_DAP,'/Library/Developer/CommandLineTools/usr/bin/lldb-dap','Use the specified Apple Command Line Tools adapter.');
  await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
  class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-lldb-exception-'))),source=join(root,'main.cpp'),binary=join(root,'debug-target'),cleanup=join(root,'owned-process-tree'),traces=[];let completed=false;
- const text=readFileSync(require.resolve('@theia/debug/lib/browser/debug-session'),'utf8'),start=text.indexOf('    async sendExceptionBreakpoints() {'),end=text.indexOf('    async sendFunctionBreakpoints(',start),{sendExceptionBreakpoints}=vm.runInNewContext(`({${text.slice(start,end).trim()}})`);
+ const text=readFileSync(require.resolve('@theia/debug/lib/browser/debug-session'),'utf8'),start=text.indexOf('    async sendExceptionBreakpoints() {'),end=text.indexOf('    async sendFunctionBreakpoints(',start),sessionPrototype=vm.runInNewContext(`({${text.slice(start,end).trim()}})`);
+ require('../ynx-workbench/lib/debug-state-persistence').guardExceptionSession(sessionPrototype);
  try{
   await writeFile(source,'int main(){ try { throw 42; } catch (...) {} return 0; }\n');await promisify(execFile)('/Library/Developer/CommandLineTools/usr/bin/clang++',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk','-g','-O0',source,'-o',binary],{cwd:root,timeout:30000});
   await promisify(execFile)('/Library/Developer/CommandLineTools/usr/bin/clang',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),'-o',cleanup],{cwd:root,timeout:30000});
@@ -198,7 +218,7 @@ test('real LLDB honors exception conditions sent by the Theia debug session',{sk
     const capabilities=await success('initialize',{adapterID:'lldb-dap',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});assert.equal(capabilities.supportsExceptionFilterOptions,true);
     await success('launch',{name:'YNX exception fixture',type:'lldb-dap',request:'launch',program:binary,cwd:root,stopOnEntry:false,console:'internalConsole'});await event(['initialized']);
     const filter=capabilities.exceptionBreakpointFilters.find(value=>value.filter==='cpp_throw');assert.ok(filter?.supportsCondition);const manager=new Manager();manager.addExceptionBreakpoints([filter],'session');const bp=manager.getExceptionBreakpoints()[0];manager.enableBreakpoint(bp,true);manager.updateBreakpoint(bp,{condition});manager.updateSessionData=()=>{};
-    await sendExceptionBreakpoints.call({id:'session',breakpoints:manager,capabilities,sendRequest:request,logger:{error(error){throw error;}}});await success('configurationDone');
+    await sessionPrototype.sendExceptionBreakpoints.call({id:'session',breakpoints:manager,capabilities,sendRequest:request,logger:{error(error){throw error;}}});await success('configurationDone');
     const result=await event(['stopped','exited']);if(condition==='true'){assert.equal(result.event,'stopped');await success('continue',{threadId:result.body.threadId});assert.equal((await event(['exited'])).body.exitCode,0);}else{assert.equal(result.event,'exited');assert.equal(result.body.exitCode,0);}
     await success('disconnect',{terminateDebuggee:true});assert.equal((await closed).code,0);
    }finally{if(child.exitCode===null&&child.signalCode===null&&Number.isSafeInteger(child.pid)){await promisify(execFile)(cleanup,[String(child.pid),'--force-snapshot'],{timeout:8000});await bounded(closed,'cleanup exit');}}

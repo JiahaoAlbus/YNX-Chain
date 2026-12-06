@@ -7,6 +7,31 @@ const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
 const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap(), exceptionEdits = new WeakMap();
+const exceptionSessions = new WeakSet();
+function guardExceptionSession(prototype) {
+  if (exceptionSessions.has(prototype)) return;
+  if (typeof prototype.sendExceptionBreakpoints !== 'function') throw Error('Review the debug exception session contract.');
+  exceptionSessions.add(prototype);
+  prototype.sendExceptionBreakpoints = async function() {
+    // Exception filters are contributed by individual adapters. A concurrent
+    // session must never receive filters contributed only by another adapter.
+    const toSend = this.breakpoints.getExceptionBreakpoints().filter(bp => bp.enabled && bp.isEnabledForSession(this.id));
+    const filters = [], filterOptions = this.capabilities.supportsExceptionFilterOptions ? [] : undefined, updates = new Map();
+    for (const bp of toSend) {
+      if (filterOptions) filterOptions.push({ filterId: bp.origin.raw.filter, condition: bp.origin.condition });
+      else filters.push(bp.origin.raw.filter);
+    }
+    try {
+      const result = await this.sendRequest('setExceptionBreakpoints', { filters, filterOptions });
+      result.body?.breakpoints?.forEach((bp, index) => toSend[index] && updates.set(toSend[index].id, bp));
+    } catch (error) {
+      this.logger.error('Failed to set exception breakpoints:', error);
+      const message = error?.message ? `${error.message}` : 'Failed to set exception breakpoints.';
+      toSend.forEach(bp => updates.set(bp.id, { verified: false, message }));
+    }
+    this.breakpoints.updateSessionData(this.id, this.capabilities, updates);
+  };
+}
 function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
   if (breakpointRestores.has(prototype)) return;
   const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, update = prototype.updateBreakpoint, enable = prototype.enableBreakpoint, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
@@ -259,6 +284,7 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
   }
 }
 function install() {
+  guardExceptionSession(require('@theia/debug/lib/browser/debug-session').DebugSession.prototype);
   const breakpoint = require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype;
   guardBreakpointRestore(breakpoint, require('@theia/core/lib/common/uri').default, require('@theia/debug/lib/browser/view/debug-exception-breakpoint').DebugExceptionBreakpoint); trackLoad(breakpoint);
   const watch = require('@theia/debug/lib/browser/debug-watch-manager').DebugWatchManager.prototype;
@@ -267,4 +293,4 @@ function install() {
   guardConfigurationRestore(configuration, require('@theia/debug/lib/browser/debug-session-options').DebugSessionOptions);
   trackLoad(configuration); trackConfigurationSave(configuration);
 }
-module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, guardWatchRestore, guardBreakpointRestore, persistDebugState, install };
+module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, guardWatchRestore, guardBreakpointRestore, guardExceptionSession, persistDebugState, install };
