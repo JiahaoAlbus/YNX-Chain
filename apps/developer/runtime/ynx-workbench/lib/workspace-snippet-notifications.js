@@ -32,17 +32,29 @@ function deferSnippetNotifications(controller, warn = () => {}) {
     installed = true;
     for (const emitter of emitters) { emitter.pause(); paused.push(emitter); }
   } catch (error) {
-    try { if (installed) restore(); } finally {
-      fencedControllers.delete(controller);
-      for (const emitter of paused.reverse()) emitter.resume();
-    }
+    const cleanupFailures = [];
+    let restored = !installed;
+    if (installed) try { restore(); restored = true; } catch (failure) { cleanupFailures.push(failure); }
+    if (restored) fencedControllers.delete(controller);
+    // One failing notification must not leave the remaining contexts paused.
+    for (const emitter of paused.reverse()) try { emitter.resume(); } catch (failure) { cleanupFailures.push(failure); }
+    if (cleanupFailures.length) throw new AggregateError([error, ...cleanupFailures], 'Snippet notification setup and cleanup failed.', { cause: error });
     throw error;
   }
   return () => {
     if (released) return;
     released = true;
     // Restore first: reentrant observers now perform ordinary independent edits.
-    try { restore(); } finally { fencedControllers.delete(controller); }
+    // If restoration fails, retain the controller fence but still unpause all
+    // other contexts; the caller must see the original failure.
+    try { restore(); }
+    catch (error) {
+      for (const emitter of paused) {
+        try { emitter.resume(); } catch (failure) { report('Workspace edit completed, but a snippet context listener failed: ' + failure.message); }
+      }
+      throw error;
+    }
+    fencedControllers.delete(controller);
     // Set the final scalar before context publication so both consumer APIs
     // agree. Even observer.beginUpdate now runs only after the sealed batch.
     try { if (pending) original.call(observable, pending.value, undefined); }

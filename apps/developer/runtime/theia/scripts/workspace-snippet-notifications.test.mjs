@@ -94,6 +94,26 @@ test('failure acquiring a second actual context service resumes the first and re
   } finally { key._service = oldService; emitter.pause = pause; }
   deferSnippetNotifications(a.controller)();
 });
+test('failed snippet fence acquisition resumes every prior context and preserves both errors', t => {
+  const a=integrationFixture(),b=integrationFixture(),c=integrationFixture();t.after(()=>{a.dispose();b.dispose();c.dispose();});
+  const next=a.controller._hasNextTabstop,prev=a.controller._hasPrevTabstop,oldNext=next._service,oldPrev=prev._service;next._service=b.context;prev._service=c.context;
+  const bEmitter=b.context._onDidChangeContext,cEmitter=c.context._onDidChangeContext,resume=bEmitter.resume,pause=cEmitter.pause;
+  const acquisition=Error('third context pause failed'),cleanup=Error('second context resume failed');
+  bEmitter.resume=function(){resume.call(this);throw cleanup;};cEmitter.pause=()=>{throw acquisition;};
+  try {
+    assert.throws(()=>deferSnippetNotifications(a.controller),error=>error instanceof AggregateError && error.errors.includes(acquisition) && error.errors.includes(cleanup) && error.cause===acquisition);
+    assert.equal(a.context._onDidChangeContext._isPaused,0);assert.equal(bEmitter._isPaused,0);assert.equal(cEmitter._isPaused,0);
+    assert.equal(Object.hasOwn(a.controller._inSnippetObservable,'set'),false);
+  } finally {next._service=oldNext;prev._service=oldPrev;bEmitter.resume=resume;cEmitter.pause=pause;}
+  deferSnippetNotifications(a.controller)();
+});
+test('snippet fence release still resumes contexts if its observable cannot be restored', t => {
+  const f=integrationFixture();t.after(()=>f.dispose());const observable=f.controller._inSnippetObservable,emitter=f.context._onDidChangeContext;
+  const release=deferSnippetNotifications(f.controller);const descriptor=Object.getOwnPropertyDescriptor(observable,'set');
+  Object.defineProperty(observable,'set',{...descriptor,configurable:false});
+  assert.throws(()=>release(),/delete|redefine|configurable/i);assert.equal(emitter._isPaused,0);
+  assert.throws(()=>deferSnippetNotifications(f.controller),/already/i);
+});
 test('actual observer failure and failing warning sink cannot retain context pauses or observable interception', async t => {
   const f = integrationFixture(); t.after(() => f.dispose());
   await applyTextTransaction(f.workspace, f.edits(), f.deps);
