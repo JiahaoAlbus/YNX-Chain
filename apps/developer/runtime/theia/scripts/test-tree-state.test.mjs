@@ -153,6 +153,57 @@ test('actual test service sends each selected controller only its own tests', as
   assert.equal(calls.length, 2); assert.deepEqual(Array.from(calls[0][1]), [a]); assert.deepEqual(Array.from(calls[1][1]), [b]);
 });
 
+test('multiple controllers do not replace each other’s profile picker', async () => {
+  const source = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const start = source.indexOf('let DefaultTestService = class DefaultTestService');
+  const end = source.indexOf('exports.DefaultTestService = DefaultTestService;', start) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.event = () => ({ dispose() {} }); } fire() {} }
+  const context = { exports: {}, common_1: { Emitter } }; vm.runInNewContext(source.slice(start, end), context);
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  selection.installOn(context.exports.DefaultTestService.prototype, () => 'Pick profile');
+  const service = new context.exports.DefaultTestService(), calls = []; let pending, opened = 0;
+  function make(label) {
+    const profile = { run(_name, tests) { calls.push([label, tests]); } }, controller = { testRunProfiles: [profile], tests: [] }, item = { controller, tests: [] };
+    controller.tests.push(item); service.controllers.set(label, controller); return { profile, item };
+  }
+  const a = make('a'), b = make('b');
+  // Monaco shows one quick input: a later show hides the previous one.
+  service.pickProfile = profiles => new Promise(resolve => { if (pending) pending(undefined); opened++; pending = choice => { pending = undefined; resolve(choice); }; });
+  service.runTestsWithProfile([a.item, b.item]);
+  assert.equal(opened, 1); pending(a.profile); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(opened, 2); pending(b.profile); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['a', [a.item]], ['b', [b.item]]]);
+});
+
+test('a queued picker does not open for a removed test provider', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } onControllersChanged() { return { dispose() {} }; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), notices = []; let choose, opened = 0, runs = 0;
+  const make = () => { const profile = { run() { runs++; } }, controller = { tests: [], testRunProfiles: [profile] }, item = { controller }; controller.tests.push(item); service.controllers.push(controller); return { profile, controller, item }; };
+  const a = make(), b = make(); selection.setNotification(() => notices.push('changed'));
+  try {
+    service.pickProfile = () => { opened++; return new Promise(resolve => { choose = resolve; }); };
+    service.runTestsWithProfile([a.item, b.item]); service.controllers = [a.controller]; choose(a.profile);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(runs, 1); assert.equal(opened, 1); assert.deepEqual(notices, ['changed']);
+  } finally { selection.setNotification(); }
+});
+
+test('a failed picker reports the failure and releases the next controller', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } onControllersChanged() { return { dispose() {} }; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const service = new Service(), notices = []; let opened = 0, runs = 0;
+  const make = () => { const profile = { kind: 1, run() { runs++; } }, other = { kind: 1, run() {} }, controller = { tests: [], testRunProfiles: [profile, other] }, item = { controller }; controller.tests.push(item); service.controllers.push(controller); return { profile, controller, item }; };
+  const a = make(), b = make(); selection.setNotification(reason => notices.push(reason));
+  try {
+    service.pickProfile = profiles => ++opened === 1 ? Promise.reject(Error('picker unavailable')) : Promise.resolve(profiles[0]);
+    await Promise.all([service.runTestForController(a.controller, 1, [a.item]), service.runTestForController(b.controller, 1, [b.item])]);
+    assert.equal(opened, 2); assert.equal(runs, 1); assert.deepEqual(notices, ['picker']);
+  } finally { selection.setNotification(); }
+});
+
 test('actual service and tree methods connect discovery, selected run and result updates', async () => {
   const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
   const serviceStart = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
@@ -191,7 +242,7 @@ test('a delayed test profile choice cannot run after its controller or profile i
   const notices = []; selection.setNotification(() => notices.push('changed'));
   selection.installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick profile');
   const service = new serviceContext.exports.DefaultTestService(); let resolveChoice, runs = 0;
-  const profile = { run() { runs++; } }, controller = { id: 'python', testRunProfiles: [profile] }, item = { controller };
+  const profile = { run() { runs++; } }, controller = { id: 'python', testRunProfiles: [profile], tests: [] }, item = { controller }; controller.tests.push(item);
   service.controllers.set(controller.id, controller); service.pickProfile = () => new Promise(resolve => { resolveChoice = resolve; });
   service.runTestsWithProfile([item]); service.controllers.delete(controller.id); resolveChoice(profile); await new Promise(resolve => setImmediate(resolve));
   assert.equal(runs, 0);
@@ -254,13 +305,13 @@ test('cancelling a profile picker stays silent and notification failures do not 
   const selection = require('../../ynx-workbench/lib/test-profile-selection');
   class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
   selection.installOn(Service.prototype, () => 'Pick profile');
-  const service = new Service(), profile = { run() { assert.fail('stale selection dispatched'); } }, controller = { testRunProfiles: [profile] };
+  const service = new Service(), profile = { run() { assert.fail('stale selection dispatched'); } }, controller = { testRunProfiles: [profile], tests: [] }, item = { controller }; controller.tests.push(item);
   let notices = 0; selection.setNotification(() => { notices++; return Promise.reject(Error('notification unavailable')); });
   try {
     service.controllers = [controller]; service.pickProfile = async () => undefined;
-    service.runTestsWithProfile([{ controller }]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 0);
+    service.runTestsWithProfile([item]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 0);
     service.pickProfile = async () => profile; service.controllers = [];
-    service.runTestsWithProfile([{ controller }]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 1);
+    service.runTestsWithProfile([item]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 1);
   } finally { selection.setNotification(); }
 });
 

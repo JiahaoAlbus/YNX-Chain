@@ -1,8 +1,19 @@
 'use strict';
 const installed = Symbol.for('ynx.test-profile-selection');
+const pickers = new WeakMap();
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
-function notifyChanged() { try { Promise.resolve(notify()).catch(() => {}); } catch {} }
+function notifyChanged(reason = 'changed') { try { Promise.resolve(notify(reason)).catch(() => {}); } catch {} }
+function queuePicker(service, open) {
+  const previous = pickers.get(service);
+  let request;
+  if (previous) request = previous.then(open);
+  else { try { request = Promise.resolve(open()); } catch (error) { request = Promise.reject(error); } }
+  const settled = request.then(() => {}, () => {});
+  pickers.set(service, settled);
+  settled.then(() => { if (pickers.get(service) === settled) pickers.delete(service); });
+  return request;
+}
 function currentItems(controller, items) {
   try {
     const collections = new Map(), verified = new Set();
@@ -42,7 +53,12 @@ function installOn(prototype, title) {
           observer = this.onControllersChanged(delta => {
             if ((delta.removed || []).some(removed => removed === controller || removed === controller.id)) retired = true;
           });
-          profile = await this.pickProfile(profiles, title());
+          try {
+            profile = await queuePicker(this, () => {
+              if (retired || !this.getControllers().includes(controller) || !currentItems(controller, items)) { notifyChanged(); return undefined; }
+              return this.pickProfile(profiles, title());
+            });
+          } catch (error) { console.error('Test profile picker failed:', error); notifyChanged('picker'); return; }
         }
       }
       if (!profile) return;
@@ -65,7 +81,11 @@ function installOn(prototype, title) {
       const observer = this.onControllersChanged?.(delta => {
         if ((delta.removed || []).some(removed => removed === controller || removed === controller.id)) retired = true;
       });
-      this.pickProfile(controller.testRunProfiles, title()).then(profile => {
+      const profiles = Array.from(controller.testRunProfiles);
+      queuePicker(this, () => {
+        if (retired || !this.getControllers().includes(controller) || !currentItems(controller, tests)) { notifyChanged(); return undefined; }
+        return this.pickProfile(profiles, title());
+      }).then(profile => {
         if (!profile) return;
         // A picker may remain open while an extension is removed or replaced.
         // Its old profile must not dispatch into a different controller.
@@ -73,7 +93,7 @@ function installOn(prototype, title) {
           notifyChanged(); return;
         }
         profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
-      }).finally(() => observer?.dispose());
+      }, error => { console.error('Test profile picker failed:', error); notifyChanged('picker'); }).finally(() => observer?.dispose());
     }
   };
   Object.defineProperty(prototype, installed, { value: true });
