@@ -72,6 +72,32 @@ test('a provider failing before creating a run informs the user without inventin
   assert.equal(errors.length, 1); assert.match(errors[0].message, /provider startup failed/); assert.match(errors[0].message, /check.*original/i);
   f.controller.dispose();
 });
+test('a changed test selection is not silently dispatched as a partial run', async () => {
+  const f = fixture(); let calls = 0;
+  const profile = f.controller.createRunProfile('Run', 1, () => { calls++; }, true);
+  const paths = f.items.slice(0, 2).map(item => item.path); f.controller.items.delete(f.items[1].id);
+  f.controller.runTestsForUI(profile.profileId, '', paths, [], false); await tick();
+  assert.equal(calls, 0); assert.equal(f.controller.activeRuns.size, 0);
+  const errors = f.notifications.filter(n => n.name === 'windowError'); assert.equal(errors.length, 1); assert.match(errors[0].message, /selection.*changed/i);
+  f.controller.dispose();
+});
+test('a stale exclusion cannot silently broaden a selected test run', async () => {
+  const f = fixture(); let calls = 0;
+  const parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child');
+  f.controller.items.add(parent); parent.children.add(child);
+  const included = [parent.path], excluded = [child.path], profile = f.controller.createRunProfile('Run', 1, () => { calls++; }, true);
+  parent.children.delete(child.id); f.controller.runTestsForUI(profile.profileId, '', included, excluded, false); await tick();
+  assert.equal(calls, 0); assert.equal(f.controller.activeRuns.size, 0);
+  const errors = f.notifications.filter(n => n.name === 'windowError'); assert.equal(errors.length, 1); assert.match(errors[0].message, /selection.*changed/i);
+  f.controller.dispose();
+});
+test('a removed profile reports that the test request was not dispatched', async () => {
+  const f = fixture();
+  f.controller.runTestsForUI('999999', '', [f.items[0].path], [], false); await tick();
+  assert.equal(f.controller.activeRuns.size, 0);
+  const errors = f.notifications.filter(n => n.name === 'windowError'); assert.equal(errors.length, 1); assert.match(errors[0].message, /profile changed/i);
+  f.controller.dispose();
+});
 test('a provider failing after run creation but before any state marks the selected tests errored', async () => {
   const f = fixture(); let run;
   f.run(async request => { run = f.controller.createTestRun(request); throw Error('test tool unavailable'); }); await tick();

@@ -656,8 +656,18 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
   const runForUI = controller.runTestsForUI;
   controller.runTestsForUI = function (...args) {
     if (disposed) return;
+    const report = error => { try { Promise.resolve(reportBeforeRunFailure(error)).catch(() => {}); } catch {} };
     const profile = this.getProfile(args[0]);
-    if (!profile) return runForUI.apply(this, args);
+    if (!profile) { report(Error('The test profile changed before dispatch; refresh the test list. No tests were started')); return; }
+    // Theia otherwise drops unresolved paths and runs a partial selection,
+    // or silently removes a missing exclusion from the original request.
+    try {
+      const included = args[2], excluded = args[3];
+      if (!Array.isArray(included) || !Array.isArray(excluded) ||
+          [...included, ...excluded].some(path => !Array.isArray(path) || !path.length || !this.items.find(path))) {
+        report(Error('The test selection changed before dispatch; refresh the test list. No tests were started')); return;
+      }
+    } catch (error) { report(Error('The test selection could not be verified; no tests were started', { cause: error })); return; }
     const handler = profile.runHandler;
     const wrapped = (request) => {
       const source = new Source();
@@ -691,7 +701,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
         if (result?.then) result.then(settled, error => {
           console.error(error);
           if (!entry.finished && !entry.hadRun) {
-            try { Promise.resolve(reportBeforeRunFailure(error)).catch(() => {}); } catch {}
+            report(error);
           }
           entry.finish(error, true); settled();
         });
