@@ -56,6 +56,8 @@ test('concurrent Go tasks keep separate matcher directories and other tasks rema
  b.service.problemMatcherRegistry=a.service.problemMatcherRegistry;
  const [[first],[second]]=await Promise.all([a.resolve(),b.resolve()]);
  assert.equal(first.filePrefix,join(root,'a'));assert.equal(second.filePrefix,join(root,'b'));assert.notEqual(first,second);
+ assert.notEqual(first.owner,second.owner);const [again]=await a.resolve();assert.equal(again.owner,first.owner);
+ const otherProject=await fixture('/tmp/another-project','a'),[otherOwner]=await otherProject.resolve();assert.notEqual(otherOwner.owner,first.owner);
  const other={...a.task,type:'other-task'},[unrelated]=await a.service.resolveProblemMatchers(other,{problemMatcher:['$ynx-go-compile']});
  assert.equal(unrelated.filePrefix,root);
 });
@@ -65,6 +67,23 @@ test('Theia plugin task conversion retains the Go package cwd for the matcher',a
  const task=new types.Task(definition,{uri:URI.fromFilePath(root)},'Go','YNX Go',new types.ProcessExecution('/bin/go',['build','.'],{cwd:join(root,'pkg')}),['$ynx-go-compile']);
  const dto=converter.fromTask(task);assert.equal(dto.options.cwd,join(root,'pkg'));assert.equal(dto.scope,f.task._scope);assert.deepEqual(dto.problemMatcher,['$ynx-go-compile']);
  const matched=await f.service.resolveProblemMatchers({...dto,_scope:dto.scope},{problemMatcher:dto.problemMatcher});assert.equal(matched[0].filePrefix,join(root,'pkg'));
+});
+test('rebuilding one Go package keeps another package compiler problems',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
+ await import('./python-terminal-test-fixture.mjs');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-owner-')));try{
+  const problems=new (require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager)(),matchers=[];
+  for(const target of ['first','second']){
+   const dir=join(root,target);await mkdir(dir);await writeFile(join(dir,'main.go'),'package main\nfunc main(){ missing() }\n');
+   const f=await fixture(root,target),[matcher]=await f.resolve(),go=join(process.env.YNX_TEST_REAL_GO_ROOT,'bin','go');
+   const result=spawnSync(go,['build','.'],{cwd:dir,encoding:'utf8',env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});assert.equal(result.status,1,result.stderr);
+   const found=result.stderr.split(/\r?\n/).map(line=>new RegExp(contribution.pattern.regexp).exec(line)).find(Boolean);assert.ok(found,result.stderr);
+   const resource=new AbstractLineMatcher(matcher).getResource(found[contribution.pattern.file],matcher);problems.setMarkers(resource,matcher.owner,[{message:found[contribution.pattern.message],severity:1,range:{start:{line:1,character:0},end:{line:1,character:1}}}]);matchers.push(matcher);
+  }
+  const start=source.indexOf('    async removeProblemMarkers(option) {'),end=source.indexOf('    /**',start),{removeProblemMarkers}=vm.runInNewContext(`({${source.slice(start,end).trim()}})`,{uri_1:{default:URI}});
+  await removeProblemMarkers.call({problemManager:problems},{customization:{problemMatcher:[matchers[0]]}});
+  assert.deepEqual(problems.findMarkers().map(marker=>marker.uri),[URI.fromFilePath(join(root,'second','main.go')).toString()]);
+  await removeProblemMarkers.call({problemManager:problems},{customization:{problemMatcher:[matchers[1]]}});assert.equal(problems.findMarkers().length,0);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 test('real Go compiler diagnostics select the nested file when root has the same name',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-go-problem-')));try{

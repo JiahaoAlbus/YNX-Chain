@@ -39,7 +39,11 @@ function install(prototype, URI, FileLocationKind) {
       if (changed || !current() || !Array.isArray(matchers) || !matchers.some(matcher => matcher?.name === 'ynx-go-compile' && matcher.owner === 'ynx-go' && matcher.fileLocation === FileLocationKind.Relative)) return fail();
       // Never mutate the registry's shared matcher: another task may still be
       // using it, and its path can belong to a different project.
-      return matchers.map(matcher => matcher?.name === 'ynx-go-compile' && matcher.owner === 'ynx-go' ? { ...matcher, filePrefix: cwd } : matcher);
+      // Theia clears all markers owned by a matcher before a task starts.
+      // Give each project/package its own stable owner so rebuilding one
+      // package does not erase compiler diagnostics from another.
+      const owner = 'ynx-go:' + JSON.stringify([scope, target]);
+      return matchers.map(matcher => matcher?.name === 'ynx-go-compile' && matcher.owner === 'ynx-go' ? { ...matcher, owner, filePrefix: cwd } : matcher);
     } finally { listener?.dispose(); }
   };
   installed.add(prototype);
