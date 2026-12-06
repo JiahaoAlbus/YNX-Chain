@@ -422,3 +422,29 @@ test('actual Theia deferred process/channel exit drains output and retains owned
  assert.equal(owned.disposed,0);assert.equal(owned.finished,0);owned.writes.shift()();assert.equal(owned.finished,1);assert.equal(owned.disposed,0);assert.equal(owned.value.isAttachedCloseListener,true);owned.value.finalizeAndDispose();assert.equal(owned.writes.length,0);owned.pressClose();assert.equal(owned.disposed,1);
  }
 });
+
+test('the real frontend module binds terminal inspection and lifecycle to one contribution',async()=>{
+ const {Module}=await import('node:module'),{fileURLToPath}=await import('node:url'),{delimiter}=await import('node:path');
+ const oldPath=process.env.NODE_PATH,oldPng=Module._extensions['.png'];
+ process.env.NODE_PATH=[fileURLToPath(new URL('../node_modules',import.meta.url)),oldPath].filter(Boolean).join(delimiter);Module._initPaths();
+ Module._extensions['.png']=module=>{module.exports='test-asset';};
+ const loader=registerHooks({load(url,context,next){return url.endsWith('.css')?{format:'module',source:'export default {};',shortCircuit:true}:next(url,context);}});
+ try{
+  const frontend=r('../../ynx-workbench/lib/frontend-module').default,entries=[];
+  const capture=id=>{const entry={id};entries.push(entry);const chain=new Proxy({}, {get(_target,key){return (...args)=>{if(key==='toDynamicValue')entry.factory=args[0];if(key==='toService')entry.service=args[0];return chain;};}});return chain;};
+  frontend.registry(capture,()=>{},()=>true,capture);
+  const owned=entries.filter(entry=>entry.id?.description==='YNXLocalJsDebugTerminal');assert.equal(owned.length,1);
+  const links=entries.filter(entry=>entry.service===owned[0].id),{CommandContribution}=r('@theia/core/lib/common/command'),{FrontendApplicationContribution}=r('@theia/core/lib/browser');
+  assert.equal(links.length,2);assert.ok(links.some(link=>link.id===CommandContribution));assert.ok(links.some(link=>link.id===FrontendApplicationContribution));
+  const {Container}=r('@theia/core/shared/inversify'),container=new Container(),notices=[];
+  container.bind(owned[0].id).toDynamicValue(owned[0].factory).inSingletonScope();for(const link of links)container.bind(link.id).toService(owned[0].id);
+  const originalGet=container.get.bind(container),{TerminalService}=r('@theia/terminal/lib/browser/base/terminal-service'),{MessageService}=r('@theia/core/lib/common/message-service');
+  container.get=(id,...args)=>id===owned[0].id?originalGet(id,...args):id===TerminalService?{all:[]}:id===MessageService?{async info(message){notices.push(message);}}:{};
+  const commands=container.getAll(CommandContribution)[0],lifecycle=container.getAll(FrontendApplicationContribution)[0];assert.equal(commands,lifecycle);
+  const handlers=new Map();commands.registerCommands({registerCommand(command,handler){handlers.set(command.id,handler);}});
+  await handlers.get('ynx.debug.inspectUnconfirmedJsTerminals').execute();assert.match(notices[0],/does not confirm/i);
+ }finally{
+  loader.deregister();if(oldPng)Module._extensions['.png']=oldPng;else delete Module._extensions['.png'];
+  if(oldPath===undefined)delete process.env.NODE_PATH;else process.env.NODE_PATH=oldPath;Module._initPaths();
+ }
+});
