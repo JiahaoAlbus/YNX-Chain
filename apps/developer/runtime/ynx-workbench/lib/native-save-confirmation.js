@@ -166,6 +166,42 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
     return result;
   };
 }
+function createDebugLaunchObservation(manager, isDirty, getSaveable) {
+  const observers = [], seen = new Set(); let changed = false, observationFailed = false, observationFailure, armed = false;
+  const observe = widget => {
+    const saveable = getSaveable?.(widget);
+    if (!saveable || seen.has(saveable) || typeof saveable.onContentChanged !== 'function') return;
+    seen.add(saveable);
+    const observer = saveable.onContentChanged(() => { changed = true; });
+    if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+    observers.push(observer);
+  };
+  return {
+    arm() {
+      const before = manager.shell?.widgets;
+      if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
+      for (const widget of before) observe(widget);
+      if (typeof manager.shell.onDidAddWidget === 'function') {
+        const observer = manager.shell.onDidAddWidget(widget => { try { observe(widget); if (isDirty(widget)) changed = true; } catch (error) { if (!observationFailed) { observationFailed = true; observationFailure = error; } } });
+        if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
+        observers.push(observer);
+      }
+      const current = manager.shell?.widgets;
+      if (!Array.isArray(current)) throw Error('Editor save state is unavailable.');
+      for (const widget of current) { observe(widget); if (!before.includes(widget) && isDirty(widget)) changed = true; }
+      armed = true;
+    },
+    permitted() {
+      if (!armed || observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
+      const widgets = manager.shell?.widgets;
+      if (!Array.isArray(widgets)) throw Error('Editor save state is unavailable.');
+      if (!changed && !widgets.some(widget => isDirty(widget))) return true;
+      try { Promise.resolve(manager.messageService?.warn('Editor changes appeared after the debug save. Save them before starting debug.')).catch(() => {}); } catch {}
+      return false;
+    },
+    cleanup() { const failures=[]; for(const observer of observers) try{observer.dispose();}catch(error){failures.push(error);} return failures; },
+  };
+}
 function installDebugSaveAll(prototype, isDirty, getSaveable) {
   if (installedDebug.has(prototype)) return;
   if (typeof prototype.saveAll !== 'function' || typeof isDirty !== 'function') throw Error('Review the debug save confirmation contract.');
@@ -232,51 +268,50 @@ function installDebugSaveAll(prototype, isDirty, getSaveable) {
   const start = prototype.startConfiguration;
   if (typeof start === 'function') prototype.startConfiguration = async function(options, ...args) {
     if (options?.configuration?.parentSessionId || options?.configuration?.suppressSaveBeforeStart) return start.call(this, options, ...args);
-    const manager = this, observers = [], seen = new Set(); let changed = false, observationFailed = false, observationFailure, armed = false;
-    const observe = widget => {
-      const saveable = getSaveable?.(widget);
-      if (!saveable || seen.has(saveable) || typeof saveable.onContentChanged !== 'function') return;
-      seen.add(saveable);
-      const observer = saveable.onContentChanged(() => { changed = true; });
-      if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
-      observers.push(observer);
-    };
-    const arm = () => {
-      const before = manager.shell?.widgets;
-      if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
-      for (const widget of before) observe(widget);
-      if (typeof manager.shell.onDidAddWidget === 'function') {
-        const observer = manager.shell.onDidAddWidget(widget => { try { observe(widget); if (isDirty(widget)) changed = true; } catch (error) { if (!observationFailed) { observationFailed = true; observationFailure = error; } } });
-        if (typeof observer?.dispose !== 'function') throw Error('Editor change observation is unavailable.');
-        observers.push(observer);
-      }
-      const current = manager.shell?.widgets;
-      if (!Array.isArray(current)) throw Error('Editor save state is unavailable.');
-      for (const widget of current) { observe(widget); if (!before.includes(widget) && isDirty(widget)) changed = true; }
-      armed = true;
-    };
-    const permitted = () => {
-      if (!armed || observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
-      const widgets = manager.shell?.widgets;
-      if (!Array.isArray(widgets)) throw Error('Editor save state is unavailable.');
-      if (!changed && !widgets.some(widget => isDirty(widget))) return true;
-      try { Promise.resolve(manager.messageService?.warn('Editor changes appeared after the debug save. Save them before starting debug.')).catch(() => {}); } catch {}
-      return false;
-    };
+    const manager = this, observation = createDebugLaunchObservation(this, isDirty, getSaveable);
     // The wrapper is per launch: callbacks and the service itself retain the
     // original manager identity, while only this call's task and dispatch are
     // checked. Concurrent launches do not share observation state.
     const scoped = new Proxy(manager, { get(target, key) {
-      if (key === 'saveAll') return async (...values) => { const saved = await target.saveAll(...values); if (saved === true) arm(); return saved; };
-      if (key === 'runTask') return async (...values) => { if (!permitted()) return false; const result = await target.runTask(...values); if (!result) return result; return permitted() ? result : false; };
-      if (key === 'debug') return { createDebugSession: (...values) => { if (!permitted()) throw Error('Editor changes appeared after the debug save.'); return target.debug.createDebugSession(...values); } };
+      if (key === 'saveAll') return async (...values) => { const saved = await target.saveAll(...values); if (saved === true) observation.arm(); return saved; };
+      if (key === 'runTask') return async (...values) => { if (!observation.permitted()) return false; const result = await target.runTask(...values); if (!result) return result; return observation.permitted() ? result : false; };
+      if (key === 'debug') return { createDebugSession: (...values) => { if (!observation.permitted()) throw Error('Editor changes appeared after the debug save.'); return target.debug.createDebugSession(...values); } };
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
     let result, failure, failed = false;
     try { result = await start.call(scoped, options, ...args); } catch (error) { failed = true; failure = error; }
-    const cleanup = [];
-    for (const observer of observers) try { observer.dispose(); } catch (error) { cleanup.push(error); }
+    const cleanup = observation.cleanup();
     if (cleanup.length) throw new AggregateError(failed ? [failure, ...cleanup] : cleanup, 'Debug launch observation cleanup failed.', failed ? { cause: failure } : undefined);
+    if (failed) throw failure;
+    return result;
+  };
+  const compound = prototype.startCompound;
+  if (typeof compound === 'function') prototype.startCompound = async function(options, ...args) {
+    if (!options?.compound?.preLaunchTask) return compound.call(this, options, ...args);
+    const manager = this, observation = createDebugLaunchObservation(this, isDirty, getSaveable);
+    let requiresSave = false, armed = false;
+    const scoped = new Proxy(manager, { get(target, key) {
+      if (key === 'getCompoundConfigurations') return (...values) => {
+        const configurations = target.getCompoundConfigurations(...values);
+        requiresSave = configurations.some(value => !value?.configuration?.parentSessionId && !value?.configuration?.suppressSaveBeforeStart);
+        return configurations;
+      };
+      if (key === 'runTask') return async (...values) => {
+        if (requiresSave) { if (await target.saveAll() !== true) return false; observation.arm(); armed = true; if (!observation.permitted()) return false; }
+        const result = await target.runTask(...values);
+        if (!result || !armed) return result;
+        return observation.permitted() ? result : false;
+      };
+      if (key === 'startConfiguration') return (...values) => {
+        if (armed && !observation.permitted()) return Promise.resolve(undefined);
+        return target.startConfiguration(...values);
+      };
+      const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    let result, failure, failed = false;
+    try { result = await compound.call(scoped, options, ...args); } catch (error) { failed = true; failure = error; }
+    const cleanup = observation.cleanup();
+    if (cleanup.length) throw new AggregateError(failed ? [failure, ...cleanup] : cleanup, 'Compound debug observation cleanup failed.', failed ? { cause: failure } : undefined);
     if (failed) throw failure;
     return result;
   };

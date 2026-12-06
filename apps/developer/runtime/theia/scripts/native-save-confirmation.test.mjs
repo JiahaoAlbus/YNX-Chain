@@ -138,6 +138,31 @@ async function debugFixture(widgets,canSaveAll,saveAll,getSaveable=widget=>widge
  Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  return {manager,notices,launches:()=>launches,setConfirm:fn=>{confirm=fn;}};
 }
+async function compoundFixture(widget,configurations) {
+ const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startCompound(options) {'),d=source.indexOf('    getCompoundConfigurations(',c);
+ const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}}});
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll(Manager.prototype,w=>!!w.dirty,w=>w.saveable);
+ const manager=new Manager(),events=[],hooks={};
+ Object.assign(manager,{shell:{get widgets(){return[widget];},canSaveAll:()=>widget.dirty,saveAll:async()=>{events.push('save');if(hooks.save)return hooks.save();widget.dirty=false;}},workspaceTrustService:{requestWorkspaceTrust:async()=>true},messageService:{warn:message=>events.push(message),error(){}},logger:{error(){}},getCompoundConfigurations:()=>configurations,runTask:async()=>{events.push(widget.dirty?'task-dirty':'task-clean');if(hooks.task)return hooks.task();return true;},startConfiguration:async()=>{events.push('start');return true;}});
+ return {manager,events,hooks};
+}
+test('compound prelaunch receives saved sources before its task starts',async()=>{
+ const widget={dirty:true},f=await compoundFixture(widget,[{configuration:{type:'python',request:'launch'}}]);
+ assert.equal(await f.manager.startCompound({compound:{preLaunchTask:'build'}}),true);assert.deepEqual(f.events,['save','task-clean','start']);
+});
+test('a failed compound save never dispatches its prelaunch task',async()=>{
+ const widget={dirty:true},f=await compoundFixture(widget,[{configuration:{type:'python',request:'launch'}}]);f.hooks.save=async()=>{};
+ assert.equal(await f.manager.startCompound({compound:{preLaunchTask:'build'}}),undefined);assert.equal(f.events.includes('task-dirty'),false);assert.equal(f.events.includes('start'),false);assert.equal(widget.dirty,true);
+});
+test('compound prelaunch preserves explicitly suppressed saves',async()=>{
+ const widget={dirty:true},f=await compoundFixture(widget,[{configuration:{type:'python',request:'launch',suppressSaveBeforeStart:true}}]);
+ assert.equal(await f.manager.startCompound({compound:{preLaunchTask:'build'}}),true);assert.deepEqual(f.events,['task-dirty','start']);assert.equal(widget.dirty,true);
+});
+test('compound prelaunch cannot launch after an editor changes and is saved during the task',async()=>{
+ const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await compoundFixture(widget,[{configuration:{type:'python',request:'launch'}}]);
+ f.hooks.task=async()=>{for(const notify of listeners)notify();widget.dirty=false;return true;};
+ assert.equal(await f.manager.startCompound({compound:{preLaunchTask:'build'}}),undefined);assert.equal(f.events.includes('start'),false);assert.equal(listeners.size,0);
+});
 test('an edit saved while confirming a duplicate debug session prevents startup',async()=>{
  const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));
  f.manager.sessions=[{options:{}}];f.setConfirm(async()=>{for(const notify of listeners)notify();widget.dirty=false;return true;});
