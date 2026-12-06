@@ -214,6 +214,17 @@ test('multiline search locates each match on its actual source line',{timeout:10
   assert.deepEqual(results.flatMap(result=>result.matches).map(({line,character,__ynxOriginalMatch})=>({line,character,match:__ynxOriginalMatch})),[{line:1,character:1,match:'foo\nbar'},{line:2,character:9,match:'baz'}]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('long search result highlights the match and following text using its preview column',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-preview-'));try{
+  await writeFile(join(dir,'sample.txt'),'a'.repeat(360)+' needle AFTER\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const server=new RipgrepSearchInWorkspaceServer({debug(){},error(){}},({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),onClose:fn=>child.on('close',(code,signal)=>fn({code,signal})),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const backend=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(backend,FileUri);Object.setPrototypeOf(server,backend);const results=[];let finish;const done=new Promise(resolve=>finish=resolve);server.setClient({onResult(_id,result){results.push(result);},onDone(_id,error){finish(error);}});await server.search('needle',[URI.fromFilePath(dir).toString()],{});assert.equal(await done,undefined);
+  const start=source.indexOf('    renderResultLineNode(node) {'),end=source.indexOf('    /**\n     * Get the editor widget',start),methods=source.slice(start,end).trim();const tree=vm.runInNewContext(`(class {search(){} ${methods}})`,{jsx_runtime_1:require('react/jsx-runtime'),React:require('react')}).prototype;install(tree,CancellationTokenSource);
+  const node={...results[0].matches[0],selected:false},widget=Object.assign(Object.create(tree),{_replaceTerm:'',isReplacing:false,searchInWorkspacePreferences:{'search.lineNumbers':true}}),rendered=widget.renderResultLineNode(node),spans=[];
+  const visit=value=>{if(!value||typeof value!=='object')return;if(value.type==='span')spans.push(value.props);const children=value.props?.children;for(const child of Array.isArray(children)?children:[children])visit(child);};visit(rendered);
+  assert.equal(spans.find(span=>span.className==='match')?.children,'needle');assert.ok(spans.some(span=>typeof span.children==='string'&&span.children.includes('AFTER')));assert.equal(node.character,362);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('a real invalid regular expression reports search failure instead of no matches',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-invalid-regex-'));try{
   await writeFile(join(dir,'sample.txt'),'searchable text\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');

@@ -51,6 +51,15 @@ function install(prototype, CancellationTokenSource) {
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  const renderResultLine = prototype.renderResultLineNode;
+  if (typeof renderResultLine === 'function') prototype.renderResultLineNode = function(node) {
+    const preview = node?.lineText;
+    // The result retains its absolute editor column for navigation. Only the
+    // truncated preview uses its own relative column when rendering text.
+    if (preview && typeof preview === 'object' && Number.isSafeInteger(preview.character) && preview.character > 0)
+      return renderResultLine.call(this, { ...node, character: preview.character });
+    return renderResultLine.call(this, node);
+  };
   const searchActiveEditor = prototype.searchActiveEditor;
   if (typeof searchActiveEditor === 'function') prototype.searchActiveEditor = function(editor, term, options) {
     // The upstream incremental refresh replaces one file without accounting
