@@ -161,6 +161,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     },
     async writeFile(uri, content, options) {
       const r = relative(uri); if (r === null) return disk.writeFile(uri, content, options);
+      if (disposed) throw Error('The original project provider is closed.');
       if (options?.overwrite === false) throw Error('The original project file already exists.');
       const key = authorityKey(r), expected = versions.get(key); if (!expected || [...saving.keys()].some(name => name.toLowerCase() === key.toLowerCase())) throw Error('The original project file must be read before saving.');
       versions.delete(key); // A lost acknowledgement must never trigger an automatic replay.
@@ -174,13 +175,13 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
         const bytes = Buffer.from(content), digest = createHash('sha256').update(bytes).digest('hex');
         const result = await channel.save(r, expected, bytes);
         if (!result || result.sha256 !== digest) throw Error('The original project save is unresolved.');
-        if (generation(key) === saveGeneration) versions.set(key, result.sha256);
+        if (!disposed && generation(key) === saveGeneration) versions.set(key, result.sha256);
         success = true;
       } catch (error) { failure = error; throw error; }
       finally { generations.set(key, generation(key) + 1); saving.delete(key); finish({ success, error: failure }); }
       // The isolated backend cannot receive the host disk watch event. Publish
       // the confirmed write once; an unknown receipt must never emit success.
-      emit(listeners, [{ resource: uri, type: 0 }]);
+      if (!disposed) emit(listeners, [{ resource: uri, type: 0 }]);
     },
     async access(uri, mode) { const r = relative(uri); if (r === null) return disk.access(uri, mode); await projectRead(() => channel.stat(r)); },
     async delete(uri, options) { if (relative(uri) !== null) throw Error('Project deletion is unavailable through this channel.'); return disk.delete(uri, options); },

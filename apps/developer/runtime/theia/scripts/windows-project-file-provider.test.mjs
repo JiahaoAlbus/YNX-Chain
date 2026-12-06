@@ -26,6 +26,22 @@ test('a delayed Windows project read keeps its original channel failure after di
  const provider=projectProvider({capabilities:2,toFilePath:uri=>uri},{read(){entered();return pending;}},'C:\\project');
  const request=provider.readFile('C:\\project\\file.cpp');await requested;provider.dispose();reject(failure);await assert.rejects(request,error=>error===failure);
 });
+test('a disposed Windows project provider cannot start a new existing-file save',async()=>{
+ let saves=0;const bytes=Buffer.from('old'),provider=projectProvider({capabilities:2,toFilePath:uri=>uri},{async read(){return{content:bytes,sha256:digestOf(bytes)};},async save(){saves++;return{sha256:digestOf('new')};}},'C:\\project');
+ const file='C:\\project\\file.cpp';await provider.readFile(file);provider.dispose();await assert.rejects(provider.writeFile(file,Buffer.from('new'),{overwrite:true}),/provider.*closed|provider.*disposed/i);assert.equal(saves,0);
+});
+test('an existing-file save already sent before provider disposal retains its original receipt',async()=>{
+ let release,entered,saves=0;const requested=new Promise(resolve=>{entered=resolve;}),pending=new Promise(resolve=>{release=resolve;}),old=Buffer.from('old'),fresh=Buffer.from('new');
+ const provider=projectProvider({capabilities:2,toFilePath:uri=>uri},{async read(){return{content:old,sha256:digestOf(old)};},save(){saves++;entered();return pending;}},'C:\\project');
+ const events=[];provider.onDidChangeFile(event=>events.push(event));const file='C:\\project\\file.cpp';await provider.readFile(file);const request=provider.writeFile(file,fresh,{overwrite:true});await requested;provider.dispose();release({sha256:digestOf(fresh)});await request;
+ await assert.rejects(provider.writeFile(file,fresh,{overwrite:true}),/provider.*closed|provider.*disposed/i);assert.equal(saves,1);assert.deepEqual(events,[]);
+});
+test('an existing-file save failure after provider disposal remains unresolved without replay',async()=>{
+ let reject,entered,saves=0;const requested=new Promise(resolve=>{entered=resolve;}),pending=new Promise((_,fail)=>{reject=fail;}),old=Buffer.from('old'),failure=Error('save acknowledgement lost');
+ const provider=projectProvider({capabilities:2,toFilePath:uri=>uri},{async read(){return{content:old,sha256:digestOf(old)};},save(){saves++;entered();return pending;}},'C:\\project');
+ const events=[];provider.onDidChangeFile(event=>events.push(event));const file='C:\\project\\file.cpp';await provider.readFile(file);const request=provider.writeFile(file,Buffer.from('new'),{overwrite:true});await requested;provider.dispose();reject(failure);
+ await assert.rejects(request,error=>error===failure);await assert.rejects(provider.writeFile(file,Buffer.from('new'),{overwrite:true}),/provider.*closed|provider.*disposed/i);assert.equal(saves,1);assert.deepEqual(events,[]);
+});
 test('unavailable project channel is never misreported as a missing file',async()=>{
  const files=require('@theia/filesystem/lib/common/files'),failure=Object.assign(Error('channel closed'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});
  const provider=projectProvider({capabilities:2,toFilePath:value=>value},{async stat(){throw failure;}},'C:\\project',files);
