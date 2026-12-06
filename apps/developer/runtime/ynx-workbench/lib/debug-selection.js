@@ -44,6 +44,14 @@ class DebugSelectionContribution {
     return pair?.[Number(debug)] || (debug ? 'select.debug.configuration' : 'workbench.action.debug.run');
   }
   executeFileCommand(command) {
+    if (command === 'python.execInTerminal' || command === 'debugpy.debugInTerminal') {
+      const uri = this.editors?.currentEditor?.editor?.uri, codeUri = uri?.codeUri;
+      if (uri?.scheme !== 'file' || codeUri?.scheme !== 'file' || typeof codeUri.path !== 'string' ||
+          typeof codeUri.toString !== 'function' || codeUri.toString() !== uri.toString()) throw Error('The active file identity is unavailable.');
+      // Theia's plugin command receiver revives these URI components as a
+      // VS Code Uri, which the pinned Python extensions use as their target.
+      return this.commands.executeCommand(command, codeUri);
+    }
     if (/^ynx\.(?:js|ts|cpp)\.(?:run|debug)Active$/.test(command)) {
       const uri = this.editors?.currentEditor?.editor?.uri;
       const value = uri?.toString?.();

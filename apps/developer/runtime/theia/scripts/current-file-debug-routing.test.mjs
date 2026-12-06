@@ -69,6 +69,24 @@ test('a matching C++ editor URI starts the original product command',async()=>{
  const registry=new CommandRegistry({getContributions:()=>[]});let runs=0;registry.registerCommand({id:'ynx.cpp.runActive'},{execute:createCppCommandHandler(vscode,async()=>{runs++;return true;},value=>value)});
  new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(runs,1);
 });
+for(const [entry,target] of [['ynx.workbench.runEditorFile','python.execInTerminal'],['ynx.workbench.debugCurrentFile','debugpy.debugInTerminal']])test(`${entry} sends the original Python URI through the Theia plugin command receiver`,async()=>{
+ const TheiaURI=require('@theia/core/lib/common/uri').default,{URI}=require('vscode-uri'),{URI:PluginURI}=require('@theia/plugin-ext/lib/plugin/types-impl'),{CommandRegistryImpl}=require('@theia/plugin-ext/lib/plugin/command-registry'),{WaitUntilEvent}=require('@theia/core/lib/common/event');
+ const plugin=new CommandRegistryImpl({getProxy:()=>({$registerCommand(){},$registerHandler(){},$unregisterCommand(){},$unregisterHandler(){}})}),seen=[];
+ plugin.registerCommand({id:target},uri=>{seen.push(uri);return true;});
+ const registry=new CommandRegistry({getContributions:()=>[]});registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ registry.registerCommand({id:target},{execute:arg=>plugin.$executeCommand(target,JSON.parse(JSON.stringify(arg)))});
+ const makeEditor=path=>({uri:new TheiaURI(URI.file(path).toString()),document:{languageId:'python'}}),first=makeEditor('/tmp/项目 #?.py'),second=makeEditor('/tmp/other.py'),editors={currentEditor:{editor:first}};
+ new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),subscription=registry.onWillExecuteCommand(event=>{if(event.commandId===target){event.waitUntil(gate);entered();}});
+ try{const pending=registry.executeCommand(entry);await waiting;editors.currentEditor={editor:second};release();assert.equal(await pending,true);assert.equal(seen.length,1);assert.ok(seen[0] instanceof PluginURI);assert.equal(seen[0].fsPath,'/tmp/项目 #?.py');}finally{subscription.dispose();release();}
+});
+test('Python current-file commands refuse an unavailable or inconsistent file URI',()=>{
+ const editors={currentEditor:{editor:{uri:{scheme:'file',toString:()=> 'file:///first.py'},document:{languageId:'python'}}}},calls=[],handlers=new Map(),contribution=new DebugSelectionContribution({executeCommand:(...args)=>calls.push(args),isEnabled:()=>true},editors,{});
+ contribution.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
+ assert.throws(()=>handlers.get('ynx.workbench.runEditorFile').execute(),/identity is unavailable/);
+ editors.currentEditor.editor.uri.codeUri=require('vscode-uri').URI.file('/other.py');
+ assert.throws(()=>handlers.get('ynx.workbench.debugCurrentFile').execute(),/identity is unavailable/);assert.deepEqual(calls,[]);
+});
 test('selected compound and dynamic debug configurations retain their Theia launch options',async()=>{
  const {readFileSync}=require('node:fs'),vm=require('node:vm'),pickerSource=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),pickStart=pickerSource.indexOf('    async getPicks(filter, token) {'),pickEnd=pickerSource.indexOf('\n    /**',pickStart),runStart=pickerSource.indexOf('    runConfiguration(configurationOptions) {'),runEnd=pickerSource.indexOf('\n    /**',runStart);
  const source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=source.indexOf('    async start(noDebug, debugSessionOptions) {'),end=source.indexOf('    async runTo(',start),Frontend=vm.runInNewContext(`(class { ${source.slice(start,end)} })`);
@@ -167,7 +185,7 @@ test('debug-view compatibility preserves an existing implementation and propagat
   await assert.rejects(failed.executeCommand('workbench.view.debug'), /view unavailable/);
 });
 test('current-file routing follows language and preserves explicit launch selections', () => {
-  const editors = { currentEditor: { editor: { uri: { scheme: 'file', toString:()=> 'file:///main.js' }, document: { languageId: 'javascript' } } } };
+  const editors = { currentEditor: { editor: { uri: { scheme: 'file', codeUri:require('vscode-uri').URI.file('/main.js'), toString:()=> 'file:///main.js' }, document: { languageId: 'javascript' } } } };
   const configurations = {};
   const called = [], handlers = new Map();
   const commands = { executeCommand: id => called.push(id), isEnabled: () => true };
@@ -188,7 +206,7 @@ test('current-file routing follows language and preserves explicit launch select
   assert.equal(contribution.currentFileCommand(true), 'select.debug.configuration');
 });
 test('triangle current-editor route ignores selected launch configuration and refuses non-file or unsupported editors',()=>{
- const editors={currentEditor:{editor:{uri:{scheme:'file',toString:()=> 'file:///main.go'},document:{languageId:'go'}}}},configurations={current:{name:'unrelated Node launch'}};
+ const editors={currentEditor:{editor:{uri:{scheme:'file',codeUri:require('vscode-uri').URI.file('/main.go'),toString:()=> 'file:///main.go'},document:{languageId:'go'}}}},configurations={current:{name:'unrelated Node launch'}};
  const called=[],handlers=new Map();let enabled=true;
  const c=new DebugSelectionContribution({executeCommand:id=>called.push(id),isEnabled:()=>enabled},editors,configurations);
  c.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
