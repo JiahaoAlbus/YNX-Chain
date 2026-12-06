@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {readFileSync} from "node:fs";
+import {createRequire} from "node:module";
+import {runInNewContext} from "node:vm";
 import { Transaction, Wallet } from "ethers";
 import { EVM_CHAIN_HEX, WalletConnectBroadcastJournal, prepareEvmRequest, signPreparedEvmRequest } from "./evm";
 
 const secret = "0".repeat(63) + "1", account = new Wallet(`0x${secret}`).address.toLowerCase(), other = "0x" + "2".repeat(40);
 const model={version:"ynx-local-durability-v1",scope:"local-snapshot",receiptField:"ynxDurability",transactionStatusMethod:"ynx_getTransactionDurability",nativeTransactionField:"ynxNativeTransaction",minedStatus:"durable",pendingStatus:"pending_durable",consensusFinality:false};
 const transferRpc = async (method: string): Promise<unknown> => ({ eth_chainId: EVM_CHAIN_HEX, eth_getTransactionCount: "0x1", eth_gasPrice: "0x246139ca8000", eth_estimateGas: "0x61a8", eth_getBalance: "0x56bc75e2d63100000",ynx_getDurabilityModel:model } as any)[method];
+
+test("message review preserves valid UTF-8 under the React Native encoding shim",async()=>{
+  const require=createRequire(import.meta.url),sandbox={Uint8Array,Uint16Array,ArrayBuffer,Buffer} as {TextDecoder?:typeof TextDecoder};
+  runInNewContext(readFileSync(require.resolve("fast-text-encoding"),"utf8"),sandbox);
+  assert.ok(sandbox.TextDecoder);const original=globalThis.TextDecoder;
+  try{
+    globalThis.TextDecoder=sandbox.TextDecoder;
+    const hex="0x"+Buffer.from("确认 🧾\u202e!","utf8").toString("hex");
+    const review=await prepareEvmRequest(account,"personal_sign",[hex,account],async()=>{throw Error("unexpected network")});
+    assert.equal(review.review.messageText,"确认 🧾\\u202e!");assert.equal(review.review.messageHex,hex);
+    const invalid=await prepareEvmRequest(account,"personal_sign",["0xc080",account],async()=>{throw Error("unexpected network")});
+    assert.equal(invalid.review.messageText,"Invalid UTF-8; review the exact hex bytes.");assert.equal(invalid.review.messageHex,"0xc080");
+  }finally{globalThis.TextDecoder=original}
+});
 
 test("connection/signing does not require a positive balance", async () => {
   const review = await prepareEvmRequest(account, "personal_sign", ["0x6869", account], async () => { throw new Error("RPC must not be called"); });

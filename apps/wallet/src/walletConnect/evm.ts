@@ -1,5 +1,6 @@
 import { Transaction, TypedDataEncoder, Wallet, formatEther, getAddress, getBytes, toQuantity } from "ethers";
 import type { SecureStorageAdapter } from "../storage/walletRepository";
+import {StrictUTF8Decoder} from "../chain/strictUTF8";
 
 export const EVM_CHAIN_ID = 6423;
 export const EVM_CHAIN_HEX = "0x1917";
@@ -32,7 +33,9 @@ export async function prepareEvmRequest(expectedAccount: string, method: string,
   const account = address(expectedAccount); const params = Array.isArray(rawParams) ? rawParams : [];
   if (method === "personal_sign") {
     if (params.length !== 2 || address(params[1]) !== account || typeof params[0] !== "string" || !HEX.test(params[0]) || params[0].length > 8194) fail("INVALID_SENSITIVE_PARAMS", "Message parameters are invalid.");
-    const bytes = getBytes(params[0] as string); let text: string; try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { text = "Invalid UTF-8; review the exact hex bytes."; }
+    const bytes = getBytes(params[0] as string); let text: string;
+    try { const decoder=new StrictUTF8Decoder(4096,()=>{throw Error("Invalid UTF-8")},()=>{throw Error("Message too large")});decoder.append(bytes);text=decoder.finish(); }
+    catch { text = "Invalid UTF-8; review the exact hex bytes."; }
     return frozen({ method, account, params: [params[0], account], review: { account, messageHex: params[0], messageBytes: bytes.length, messageText: escapeInvisible(text), warning: "This signature may authorize external actions." } });
   }
   if (method === "eth_signTypedData_v4") {
