@@ -17,16 +17,22 @@ class LanguageCommandReadiness {
   async execute(id, args) {
     if (!this.isSolidityEditor()) return;
     const widget = this.editors.currentEditor, editor = widget.editor, control = editor.getControl();
-    const model = control.getModel(), version = model.getVersionId(), selection = control.getSelection();
+    const model = control.getModel();
+    if (!model) return;
+    const version = model.getVersionId(), selection = control.getSelection();
     if (typeof this.workspace?.onWorkspaceChanged !== 'function' || typeof this.editors?.onCurrentEditorChanged !== 'function') return;
     const location = () => this.workspace.workspace?.resource?.toString();
     const originalLocation = location();
     let changed = false, retire;
     const retired = new Promise(resolve => { retire = resolve; });
     const listener = this.workspace.onWorkspaceChanged(() => { changed = true; retire(); });
-    let editorListener;
+    let editorListener; const inputListeners = [];
     try {
       editorListener = this.editors.onCurrentEditorChanged(current => { if (current !== widget) { changed = true; retire(); } });
+      const invalidate = () => { changed = true; retire(); };
+      for (const [target, method] of [[control, 'onDidChangeCursorSelection'], [control, 'onDidChangeModel'], [model, 'onDidChangeContent']]) {
+        if (typeof target?.[method] === 'function') inputListeners.push(target[method](invalidate));
+      }
       if (this.editors.currentEditor !== widget) return;
       await Promise.race([this.plugins.didStart, retired]);
       if (changed) return;
@@ -37,7 +43,10 @@ class LanguageCommandReadiness {
       // Use the existing Monaco delegate without recursing through this handler.
       return this.monacoCommands.executeMonacoCommand(id, ...args);
     } finally {
-      try { editorListener?.dispose(); } finally { listener.dispose(); }
+      const failures = [];
+      for (const subscription of [...inputListeners, editorListener, listener]) try { subscription?.dispose(); } catch (error) { failures.push(error); }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, 'Language command observation cleanup failed.');
     }
   }
 }

@@ -21,8 +21,19 @@ function setup() {
   const plugins = { didStart: Promise.resolve(), activateByLanguage: () => new Promise(resolve => { release = resolve; }) };
   const calls = [];
   new LanguageCommandReadiness(editors, plugins, { executeMonacoCommand: (...args) => calls.push(args) }, workspace).registerCommands(registry);
-  return { registry, id, workspace, changed, calls, plugins, editors, editorChanged, release: () => release() };
+  return { registry, id, workspace, changed, calls, plugins, editors, editorChanged, control, model, release: () => release() };
 }
+
+for(const change of ['cursor','content','model'])test(`a ${change} change retires a pending Solidity command`,async()=>{
+  const s=setup(),event=new Emitter();if(change==='cursor')s.control.onDidChangeCursorSelection=event.event;else if(change==='content')s.model.onDidChangeContent=event.event;else s.control.onDidChangeModel=event.event;
+  const pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));event.fire({});
+  let timer;try{await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stale command remained pending')),100);})]);}finally{clearTimeout(timer);}
+  s.release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(s.calls,[]);event.dispose();
+});
+test('a temporarily detached editor model does not start a language command',async()=>{
+  const s=setup();let activations=0;s.control.getModel=()=>null;s.plugins.activateByLanguage=()=>{activations++;};
+  await s.registry.executeCommand(s.id);assert.equal(activations,0);assert.deepEqual(s.calls,[]);
+});
 
 test('switching away and back cannot dispatch an old language command',async()=>{
   const s=setup(),original=s.editors.currentEditor,pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));
