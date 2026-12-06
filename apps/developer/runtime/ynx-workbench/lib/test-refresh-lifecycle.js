@@ -3,6 +3,12 @@ const installed = Symbol.for('ynx.test-refresh-lifecycle');
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
 function reportFailure(errors) { try { Promise.resolve(notify(errors)).catch(() => {}); } catch {} }
+function failureMessage(errors, locale) {
+  const chinese = String(locale || '').startsWith('zh');
+  if (errors.some(error => error?.code === 'TEST_DISCOVERY_ORIGINAL_UNCONFIRMED'))
+    return chinese ? '部分测试发现的原请求尚未回复，请等待后再刷新；如仍未完成，请检查测试提供器。' : 'Some original test discovery requests have not replied. Wait before refreshing; check the test provider if discovery remains incomplete.';
+  return chinese ? '测试发现未完成，请检查测试提供器后重试。' : 'Test discovery did not complete. Check the test provider and try again.';
+}
 function installOn(prototype, CancellationTokenSource) {
   if (prototype[installed]) return;
   if (typeof prototype.refresh !== 'function' || typeof CancellationTokenSource !== 'function') throw Error('Review the test refresh contract.');
@@ -34,7 +40,7 @@ function installOn(prototype, CancellationTokenSource) {
         try {
           if (retired.has(controller) || !this.getControllers().includes(controller)) throw Error('A test provider changed before discovery started.');
           if (!this.refreshing.has(source)) return Promise.resolve();
-          if (unresolvedRetired.get(controller)?.size) throw Error('The original test discovery is unconfirmed; wait for its reply before refreshing this provider again.');
+          if (unresolvedRetired.get(controller)?.size) throw Object.assign(Error('The original test discovery is unconfirmed; wait for its reply before refreshing this provider again.'), { code: 'TEST_DISCOVERY_ORIGINAL_UNCONFIRMED' });
           let retire; const retirement = new Promise(resolve => { retire = resolve; });
           let originalPending = true;
           const record = { retire, markUnknown() {
@@ -83,4 +89,4 @@ function install() {
   const { CancellationTokenSource } = require('@theia/core/shared/vscode-languageserver-protocol');
   installOn(DefaultTestService.prototype, CancellationTokenSource);
 }
-module.exports = { install, installOn, setNotification };
+module.exports = { install, installOn, setNotification, failureMessage };

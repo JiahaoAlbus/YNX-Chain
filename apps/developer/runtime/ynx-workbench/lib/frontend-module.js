@@ -289,8 +289,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
           (String(nls.locale || '').startsWith('zh') ? '测试、提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test, provider or profile changed. No tests were started; refresh the test list and try again.')));
       require('./test-refresh-lifecycle').setNotification(errors => {
         console.error('Test discovery failed:', ...errors);
-        return context.container.get(MessageService).warn(
-          String(nls.locale || '').startsWith('zh') ? '测试发现未完成，请检查测试提供器后重试。' : 'Test discovery did not complete. Check the test provider and try again.');
+        return context.container.get(MessageService).warn(require('./test-refresh-lifecycle').failureMessage(errors, nls.locale));
       });
       require('./task-terminal-attachment').setMessageLocale(() => nls.locale);
       require('./task-terminal-attachment').setNotification(reason => context.container.get(MessageService).error(

@@ -66,7 +66,8 @@ test('a cancelled provider request is not repeated until its original reply arri
   service.controllers.set('python',{id:'python',refreshTests(){calls++;return calls===1?new Promise(resolve=>finish=resolve):Promise.resolve();}});
   service.controllers.set('other',{id:'other',refreshTests(){otherCalls++;return Promise.resolve();}});
   service.refresh();await tick();service.cancelRefresh();service.refresh();await tick();
-  assert.equal(calls,1);assert.equal(otherCalls,2);assert.equal(service.isRefreshing,false);assert.ok(notices.some(errors=>errors.some(error=>/unconfirmed/i.test(error.message))));
+  assert.equal(calls,1);assert.equal(otherCalls,2);assert.equal(service.isRefreshing,false);const pending=notices.find(errors=>errors.some(error=>error.code==='TEST_DISCOVERY_ORIGINAL_UNCONFIRMED'));assert.ok(pending);
+  assert.match(lifecycle.failureMessage(pending,'zh-CN'),/原.*请求.*回复/);assert.match(lifecycle.failureMessage(pending,'en'),/original.*request/i);
   finish();await tick();service.refresh();await tick();assert.equal(calls,2);assert.equal(otherCalls,3);
  }finally{lifecycle.setNotification();}
 });
