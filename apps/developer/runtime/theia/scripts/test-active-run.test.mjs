@@ -57,3 +57,16 @@ test('an old registration cannot remove a replacement test provider',()=>{
  const old=make(),registration=service.registerTestController(old.controller);registration.dispose();const next=make(),nextRegistration=service.registerTestController(next.controller);
  registration.dispose();assert.deepEqual(Array.from(service.getControllers()),[next.controller]);assert.equal(model.getActiveTestRun(next.controller),next.run);assert.equal(next.states.listeners.size,1);nextRegistration.dispose();
 });
+test('a provider replaced during its removal event retains its active run',()=>{
+ const text=readFileSync(require.resolve('@theia/test/lib/browser/test-service'),'utf8'),start=text.indexOf('let DefaultTestService = class DefaultTestService'),end=text.indexOf('exports.DefaultTestService = DefaultTestService;',start)+'exports.DefaultTestService = DefaultTestService;'.length;
+ const common=require('@theia/core/lib/common'),context={exports:{},common_1:common};vm.runInNewContext(text.slice(start,end),context);
+ require('../ynx-workbench/lib/test-controller-lifecycle').installControllerRegistration(context.exports.DefaultTestService.prototype);
+ const service=new context.exports.DefaultTestService();
+ const make=()=>{const changes=new Emitter(),states=new Emitter(),controller={id:'python',testRuns:[],onRunsChanged:changes.event},run={controller,onDidChangeTestState:states.event};controller.testRuns.push(run);return{controller,run,states};};
+ const old=make(),next=make();let nextRegistration;
+ const listener=service.onControllersChanged(delta=>{if(delta.removed?.includes('python'))nextRegistration=service.registerTestController(next.controller);});
+ const model=new Model();model.testService=service;model.init();const registration=service.registerTestController(old.controller);
+ registration.dispose();
+ assert.equal(model.getActiveTestRun(next.controller),next.run);assert.equal(next.states.listeners.size,1);
+ listener.dispose();nextRegistration.dispose();
+});
