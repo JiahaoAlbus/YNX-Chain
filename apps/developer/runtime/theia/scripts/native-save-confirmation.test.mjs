@@ -163,6 +163,15 @@ test('compound prelaunch cannot launch after an editor changes and is saved duri
  f.hooks.task=async()=>{for(const notify of listeners)notify();widget.dirty=false;return true;};
  assert.equal(await f.manager.startCompound({compound:{preLaunchTask:'build'}}),undefined);assert.equal(f.events.includes('start'),false);assert.equal(listeners.size,0);
 });
+test('compound prelaunch and actual child startup preserve both session targets',async()=>{
+ const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c),e=source.indexOf('    getCompoundConfigurations(',d);
+ const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)} ${source.slice(d,e)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
+ Manager.prototype.resolveConfiguration=async options=>options;
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll(Manager.prototype,w=>!!w.dirty,w=>w.saveable);
+ const listeners=new Set(),widget={dirty:true,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},manager=new Manager(),events=[],configs=['one','two'].map(name=>({configuration:{type:'python',request:'launch',name}}));
+ Object.assign(manager,{shell:{get widgets(){return[widget];},canSaveAll:()=>widget.dirty,saveAll:async()=>{events.push('save');widget.dirty=false;}},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>events.push(message),error:message=>events.push(message)},logger:{error(){}},getCompoundConfigurations:()=>configs,fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:options=>options.configuration.name},sessions:[],runTask:async(_folder,name)=>{if(name)events.push('task:'+name);return true;},debug:{createDebugSession:async configuration=>{events.push('launch:'+configuration.name);return configuration.name;}},doStart:async id=>({id})});
+ assert.equal(await manager.startCompound({compound:{preLaunchTask:'build'}}),true);assert.deepEqual(events,['save','task:build','launch:one','launch:two']);assert.equal(listeners.size,0);
+});
 test('an edit saved while confirming a duplicate debug session prevents startup',async()=>{
  const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));
  f.manager.sessions=[{options:{}}];f.setConfirm(async()=>{for(const notify of listeners)notify();widget.dirty=false;return true;});
