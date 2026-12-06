@@ -81,6 +81,49 @@ test('a changed test selection is not silently dispatched as a partial run', asy
   const errors = f.notifications.filter(n => n.name === 'windowError'); assert.equal(errors.length, 1); assert.match(errors[0].message, /selection.*changed/i);
   f.controller.dispose();
 });
+test('a test identity receipt rejects replacement at the same path', async () => {
+  const f = fixture(), original = f.items[0]; let calls = 0, received;
+  f.controller.deltaBuilder.flush();
+  const deltas = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]);
+  const token = deltas.find(delta => delta.value?.id === original.id)?.value?.__ynxTestItemV1;
+  assert.match(token, /^[0-9a-f-]{36}$/);
+  const profile = f.controller.createRunProfile('Run', 1, request => { calls++; received = request.include[0]; }, true);
+  const tagged = [...original.path, { __ynxTestItemV1: token }];
+  f.controller.runTestsForUI(profile.profileId, '', [tagged], [], false);
+  assert.equal(calls, 1); assert.equal(received, original);
+  const replacement = f.controller.createTestItem(original.id, 'replacement'); f.controller.items.add(replacement);
+  f.controller.runTestsForUI(profile.profileId, '', [tagged], [], false); await tick();
+  assert.equal(calls, 1); assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 1);
+  f.controller.dispose();
+});
+test('nested test identities remain distinct and an old client still uses plain paths', async () => {
+  const f = fixture(); let calls = 0, received;
+  const parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child');
+  parent.children.add(child); f.controller.items.add(parent); f.controller.deltaBuilder.flush();
+  const deltas = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]);
+  const data = deltas.find(delta => delta.value?.id === 'suite')?.value, parentId = data?.__ynxTestItemV1, childId = data?.children?.[0]?.__ynxTestItemV1;
+  assert.match(parentId, /^[0-9a-f-]{36}$/); assert.match(childId, /^[0-9a-f-]{36}$/); assert.notEqual(parentId, childId);
+  const profile = f.controller.createRunProfile('Run', 1, request => { calls++; received = request.include[0]; }, true);
+  f.controller.runTestsForUI(profile.profileId, '', [child.path], [], false); assert.equal(calls, 1); assert.equal(received, child);
+  const tagged = [...child.path, { __ynxTestItemV1: childId }]; parent.children.add(f.controller.createTestItem('child', 'new child'));
+  f.controller.runTestsForUI(profile.profileId, '', [tagged], [], false); await tick();
+  assert.equal(calls, 1); assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 1); f.controller.dispose();
+});
+test('removing and re-adding the same test object retires its old receipt', async () => {
+  const f = fixture(), original = f.items[0]; let calls = 0;
+  f.controller.deltaBuilder.flush();
+  const first = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === original.id).value.__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, () => { calls++; }, true), path = original.path;
+  f.controller.items.delete(original.id); f.controller.items.add(original);
+  f.controller.runTestsForUI(profile.profileId, '', [[...path, { __ynxTestItemV1: first }]], [], false); await tick();
+  assert.equal(calls, 0); assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 1);
+  f.controller.deltaBuilder.flush();
+  const updates = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]);
+  const latest = updates.filter(delta => delta.value?.id === original.id).at(-1).value.__ynxTestItemV1;
+  assert.notEqual(latest, first);
+  f.controller.runTestsForUI(profile.profileId, '', [[...path, { __ynxTestItemV1: latest }]], [], false);
+  assert.equal(calls, 1); f.controller.dispose();
+});
 test('a stale exclusion cannot silently broaden a selected test run', async () => {
   const f = fixture(); let calls = 0;
   const parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child');

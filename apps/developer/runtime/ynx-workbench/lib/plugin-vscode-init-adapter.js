@@ -580,6 +580,45 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
   if (controllers.has(controller)) return controller;
   controllers.add(controller);
   const requests = new Map();
+  const testIdentities = new WeakMap();
+  const observedCollections = new WeakSet();
+  const observeCollection = collection => {
+    if (!collection || typeof collection.add !== 'function' || observedCollections.has(collection)) return;
+    observedCollections.add(collection); const add = collection.add;
+    collection.add = function (item, ...args) {
+      const visited = new WeakSet();
+      const retire = value => {
+        if (!value || typeof value !== 'object' || visited.has(value)) return;
+        visited.add(value); testIdentities.delete(value);
+        if (value.children && typeof value.children.forEach === 'function') {
+          observeCollection(value.children); value.children.forEach(retire);
+        }
+      };
+      retire(item); return add.call(this, item, ...args);
+    };
+  };
+  observeCollection(controller.items);
+  const identityFor = item => {
+    let id = testIdentities.get(item);
+    if (!id) { id = require('node:crypto').randomUUID(); testIdentities.set(item, id); }
+    return id;
+  };
+  // Preserve an opaque identity alongside the framework's ordinary test
+  // delta. Legacy clients ignore the extra property and keep their path API.
+  const mapDelta = controller.mapDelta;
+  if (typeof mapDelta === 'function') controller.mapDelta = function (delta) {
+    const mapped = mapDelta.call(this, delta);
+    const annotate = (item, value) => {
+      if (!item || !value || typeof item !== 'object' || !Array.isArray(item.path) || typeof item.children?.forEach !== 'function') return;
+      if (this.items.find(item.path) !== item) return;
+      value.__ynxTestItemV1 = identityFor(item);
+      if (Array.isArray(value.children)) {
+        const children = new Map(); item.children.forEach(child => children.set(child.id, child));
+        for (const child of value.children) annotate(children.get(child.id), child);
+      }
+    };
+    annotate(delta.value, mapped.value); return mapped;
+  };
   // Weak tombstones retain cancellation/failure for late async createTestRun.
   const requestEntries = new WeakMap();
   let disposed = false;
@@ -663,11 +702,23 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     // or silently removes a missing exclusion from the original request.
     try {
       const included = args[2], excluded = args[3];
-      if (!Array.isArray(included) || !Array.isArray(excluded) ||
-          [...included, ...excluded].some(path => !Array.isArray(path) || !path.length || !this.items.find(path))) {
-        report(Error('The test selection changed before dispatch; refresh the test list. No tests were started')); return;
-      }
-    } catch (error) { report(Error('The test selection could not be verified; no tests were started', { cause: error })); return; }
+      const normalize = paths => {
+        if (!Array.isArray(paths)) throw Error('Invalid test paths');
+        return paths.map(path => {
+          if (!Array.isArray(path) || !path.length) throw Error('Invalid test path');
+          let segments = path, receipt; const tail = path[path.length - 1];
+          if (tail && typeof tail === 'object' && !Array.isArray(tail)) {
+            if (Object.keys(tail).length !== 1 || typeof tail.__ynxTestItemV1 !== 'string') throw Error('Invalid test identity');
+            receipt = tail.__ynxTestItemV1; segments = path.slice(0, -1);
+          }
+          if (!segments.length || segments.some(part => typeof part !== 'string')) throw Error('Invalid test path');
+          const item = this.items.find(segments);
+          if (!item || (receipt !== undefined && testIdentities.get(item) !== receipt)) throw Error('Test identity changed');
+          return segments;
+        });
+      };
+      args[2] = normalize(included); args[3] = normalize(excluded);
+    } catch (error) { report(Error('The test selection changed or could not be verified; no tests were started', { cause: error })); return; }
     const handler = profile.runHandler;
     const wrapped = (request) => {
       const source = new Source();

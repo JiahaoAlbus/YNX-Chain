@@ -332,6 +332,26 @@ test('a removed test is not dispatched after the profile picker closes', async (
     assert.equal(runs, 0); assert.deepEqual(notices, ['changed']);
   } finally { selection.setNotification(); }
 });
+test('test identity changes during profile selection do not dispatch the replacement', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } onControllersChanged() { return { dispose() {} }; } }
+  class Main { $notifyDelta() {} withController() { return controller; } }
+  selection.installOn(Service.prototype, () => 'Pick profile'); selection.installIdentityOn(Main.prototype);
+  const first = '12345678-1234-4123-8123-123456789abc', second = 'abcdef12-1234-4123-8123-123456789abc';
+  let choose, calls = 0; const notices = [], profile = { kind: 1, run() { calls++; } }, other = { kind: 1, run() {} };
+  const controller = { tests: [], testRunProfiles: [profile, other], findItem: path => path[0] === 'test' ? item : undefined }, item = { id: 'test', controller, path: ['test'] }; controller.tests.push(item);
+  const main = new Main(), service = new Service(); service.controllers.push(controller); service.pickProfile = () => new Promise(resolve => { choose = resolve; });
+  selection.setNotification(reason => notices.push(reason));
+  try {
+    main.$notifyDelta('provider', [{ path: ['test'], value: { id: 'test', __ynxTestItemV1: first } }]);
+    let pending = service.runTestForController(controller, 1, [item]);
+    main.$notifyDelta('provider', [{ path: ['test'], value: { id: 'test', __ynxTestItemV1: second } }]); choose(profile); await pending;
+    assert.equal(calls, 0); assert.deepEqual(notices, ['changed']);
+    pending = service.runTestForController(controller, 1, [item]);
+    main.$notifyDelta('provider', [{ path: ['test'], value: { id: 'test' } }]); choose(profile); await pending;
+    assert.equal(calls, 0); assert.deepEqual(notices, ['changed', 'changed']);
+  } finally { selection.setNotification(); }
+});
 
 test('profile selection snapshots selected tests and checks nested identity on both entry points', async () => {
   const selection = require('../../ynx-workbench/lib/test-profile-selection');

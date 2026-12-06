@@ -11,9 +11,13 @@ import { composedTreeDigest } from '../../../services/codeoss-service/src/compos
 
 const require = createRequire(new URL('../package.json', import.meta.url));
 const { TestingExtImpl } = require('@theia/plugin-ext/lib/plugin/tests');
+const { RPCProtocolImpl } = require('@theia/plugin-ext/lib/common/rpc-protocol');
+const { MAIN_RPC_CONTEXT, PLUGIN_RPC_CONTEXT } = require('@theia/plugin-ext/lib/common/plugin-api-rpc');
+const { BasicChannel } = require('@theia/core/lib/common/message-rpc/channel');
+const { Uint8ArrayReadBuffer, Uint8ArrayWriteBuffer } = require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
 const { CancellationTokenSource } = require('@theia/core/lib/common/cancellation');
 const { adaptApi } = require('../ynx-workbench/lib/plugin-vscode-init-adapter');
-const { installOn: installProfileSelection } = require('../ynx-workbench/lib/test-profile-selection');
+const { installOn: installProfileSelection, installIdentityOn } = require('../ynx-workbench/lib/test-profile-selection');
 
 // The provider subprocess is real; the small handler below is a test bridge,
 // not the installed extension host or a GUI acceptance test.
@@ -27,10 +31,19 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const root = await mkdtemp(join(tmpdir(), 'ynx-python-run-lifecycle-')); t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'project'); await mkdir(project);
   await writeFile(join(project, 'test_sample.py'), 'import unittest\nclass Sample(unittest.TestCase):\n def test_pass(self): self.assertEqual(2+2,4)\n def test_fail(self): self.assertEqual(2+2,5)\n');
-  const scripts = join(provider, 'python_files'), notifications = []; let ended;
-  const proxy = new Proxy({}, { get: (_, name) => (...args) => { notifications.push({ name, args }); if (name === '$notifyTestRunEnded') ended?.(); } });
-  const testingHost = new TestingExtImpl({ getProxy: () => proxy }, { registerArgumentProcessor() {} });
-  const api = adaptApi({ CancellationTokenSource, tests: { createTestController: testingHost.createTestController.bind(testingHost) } });
+  const scripts = join(provider, 'python_files'), notifications = [], sent = []; let ended, deltaArrived;
+  const proxy = new Proxy({}, { get: (_, name) => (...args) => { notifications.push({ name, args }); if (name === '$notifyTestRunEnded') ended?.(); if (name === '$notifyDelta') deltaArrived?.(); } });
+  let left, right;
+  const channel = receiver => new BasicChannel(() => { const writer = new Uint8ArrayWriteBuffer(); writer.onCommit(bytes => receiver().onMessageEmitter.fire(() => new Uint8ArrayReadBuffer(bytes))); return writer; });
+  left = channel(() => right); right = channel(() => left);
+  const mainRpc = new RPCProtocolImpl(left), extRpc = new RPCProtocolImpl(right);
+  t.after(() => { mainRpc.dispose(); extRpc.dispose(); left.close(); right.close(); });
+  class Host extends TestingExtImpl { $onRunControllerTests(requests) { sent.push(...requests); return super.$onRunControllerTests(requests); } }
+  mainRpc.set(PLUGIN_RPC_CONTEXT.TESTING_MAIN, proxy);
+  const testingHost = new Host(extRpc, { registerArgumentProcessor() {} });
+  extRpc.set(MAIN_RPC_CONTEXT.TESTING_EXT, testingHost);
+  const errors = []; let errorArrived;
+  const api = adaptApi({ CancellationTokenSource, tests: { createTestController: testingHost.createTestController.bind(testingHost) }, window: { showErrorMessage(message) { errors.push(message); errorArrived?.(); } } });
   const controller = api.tests.createTestController('python', 'Python'), ids = ['test_sample.Sample.test_pass', 'test_sample.Sample.test_fail'];
   const items = ids.map(id => { const item = controller.createTestItem(id, id); controller.items.add(item); return item; });
   t.after(() => controller.dispose());
@@ -52,8 +65,8 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
     else throw Error(`Unexpected Python result: ${response.result[item.id].outcome}`);
     run.end();
   }, true);
-  // Use retained Theia frontend and plugin-host classes; only the RPC and
-  // provider handler are bridged in-process by this test.
+  // Use retained Theia frontend, RPC and plugin-host classes. The provider
+  // handler is a test bridge, not the installed extension activation.
   const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
   const serviceStart = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
   const serviceEnd = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', serviceStart) + 'exports.DefaultTestService = DefaultTestService;'.length;
@@ -66,18 +79,18 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const TestItemImpl = itemContext.exports.TestItemImpl;
   const profileStart = mainSource.indexOf('function itemToPath(item) {'), profileEnd = mainSource.indexOf('class TestRunImpl {', profileStart);
   const profileContext = { TestItemImpl }; vm.runInNewContext(mainSource.slice(profileStart, profileEnd) + '\nthis.Profile = TestRunProfileImpl;', profileContext);
-  const sent = [], mainProxy = {
-    $onDidChangeDefault() {},
-    $onRunControllerTests(requests) {
-      sent.push(...requests);
-      testingHost.$onRunControllerTests(requests);
-      return Promise.resolve();
-    },
-  };
+  const mainProxy = mainRpc.getProxy(MAIN_RPC_CONTEXT.TESTING_EXT);
   const frontendProfile = new profileContext.Profile(mainProxy, 'python', profile.profileId, 1, 'Run', true);
   const frontendController = { id: 'python', tests: [], testRunProfiles: [frontendProfile] }; frontendController.controller = frontendController;
   const frontendItems = items.map(item => { const frontend = new TestItemImpl(undefined, item.id); frontend.realParent = frontendController; return frontend; });
   frontendController.tests.push(...frontendItems);
+  frontendController.findItem = path => path.length === 1 ? frontendItems.find(item => item.id === path[0]) : undefined;
+  class Main { withController() { return frontendController; } $notifyDelta() {} }
+  installIdentityOn(Main.prototype); const main = new Main();
+  const deltaReceived = new Promise(done => { deltaArrived = done; }); let deltaTimer; controller.deltaBuilder.flush();
+  try { await Promise.race([deltaReceived, new Promise((_, reject) => { deltaTimer = setTimeout(() => reject(Error('Original test delta was not received.')), 10000); })]); }
+  finally { clearTimeout(deltaTimer); deltaArrived = undefined; }
+  for (const notification of notifications.filter(value => value.name === '$notifyDelta')) main.$notifyDelta(...notification.args);
   const service = new Service(); service.controllers.set(frontendController.id, frontendController);
   for (const item of frontendItems) {
     const completion = new Promise(done => { ended = done; }); let timer;
@@ -86,8 +99,17 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
     finally { clearTimeout(timer); ended = undefined; }
   }
   assert.equal(execution, 2); assert.equal(sent.length, 2); assert.equal(notifications.filter(n => n.name === '$notifyTestRunEnded').length, 2);
-  assert.deepEqual(sent.map(request => Array.from(request.includedTests[0])), ids.map(id => [id]));
+  assert.deepEqual(sent.map(request => request.includedTests[0][0]), ids);
+  assert.ok(sent.every(request => typeof request.includedTests[0][1]?.__ynxTestItemV1 === 'string'));
   const states = notifications.filter(n => n.name === '$notifyTestStateChanged').flatMap(n => n.args[2]);
   assert.deepEqual([...new Map(states.map(state => [state.itemPath[0], state.state]))], [[ids[0], 3], [ids[1], 4]]);
+  // The extension replaces an item before the frontend receives its delta.
+  // Its old receipt must never authorize a run of the replacement.
+  const replacement = controller.createTestItem(ids[0], ids[0]); controller.items.add(replacement);
+  const errorReceived = new Promise(done => { errorArrived = done; }); let errorTimer;
+  await service.runTestForController(frontendController, 1, [frontendItems[0]]);
+  try { await Promise.race([errorReceived, new Promise((_, reject) => { errorTimer = setTimeout(() => reject(Error('Original selection refusal was not received.')), 10000); })]); }
+  finally { clearTimeout(errorTimer); errorArrived = undefined; }
+  assert.equal(sent.length, 3); assert.equal(execution, 2); assert.equal(errors.length, 1); assert.match(errors[0], /selection.*changed/i);
   assert.equal(controller.activeRuns.size, 0); assert.equal(await composedTreeDigest(provider), digest);
 });
