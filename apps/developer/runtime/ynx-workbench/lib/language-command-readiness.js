@@ -21,11 +21,13 @@ class LanguageCommandReadiness {
     if (typeof this.workspace?.onWorkspaceChanged !== 'function') return;
     const location = () => this.workspace.workspace?.resource?.toString();
     const originalLocation = location();
-    let changed = false;
-    const listener = this.workspace.onWorkspaceChanged(() => { changed = true; });
+    let changed = false, retire;
+    const retired = new Promise(resolve => { retire = resolve; });
+    const listener = this.workspace.onWorkspaceChanged(() => { changed = true; retire(); });
     try {
-      await this.plugins.didStart;
-      await this.plugins.activateByLanguage('solidity');
+      await Promise.race([this.plugins.didStart, retired]);
+      if (changed) return;
+      await Promise.race([this.plugins.activateByLanguage('solidity'), retired]);
       // A pending startup must not redirect a later project, tab, buffer or cursor.
       if (changed || location() !== originalLocation || widget.isDisposed || this.editors.currentEditor !== widget || control.getModel() !== model
         || model.getVersionId() !== version || !control.getSelection()?.equalsSelection(selection)) return;

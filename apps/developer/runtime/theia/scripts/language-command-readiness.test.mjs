@@ -21,8 +21,20 @@ function setup() {
   const plugins = { didStart: Promise.resolve(), activateByLanguage: () => new Promise(resolve => { release = resolve; }) };
   const calls = [];
   new LanguageCommandReadiness(editors, plugins, { executeMonacoCommand: (...args) => calls.push(args) }, workspace).registerCommands(registry);
-  return { registry, id, workspace, changed, calls, release: () => release() };
+  return { registry, id, workspace, changed, calls, plugins, release: () => release() };
 }
+
+test('project switch releases a language command while plugin startup is still pending', async () => {
+  const s=setup();let activate=0;s.plugins.didStart=new Promise(()=>{});s.plugins.activateByLanguage=()=>{activate++;};
+  const pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));s.changed.fire([]);
+  let timer;try {await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stale command remained pending')),100);})]);}finally{clearTimeout(timer);}
+  assert.equal(activate,0);assert.deepEqual(s.calls,[]);
+});
+test('project switch releases a pending activation without dispatching its late result', async () => {
+  const s=setup(),pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));
+  s.changed.fire([]);let timer;try {await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stale activation remained pending')),100);})]);}finally{clearTimeout(timer);}
+  s.release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(s.calls,[]);
+});
 
 test('a project switch during activation does not dispatch a stale editor command', async () => {
   const s = setup();
