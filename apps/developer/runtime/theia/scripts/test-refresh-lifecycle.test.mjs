@@ -70,6 +70,21 @@ test('a cancelled provider request is not repeated until its original reply arri
   finish();await tick();service.refresh();await tick();assert.equal(calls,2);assert.equal(otherCalls,3);
  }finally{lifecycle.setNotification();}
 });
+test('actual Theia RPC retains a cancelled discovery until the provider replies', {timeout:5000},async t=>{
+ const {TestingExtImpl}=require('@theia/plugin-ext/lib/plugin/tests'),{RPCProtocolImpl}=require('@theia/plugin-ext/lib/common/rpc-protocol'),{MAIN_RPC_CONTEXT,PLUGIN_RPC_CONTEXT}=require('@theia/plugin-ext/lib/common/plugin-api-rpc'),{BasicChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayReadBuffer,Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
+ let left,right;const channel=receiver=>new BasicChannel(()=>{const writer=new Uint8ArrayWriteBuffer();writer.onCommit(bytes=>receiver().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return writer;});left=channel(()=>right);right=channel(()=>left);
+ const mainRpc=new RPCProtocolImpl(left),extRpc=new RPCProtocolImpl(right),main=new Proxy({}, {get:()=>()=>{}});mainRpc.set(PLUGIN_RPC_CONTEXT.TESTING_MAIN,main);
+ const host=new TestingExtImpl(extRpc,{registerArgumentProcessor(){}});extRpc.set(MAIN_RPC_CONTEXT.TESTING_EXT,host);
+ const provider=host.createTestController('python','Python');let calls=0,finish,cancelled=false;
+ provider.refreshHandler=token=>{calls++;token.onCancellationRequested(()=>{cancelled=true;});return calls===1?new Promise(resolve=>finish=resolve):Promise.resolve();};
+ t.after(()=>{finish?.();provider.dispose();mainRpc.dispose();extRpc.dispose();left.close();right.close();});
+ const proxy=mainRpc.getProxy(MAIN_RPC_CONTEXT.TESTING_EXT),service=new Service(),notices=[];lifecycle.setNotification(errors=>notices.push(errors));t.after(()=>lifecycle.setNotification());
+ const controllerSource=readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'),'utf8'),start=controllerSource.indexOf('    refreshTests(token) {'),end=controllerSource.indexOf('    applyDelta(',start);
+ const {refreshTests}=vm.runInNewContext(`({${controllerSource.slice(start,end).trim()}})`);service.controllers.set('python',{id:'python',proxy,refreshTests});
+ service.refresh();for(let n=0;n<50&&!finish;n++)await tick();assert.equal(calls,1);service.cancelRefresh();for(let n=0;n<50&&!cancelled;n++)await tick();assert.equal(cancelled,true);
+ service.refresh();await tick();assert.equal(calls,1);assert.ok(notices.some(errors=>errors.some(error=>/unconfirmed/i.test(error.message))));
+ finish();for(let n=0;n<50;n++)await tick();service.refresh();for(let n=0;n<50&&calls<2;n++)await tick();assert.equal(calls,2);
+});
 test('refresh does not dispatch to a provider removed during earlier provider startup',async()=>{
  const service=new Service(),notices=[],events=[];let removedCalls=0;lifecycle.setNotification(errors=>notices.push(errors));
  try{service.onDidChangeIsRefreshing(()=>events.push(service.isRefreshing));service.controllers.set('first',{refreshTests(){service.controllers.delete('removed');return Promise.resolve();}});service.controllers.set('removed',{refreshTests(){removedCalls++;return Promise.resolve();}});
