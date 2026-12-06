@@ -89,13 +89,17 @@ function createGoTestEvents() {
       if (!active.size) saturated = false;
       if (typeof output !== 'string') return [];
       if (event.Action !== 'fail') return [];
-      const diagnostics = [];
+      const diagnostics = []; let previous;
       for (const line of output.split(/\r?\n/)) {
+        // Go's testing package indents subsequent lines of one log by an
+        // additional four spaces. Keep them with their original location,
+        // even if a continuation itself resembles another file location.
+        if (previous && line.startsWith('        ')) { previous.message += '\n' + line.slice(8); continue; }
         const match = /^\s+([^\u0000-\u001f\u007f]+\.go):(\d+):\s+(.*)$/.exec(line);
-        if (!match) continue;
+        if (!match) { previous = undefined; continue; }
         const number = Number(match[2]);
-        if (!Number.isSafeInteger(number) || number < 1) continue;
-        diagnostics.push({ package: event.Package, test: event.Test, file: match[1], line: number, message: match[3] });
+        if (!Number.isSafeInteger(number) || number < 1) { previous = undefined; continue; }
+        previous = { package: event.Package, test: event.Test, file: match[1], line: number, message: match[3] }; diagnostics.push(previous);
       }
       // Go's test2json reports panic frames separately from t.Error output.
       // Only a failed test with a recognisable goroutine stack admits frames;

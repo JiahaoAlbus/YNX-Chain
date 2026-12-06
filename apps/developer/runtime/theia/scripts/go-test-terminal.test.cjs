@@ -89,6 +89,14 @@ test('real Go test output preserves CRLF split across JSON output events', {time
  assert.ok(outputs.some((value,index)=>value.endsWith('\r') && outputs[index+1]?.startsWith('\n')),'the original Go JSON stream must split the CRLF across two output events');
  assert.equal(exit.code,0);assert.ok(text.includes('Q'.repeat(1023)+'\r\nYNX_END\r\n'));assert.doesNotMatch(text,/Q\r\r\nYNX_END/);
 });
+test('real Go multiline test failure keeps its continuation in Problems', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);
+ await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestMultiline(t *testing.T){\n t.Errorf("first failure line\\nsecond failure line\\n/project/not_a_location.go:999: example")\n t.Error("independent failure")\n}\n`);
+ const info=await f.server.run(f.config(),'multiline'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ const markers=f.markers.flatMap(event=>event.problems||[]).filter(item=>item.marker);
+ assert.equal(exit.code,1);assert.equal(markers.length,2);assert.match(markers[0].marker.message,/first failure line[\s\S]*second failure line[\s\S]*not_a_location\.go:999/,text);
+ assert.match(markers[1].marker.message,/independent failure/);assert.ok(markers.every(item=>item.resource.path.fsPath()===path.join(f.root,'sample_test.go')));
+});
 test('unmatched task retains original arguments and output', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestPass(t *testing.T){t.Log("untouched")}\n`);
  const info=await f.server.run(f.config('other'),'fixture'),task=f.taskRefs.get(info.taskId),exit=await f.wait(info.taskId);assert.equal(exit.code,0);assert.equal(bridge.getSession(task),undefined);

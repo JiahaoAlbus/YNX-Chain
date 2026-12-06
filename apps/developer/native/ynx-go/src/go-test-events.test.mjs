@@ -6,6 +6,15 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 const {createGoTestEvents,createGoTestJsonStream}=createRequire(import.meta.url)('./go-test-events.cjs');
+test('a failed test keeps multiline output with its original location',()=>{
+ const parser=createGoTestEvents(),output='    /project/a_test.go:4: first\n        second\n        /project/not_a_location.go:999: example text\n    /project/b_test.go:9: another failure\n';
+ parser.accept({Package:'pkg',Test:'TestMulti',Action:'output',Output:output});
+ assert.deepEqual(parser.accept({Package:'pkg',Test:'TestMulti',Action:'fail'}),[
+  {package:'pkg',test:'TestMulti',file:'/project/a_test.go',line:4,message:'first\nsecond\n/project/not_a_location.go:999: example text'},
+  {package:'pkg',test:'TestMulti',file:'/project/b_test.go',line:9,message:'another failure'},
+ ]);
+ const passing=createGoTestEvents();passing.accept({Package:'pkg',Test:'TestLog',Action:'output',Output:output});assert.deepEqual(passing.accept({Package:'pkg',Test:'TestLog',Action:'pass'}),[]);
+});
 test('output stays associated with its test until a conclusive result',()=>{
  const parser=createGoTestEvents(),event=(testName,action,output)=>parser.accept({Package:'pkg',Test:testName,Action:action,Output:output});
  assert.deepEqual(event('pass','output','    x_test.go:4: ordinary log\n'),[]);
