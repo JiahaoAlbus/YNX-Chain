@@ -8,7 +8,7 @@ export class StrictUTF8Decoder {
   private first=true;
   private readonly parts:string[]=[];
   private readonly units:number[]=[];
-  constructor(private readonly maxCharacters:number,private readonly invalid:()=>never,private readonly tooLarge:()=>never){}
+  constructor(private readonly maxCharacters:number,private readonly invalid:()=>never,private readonly tooLarge:()=>never,private readonly preserveInitialBOM=false){}
   append(bytes:Uint8Array):void {
     for(const byte of bytes){
       if(this.remaining){
@@ -31,8 +31,8 @@ export class StrictUTF8Decoder {
     return this.parts.join("");
   }
   private appendCodePoint(point:number):void {
-    // Match Response.text(): an initial UTF-8 BOM is not part of the string.
-    if(this.first){this.first=false;if(point===0xfeff)return}
+    // HTTP text drops an initial BOM; exact message review can retain it.
+    if(this.first){this.first=false;if(point===0xfeff&&!this.preserveInitialBOM)return}
     this.characters+=point>0xffff?2:1;
     if(this.characters>this.maxCharacters)this.tooLarge();
     if(point>0xffff){point-=0x10000;this.units.push(0xd800+(point>>10),0xdc00+(point&1023))}else this.units.push(point);

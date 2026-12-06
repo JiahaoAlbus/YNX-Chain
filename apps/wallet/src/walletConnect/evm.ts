@@ -34,7 +34,7 @@ export async function prepareEvmRequest(expectedAccount: string, method: string,
   if (method === "personal_sign") {
     if (params.length !== 2 || address(params[1]) !== account || typeof params[0] !== "string" || !HEX.test(params[0]) || params[0].length > 8194) fail("INVALID_SENSITIVE_PARAMS", "Message parameters are invalid.");
     const bytes = getBytes(params[0] as string); let text: string;
-    try { const decoder=new StrictUTF8Decoder(4096,()=>{throw Error("Invalid UTF-8")},()=>{throw Error("Message too large")});decoder.append(bytes);text=decoder.finish(); }
+    try { const decoder=new StrictUTF8Decoder(4096,()=>{throw Error("Invalid UTF-8")},()=>{throw Error("Message too large")},true);decoder.append(bytes);text=decoder.finish(); }
     catch { text = "Invalid UTF-8; review the exact hex bytes."; }
     return frozen({ method, account, params: [params[0], account], review: { account, messageHex: params[0], messageBytes: bytes.length, messageText: escapeInvisible(text), warning: "This signature may authorize external actions." } });
   }

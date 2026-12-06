@@ -40,3 +40,9 @@ test("decoded text limit counts UTF-16 units and excludes only an initial BOM",(
     assert.throws(()=>decode(encoder.encode("\ufeff\ufeff"),split,0),/too large/);
   }
 });
+test("exact message mode retains the initial BOM and counts it toward the limit",()=>{
+  const decoder=new StrictUTF8Decoder(2,()=>{throw Error("invalid")},()=>{throw Error("too large")},true);
+  decoder.append(new TextEncoder().encode("\ufeffa"));assert.equal(decoder.finish(),"\ufeffa");
+  const limited=new StrictUTF8Decoder(1,()=>{throw Error("invalid")},()=>{throw Error("too large")},true);
+  assert.throws(()=>limited.append(new TextEncoder().encode("\ufeffa")),/too large/);
+});

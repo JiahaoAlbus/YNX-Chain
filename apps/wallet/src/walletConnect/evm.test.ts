@@ -23,6 +23,11 @@ test("message review preserves valid UTF-8 under the React Native encoding shim"
     assert.equal(invalid.review.messageText,"Invalid UTF-8; review the exact hex bytes.");assert.equal(invalid.review.messageHex,"0xc080");
   }finally{globalThis.TextDecoder=original}
 });
+test("message review exposes an initial invisible BOM while preserving exact bytes",async()=>{
+  const hex="0xefbbbf6869";
+  const review=await prepareEvmRequest(account,"personal_sign",[hex,account],async()=>{throw Error("unexpected network")});
+  assert.equal(review.review.messageHex,hex);assert.equal(review.review.messageText,"\\ufeffhi");
+});
 
 test("connection/signing does not require a positive balance", async () => {
   const review = await prepareEvmRequest(account, "personal_sign", ["0x6869", account], async () => { throw new Error("RPC must not be called"); });
