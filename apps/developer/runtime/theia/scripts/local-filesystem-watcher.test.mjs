@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, Module } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mkdtemp, mkdir, writeFile, readFile, rename, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { localWorkbenchSandboxPolicy, localWorkbenchPathIdentities } from '../../../desktop/local-workbench.mjs';
@@ -105,6 +106,69 @@ test('actual FileService retains old watch exclusions after preferences change',
   await assert.rejects(manager.runTask(undefined, 'build', true), /excluded from file monitoring/); assert.equal(calls, 0);
   oldWatch.dispose(); const replacement = await files.doWatch(resource, { recursive: false, excludes: [] }); t.after(() => replacement.dispose());
   assert.equal(await manager.runTask(undefined, 'build', true), true); assert.equal(calls, 1);
+});
+
+test('actual FileService receives remote watch RPC rejection', { timeout: 10000 }, async t => {
+  const { RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const { FileSystemWatcherErrorHandler } = require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler');
+  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+  const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = logger;
+  const handler = new FileSystemWatcherErrorHandler(); handler.isElectron = () => false; handler.messageService = { warn: async () => undefined }; files.watcherErrorHandler = handler;
+  const provider = new RemoteFileSystemProvider(); let rejectWatch;
+  provider.server = { watch: () => new Promise((_, reject) => { rejectWatch = reject; }), unwatch: async () => {} };
+  const registration = files.registerProvider('file', provider); t.after(() => { registration.dispose(); provider.dispose(); });
+  const watch = await files.doWatch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] }); t.after(() => watch.dispose());
+  rejectWatch(Error('controlled backend watch rejection')); await new Promise(resolve => setImmediate(resolve)); assert.equal(handler.watchHandlesExhausted, true);
+});
+
+test('actual disk provider reports asynchronous backend watch failure', { timeout: 10000 }, async t => {
+  require('../../ynx-workbench/lib/disk-file-watch-errors').install(DiskFileSystemProvider.prototype);
+  const provider = new DiskFileSystemProvider(), failure = Error('controlled native watch rejection');
+  const response = Promise.reject(failure); response.catch(() => {}); let errors = 0;
+  provider.watcher = { watchFileChanges: () => response, unwatchFileChanges: async () => {} };
+  provider.onFileWatchError(() => { errors++; }); t.after(() => provider.dispose());
+  const watch = provider.watch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] }); t.after(() => watch.dispose());
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(errors, 1);
+});
+
+test('actual disk provider releases a watch allocated after disposal', { timeout: 10000 }, async t => {
+  require('../../ynx-workbench/lib/disk-file-watch-errors').install(DiskFileSystemProvider.prototype);
+  const provider = new DiskFileSystemProvider(), released = []; let resolveWatch, errors = 0;
+  provider.watcher = { watchFileChanges: () => new Promise(resolve => { resolveWatch = resolve; }), unwatchFileChanges: async id => { released.push(id); } };
+  provider.onFileWatchError(() => { errors++; }); t.after(() => provider.dispose());
+  const watch = provider.watch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] });
+  watch.dispose(); resolveWatch(12); await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(released, [12]); assert.equal(errors, 0);
+});
+
+test('actual disk provider forwards real native changes', { timeout: 15000, skip: process.platform !== 'darwin' }, async t => {
+  require('../../ynx-workbench/lib/disk-file-watch-errors').install(DiskFileSystemProvider.prototype);
+  const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-watch-existing-'))), source = join(root, 'source.py'), marker = join(root, 'ready.txt');
+  t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
+  const service = new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } }), disk = new DiskFileSystemProvider(), changes = [];
+  disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} };
+  disk.init(); const listener = disk.onDidChangeFile(batch => changes.push(...batch));
+  const watch = disk.watch(uri(root), { recursive: true, excludes: [] });
+  t.after(async () => { watch.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
+  await timeout(() => service.watchers.size > 0); await Promise.all([...service.watchers.values()].map(watcher => watcher.whenStarted));
+  await writeFile(marker, 'ready\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(marker).toString())); changes.length = 0;
+  await writeFile(source, 'after\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(source).toString()));
+});
+
+test('actual backend watch failure reaches FileService through provider server', { timeout: 10000 }, async t => {
+  const { FileSystemProviderServer, RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const { FileSystemWatcherErrorHandler } = require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler');
+  require('../../ynx-workbench/lib/disk-file-watch-errors').install(DiskFileSystemProvider.prototype);
+  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+  const disk = new DiskFileSystemProvider(); let rejectWatch;
+  disk.watcher = { setClient() {}, watchFileChanges: () => new Promise((_, reject) => { rejectWatch = reject; }), unwatchFileChanges: async () => {}, dispose() {} };
+  disk.init(); const server = new FileSystemProviderServer(); server.provider = disk; server.init();
+  const remote = new RemoteFileSystemProvider(); remote.server = server; server.setClient({ notifyFileWatchError: () => remote.onFileWatchErrorEmitter.fire() });
+  const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = logger;
+  const handler = new FileSystemWatcherErrorHandler(); handler.isElectron = () => false; handler.messageService = { warn: async () => undefined }; files.watcherErrorHandler = handler;
+  const registration = files.registerProvider('file', remote); t.after(() => { registration.dispose(); remote.dispose(); server.dispose(); });
+  const watch = await files.doWatch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] }); t.after(() => watch.dispose());
+  rejectWatch(Error('controlled native watcher failure')); await new Promise(resolve => setImmediate(resolve)); assert.equal(handler.watchHandlesExhausted, true);
 });
 
 async function exercise(root) {

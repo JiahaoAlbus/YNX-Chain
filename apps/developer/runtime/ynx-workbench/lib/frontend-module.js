@@ -3,6 +3,7 @@ require('./reconnection-lifecycle').install();
 require('./native-startup-frame').install();
 require('./native-terminal-frame').install();
 require('./native-save-confirmation').install();
+require('./remote-file-watch-errors').install(require('@theia/filesystem/lib/common/remote-file-system-provider').RemoteFileSystemProvider.prototype);
 require('./terminal-ui-trace').install();
 require('./task-terminal-attachment').install();
 require('./go-menu-cancellation').install();

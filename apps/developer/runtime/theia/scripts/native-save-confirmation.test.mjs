@@ -10,6 +10,32 @@ const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/c
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
+test('remote file watch rejection reports the original live subscription error',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider(),failure=Error('controlled watch RPC failure'),response=Promise.reject(failure);response.catch(()=>{});
+ provider.server={watch:()=>response,unwatch:async()=>{}};let errors=0;provider.onFileWatchError(()=>errors++);
+ const resource={toString:()=> 'file:///project/main.py'},handle=provider.watch(resource,{recursive:false,excludes:[]});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(errors,1);handle.dispose();provider.dispose();
+});
+test('retired remote watch errors cannot poison a disposed or reconnected subscription',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider(),pending=[],calls=[];let errors=0;
+ provider.server={watch:(...args)=>{calls.push(args);return new Promise((resolve,reject)=>pending.push({resolve,reject}));},unwatch:async()=>{}};provider.onFileWatchError(()=>errors++);
+ const resource={toString:()=> 'file:///project/main.py'},options={recursive:false,excludes:[]},first=provider.watch(resource,options);
+ provider.reconnect();assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);pending[0].reject(Error('retired connection'));await new Promise(resolve=>setImmediate(resolve));assert.equal(errors,0);
+ pending[1].reject(Error('current connection'));await new Promise(resolve=>setImmediate(resolve));assert.equal(errors,1);
+ first.dispose();const second=provider.watch(resource,options);second.dispose();pending[2].reject(Error('disposed subscription'));await new Promise(resolve=>setImmediate(resolve));assert.equal(errors,1);provider.dispose();
+});
+test('a synchronous remote watch failure cannot leave a phantom subscription',()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider(),failure=Error('watch RPC refused');let calls=0;
+ provider.server={watch:()=>{calls++;throw failure;},unwatch:async()=>{}};
+ assert.throws(()=>provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]}),error=>error===failure);
+ assert.equal(provider.watchOptions.size,0);provider.reconnect();assert.equal(calls,1);provider.dispose();
+});
 test('a failed original local file watch marks the watcher unavailable',async()=>{
  const source=await readFile(require.resolve('@theia/filesystem/lib/browser/file-service'),'utf8');
  const start=source.indexOf('    watch(resource, options ='),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);
