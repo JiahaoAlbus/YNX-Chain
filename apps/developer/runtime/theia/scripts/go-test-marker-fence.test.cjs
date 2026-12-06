@@ -13,6 +13,13 @@ function fixture(){
  return {workspace,root,changed,edits,fileChanges,data,other,dispose,created,marker,client,documents};
 }
 test('owned marker follows real TaskWatcher and is invalidated by switching away and back',()=>{const f=fixture();f.created(1);f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.workspace.workspace={resource:f.root};f.changed.fire();f.marker(1);assert.equal(f.data.length,0);assert.equal(f.other.length,0);f.dispose();});
+test('compiler markers require the original project and package owner',()=>{
+ const f=fixture(),ctx=f.root.toString(),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
+ f.client.onTaskCreated({taskId:7,ctx,config:{type:'ynx-go',stage:'build',target:'pkg',_scope:ctx}});
+ const output=actual=>f.client.onDidProcessTaskOutput({taskId:7,ctx,problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner:actual,applyTo:0},marker:{message:'compile failure'}}]});
+ output('ynx-go:'+JSON.stringify([ctx,'other']));assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,1);assert.equal(f.data[0].owner,owner);
+ f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,0);f.dispose();
+});
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});
 test('editing a source during the original task suppresses its late marker but not another file',()=>{const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.marker(1);f.marker(1,'other.go');assert.equal(f.data.length,1);assert.equal(f.data[0].uri,URI.fromFilePath('/tmp/original/other.go').toString());f.dispose();});

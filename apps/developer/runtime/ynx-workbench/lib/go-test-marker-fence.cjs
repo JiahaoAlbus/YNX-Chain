@@ -7,7 +7,7 @@ function install(watcher,workspace,problems,URI,documents,files){
  const oldCreated=created.fire,oldOutput=output.fire,oldExited=exited.fire,tasks=new Map(),owners=new Set();let epoch=0,disposed=false;
  const root=()=>{const roots=workspace.tryGetRoots?.();return Array.isArray(roots)&&roots.length===1?roots[0].resource?.toString():undefined;};
  const current=()=>workspace.workspace?.resource?.toString();
- const stalePrefix='[YNX] A file change was observed; verify this test location. ';
+ const stalePrefix='[YNX] A file change was observed; verify this location. ';
  const stale=marker=>({...marker,message:typeof marker.message==='string'&&marker.message.startsWith(stalePrefix)?marker.message:stalePrefix+String(marker.message||'')});
  const inProject=uri=>{try{const scope=root();return !!scope&&new URI(scope).isEqualOrParent(uri);}catch{return false;}};
  function clear(owner){for(const item of problems.findMarkers({owner}))problems.setMarkers(new URI(item.uri),owner,[]);}
@@ -31,19 +31,22 @@ function install(watcher,workspace,problems,URI,documents,files){
   }
  });
  function onCreated(event){
-  if(event?.config?.type==='ynx-go'&&event.config.stage==='test'&&event.ctx===current()&&event.config._scope===root())tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,edited:new Set(),projectChanged:false});
+  if(event?.config?.type==='ynx-go'&&['build','test'].includes(event.config.stage)&&event.ctx===current()&&event.config._scope===root())tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,target:event.config.target,edited:new Set(),projectChanged:false});
   return oldCreated.call(this,event);
  }
  function onOutput(event){
   const rows=event?.problems;
-  if(!Array.isArray(rows)||!rows.length||!rows.every(row=>typeof row?.description?.owner==='string'&&row.description.owner.startsWith('ynx-go-test:')))return oldOutput.call(this,event);
+  if(!Array.isArray(rows)||!rows.length||!rows.every(row=>typeof row?.description?.owner==='string'&&(row.description.owner.startsWith('ynx-go-test:')||row.description.owner.startsWith('ynx-go:'))))return oldOutput.call(this,event);
   const task=tasks.get(event.taskId);if(disposed||!task||task.epoch!==epoch||task.ctx!==event.ctx||current()!==task.ctx||root()!==task.scope)return;
   const base=new URI(task.scope).path.toString();
   for(const item of rows){const owner=item.description.owner;
+   if(owner.startsWith('ynx-go:')&&owner!=='ynx-go:'+JSON.stringify([task.scope,task.target]))continue;
    if(!item.marker){clear(owner);owners.delete(owner);continue;}
    const resource=item.resource, value=resource?.path?.toString();
    if(resource?.scheme!=='file'||typeof value!=='string'||!value.startsWith(base.endsWith('/')?base:base+'/'))continue;
-   if(task.edited.has(resource.toString())||documents.getTextDocument?.(resource.toString())?.dirty)continue;
+   const document=documents.getTextDocument?.(resource.toString());
+   if(task.edited.has(resource.toString())||document?.dirty)continue;
+   if(item.description.applyTo===1&&!document||item.description.applyTo===2&&document)continue;
    const existing=problems.findMarkers({owner}).filter(entry=>entry.uri===resource.toString()).map(entry=>entry.data);
    problems.setMarkers(resource,owner,[...existing,task.projectChanged?stale(item.marker):item.marker]);owners.add(owner);
   }
