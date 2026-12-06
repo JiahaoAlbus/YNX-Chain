@@ -262,6 +262,14 @@ test('queued exception updates do not dispatch after the debug session closes',a
  Object.assign(session,{id:'s',toDispose:{disposed:false},capabilities:{},breakpoints:{getExceptionBreakpoints:()=>[bp],updateSessionData(){}},logger:{error:assert.fail},sendRequest:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
  const first=session.sendExceptionBreakpoints(),second=session.sendExceptionBreakpoints();session.toDispose.disposed=true;finish({});await Promise.all([first,second]);assert.equal(calls,1);
 });
+test('closing a debug session releases queued callers even when the original request never replies',async()=>{
+ const {guardExceptionSession}=require('../ynx-workbench/lib/debug-state-persistence');class Session{sendExceptionBreakpoints(){}}guardExceptionSession(Session.prototype);
+ let onDispose,calls=0;const bp={id:'one',enabled:true,isEnabledForSession:()=>true,origin:{raw:{filter:'raised'}}},session=new Session();
+ const toDispose={disposed:false,onDispose(callback){onDispose=callback;return {dispose(){}};}};
+ Object.assign(session,{id:'s',toDispose,capabilities:{},breakpoints:{getExceptionBreakpoints:()=>[bp],updateSessionData(){}},logger:{error:assert.fail},sendRequest:()=>{calls++;return new Promise(()=>{});}});
+ void session.sendExceptionBreakpoints();const queued=session.sendExceptionBreakpoints();toDispose.disposed=true;onDispose?.();
+ let timer;try{await Promise.race([queued,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('queued request remained pending')),100);})]);}finally{clearTimeout(timer);}assert.equal(calls,1);
+});
 test('switching debug adapters retains previously saved exception settings',async()=>{
  await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
  class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);trackLoad(Manager.prototype);

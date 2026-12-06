@@ -39,6 +39,14 @@ function guardExceptionSession(prototype) {
     const current = previous ? previous.catch(() => {}).then(() => send.call(this)) : send.call(this);
     exceptionRequests.set(this, current);
     current.finally(() => { if (exceptionRequests.get(this) === current) exceptionRequests.delete(this); }).catch(() => {});
+    if (previous && typeof this.toDispose?.onDispose === 'function') {
+      let subscription;
+      const closed = new Promise(resolve => {
+        subscription = this.toDispose.onDispose(resolve);
+        if (this.toDispose.disposed) resolve();
+      });
+      return Promise.race([current, closed]).finally(() => subscription?.dispose());
+    }
     return current;
   };
 }
