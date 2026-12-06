@@ -254,7 +254,7 @@ class WorkbenchControlsContribution {
     if (this.stopped || !widget || widget.isDisposed || this.editors.currentEditor !== widget)
       throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
     this.closeRunMenu();
-    const intent = require('./toolbar-run-intent'), id = intent.issue(widget);
+    const intent = require('./toolbar-run-intent'), id = intent.issue(widget, this);
     // Keep language selection, trust, toolchain configuration and execution in
     // the existing current-file command. The triangle never opens its menu.
     try { return await this.run('ynx.workbench.runEditorFile', { __ynxToolbarIntent: id }); }

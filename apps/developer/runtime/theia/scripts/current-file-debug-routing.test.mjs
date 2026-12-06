@@ -34,6 +34,14 @@ test('toolbar run cannot adopt a replacement document in the same widget',async(
  let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
  try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,widget);await waiting;widget.editor.document={languageId:'javascript'};release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
 });
+test('toolbar run cannot dispatch after the workbench controls stop',async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]}),runs=[];
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};registry.registerCommand({id:'ynx.js.runActive'},{execute:()=>runs.push('run')});
+ const widget={id:'editor',editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}},editors={currentEditor:widget};new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ const controls={stopped:false,editors,commands:registry,state:()=>({enabled:true}),closeRunMenu(){},translate:(_key,text)=>text,run:WorkbenchControlsContribution.prototype.run,disposables:[],widgets:[],nodes:[],discoveryWidgets:[],changed:{dispose(){}}};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
+ try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,widget);await waiting;WorkbenchControlsContribution.prototype.dispose.call(controls);release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
+});
 test('a toolbar run intent cannot dispatch twice',async()=>{
  const intent=require('../../ynx-workbench/lib/toolbar-run-intent'),registry=new CommandRegistry({getContributions:()=>[]}),widget={editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}};let runs=0;
  registry.registerCommand({id:'ynx.js.runActive'},{execute:()=>++runs});new DebugSelectionContribution(registry,{currentEditor:widget},{}).registerCommands(registry);
