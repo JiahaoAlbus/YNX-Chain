@@ -10,6 +10,7 @@ import {Script} from 'node:vm';
 test('the workbench frontend entry parses before it is packaged',async()=>{
  const source=await readFile(new URL('../runtime/ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8');
  assert.doesNotThrow(()=>new Script(source,{filename:'frontend-module.js'}));
+ assert.match(source,/require\('\.\/go-task-terminal-ownership'\)\.registerCommands\(registry/);
 });
 test('owned workbench CommonJS modules parse before packaging',async()=>{
  const root=new URL('../runtime/ynx-workbench/lib/',import.meta.url),entries=await readdir(root,{withFileTypes:true});

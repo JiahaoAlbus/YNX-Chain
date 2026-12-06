@@ -58,9 +58,10 @@ test('a running original Go terminal cannot be reused after the workspace change
   vm.runInNewContext(source.slice(begin,end),isolated);
   require('../../ynx-workbench/lib/go-task-terminal-ownership').installOn(isolated.exports.TaskTerminalWidgetManager.prototype);
   const manager=new isolated.exports.TaskTerminalWidgetManager(),watcher=new TaskWatcher(),client=watcher.getTaskClient();
-  const created=[];let opened,reuseMessages=0;const disposeListeners=[];const original={kind:'task',terminalId:12,taskId:71,busy:true,dedicated:false,onDidOpen(fn){opened=fn;return{dispose(){}};},onDidOpenFailure(){return{dispose(){}};},onDidDispose(fn){disposeListeners.push(fn);},scrollToBottom(){},writeLine(){reuseMessages++;},close(){}};
-  const replacement={kind:'task'},terminalService={all:[original],lastUsedTerminal:original,onDidCreateTerminal(fn){created.push(fn);}};
-  manager.taskWatcher=watcher;manager.terminalService=terminalService;manager.workspaceService={workspace:{resource:{toString:()=> 'file:///new'}}};manager.taskServer={getTasks:async()=>[]};manager.newTaskTerminal=async()=>replacement;manager.init();
+  const created=[];let opened,reuseMessages=0;const disposeListeners=[];const original={kind:'task',terminalId:12,taskId:71,busy:true,dedicated:false,buffer:{length:2,getLines(){return ['original line','last line'];}},onDidOpen(fn){opened=fn;return{dispose(){}};},onDidOpenFailure(){return{dispose(){}};},onDidDispose(fn){disposeListeners.push(fn);},scrollToBottom(){},writeLine(){reuseMessages++;},close(){}};
+  const openedWidgets=[],messages=[];const replacement={kind:'task'},terminalService={all:[original],lastUsedTerminal:original,onDidCreateTerminal(fn){created.push(fn);},getByTerminalId(id){return this.all.find(widget=>widget.terminalId===id);},open(widget,options){openedWidgets.push([widget,options]);}};
+  const channels=[],outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',shown:false,append(value){this.text+=value;},show(){this.shown=true;}};channels.push(channel);return channel;}};
+  let workspaceChanged;manager.taskWatcher=watcher;manager.terminalService=terminalService;manager.workspaceService={workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(fn){workspaceChanged=fn;return{dispose(){workspaceChanged=undefined;}};}};manager.taskServer={getTasks:async()=>[]};manager.newTaskTerminal=async()=>replacement;manager.init();
   const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'build',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
   client.onTaskCreated({taskId:71,terminalId:12,ctx:'file:///original',config});for(const fn of created)fn(original);await opened();
   assert.equal(original.busy,true);
@@ -69,8 +70,33 @@ test('a running original Go terminal cannot be reused after the workspace change
   client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config});assert.equal(original.busy,true);
   client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config,code:0});assert.equal(original.busy,false);assert.equal(reuseMessages,0);
   const afterExit=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(afterExit.widget,replacement);
+  const ownership=require('../../ynx-workbench/lib/go-task-terminal-ownership'),alerts={info:message=>messages.push(message),warn:message=>messages.push(message)};
+  let command,definition;ownership.registerCommands({registerCommand(info,handler){definition=info;command=handler.execute;}},()=>({manager,picker:{show:async items=>items[0]},messages:alerts,outputs}),'zh-cn');
+  assert.equal(definition.id,'ynx.workbench.openPreviousGoTask');assert.match(definition.label,/查看/);assert.equal(await command(),true);assert.equal(openedWidgets.length,0);assert.equal(channels.length,1);assert.equal(channels[0].shown,true);assert.match(channels[0].text,/输出快照/);assert.match(channels[0].text,/original line\nlast line/);
+  const firstSnapshot=channels[0].text;assert.equal(await command(),true);assert.equal(channels.length,2);assert.notEqual(channels[0].name,channels[1].name);assert.equal(channels[0].text,firstSnapshot);
+  assert.equal(await ownership.openPrevious(manager,{show:async()=>undefined},alerts,outputs),false);assert.equal(messages.length,0);
+  let choose,picks;const pending=ownership.openPrevious(manager,{show:items=>{picks=items;return new Promise(resolve=>{choose=resolve;});}},alerts,outputs);
+  manager.workspaceService.workspace.resource={toString:()=> 'file:///third'};workspaceChanged();manager.workspaceService.workspace.resource={toString:()=> 'file:///new'};workspaceChanged();
+  choose(picks[0]);assert.equal(await pending,false);assert.equal(channels.length,2);assert.equal(messages.length,1);
+  manager.workspaceService.workspace.resource={toString:()=> 'file:///new'};
+  const replaced=ownership.openPrevious(manager,{show:items=>{picks=items;return new Promise(resolve=>{choose=resolve;});}},alerts,outputs);
+  terminalService.all=[{kind:'task',terminalId:12,taskId:72}];choose(picks[0]);assert.equal(await replaced,false);assert.equal(channels.length,2);assert.equal(messages.length,2);
+  terminalService.all=[original];
   for(const fn of disposeListeners)fn();const next={kind:'task',terminalId:12,busy:false,dedicated:false};terminalService.all=[next];terminalService.lastUsedTerminal=next;
   const afterClose=await manager.getWidgetToRunTask({}, {taskConfig:{presentation:{panel:'shared'}}});assert.equal(afterClose.widget,next);
+  assert.equal(await ownership.openPrevious(manager,{show:async()=>assert.fail('No previous output should be selectable')},alerts,outputs),false);assert.equal(messages.length,3);
+});
+test('previous project output can be opened while its original task is still running', async () => {
+  const ownership=require('../../ynx-workbench/lib/go-task-terminal-ownership');
+  class Manager { init(){} updateTerminalOnTaskExit(){} getTaskTerminalWidgets(){return this.terminalService.all;} async getWidgetToRunTask(){} }
+  ownership.installOn(Manager.prototype);const manager=new Manager(),watcher=new TaskWatcher(),client=watcher.getTaskClient(),created=[];
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'test',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  const widget={kind:'task',terminalId:12,taskId:71,taskConfig:config,busy:true,buffer:{length:1,getLines(){return ['still running'];}}},opened=[],channels=[];
+  manager.taskWatcher=watcher;manager.terminalService={all:[widget],onDidCreateTerminal(fn){created.push(fn);},getByTerminalId(id){return this.all.find(item=>item.terminalId===id);},open(value){opened.push(value);}};
+  manager.workspaceService={workspace:{resource:{toString:()=> 'file:///new'}},onWorkspaceChanged(){return{dispose(){}};}};manager.init();
+  client.onTaskCreated({taskId:71,terminalId:12,ctx:'file:///original',config});
+  const outputs={getChannels:()=>channels,getChannel(name){const channel={name,text:'',append(value){this.text+=value;},show(){}};channels.push(channel);return channel;}};
+  assert.equal(await ownership.openPrevious(manager,{show:async items=>{assert.match(items[0].description,/running/i);return items[0];}},{},outputs),true);assert.deepEqual(opened,[]);assert.match(channels[0].text,/still running/);
 });
 function deferred() {
   let resolve, reject;

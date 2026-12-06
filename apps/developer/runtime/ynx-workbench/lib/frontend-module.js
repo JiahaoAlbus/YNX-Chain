@@ -426,6 +426,12 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       registry.registerCommand({ id: 'ynx.workbench.inspectSearchReleases', category: 'YNX', label: 'Check Search Replacement Release Status' }, {
         execute: () => searchReplace.reportSearchModelReleases(context.container.get(MessageService)),
       });
+      require('./go-task-terminal-ownership').registerCommands(registry, () => ({
+        manager:context.container.get(require('@theia/task/lib/browser/task-terminal-widget-manager').TaskTerminalWidgetManager),
+        picker:context.container.get(require('@theia/core/lib/common/quick-pick-service').QuickPickService),
+        messages:context.container.get(MessageService),
+        outputs:context.container.get(require('@theia/output/lib/browser/output-channel').OutputChannelManager),
+      }), nls.locale);
       registry.registerCommand({ id: 'ynx.workbench.selectGoToolchain' }, {
         execute: (...args) => selectNativeGoToolchain(window, ...args),
       });
