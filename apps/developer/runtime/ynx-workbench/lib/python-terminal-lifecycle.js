@@ -87,6 +87,15 @@ class PythonTerminalLifecycle {
     if (this.stopped || context?.mode !== 'local' || typeof context.workspace !== 'string' || !context.workspace.startsWith('/') ||
         !session || !['python','debugpy'].includes(session.configuration?.type) || session.configuration.request !== 'launch' ||
         !belongsToProject(session, context.workspace)) throw Error('Python terminal needs the current local project launch.');
+    // A delayed context reply can describe the previous project even when the
+    // original debug session has not yet been retired. Confirm the same
+    // project before granting a terminal-creation capability.
+    const projectIdentity = ['mode', 'workspace', 'projectId', 'workspaceUri', 'instanceId', 'platform'].map(key => context[key]);
+    const confirmedContext = await readProjectContext(this.context, this.contextTimeoutMs);
+    if (this.stopped || this.sessions.getSession(sessionId) !== session || !sameLaunch(session, identity))
+      throw Error('Python terminal original session is no longer current.');
+    if (!confirmedContext || !['mode', 'workspace', 'projectId', 'workspaceUri', 'instanceId', 'platform'].every((key, index) => Object.is(confirmedContext[key], projectIdentity[index]) && Object.is(context[key], projectIdentity[index])))
+      throw Error('Python terminal original project changed or is no longer current.');
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     const workspace = context.workspace, projectId = context.projectId, hadLifecycle = this.threadLifecycles.has(session);
     this.installThreadLifecycle(session);

@@ -143,6 +143,12 @@ test('Python terminal preparation rejects a changed launch while its context is 
  const pending=f.lifecycle.prepare('one');f.sessions.get('one').configuration.program='/private/tmp/project/new.py';release({mode:'local',workspace:'/private/tmp/project'});
  await assert.rejects(pending,/original session/i);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
 });
+test('Python terminal preparation rejects a stale project context response',async()=>{
+ const f=fixture();let release,reads=0;const first=new Promise(resolve=>release=resolve);
+ f.lifecycle.context.getContext=()=>++reads===1?first:Promise.resolve({mode:'local',workspace:'/private/tmp/other',projectId:'other'});
+ const pending=f.lifecycle.prepare('one');release({mode:'local',workspace:'/private/tmp/project',projectId:'original'});
+ await assert.rejects(pending,/project.*changed/i);assert.equal(f.lifecycle.entries.size,0);f.lifecycle.onStop();
+});
 test('stalled Python context queries expire without admitting late preparation or advancing a bound terminal',async()=>{
  const f=fixture();f.lifecycle.contextTimeoutMs=20;let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
  await assert.rejects(f.lifecycle.prepare('one'),/timed out/i);release({mode:'local',workspace:'/private/tmp/project'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.lifecycle.entries.size,0);
