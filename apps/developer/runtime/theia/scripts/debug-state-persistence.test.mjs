@@ -6,6 +6,9 @@ import { mkdtemp, mkdir, writeFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('reflect-metadata');
@@ -172,6 +175,36 @@ test('exception breakpoint condition edits reach the actual debug protocol reque
   await exception.editCondition();await sendExceptionBreakpoints.call(session);assert.equal(sent[1].body.filterOptions[0].condition,undefined);assert.equal(changes,2);
  }finally{dialogs.SingleTextInputDialog=originalDialog;}
  const uri=new URI('file:///project/source.c');manager.toDebugSourceBreakpoint=bp=>({id:bp.id,uri,origin:bp});manager.setBreakpoints(uri,[{id:'source',uri:uri.toString(),enabled:true,raw:{line:1}}]);const source=manager.getBreakpoints(uri)[0];manager.updateBreakpoint(source,{condition:'x == 1'});assert.equal(source.origin.raw.condition,'x == 1');
+});
+test('real LLDB honors exception conditions sent by the Theia debug session',{skip:process.platform!=='darwin'||!process.env.YNX_TEST_LLDB_DAP,timeout:60000},async()=>{
+ assert.equal(process.env.YNX_TEST_LLDB_DAP,'/Library/Developer/CommandLineTools/usr/bin/lldb-dap','Use the specified Apple Command Line Tools adapter.');
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-lldb-exception-'))),source=join(root,'main.cpp'),binary=join(root,'debug-target'),cleanup=join(root,'owned-process-tree'),traces=[];let completed=false;
+ const text=readFileSync(require.resolve('@theia/debug/lib/browser/debug-session'),'utf8'),start=text.indexOf('    async sendExceptionBreakpoints() {'),end=text.indexOf('    async sendFunctionBreakpoints(',start),{sendExceptionBreakpoints}=vm.runInNewContext(`({${text.slice(start,end).trim()}})`);
+ try{
+  await writeFile(source,'int main(){ try { throw 42; } catch (...) {} return 0; }\n');await promisify(execFile)('/Library/Developer/CommandLineTools/usr/bin/clang++',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk','-g','-O0',source,'-o',binary],{cwd:root,timeout:30000});
+  await promisify(execFile)('/Library/Developer/CommandLineTools/usr/bin/clang',['-isysroot','/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',fileURLToPath(new URL('../../ynx-workbench/native/process-tree.c',import.meta.url)),'-o',cleanup],{cwd:root,timeout:30000});
+  for(const condition of ['false','true']){
+   const child=spawn(process.env.YNX_TEST_LLDB_DAP,[],{cwd:root,stdio:['pipe','pipe','pipe']});let buffer=Buffer.alloc(0),sequence=0,stderr='';const pending=new Map(),events=[],waiters=[],trace={condition,messages:[]};traces.push(trace);
+   const closed=new Promise(resolve=>child.once('close',(code,signal)=>{for(const entry of pending.values())entry.reject(Error(`LLDB closed ${code}/${signal}: ${stderr}`));pending.clear();resolve({code,signal});}));
+   child.on('error',error=>{trace.spawnError=error.message;for(const entry of pending.values())entry.reject(error);pending.clear();});
+   child.stderr.on('data',value=>{stderr+=value;trace.stderr=stderr.slice(0,4096);});child.stdout.on('data',chunk=>{buffer=Buffer.concat([buffer,chunk]);for(;;){const end=buffer.indexOf('\r\n\r\n');if(end<0)return;const size=Number(/Content-Length: (\d+)/i.exec(buffer.subarray(0,end).toString())?.[1]);if(!Number.isSafeInteger(size)||buffer.length<end+4+size)return;const message=JSON.parse(buffer.subarray(end+4,end+4+size));buffer=buffer.subarray(end+4+size);trace.messages.push({type:message.type,event:message.event,command:message.command,success:message.success});if(message.type==='response'){pending.get(message.request_seq)?.resolve(message);pending.delete(message.request_seq);}else if(message.type==='event'){const index=waiters.findIndex(value=>value.names.includes(message.event));if(index<0)events.push(message);else waiters.splice(index,1)[0].resolve(message);}}});
+   const bounded=(promise,label)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(`LLDB ${label} timed out: ${stderr}`)),12000);})]).finally(()=>clearTimeout(timer));};
+   const request=(command,args={})=>{const seq=++sequence,body=Buffer.from(JSON.stringify({seq,type:'request',command,arguments:args}));const response=new Promise((resolve,reject)=>pending.set(seq,{resolve,reject}));child.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);child.stdin.write(body);return bounded(response,command);};
+   const success=async(command,args)=>{const result=await request(command,args);assert.equal(result.success,true,JSON.stringify(result));return result.body||{};};
+   const event=names=>{const index=events.findIndex(value=>names.includes(value.event));return index<0?bounded(new Promise(resolve=>waiters.push({names,resolve})),names.join('/')):Promise.resolve(events.splice(index,1)[0]);};
+   try{
+    const capabilities=await success('initialize',{adapterID:'lldb-dap',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});assert.equal(capabilities.supportsExceptionFilterOptions,true);
+    await success('launch',{name:'YNX exception fixture',type:'lldb-dap',request:'launch',program:binary,cwd:root,stopOnEntry:false,console:'internalConsole'});await event(['initialized']);
+    const filter=capabilities.exceptionBreakpointFilters.find(value=>value.filter==='cpp_throw');assert.ok(filter?.supportsCondition);const manager=new Manager();manager.addExceptionBreakpoints([filter],'session');const bp=manager.getExceptionBreakpoints()[0];manager.enableBreakpoint(bp,true);manager.updateBreakpoint(bp,{condition});manager.updateSessionData=()=>{};
+    await sendExceptionBreakpoints.call({id:'session',breakpoints:manager,capabilities,sendRequest:request,logger:{error(error){throw error;}}});await success('configurationDone');
+    const result=await event(['stopped','exited']);if(condition==='true'){assert.equal(result.event,'stopped');await success('continue',{threadId:result.body.threadId});assert.equal((await event(['exited'])).body.exitCode,0);}else{assert.equal(result.event,'exited');assert.equal(result.body.exitCode,0);}
+    await success('disconnect',{terminateDebuggee:true});assert.equal((await closed).code,0);
+   }finally{if(child.exitCode===null&&child.signalCode===null&&Number.isSafeInteger(child.pid)){await promisify(execFile)(cleanup,[String(child.pid),'--force-snapshot'],{timeout:8000});await bounded(closed,'cleanup exit');}}
+  }
+  completed=true;
+ }finally{if(completed)await rm(root,{recursive:true,force:true});else {try{await writeFile(join(root,'lldb-dap-trace.json'),JSON.stringify(traces,null,2));}catch(error){console.error('LLDB trace could not be saved:',error);}console.error(`LLDB fixture retained: ${root}`);}}
 });
 test('a live exception filter and its saved configuration restore as one session-bound breakpoint',async()=>{
  await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
