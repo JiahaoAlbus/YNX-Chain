@@ -123,6 +123,19 @@ test('an old hosted backend cannot authorize a new cross-file transaction withou
  const unbind=bindWorkspaceBoundary(service,{getContext:async()=>({mode:'hosted'})});t.after(()=>{unbind();changed.dispose();});h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
  await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/identity is unavailable/i);assert.deepEqual(h.values(),['twice one','twice two']);for(const uri of h.resources)assert.equal(h.undoRedo.getElements(uri).past.length,0);
 });
+for (const phase of ['edit preparation','undo acquisition']) test(`a backend replacement during ${phase} preserves all edits and history`,async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>'file:///owned'}}],workspace:{resource:{toString:()=>'file:///owned'}}};let instanceId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ const unbind=bindWorkspaceBoundary(service,{getContext:async()=>({mode:'hosted',instanceId})});t.after(()=>{unbind();changed.dispose();});h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ if(phase==='edit preparation'){
+  const minimal=h.dependencies.minimalEdits;h.dependencies.minimalEdits=async(...args)=>{instanceId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';return minimal(...args);};
+  await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/workspace changed/i);assert.deepEqual(h.values(),['twice one','twice two']);for(const uri of h.resources)assert.equal(h.undoRedo.getElements(uri).past.length,0);
+ }else{
+  await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri)),get=h.workspace.textModelService.createModelReference;
+  h.workspace.textModelService.createModelReference=async uri=>{const ref=await get(uri);instanceId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';return ref;};
+  await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),edited);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ }
+});
 test('a late original project reply cannot authorize undo across a workspace switch',async t=>{
  const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
  const original={mode:'local',platform:'darwin',workspace:'/owned',projectId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workspaceUri:'file:///owned'};

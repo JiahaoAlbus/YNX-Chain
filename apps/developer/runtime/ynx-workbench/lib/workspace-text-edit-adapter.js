@@ -285,6 +285,10 @@ function installUndoGuards(service, warn) {
           if (identity !== transaction.workspaceIdentity) throw Error('The original workspace changed.');
         }
         references = await transaction.acquire(direction);
+        if (transaction.resolveWorkspaceIdentity) {
+          const identity = await transaction.resolveWorkspaceIdentity(); transaction.assertWorkspaceCurrent?.();
+          if (identity !== transaction.workspaceIdentity) throw Error('The original workspace changed.');
+        }
         transaction.assertReady(direction);
         transaction.fenceRecovery={direction,history:snapshotHistory(this,historyResources(this,transaction.records.map(row=>row.resource)))};
         return await original.call(this, resource, ...args);
@@ -376,6 +380,10 @@ async function applyTextTransaction(workspace, edits, dependencies) {
       prepared.push({ document, model, version, before, initialUndoRedoSnapshot: model.getInitialUndoRedoSnapshot(), operations, eol, encoding: document.getEncoding?.(), cursor: selections(document), snippet });
     }
     if (!prepared.length) return { totalEdits: 0, totalFiles: 0 };
+    if (dependencies.resolveWorkspaceIdentity) {
+      const identity = await dependencies.resolveWorkspaceIdentity(); assertWorkspaceCurrent();
+      if (identity !== workspaceIdentity) throw Error('The original workspace changed.');
+    }
     for (const row of prepared) {
       assertWorkspaceCurrent();
       if (row.model.getVersionId() !== row.version || !matches(row.model, row.before)) throw Error('A workspace edit target changed during preparation. No files were changed.');
