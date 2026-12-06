@@ -454,3 +454,40 @@ test('the real frontend module binds terminal inspection and lifecycle to one co
   if(oldPath===undefined)delete process.env.NODE_PATH;else process.env.NODE_PATH=oldPath;Module._initPaths();
  }
 });
+
+test('real WorkspaceService and local project context agree on special-character project identity',async t=>{
+ const {mkdtemp,realpath,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx 项目 # % ')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const {WorkspaceService}=r('@theia/workspace/lib/browser'),URI=r('@theia/core/lib/common/uri').default,{localProjectContext}=r('../../ynx-workbench/lib/local-project-context');
+ const {bindWorkspaceBoundary,captureWorkspaceIdentity}=r('../../ynx-workbench/lib/workspace-text-edit-adapter');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:root,YNX_LOCAL_PROJECT_ID:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'},context={getContext:async()=>localProjectContext(env,process.platform)};
+ const service=new WorkspaceService(),uri=URI.fromComponents({scheme:'file',path:root});service._roots=[{resource:uri}];service._workspace={resource:uri};
+ const unbind=bindWorkspaceBoundary(service,context);try{
+  const original=await captureWorkspaceIdentity(),binding=JSON.parse(original);assert.equal(binding.projectId,env.YNX_LOCAL_PROJECT_ID);assert.equal(binding.projectPath,root);
+  service._roots=[{resource:URI.fromComponents({scheme:'file',path:root+'/other'})}];service.onWorkspaceChangeEmitter.fire();await assert.rejects(captureWorkspaceIdentity(),/workspace changed/i);
+  service._roots=[{resource:uri}];service.onWorkspaceChangeEmitter.fire();assert.equal(await captureWorkspaceIdentity(),original);
+ }finally{unbind();service.onWorkspaceChangeEmitter.dispose();}
+});
+test('Windows drive URI from the native context matches the real Theia workspace URI',async()=>{
+ const {WorkspaceService}=r('@theia/workspace/lib/browser'),URI=r('@theia/core/lib/common/uri').default;
+ const {bindWorkspaceBoundary,captureWorkspaceIdentity}=r('../../ynx-workbench/lib/workspace-text-edit-adapter');
+ const workspaceUri='file:///C:/Users/Test/%E9%A1%B9%E7%9B%AE%20%23',context={getContext:async()=>({mode:'local',platform:'win32',workspace:'C:\\Users\\Test\\项目 #',workspaceUri,projectId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'})};
+ const service=new WorkspaceService(),uri=new URI(workspaceUri);service._roots=[{resource:uri}];service._workspace={resource:uri};
+ const unbind=bindWorkspaceBoundary(service,context);try{
+  const identity=JSON.parse(await captureWorkspaceIdentity());assert.equal(identity.projectId,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  for(const foreign of ['file:///D:/Users/Test/%E9%A1%B9%E7%9B%AE%20%23','file:///C:/Users/Other/%E9%A1%B9%E7%9B%AE%20%23','file://server/share/%E9%A1%B9%E7%9B%AE%20%23']){
+   service._roots=[{resource:new URI(foreign)}];service.onWorkspaceChangeEmitter.fire();await assert.rejects(captureWorkspaceIdentity(),/workspace changed/i);
+  }
+  service._roots=[{resource:uri}];service.onWorkspaceChangeEmitter.fire();assert.equal((await captureWorkspaceIdentity()),JSON.stringify(identity));
+ }
+ finally{unbind();service.onWorkspaceChangeEmitter.dispose();}
+});
+test('Windows UNC workspace comparison retains the original server and share',async()=>{
+ const {WorkspaceService}=r('@theia/workspace/lib/browser'),URI=r('@theia/core/lib/common/uri').default;
+ const {bindWorkspaceBoundary,captureWorkspaceIdentity}=r('../../ynx-workbench/lib/workspace-text-edit-adapter');
+ const workspaceUri='file://server/share/%E9%A1%B9%E7%9B%AE',context={getContext:async()=>({mode:'local',platform:'win32',workspace:'\\\\server\\share\\项目',workspaceUri,projectId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'})};
+ const service=new WorkspaceService(),uri=new URI(workspaceUri);service._roots=[{resource:uri}];service._workspace={resource:uri};
+ const unbind=bindWorkspaceBoundary(service,context);try{
+  await captureWorkspaceIdentity();for(const foreign of ['file://other/share/%E9%A1%B9%E7%9B%AE','file://server/other/%E9%A1%B9%E7%9B%AE']){service._roots=[{resource:new URI(foreign)}];service.onWorkspaceChangeEmitter.fire();await assert.rejects(captureWorkspaceIdentity(),/workspace changed/i);}
+ }finally{unbind();service.onWorkspaceChangeEmitter.dispose();}
+});

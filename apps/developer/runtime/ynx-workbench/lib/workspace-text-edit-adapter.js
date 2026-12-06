@@ -32,7 +32,14 @@ async function captureWorkspaceIdentity() {
   if (context?.mode === 'local') {
     if (typeof context.projectId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(context.projectId) || typeof context.workspaceUri !== 'string' || typeof context.workspace !== 'string' || !context.workspace || typeof context.platform !== 'string' || !context.platform) throw Error('The original project identity is unavailable.');
     const original = new URL(context.workspaceUri), selected = before.roots.length === 1 ? new URL(before.roots[0]) : undefined;
-    if (original.protocol !== 'file:' || original.search || original.hash || !selected || selected.protocol !== 'file:' || selected.search || selected.hash || selected.href !== original.href) throw Error('The original workspace changed.');
+    const windowsKey = value => {
+      let path = value.pathname.replace(/%[0-9a-f]{2}/gi, escape => escape.toUpperCase());
+      path = path.replace(/^\/([A-Za-z])(?::|%3A)(?=\/|$)/i, (_match, drive) => '/' + drive.toLowerCase() + ':');
+      if (path.length > 1) path = path.replace(/\/+$/, '');
+      return value.host + '\0' + path;
+    };
+    if (original.protocol !== 'file:' || original.search || original.hash || !selected || selected.protocol !== 'file:' || selected.search || selected.hash ||
+        (context.platform === 'win32' ? windowsKey(selected) !== windowsKey(original) : selected.href !== original.href)) throw Error('The original workspace changed.');
     return JSON.stringify({ workspace: before, mode: context.mode, projectId: context.projectId, projectPath: context.workspace, platform: context.platform, workspaceUri: original.href });
   }
   // Without a stable native project identity, a switch away and back cannot
