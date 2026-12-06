@@ -189,6 +189,14 @@ function install(prototype, CancellationTokenSource) {
       if (!current()) { cancelProgress(); return; }
       const open = this.searchInOpenEditors(searchTerm, options);
       if (!current()) return;
+      const unsearchable = this.editorManager.all.some(editor => {
+        const document = editor.editor?.document;
+        return document && document.dirty !== false && typeof document.findMatches !== 'function' &&
+          (typeof this.shouldApplySearch !== 'function' || this.shouldApplySearch(editor, options));
+      });
+      if (unsearchable && current()) {
+        try { Promise.resolve(this.ynxSearchMessages?.warn('Some open files could not be searched. Save them and search again, or open them in a text editor.')).catch(() => {}); } catch {}
+      }
       const limited = Number.isSafeInteger(options.maxResults) && options.maxResults > 0;
       let remaining = limited ? options.maxResults : undefined;
       const matches = limited ? [] : open.matches;

@@ -295,9 +295,13 @@ test('real workspace search treats open filenames as literal exclusions',{timeou
   f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});const cleanDone=new Promise(resolve=>done=resolve);
   await f.widget.search('needle',{matchCase:true});try{await Promise.race([cleanDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('clean editor search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other].sort());
-  results.length=0;f.widget.editorManager.all[0].editor.document.dirty=true;const dirtyDone=new Promise(resolve=>done=resolve);
+  results.length=0;f.widget.editorManager.all[0].editor.document.dirty=true;const warnings=[];f.widget.ynxSearchMessages={warn:message=>warnings.push(message)};f.widget.shouldApplySearch=()=>true;const dirtyDone=new Promise(resolve=>done=resolve);
   await f.widget.search('needle',{matchCase:true});try{await Promise.race([dirtyDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('dirty editor search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.slice(1)].sort());
+  assert.deepEqual(warnings,['Some open files could not be searched. Save them and search again, or open them in a text editor.']);
+  warnings.length=0;f.widget.shouldApplySearch=()=>false;const filteredDone=new Promise(resolve=>done=resolve);
+  await f.widget.search('needle',{matchCase:true});try{await Promise.race([filteredDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('filtered editor search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(warnings,[]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('the original ripgrep process supplies the complete match behind a trimmed preview',{timeout:10000},async()=>{
