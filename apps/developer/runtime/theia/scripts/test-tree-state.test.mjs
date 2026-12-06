@@ -467,6 +467,16 @@ test('cancelling a profile picker stays silent and notification failures do not 
   } finally { selection.setNotification(); }
 });
 
+test('running a test with no available profile reports the missing configuration',async()=>{
+  const selection=require('../../ynx-workbench/lib/test-profile-selection'),notices=[];
+  const source=readFileSync(require.resolve('@theia/test/lib/browser/test-service'),'utf8'),start=source.indexOf('let DefaultTestService = class DefaultTestService'),end=source.indexOf('exports.DefaultTestService = DefaultTestService;',start)+'exports.DefaultTestService = DefaultTestService;'.length;
+  const actual={exports:{},common_1:require('@theia/core/lib/common')};vm.runInNewContext(source.slice(start,end),actual);const Service=actual.exports.DefaultTestService;
+  selection.installOn(Service.prototype,()=> 'Pick profile');selection.setNotification(reason=>notices.push(reason));
+  const service=new Service(),controller={id:'python',tests:[],testRunProfiles:[]},item={controller};controller.tests.push(item);service.controllers.set(controller.id,controller);let picks=0;service.pickProfile=async()=>{picks++;};
+  try{await service.runTestForController(controller,1,[item]);service.runTestsWithProfile([item]);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(notices,['no-profile','no-profile']);assert.equal(picks,0);}
+  finally{selection.setNotification();}
+});
+
 test('normal test run does not dispatch after its provider or profile changes during selection', async () => {
   const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
   const start = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');

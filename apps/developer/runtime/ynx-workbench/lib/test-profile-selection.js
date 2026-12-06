@@ -169,6 +169,7 @@ function installOn(prototype, title, timers = globalThis) {
     let profile, retired = false, observer;
     try {
       if (!this.getControllers().includes(controller)) { notifyChanged(); return; }
+      if (!profiles.length) { notifyChanged(currentItems(controller, items) ? 'no-profile' : 'changed'); return; }
       if (profiles.length === 1) profile = profiles[0];
       else if (profiles.length > 1) {
         profile = profiles.find(candidate => candidate.isDefault);
@@ -208,6 +209,7 @@ function installOn(prototype, title, timers = globalThis) {
       const profiles = Array.from(controller.testRunProfiles);
       queuePicker(this, () => {
         if (retired || !this.getControllers().includes(controller) || !currentItems(controller, tests)) { notifyChanged(); return undefined; }
+        if (!profiles.length) { notifyChanged('no-profile'); return undefined; }
         return this.pickProfile(profiles, title());
       }).then(profile => {
         if (!profile) return;
