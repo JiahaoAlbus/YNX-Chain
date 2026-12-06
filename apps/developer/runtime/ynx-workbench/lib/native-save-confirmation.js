@@ -6,6 +6,13 @@ const installed = new WeakSet();
 const installedAll = new WeakSet();
 const installedDebug = new WeakSet();
 const installedDebugTask = new WeakSet();
+const debugFileBindings = new WeakMap();
+function bindDebugFileChanges(manager, fileService) {
+  if (!manager || typeof fileService?.onDidFilesChange !== 'function') throw Error('File change observation is unavailable.');
+  const previous = debugFileBindings.get(manager); if (previous) previous.active = false;
+  const binding = { fileService, active: true }; debugFileBindings.set(manager, binding);
+  return () => { binding.active = false; if (debugFileBindings.get(manager) === binding) debugFileBindings.delete(manager); };
+}
 function installDebugTaskGuard(prototype, isDirty, getSaveable) {
   if (installedDebugTask.has(prototype)) return;
   if (typeof prototype.runTask !== 'function' || typeof isDirty !== 'function' || typeof getSaveable !== 'function') throw Error('Review the debug prelaunch task contract.');
@@ -15,10 +22,12 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
     const before = this.shell?.widgets;
     if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
     const prior = new Map(before.map(widget => [widget, isDirty(widget)]));
-    const observers = [], observed = new Set(); let changed = false, result, failed = false, failure, observationFailed = false, observationFailure;
+    const observers = [], observed = new Set(), resources = new Map(); let changed = false, result, failed = false, failure, observationFailed = false, observationFailure;
     try {
       const observe = (widget, added) => {
         if (added && isDirty(widget)) changed = true;
+        const uri = widget?.editor?.uri;
+        if (uri && typeof uri.toString === 'function') resources.set(uri.toString(), uri);
         const saveable = getSaveable(widget);
         if (typeof saveable?.onContentChanged !== 'function' || observed.has(saveable)) return;
         observed.add(saveable);
@@ -37,8 +46,19 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
       const current = this.shell.widgets;
       if (!Array.isArray(current)) throw Error('Editor save state is unavailable.');
       for (const widget of current) if (!prior.has(widget)) observe(widget, true);
+      const binding = debugFileBindings.get(this);
+      if (!binding?.active) throw Error('File change observation is unavailable.');
+      const fileObserver = binding.fileService.onDidFilesChange(event => {
+        try {
+          if (typeof event?.contains !== 'function') throw Error('Invalid file change event.');
+          for (const uri of resources.values()) if (event.contains(uri)) { changed = true; break; }
+        } catch (error) { if (!observationFailed) { observationFailed = true; observationFailure = error; } }
+      });
+      if (typeof fileObserver?.dispose !== 'function') throw Error('File change observation is unavailable.');
+      observers.unshift(fileObserver);
       result = await original.apply(this, args);
       if (result === true) {
+        if (!binding.active) throw Error('File change observation is unavailable.');
         if (observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
         const after = this.shell?.widgets;
         if (!Array.isArray(after)) throw Error('Editor save state is unavailable.');
@@ -106,4 +126,4 @@ function install(prototype, isDirty) {
     return saved;
   };
 }
-module.exports = { install, installSaveAll, installDebugSaveAll, installDebugTaskGuard };
+module.exports = { install, installSaveAll, installDebugSaveAll, installDebugTaskGuard, bindDebugFileChanges };
