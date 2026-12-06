@@ -628,14 +628,35 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     const run = createRun.call(this, request, ...args);
     const end = run.end;
     const states = new Map();
+    const receiptFor = item => {
+      const entry = requestEntries.get(request);
+      if (!entry?.protectedSelection || !item || typeof item !== 'object') return undefined;
+      let receipt = entry.selectedReceipts.get(item);
+      if (receipt) return receipt;
+      // Tests discovered during a run can still be bound on their first
+      // event, provided that exact object is currently attached to the tree.
+      try {
+        if (!Array.isArray(item.path) || controller.items.find(item.path) !== item) return null;
+        receipt = identityFor(item); entry.selectedReceipts.set(item, receipt); return receipt;
+      } catch { return null; }
+    };
     const update = run.updateTestState;
     run.updateTestState = function (item, state) {
-      if (!this.ended) states.set(item, state.state);
+      if (!this.ended) {
+        states.set(item, state.state);
+        const receipt = receiptFor(item);
+        if (receipt !== undefined) state.__ynxTestItemV1 = receipt;
+      }
       return update.call(this, item, state);
     };
     const output = run.appendOutput;
     run.appendOutput = function (...values) {
-      if (!this.ended) return output.apply(this, values);
+      if (!this.ended) {
+        const result = output.apply(this, values), receipt = receiptFor(values[2]);
+        const last = this.testOutputDeltas?.at(-1);
+        if (receipt !== undefined && last?.itemPath) last.__ynxTestItemV1 = receipt;
+        return result;
+      }
     };
     run.end = function () {
       if (this.ended) return;
@@ -700,9 +721,10 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     if (!profile) { report(Error('The test profile changed before dispatch; refresh the test list. No tests were started')); return; }
     // Theia otherwise drops unresolved paths and runs a partial selection,
     // or silently removes a missing exclusion from the original request.
+    const selectedReceipts = new WeakMap(); let protectedSelection = false;
     try {
       const included = args[2], excluded = args[3];
-      const normalize = paths => {
+      const normalize = (paths, selected = false) => {
         if (!Array.isArray(paths)) throw Error('Invalid test paths');
         return paths.map(path => {
           if (!Array.isArray(path) || !path.length) throw Error('Invalid test path');
@@ -714,15 +736,26 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
           if (!segments.length || segments.some(part => typeof part !== 'string')) throw Error('Invalid test path');
           const item = this.items.find(segments);
           if (!item || (receipt !== undefined && testIdentities.get(item) !== receipt)) throw Error('Test identity changed');
+          if (selected && receipt !== undefined) {
+            protectedSelection = true; const visited = new WeakSet();
+            const capture = value => {
+              if (!value || typeof value !== 'object' || visited.has(value)) return;
+              visited.add(value);
+              if (!Array.isArray(value.path) || this.items.find(value.path) !== value) return;
+              selectedReceipts.set(value, identityFor(value));
+              value.children?.forEach?.(capture);
+            };
+            capture(item);
+          }
           return segments;
         });
       };
-      args[2] = normalize(included); args[3] = normalize(excluded);
+      args[2] = normalize(included, true); args[3] = normalize(excluded);
     } catch (error) { report(Error('The test selection changed or could not be verified; no tests were started', { cause: error })); return; }
     const handler = profile.runHandler;
     const wrapped = (request) => {
       const source = new Source();
-      const entry = { source, runs: new Set(), finishRun: new WeakMap(), settled: false, finished: disposed, failed: false, error: undefined,
+      const entry = { source, selectedReceipts, protectedSelection, runs: new Set(), finishRun: new WeakMap(), settled: false, finished: disposed, failed: false, error: undefined,
         finish(error, failed = false) {
           if (entry.finished) return;
           entry.finished = true; entry.error = error; entry.failed = failed;

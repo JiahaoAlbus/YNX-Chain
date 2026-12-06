@@ -352,6 +352,47 @@ test('test identity changes during profile selection do not dispatch the replace
     assert.equal(calls, 0); assert.deepEqual(notices, ['changed', 'changed']);
   } finally { selection.setNotification(); }
 });
+test('old test results cannot attach to a replacement while output remains visible', () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  const old = '12345678-1234-4123-8123-123456789abc', current = 'abcdef12-1234-4123-8123-123456789abc';
+  const item = {}, controller = { findItem: path => path[0] === 'test' ? item : undefined }, notices = [], seen = [];
+  class Main { withController() { return controller; } $notifyDelta() {} $notifyTestStateChanged(_id, _run, states, output) { seen.push({ states, output }); } $notifyTestRunEnded() {} }
+  selection.installIdentityOn(Main.prototype); const main = new Main(); selection.setNotification(reason => notices.push(reason));
+  try {
+    main.$notifyDelta('provider', [{ path: ['test'], value: { id: 'test', __ynxTestItemV1: current } }]);
+    main.$notifyTestStateChanged('provider', 'run', [{ itemPath: ['test'], state: 3, __ynxTestItemV1: old }], [{ itemPath: ['test'], location: { uri: 'file:///old' }, output: 'original output', __ynxTestItemV1: old }]);
+    assert.equal(seen[0].states.length, 0); assert.equal(seen[0].output[0].output, 'original output'); assert.equal(seen[0].output[0].itemPath, undefined); assert.equal(seen[0].output[0].location, undefined);
+    assert.deepEqual(notices, ['result-stale']);
+    main.$notifyTestStateChanged('provider', 'run', [{ itemPath: ['test'], state: 3, __ynxTestItemV1: current }, { itemPath: ['test'], state: 4 }], [{ itemPath: ['test'], output: 'current', __ynxTestItemV1: current }]);
+    assert.equal(seen[1].states.length, 2); assert.deepEqual(seen[1].output[0].itemPath, ['test']); assert.deepEqual(notices, ['result-stale']);
+    main.$notifyTestStateChanged('provider', 'run', [{ itemPath: ['test'], state: 3, __ynxTestItemV1: old }], []); assert.deepEqual(notices, ['result-stale']);
+    main.$notifyTestRunEnded('provider', 'run'); main.$notifyTestStateChanged('provider', 'run', [{ itemPath: ['test'], state: 3, __ynxTestItemV1: old }], []);
+    assert.deepEqual(notices, ['result-stale', 'result-stale']);
+  } finally { selection.setNotification(); }
+});
+test('replacing a test item preserves old run results on the original frontend object', () => {
+  const source = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'), 'utf8'), collections = require('@theia/test/lib/common/collections');
+  const itemStart = source.indexOf('class TestItemCollection '), itemEnd = source.indexOf('exports.TestItemImpl = TestItemImpl;', itemStart) + 'exports.TestItemImpl = TestItemImpl;'.length;
+  const context = { exports: {}, collections_1: collections, tree_delta_1: require('@theia/test/lib/common/tree-delta'), core_1: { URI: { fromComponents: value => value } } };
+  vm.runInNewContext(source.slice(itemStart, itemEnd) + '\nthis.TestItemCollection = TestItemCollection; this.TestItemImpl = TestItemImpl;', context);
+  const controllerStart = source.indexOf('class TestControllerImpl {'), controllerEnd = source.indexOf('class TestingMainImpl {', controllerStart);
+  vm.runInNewContext(source.slice(controllerStart, controllerEnd) + '\nthis.Controller = TestControllerImpl;', context);
+  const controller = new context.Controller({}, 'provider', 'Provider');
+  class Main { withController() { return controller; } $notifyDelta(_id, deltas) { controller.applyDelta(deltas); } }
+  require('../../ynx-workbench/lib/test-profile-selection').installIdentityOn(Main.prototype); const main = new Main();
+  const old = '12345678-1234-4123-8123-123456789abc', replacement = 'abcdef12-1234-4123-8123-123456789abc';
+  main.$notifyDelta('provider', [{ type: 1, path: ['test'], value: { id: 'test', label: 'old', children: [], __ynxTestItemV1: old } }]);
+  const original = controller.findItem(['test']), originalResults = new Map([[original, { state: 3 }]]);
+  main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { label: 'renamed' } }]); assert.equal(controller.findItem(['test']), original);
+  main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { id: 'test', label: 'new', children: [], __ynxTestItemV1: replacement } }]);
+  const current = controller.findItem(['test']); assert.notEqual(current, original); assert.equal(current.label, 'new');
+  assert.equal(originalResults.get(original).state, 3); assert.equal(originalResults.has(current), false);
+  main.$notifyDelta('provider', [{ type: 1, path: ['suite'], value: { id: 'suite', children: [{ id: 'child', label: 'old child', children: [], __ynxTestItemV1: old }], __ynxTestItemV1: old } }]);
+  const suite = controller.findItem(['suite']), oldChild = controller.findItem(['suite', 'child']);
+  main.$notifyDelta('provider', [{ type: 0, path: ['suite'], childDeltas: [{ type: 3, path: ['child'], value: { id: 'child', label: 'new child', children: [], __ynxTestItemV1: replacement } }] }]);
+  assert.equal(controller.findItem(['suite']), suite); assert.notEqual(controller.findItem(['suite', 'child']), oldChild);
+  assert.equal(controller.findItem(['suite', 'child']).label, 'new child');
+});
 
 test('profile selection snapshots selected tests and checks nested identity on both entry points', async () => {
   const selection = require('../../ynx-workbench/lib/test-profile-selection');

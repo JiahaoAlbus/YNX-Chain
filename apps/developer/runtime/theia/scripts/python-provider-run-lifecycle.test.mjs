@@ -17,7 +17,7 @@ const { BasicChannel } = require('@theia/core/lib/common/message-rpc/channel');
 const { Uint8ArrayReadBuffer, Uint8ArrayWriteBuffer } = require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer');
 const { CancellationTokenSource } = require('@theia/core/lib/common/cancellation');
 const { adaptApi } = require('../ynx-workbench/lib/plugin-vscode-init-adapter');
-const { installOn: installProfileSelection, installIdentityOn } = require('../ynx-workbench/lib/test-profile-selection');
+const { installOn: installProfileSelection, installIdentityOn, setNotification } = require('../ynx-workbench/lib/test-profile-selection');
 
 // The provider subprocess is real; the small handler below is a test bridge,
 // not the installed extension host or a GUI acceptance test.
@@ -31,8 +31,13 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const root = await mkdtemp(join(tmpdir(), 'ynx-python-run-lifecycle-')); t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'project'); await mkdir(project);
   await writeFile(join(project, 'test_sample.py'), 'import unittest\nclass Sample(unittest.TestCase):\n def test_pass(self): self.assertEqual(2+2,4)\n def test_fail(self): self.assertEqual(2+2,5)\n');
-  const scripts = join(provider, 'python_files'), notifications = [], sent = []; let ended, deltaArrived;
-  const proxy = new Proxy({}, { get: (_, name) => (...args) => { notifications.push({ name, args }); if (name === '$notifyTestRunEnded') ended?.(); if (name === '$notifyDelta') deltaArrived?.(); } });
+  const scripts = join(provider, 'python_files'), notifications = [], sent = []; let ended, deltaArrived, frontendMain, forwardDeltas = false;
+  const proxy = new Proxy({}, { get: (_, name) => (...args) => {
+    notifications.push({ name, args });
+    if (name === '$notifyDelta') { if (forwardDeltas) frontendMain?.$notifyDelta(...args); deltaArrived?.(); }
+    if (name === '$notifyTestStateChanged') frontendMain?.$notifyTestStateChanged(...args);
+    if (name === '$notifyTestRunEnded') { frontendMain?.$notifyTestRunEnded(...args); ended?.(); }
+  } });
   let left, right;
   const channel = receiver => new BasicChannel(() => { const writer = new Uint8ArrayWriteBuffer(); writer.onCommit(bytes => receiver().onMessageEmitter.fire(() => new Uint8ArrayReadBuffer(bytes))); return writer; });
   left = channel(() => right); right = channel(() => left);
@@ -47,10 +52,11 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const controller = api.tests.createTestController('python', 'Python'), ids = ['test_sample.Sample.test_pass', 'test_sample.Sample.test_fail'];
   const items = ids.map(id => { const item = controller.createTestItem(id, id); controller.items.add(item); return item; });
   t.after(() => controller.dispose());
-  let execution = 0;
+  let execution = 0, pauseRun, runBegan;
   const profile = controller.createRunProfile('Run', 1, async request => {
     const run = controller.createTestRun(request), item = request.include[0], index = ++execution;
     run.started(item);
+    if (pauseRun) { runBegan?.(); await pauseRun; }
     const selected = join(root, `selected-${index}`), output = join(root, `output-${index}`);
     await writeFile(selected, item.id + '\n');
     const env = { ...process.env, PYTHONPATH: scripts, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1', TMPDIR: root, TEST_RUN_PIPE: output, RUN_TEST_IDS_PIPE: selected };
@@ -60,6 +66,7 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
     const wire = await readFile(output, 'utf8'), split = wire.indexOf('\r\n\r\n'); assert.notEqual(split, -1);
     const body = wire.slice(split + 4), length = Number(/^content-length:\s*(\d+)/i.exec(wire)?.[1]); assert.equal(Buffer.byteLength(body), length);
     const response = JSON.parse(body).params; assert.deepEqual(Object.keys(response.result), [item.id]);
+    run.appendOutput('Python provider output\n', undefined, item);
     if (response.result[item.id].outcome === 'success') run.passed(item);
     else if (response.result[item.id].outcome === 'failure') run.failed(item, { message: 'Python unittest assertion failed' });
     else throw Error(`Unexpected Python result: ${response.result[item.id].outcome}`);
@@ -85,12 +92,14 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const frontendItems = items.map(item => { const frontend = new TestItemImpl(undefined, item.id); frontend.realParent = frontendController; return frontend; });
   frontendController.tests.push(...frontendItems);
   frontendController.findItem = path => path.length === 1 ? frontendItems.find(item => item.id === path[0]) : undefined;
-  class Main { withController() { return frontendController; } $notifyDelta() {} }
-  installIdentityOn(Main.prototype); const main = new Main();
+  const visible = [], notices = [];
+  class Main { withController() { return frontendController; } $notifyDelta() {} $notifyTestStateChanged(_id, _run, states, output) { visible.push({ states, output }); } $notifyTestRunEnded() {} }
+  installIdentityOn(Main.prototype); const main = frontendMain = new Main(); setNotification(reason => notices.push(reason)); t.after(() => setNotification());
   const deltaReceived = new Promise(done => { deltaArrived = done; }); let deltaTimer; controller.deltaBuilder.flush();
   try { await Promise.race([deltaReceived, new Promise((_, reject) => { deltaTimer = setTimeout(() => reject(Error('Original test delta was not received.')), 10000); })]); }
   finally { clearTimeout(deltaTimer); deltaArrived = undefined; }
   for (const notification of notifications.filter(value => value.name === '$notifyDelta')) main.$notifyDelta(...notification.args);
+  forwardDeltas = true;
   const service = new Service(); service.controllers.set(frontendController.id, frontendController);
   for (const item of frontendItems) {
     const completion = new Promise(done => { ended = done; }); let timer;
@@ -103,13 +112,30 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   assert.ok(sent.every(request => typeof request.includedTests[0][1]?.__ynxTestItemV1 === 'string'));
   const states = notifications.filter(n => n.name === '$notifyTestStateChanged').flatMap(n => n.args[2]);
   assert.deepEqual([...new Map(states.map(state => [state.itemPath[0], state.state]))], [[ids[0], 3], [ids[1], 4]]);
+  assert.ok(states.every(state => typeof state.__ynxTestItemV1 === 'string'));
   // The extension replaces an item before the frontend receives its delta.
   // Its old receipt must never authorize a run of the replacement.
-  const replacement = controller.createTestItem(ids[0], ids[0]); controller.items.add(replacement);
+  forwardDeltas = false;
+  const nextDelta = new Promise(done => { deltaArrived = done; });
+  const replacement = controller.createTestItem(ids[0], ids[0]); controller.items.add(replacement); controller.deltaBuilder.flush();
   const errorReceived = new Promise(done => { errorArrived = done; }); let errorTimer;
   await service.runTestForController(frontendController, 1, [frontendItems[0]]);
   try { await Promise.race([errorReceived, new Promise((_, reject) => { errorTimer = setTimeout(() => reject(Error('Original selection refusal was not received.')), 10000); })]); }
   finally { clearTimeout(errorTimer); errorArrived = undefined; }
   assert.equal(sent.length, 3); assert.equal(execution, 2); assert.equal(errors.length, 1); assert.match(errors[0], /selection.*changed/i);
+  // Now deliver the replacement delta, start that test, then replace it again
+  // while the same original run is in progress.
+  await nextDelta; deltaArrived = undefined;
+  main.$notifyDelta(...notifications.filter(value => value.name === '$notifyDelta').at(-1).args); forwardDeltas = true;
+  let releaseRun; pauseRun = new Promise(done => { releaseRun = done; });
+  const began = new Promise(done => { runBegan = done; }), thirdEnded = new Promise(done => { ended = done; });
+  const before = visible.length; await service.runTestForController(frontendController, 1, [frontendItems[0]]); await began; runBegan = undefined;
+  const replacementDelta = new Promise(done => { deltaArrived = done; }); controller.items.add(controller.createTestItem(ids[0], ids[0])); controller.deltaBuilder.flush();
+  await replacementDelta; deltaArrived = undefined; pauseRun = undefined; releaseRun(); await thirdEnded; ended = undefined;
+  const late = visible.slice(before); assert.ok(late.length);
+  assert.equal(late.flatMap(value => value.states).length, 0);
+  const preserved = late.flatMap(value => value.output).find(value => value.output === 'Python provider output\n');
+  assert.ok(preserved); assert.equal(preserved.itemPath, undefined); assert.deepEqual(notices, ['result-stale']);
+  assert.equal(execution, 3); assert.equal(sent.length, 4);
   assert.equal(controller.activeRuns.size, 0); assert.equal(await composedTreeDigest(provider), digest);
 });

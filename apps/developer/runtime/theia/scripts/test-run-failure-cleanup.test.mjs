@@ -96,6 +96,33 @@ test('a test identity receipt rejects replacement at the same path', async () =>
   assert.equal(calls, 1); assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 1);
   f.controller.dispose();
 });
+test('selected test state and output retain their original identity through a replacement', () => {
+  const f = fixture(), original = f.items[0]; let run;
+  f.controller.deltaBuilder.flush();
+  const token = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === original.id).value.__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, request => { run = f.controller.createTestRun(request); run.started(original); }, true);
+  f.controller.runTestsForUI(profile.profileId, '', [[...original.path, { __ynxTestItemV1: token }]], [], false);
+  f.controller.items.add(f.controller.createTestItem(original.id, 'replacement'));
+  run.appendOutput('original output', undefined, original); run.passed(original); run.end();
+  const change = f.notifications.filter(n => n.name === '$notifyTestStateChanged').at(-1);
+  assert.equal(change.args[2][0].__ynxTestItemV1, token); assert.equal(change.args[3][0].__ynxTestItemV1, token);
+  assert.equal(change.args[3][0].output, 'original output'); f.controller.dispose();
+});
+test('selected suites bind existing and dynamically discovered child results to their original objects', () => {
+  const f = fixture(), parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child'); let run;
+  parent.children.add(child); f.controller.items.add(parent); f.controller.deltaBuilder.flush();
+  const data = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === 'suite').value;
+  const parentToken = data.__ynxTestItemV1, childToken = data.children[0].__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, request => { run = f.controller.createTestRun(request); }, true);
+  f.controller.runTestsForUI(profile.profileId, '', [[...parent.path, { __ynxTestItemV1: parentToken }]], [], false);
+  parent.children.add(f.controller.createTestItem('child', 'replacement')); run.started(child);
+  const dynamic = f.controller.createTestItem('dynamic', 'dynamic'); parent.children.add(dynamic); run.passed(dynamic); run.end();
+  const deltas = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]);
+  const dynamicDelta = deltas.flatMap(delta => delta.childDeltas || []).find(delta => delta.value?.id === 'dynamic');
+  const states = f.states(); assert.equal(states.find(state => state.itemPath.at(-1) === 'child').__ynxTestItemV1, childToken);
+  assert.equal(states.find(state => state.itemPath.at(-1) === 'dynamic').__ynxTestItemV1, dynamicDelta.value.__ynxTestItemV1);
+  f.controller.dispose();
+});
 test('nested test identities remain distinct and an old client still uses plain paths', async () => {
   const f = fixture(); let calls = 0, received;
   const parent = f.controller.createTestItem('suite', 'suite'), child = f.controller.createTestItem('child', 'child');

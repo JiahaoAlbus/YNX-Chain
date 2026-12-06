@@ -283,6 +283,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
       releaseDebugPickReporting ||= require('./debug-selection').installDebugPickReporting(require('@theia/debug/lib/browser/debug-prefix-configuration').DebugPrefixConfiguration.prototype, message => context.container.get(MessageService).error(String(nls.locale || '').startsWith('zh') ? '无法确认所选调试配置是否已启动。请先检查原调试会话，再启动其他会话。' : message));
       require('./test-profile-selection').setNotification(reason => context.container.get(MessageService).warn(
+        reason === 'result-stale' ? (String(nls.locale || '').startsWith('zh') ? '测试已更改，原运行的结果没有附加到新测试。原输出仍可查看。' : 'The test changed. Results from the original run were not attached to the replacement; its output remains available.') :
         reason === 'run-unknown' ? (String(nls.locale || '').startsWith('zh') ? '测试启动结果未确认。请先检查原测试运行状态，再决定是否重试。' : 'The test start was not confirmed. Check the original test run before retrying.') :
         reason === 'picker' ? (String(nls.locale || '').startsWith('zh') ? '无法打开测试配置选择，未启动此项测试。请检查后重试。' : 'The test profile picker could not open. This test was not started; check the error and try again.') :
           (String(nls.locale || '').startsWith('zh') ? '测试、提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test, provider or profile changed. No tests were started; refresh the test list and try again.')));

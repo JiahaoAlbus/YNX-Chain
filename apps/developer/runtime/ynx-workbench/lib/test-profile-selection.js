@@ -11,12 +11,30 @@ function installIdentityOn(prototype) {
   const original = prototype.$notifyDelta;
   if (typeof original !== 'function') throw Error('Review the test item delta contract.');
   prototype.$notifyDelta = function (controllerId, deltas) {
-    const result = original.call(this, controllerId, deltas), controller = this.withController(controllerId);
+    const controller = this.withController(controllerId);
+    const validToken = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+    const rewrite = (list, parent) => {
+      const output = [];
+      for (const delta of list) {
+        if (!Array.isArray(delta?.path)) { output.push(delta); continue; }
+        const path = [...parent, ...delta.path], value = delta.value, item = controller.findItem(path), token = value?.__ynxTestItemV1;
+        // A full host item with a new receipt represents a new object even
+        // when Theia coalesced remove/add into CHANGED. Its full children
+        // snapshot already includes changes accumulated in the same batch.
+        if (delta.type === 3 && item && validToken(token) && itemIdentities.get(item) !== token &&
+            value.id === path.at(-1) && Array.isArray(value.children)) {
+          output.push({ type: 2, path: delta.path }, { type: 1, path: delta.path, value });
+        } else output.push(Array.isArray(delta.childDeltas) ? { ...delta, childDeltas: rewrite(delta.childDeltas, path) } : delta);
+      }
+      return output;
+    };
+    const applied = Array.isArray(deltas) ? rewrite(deltas, []) : deltas;
+    const result = original.call(this, controllerId, applied);
     const applyValue = (value, path) => {
       if (!value || typeof value !== 'object') return;
       const item = controller.findItem(path), token = value.__ynxTestItemV1;
       if (item) {
-        if (typeof token === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token)) itemIdentities.set(item, token);
+        if (validToken(token)) itemIdentities.set(item, token);
         else if (Object.hasOwn(value, 'id')) itemIdentities.delete(item);
       }
       if (Array.isArray(value.children)) for (const child of value.children) if (typeof child?.id === 'string') applyValue(child, [...path, child.id]);
@@ -26,8 +44,34 @@ function installIdentityOn(prototype) {
       const path = [...parent, ...delta.path]; applyValue(delta.value, path);
       if (Array.isArray(delta.childDeltas)) for (const child of delta.childDeltas) applyDelta(child, path);
     };
-    if (Array.isArray(deltas)) for (const delta of deltas) applyDelta(delta, []);
+    if (Array.isArray(applied)) for (const delta of applied) applyDelta(delta, []);
     return result;
+  };
+  const changed = prototype.$notifyTestStateChanged, ended = prototype.$notifyTestRunEnded, warned = new WeakMap();
+  if (typeof changed === 'function') prototype.$notifyTestStateChanged = function (controllerId, runId, states, output) {
+    const controller = this.withController(controllerId); let stale = false;
+    const belongs = value => {
+      if (!Object.hasOwn(value, '__ynxTestItemV1')) return true; // Legacy host.
+      const item = Array.isArray(value.itemPath) && controller.findItem(value.itemPath);
+      const valid = !!item && itemIdentities.get(item) === value.__ynxTestItemV1;
+      if (!valid) stale = true;
+      return valid;
+    };
+    const safeStates = states.filter(belongs), safeOutput = output.map(value => {
+      if (belongs(value)) return value;
+      const retained = { ...value }; delete retained.itemPath; delete retained.location; return retained;
+    });
+    const result = changed.call(this, controllerId, runId, safeStates, safeOutput);
+    if (stale) {
+      let runs = warned.get(this); if (!runs) { runs = new Set(); warned.set(this, runs); }
+      const key = JSON.stringify([controllerId, runId]);
+      if (!runs.has(key) && runs.size < 256) { runs.add(key); notifyChanged('result-stale'); }
+    }
+    return result;
+  };
+  if (typeof ended === 'function') prototype.$notifyTestRunEnded = function (controllerId, runId) {
+    try { return ended.call(this, controllerId, runId); }
+    finally { warned.get(this)?.delete(JSON.stringify([controllerId, runId])); }
   };
   Object.defineProperty(prototype, identityInstalled, { value: true });
 }
