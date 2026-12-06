@@ -19,7 +19,7 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
  const root=await realpath(await mkdtemp(join(tmpdir(),literal?'ynx-debug-$literal-':'ynx-debug-项目-'))),program=join(root,'sample 路径.py');
  const allocation=await supervisor.allocateDebugEndpoints(new Set());let child,closed,watchdog,outside,released=false,stderr='',terminalLifecycle,terminalCapability;
  try{
-  await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\n');
+  await writeFile(program,'value = 40\nanswer = value + 2\nprint(answer)\ntry:\n    raise ValueError("expected test exception")\nexcept ValueError:\n    pass\ntry:\n    raise ValueError("disabled exception")\nexcept ValueError:\n    pass\n');
   const bootstrap=fileURLToPath(new URL('./local-debugpy-bootstrap.py',import.meta.url));let command=python,args,env={...process.env,PYTHONDONTWRITEBYTECODE:'1'};
   if(sandbox){
    const {localWorkbenchPathIdentities,localWorkbenchSandboxPolicy,localWorkbenchEnvironment}=await import('./local-workbench.mjs');
@@ -70,7 +70,7 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
   await wait(message=>message.type==='event'&&message.event==='initialized');
   // Send the product's exception-filter adapter to the actual debugpy
   // process before exercising the normal breakpoint and stepping flow.
-  const filter=initialized.body.exceptionBreakpointFilters?.[0];assert.ok(filter?.filter,'debugpy must supply an exception filter');
+  const filter=initialized.body.exceptionBreakpointFilters?.find(value=>value.filter==='raised');assert.ok(filter,'debugpy must supply its raised exception filter');
   const sessionPrototype={sendExceptionBreakpoints(){}};createRequire(import.meta.url)('../runtime/ynx-workbench/lib/debug-state-persistence.js').guardExceptionSession(sessionPrototype);
   const exception={id:'real-filter',enabled:true,origin:{raw:filter},isEnabledForSession:id=>id==='real-debugpy'},exceptionCalls=[];
   const exceptionSession=Object.assign(Object.create(sessionPrototype),{id:'real-debugpy',capabilities:initialized.body,breakpoints:{getExceptionBreakpoints:()=>[exception],updateSessionData(){}},logger:{error:error=>{throw error;}},sendRequest:(name,args)=>{exceptionCalls.push({name,args});return request(name,args);}});
@@ -104,7 +104,11 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
   await request('next',{threadId:stopped.body.threadId});const stepped=await wait(message=>message.type==='event'&&message.event==='stopped'&&message.seq!==stopped.seq);
   const afterStep=await request('stackTrace',{threadId:stepped.body.threadId});assert.equal(afterStep.body.stackFrames[0].line,3);
   const answer=await request('evaluate',{expression:'answer',frameId:afterStep.body.stackFrames[0].id,context:'watch'});assert.equal(answer.body.result,'102');
-  await request('continue',{threadId:stepped.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');assert.ok(received.some(message=>message.type==='event'&&message.event==='output'&&message.body.output.includes('102')));
+  exception.enabled=true;await exceptionSession.sendExceptionBreakpoints();await request('continue',{threadId:stepped.body.threadId});
+  const exceptionStop=await wait(message=>message.type==='event'&&message.event==='stopped'&&message.body.reason==='exception');
+  const exceptionStack=await request('stackTrace',{threadId:exceptionStop.body.threadId});assert.equal(exceptionStack.body.stackFrames[0].line,5);
+  exception.enabled=false;await exceptionSession.sendExceptionBreakpoints();await request('continue',{threadId:exceptionStop.body.threadId});await wait(message=>message.type==='event'&&message.event==='terminated');
+  assert.equal(received.filter(message=>message.type==='event'&&message.event==='stopped'&&message.body.reason==='exception').length,1);assert.ok(received.some(message=>message.type==='event'&&message.event==='output'&&message.body.output.includes('102')));
   await request('disconnect',{terminateDebuggee:true});child.stdin.end();const exit=await closed;assert.equal(exit.code,0,stderr);assert.deepEqual(streamErrors,[]);
  }finally{clearTimeout(watchdog);try{if(terminalCapability)terminalLifecycle.abandon(terminalCapability);terminalLifecycle?.onStop();}finally{if(!released)await allocation.release();if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await closed;}if(outside)await rm(outside,{recursive:true,force:true});await rm(root,{recursive:true,force:true});}}
 });
