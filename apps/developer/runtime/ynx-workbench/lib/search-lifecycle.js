@@ -53,6 +53,21 @@ function install(prototype, CancellationTokenSource) {
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  if (typeof prototype.findMatches === 'function') prototype.findMatches = function(searchTerm, widget, searchOptions) {
+    const document = widget.editor.document;
+    if (!document.findMatches) return [];
+    const results = document.findMatches({ searchString: searchTerm, isRegex: !!searchOptions.useRegExp,
+      matchCase: !!searchOptions.matchCase, matchWholeWord: !!searchOptions.matchWholeWord,
+      limitResultCount: searchOptions.maxResults });
+    return results.map(result => {
+      const exact = typeof result.matches?.[0] === 'string' ? result.matches[0] : undefined;
+      const start = result.range.start, end = result.range.end;
+      const lines = [];
+      for (let line = start.line; line <= end.line; line++) lines.push(document.getLineContent(line));
+      return { line: start.line, character: start.character, length: exact === undefined ? searchTerm.length : exact.length,
+        lineText: lines.join('\n'), ...(exact === undefined ? {} : { __ynxOriginalMatch: exact }) };
+    });
+  };
   const findEnd = prototype.findEndCharacterPosition;
   if (typeof findEnd === 'function') prototype.findEndCharacterPosition = function(node) {
     const match = node?.__ynxOriginalMatch;

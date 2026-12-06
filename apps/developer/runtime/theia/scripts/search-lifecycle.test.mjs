@@ -232,6 +232,16 @@ test('split-result deduplication follows the actual Theia result node identity',
  const first=createResultLineNode(row,hit,{}),split=createResultLineNode({...row},{...hit},{}),other=createResultLineNode({fileUri:'file:///project/b.txt'},hit,{});
  assert.equal(first.id,split.id);assert.notEqual(first.id,other.id);
 });
+test('open editor regex results use the actual match for selection and multiline navigation',()=>{
+ const start=source.indexOf('    findMatches(searchTerm, widget, searchOptions) {'),end=source.indexOf('    /**\n     * Convert a pattern',start);
+ const endStart=source.indexOf('    findEndCharacterPosition(node) {'),endEnd=source.indexOf('    renderRootFolderNode(',endStart);
+ const Tree=vm.runInNewContext(`(class {search(){} ${source.slice(start,end)} ${source.slice(endStart,endEnd)}})`);install(Tree.prototype,CancellationTokenSource);
+ const lines=['abc123 xyz','next line'],document={findMatches(){return [{matches:['123'],range:{start:{line:1,character:4},end:{line:1,character:7}}},{matches:['xyz\nnext'],range:{start:{line:1,character:8},end:{line:2,character:5}}}];},getLineContent(line){return lines[line-1];}};
+ const tree=new Tree(),matches=tree.findMatches('\\d+|xyz\\nnext',{editor:{document}},{useRegExp:true,multiline:true});
+ assert.deepEqual(matches.map(hit=>[hit.length,hit.__ynxOriginalMatch]),[[3,'123'],[8,'xyz\nnext']]);
+ assert.deepEqual(JSON.parse(JSON.stringify(tree.findEndCharacterPosition(matches[0]))),{line:0,character:6});
+ assert.deepEqual(JSON.parse(JSON.stringify(tree.findEndCharacterPosition(matches[1]))),{line:1,character:4});
+});
 test('the current search reports backend failure without exposing stale failures',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-error-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'old new');const f=fixture(prototype(),file),errors=[];f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.ynxSearchMessages={error:message=>errors.push(message)};
