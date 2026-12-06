@@ -3,6 +3,7 @@
 // preview trims trailing whitespace, so that preview alone cannot establish
 // which bytes a later replacement would change.
 const { StringDecoder } = require('node:string_decoder');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const installed = new WeakSet();
 const MAX_BYTES = 8 * 1024 * 1024, MAX_RECORDS = 100000;
 function installOn(prototype, FileUri) {
@@ -15,15 +16,18 @@ function installOn(prototype, FileUri) {
       return original.call(this, client);
     }
     const server = this; let owner = owners.get(server);
-    if (!owner) { owner = { records: new Map(), pending: new WeakMap() }; owners.set(server, owner); }
+    if (!owner) { owner = { records: new Map(), pending: new WeakMap(), searchContext: new AsyncLocalStorage() }; owners.set(server, owner); }
     owner.client = client; const session = owner.session = {};
     const { records, pending } = owner;
     if (!owner.installed) {
       const factory = server.rawProcessFactory, searches = server.ongoingSearches, set = searches?.set;
       if (typeof factory !== 'function' || typeof set !== 'function') throw Error('Review the search process ownership contract.');
+      const search = server.search;
+      if (typeof search !== 'function') throw Error('Review the search request ownership contract.');
       owner.installed = true;
+      server.search = function(...args) { return owner.searchContext.run(owner.session || {}, () => search.apply(this, args)); };
       server.rawProcessFactory = function(...args) {
-        const process = factory.apply(this, args), state = { files: new Map(), bytes: 0, count: 0, buffer: '', decoder: new StringDecoder('utf8'), failed: false };
+        const process = factory.apply(this, args), state = { session: owner.searchContext.getStore(), files: new Map(), bytes: 0, count: 0, buffer: '', decoder: new StringDecoder('utf8'), failed: false };
         pending.set(process, state);
         // The retained server does not consume stderr. Capture only a bounded
         // prefix and expose a fixed message, never raw subprocess output.
@@ -90,7 +94,8 @@ function installOn(prototype, FileUri) {
     }
     const wrapped = new Proxy(client, { get(target, key) {
       if (key === 'onResult') return (id, result) => {
-        const state = records.get(id), queue = state && !state.failed && state.files.get(result?.fileUri), group = queue?.shift();
+        const state = records.get(id); if (state?.session && state.session !== session) return;
+        const queue = state && !state.failed && state.files.get(result?.fileUri), group = queue?.shift();
         if (group && Array.isArray(result.matches)) {
           result = { ...result, matches: result.matches.map(hit => {
             const exact = group.matches.get(JSON.stringify([hit.line, hit.character, hit.length]));
@@ -102,6 +107,7 @@ function installOn(prototype, FileUri) {
       };
       if (key === 'onDone') return (id, error) => {
         const state = records.get(id); records.delete(id);
+        if (state?.session && state.session !== session) return;
         if (error || !state?.closed) return target.onDone(id, error);
         void state.closed.then(({code, signal} = {}) => {
           const failure = signal && !state.killed ? 'Search process terminated unexpectedly.' :
