@@ -130,13 +130,31 @@ test('the watcher guard preserves successful and non-file subscriptions',async()
 async function debugFixture(widgets,canSaveAll,saveAll,getSaveable=widget=>widget.saveable) {
  const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c);
  assert.ok(a>=0&&b>a&&c>b&&d>c);
- const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
+ let confirm=async()=>true;
+ const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{browser_1:{ConfirmDialog:class{open(){return confirm();}}},core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
  Manager.prototype.resolveConfiguration=async function(o){await this.onResolve?.();return o;};
  require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty,getSaveable);
  const manager=new Manager(),notices=[];let launches=0;
  Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
- return {manager,notices,launches:()=>launches};
+ return {manager,notices,launches:()=>launches,setConfirm:fn=>{confirm=fn;}};
 }
+test('an edit saved while confirming a duplicate debug session prevents startup',async()=>{
+ const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));
+ f.manager.sessions=[{options:{}}];f.setConfirm(async()=>{for(const notify of listeners)notify();widget.dirty=false;return true;});
+ assert.equal(await f.manager.startConfiguration({startedByUser:true,configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);
+});
+test('concurrent duplicate-session confirmations retain independent observations',async()=>{
+ const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.')),gates=[];
+ f.manager.sessions=[{options:{}}];f.setConfirm(()=>new Promise(resolve=>gates.push(resolve)));
+ const first=f.manager.startConfiguration({startedByUser:true,configuration:{type:'python',request:'launch'}}),second=f.manager.startConfiguration({startedByUser:true,configuration:{type:'python',request:'launch'}});
+ for(let i=0;i<30&&gates.length<2;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(gates.length,2);assert.equal(listeners.size,2);
+ gates[0](true);assert.equal(await first,'started');assert.equal(listeners.size,1);gates[1](true);assert.equal(await second,'started');assert.equal(f.launches(),2);assert.equal(listeners.size,0);assert.deepEqual(f.notices,[]);
+});
+test('declining a duplicate debug session releases its editor observations',async()=>{
+ const listeners=new Set(),widget={dirty:false,saveable:{onContentChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'));
+ f.manager.sessions=[{options:{}}];f.setConfirm(async()=>false);
+ assert.equal(await f.manager.startConfiguration({startedByUser:true,configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(listeners.size,0);
+});
 test('an edit after debug save but before configuration resolution prevents startup',async()=>{
  const widget={dirty:true},f=await debugFixture([widget],()=>true,async()=>{widget.dirty=false;});
  f.manager.fireWillStartDebugSession=async()=>{widget.dirty=true;};
