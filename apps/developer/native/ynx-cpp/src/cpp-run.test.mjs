@@ -739,6 +739,25 @@ test('adapter failure during pending C++ startup settles the request and preserv
  });
 });
 
+test('a failed adapter notification cannot prevent stopping its original pending debug session', async t => {
+ for (const event of ['error', 'response']) for (const notification of ['throws', 'rejects']) await t.test(`${event} ${notification}`, async () => {
+  const f=await fixture(); t.after(()=>rm(f.base,{recursive:true,force:true})); await writeFile(f.path,'int main(){}'); await mkdir(join(f.root,'.vscode')); await mkdir(join(f.root,'.theia'));
+  await writeFile(join(f.root,'.vscode/tasks.json'),JSON.stringify({version:'2.0.0',tasks:[]})); const custom={type:'lldb-dap',name:'Custom',request:'launch',program:'${workspaceFolder}/program',console:'internalConsole'};
+  await writeFile(join(f.root,'.theia/launch.json'),JSON.stringify({version:'0.2.0',configurations:[custom]})); const terminated=emitter(); let factory,tracker,session,reached;
+  f.vscode.window.showQuickPick=async items=>items[0]; f.vscode.debug.onDidTerminateDebugSession=terminated.event;
+  f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};
+  const state=registerCppRun(f.vscode,{subscriptions:[]},f.env); f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};
+  f.vscode.workspace.getConfiguration=section=>({get:()=>section==='lldb-dap'?'/Library/Developer/CommandLineTools/usr/bin/lldb-dap':[custom]});
+  const ready=new Promise(resolve=>{reached=resolve;}),stops=[]; f.vscode.debug.stopDebugging=async value=>{stops.push(value);};
+  f.vscode.debug.startDebugging=(folder,configuration)=>{session={id:'notification-failed',workspaceFolder:folder,configuration};tracker=factory.createDebugAdapterTracker(session);tracker.onWillReceiveMessage({type:'request',command:'launch',seq:1});reached();return new Promise(()=>{});};
+  const pending=f.commands.get('ynx.cpp.debugActive')(); assert.equal(await Promise.race([ready.then(()=>true),pending.then(()=>false)]),true,JSON.stringify(f.errors));
+  const notify=f.vscode.window.showErrorMessage; let calls=0; f.vscode.window.showErrorMessage=message=>{if (++calls===1) { if (notification==='throws') throw Error('notification unavailable'); return Promise.reject(Error('notification unavailable')); } return notify(message);};
+  if(event==='error') tracker.onError(Error('adapter disconnected')); else tracker.onDidSendMessage({type:'response',command:'launch',request_seq:1,success:false,message:'launch refused'});
+  assert.equal(await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]),true);
+  assert.deepEqual(stops,[session]); assert.equal(state.active.size,1); terminated.fire(session); assert.equal(state.active.size,0);
+ });
+});
+
 test('a successful adapter response cannot leave the original startup pending forever', async t => {
  const f=await fixture();await writeFile(f.path,'int main(){}');const terminated=emitter();let factory,tracker,session,reached;
  f.vscode.debug.onDidTerminateDebugSession=terminated.event;f.vscode.debug.registerDebugAdapterTrackerFactory=(_type,value)=>{factory=value;return{dispose(){}};};

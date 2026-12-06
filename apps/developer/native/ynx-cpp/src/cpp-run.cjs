@@ -383,7 +383,7 @@ function registerCppRun(vscode, context, env) {
       let reported = false, stopping = false, timer, requestSequence, requestCommand;
       const owns = () => active.get(owner.folder) === owner && (!owner.sessionId || owner.sessionId === session.id);
       const clearDeadline = () => { clearTimeout(timer); timer = undefined; };
-      const report = detail => { if (!reported && !stopping) { reported = true; vscode.window.showErrorMessage(`${t('launchFailed')} ${String(detail || '').slice(0, 2000)}`); } };
+      const report = detail => { if (!reported && !stopping) { reported = true; announce('showErrorMessage', `${t('launchFailed')} ${String(detail || '').slice(0, 2000)}`); } };
       const settlePendingStart = () => {
         if (!owns() || !owner.debugStartRequested || !owner.onLaunchTimeout || owner.launchTimedOut) return false;
         owner.launchTimedOut = true;
@@ -402,7 +402,7 @@ function registerCppRun(vscode, context, env) {
             report(t('launchTimeout')); stopping = true;
             // Keep ownership until the actual termination event. A stop failure
             // must not permit another run over a still-live debugger.
-            Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => vscode.window.showErrorMessage(t('launchStopFailed')));
+            Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => announce('showErrorMessage', t('launchStopFailed')));
           }, 30000);
           timer.unref?.();
         },
@@ -412,7 +412,7 @@ function registerCppRun(vscode, context, env) {
               clearDeadline(); report(message.body?.error?.format || message.message);
               if (settlePendingStart()) {
                 stopping = true;
-                Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => vscode.window.showErrorMessage(t('launchStopFailed')));
+                Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => announce('showErrorMessage', t('launchStopFailed')));
               }
             } else { owner.launchResponseReceived = true; if (!owner.onLaunchTimeout) clearDeadline(); }
           }
@@ -421,7 +421,7 @@ function registerCppRun(vscode, context, env) {
           clearDeadline(); report(error.message);
           if (settlePendingStart()) {
             stopping = true;
-            Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => vscode.window.showErrorMessage(t('launchStopFailed')));
+            Promise.resolve().then(() => vscode.debug.stopDebugging(session)).catch(() => announce('showErrorMessage', t('launchStopFailed')));
           }
         },
         onWillStopSession: () => { clearDeadline(); settlePendingStart(); stopping = true; },
