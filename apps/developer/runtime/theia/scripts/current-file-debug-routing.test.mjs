@@ -8,6 +8,26 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('Go editor identity crosses the actual Theia command RPC to the extension',{timeout:5000},async t=>{
+ const vm=require('node:vm'),{readFileSync}=require('node:fs'),{RPCProtocolImpl}=require('@theia/plugin-ext/lib/common/rpc-protocol'),{MAIN_RPC_CONTEXT,PLUGIN_RPC_CONTEXT}=require('@theia/plugin-ext/lib/common/plugin-api-rpc'),{BasicChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayReadBuffer,Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer'),{CommandRegistryImpl}=require('@theia/plugin-ext/lib/plugin/command-registry'),{URI}=require('vscode-uri'),TheiaURI=require('@theia/core/lib/common/uri').default,{WaitUntilEvent}=require('@theia/core/lib/common/event');
+ let left,right;const channel=receiver=>new BasicChannel(()=>{const writer=new Uint8ArrayWriteBuffer();writer.onCommit(bytes=>receiver().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return writer;});left=channel(()=>right);right=channel(()=>left);
+ const mainRpc=new RPCProtocolImpl(left),extRpc=new RPCProtocolImpl(right),registry=new CommandRegistry({getContributions:()=>[]});
+ const contributions={registerCommand:command=>registry.registerCommand(command),registerCommandHandler:(id,execute)=>registry.registerHandler(id,{execute})};
+ const mainSource=readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/command-registry-main'),'utf8'),start=mainSource.indexOf('    $registerHandler(id) {'),end=mainSource.indexOf('    $unregisterHandler(id)',start);
+ const registerHandler=vm.runInNewContext(`({${mainSource.slice(start,end).trim()}})`,{disposable_1:{Disposable:{create:dispose=>({dispose})}}}).$registerHandler;
+ const main={handlers:new Map(),argumentProcessors:[],contributions,proxy:mainRpc.getProxy(MAIN_RPC_CONTEXT.COMMAND_REGISTRY_EXT),toDispose:{push(){}},$registerHandler:registerHandler,$registerCommand:command=>contributions.registerCommand(command),$unregisterHandler(){},$unregisterCommand(){}};mainRpc.set(PLUGIN_RPC_CONTEXT.COMMAND_REGISTRY_MAIN,main);
+ const plugin=new CommandRegistryImpl(extRpc);extRpc.set(MAIN_RPC_CONTEXT.COMMAND_REGISTRY_EXT,plugin);
+ const first=URI.file('/tmp/项目 #?.go'),second=URI.file('/tmp/other.go'),editors={currentEditor:{editor:{uri:new TheiaURI(first.toString()),document:{languageId:'go'}}}},window={activeTextEditor:{document:{uri:first}},showErrorMessage:()=>{}};let launches=0;
+ const api={window,commands:{registerCommand:(id,execute)=>plugin.registerCommand({id},execute)}},extension={exports:{}};
+ vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({run:async()=>{launches++;return true;}})}:require(name)});
+ const subscriptions=[];extension.exports.activate({subscriptions});new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ t.after(()=>{for(const subscription of subscriptions)subscription.dispose();mainRpc.dispose();extRpc.dispose();left.close();right.close();});
+ for(let i=0;i<100&&!registry.isEnabled('ynx.go.run');i++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(launches,1);
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.go.run'){event.waitUntil(gate);entered();}});
+ try{const pending=registry.executeCommand('ynx.workbench.runEditorFile');await waiting;editors.currentEditor.editor.uri=new TheiaURI(second.toString());window.activeTextEditor.document.uri=second;release();assert.equal(await pending,false);assert.equal(launches,1);}finally{listener.dispose();release();}
+});
 test('Go current-file run does not start after the editor changes during command dispatch',async()=>{
  const vm=require('node:vm'),{readFileSync}=require('node:fs'),{WaitUntilEvent}=require('@theia/core/lib/common/event');
  const registry=new CommandRegistry({getContributions:()=>[]}),first={scheme:'file',toString:()=> 'file:///project/first.go'},second={scheme:'file',toString:()=> 'file:///project/second.go'};
