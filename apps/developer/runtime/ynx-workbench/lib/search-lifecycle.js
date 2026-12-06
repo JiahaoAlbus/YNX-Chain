@@ -3,6 +3,7 @@
 // query can retire the old one during either wait; only the original owner
 // may publish results, finish the tree or cancel its backend search.
 const ownerKey = Symbol('ynx.search.owner');
+const workspaceObserverKey = Symbol('ynx.search.workspaceObserver');
 const installed = new WeakSet();
 const literalLabels = new WeakSet();
 function installLiteralFileLabels(labelPrototype, treePrototype, URI, windows = false) {
@@ -88,6 +89,19 @@ function install(prototype, CancellationTokenSource) {
     return searchActiveEditor.call(this, editor, term, options);
   };
   prototype.search = async function(searchTerm, searchOptions) {
+    if (!this[workspaceObserverKey] && typeof this.workspaceService?.onWorkspaceChanged === 'function') {
+      const observer = this.workspaceService.onWorkspaceChanged(() => {
+        this[ownerKey] = undefined;
+        this.cancelIndicator?.cancel();
+        this.cancelIndicator = undefined;
+        this.resultTree.clear();
+        this.forceVisibleRootNode = false;
+        this.refreshModelChildren();
+        this.changeEmitter.fire(this.resultTree);
+      });
+      this[workspaceObserverKey] = observer;
+      this.toDispose?.push(observer);
+    }
     const owner = {}; const previous = this.cancelIndicator; this[ownerKey] = owner;
     if (previous) previous.cancel();
     this.cancelIndicator = undefined;

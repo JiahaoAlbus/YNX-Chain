@@ -36,6 +36,41 @@ test('a newer project search cannot receive results or dispatch from an older de
   fixed.callbacks.get(1).onDone(1);assert.equal(fixed.widget.cancelIndicator,undefined);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('switching projects clears old search results and ignores the original backend response',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-workspace-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');
+  const f=fixture(prototype(),file),listeners=new Set();
+  f.widget.toDispose={push(){}};
+  f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
+  f.widget.progressService.showProgress=async()=>({cancel(){}});
+  await f.widget.search('needle',{});assert.deepEqual([...f.widget.resultTree.keys()],['needle']);
+  for(const listener of [...listeners])listener();
+  f.callbacks.get(1).onResult(1,{key:'old-backend'});f.callbacks.get(1).onDone(1);
+  assert.deepEqual([...f.widget.resultTree.keys()],[]);assert.deepEqual(f.cancelled,[1]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('a completed search is cleared on a project change and a new search still works',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-switch-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),listeners=new Set();
+  f.widget.toDispose={push(){}};f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
+  f.widget.progressService.showProgress=async()=>({cancel(){}});
+  await f.widget.search('needle',{});f.callbacks.get(1).onDone(1);
+  for(const listener of [...listeners])listener();assert.equal(f.widget.resultTree.size,0);
+  await f.widget.search('needle',{});f.callbacks.get(2).onResult(2,{key:'new-project'});f.callbacks.get(2).onDone(2);
+  assert.deepEqual([...f.widget.resultTree.keys()],['needle','new-project']);assert.equal(listeners.size,1);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('a project switch before the original search acknowledgement cancels its returned id',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-pending-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),listeners=new Set();let release;
+  f.widget.toDispose={push(){}};f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
+  f.widget.progressService.showProgress=async()=>({cancel(){}});
+  f.widget.searchService.search=(_term,callbacks)=>{f.callbacks.set(7,callbacks);return new Promise(resolve=>{release=()=>resolve(7);});};
+  const pending=f.widget.search('needle',{});await new Promise(resolve=>setImmediate(resolve));
+  for(const listener of [...listeners])listener();release();await pending;
+  f.callbacks.get(7).onResult(7,{key:'old'});assert.deepEqual([...f.widget.resultTree.keys()],[]);assert.deepEqual(f.cancelled,[7]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('a superseded backend start cancels only its original id and cannot retire the new search',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-start-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'old\nnew');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});
