@@ -60,6 +60,16 @@ function install(prototype, CancellationTokenSource) {
     }
     return findEnd.call(this, node);
   };
+  const createDecorations = prototype.createEditorDecorations;
+  if (typeof createDecorations === 'function' && typeof findEnd === 'function') prototype.createEditorDecorations = function(node) {
+    const decorations = createDecorations.call(this, node), children = node?.children;
+    if (!Array.isArray(decorations) || !Array.isArray(children) || decorations.length !== children.length) return decorations;
+    return decorations.map((decoration, index) => {
+      const child = children[index];
+      if (typeof child?.__ynxOriginalMatch !== 'string' || child.__ynxOriginalMatch.length !== child.length || !Number.isSafeInteger(child.line) || child.line < 1 || !Number.isSafeInteger(child.character) || child.character < 1) return decoration;
+      return { ...decoration, range: { ...decoration.range, end: this.findEndCharacterPosition(child) } };
+    });
+  };
   const renderResultLine = prototype.renderResultLineNode;
   if (typeof renderResultLine === 'function') prototype.renderResultLineNode = function(node) {
     const preview = node?.lineText;
