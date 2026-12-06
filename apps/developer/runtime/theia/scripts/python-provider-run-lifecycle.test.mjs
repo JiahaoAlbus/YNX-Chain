@@ -140,5 +140,23 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const preserved = late.flatMap(value => value.output).find(value => value.output === 'Python provider output\n');
   assert.ok(preserved); assert.equal(preserved.itemPath, undefined); assert.deepEqual(notices, ['result-stale']);
   assert.equal(execution, 3); assert.equal(sent.length, 4);
+  // Also exercise a provider-created run that does not use the frontend's
+  // runTestsForUI request, while retaining the same real provider subprocess.
+  const standaloneDone = new Promise(done => { ended = done; }), standaloneBefore = visible.length;
+  await profile.runHandler({ include: [controller.items.find([ids[0]])], exclude: [], preserveFocus: true }); await standaloneDone; ended = undefined;
+  const standalone = visible.slice(standaloneBefore);
+  assert.equal(execution, 4); assert.equal(sent.length, 4);
+  assert.ok(standalone.flatMap(value => value.states).some(state => state.state === 3 && typeof state.__ynxTestItemV1 === 'string'));
+  assert.ok(standalone.flatMap(value => value.output).some(value => value.output === 'Python provider output\n' && value.itemPath?.[0] === ids[0]));
+  let releaseStandalone; pauseRun = new Promise(done => { releaseStandalone = done; });
+  const standaloneBegan = new Promise(done => { runBegan = done; }), staleStandaloneDone = new Promise(done => { ended = done; });
+  const staleBefore = visible.length, pendingStandalone = profile.runHandler({ include: [controller.items.find([ids[0]])], exclude: [], preserveFocus: true });
+  await standaloneBegan; runBegan = undefined;
+  const standaloneDelta = new Promise(done => { deltaArrived = done; }); controller.items.add(controller.createTestItem(ids[0], ids[0])); controller.deltaBuilder.flush();
+  await standaloneDelta; deltaArrived = undefined; pauseRun = undefined; releaseStandalone(); await pendingStandalone; await staleStandaloneDone; ended = undefined;
+  const staleStandalone = visible.slice(staleBefore);
+  assert.equal(staleStandalone.flatMap(value => value.states).length, 0);
+  assert.ok(staleStandalone.flatMap(value => value.output).some(value => value.output === 'Python provider output\n' && value.itemPath === undefined));
+  assert.deepEqual(notices, ['result-stale', 'result-stale']); assert.equal(execution, 5);
   assert.equal(controller.activeRuns.size, 0); assert.equal(await composedTreeDigest(provider), digest);
 });

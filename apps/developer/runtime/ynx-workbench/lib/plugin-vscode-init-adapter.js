@@ -630,19 +630,32 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
   let cancellationDepth = 0;
   const createRun = controller.createTestRun;
   controller.createTestRun = function (request, ...args) {
+    const entry = requestEntries.get(request), standaloneReceipts = entry ? undefined : new WeakMap();
+    if (standaloneReceipts && Array.isArray(request?.include)) {
+      const visited = new WeakSet();
+      const capture = item => {
+        if (!item || typeof item !== 'object' || visited.has(item)) return;
+        visited.add(item);
+        try {
+          if (!Array.isArray(item.path) || controller.items.find(item.path) !== item) return;
+          standaloneReceipts.set(item, identityFor(item)); item.children?.forEach?.(capture);
+        } catch { /* Unverifiable items remain unbound. */ }
+      };
+      for (const item of request.include) capture(item);
+    }
     const run = createRun.call(this, request, ...args);
     const end = run.end;
     const states = new Map();
     const receiptFor = item => {
-      const entry = requestEntries.get(request);
-      if (!entry?.protectedSelection || !item || typeof item !== 'object') return undefined;
-      let receipt = entry.selectedReceipts.get(item);
+      const receipts = entry ? (entry.protectedSelection ? entry.selectedReceipts : undefined) : standaloneReceipts;
+      if (!receipts || !item || typeof item !== 'object') return undefined;
+      let receipt = receipts.get(item);
       if (receipt) return receipt;
       // Tests discovered during a run can still be bound on their first
       // event, provided that exact object is currently attached to the tree.
       try {
         if (!Array.isArray(item.path) || controller.items.find(item.path) !== item) return null;
-        receipt = identityFor(item); entry.selectedReceipts.set(item, receipt); return receipt;
+        receipt = identityFor(item); receipts.set(item, receipt); return receipt;
       } catch { return null; }
     };
     const update = run.updateTestState;
@@ -686,7 +699,6 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
       // The installed framework exposes this event but does not fire it.
       this.onDidEndEmitter.fire();
     };
-    const entry = requestEntries.get(request);
     const createdAfterRetirement = !!entry?.finished;
     const finish = (error, failed = false) => {
       if (run.ended) return;
