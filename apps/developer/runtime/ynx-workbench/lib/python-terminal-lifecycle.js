@@ -2,7 +2,7 @@
 const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
 const { readProjectContext } = require('./bounded-project-context');
-const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
+const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', beginCreation: 'ynx.debug.terminal.beginCreation', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
 const launchIdentity = session => [session?.configuration?.type, session?.configuration?.request, session?.configuration?.program, session?.configuration?.cwd, session?.options?.workspaceFolderUri];
 const sameLaunch = (session, identity) => launchIdentity(session).every((value,index) => Object.is(value,identity[index]));
 function belongsToProject(session, workspace) {
@@ -36,7 +36,9 @@ class PythonTerminalLifecycle {
     this.creationListener ||= this.terminals.onDidCreateTerminal(widget => {
       const capability = widget instanceof PythonTerminalWidget && widget.ownedPythonCreation;
       const entry = capability && this.entries.get(capability);
-      if (!entry || entry.widget || entry.phase !== 'prepared' || this.stopped) return;
+      if (!entry || entry.widget || !['prepared', 'creation-dispatched', 'creation-unknown'].includes(entry.phase) || this.stopped) return;
+      const abandoned = entry.phase === 'creation-unknown';
+      if (entry.phase === 'creation-dispatched') entry.phase = 'prepared';
       entry.widget = widget;
       entry.close = widget.onDidDispose(() => this.release(capability));
       const captureTerminal = () => {
@@ -45,9 +47,23 @@ class PythonTerminalLifecycle {
         if (entry.terminalId === undefined) entry.terminalId = id;
         else if (entry.terminalId !== id) entry.terminalIdentityChanged = true;
       };
-      entry.open = widget.onDidOpen(captureTerminal);
+      entry.open = widget.onDidOpen(() => {
+        captureTerminal();
+        // A creation event precedes TerminalMain.start(). Wait for the actual
+        // open event so cleanup cannot race a start not yet dispatched.
+        if (abandoned && entry.phase === 'creation-unknown' && Number.isSafeInteger(entry.terminalId) && !entry.terminalIdentityChanged) {
+          entry.phase = 'prepared';
+          try { this.abandon(capability); } catch (error) { if (entry.phase !== 'abandon-waiting') try { console.error('Python terminal creation cleanup is unconfirmed.', error); } catch {} }
+        }
+      });
       captureTerminal();
     });
+  }
+  beginCreation(capability) {
+    const entry = this.entries.get(capability);
+    if (this.stopped || !entry || entry.phase !== 'prepared' || entry.widget || this.sessions.getSession(entry.sessionId) !== entry.session || !sameLaunch(entry.session, entry.identity))
+      throw Error('Python terminal creation identity is unavailable.');
+    entry.phase = 'creation-dispatched'; return true;
   }
   async prepare(sessionId) {
     if (this.stopped) throw Error('Python terminal lifecycle has stopped.');
@@ -242,10 +258,14 @@ class PythonTerminalLifecycle {
     if (entry.phase === 'finish-unknown') throw entry.finishError;
     if (entry.phase === 'finishing') throw Error('Python terminal exit delivery is in progress.');
     if (entry.phase === 'abandon-unknown') throw entry.abandonError;
+    if (entry.phase === 'creation-unknown') throw entry.abandonError;
     if (entry.phase === 'abandon-waiting') throw entry.abandonError;
     if (entry.phase === 'abandoning') throw Error('Python terminal disposal is in progress.');
     clearTimeout(entry.timeout); entry.timeout = undefined;
     const widget = entry.widget;
+    if (entry.phase === 'creation-dispatched' && !widget) {
+      entry.phase = 'creation-unknown'; entry.abandonError = Error('Python terminal creation is unconfirmed; the original request was retained.'); throw entry.abandonError;
+    }
     if (entry.phase === 'completed' || !widget || widget.isDisposed) { this.release(capability); return; }
     try {
       const observed = entry.terminalId;

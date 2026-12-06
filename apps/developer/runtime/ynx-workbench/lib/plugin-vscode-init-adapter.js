@@ -236,6 +236,9 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     throw error;
                   }
                   if (disposed) { await abandonTerminal(); return; }
+                  const admitted = await api.commands.executeCommand('ynx.debug.terminal.beginCreation', terminalCapability);
+                  if (admitted !== true) throw Error('The original Python terminal creation was not admitted');
+                  if (disposed) { await abandonTerminal(); return; }
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,
                     open(dimensions) { ptyOpened = true; const size = terminalSize(dimensions); if (size) pendingDimensions = size; startOwnedPty(); },

@@ -70,6 +70,30 @@ function fixture(mode = 'local') {
  };
  return {lifecycle,registry,create,watcher,sessions,widgets};
 }
+test('a dispatched Python terminal remains owned when cancellation precedes its creation event',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one');let widget;
+ try{
+  // The plugin has sent its one create request; the main-side widget arrives later.
+  assert.equal(f.lifecycle.beginCreation(cap),true);
+  assert.throws(()=>f.lifecycle.abandon(cap),/creation.*unconfirmed/i);assert.equal(f.lifecycle.entries.has(cap),true);
+  widget=f.create(cap,true,false);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,false);assert.equal(f.lifecycle.entries.has(cap),true);assert.equal(widget.killCalls||0,0);
+  widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+  await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,true);assert.equal(f.lifecycle.entries.has(cap),false);assert.equal(widget.killCalls,1);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
+});
+test('a late Python terminal whose original start fails is retained without a cleanup retry',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),failure=Error('original start outcome unknown');let widget,first;
+ try{
+  assert.equal(f.lifecycle.beginCreation(cap),true);assert.throws(()=>f.lifecycle.beginCreation(cap),/identity/i);
+  assert.throws(()=>f.lifecycle.abandon(cap),error=>{first=error;return /creation.*unconfirmed/i.test(error.message);});
+  widget=f.create(cap,true,false);widget.createTerminal=()=>Promise.reject(failure);
+  await assert.rejects(widget.start(),error=>error===failure);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,false);assert.equal(f.lifecycle.entries.has(cap),true);assert.equal(widget.killCalls||0,0);
+  assert.throws(()=>f.lifecycle.abandon(cap),error=>error===first);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
+});
 test('Python terminal preparation cannot adopt a replacement debug session while context is pending',async()=>{
  const f=fixture();let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
  const pending=f.lifecycle.prepare('one');const old=f.sessions.get('one');f.sessions.set('one',{...old});release({mode:'local',workspace:'/private/tmp/project'});
@@ -630,6 +654,21 @@ test('cancelled Python late terminal preparation cannot create or show a Running
  try{const run=await f.open();run.request();await preparing;run.cancel();reply(capability);await flushPythonCallbacks();
   assert.equal(f.calls.some(x=>x.id==='createTerminal'),false);assert.equal(f.calls.some(x=>x.id==='showTerminal'),false);
   assert.deepEqual(f.calls.filter(x=>x.id===COMMANDS.abandon).map(x=>x.args),[[capability]]);
+ }finally{f.dispose();}
+});
+test('Python cancellation while creation admission is pending never sends the creation request',async()=>{
+ let reply,entered;const admitting=new Promise(resolve=>entered=resolve),capability='55555555-5555-4555-8555-555555555555';
+ const f=await asyncPythonAdapterFixture({command(id){if(id===COMMANDS.prepare)return Promise.resolve(capability);if(id===COMMANDS.beginCreation){entered();return new Promise(resolve=>reply=resolve);}}});
+ try{const run=await f.open();run.request();await admitting;run.cancel();reply(true);await flushPythonCallbacks();
+  assert.equal(f.calls.filter(x=>x.id===COMMANDS.beginCreation).length,1);assert.equal(f.calls.some(x=>x.id==='createTerminal'),false);assert.equal(f.calls.some(x=>x.id==='showTerminal'),false);
+  assert.deepEqual(f.calls.filter(x=>x.id===COMMANDS.abandon).map(x=>x.args),[[capability]]);
+ }finally{f.dispose();}
+});
+test('Python terminal creation admission precedes its single create and bind calls',async()=>{
+ const capability='66666666-6666-4666-8666-666666666666',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(capability):undefined});
+ try{const run=await f.open();run.request();await flushPythonCallbacks();const ids=f.calls.map(call=>call.id);
+  assert.equal(ids.filter(id=>id===COMMANDS.beginCreation).length,1);assert.equal(ids.filter(id=>id==='createTerminal').length,1);
+  assert.ok(ids.indexOf(COMMANDS.prepare)<ids.indexOf(COMMANDS.beginCreation));assert.ok(ids.indexOf(COMMANDS.beginCreation)<ids.indexOf('createTerminal'));assert.ok(ids.indexOf('createTerminal')<ids.indexOf(COMMANDS.bind));run.cancel();
  }finally{f.dispose();}
 });
 
