@@ -287,6 +287,7 @@ async function createCoreBuildTarget(env, request) {
 }
 function registerCppRun(vscode, context, env) {
   const t = translator(vscode), active = new Map(), acknowledgementAttempts = new Map(), recoveredControls = new Map();
+  const announce = (method, message) => { try { Promise.resolve(vscode.window[method](message)).catch(() => {}); } catch {} };
   // The current task/debug launch APIs accept a path, not an already-held
   // executable identity. Keep the gate closed until that contract exists.
   function requireHeldExecutableIdentity() { throw Error(t('unsafeExecution')); }
@@ -551,18 +552,18 @@ function registerCppRun(vscode, context, env) {
             // Build into a request-owned private directory, never a project file.
             const runOutput = env.YNX_WORKSPACE_MODE === 'local' ? await createDebugBuildTarget(env, owner.requestId) : await createCoreBuildTarget(env, owner.requestId);
             const target = await buildCaptured(scope, token, config, choice.digest, runOutput, onUnknown, owner);
-            if (!target) { vscode.window.showInformationMessage(t('stopped')); return false; }
-            if (buildOnly) { vscode.window.showInformationMessage(t('buildComplete').replace('{0}', target.binary)); return true; }
+            if (!target) { announce('showInformationMessage', t('stopped')); return false; }
+            if (buildOnly) { announce('showInformationMessage', t('buildComplete').replace('{0}', target.binary)); return true; }
             const { binary, folder } = target;
             const run = new vscode.Task({ type: 'process' }, scope.folder, ownName, 'YNX C/C++', new vscode.ProcessExecution(binary, [], { cwd: folder }), []);
             await generatedPair(scope, config, choice.digest);
             code = await executeAndWait(vscode, run, token, onUnknown, request => owner.requests.add(request), async () => { await validateScope(scope); await runOutput?.validate(true); }, request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), undefined, abandonPrepared, () => scope.restoration.assertCurrent());
           } else { await validateScope(scope); code = await executeAndWait(vscode, task, token, onUnknown, request => owner.requests.add(request), () => validateScope(scope), request => prepareOriginal(scope, request, taskIntent), (error, request) => taskIntent.recordFailure(request, error), customWitness, abandonPrepared, () => scope.restoration.assertCurrent()); }
-          if (token.isCancellationRequested) { vscode.window.showInformationMessage(t('stopped')); return false; }
+          if (token.isCancellationRequested) { announce('showInformationMessage', t('stopped')); return false; }
           else if (code === undefined) throw Error(t('taskEnded'));
           else { const text = choice.generated ? t('complete').replace('{0}', String(code)) : t('customExit').replace('{0}', task.name).replace('{1}', String(code));
-            if (code === 0) vscode.window.showInformationMessage(text); else vscode.window.showErrorMessage(text); }
-          return true;
+            announce(code === 0 ? 'showInformationMessage' : 'showErrorMessage', text); }
+          return code === 0;
         });
         return completed === true;
       } else {

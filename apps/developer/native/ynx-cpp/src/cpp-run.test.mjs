@@ -548,6 +548,24 @@ test('mixed JS and existing custom LLDB configurations still select the explicit
  await f.commands.get('ynx.cpp.debugActive')();assert.deepEqual(f.errors,[]);assert.equal(explicit,true);assert.match(selected.__ynxCppRunId,/^[a-f0-9-]{36}$/);const {__ynxCppRunId,...actual}=selected;assert.deepEqual(actual,custom);assert.equal(custom.__ynxCppRunId,undefined);assert.equal(await readFile(path,'utf8'),bytes);
 });
 
+for(const outcome of ['success','failure'])for(const notification of ['shown','throws','rejects'])test(`custom C++ task ${outcome} retains its exit result when notification ${notification}`,async t=>{
+ const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');await mkdir(join(f.root,'.vscode'));
+ const configuration=JSON.stringify({version:'2.0.0',tasks:[]});await writeFile(join(f.root,'.vscode/tasks.json'),configuration);
+ const task=new Task({type:'process'},f.folder,'User task','Workspace',new ProcessExecution(outcome==='success'?'/usr/bin/true':'/usr/bin/false',[],{cwd:f.root}),[]),notices=[];
+ f.vscode.tasks.fetchTasks=async()=>[task];f.vscode.window.showQuickPick=async items=>items[0];
+ f.vscode.window[outcome==='success'?'showInformationMessage':'showErrorMessage']=message=>{notices.push(message);if(notification==='throws')throw Error('notification unavailable');if(notification==='rejects')return Promise.reject(Error('notification unavailable'));};
+ const result=await f.commands.get('ynx.cpp.runActive')();await new Promise(resolve=>setImmediate(resolve));assert.equal(result,outcome==='success');assert.equal(notices.length,1);assert.match(notices[0],new RegExp(`exited with code ${outcome==='success'?0:1}`,'i'));assert.equal(await readFile(join(f.root,'.vscode/tasks.json'),'utf8'),configuration);
+});
+test('native run bridge does not accept a failed custom C++ task',async t=>{
+ const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');await mkdir(join(f.root,'.vscode'));
+ await writeFile(join(f.root,'.vscode/tasks.json'),JSON.stringify({version:'2.0.0',tasks:[]}));const task=new Task({type:'process'},f.folder,'User task','Workspace',new ProcessExecution('/usr/bin/false',[],{cwd:f.root}),[]);
+ f.vscode.tasks.fetchTasks=async()=>[task];f.vscode.window.showQuickPick=async items=>items[0];const uri=runtimeRequire('vscode-uri').URI.file(f.path);f.document.uri=uri;
+ const {CommandRegistry}=runtimeRequire('@theia/core/lib/common/command'),registry=new CommandRegistry({getContributions:()=>[]});registry.registerCommand({id:'ynx.cpp.runActive'},{execute:(...args)=>f.commands.get('ynx.cpp.runActive')(...args)});
+ const {DebugSelectionContribution}=require('../../../runtime/ynx-workbench/lib/debug-selection'),{NativeWorkbenchCommands}=require('../../../runtime/ynx-workbench/lib/native-workbench-commands');new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document:{languageId:'cpp'}}}},{}).registerCommands(registry);
+ const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
+ try{const result=await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run',randomUUID());assert.equal(result.accepted,false);assert.ok(f.errors.some(message=>/exited with code 1/i.test(message)));}finally{native.onStop();}
+});
+
 for(const notification of ['shown','throws','rejects'])test(`custom C++ debug keeps its launch when console notification ${notification}`,async t=>{
  const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');await mkdir(join(f.root,'.vscode'));await mkdir(join(f.root,'.theia'));
  await writeFile(join(f.root,'.vscode/tasks.json'),JSON.stringify({version:'2.0.0',tasks:[]}));const custom={type:'lldb-dap',name:'Custom',request:'launch',program:'${workspaceFolder}/program',console:'internalConsole'};
