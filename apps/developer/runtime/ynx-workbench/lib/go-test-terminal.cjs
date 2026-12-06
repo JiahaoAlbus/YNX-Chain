@@ -84,7 +84,9 @@ function installServer(prototype, URI) {
   prototype.fireTaskCreatedEvent=function(event,task) {
     const result=created.call(this,event,task), session=sessions.get(task);
     if (!session || !session.same() || task.id!==event?.taskId || task.options?.config!==session.modified || task.context!==session.ctx || this.taskManager?.get(task.id)!==task) return result;
-    const root=path.resolve(session.original.options.cwd), server=this, key=JSON.stringify([session.root,session.project,session.ctx]);
+    // A test run covers one configured package, not every package in the
+    // project. Only a later run of that same target retires its old markers.
+    const root=path.resolve(session.original.options.cwd), server=this, key=JSON.stringify([session.root,session.project,session.ctx,session.original.target]);
     const old=session.completed.get(key)||[];session.completed.delete(key);
     for(const owner of old)server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[{description:{owner,applyTo:0}}]});
     let didPublish=false;
