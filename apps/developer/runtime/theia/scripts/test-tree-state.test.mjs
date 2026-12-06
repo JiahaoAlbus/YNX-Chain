@@ -211,3 +211,34 @@ test('cancelling a profile picker stays silent and notification failures do not 
     service.runTestsWithProfile([{ controller }]); await new Promise(resolve => setImmediate(resolve)); assert.equal(notices, 1);
   } finally { selection.setNotification(); }
 });
+
+test('normal test run does not dispatch after its provider or profile changes during selection', async () => {
+  const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
+  const start = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
+  const end = serviceSource.indexOf('exports.DefaultTestService = DefaultTestService;', start) + 'exports.DefaultTestService = DefaultTestService;'.length;
+  class Emitter { constructor() { this.listeners = []; this.event = cb => { this.listeners.push(cb); return { dispose: () => { this.listeners = this.listeners.filter(item => item !== cb); } }; }; } fire(value) { for (const cb of [...this.listeners]) cb(value); } }
+  const serviceContext = { exports: {}, common_1: { Emitter, nls: { localizeByDefault: value => value } }, collections_1: require('@theia/test/lib/common/collections') };
+  vm.runInNewContext(serviceSource.slice(start, end), serviceContext);
+  const selection = require('../../ynx-workbench/lib/test-profile-selection'), notices = [];
+  selection.installOn(serviceContext.exports.DefaultTestService.prototype, () => 'Pick profile'); selection.setNotification(() => notices.push('changed'));
+  try {
+    const service = new serviceContext.exports.DefaultTestService(); let choose, runs = 0;
+    const first = { kind: 1, run() { runs++; } }, second = { kind: 1, run() { runs++; } };
+    const controller = { id: 'python', testRunProfiles: [first, second] }, item = { controller };
+    service.controllers.set(controller.id, controller); service.pickProfile = () => new Promise(resolve => { choose = resolve; });
+    let pending = service.runTestForController(controller, 1, [item]);
+    service.controllers.delete(controller.id); service.onControllersChangedEmitter.fire({ removed: [controller.id] });
+    service.controllers.set(controller.id, controller); service.onControllersChangedEmitter.fire({ added: [controller] }); choose(first); await pending;
+    assert.equal(runs, 0); assert.equal(notices.length, 1);
+    pending = service.runTestForController(controller, 1, [item]); controller.testRunProfiles = [second]; choose(first); await pending;
+    assert.equal(runs, 0); assert.equal(notices.length, 2);
+    await service.runTestForController(controller, 1, [item]); assert.equal(runs, 1);
+    controller.testRunProfiles = [first, second];
+    service.runTests(1, [item]); service.controllers.delete(controller.id); service.onControllersChangedEmitter.fire({ removed: [controller.id] }); choose(first);
+    await new Promise(resolve => setImmediate(resolve)); assert.equal(runs, 1); assert.equal(notices.length, 3);
+    service.controllers.set(controller.id, controller); service.runTestsWithProfile([item]);
+    service.controllers.delete(controller.id); service.onControllersChangedEmitter.fire({ removed: [controller.id] }); service.controllers.set(controller.id, controller);
+    choose(first); await new Promise(resolve => setImmediate(resolve)); assert.equal(runs, 1); assert.equal(notices.length, 4);
+    assert.equal(service.onControllersChangedEmitter.listeners.length, 0);
+  } finally { selection.setNotification(); }
+});

@@ -5,6 +5,28 @@ function setNotification(callback) { notify = typeof callback === 'function' ? c
 function notifyChanged() { try { Promise.resolve(notify()).catch(() => {}); } catch {} }
 function installOn(prototype, title) {
   if (prototype[installed]) return;
+  prototype.runTestForController = async function (controller, profileKind, items) {
+    const profiles = controller.testRunProfiles.filter(profile => profile.kind === profileKind);
+    let profile, retired = false, observer;
+    try {
+      if (!this.getControllers().includes(controller)) { notifyChanged(); return; }
+      if (profiles.length === 1) profile = profiles[0];
+      else if (profiles.length > 1) {
+        profile = profiles.find(candidate => candidate.isDefault);
+        if (!profile) {
+          observer = this.onControllersChanged(delta => {
+            if ((delta.removed || []).some(removed => removed === controller || removed === controller.id)) retired = true;
+          });
+          profile = await this.pickProfile(profiles, title());
+        }
+      }
+      if (!profile) return;
+      if (retired || !this.getControllers().includes(controller) || !controller.testRunProfiles.includes(profile) || profile.kind !== profileKind) {
+        notifyChanged(); return;
+      }
+      profile.run(`Test run #${this.testRunCounter++}`, items, [], true);
+    } finally { observer?.dispose(); }
+  };
   prototype.runTestsWithProfile = function (items) {
     const grouped = new Map();
     for (const item of items) {
@@ -14,15 +36,19 @@ function installOn(prototype, title) {
       grouped.get(controller).push(item);
     }
     for (const [controller, tests] of grouped) {
+      let retired = false;
+      const observer = this.onControllersChanged?.(delta => {
+        if ((delta.removed || []).some(removed => removed === controller || removed === controller.id)) retired = true;
+      });
       this.pickProfile(controller.testRunProfiles, title()).then(profile => {
         if (!profile) return;
         // A picker may remain open while an extension is removed or replaced.
         // Its old profile must not dispatch into a different controller.
-        if (!this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile)) {
+        if (retired || !this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile)) {
           notifyChanged(); return;
         }
         profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
-      });
+      }).finally(() => observer?.dispose());
     }
   };
   Object.defineProperty(prototype, installed, { value: true });
