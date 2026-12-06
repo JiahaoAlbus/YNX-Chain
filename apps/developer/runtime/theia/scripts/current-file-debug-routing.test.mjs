@@ -26,6 +26,13 @@ test('a selected debug configuration remains bound while Theia command dispatch 
  const picker={runConfiguration(){}};installDebugPickReporting(picker,()=>{});const provider=Object.assign(Object.create(picker),{debugConfigurationManager:configurations,commandRegistry:commands});
  try{const pending=provider.runConfiguration(first);await started;configurations.current=second;release();await pending;assert.equal(launched.length,1);assert.equal(launched[0].configuration.program,'first.py');assert.equal(configurations.current,second);}finally{subscription.dispose();release?.();}
 });
+test('debug picker failure reporting belongs to the active workbench lifecycle',async()=>{
+ const {installDebugPickReporting}=require('../../ynx-workbench/lib/debug-selection'),prototype={runConfiguration(){}},oldMessages=[],newMessages=[];let rejectOld,rejectNew;
+ const oldProvider=Object.assign(Object.create(prototype),{debugConfigurationManager:{},commandRegistry:{executeCommand:()=>new Promise((_,reject)=>rejectOld=reject)}}),newProvider=Object.assign(Object.create(prototype),{debugConfigurationManager:{},commandRegistry:{executeCommand:()=>new Promise((_,reject)=>rejectNew=reject)}});
+ const retireOld=installDebugPickReporting(prototype,message=>oldMessages.push(message));const oldFailure=Error('old workbench failure'),oldResult=oldProvider.runConfiguration({name:'old'}).catch(error=>error);retireOld();
+ const retireNew=installDebugPickReporting(prototype,message=>newMessages.push(message));retireOld();const newFailure=Error('new workbench failure'),newResult=newProvider.runConfiguration({name:'new'}).catch(error=>error);rejectOld(oldFailure);assert.equal(await oldResult,oldFailure);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(oldMessages,[]);assert.deepEqual(newMessages,[]);
+ rejectNew(newFailure);assert.equal(await newResult,newFailure);await new Promise(resolve=>setImmediate(resolve));assert.equal(newMessages.length,1);retireNew();
+});
 test('native run command preserves cancellation and original launch failure through its extension handler',async()=>{
  const {createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');

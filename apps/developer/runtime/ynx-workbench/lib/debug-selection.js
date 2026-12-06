@@ -1,8 +1,12 @@
-const reportingInstalled = new WeakSet();
+const reportingInstalled = new WeakMap();
 function installDebugPickReporting(prototype, notify) {
-  if (reportingInstalled.has(prototype)) return;
   if (typeof prototype?.runConfiguration !== 'function' || typeof notify !== 'function') throw Error('Review the debug configuration picker contract.');
+  let state = reportingInstalled.get(prototype);
+  const owner = { notify };
+  if (state) { state.owner = owner; return () => { if (state.owner === owner) state.owner = undefined; }; }
+  state = { owner }; reportingInstalled.set(prototype, state);
   prototype.runConfiguration = function(configuration) {
+    const originalOwner = state.owner;
     this.debugConfigurationManager.current = configuration;
     let result;
     // The registry can await will-execute listeners before invoking the debug
@@ -13,10 +17,10 @@ function installDebugPickReporting(prototype, notify) {
     const operation = Promise.resolve(result);
     // Quick access does not await its execute callback. Observe the rejection
     // here without retrying, while preserving the original result for callers.
-    void operation.catch(() => { try { void Promise.resolve(notify('The selected debug start could not be confirmed. Check the original debug session before starting another.')).catch(() => {}); } catch {} });
+    void operation.catch(() => { if (!originalOwner || state.owner !== originalOwner) return; try { void Promise.resolve(originalOwner.notify('The selected debug start could not be confirmed. Check the original debug session before starting another.')).catch(() => {}); } catch {} });
     return operation;
   };
-  reportingInstalled.add(prototype);
+  return () => { if (state.owner === owner) state.owner = undefined; };
 }
 // VS Code extensions and keybindings can invoke the familiar command ID.
 // The framework already provides the picker, dynamic providers and compounds.
