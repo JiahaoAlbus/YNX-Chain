@@ -218,6 +218,16 @@ test('actual ProblemManager removes completed failure markers after a new passin
  await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestGood(t *testing.T){}\n`);
  const second=await f.server.run(f.config(),root.toString());await f.wait(second.taskId);assert.equal(problems.findMarkers().length,0);
 });
+test('actual ProblemManager keeps newer Go test results when an older task finishes late', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"time";"os")\nfunc TestSame(t *testing.T){if os.Getenv("YNX_TEST_ORDER")=="old" {t.Run("early",func(t *testing.T){t.Error("old early")});t.Log("ready");time.Sleep(4*time.Second);t.Error("old late")}}\n`);
+ const {TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager'),URI=load('@theia/core/lib/common/uri').default;
+ const watcher=new TaskWatcher(),changed=new Emitter(),root=URI.fromFilePath(f.root),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event},problems=new ProblemManager();
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);f.server.clients.push(watcher.getTaskClient());
+ const old=f.config();old.options.env.YNX_TEST_ORDER='old';const first=await f.server.run(old,root.toString());
+ for(let n=0;n<400&&!problems.findMarkers().length;n++)await new Promise(resolve=>setTimeout(resolve,25));assert.match(problems.findMarkers()[0]?.data.message||'',/old early/);
+ const next=f.config();next.options.env.YNX_TEST_ORDER='new';const second=await f.server.run(next,root.toString());assert.equal(problems.findMarkers().length,0);
+ assert.equal((await f.wait(second.taskId)).code,0);assert.equal((await f.wait(first.taskId)).code,1);assert.equal(problems.findMarkers().length,0);assert.match(f.texts.get(first.terminalId)||'',/old late/);
+});
 test('a passing Go test in another package keeps the original package failure', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t),firstDir=path.join(f.root,'first'),secondDir=path.join(f.root,'second');await fs.mkdir(firstDir);await fs.mkdir(secondDir);
  await fs.writeFile(path.join(firstDir,'first_test.go'),'package first\nimport "testing"\nfunc TestBad(t *testing.T){t.Error("first package failure")}\n');
