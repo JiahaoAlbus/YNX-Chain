@@ -41,7 +41,7 @@ const TEXT = {
   launchFailed: ['The debugger did not start. Check Debug Console and Output.', '调试器未启动，请查看调试控制台和输出。'],
   launchTimeout: ['C/C++ debugger startup timed out. Stopping this debug session. Check Debug Console and any pending macOS permission request before retrying.', 'C/C++ 调试器启动超时，正在停止本次调试。请检查调试控制台及待处理的 macOS 授权请求，再重试。'],
   launchStopFailed: ['The timed-out C/C++ debug session could not be stopped. Use Stop Debugging and check Output before retrying.', '未能停止启动超时的 C/C++ 调试会话。请使用“停止调试”并检查输出，再重试。'],
-  debugConsole: ['C/C++ debugging uses Debug Console for output. Interactive program input is not supported in this mode; use Run C/C++ File for terminal input.', 'C/C++ 调试输出显示在调试控制台。此模式暂不支持程序交互输入；需要终端输入时请使用“运行 C/C++ 文件”。'],
+  debugConsole: ['C/C++ debugging uses Debug Console for adapter output. Program input depends on the selected debugger configuration.', 'C/C++ 调试适配器的输出显示在调试控制台。程序输入取决于所选调试配置。'],
   busy: ['A C/C++ operation is already running in this project.', '本项目已有 C/C++ 操作正在运行。'],
   stopped: ['C/C++ operation stopped.', 'C/C++ 操作已停止。'],
   complete: ['C/C++ program exited with code {0}.', 'C/C++ 程序已退出，退出码为 {0}。'],
@@ -623,7 +623,10 @@ function registerCppRun(vscode, context, env) {
           // Theia PTY. Debug Console remains adapter diagnostics, not program I/O.
           selected = terminalLaunchConfiguration(selected, terminal.device);
         }
-        if (!terminalDefault && launch.configuration?.console === 'internalConsole') void vscode.window.showInformationMessage(t('debugConsole'));
+        if (!terminalDefault && selected.console === 'internalConsole') {
+          // A notification is not a debugger admission or launch receipt.
+          try { Promise.resolve(vscode.window.showInformationMessage(t('debugConsole'))).catch(() => {}); } catch {}
+        }
         const timeout = new Promise(resolve => { owner.onLaunchTimeout = resolve; });
         await owner.debugOutput?.validate(true);
         await validateScope(scope);

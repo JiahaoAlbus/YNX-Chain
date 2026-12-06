@@ -548,6 +548,16 @@ test('mixed JS and existing custom LLDB configurations still select the explicit
  await f.commands.get('ynx.cpp.debugActive')();assert.deepEqual(f.errors,[]);assert.equal(explicit,true);assert.match(selected.__ynxCppRunId,/^[a-f0-9-]{36}$/);const {__ynxCppRunId,...actual}=selected;assert.deepEqual(actual,custom);assert.equal(custom.__ynxCppRunId,undefined);assert.equal(await readFile(path,'utf8'),bytes);
 });
 
+for(const notification of ['shown','throws','rejects'])test(`custom C++ debug keeps its launch when console notification ${notification}`,async t=>{
+ const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');await mkdir(join(f.root,'.vscode'));await mkdir(join(f.root,'.theia'));
+ await writeFile(join(f.root,'.vscode/tasks.json'),JSON.stringify({version:'2.0.0',tasks:[]}));const custom={type:'lldb-dap',name:'Custom',request:'launch',program:'${workspaceFolder}/program',console:'internalConsole'};
+ const bytes=JSON.stringify({version:'0.2.0',configurations:[custom]});await writeFile(join(f.root,'.theia/launch.json'),bytes);const notices=[];let launched;
+ f.vscode.extensions={getExtension:()=>({activate:async()=>{}})};f.vscode.workspace.getConfiguration=section=>({get:()=>section==='lldb-dap'?'/Library/Developer/CommandLineTools/usr/bin/lldb-dap':[custom]});
+ f.vscode.window.showQuickPick=async items=>items[0];f.vscode.window.showInformationMessage=message=>{notices.push(message);if(notification==='throws')throw Error('notification unavailable');if(notification==='rejects')return Promise.reject(Error('notification unavailable'));};
+ f.vscode.debug.startDebugging=async(_folder,configuration)=>{launched=configuration;return true;};
+ assert.equal(await f.commands.get('ynx.cpp.debugActive')(),true);await new Promise(resolve=>setImmediate(resolve));assert.equal(launched?.name,'Custom');assert.equal(notices.length,1);assert.match(notices[0],/Debug Console/);assert.doesNotMatch(notices[0],/use Run C\/C\+\+ File/i);assert.equal(await readFile(join(f.root,'.theia/launch.json'),'utf8'),bytes);
+});
+
 test('owned LLDB launch failures are shown without blocking or attributing unrelated same-project sessions',async()=>{
  const f=await fixture();await writeFile(f.path,'int main(){}');let factory,tracker,stoppingTracker;
  f.vscode.debug.registerDebugAdapterTrackerFactory=(type,value)=>{assert.equal(type,'lldb-dap');factory=value;return{dispose(){}};};
