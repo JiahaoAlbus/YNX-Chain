@@ -5,6 +5,21 @@ import { createHash } from 'node:crypto';
 const require = createRequire(import.meta.url), { projectProvider } = require('../../ynx-workbench/lib/windows-project-file-provider.cjs');
 const digestOf = value => createHash('sha256').update(value).digest('hex');
 async function waitFor(check){const end=Date.now()+3000;while(!check()){if(Date.now()>end)throw Error('Original project monitor timed out');await new Promise(resolve=>setTimeout(resolve,10));}}
+test('closing a Windows project unblocks a read waiting for an original save without replaying it',async()=>{
+ let release,entered,saves=0;const pending=new Promise(resolve=>{release=resolve;}),requested=new Promise(resolve=>{entered=resolve;}),old=Buffer.from('old'),fresh=Buffer.from('new');
+ const provider=projectProvider({capabilities:2,toFilePath:value=>value},{async read(){return{content:old,sha256:digestOf(old)};},save(){saves++;entered();return pending;}},'C:\\project'),file='C:\\project\\main.cpp';
+ await provider.readFile(file);const save=provider.writeFile(file,fresh,{overwrite:true});await requested;const read=provider.readFile(file).then(()=>null,error=>error);provider.dispose();
+ try{const result=await Promise.race([read,new Promise(resolve=>setTimeout(()=>resolve('timed out'),100))]);assert.match(result?.message||'',/provider.*closed/i);assert.equal(saves,1);}
+ finally{release({sha256:digestOf(fresh)});await save;await read;}
+});
+test('closing a Windows project unblocks a read waiting for monitor startup',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default;let release,starts=0,stops=0,reads=0;const gate=new Promise(resolve=>{release=resolve;});
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')},channel={async watchStart(){starts++;await gate;},async watchStop(){stops++;},async read(){reads++;return{content:Buffer.from('old'),sha256:digestOf('old')};}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10000});provider.watch(new URI('file:///C:/project'),{recursive:true});await waitFor(()=>starts===1);
+ const read=provider.readFile(new URI('file:///C:/project/main.cpp')).then(()=>null,error=>error);provider.dispose();
+ try{const result=await Promise.race([read,new Promise(resolve=>setTimeout(()=>resolve('timed out'),100))]);assert.match(result?.message||'',/provider.*closed/i);assert.equal(reads,0);}
+ finally{release();await read;await waitFor(()=>stops===1);}
+});
 test('closed Windows project provider suppresses late underlying file notifications',async()=>{
  let notify;const events=[],disk={capabilities:2,toFilePath:value=>value,onDidChangeFile(callback){notify=callback;return{dispose(){}};}};
  const provider=projectProvider(disk,{},'C:\\project');provider.onDidChangeFile(value=>events.push(value));notify(['before']);provider.dispose();notify(['after']);assert.deepEqual(events,[['before']]);

@@ -12,6 +12,15 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   // possible aliases conservatively, never to authorize a different path.
   const authorityKey = value => value.replace(/[A-Z]/g, char => char.toLowerCase());
   let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, hasMonitored = false, disposed = false;
+  const closeWaiters = new Set();
+  function waitWhileOpen(promise) {
+    if (disposed) return Promise.reject(Error('The original project provider is closed.'));
+    return new Promise((resolve, reject) => {
+      const onClose = () => reject(Error('The original project provider is closed.'));
+      closeWaiters.add(onClose);
+      Promise.resolve(promise).then(value => { closeWaiters.delete(onClose); if (disposed) onClose(); else resolve(value); }, error => { closeWaiters.delete(onClose); reject(error); });
+    });
+  }
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
   const reportWatchError = () => { if (!disposed) { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); } };
   function invalidateChanges(batch) {
@@ -140,16 +149,16 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
       const watch = { uri, relative: r, recursive: !!options.recursive, excludes: [...(options.excludes || [])] }; watches.add(watch); void reconcileMonitor();
       let closed = false; return { dispose() { if (closed) return; closed = true; watches.delete(watch); void reconcileMonitor(); } };
     },
-    dispose() { if (disposed) return; disposed = true; watches.clear(); clearTimeout(timer); clearTimeout(retryTimer); void reconcileMonitor(); disk.dispose?.(); },
+    dispose() { if (disposed) return; disposed = true; for (const notify of closeWaiters) notify(); closeWaiters.clear(); watches.clear(); clearTimeout(timer); clearTimeout(retryTimer); void reconcileMonitor(); disk.dispose?.(); },
     async stat(uri) { const r = relative(uri); return r === null ? disk.stat(uri) : metadata(await projectRead(() => channel.stat(r))); },
     async readdir(uri) { const r = relative(uri); return r === null ? disk.readdir(uri) : (await projectRead(() => channel.list(r))).map(row => [row.name, row.stat.directory ? 2 : 1]); },
     async readFile(uri) {
       const r = relative(uri); if (r === null) return disk.readFile(uri);
       // A concurrently opening watch must bind its monitor before this read
       // establishes a version; otherwise initial startup invalidates the read.
-      if (watches.size && (monitor === 'stopped' || monitor === 'starting')) await monitorQueue;
+      if (watches.size && (monitor === 'stopped' || monitor === 'starting')) await waitWhileOpen(monitorQueue);
       const key = authorityKey(r), active = [...saving].find(([name]) => name.toLowerCase() === key.toLowerCase())?.[1];
-      if (active) { const outcome = await active; if (!outcome.success) throw outcome.error; }
+      if (active) { const outcome = await waitWhileOpen(active); if (!outcome.success) throw outcome.error; }
       const sequence = (readSequences.get(key) || 0) + 1; readSequences.set(key, sequence);
       const before = generation(key);
       const value = await projectRead(() => channel.read(r));
