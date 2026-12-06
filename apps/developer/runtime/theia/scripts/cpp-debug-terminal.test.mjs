@@ -351,6 +351,25 @@ test('failed C++ terminal attachment and debug cleanup retain the same original 
   shellTerminalServer:{async close(){closes++;throw failure;},async onAttachAttempted(){}}});h.terminals.newTerminal=async()=>terminal;
  await assert.rejects(h.contribution.prepare(id,'/project'));assert.equal(closes,1);await assert.rejects(h.contribution.release(id,true));assert.equal(closes,1);
 });
+test('lost C++ terminal creation reply retains the original unknown start',async()=>{
+ const {installOn}=require('../../ynx-workbench/lib/task-terminal-attachment'),h=setup(),failure=Error('original create reply lost');let creates=0,disposals=0;
+ class Widget{}Widget.prototype.start=async function(){await this.shellTerminalServer.create();};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:-1,dispose(){disposals++;},onTerminalDidClose(){return{dispose(){}};},onDidDispose(){return{dispose(){}};},
+  shellTerminalServer:{async create(){creates++;throw failure;}}});h.terminals.newTerminal=async()=>terminal;
+ await assert.rejects(h.contribution.prepare(id,'/project'));
+ assert.equal(creates,1);assert.equal(disposals,0);assert.equal(h.contribution.records.has(id),true);
+ await assert.rejects(h.contribution.release(id,true));assert.equal(creates,1);assert.equal(disposals,0);
+});
+test('a falsy lost C++ terminal creation reply remains unknown',async()=>{
+ const {installOn,beginOwnedTerminalStart}=require('../../ynx-workbench/lib/task-terminal-attachment'),h=setup();let creates=0,disposals=0;
+ class Widget{}Widget.prototype.start=async function(){await this.shellTerminalServer.create();};installOn(Widget.prototype);
+ const terminal=new Widget();Object.assign(terminal,{options:{},terminalId:-1,dispose(){disposals++;},onTerminalDidClose(){return{dispose(){}};},onDidDispose(){return{dispose(){}};},
+  shellTerminalServer:{async create(){creates++;throw undefined;}}});h.terminals.newTerminal=async()=>terminal;
+ const result=await h.contribution.prepare(id,'/project').then(()=>({ok:true}),error=>({error}));
+ assert.equal(Object.hasOwn(result,'error'),true);assert.equal(creates,1);assert.equal(disposals,0);assert.equal(h.contribution.records.has(id),true);
+ assert.throws(()=>beginOwnedTerminalStart(terminal),value=>value===undefined);
+ const again=await h.contribution.release(id,true).then(()=>({ok:true}),error=>({error}));assert.equal(Object.hasOwn(again,'error'),true);assert.equal(disposals,0);
+});
 test('a reused C++ terminal cannot start another process while its original close is unknown',async()=>{
  const h=setup(),failure=Error('original close unknown');let starts=0,closes=0;h.terminal.start=async function(){starts++;this.terminalId=2;};
  h.terminal.shellTerminalServer.close=async()=>{closes++;throw failure;};await h.contribution.prepare(id,'/project');

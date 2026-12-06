@@ -1,5 +1,5 @@
 'use strict';
-const { closeOwnedTerminal, hasOwnedTerminalClose, beginOwnedTerminalStart } = require('./task-terminal-attachment');
+const { closeOwnedTerminal, hasOwnedTerminalClose, beginOwnedTerminalStart, hasUncertainTerminalStart, getUncertainTerminalStart } = require('./task-terminal-attachment');
 const { readProjectContext } = require('./bounded-project-context');
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 class CppDebugTerminalContribution {
@@ -188,6 +188,7 @@ class CppDebugTerminalContribution {
       try {
         if (record.creationUnknown) throw record.creationUnknown;
         if (record.startUnknown) throw record.startUnknown;
+        if (record.terminal && hasUncertainTerminalStart(record.terminal)) throw getUncertainTerminalStart(record.terminal);
         if (record.terminalIdentityError || record.terminalIdentity && (record.terminal?.terminalId !== record.terminalIdentity.id || record.terminal?.shellTerminalServer !== record.terminalIdentity.server))
           throw record.terminalIdentityError ||= Error('C/C++ terminal identity changed; original close is unconfirmed.');
         if (!record.terminalClosed && record.terminal && Number.isSafeInteger(record.terminal.terminalId) && record.terminal.terminalId >= 0) {

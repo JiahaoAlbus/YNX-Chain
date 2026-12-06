@@ -7,9 +7,9 @@ function logConnection(widget, level, message) {
   try { void Promise.resolve(widget.logger?.[level]?.(message)).catch(() => {}); } catch (_) {}
 }
 function getUncertainTerminalStart(widget) { return uncertainStarts.get(widget); }
+function hasUncertainTerminalStart(widget) { return uncertainStarts.has(widget); }
 function beginOwnedTerminalStart(widget) {
-  const uncertain = uncertainStarts.get(widget);
-  if (uncertain) throw uncertain;
+  if (uncertainStarts.has(widget)) throw uncertainStarts.get(widget);
   for (const record of ownedCloses.get(widget)?.values() || []) {
     if (record.state !== 'confirmed') throw Error('Original terminal close outcome is unresolved.');
   }
@@ -402,4 +402,4 @@ function installOn(prototype, timeoutMs = 10000) {
   };
 }
 function install() { installOn(require('@theia/terminal/lib/browser/terminal-widget-impl').TerminalWidgetImpl.prototype); }
-module.exports = { install, installOn, setNotification, setMessageLocale, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, getUncertainTerminalStart, beginOwnedTerminalStart };
+module.exports = { install, installOn, setNotification, setMessageLocale, beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, getUncertainTerminalStart, hasUncertainTerminalStart, beginOwnedTerminalStart };
