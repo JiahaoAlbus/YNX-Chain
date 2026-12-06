@@ -124,6 +124,15 @@ test("contract stream preserves split UTF-8 and the original character limit",as
   });
   assert.equal((await client.lookup(target,guard)).address,target);
 });
+test("contract streams reject malformed UTF-8 instead of displaying replacement text",async()=>{
+  const client=new NativeContractClient(origin,async(url,init)=>{
+    if(!url.endsWith("/contracts/"+target))return new Response(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917"}));
+    const bytes=new TextEncoder().encode(JSON.stringify({...artifact,name:"badXname"}));
+    const position=Buffer.from(bytes).indexOf(Buffer.from("badXname"))+3;bytes[position]=0xff;
+    return new Response(bytes);
+  });
+  await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_INVALID_RESPONSE/);
+});
 test("timed-out contract stream requests cancellation without awaiting cleanup",async()=>{
   let cancelled=false,finishCancel!:()=>void;
   const body=new ReadableStream<Uint8Array>({pull(){return new Promise<void>(()=>{})},cancel(){cancelled=true;return new Promise<void>(resolve=>{finishCancel=resolve})}},{highWaterMark:0});

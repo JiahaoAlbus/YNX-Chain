@@ -20,7 +20,7 @@ async function readContractText(response:Response,signal:AbortSignal,retainCance
     if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     return raw;
   }
-  const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,raw="",complete=false,cancelStarted=false;
+  const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let size=0,raw="",complete=false,cancelStarted=false;
   const cancel=()=>{
     if(cancelStarted)return;cancelStarted=true;
     try{retainCancellation(Promise.resolve(reader.cancel()).then(()=>true,()=>false))}
@@ -36,10 +36,10 @@ async function readContractText(response:Response,signal:AbortSignal,retainCance
       if(!(chunk.value instanceof Uint8Array))fail("NATIVE_CONTRACT_INVALID_RESPONSE");
       size+=chunk.value.byteLength;
       if(size>MAX_CONTRACT_RESPONSE_BYTES)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
-      raw+=decoder.decode(chunk.value,{stream:true});
+      try{raw+=decoder.decode(chunk.value,{stream:true})}catch{fail("NATIVE_CONTRACT_INVALID_RESPONSE")}
       if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     }
-    raw+=decoder.decode();
+    try{raw+=decoder.decode()}catch{fail("NATIVE_CONTRACT_INVALID_RESPONSE")}
     if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     return raw;
   }finally{signal.removeEventListener("abort",cancel);if(!complete)cancel();try{reader.releaseLock()}catch{}}
