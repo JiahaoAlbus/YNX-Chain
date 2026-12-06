@@ -289,6 +289,15 @@ test('real workspace search treats open filenames as literal exclusions',{timeou
   f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});const virtualDone=new Promise(resolve=>done=resolve);
   await f.widget.search('needle',{matchCase:true});try{await Promise.race([virtualDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('virtual search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other].sort());
+  // A clean editor without a document search API cannot supply in-memory
+  // hits; its on-disk file must remain eligible for the original search.
+  results.length=0;f.widget.editorManager.all=[{editor:{uri:URI.fromFilePath(join(dir,other[0])),document:{dirty:false}}}];
+  f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});const cleanDone=new Promise(resolve=>done=resolve);
+  await f.widget.search('needle',{matchCase:true});try{await Promise.race([cleanDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('clean editor search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other].sort());
+  results.length=0;f.widget.editorManager.all[0].editor.document.dirty=true;const dirtyDone=new Promise(resolve=>done=resolve);
+  await f.widget.search('needle',{matchCase:true});try{await Promise.race([dirtyDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('dirty editor search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.slice(1)].sort());
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('the original ripgrep process supplies the complete match behind a trimmed preview',{timeout:10000},async()=>{

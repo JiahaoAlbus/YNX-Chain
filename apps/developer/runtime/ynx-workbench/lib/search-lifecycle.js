@@ -220,6 +220,11 @@ function install(prototype, CancellationTokenSource) {
         // Only a file editor represents the disk file searched by ripgrep.
         // Virtual editors may share its path while containing different text.
         if (uri.scheme !== 'file') return;
+        const document = editor.editor.document;
+        // A clean document without an in-memory search implementation cannot
+        // provide editor hits, so leave its file to the backend. Unknown or
+        // dirty documents stay excluded to avoid showing stale disk content.
+        if (document && document.dirty === false && typeof document.findMatches !== 'function') return;
         const raw = uri.codeUri?.path;
         // Theia Path normalizes a literal backslash to a separator even on
         // Unix. The underlying file URI retains that filename byte.
