@@ -4,6 +4,13 @@ import {createMutationIntents} from '../mutation-intents.js';
 import {originalSellerOrderResult} from '../order-result.js';
 function fixture(){let actor='account-a';const values=new Map(),locks=new Map();const options={storage:{getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},withLock:async(key,work)=>{const previous=locks.get(key)??Promise.resolve();let release;const now=new Promise(resolve=>release=resolve);locks.set(key,now);await previous;try{return await work()}finally{release();if(locks.get(key)===now)locks.delete(key)}}};return {values,options,setActor:value=>actor=value,create:()=>createMutationIntents(()=>actor,options)}}
 const body={Action:'shipped',TrackingNumber:'original-private-number'},path='/orders/one/transition';
+test('pending input matching distinguishes legacy and return-bound original bytes',async()=>{
+ const f=fixture(),r=f.create(),base={Action:'return_approved',Carrier:'',TrackingNumber:'',Explanation:''},bound={...base,OriginalReturnID:'return-original'};
+ assert.equal(r.matchesPending('POST',path,base),false);await r.prepare('POST',path,base);
+ assert.equal(r.matchesPending('POST',path,base),true);assert.equal(r.matchesPending('POST',path,bound),false);
+ f.setActor('account-b');assert.equal(r.matchesPending('POST',path,base),false);f.setActor('account-a');
+ assert.equal(r.matchesPending('POST',path,base),true);
+});
 test('seller route waits for original legacy outcome and never sends over an unresolved key',async()=>{
  const f=fixture(),old=f.create(),modern=f.create(),next='/seller/orders/one/transition';let entered,release,sends=0;
  const started=new Promise(resolve=>entered=resolve);

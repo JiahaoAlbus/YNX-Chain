@@ -11,6 +11,8 @@ test('seller UI wires operations instead of navigation shells', async () => {
   assert.ok(js.includes('`/seller/orders/${orderID}/transition`'));
   assert.ok(js.includes('withLegacyOrderGuard'));
   assert.ok(js.includes('originalSellerOrderResult'));
+  assert.ok(js.includes('originalReturnID'));
+  assert.ok(js.includes('reviewedReturnBody'));
   for (const action of ['Publish explicitly', 'shipped', 'return_approved', 'return_rejected', 'refund_approved', 'refund_rejected']) assert.ok(js.includes(action), action);
   for (const workflow of ['catalog_creation', 'fulfillment_triage']) assert.ok(js.includes(workflow), workflow);
   for (const role of ['admin', 'catalog', 'inventory', 'fulfillment', 'finance', 'support', 'viewer']) assert.ok(html.includes(`<option>${role}</option>`), role);
