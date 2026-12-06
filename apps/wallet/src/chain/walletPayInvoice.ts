@@ -2,6 +2,7 @@ import { evmAddressFromYNX, type createPayInvoiceSignerPolicy } from "@ynx-chain
 import { verifySignedPayInvoice, SignedPayInvoiceError } from "./walletPaySignedInvoice";
 import { parsePaymentRecipient,parsePaymentRecipientInput } from "./paymentRequest";
 import { verifyNativeDurability } from "./nativeDurability";
+import {StrictUTF8Decoder} from "./strictUTF8";
 import type { NativeTransferOutboxEntry } from "./nativeTransferOutbox";
 
 /** Existing native Pay projection. Never owns keys, submits a transaction or
@@ -98,7 +99,7 @@ async function boundedPayText(response:Response, signal:AbortSignal):Promise<str
     }
     return raw;
   }
-  const reader = response.body.getReader(), bytes = new Uint8Array(MAX_PAY_RESPONSE_BYTES);
+  const reader = response.body.getReader(), decoder = new StrictUTF8Decoder(MAX_PAY_RESPONSE_BYTES,()=>fail("PAY_INVALID_RESPONSE"),()=>fail("PAY_RESPONSE_TOO_LARGE"));
   let length = 0;
   const cancel = () => {
     try { void Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
@@ -113,11 +114,10 @@ async function boundedPayText(response:Response, signal:AbortSignal):Promise<str
       if (chunk.done) break;
       if (!(chunk.value instanceof Uint8Array)) fail("PAY_INVALID_RESPONSE");
       if (chunk.value.byteLength > MAX_PAY_RESPONSE_BYTES - length) fail("PAY_RESPONSE_TOO_LARGE");
-      bytes.set(chunk.value, length);
+      decoder.append(chunk.value);
       length += chunk.value.byteLength;
     }
-    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)); }
-    catch { return fail("PAY_INVALID_RESPONSE"); }
+    return decoder.finish();
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();

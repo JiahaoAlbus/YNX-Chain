@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {readFileSync} from "node:fs";
+import {createRequire} from "node:module";
+import {runInNewContext} from "node:vm";
 import {ynxAddressFromEVM} from "@ynx-chain/wallet-auth";
 import {WalletPayInvoiceClient,assertWalletPayReview,parseWalletPayInvoice,parseWalletPaySettlement,walletPayInvoiceID} from "./walletPayInvoice";
 import type {NativeTransferOutboxEntry} from "./nativeTransferOutbox";
@@ -8,6 +11,29 @@ const account=ynxAddressFromEVM("0x"+"1".repeat(40)),payee=ynxAddressFromEVM("0x
 const value={id:"invoice-original-001",intentId:"intent-original-001",merchant:"Original merchant",payoutAddress:payee,amount:25,currency:"YNXT",status:"issued",createdAt:"2026-10-02T12:00:00Z",dueAt:"2026-10-03T12:00:00Z"};
 const invoice=()=>parseWalletPayInvoice(value,value.id);
 const ok=(v:unknown)=>new Response(JSON.stringify(v),{status:200});
+
+test("invoice read accepts split UTF-8 with the actual React Native encoding shim",async()=>{
+  const require=createRequire(import.meta.url),sandbox={Uint8Array,Uint16Array,ArrayBuffer,Buffer} as {TextDecoder?:typeof TextDecoder};
+  runInNewContext(readFileSync(require.resolve("fast-text-encoding"),"utf8"),sandbox);
+  assert.ok(sandbox.TextDecoder);const original=globalThis.TextDecoder;
+  const input={...value,merchant:"商家 🚀"},bytes=new TextEncoder().encode(JSON.stringify(input));let offset=0;
+  const stream=new ReadableStream<Uint8Array>({pull(controller){if(offset===bytes.length){controller.close();return}controller.enqueue(bytes.subarray(offset,++offset))}});
+  // Initialize Node's Response before installing the RN shim: Node's own
+  // implementation also uses fatal TextDecoder, unlike the mobile transport.
+  const response=new Response(stream);
+  try{
+    globalThis.TextDecoder=sandbox.TextDecoder;
+    assert.deepEqual(await new WalletPayInvoiceClient("https://api.ynxweb4.com",async()=>response).invoice(value.id,()=>{}),input);
+  }finally{globalThis.TextDecoder=original}
+});
+test("invoice read rejects invalid UTF-8 without publishing replacement text",async()=>{
+  for(const bad of [[0xc0,0x80],[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0xe2,0x82]]){
+    const raw=JSON.stringify({...value,merchant:"BEFOREAFTER"}),offset=raw.indexOf("AFTER");
+    const bytes=Buffer.concat([Buffer.from(raw.slice(0,offset)),Buffer.from(bad),Buffer.from(raw.slice(offset))]);
+    const client=new WalletPayInvoiceClient("https://api.ynxweb4.com",async()=>new Response(bytes));
+    await assert.rejects(()=>client.invoice(value.id,()=>{}),/PAY_INVALID_RESPONSE/);
+  }
+});
 
 test("a saved zero-recipient invoice remains readable but cannot be approved anew",()=>{
   const zero=ynxAddressFromEVM("0x"+"0".repeat(40));

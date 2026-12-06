@@ -2,6 +2,7 @@ import {DEFAULT_CHAIN_API,NativeChainClient} from "./nativeTransfer";
 import {sha256} from "@noble/hashes/sha2.js";
 import {bytesToHex} from "@noble/hashes/utils.js";
 import {AbiCoder,id as abiSignatureID} from "ethers";
+import {StrictUTF8Decoder} from "./strictUTF8";
 
 type FetchLike=(url:string,options:RequestInit)=>Promise<Response>;
 type Guard=()=>void;
@@ -34,27 +35,8 @@ async function readContractText(response:Response,signal:AbortSignal,retainCance
     if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     return raw;
   }
-  const reader=response.body.getReader();let size=0,characters=0,remaining=0,codePoint=0,minimum=0,first=true,complete=false,cancelStarted=false;
-  const parts:string[]=[],units:number[]=[];
-  const append=(point:number)=>{
-    // Match Response.text(): an initial UTF-8 BOM is not part of the string.
-    if(first){first=false;if(point===0xfeff)return}
-    characters+=point>0xffff?2:1;
-    if(characters>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
-    if(point>0xffff){point-=0x10000;units.push(0xd800+(point>>10),0xdc00+(point&1023))}else units.push(point);
-    if(units.length>=4096){parts.push(String.fromCharCode(...units));units.length=0}
-  };
-  const accept=(byte:number)=>{
-    if(remaining){
-      if((byte&0xc0)!==0x80)fail("NATIVE_CONTRACT_INVALID_RESPONSE");
-      codePoint=(codePoint<<6)|(byte&0x3f);
-      if(--remaining===0){if(codePoint<minimum||codePoint>0x10ffff||codePoint>=0xd800&&codePoint<=0xdfff)fail("NATIVE_CONTRACT_INVALID_RESPONSE");append(codePoint)}
-    }else if(byte<=0x7f)append(byte);
-    else if(byte>=0xc2&&byte<=0xdf){remaining=1;codePoint=byte&0x1f;minimum=0x80}
-    else if(byte>=0xe0&&byte<=0xef){remaining=2;codePoint=byte&0x0f;minimum=0x800}
-    else if(byte>=0xf0&&byte<=0xf4){remaining=3;codePoint=byte&0x07;minimum=0x10000}
-    else fail("NATIVE_CONTRACT_INVALID_RESPONSE");
-  };
+  const reader=response.body.getReader(),decoder=new StrictUTF8Decoder(MAX_CONTRACT_RESPONSE_CHARS,()=>fail("NATIVE_CONTRACT_INVALID_RESPONSE"),()=>fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE"));
+  let size=0,complete=false,cancelStarted=false;
   const cancel=()=>{
     if(cancelStarted)return;cancelStarted=true;
     try{retainCancellation(Promise.resolve(reader.cancel()).then(()=>true,()=>false))}
@@ -70,11 +52,9 @@ async function readContractText(response:Response,signal:AbortSignal,retainCance
       if(!(chunk.value instanceof Uint8Array))fail("NATIVE_CONTRACT_INVALID_RESPONSE");
       size+=chunk.value.byteLength;
       if(size>MAX_CONTRACT_RESPONSE_BYTES)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
-      for(const byte of chunk.value)accept(byte);
+      decoder.append(chunk.value);
     }
-    if(remaining)fail("NATIVE_CONTRACT_INVALID_RESPONSE");
-    if(units.length)parts.push(String.fromCharCode(...units));
-    return parts.join("");
+    return decoder.finish();
   }finally{signal.removeEventListener("abort",cancel);if(!complete)cancel();try{reader.releaseLock()}catch{}}
 }
 function text(value:unknown,max=256):string{if(typeof value!=="string"||!value||value.trim()!==value||value.length>max||/[\x00-\x1f\x7f]/.test(value))return fail("NATIVE_CONTRACT_INVALID_RESPONSE");return value}
