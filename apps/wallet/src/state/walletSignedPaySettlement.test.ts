@@ -56,13 +56,27 @@ test("explicit signed settlement binds original wire; immutable receipt is saved
 test("lost settlement response stores original unknown and stable idempotency before effect, never broadcasts again",async()=>{
   const f=fixture();try{
     const record=await f.prepare(),keys:string[]=[];
-    const submit=f.transport.submitOriginal;
     const failed={...f.transport,submitOriginal:async(_record:any,key:string)=>{keys.push(key);const raw=f.values.get(SIGNED_PAY_SETTLEMENT_PREFIX+f.account)!;assert.equal(JSON.parse(raw).phase,"unknown");throw Error("lost signed settlement ACK")}};
     await assert.rejects(f.flow.settleOriginal(f.account,f.policy,()=>{},failed),/RESULT_UNKNOWN/);
     assert.equal((await f.flow.recovery(f.account,f.policy,()=>{}))?.state,"settlement_unknown");
     await assert.rejects(f.flow.acknowledgeSettled(f.account,record.transfer.hash,f.policy,()=>{}),/SETTLED_REVIEW_REQUIRED/);
-    await f.flow.settleOriginal(f.account,f.policy,()=>{},{...f.transport,submitOriginal:async(r,key,guard)=>{keys.push(key);return submit(r,key,guard)}});
-    assert.equal(keys[0],keys[1]);assert.equal(f.counts().broadcasts,1);
+    await assert.rejects(f.flow.settleOriginal(f.account,f.policy,()=>{},failed),/SETTLEMENT_RESULT_UNKNOWN/);
+    assert.deepEqual(keys,[signedPayIdempotencyKey(record)]);assert.equal(JSON.parse(f.values.get(SIGNED_PAY_SETTLEMENT_PREFIX+f.account)!).idempotencyKey,keys[0]);
+    await f.flow.readOriginalReceipt(f.account,f.policy,()=>{},f.transport);assert.equal(f.counts().broadcasts,1);assert.equal(f.counts().reads,1);
+  }finally{f.lease.finish()}
+});
+test("unknown settlement survives restart and permits only original receipt lookup",async()=>{
+  const f=fixture();try{
+    const record=await f.prepare();let attempts=0;
+    const transport={...f.transport,submitOriginal:async()=>{attempts++;throw Error("controlled lost response")}};
+    await assert.rejects(f.flow.settleOriginal(f.account,f.policy,()=>{},transport),/RESULT_UNKNOWN/);
+    const retained=f.values.get(SIGNED_PAY_SETTLEMENT_PREFIX+f.account);
+    const cold=new WalletSignedPayFlow(f.storage,new NativeTransferOutbox(f.storage),f.legacy,f.input.now);
+    assert.deepEqual((await cold.recovery(f.account,f.policy,()=>{}))?.actions,["read-receipt"]);
+    await assert.rejects(cold.settleOriginal(f.account,f.policy,()=>{},transport),/SETTLEMENT_RESULT_UNKNOWN/);
+    assert.equal(attempts,1);assert.equal(f.values.get(SIGNED_PAY_SETTLEMENT_PREFIX+f.account),retained);
+    const verified=await cold.readOriginalReceipt(f.account,f.policy,()=>{},f.transport);
+    assert.equal(verified.phase,"verified");assert.equal(verified.hash,record.transfer.hash);assert.equal(f.counts().reads,1);assert.equal(attempts,1);
   }finally{f.lease.finish()}
 });
 test("wrong intent, actor, invoice, nonce, receipt, fee proof or substituted server evidence cannot release journals",async()=>{

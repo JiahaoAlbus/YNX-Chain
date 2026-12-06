@@ -28,7 +28,7 @@ export function buildWalletPayReview(account:string,invoice:WalletPayInvoice,bin
   const durable=["accepted","done"].includes(transfer.phase)&&
     verifyNativeDurability(transfer.durabilityEvidence,transfer.transaction,transfer.hash,transfer.origin);
   if(!durable)return view("transfer_unconfirmed",["check"]);
-  if(binding.phase!=="settled")return view("settlement_pending",["settle"]);
+  if(binding.phase!=="settled")return view("settlement_pending",binding.phase==="settlement_unknown"?[]:["settle"]);
   parseWalletPaySettlement(binding.settlement,parsed,account,transfer);
   return view("settled",["done"]);
 }

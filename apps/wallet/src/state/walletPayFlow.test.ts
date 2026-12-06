@@ -128,8 +128,17 @@ test("lost settlement acknowledgement retains original idempotency key and canno
   await assert.rejects(()=>f.flow.settleOriginal(account,guard,async b=>{keys.push(b.idempotencyKey);throw new Error("private transport response")}),/PAY_SETTLEMENT_RESULT_UNKNOWN/);
   assert.equal((await f.flow.read(account))?.phase,"settlement_unknown");
   await assert.rejects(()=>f.flow.acknowledgeSettled(account,signed.hash,guard),/PAY_SETTLED_REVIEW_REQUIRED/);
-  await f.flow.settleOriginal(account,guard,async b=>{keys.push(b.idempotencyKey);return settlement});
-  assert.equal(keys[0],keys[1]);assert.equal(f.broadcasts(),1);
+  await assert.rejects(f.flow.settleOriginal(account,guard,async b=>{keys.push(b.idempotencyKey);return settlement}),/PAY_SETTLEMENT_RESULT_UNKNOWN/);
+  assert.equal(keys.length,1);assert.equal((await f.flow.read(account))?.idempotencyKey,keys[0]);assert.equal(f.broadcasts(),1);
+});
+test("legacy unknown settlement blocks resubmission after restart and retains the original",async()=>{
+  const f=setup();await durableFixture(f);let submits=0;
+  await assert.rejects(f.flow.settleOriginal(account,guard,async()=>{submits++;throw Error("controlled lost response")}),/PAY_SETTLEMENT_RESULT_UNKNOWN/);
+  const before=JSON.stringify(await f.flow.read(account));
+  const cold=new WalletPayFlow(f.storage,new NativeTransferOutbox(f.storage),new WalletPayInvoiceClient(),at);
+  assert.deepEqual((await cold.recovery(account,guard))?.actions,[]);
+  await assert.rejects(cold.settleOriginal(account,guard,async()=>{submits++;return settlement}),/PAY_SETTLEMENT_RESULT_UNKNOWN/);
+  assert.equal(submits,1);assert.equal(JSON.stringify(await cold.read(account)),before);assert.equal(f.broadcasts(),1);
 });
 test("archive readback failure leaves bound settlement and native outbox unreleased",async()=>{
   const f=setup();await durableFixture(f);await f.flow.settleOriginal(account,guard,async()=>settlement);

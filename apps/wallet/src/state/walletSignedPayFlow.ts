@@ -79,7 +79,7 @@ export class WalletSignedPayFlow{
     const state=durable?await this.loadSettlement(record,original!,policy,guard):null;guard();
     const verified=state?.phase==="verified";
     return Object.freeze({record,original,state:!original?"original_unavailable":!durable?"transfer_unconfirmed":verified?"settled":state?.phase==="unknown"?"settlement_unknown":"settlement_pending",
-      actions:Object.freeze(verified?["done"] as const:durable?["read-receipt","settle"] as const:["check"] as const),paymentAuthorized:false,settlementVerified:verified});
+      actions:Object.freeze(verified?["done"] as const:durable?state?.phase==="unknown"?["read-receipt"] as const:["read-receipt","settle"] as const:["check"] as const),paymentAuthorized:false,settlementVerified:verified});
   })}
   /** Explicit submission only within the original intent/session lifetime.
    * Unknown is stored/read back BEFORE effect. No signing/broadcast occurs. */
@@ -87,6 +87,7 @@ export class WalletSignedPayFlow{
     const {record,original}=await this.originalForSettlement(account,policy,guard);
     const authority=this.settlementAuthority(record,transport,guard,true);await authority.refresh();
     const prior=await this.loadSettlement(record,original,policy,authority.guard);authority.guard();if(prior?.phase==="verified")return prior;
+    if(prior?.phase==="unknown")throw Error("PAY_SIGNED_SETTLEMENT_RESULT_UNKNOWN");
     const pending:SignedPaySettlementState=Object.freeze({version:2,account,hash:record.transfer.hash,intentDigest:record.paymentResult.intentDigest,idempotencyKey:signedPayIdempotencyKey(record),phase:"unknown",settlement:null});
     await this.saveSettlement(pending,record,original,policy,authority.guard);await authority.refresh();authority.guard();
     let response:unknown;try{response=await transport.submitOriginal(record,pending.idempotencyKey,authority.guard)}catch{throw Error("PAY_SIGNED_SETTLEMENT_RESULT_UNKNOWN")}

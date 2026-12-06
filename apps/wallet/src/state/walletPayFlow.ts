@@ -155,6 +155,7 @@ export class WalletPayFlow {
       if(binding.phase==="settled"){
         parseWalletPaySettlement(binding.settlement,binding.invoice,account,original);return binding;
       }
+      if(binding.phase==="settlement_unknown")throw new WalletPayError("PAY_SETTLEMENT_RESULT_UNKNOWN");
       // Revalidate the persisted durable native proof before any settlement
       // write; a phase string or broadcast ACK is not authoritative payment.
       if(!["accepted","done"].includes(original.phase)||!verifyNativeDurability(original.durabilityEvidence,original.transaction,original.hash,original.origin))throw new WalletPayError("PAY_TRANSFER_NOT_DURABLE");
