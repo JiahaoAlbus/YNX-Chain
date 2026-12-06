@@ -103,7 +103,12 @@ async function readConfigurationSnapshot(path, expectedDigest) {
     const before = await handle.stat();
     if (!before.isFile() || before.size > 65536) return undefined;
     const buffer = Buffer.alloc(65537);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const part = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+      if (!part.bytesRead) break;
+      bytesRead += part.bytesRead;
+    }
     const bytes = buffer.subarray(0, bytesRead);
     const after = await handle.stat(), current = await lstat(path);
     if (bytesRead !== before.size || before.dev !== current.dev || before.ino !== current.ino || before.size !== after.size ||
