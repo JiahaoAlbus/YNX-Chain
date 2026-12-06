@@ -8,8 +8,8 @@ function fixture(){
  const watcher=new TaskWatcher(),changed=new Emitter(),edits=new Emitter(),fileChanges=new Emitter(),root=URI.fromFilePath('/tmp/original'),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:workspace.workspace.resource}],onWorkspaceChanged:changed.event};
  const data=[],manager={findMarkers:({owner})=>data.filter(item=>item.owner===owner),setMarkers(uri,owner,markers){for(let i=data.length-1;i>=0;i--)if(data[i].uri===uri.toString()&&data[i].owner===owner)data.splice(i,1);for(const marker of markers)data.push({uri:uri.toString(),owner,data:marker});}};
  const other=[],documents={onDidChangeTextDocument:edits.event,getTextDocument:()=>undefined};watcher.onOutputProcessed(e=>other.push(e));const dispose=install(watcher,workspace,manager,URI,documents,{onDidFilesChange:fileChanges.event});const client=watcher.getTaskClient(),ctx=root.toString();
- const created=id=>client.onTaskCreated({taskId:id,ctx,config:{type:'ynx-go',stage:'test',_scope:ctx}});
- const marker=(id,file='test.go')=>client.onDidProcessTaskOutput({taskId:id,ctx,problems:[{resource:URI.fromFilePath('/tmp/original/'+file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'broken'}}]});
+ const config=id=>({type:'ynx-go',stage:'test',target:'.',_scope:ctx,runId:'run-'+id}),created=id=>client.onTaskCreated({taskId:id,ctx,config:config(id)});
+ const marker=(id,file='test.go')=>client.onDidProcessTaskOutput({taskId:id,ctx,config:config(id),problems:[{resource:URI.fromFilePath('/tmp/original/'+file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'broken'}}]});
  return {workspace,root,changed,edits,fileChanges,data,other,dispose,created,marker,client,documents};
 }
 test('owned marker follows real TaskWatcher and is invalidated by switching away and back',()=>{const f=fixture();f.created(1);f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.workspace.workspace={resource:f.root};f.changed.fire();f.marker(1);assert.equal(f.data.length,0);assert.equal(f.other.length,0);f.dispose();});
@@ -33,6 +33,12 @@ test('a reused numeric task id cannot adopt the previous Go compiler result',()=
  const output=(runId,message)=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message}}]});
  output('old-run','stale');output(undefined,'unknown');f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});output('new-run','current');assert.deepEqual(f.data.map(value=>value.data.message),['current']);f.dispose();
 });
+test('a reused numeric task id cannot adopt the previous Go test result',()=>{
+ const f=fixture(),ctx=f.root.toString(),config=runId=>({type:'ynx-go',stage:'test',target:'pkg',_scope:ctx,runId});
+ f.client.onTaskCreated({taskId:7,ctx,config:config('old-run')});f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});f.client.onTaskCreated({taskId:7,ctx,config:config('new-run')});
+ const output=(runId,message)=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main_test.go'),description:{owner:'ynx-go-test:'+runId,applyTo:0},marker:{message}}]});
+ output('old-run','stale');output(undefined,'unknown');output('new-run','current');assert.deepEqual(f.data.map(value=>value.data.message),['current']);f.dispose();
+});
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});
 test('editing a source during the original task suppresses its late marker but not another file',()=>{const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.marker(1);f.marker(1,'other.go');assert.equal(f.data.length,1);assert.equal(f.data[0].uri,URI.fromFilePath('/tmp/original/other.go').toString());f.dispose();});
@@ -49,7 +55,7 @@ test('editing a real hard-link alias warns that the project test location may be
  const watcher=new TaskWatcher(),changed=new Emitter(),edits=new Emitter(),disk=new Emitter(),rootUri=URI.fromFilePath(root),workspace={workspace:{resource:rootUri},tryGetRoots:()=>[{resource:rootUri}],onWorkspaceChanged:changed.event},data=[];
  const manager={findMarkers:({owner})=>data.filter(item=>item.owner===owner),setMarkers(uri,owner,rows){for(let i=data.length-1;i>=0;i--)if(data[i].uri===uri.toString()&&data[i].owner===owner)data.splice(i,1);for(const row of rows)data.push({uri:uri.toString(),owner,data:row});}};
  const dispose=install(watcher,workspace,manager,URI,{onDidChangeTextDocument:edits.event},{onDidFilesChange:disk.event});t.after(dispose);const client=watcher.getTaskClient(),ctx=rootUri.toString();
- client.onTaskCreated({taskId:1,ctx,config:{type:'ynx-go',stage:'test',_scope:ctx}});client.onDidProcessTaskOutput({taskId:1,ctx,problems:[{resource:URI.fromFilePath(file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'old failure'}}]});
+ const config={type:'ynx-go',stage:'test',target:'.',_scope:ctx,runId:'run-1'};client.onTaskCreated({taskId:1,ctx,config});client.onDidProcessTaskOutput({taskId:1,ctx,config,problems:[{resource:URI.fromFilePath(file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'old failure'}}]});
  await fs.writeFile(alias,'new');edits.fire({model:{uri:URI.fromFilePath(alias).toString()}});assert.equal(await fs.readFile(file,'utf8'),'new');assert.equal(data.length,1);assert.match(data[0].data.message,/verify/i);
- client.onDidProcessTaskOutput({taskId:1,ctx,problems:[{resource:URI.fromFilePath(file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'late failure'}}]});assert.equal(data.length,2);assert.match(data[1].data.message,/verify.*late failure/i);
+ client.onDidProcessTaskOutput({taskId:1,ctx,config,problems:[{resource:URI.fromFilePath(file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'late failure'}}]});assert.equal(data.length,2);assert.match(data[1].data.message,/verify.*late failure/i);
 });
