@@ -1,5 +1,7 @@
 const { ContainerModule, injectable, decorate } = require('@theia/core/shared/inversify');
 require('./disk-file-watch-errors').install(require('@theia/filesystem/lib/node/disk-file-system-provider').DiskFileSystemProvider.prototype);
+if (process.platform === 'darwin' && process.env.YNX_WORKSPACE_MODE === 'local')
+  require('./disk-file-watch-errors').installServer(require('@theia/filesystem/lib/common/remote-file-system-provider').FileSystemProviderServer.prototype);
 const { ProcessUtils } = require('@theia/core/lib/node/process-utils');
 const { spawnSync, spawn } = require('node:child_process');
 const { BackendApplicationContribution } = require('@theia/core/lib/node');

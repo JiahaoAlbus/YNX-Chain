@@ -1,5 +1,6 @@
 'use strict';
-const installed = new WeakSet();
+const installed = new WeakSet(), serverInstalled = new WeakSet();
+const watchReady = Symbol('YNX original native watcher readiness');
 
 // DiskFileSystemProvider returns its watch handle before the underlying
 // watcher is allocated. Forward a rejected allocation through its existing
@@ -23,15 +24,42 @@ function install(prototype) {
       }
     };
     const request = service.watchFileChanges(resource.toString(), { ignored: options.excludes });
-    Promise.resolve(request).then(id => {
-      if (handle.disposed) { try { unwatch(id); } catch {} }
-      else handle.watcherId = id;
+    const ready = Promise.resolve(request).then(id => {
+      if (handle.disposed) { unwatch(id); throw Error('The original native watch was retired before startup.'); }
+      if (!Number.isSafeInteger(id) || id < 0) throw Error('The original native watch identity is unavailable.');
+      handle.watcherId = id; return id;
     }, error => {
       if (!handle.disposed) report(error);
       else console.error('A retired disk file watch request failed:', error);
+      throw error;
     });
+    void ready.catch(() => {});
+    Object.defineProperty(handle, watchReady, { value: ready });
     this.toDispose.push(handle); return handle;
   };
   installed.add(prototype);
 }
-module.exports = { install };
+
+function installServer(prototype) {
+  if (serverInstalled.has(prototype)) return;
+  if (typeof prototype.watch !== 'function') throw Error('Review the file provider watch contract.');
+  const original = prototype.watch;
+  prototype.watch = async function(id, ...args) {
+    await original.call(this, id, ...args);
+    const handle = this.watchers?.get(id);
+    if (!handle || !handle[watchReady]) throw Error('The original native watch was retired or its readiness is unavailable.');
+    try {
+      await handle[watchReady];
+      if (this.watchers.get(id) !== handle || handle.disposed) throw Error('The original native watch was retired before acknowledgement.');
+      return { ynxNativeWatchReady: 1 };
+    } catch (error) {
+      if (this.watchers.get(id) === handle) {
+        try { await this.unwatch(id); }
+        catch (cleanup) { throw new AggregateError([error, cleanup], 'Native file watch acknowledgement and cleanup failed.', { cause: error }); }
+      }
+      throw error;
+    }
+  };
+  serverInstalled.add(prototype);
+}
+module.exports = { install, installServer };

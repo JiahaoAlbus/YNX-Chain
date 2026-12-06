@@ -172,17 +172,48 @@ test('actual disk provider releases a watch allocated after disposal', { timeout
   watch.dispose(); resolveWatch(12); await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(released, [12]); assert.equal(errors, 0);
 });
 
+test('actual provider server acknowledges only an established original native watch', { timeout: 10000 }, async t => {
+  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype); adapter.installServer(FileSystemProviderServer.prototype);
+  let finish; const disk = new DiskFileSystemProvider(); disk.watcher = { watchFileChanges: () => new Promise(resolve => { finish = resolve; }), unwatchFileChanges: async () => {} };
+  const server = new FileSystemProviderServer(); server.provider = disk; t.after(() => { server.dispose(); disk.dispose(); });
+  let settled = false; const pending = server.watch(7, 'file:///isolated-existing-source.py', { recursive: false, excludes: [] }).then(value => { settled = true; return value; });
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  finish(12); assert.deepEqual(await pending, { ynxNativeWatchReady: 1 }); await server.unwatch(7);
+});
+
+test('actual provider server cannot acknowledge a watch closed before native startup', { timeout: 10000 }, async t => {
+  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype); adapter.installServer(FileSystemProviderServer.prototype);
+  let finish; const released = [], disk = new DiskFileSystemProvider(); disk.watcher = { watchFileChanges: () => new Promise(resolve => { finish = resolve; }), unwatchFileChanges: async id => { released.push(id); } };
+  const server = new FileSystemProviderServer(); server.provider = disk; t.after(() => { server.dispose(); disk.dispose(); });
+  const pending = server.watch(8, 'file:///isolated-existing-source.py', { recursive: false, excludes: [] });
+  await server.unwatch(8); finish(13); await assert.rejects(pending, /watch.*retired/i); assert.deepEqual(released, [13]);
+});
+
+test('actual provider server preserves native watch startup failure', { timeout: 10000 }, async t => {
+  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype); adapter.installServer(FileSystemProviderServer.prototype);
+  let reject; const failure = Error('controlled native startup failure'), disk = new DiskFileSystemProvider();
+  disk.watcher = { watchFileChanges: () => new Promise((_, fail) => { reject = fail; }), unwatchFileChanges: async () => {} };
+  let errors = 0; disk.onFileWatchError(() => { errors++; });
+  const server = new FileSystemProviderServer(); server.provider = disk; t.after(() => { server.dispose(); disk.dispose(); });
+  const pending = server.watch(9, 'file:///isolated-existing-source.py', { recursive: false, excludes: [] });
+  reject(failure); await assert.rejects(pending, error => error === failure); assert.equal(errors, 1); assert.equal(server.watchers.has(9), false);
+});
+
 test('actual disk provider forwards real native changes', { timeout: 15000, skip: process.platform !== 'darwin' }, async t => {
-  require('../../ynx-workbench/lib/disk-file-watch-errors').install(DiskFileSystemProvider.prototype);
+  const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype);
+  const { FileSystemProviderServer } = require('@theia/filesystem/lib/common/remote-file-system-provider'); adapter.installServer(FileSystemProviderServer.prototype);
   const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
   const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-watch-existing-'))), source = join(root, 'source.py'), marker = join(root, 'ready.txt');
   t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
   const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } })), disk = new DiskFileSystemProvider(), changes = [];
   disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} };
   disk.init(); const listener = disk.onDidChangeFile(batch => changes.push(...batch));
-  const watch = disk.watch(uri(root), { recursive: true, excludes: [] });
-  t.after(async () => { watch.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
-  await timeout(() => service.watchers.size > 0); await Promise.all([...service.watchers.values()].map(watcher => watcher.whenStarted));
+  const server = new FileSystemProviderServer(); server.provider = disk;
+  t.after(async () => { await server.unwatch(51); server.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
+  assert.deepEqual(await server.watch(51, uri(root).toString(), { recursive: true, excludes: [] }), { ynxNativeWatchReady: 1 });
   await writeFile(marker, 'ready\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(marker).toString())); changes.length = 0;
   await writeFile(source, 'after\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(source).toString()));
 });
