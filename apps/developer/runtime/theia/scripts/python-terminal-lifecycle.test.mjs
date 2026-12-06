@@ -58,7 +58,7 @@ const subscribeNativeExit = Function('this.' + nativeSource.slice(start + 5, end
 function fixture(mode = 'local') {
  const created = new Emitter(), watcher = new TerminalWatcher(), widgets = new Map();
  const sessions = new Map([['one',{ configuration:{type:'debugpy',request:'launch'},options:{workspaceFolderUri:'file:///private/tmp/project'} }],['two',{configuration:{type:'debugpy',request:'launch'},options:{workspaceFolderUri:'file:///private/tmp/project'}}]]);
- const service = {onDidCreateTerminal:created.event,getById:id=>widgets.get(id)};
+ const service = {onDidCreateTerminal:created.event,getById:id=>widgets.get(id),get all(){return [...widgets.values()];}};
  const lifecycle = new PythonTerminalLifecycle({getContext:async()=>({mode,workspace:'/private/tmp/project'})},service,watcher,{getSession:id=>sessions.get(id)});
  const registry = new CommandRegistry({getContributions:()=>[]});lifecycle.registerCommands(registry);lifecycle.initialize();
  let nextId=1;
@@ -408,6 +408,18 @@ test('Python terminal exit cannot target a reused terminal ID after a host resta
  host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');const newer=f.create(undefined);newer._terminalId=original.terminalId;
  try{await assert.rejects(f.registry.executeCommand(COMMANDS.finish,cap,0),/original project changed/i);assert.equal(newer.exitStatus,undefined);assert.equal(original.exitStatus,undefined);}
  finally{original.close();newer.close();f.lifecycle.onStop();}
+});
+test('Python terminal completion rejects a second live widget with the same terminal ID',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),original=f.create(cap);await f.lifecycle.bind(cap,original.id);await f.lifecycle.activate(cap);
+ const newer=f.create(undefined);newer._terminalId=original.terminalId;
+ try{await assert.rejects(f.registry.executeCommand(COMMANDS.finish,cap,0),/stale or invalid/i);assert.equal(newer.exitStatus,undefined);assert.equal(original.exitStatus,undefined);}
+ finally{original.close();newer.close();f.lifecycle.onStop();}
+});
+test('Python terminal completion retains its original result when the terminal inventory is unavailable',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);
+ Object.defineProperty(f.lifecycle.terminals,'all',{get(){return undefined;},configurable:true});
+ try{await assert.rejects(f.registry.executeCommand(COMMANDS.finish,cap,0),/stale or invalid/i);assert.equal(widget.exitStatus,undefined);assert.equal(f.lifecycle.entries.get(cap).phase,'running');}
+ finally{widget.close();f.lifecycle.onStop();}
 });
 test('Python terminal completion reserves its original request during a delayed host check',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);await f.lifecycle.bind(cap,widget.id);await f.lifecycle.activate(cap);

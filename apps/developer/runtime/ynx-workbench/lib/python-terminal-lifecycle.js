@@ -255,8 +255,14 @@ class PythonTerminalLifecycle {
   finish(capability, code) {
     const entry = this.entries.get(capability), widget = entry?.widget;
     if (entry?.phase === 'finish-unknown') throw entry.finishError;
-    const current = () => !this.stopped && this.entries.get(capability) === entry && !!widget && !widget.isDisposed && this.terminals.getById(widget.id) === widget &&
-      widget.ownedPythonCreation === capability && !entry.terminalIdentityChanged && Number.isSafeInteger(entry.terminalId) && entry.terminalId >= 0 && widget.terminalId === entry.terminalId;
+    const current = () => {
+      if (this.stopped || this.entries.get(capability) !== entry || !widget || widget.isDisposed || this.terminals.getById(widget.id) !== widget ||
+          widget.ownedPythonCreation !== capability || entry.terminalIdentityChanged || !Number.isSafeInteger(entry.terminalId) || entry.terminalId < 0 || widget.terminalId !== entry.terminalId) return false;
+      // TerminalWatcher broadcasts by numeric ID. A reused ID would also
+      // deliver this completion to an unrelated live terminal.
+      const terminals = this.terminals.all;
+      return Array.isArray(terminals) && terminals.includes(widget) && terminals.every(other => other === widget || other.isDisposed || other.terminalId !== entry.terminalId);
+    };
     if (entry?.phase !== 'running' || !current() ||
         (code !== undefined && (!Number.isInteger(code) || code < -2147483648 || code > 2147483647))) throw Error('Python terminal result is stale or invalid.');
     // The session may have just ended normally. Its established creation binding
