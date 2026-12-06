@@ -71,13 +71,9 @@ class DebugSelectionContribution {
     }
     registry.registerCommand({ id: 'ynx.workbench.runEditorFile' }, {
       execute: expected => {
-        if (expected && Object.prototype.hasOwnProperty.call(expected, '__ynxToolbarUri')) {
-          const widget = this.editors?.currentEditor, editor = widget?.editor;
-          if (typeof expected.__ynxToolbarUri !== 'string' || typeof expected.__ynxToolbarLanguage !== 'string' ||
-              editor?.uri?.scheme !== 'file' || editor.uri.toString() !== expected.__ynxToolbarUri || editor.document?.languageId !== expected.__ynxToolbarLanguage ||
-              expected.__ynxToolbarWidget !== null && (typeof expected.__ynxToolbarWidget !== 'string' || widget?.id !== expected.__ynxToolbarWidget))
-            throw Error('The original editor changed. Select the file and run again.');
-        }
+        if (expected && Object.prototype.hasOwnProperty.call(expected, '__ynxToolbarIntent') &&
+            !require('./toolbar-run-intent').consume(expected.__ynxToolbarIntent, this.editors?.currentEditor))
+          throw Error('The original editor changed. Select the file and run again.');
         const command = this.fileCommands()?.[0];
         if (!command) throw Error('No current-file runner is available for this editor.');
         return this.executeFileCommand(command);

@@ -8,7 +8,8 @@ require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
 const source = readFileSync(new URL('../../ynx-workbench/lib/workbench-controls.js', import.meta.url), 'utf8');
 const module = { exports: {} };
-vm.runInNewContext(source, { module, require, setInterval, clearInterval });
+const controlsRequire = name => name === './toolbar-run-intent' ? require('../ynx-workbench/lib/toolbar-run-intent') : require(name);
+vm.runInNewContext(source, { module, require: controlsRequire, setInterval, clearInterval });
 const { WorkbenchControlsContribution, RUN_MENU, RUN_ACTIONS, PROJECT_ACTIONS, VIEWS, nativeEntryVisible } = module.exports;
 // Execute the installed framework's mouseup and dispatch implementation. The
 // fixture supplies geometry, not a replacement command or click implementation.

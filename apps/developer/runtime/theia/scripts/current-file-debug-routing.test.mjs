@@ -26,6 +26,19 @@ test('toolbar run cannot adopt a replacement widget for the same file',async()=>
  let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
  try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,first);await waiting;editors.currentEditor=make('replacement');release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
 });
+test('toolbar run cannot adopt a replacement document in the same widget',async()=>{
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]}),runs=[];
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};registry.registerCommand({id:'ynx.js.runActive'},{execute:()=>runs.push('run')});
+ const widget={id:'editor',editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}},editors={currentEditor:widget};new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ const controls={stopped:false,editors,commands:registry,state:()=>({enabled:true}),closeRunMenu(){},translate:(_key,text)=>text,run:WorkbenchControlsContribution.prototype.run};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.workbench.runEditorFile'){event.waitUntil(gate);entered();}});
+ try{const pending=WorkbenchControlsContribution.prototype.runEditor.call(controls,widget);await waiting;widget.editor.document={languageId:'javascript'};release();await assert.rejects(pending,/editor.*changed/i);assert.deepEqual(runs,[]);}finally{listener.dispose();release();}
+});
+test('a toolbar run intent cannot dispatch twice',async()=>{
+ const intent=require('../../ynx-workbench/lib/toolbar-run-intent'),registry=new CommandRegistry({getContributions:()=>[]}),widget={editor:{uri:{scheme:'file',toString:()=> 'file:///project/main.js'},document:{languageId:'javascript'}}};let runs=0;
+ registry.registerCommand({id:'ynx.js.runActive'},{execute:()=>++runs});new DebugSelectionContribution(registry,{currentEditor:widget},{}).registerCommands(registry);
+ const id=intent.issue(widget);try{assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile',{__ynxToolbarIntent:id}),1);await assert.rejects(registry.executeCommand('ynx.workbench.runEditorFile',{__ynxToolbarIntent:id}),/editor.*changed/i);assert.equal(runs,1);}finally{intent.release(id);}
+});
 test('Go editor identity crosses the actual Theia command RPC to the extension',{timeout:5000},async t=>{
  const vm=require('node:vm'),{readFileSync}=require('node:fs'),{RPCProtocolImpl}=require('@theia/plugin-ext/lib/common/rpc-protocol'),{MAIN_RPC_CONTEXT,PLUGIN_RPC_CONTEXT}=require('@theia/plugin-ext/lib/common/plugin-api-rpc'),{BasicChannel}=require('@theia/core/lib/common/message-rpc/channel'),{Uint8ArrayReadBuffer,Uint8ArrayWriteBuffer}=require('@theia/core/lib/common/message-rpc/uint8-array-message-buffer'),{CommandRegistryImpl}=require('@theia/plugin-ext/lib/plugin/command-registry'),{URI}=require('vscode-uri'),TheiaURI=require('@theia/core/lib/common/uri').default,{WaitUntilEvent}=require('@theia/core/lib/common/event');
  let left,right;const channel=receiver=>new BasicChannel(()=>{const writer=new Uint8ArrayWriteBuffer();writer.onCommit(bytes=>receiver().onMessageEmitter.fire(()=>new Uint8ArrayReadBuffer(bytes)));return writer;});left=channel(()=>right);right=channel(()=>left);
