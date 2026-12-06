@@ -127,12 +127,12 @@ test('the watcher guard preserves successful and non-file subscriptions',async()
  const result={dispose(){}};assert.equal(await service.doWatch({scheme:'file',value:result}),result);
  const failure=Error('remote provider');await assert.rejects(service.doWatch({scheme:'remote',fail:failure}),error=>error===failure);assert.equal(errors,0);
 });
-async function debugFixture(widgets,canSaveAll,saveAll) {
+async function debugFixture(widgets,canSaveAll,saveAll,getSaveable=widget=>widget.saveable) {
  const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c);
  assert.ok(a>=0&&b>a&&c>b&&d>c);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
  Manager.prototype.resolveConfiguration=async function(o){await this.onResolve?.();return o;};
- require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty,widget=>widget.saveable);
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty,getSaveable);
  const manager=new Manager(),notices=[];let launches=0;
  Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  return {manager,notices,launches:()=>launches};
@@ -153,6 +153,11 @@ test('an editor changed and saved during debug configuration resolution prevents
  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);f.manager.onResolve=async()=>{entered();await gate;};
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch'}});await started;for(const listener of listeners)listener();widget.dirty=false;release();
  assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(listeners.size,0);
+});
+test('the retained Theia saveable change event blocks stale debug configuration',async()=>{
+ const source=await readFile(require.resolve('@theia/core/lib/browser/saveable'),'utf8'),start=source.indexOf('    function isSource(arg) {'),marker='    Saveable.get = get;',end=source.indexOf(marker,start)+marker.length;
+ const getSaveable=vm.runInNewContext(`(()=>{const Saveable={};${source.slice(start,end)};return Saveable.get;})()`,{common_1:{isObject:value=>value!==null&&typeof value==='object'}}),{Emitter}=require('@theia/core/lib/common/event'),events=new Emitter(),widget={dirty:false,saveable:{dirty:false,onDirtyChanged:()=>({dispose(){}}),onContentChanged:events.event}},f=await debugFixture([widget],()=>false,()=>assert.fail('No save required.'),getSaveable);
+ try{f.manager.onResolve=async()=>events.fire();assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);}finally{events.dispose();}
 });
 test('an editor opened and changed during debug configuration resolution is observed and released',async()=>{
  const widgets=[{dirty:false}],listeners=new Set(),f=await debugFixture(widgets,()=>false,()=>assert.fail('No save required.'));let added;
