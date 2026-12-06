@@ -1,6 +1,8 @@
 {
   "Select an installed Go toolchain for this project before running.": "运行前，请为此项目选择已安装的 Go 工具链。",
   "Open one trusted local Go project.": "请打开一个受信任的本地 Go 项目。",
+  "The original Go editor changed. Select the file and run again.": "原 Go 编辑器已改变。请重新选择文件并运行。",
+  "Open a saved Go source file to run its package.": "请打开已保存的 Go 源文件，以运行其所在的包。",
   "The Go project changed. Configure or run it again.": "Go 项目已变化，请重新配置或运行。",
   "The selected Go toolchain is used only for this operation. Open a saved Go source to update the project configuration.": "所选 Go 工具链仅用于本次操作。请打开已保存的 Go 源文件以更新项目配置。",
   "The Go project configuration is invalid. Configure Go for this project again.": "Go 项目配置无效，请重新配置此项目的 Go 工具链。",

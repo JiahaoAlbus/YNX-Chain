@@ -366,7 +366,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   await binding.verify();return {build,run,test:testTask,output,cwd};
  }
 
- async function execute(kind, menuOwner) {
+ async function execute(kind, menuOwner, currentFile=false) {
   if(active || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
@@ -450,6 +450,17 @@ function createGoTasks(api,context,environment,t=text=>text) {
    }
    if(!config){config=await configure(operation,binding,staleConfiguration);if(!config)return;}
    if(operation.cancelled)return {cancelled:true};await operation.verify();
+   if(currentFile) {
+    operation.retainedConfiguration=JSON.stringify(readConfiguration(binding));
+    const document=operation.document,file=document?.uri?.fsPath;
+    if(document?.languageId!=='go' || document.uri?.scheme!=='file' || typeof file!=='string' || !file.endsWith('.go') || document.isClosed)throw Error(t('Open a saved Go source file to run its package.'));
+    const directory=path.dirname(file),target=path.relative(binding.root,directory).split(path.sep).join('/')||'.';
+    if(!validTarget(target) || await fs.realpath(file)!==file)throw Error(t('Select a regular Go file inside this project.'));
+    await targetDirectory(binding,target);await operation.verify();
+    const mode=(await moduleInputs(binding,directory,api.workspace.textDocuments||[])).size?'module':'package';
+    await operation.verify();
+    config={...config,target,mode};
+   }
    const configuredMode=config.mode;
    const prepared=await tasks(binding,config,randomUUID(),true,kind!=='test',kind==='run'||kind==='test');
    operation.runId=prepared.build.definition.runId;
@@ -716,7 +727,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   const release=()=>{if(!operation.cancelled && operation.pendingCancel===pending)operation.pendingCancel=undefined;};
   void pending.then(release,release);return pending;
  }
- const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active?.detached)return cancelDetached(active);return cancelOriginal();},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();cancelOriginal();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ const lifetime={configure,build:()=>execute('build'),run:options=>execute('run',undefined,options?.currentFile===true),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active?.detached)return cancelDetached(active);return cancelOriginal();},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();cancelOriginal();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
  if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{
   workspaceEpoch++;
   recoveryCancellation?.cancelController.abort();

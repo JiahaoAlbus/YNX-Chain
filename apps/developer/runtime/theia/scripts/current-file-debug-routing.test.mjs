@@ -17,13 +17,13 @@ test('Go editor identity crosses the actual Theia command RPC to the extension',
  const registerHandler=vm.runInNewContext(`({${mainSource.slice(start,end).trim()}})`,{disposable_1:{Disposable:{create:dispose=>({dispose})}}}).$registerHandler;
  const main={handlers:new Map(),argumentProcessors:[],contributions,proxy:mainRpc.getProxy(MAIN_RPC_CONTEXT.COMMAND_REGISTRY_EXT),toDispose:{push(){}},$registerHandler:registerHandler,$registerCommand:command=>contributions.registerCommand(command),$unregisterHandler(){},$unregisterCommand(){}};mainRpc.set(PLUGIN_RPC_CONTEXT.COMMAND_REGISTRY_MAIN,main);
  const plugin=new CommandRegistryImpl(extRpc);extRpc.set(MAIN_RPC_CONTEXT.COMMAND_REGISTRY_EXT,plugin);
- const first=URI.file('/tmp/项目 #?.go'),second=URI.file('/tmp/other.go'),editors={currentEditor:{editor:{uri:new TheiaURI(first.toString()),document:{languageId:'go'}}}},window={activeTextEditor:{document:{uri:first}},showErrorMessage:()=>{}};let launches=0;
+ const first=URI.file('/tmp/项目 #?.go'),second=URI.file('/tmp/other.go'),editors={currentEditor:{editor:{uri:new TheiaURI(first.toString()),document:{languageId:'go'}}}},window={activeTextEditor:{document:{uri:first}},showErrorMessage:()=>{}};let launches=0;const targets=[];
  const api={window,commands:{registerCommand:(id,execute)=>plugin.registerCommand({id},execute)}},extension={exports:{}};
- vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({run:async()=>{launches++;return true;}})}:require(name)});
+ vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({run:async options=>{targets.push(options?.currentFile);launches++;return true;}})}:require(name)});
  const subscriptions=[];extension.exports.activate({subscriptions});new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
  t.after(()=>{for(const subscription of subscriptions)subscription.dispose();mainRpc.dispose();extRpc.dispose();left.close();right.close();});
  for(let i=0;i<100&&!registry.isEnabled('ynx.go.run');i++)await new Promise(resolve=>setImmediate(resolve));
- assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(launches,1);
+ assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(launches,1);assert.deepEqual(targets,[true]);
  registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
  let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.go.run'){event.waitUntil(gate);entered();}});
  try{const pending=registry.executeCommand('ynx.workbench.runEditorFile');await waiting;editors.currentEditor.editor.uri=new TheiaURI(second.toString());window.activeTextEditor.document.uri=second;release();assert.equal(await pending,false);assert.equal(launches,1);}finally{listener.dispose();release();}

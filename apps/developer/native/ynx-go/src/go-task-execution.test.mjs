@@ -228,6 +228,24 @@ async function requestFixture(selectedToolchain, actualAdmission=false, translat
  return {api,hooks,environment,executions,submitted,get saved(){return saved;},set saved(value){saved=value;},get workflow(){return workflow;},get provider(){return provider;},open,counts:()=>({picks,notices}),signalStart(execution){for(const fn of startListeners)fn({execution});},workspaceChanged(){for(const fn of workspaceListeners)fn({added:[],removed:[]});},switchEditor(value){api.window.activeTextEditor=value?{document:value}:undefined;for(const fn of editorListeners)fn(api.window.activeTextEditor);},document,async close(){workflow.dispose();await rm(parent,{recursive:true,force:true});}};
 }
 
+test('current-file Go run uses the selected package without changing the saved project target',async()=>{
+ const f=await requestFixture();try{
+  await f.workflow.configure();const saved=JSON.stringify(f.saved),root=f.api.workspace.workspaceFolders[0].uri.fsPath,dir=join(root,'sub');await mkdir(dir);const file=join(dir,'main.go');await writeFile(file,'package main\nfunc main() {}\n');
+  const doc={uri:{scheme:'file',fsPath:file},languageId:'go',version:1,isDirty:false,isClosed:false,getText:()=>createRequire(import.meta.url)('node:fs').readFileSync(file,'utf8'),save:async()=>true};f.switchEditor(doc);
+  await f.workflow.run({currentFile:true});assert.equal(f.submitted[0].definition.target,'sub');assert.equal(JSON.stringify(f.saved),saved);
+  await f.workflow.run();assert.equal(f.submitted[2].definition.target,'.');assert.equal(JSON.stringify(f.saved),saved);
+ }finally{await f.close();}
+});
+test('admitted Go runs the selected subpackage without changing the saved project target',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);let output='';
+ try{
+  const project=f.environment.YNX_LOCAL_WORKSPACE,dir=join(project,'sub'),file=join(dir,'main.go');await mkdir(dir);
+  await writeFile(join(project,'go.mod'),'module example.test/current\n\ngo 1.25\n');await writeFile(f.document.uri.fsPath,'package main\nfunc main(){println("ROOT_PACKAGE")}\n');await writeFile(file,'package main\nfunc main(){println("SELECTED_PACKAGE")}\n');
+  f.hooks.execute=async(task,execution,listeners)=>{const child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe']});child.stdout.on('data',part=>output+=part);child.stderr.on('data',part=>output+=part);child.once('close',code=>{for(const listener of listeners)listener({execution,exitCode:code??1});});return execution;};
+  await f.workflow.configure();const saved=JSON.stringify(f.saved),doc={uri:{scheme:'file',fsPath:file},languageId:'go',version:1,isDirty:false,isClosed:false,getText:()=>createRequire(import.meta.url)('node:fs').readFileSync(file,'utf8'),save:async()=>true};f.switchEditor(doc);
+  assert.equal((await f.workflow.run({currentFile:true})).exitCode,0);assert.match(output,/SELECTED_PACKAGE/);assert.doesNotMatch(output,/ROOT_PACKAGE/);assert.equal(f.submitted[0].definition.target,'sub');assert.equal(JSON.stringify(f.saved),saved);
+ }finally{await f.close();}
+});
 test('Go project commands preserve unknown restoration when the execution snapshot is missing',async()=>{
  const f=await requestFixture();try{
   for(const missing of [undefined,null,{},[null],[{}],[{task:{}}],[{task:{definition:[]}}]]){
@@ -1584,7 +1602,8 @@ async function currentGoButtonFixture() {
  vm.runInNewContext(await readFile(new URL('./extension.cjs',import.meta.url),'utf8'),{module,exports:module.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>f.workflow}:require(name)});
  module.exports.activate({subscriptions:[]});
  const {DebugSelectionContribution}=require('../../../runtime/ynx-workbench/lib/debug-selection.js');
- const editors={currentEditor:{editor:{uri:{scheme:'file'},document:{languageId:'go'}}}},configurations={};
+ const uri=require('node:url').pathToFileURL(f.document.uri.fsPath).toString();f.document.uri.toString=()=>uri;f.document.languageId='go';
+ const editors={currentEditor:{editor:{uri:{scheme:'file',toString:()=>uri},document:{languageId:'go'}}}},configurations={};
  const contribution=new DebugSelectionContribution(api.commands,editors,configurations);
  contribution.registerCommands({registerCommand:(command,handler)=>handlers.set(command.id,handler)});
  const {WorkbenchControlsContribution}=require('../../../runtime/ynx-workbench/lib/workbench-controls.js');
