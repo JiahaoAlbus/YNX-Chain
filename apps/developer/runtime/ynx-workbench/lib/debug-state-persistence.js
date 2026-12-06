@@ -120,7 +120,14 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
           const edits = exceptionEdits.get(existing);
           if (!edits?.has('enabled')) existing.origin.enabled = bp.enabled;
           if (!edits?.has('condition')) existing.origin.condition = bp.condition;
-        } else restored.push(DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions()));
+          existing.setPersistentVisibility(true);
+        } else {
+          const entry = DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions());
+          // Stored entries were visible when saved; retain them even if no
+          // debug session starts before the next workspace save.
+          entry.setPersistentVisibility(true);
+          restored.push(entry);
+        }
       }
       this.exceptionBreakpoints = [...restored, ...live];
       this.fireOnDidChangeMarkers(this.constructor.EXCEPTION_URI);
