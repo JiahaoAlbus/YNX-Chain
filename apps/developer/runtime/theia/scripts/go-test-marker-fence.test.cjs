@@ -7,10 +7,10 @@ const {install}=require('../../ynx-workbench/lib/go-test-marker-fence.cjs');
 function fixture(){
  const watcher=new TaskWatcher(),changed=new Emitter(),edits=new Emitter(),fileChanges=new Emitter(),root=URI.fromFilePath('/tmp/original'),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:workspace.workspace.resource}],onWorkspaceChanged:changed.event};
  const data=[],manager={findMarkers:({owner})=>data.filter(item=>item.owner===owner),setMarkers(uri,owner,markers){for(let i=data.length-1;i>=0;i--)if(data[i].uri===uri.toString()&&data[i].owner===owner)data.splice(i,1);for(const marker of markers)data.push({uri:uri.toString(),owner,data:marker});}};
- const other=[],documents={onDidChangeTextDocument:edits.event,getTextDocument:()=>undefined};watcher.onOutputProcessed(e=>other.push(e));const dispose=install(watcher,workspace,manager,URI,documents,{onDidFilesChange:fileChanges.event});const client=watcher.getTaskClient(),ctx=root.toString();
+ const other=[],notices=[],documents={onDidChangeTextDocument:edits.event,getTextDocument:()=>undefined};watcher.onOutputProcessed(e=>other.push(e));const dispose=install(watcher,workspace,manager,URI,documents,{onDidFilesChange:fileChanges.event},{onAmbiguous:()=>notices.push('unknown')});const client=watcher.getTaskClient(),ctx=root.toString();
  const config=id=>({type:'ynx-go',stage:'test',target:'.',_scope:ctx,runId:'run-'+id}),created=id=>client.onTaskCreated({taskId:id,ctx,config:config(id)});
  const marker=(id,file='test.go')=>client.onDidProcessTaskOutput({taskId:id,ctx,config:config(id),problems:[{resource:URI.fromFilePath('/tmp/original/'+file),description:{owner:'ynx-go-test:run',applyTo:0},marker:{message:'broken'}}]});
- return {workspace,root,changed,edits,fileChanges,data,other,dispose,created,marker,client,documents};
+ return {workspace,root,changed,edits,fileChanges,data,other,notices,dispose,created,marker,client,documents};
 }
 test('owned marker follows real TaskWatcher and is invalidated by switching away and back',()=>{const f=fixture();f.created(1);f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.workspace.workspace={resource:f.root};f.changed.fire();f.marker(1);assert.equal(f.data.length,0);assert.equal(f.other.length,0);f.dispose();});
 test('compiler markers require the original project and package owner',()=>{
@@ -29,7 +29,7 @@ test('newer compiler task suppresses late diagnostics only for its own package',
 test('a reused numeric task id cannot adopt the previous Go compiler result',()=>{
  const f=fixture(),ctx=f.root.toString(),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
  const config=runId=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId});
- f.client.onTaskCreated({taskId:7,ctx,config:config('old-run')});f.client.onTaskExit({taskId:7,ctx});f.client.onTaskCreated({taskId:7,ctx,config:config('new-run')});
+ f.client.onTaskCreated({taskId:7,ctx,config:config('old-run')});f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});f.client.onTaskCreated({taskId:7,ctx,config:config('new-run')});
  const output=(runId,message)=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message}}]});
  output('old-run','stale');output(undefined,'unknown');f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});output('new-run','current');assert.deepEqual(f.data.map(value=>value.data.message),['current']);f.dispose();
 });
@@ -38,6 +38,12 @@ test('a reused numeric task id cannot adopt the previous Go test result',()=>{
  f.client.onTaskCreated({taskId:7,ctx,config:config('old-run')});f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});f.client.onTaskCreated({taskId:7,ctx,config:config('new-run')});
  const output=(runId,message)=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main_test.go'),description:{owner:'ynx-go-test:'+runId,applyTo:0},marker:{message}}]});
  output('old-run','stale');output(undefined,'unknown');output('new-run','current');assert.deepEqual(f.data.map(value=>value.data.message),['current']);f.dispose();
+});
+test('conflicting live task identities remain unconfirmed and do not publish diagnostics',()=>{
+ const f=fixture(),ctx=f.root.toString(),config=runId=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId}),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
+ f.client.onTaskCreated({taskId:7,ctx,config:config('old')});f.client.onTaskExit({taskId:7,ctx});for(const runId of ['new','old'])f.client.onTaskCreated({taskId:7,ctx,config:config(runId)});
+ for(const runId of ['old','new'])f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message:runId}}]});
+ assert.deepEqual(f.data,[]);assert.deepEqual(f.notices,['unknown']);f.dispose();
 });
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});

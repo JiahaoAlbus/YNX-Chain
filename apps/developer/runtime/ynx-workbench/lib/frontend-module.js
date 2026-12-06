@@ -192,7 +192,8 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
           context.container.get(require('@theia/task/lib/common/task-watcher').TaskWatcher),
           context.container.get(WorkspaceService),
           context.container.get(require('@theia/markers/lib/browser/problem/problem-manager').ProblemManager), NativeFileURI,
-          context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace), context.container.get(FileService));
+          context.container.get(require('@theia/monaco/lib/browser/monaco-workspace').MonacoWorkspace), context.container.get(FileService),
+          {onAmbiguous:()=>context.container.get(MessageService).warn(String(nls.locale||'').startsWith('zh') ? 'Go 任务身份冲突，相关诊断未显示。请先检查原任务状态。' : 'Go task identities conflict, so related diagnostics were not shown. Check the original tasks first.')});
       },
       onStop() { dispose?.(); },
     };
