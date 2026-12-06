@@ -38,6 +38,14 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
   if (typeof prototype.load !== 'function' || typeof removeAll !== 'function' || typeof set !== 'function' || typeof update !== 'function' || typeof enable !== 'function' || !enabled?.get || !enabled?.set || !enabled.configurable || !URI || !DebugExceptionBreakpoint) throw Error('Review the retained breakpoint restore contract.');
   const matchesException = require('@theia/debug/lib/browser/breakpoint/breakpoint-marker').ExceptionBreakpoint.matches;
   breakpointRestores.add(prototype);
+  if (typeof prototype.doUpdateExceptionBreakpointVisibility !== 'function') throw Error('Review the exception breakpoint visibility contract.');
+  prototype.doUpdateExceptionBreakpointVisibility = function(sessionId) {
+    // A different adapter must not remove stored filters from the next save.
+    // The debug view and protocol still filter by the active session identity.
+    for (const bp of this.exceptionBreakpoints) {
+      if (bp.isEnabledForSession(sessionId)) bp.setPersistentVisibility(true);
+    }
+  };
   const markExceptionEdit = (bp, field) => { let edits = exceptionEdits.get(bp); if (!edits) { edits = new Set(); exceptionEdits.set(bp, edits); } edits.add(field); };
   prototype.enableBreakpoint = function(bp, value) { if (this.exceptionBreakpoints.includes(bp)) markExceptionEdit(bp, 'enabled'); return enable.call(this, bp, value); };
   prototype.updateBreakpoint = function(bp, values) {
