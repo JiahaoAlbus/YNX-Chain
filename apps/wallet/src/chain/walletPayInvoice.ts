@@ -1,6 +1,6 @@
 import { evmAddressFromYNX, type createPayInvoiceSignerPolicy } from "@ynx-chain/wallet-auth";
 import { verifySignedPayInvoice, SignedPayInvoiceError } from "./walletPaySignedInvoice";
-import { parsePaymentRecipient } from "./paymentRequest";
+import { parsePaymentRecipient,parsePaymentRecipientInput } from "./paymentRequest";
 import { verifyNativeDurability } from "./nativeDurability";
 import type { NativeTransferOutboxEntry } from "./nativeTransferOutbox";
 
@@ -58,6 +58,7 @@ export function parseWalletPayInvoice(value:unknown,expectedID:string):WalletPay
 export function assertWalletPayReview(invoice:WalletPayInvoice,account:string,now=Date.now()):void {
   evmAddressFromYNX(account);
   parseWalletPayInvoice(invoice,invoice.id);
+  try{parsePaymentRecipientInput(invoice.payoutAddress)}catch{fail("PAY_INVALID_RECIPIENT")}
   if(invoice.status!=="issued"||Date.parse(invoice.dueAt)<=now)fail("PAY_INVOICE_NOT_PAYABLE");
 }
 export function parseWalletPaySettlement(value:unknown,invoice:WalletPayInvoice,account:string,transfer:NativeTransferOutboxEntry):WalletPaySettlement {

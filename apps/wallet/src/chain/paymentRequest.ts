@@ -50,5 +50,14 @@ export function parsePaymentRecipient(input: unknown): PaymentRecipient {
 }
 
 export function createPaymentURI(recipient: string): string {
-  return `ynx:${canonicalRecipient(recipient)}?chainId=${PAYMENT_CHAIN_ID}&asset=${PAYMENT_ASSET}`;
+  const parsed=parsePaymentRecipientInput(recipient);if(parsed.kind!=="address")invalid();
+  return `ynx:${parsed.recipient}?chainId=${PAYMENT_CHAIN_ID}&asset=${PAYMENT_ASSET}`;
+}
+
+/** New receiving input must not target the zero address. The historical parser
+ * remains compatible so an already-saved original can still be reviewed. */
+export function parsePaymentRecipientInput(input:unknown):PaymentRecipient {
+  const parsed=parsePaymentRecipient(input);
+  if(evmAddressFromYNX(parsed.recipient)==="0x"+"0".repeat(40))invalid();
+  return parsed;
 }

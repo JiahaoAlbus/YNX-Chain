@@ -1,4 +1,4 @@
-import { parsePaymentRecipient, type PaymentRecipient } from "../chain/paymentRequest";
+import { parsePaymentRecipientInput, type PaymentRecipient } from "../chain/paymentRequest";
 import { WalletOperationCancelled, WalletOperationLifecycle, type WalletOperationScope } from "../security/operationLifecycle";
 
 export type PaymentRecipientInputAttempt = Readonly<{
@@ -27,7 +27,7 @@ export class PaymentRecipientInput {
         let text = "";
         try {
           text = await lease.step(readClipboard);
-          return parsePaymentRecipient(text);
+          return parsePaymentRecipientInput(text);
         } finally { text = ""; }
       },
       assert: lease.assert,

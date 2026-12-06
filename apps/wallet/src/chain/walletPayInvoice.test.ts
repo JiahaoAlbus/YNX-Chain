@@ -9,6 +9,14 @@ const value={id:"invoice-original-001",intentId:"intent-original-001",merchant:"
 const invoice=()=>parseWalletPayInvoice(value,value.id);
 const ok=(v:unknown)=>new Response(JSON.stringify(v),{status:200});
 
+test("a saved zero-recipient invoice remains readable but cannot be approved anew",()=>{
+  const zero=ynxAddressFromEVM("0x"+"0".repeat(40));
+  const historic=parseWalletPayInvoice({...value,payoutAddress:zero},value.id);
+  assert.equal(historic.payoutAddress,zero);
+  assert.throws(()=>assertWalletPayReview(historic,account,Date.parse("2026-10-02T12:30:00Z")),/PAY_INVALID_RECIPIENT/);
+  assert.equal(invoice().payoutAddress,payee);
+});
+
 test("Pay byte limit accepts exactly 32 KiB and preserves split UTF-8 characters", async () => {
   const empty = JSON.stringify({ ...value, ignoredMetadata: "" });
   const exact = JSON.stringify({ ...value, ignoredMetadata: "x".repeat(32768 - empty.length) });

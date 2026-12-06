@@ -25,6 +25,10 @@ test("clipboard is read only by an explicit attempt and can return only receivin
   await assert.rejects(() => attempt.read(async () => { reads++; return replacement; }), WalletOperationCancelled); assert.equal(reads, 1);
   attempt.finish(); assert.equal(attempt.isCurrent(), false);
 });
+test("clipboard does not accept a zero receiving address",async()=>{
+  const {input}=fixture(),attempt=input.begin(owner),zero=ynxAddressFromEVM("0x"+"0".repeat(40));
+  try{await assert.rejects(attempt.read(async()=>zero),PaymentRequestError)}finally{attempt.finish()}
+});
 
 for (const boundary of ["lock", "background", "account-switch", "expiry", "edit", "close", "review"] as const) test(`${boundary} during clipboard read prevents a late recipient result`, async () => {
   const f = fixture(), gate = deferred(), attempt = f.input.begin(owner), pending = attempt.read(() => gate.promise);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {walletIdentity} from '@ynx-chain/wallet-auth';
+import {walletIdentity,ynxAddressFromEVM} from '@ynx-chain/wallet-auth';
 import {createPaymentURI} from '../chain/paymentRequest';
 import {parseWalletScan} from './walletScan';
 const address=walletIdentity('01'.padStart(64,'0')).account;
@@ -10,6 +10,10 @@ test('receiving scan uses original native network parser without relay access',(
   const result=parseWalletScan(value);assert.equal(result.kind,'payment');
   if(result.kind==='payment'){assert.equal(result.payment.recipient,address);assert.equal(result.payment.chainId,'ynx_6423-1');}
  }
+});
+test('zero native address and its link do not route to payment or invoice',()=>{
+ const zero=ynxAddressFromEVM('0x'+'0'.repeat(40));
+ for(const value of [zero,`ynx:${zero}?chainId=ynx_6423-1&asset=YNXT`])assert.throws(()=>parseWalletScan(value));
 });
 test('WC scan only classifies original strict request for explicit review',()=>{
  const result=parseWalletScan(uri);assert.equal(result.kind,'walletconnect');

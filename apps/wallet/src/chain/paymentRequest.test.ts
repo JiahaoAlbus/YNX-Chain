@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ynxAddressFromEVM } from "@ynx-chain/wallet-auth";
 import { walletCopy, type WalletDetailMessage } from "../i18n/i18n";
-import { createPaymentURI, parsePaymentRecipient, PaymentRequestError } from "./paymentRequest";
+import { createPaymentURI, parsePaymentRecipient, parsePaymentRecipientInput, PaymentRequestError } from "./paymentRequest";
 
 const recipient = ynxAddressFromEVM("0x1234567890123456789012345678901234567890");
 const uri = `ynx:${recipient}?chainId=ynx_6423-1&asset=YNXT`;
@@ -14,6 +14,13 @@ test("Native and Desktop receiving URI format produces only a canonical public r
   assert.equal(Object.isFrozen(parsed), true);
   assert.deepEqual(parsePaymentRecipient(`ynx:${recipient}?asset=YNXT&chainId=ynx_6423-1`), parsed);
   assert.deepEqual(parsePaymentRecipient(recipient), { ...parsed, kind: "address" });
+});
+test("new receiving input rejects the zero address while historical parsing stays readable",()=>{
+  const zero=ynxAddressFromEVM("0x"+"0".repeat(40));
+  assert.equal(parsePaymentRecipient(zero).recipient,zero);
+  assert.throws(()=>parsePaymentRecipientInput(zero),PaymentRequestError);
+  assert.throws(()=>parsePaymentRecipientInput(`ynx:${zero}?chainId=ynx_6423-1&asset=YNXT`),PaymentRequestError);
+  assert.throws(()=>createPaymentURI(zero),PaymentRequestError);
 });
 
 test("receiving input rejects unknown, duplicate, encoded and action-bearing parameters", () => {

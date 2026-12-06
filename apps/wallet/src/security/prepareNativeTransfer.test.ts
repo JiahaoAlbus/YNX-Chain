@@ -27,6 +27,13 @@ test("invalid review never prompts or reads a key",async()=>{
     const f=fixture();try{await assert.rejects(()=>prepareNativeTransfer({...review,amount},f.lease,f.client,f.repository,f.authorize),/whole YNXT/);assert.deepEqual(f.calls,[])}finally{f.lease.finish()}
   }
 });
+test("a zero recipient is rejected before authorization or protected access",async()=>{
+  const f=fixture();try{
+    const zero=ynxAddressFromEVM("0x"+"0".repeat(40));
+    await assert.rejects(()=>prepareNativeTransfer({...review,to:zero},f.lease,f.client,f.repository,f.authorize));
+    assert.deepEqual(f.calls,[]);
+  }finally{f.lease.finish()}
+});
 test("lock during authorization and switch during account read cancel before protected key access",async()=>{
   for(const stage of ["authorize","account"]){
     const f=fixture();try{

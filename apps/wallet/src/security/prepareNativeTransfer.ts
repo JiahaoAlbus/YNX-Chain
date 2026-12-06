@@ -3,6 +3,7 @@ import type {NativeChainClient} from "../chain/nativeTransfer";
 import type {NativeTransferPrepared} from "../chain/nativeTransferOutbox";
 import type {WalletRepository} from "../storage/walletRepository";
 import type {WalletOperationLease} from "./operationLifecycle";
+import {parsePaymentRecipientInput} from "../chain/paymentRequest";
 
 export type NativeTransferReview=Readonly<{account:string;accountPublicKey:string;to:string;amount:number}>;
 
@@ -26,7 +27,7 @@ export async function prepareNativeTransferWithBinding<T>(review:NativeTransferR
   const step=async<R>(operation:()=>Promise<R>)=>{guard();const result=await operation();guard();return result};
   const request=Object.freeze({...review});guard();
   if(lease.account!==request.account)throw new Error("Signing account changed after review");
-  evmAddressFromYNX(request.account);evmAddressFromYNX(request.to);
+  evmAddressFromYNX(request.account);if(parsePaymentRecipientInput(request.to).kind!=="address")throw new Error("Review a native recipient address before signing");
   if(!Number.isSafeInteger(request.amount)||request.amount<=0||!Number.isSafeInteger(request.amount+1))
     throw new Error("Review a supported whole YNXT amount before signing");
   await step(authorize);
