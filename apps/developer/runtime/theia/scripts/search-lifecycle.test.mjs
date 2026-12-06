@@ -205,6 +205,15 @@ test('real ripgrep results preserve Unicode when UTF-8 bytes cross stream chunks
   const results=[];let finish;const done=new Promise(resolve=>finish=resolve);server.setClient({onResult(_id,result){results.push(result);},onDone(_id,error){finish(error);}});await server.search('needle',[URI.fromFilePath(dir).toString()],{});assert.equal(await done,undefined);assert.equal(results.length,1);assert.equal(results[0].fileUri,URI.fromFilePath(file).toString());assert.equal(results[0].matches[0].lineText,'前🙂needle 后');assert.equal(results[0].matches[0].character,4);assert.equal(results[0].matches[0].__ynxOriginalMatch,'needle');
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('multiline search locates each match on its actual source line',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-multiline-'));try{
+  const file=join(dir,'sample.txt');await writeFile(file,'foo\nbar 前🙂 baz\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const server=new RipgrepSearchInWorkspaceServer({debug(){},error(){}},({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),onClose:fn=>child.on('close',(code,signal)=>fn({code,signal})),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);const results=[];let finish;const done=new Promise(resolve=>finish=resolve);
+  server.setClient({onResult(_id,result){results.push(result);},onDone(_id,error){finish(error);}});await server.search('foo\\nbar|baz',[URI.fromFilePath(dir).toString()],{useRegExp:true,multiline:true});assert.equal(await done,undefined);
+  assert.deepEqual(results.flatMap(result=>result.matches).map(({line,character,__ynxOriginalMatch})=>({line,character,match:__ynxOriginalMatch})),[{line:1,character:1,match:'foo\nbar'},{line:2,character:9,match:'baz'}]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('a real invalid regular expression reports search failure instead of no matches',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-invalid-regex-'));try{
   await writeFile(join(dir,'sample.txt'),'searchable text\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');

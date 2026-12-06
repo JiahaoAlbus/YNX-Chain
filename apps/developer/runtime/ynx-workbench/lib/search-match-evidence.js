@@ -69,9 +69,20 @@ function installOn(prototype, FileUri) {
                 const exact = read(hit.match);
                 if (typeof exact !== 'string' || !Number.isSafeInteger(hit.start) || hit.start < 0 || hit.start > bytes.length) continue;
                 const size = Buffer.byteLength(exact); state.bytes += size; group.bytes += size; group.count++; if (++state.count > MAX_RECORDS || state.bytes > MAX_BYTES) throw Error('search evidence limit');
-                const character = bytes.subarray(0, hit.start).toString().length + 1;
+                const prefix = bytes.subarray(0, hit.start).toString(), character = prefix.length + 1;
                 const key = JSON.stringify([lineNumber, character, exact.length]);
-                if (group.matches.has(key) && group.matches.get(key) !== exact) group.matches.set(key, null); else if (!group.matches.has(key)) group.matches.set(key, exact);
+                const newline = prefix.lastIndexOf('\n'); let position;
+                if (newline >= 0) {
+                  const line = lineNumber + (prefix.match(/\n/g) || []).length, column = prefix.length - newline;
+                  let lineText = text.slice(newline + 1).trimEnd();
+                  if (lineText.length > 300) {
+                    const start = Math.max(column - 1 - 25, 0), lead = start >= 25 ? '...' : '';
+                    lineText = { text: lead + lineText.substring(start, start + 25 + exact.length + 70), character: column - start + lead.length };
+                  }
+                  position = { line, character: column, lineText };
+                }
+                const value = { exact, position };
+                if (group.matches.has(key) && group.matches.get(key)?.exact !== exact) group.matches.set(key, null); else if (!group.matches.has(key)) group.matches.set(key, value);
               }
             }
           } catch { state.failed = true; state.files.clear(); state.buffer = ''; }
@@ -104,8 +115,8 @@ function installOn(prototype, FileUri) {
         const queue = state && !state.failed && state.files.get(result?.fileUri), group = queue?.shift();
         if (group && Array.isArray(result.matches)) {
           result = { ...result, matches: result.matches.map(hit => {
-            const exact = group.matches.get(JSON.stringify([hit.line, hit.character, hit.length]));
-            return typeof exact !== 'string' ? hit : { ...hit, __ynxOriginalMatch: exact };
+            const evidence = group.matches.get(JSON.stringify([hit.line, hit.character, hit.length]));
+            return !evidence ? hit : { ...hit, ...evidence.position, __ynxOriginalMatch: evidence.exact };
           }) };
           state.bytes -= group.bytes; state.count -= group.count; if (!queue.length) state.files.delete(result.fileUri);
         }
