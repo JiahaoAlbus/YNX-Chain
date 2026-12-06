@@ -143,7 +143,11 @@ class WorkbenchControlsContribution {
     }
     throw new Error('Native view contribution is unavailable');
   }
-  report(error) { if (this.messages) this.messages.error(error.message || String(error)); }
+  report(error) {
+    const fallback = this.translate('commandFailed', 'The command failed. Check the output and try again.');
+    const message = typeof error === 'string' && error ? error : typeof error?.message === 'string' && error.message ? error.message : fallback;
+    try { Promise.resolve(this.messages?.error?.(message)).catch(() => {}); } catch {}
+  }
   async initializeLayout() {
     // Called only when the framework creates a default layout. Attach static
     // native panel views in one tab group without activating or creating a PTY.

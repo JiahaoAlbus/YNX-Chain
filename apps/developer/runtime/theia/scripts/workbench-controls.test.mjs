@@ -117,6 +117,20 @@ test('editor triangle runs the current file directly while only the adjacent arr
  await assert.rejects(f.controls.runEditor(f.editor),/Unavailable in this runtime/);assert.equal(f.calls.length,1);
  f.controls.dispose();await assert.rejects(f.controls.runEditor(f.editor),/Currently unavailable/);
 });
+test('editor Run reports a failed command even when it rejects without a reason',async()=>{
+ const f=fixture(),messages=[];f.controls.editors.currentEditor=f.editor;f.controls.messages={error:message=>{messages.push(message);}};
+ f.commands.unregisterCommand('ynx.workbench.runEditorFile');let dispatches=0;f.commands.registerCommand({id:'ynx.workbench.runEditorFile'},{execute:()=>{dispatches++;return Promise.reject(undefined);}});
+ let item;f.controls.registerToolbarItems({registerItem(value){item=value;return {dispose(){}};}});
+ await assert.doesNotReject(item.render(f.editor).props.children[0].props.onClick());
+ assert.equal(dispatches,1);assert.deepEqual(messages,['The command failed. Check the output and try again.']);f.controls.dispose();
+});
+test('run failure keeps its original message without waiting for notification delivery',async()=>{
+ const f=fixture(),messages=[];f.controls.editors.currentEditor=f.editor;f.controls.messages={error:message=>{messages.push(message);return Promise.reject(Error('notification unavailable'));}};
+ f.commands.unregisterCommand('ynx.workbench.runEditorFile');let dispatches=0;f.commands.registerCommand({id:'ynx.workbench.runEditorFile'},{execute:()=>{dispatches++;throw Error('Compiler unavailable');}});
+ let item;f.controls.registerToolbarItems({registerItem(value){item=value;return {dispose(){}};}});
+ await assert.doesNotReject(item.render(f.editor).props.children[0].props.onClick());await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(dispatches,1);assert.deepEqual(messages,['Compiler unavailable']);f.controls.dispose();
+});
 test('project toolbar dispatches registered commands without manufacturing runtime or chain authority', async () => {
   const f = fixture();
   for (const action of PROJECT_ACTIONS) {

@@ -63,6 +63,7 @@ const entries = [
   ['workspaceMismatch', 'The displayed workspace does not match this window’s connected project. Use Open Folder to open another project, or return to the open project.', '当前显示的工作区与此窗口连接的项目不一致。请使用“打开文件夹”打开其他项目，或返回已打开的项目。'],
   ['unavailableRuntime', 'Unavailable in this runtime', '此运行环境中不可用'],
   ['currentlyUnavailable', 'Currently unavailable', '当前不可用'],
+  ['commandFailed', 'The command failed. Check the output and try again.', '命令执行失败。请检查输出后重试。'],
   ['nativeViewUnavailable', 'Native view contribution is unavailable', '原生视图组件不可用'],
   ['unknownView', 'Unknown workbench view', '未知的工作台视图'],
   ['runAndDebug', 'Run and Debug…', '运行与调试…'],
