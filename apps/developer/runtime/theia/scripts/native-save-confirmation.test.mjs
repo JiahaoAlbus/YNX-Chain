@@ -77,6 +77,20 @@ test('an external change to an open source during prelaunch stops debug startup'
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
  f.filesChanged(new FileChangesEvent([{resource:uri,type:0}]));f.finish();assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);assert.equal(f.fileListeners(),0);
 });
+for(const sourceChanged of [true,false])test(`the native Theia watcher ${sourceChanged?'blocks a source change':'allows an unrelated output change'} during prelaunch`,{timeout:10000},async t=>{
+ require('reflect-metadata');const {FileUri}=require('@theia/core/lib/common/file-uri'),{FileChangesEvent}=require('@theia/filesystem/lib/common/files'),{ParcelFileSystemWatcherService}=require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service'),{DiskFileSystemProvider}=require('@theia/filesystem/lib/node/disk-file-system-provider');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-watch-'))),file=join(root,'existing.py'),output=join(root,'output.bin');await writeFile(file,'before\n');await writeFile(output,'before\n');
+ const service=new ParcelFileSystemWatcherService({verbose:false}),provider=new DiskFileSystemProvider();provider.watcher={setClient:client=>service.setClient(client),dispose(){service.setClient(undefined);}};provider.init();let watcher,subscription,timer;
+ t.after(async()=>{clearTimeout(timer);subscription?.dispose();if(watcher)await watcher._dispose();provider.dispose();await rm(root,{recursive:true,force:true});});
+ const uri=FileUri.create(file),changedUri=FileUri.create(sourceChanged?file:output),f=await prelaunchFixture({dirty:false,editor:{uri}},t);let resolveEvent;
+ const received=new Promise(resolve=>resolveEvent=resolve);subscription=provider.onDidChangeFile(changes=>{const event=new FileChangesEvent(changes);f.filesChanged(event);if(event.contains(changedUri))resolveEvent();});
+ await service.watchFileChanges(0,FileUri.create(root).toString(),{ignored:[]});watcher=[...service.watchers.values()][0];assert.equal(await watcher.whenStarted,true);
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ const writer=spawn(process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],"after\\n")',sourceChanged?file:output],{stdio:'ignore'});
+ const writerCode=await new Promise((resolve,reject)=>{writer.once('error',reject);writer.once('exit',resolve);});assert.equal(writerCode,0);
+ await Promise.race([received,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original file change event did not arrive.')),5000);})]);clearTimeout(timer);
+ f.finish();assert.equal(await pending,sourceChanged?undefined:'started');assert.equal(f.launches(),sourceChanged?0:1);assert.equal(f.notices.length,sourceChanged?1:0);
+});
 test('an unrelated build output event does not block debug',{timeout:5000},async t=>{
  const URI=require('@theia/core/lib/common/uri').default,{FileChangesEvent}=require('@theia/filesystem/lib/common/files'),uri=new URI('file:///project/main.py'),widget={dirty:false,editor:{uri}},f=await prelaunchFixture(widget,t);
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
