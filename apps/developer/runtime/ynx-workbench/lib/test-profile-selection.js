@@ -2,6 +2,7 @@
 const installed = Symbol.for('ynx.test-profile-selection');
 const identityInstalled = Symbol.for('ynx.test-item-identities');
 const itemIdentities = new WeakMap();
+const identityCapable = new WeakSet();
 const pickers = new WeakMap();
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
@@ -34,13 +35,14 @@ function installIdentityOn(prototype) {
       if (!value || typeof value !== 'object') return;
       const item = controller.findItem(path), token = value.__ynxTestItemV1;
       if (item) {
-        if (validToken(token)) itemIdentities.set(item, token);
+        if (validToken(token)) { itemIdentities.set(item, token); identityCapable.add(controller); }
         else if (Object.hasOwn(value, 'id')) itemIdentities.delete(item);
       }
       if (Array.isArray(value.children)) for (const child of value.children) if (typeof child?.id === 'string') applyValue(child, [...path, child.id]);
     };
     const applyDelta = (delta, parent) => {
       if (!Array.isArray(delta?.path)) return;
+      if (delta.__ynxTestProtocol === 1) identityCapable.add(controller);
       const path = [...parent, ...delta.path]; applyValue(delta.value, path);
       if (Array.isArray(delta.childDeltas)) for (const child of delta.childDeltas) applyDelta(child, path);
     };
@@ -75,9 +77,9 @@ function installIdentityOn(prototype) {
   };
   Object.defineProperty(prototype, identityInstalled, { value: true });
 }
-function captureIdentities(items) {
+function captureIdentities(items, controller) {
   const values = items.map(item => itemIdentities.get(item));
-  return values.every(value => value === undefined) ? undefined : values;
+  return values.every(value => value === undefined) && !identityCapable.has(controller) ? undefined : values;
 }
 function sameIdentities(items, values) {
   return items.every((item, index) => itemIdentities.get(item) === values?.[index]);
@@ -162,7 +164,7 @@ function installOn(prototype, title, timers = globalThis) {
   if (prototype[installed]) return;
   prototype.runTestForController = async function (controller, profileKind, items) {
     items = Array.from(items);
-    const identities = captureIdentities(items);
+    const identities = captureIdentities(items, controller);
     const profiles = controller.testRunProfiles.filter(profile => profile.kind === profileKind);
     let profile, retired = false, observer;
     try {
@@ -198,7 +200,7 @@ function installOn(prototype, title, timers = globalThis) {
       grouped.get(controller).push(item);
     }
     for (const [controller, tests] of grouped) {
-      const identities = captureIdentities(tests);
+      const identities = captureIdentities(tests, controller);
       let retired = false;
       const observer = this.onControllersChanged?.(delta => {
         if ((delta.removed || []).some(removed => removed === controller || removed === controller.id)) retired = true;

@@ -612,6 +612,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
   const mapDelta = controller.mapDelta;
   if (typeof mapDelta === 'function') controller.mapDelta = function (delta) {
     const mapped = mapDelta.call(this, delta);
+    mapped.__ynxTestProtocol = 1;
     const annotate = (item, value) => {
       if (!item || !value || typeof item !== 'object' || !Array.isArray(item.path) || typeof item.children?.forEach !== 'function') return;
       if (this.items.find(item.path) !== item) return;

@@ -98,6 +98,7 @@ test('pinned Python provider results pass through the actual Theia run lifecycle
   const deltaReceived = new Promise(done => { deltaArrived = done; }); let deltaTimer; controller.deltaBuilder.flush();
   try { await Promise.race([deltaReceived, new Promise((_, reject) => { deltaTimer = setTimeout(() => reject(Error('Original test delta was not received.')), 10000); })]); }
   finally { clearTimeout(deltaTimer); deltaArrived = undefined; }
+  assert.ok(notifications.filter(value => value.name === '$notifyDelta').some(value => value.args[1].some(delta => delta.__ynxTestProtocol === 1)));
   for (const notification of notifications.filter(value => value.name === '$notifyDelta')) main.$notifyDelta(...notification.args);
   forwardDeltas = true;
   const service = new Service(); service.controllers.set(frontendController.id, frontendController);

@@ -352,6 +352,18 @@ test('test identity changes during profile selection do not dispatch the replace
     assert.equal(calls, 0); assert.deepEqual(notices, ['changed', 'changed']);
   } finally { selection.setNotification(); }
 });
+test('an identity-capable provider cannot silently fall back when a test receipt is missing', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  class Main { $notifyDelta() {} withController() { return controller; } }
+  selection.installOn(Service.prototype, () => 'Pick profile'); selection.installIdentityOn(Main.prototype);
+  let calls = 0; const notices = [], profile = { kind: 1, run() { calls++; } }, controller = { tests: [], testRunProfiles: [profile], findItem: () => item }, item = { id: 'test', controller, path: ['test'] };
+  controller.tests.push(item); const service = new Service(); service.controllers.push(controller); selection.setNotification(reason => notices.push(reason));
+  try {
+    new Main().$notifyDelta('provider', [{ type: 1, path: ['test'], __ynxTestProtocol: 1, value: { id: 'test' } }]);
+    await service.runTestForController(controller, 1, [item]); assert.equal(calls, 0); assert.deepEqual(notices, ['changed']);
+  } finally { selection.setNotification(); }
+});
 test('old test results cannot attach to a replacement while output remains visible', () => {
   const selection = require('../../ynx-workbench/lib/test-profile-selection');
   const old = '12345678-1234-4123-8123-123456789abc', current = 'abcdef12-1234-4123-8123-123456789abc';
