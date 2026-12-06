@@ -383,6 +383,14 @@ for(const phase of ['bind','activate'])test(`Python terminal ${phase} rejects a 
  try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
  finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
 });
+for(const phase of ['bind','activate']) for(const field of ['instanceId','platform','workspaceUri']) test(`Python terminal ${phase} refuses a changed ${field} on the same project`,async()=>{
+ const f=fixture(),original={mode:'local',workspace:'/private/tmp/project',projectId:'original-project',instanceId:'original-host',platform:'darwin',workspaceUri:'file:///private/tmp/project'};
+ let current={...original};f.lifecycle.context.getContext=async()=>({...current});
+ const cap=await f.lifecycle.prepare('one'),widget=f.create(cap);if(phase==='activate')await f.lifecycle.bind(cap,widget.id);
+ current={...current,[field]:field==='platform'?'win32':field==='instanceId'?'new-host':'file:///private/tmp/other'};
+ try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
+ finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
 for(const [field,value] of [['type','node'],['request','attach'],['program','/private/tmp/project/other.py'],['cwd','/private/tmp/project/sub']])test(`Python terminal refuses a changed original launch ${field}`,async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);try{
   const session=f.sessions.get('one');session.configuration[field]=value;

@@ -5,6 +5,8 @@ const { readProjectContext } = require('./bounded-project-context');
 const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', beginCreation: 'ynx.debug.terminal.beginCreation', cancelCreation: 'ynx.debug.terminal.cancelCreation', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
 const launchIdentity = session => [session?.configuration?.type, session?.configuration?.request, session?.configuration?.program, session?.configuration?.cwd, session?.options?.workspaceFolderUri];
 const sameLaunch = (session, identity) => launchIdentity(session).every((value,index) => Object.is(value,identity[index]));
+const projectKeys = ['mode', 'workspace', 'projectId', 'workspaceUri', 'instanceId', 'platform'];
+const sameProject = (context, identity) => !!context && projectKeys.every((key,index) => Object.is(context[key],identity[index]));
 function belongsToProject(session, workspace) {
   const root = new URI().withScheme('file').withPath(workspace).normalizePath();
   const explicit = session.options?.workspaceFolderUri;
@@ -90,17 +92,17 @@ class PythonTerminalLifecycle {
     // A delayed context reply can describe the previous project even when the
     // original debug session has not yet been retired. Confirm the same
     // project before granting a terminal-creation capability.
-    const projectIdentity = ['mode', 'workspace', 'projectId', 'workspaceUri', 'instanceId', 'platform'].map(key => context[key]);
+    const projectIdentity = projectKeys.map(key => context[key]);
     const confirmedContext = await readProjectContext(this.context, this.contextTimeoutMs);
     if (this.stopped || this.sessions.getSession(sessionId) !== session || !sameLaunch(session, identity))
       throw Error('Python terminal original session is no longer current.');
-    if (!confirmedContext || !['mode', 'workspace', 'projectId', 'workspaceUri', 'instanceId', 'platform'].every((key, index) => Object.is(confirmedContext[key], projectIdentity[index]) && Object.is(context[key], projectIdentity[index])))
+    if (!sameProject(confirmedContext, projectIdentity) || !sameProject(context, projectIdentity))
       throw Error('Python terminal original project changed or is no longer current.');
     if (this.entries.size >= 128) throw Error('Close a completed Python terminal before opening another.');
     const workspace = context.workspace, projectId = context.projectId, hadLifecycle = this.threadLifecycles.has(session);
     this.installThreadLifecycle(session);
     try {
-      if (this.stopped || this.sessions.getSession(sessionId) !== session || !sameLaunch(session, identity) || context.mode !== 'local' || context.workspace !== workspace || context.projectId !== projectId)
+      if (this.stopped || this.sessions.getSession(sessionId) !== session || !sameLaunch(session, identity) || !sameProject(context, projectIdentity))
         throw Error('Python terminal original session or project is no longer current.');
     } catch (error) {
       // Do not retire a lifecycle already owned by another active terminal.
@@ -111,7 +113,7 @@ class PythonTerminalLifecycle {
       throw error;
     }
     const capability = globalThis.crypto.randomUUID();
-    const entry = { sessionId, session, identity, workspace, projectId, phase: 'prepared' };
+    const entry = { sessionId, session, identity, workspace, projectId, projectIdentity, phase: 'prepared' };
     entry.timeout = setTimeout(() => { try { this.abandon(capability); } catch (error) { try { console.error('Python terminal preparation cleanup is unconfirmed.', error); } catch {} } }, 30000); entry.timeout.unref?.();
     this.entries.set(capability, entry); return capability;
   }
@@ -218,7 +220,7 @@ class PythonTerminalLifecycle {
     validate();
     const context = await readProjectContext(this.context, this.contextTimeoutMs);
     validate();
-    if (context?.mode !== 'local' || context.workspace !== entry.workspace || context.projectId !== entry.projectId || !belongsToProject(entry.session, context.workspace))
+    if (!sameProject(context, entry.projectIdentity) || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
     clearTimeout(entry.timeout); entry.phase = 'bound'; return true;
   }
@@ -230,7 +232,7 @@ class PythonTerminalLifecycle {
           this.terminals.getById(widget.id) !== widget || widget.ownedPythonCreation !== capability) throw Error('Python terminal activation is stale.');
     };
     validate(); const context = await readProjectContext(this.context, this.contextTimeoutMs); validate();
-    if (context?.mode !== 'local' || context.workspace !== entry.workspace || context.projectId !== entry.projectId || !belongsToProject(entry.session, context.workspace))
+    if (!sameProject(context, entry.projectIdentity) || !belongsToProject(entry.session, context.workspace))
       throw Error('Python terminal original project changed.');
     entry.phase = 'running'; return true;
   }
