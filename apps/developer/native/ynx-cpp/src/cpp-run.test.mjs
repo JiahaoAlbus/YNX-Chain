@@ -321,6 +321,21 @@ test('C++ restoration refuses continuously changing task snapshots and allows a 
  });
 });
 
+test('real Theia task executions require a stable restoration snapshot', async t => {
+ const {createCppRestorationGuard}=require('./cpp-task-restoration.cjs');
+ for(const unstable of [true,false]) await t.test(unstable?'continuous changes':'one change',async()=>{
+  const ext=new TasksExtImpl({getProxy:()=>({})},{});let barriers=0;
+  const folder={uri:runtimeRequire('@theia/plugin-ext/lib/plugin/types-impl').URI.file('/private/tmp/other-project'),name:'other',index:0};
+  const commands={executeCommand:async()=>{barriers++;if(barriers%2===0 && (unstable || barriers===2)){
+   const task=new Task({type:'process'},folder,'Unrelated '+barriers,'Workspace',new ProcessExecution('/usr/bin/true',[],{cwd:'/private/tmp'}),[]);
+   await ext.$onDidStartTask({id:barriers,task:converter.fromTask(task)},barriers);
+  }return 1;}};
+  const guard=createCppRestorationGuard({tasks:ext,commands},'/private/tmp/own-project',new Set());
+  if(unstable){await assert.rejects(guard.verify(),/task state changed/i);assert.equal(barriers,6);assert.throws(()=>guard.assertCurrent(),/task state changed/i);}
+  else {await guard.verify();guard.assertCurrent();assert.equal(barriers,4);assert.equal(ext.taskExecutions.length,1);}
+ });
+});
+
 test('unstable restoration stops the C++ command before saving or dispatching a task', async t => {
  const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
  const a={task:{definition:{type:'process'},name:'Other A',source:'Other'}},b={task:{definition:{type:'process'},name:'Other B',source:'Other'}};let reads=0,saves=0,dispatches=0;
