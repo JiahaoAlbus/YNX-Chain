@@ -215,7 +215,10 @@ export class WalletConnectRuntime {
   }
   async rejectProposal(): Promise<void> {
     const proposal = this.#snapshot.proposal; if (!proposal) return;
-    this.pendingRecovery&&await this.pendingRecovery.end("proposal",proposal);this.#set({proposal:null});
+    const generation=this.#reviewGeneration,client=this.#client;
+    this.pendingRecovery&&await this.pendingRecovery.end("proposal",proposal);
+    if(this.#snapshot.proposal!==proposal||this.#reviewGeneration!==generation||this.#client!==client)return;
+    this.#set({proposal:null});
     await this.#require().rejectSession({ id: proposal.id, reason: getSdkError("USER_REJECTED") });
   }
   async respond(result: unknown): Promise<void> {

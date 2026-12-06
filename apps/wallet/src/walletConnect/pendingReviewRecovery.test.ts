@@ -115,6 +115,20 @@ test("a current rejected review persists the original and sends its rejection",a
  assert.equal(runtime.snapshot().request,null);assert.equal(sdk.responses.length,1);assert.equal(sdk.responses[0].response.id,f.event.id);
  assert.equal((await recovery.get(f.event as any))?.state,"outcome-unconfirmed");
 });
+test("a delayed proposal rejection cannot remove a newer review",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s),pending=[f.proposal.params];
+ await recovery.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000,true);await journal.review(pairTopic,f.expiry);
+ const sdk=client(f,[],pending),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);assert.equal(runtime.snapshot().proposal?.id,f.proposal.id);
+ let release!:()=>void,entered!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve),end=recovery.end.bind(recovery);
+ recovery.end=async(kind,event)=>{entered();await gate;await end(kind,event);};
+ const rejecting=runtime.rejectProposal();await started;runtime.pauseForLock(account);await runtime.resumeAfterUnlock(account);
+ sdk.handlers.get("proposal_expire")!({id:f.proposal.id});
+ const fresh={...f.proposal,id:12,params:{...f.proposal.params,id:12}};const accepted=new Promise<void>(resolve=>{const off=runtime.subscribe(snapshot=>{if(snapshot.proposal===fresh){off();resolve();}});});
+ sdk.handlers.get("session_proposal")!(fresh);await accepted;release();await rejecting;
+ assert.equal(runtime.snapshot().proposal?.id,fresh.id);assert.equal(sdk.rejections.length,0);
+ assert.equal((await recovery.recover("proposal",fresh,account,null)).state,"undecided");
+});
 test("original proposal needs both eligible pending record and explicit non-quarantined journal review",async()=>{
  for(const quarantined of [false,true]){const s=storage(),f=fixture(),store=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s);await store.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000,true);await journal.review(pairTopic,f.expiry);if(quarantined)await journal.record(pairTopic,f.expiry);
  const sdk=client(f,[],[f.proposal.params]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,new PendingReviewRecovery(s));await runtime.start();await runtime.resumeAfterUnlock(account);
