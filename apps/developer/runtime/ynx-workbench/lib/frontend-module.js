@@ -275,7 +275,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     let releaseWorkspaceBoundary;
     return {
     onStart() {
-      releaseWorkspaceBoundary ||= workspaceTextEdits.bindWorkspaceBoundary(context.container.get(WorkspaceService));
+      releaseWorkspaceBoundary ||= workspaceTextEdits.bindWorkspaceBoundary(context.container.get(WorkspaceService), context.container.get(LocalWorkspaceContextApi));
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
       require('./test-profile-selection').setNotification(() => context.container.get(MessageService).warn(
         String(nls.locale || '').startsWith('zh') ? '测试提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test provider or profile changed. No tests were started; refresh the test list and try again.'));

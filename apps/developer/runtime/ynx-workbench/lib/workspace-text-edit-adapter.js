@@ -1,10 +1,11 @@
 // Preserve one ordinary cross-file text edit as one Monaco workspace undo
 // element. Upstream Theia 1.76 applies each resource to a separate text stack.
 const unconfirmedEventRelease = Symbol('unconfirmed workspace event release');
+const { readProjectContext } = require('./bounded-project-context');
 let workspaceBoundary;
-function bindWorkspaceBoundary(workspace) {
+function bindWorkspaceBoundary(workspace, context) {
   if (workspaceBoundary || typeof workspace?.onWorkspaceChanged !== 'function') throw Error('Workspace edit project observation is unavailable.');
-  const state = { epoch: 0, disposed: false };
+  const state = { epoch: 0, disposed: false, workspace, context };
   const listener = workspace.onWorkspaceChanged(() => { state.epoch++; });
   if (!listener || typeof listener.dispose !== 'function') throw Error('Workspace edit project observation is unavailable.');
   workspaceBoundary = state;
@@ -14,6 +15,29 @@ function captureWorkspaceBoundary() {
   const state = workspaceBoundary, epoch = state?.epoch;
   if (!state || state.disposed) throw Error('The original workspace cannot be verified. No files were changed.');
   return () => { if (state.disposed || workspaceBoundary !== state || state.epoch !== epoch) throw Error('The original workspace changed; the edit cannot continue.'); };
+}
+async function captureWorkspaceIdentity() {
+  const state = workspaceBoundary, guard = captureWorkspaceBoundary();
+  const signature = () => {
+    const roots = state.workspace.tryGetRoots?.();
+    if (!Array.isArray(roots)) throw Error('The original workspace identity is unavailable.');
+    const values = roots.map(root => { const uri = root?.resource?.toString(); if (typeof uri !== 'string' || !uri) throw Error('The original workspace identity is unavailable.'); return uri; });
+    const resource = state.workspace.workspace?.resource?.toString();
+    if (resource !== undefined && (typeof resource !== 'string' || !resource)) throw Error('The original workspace identity is unavailable.');
+    return { resource: resource ?? null, roots: values };
+  };
+  const before = signature(), context = state.context ? await readProjectContext(state.context) : undefined; guard();
+  const after = signature(); if (JSON.stringify(before) !== JSON.stringify(after)) throw Error('The original workspace changed.');
+  if (state.context && !['local', 'hosted', 'core'].includes(context?.mode)) throw Error('The original project identity is unavailable.');
+  if (context?.mode === 'local') {
+    if (typeof context.projectId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(context.projectId) || typeof context.workspaceUri !== 'string' || typeof context.workspace !== 'string' || !context.workspace || typeof context.platform !== 'string' || !context.platform) throw Error('The original project identity is unavailable.');
+    const original = new URL(context.workspaceUri), selected = before.roots.length === 1 ? new URL(before.roots[0]) : undefined;
+    if (original.protocol !== 'file:' || original.search || original.hash || !selected || selected.protocol !== 'file:' || selected.search || selected.hash || selected.href !== original.href) throw Error('The original workspace changed.');
+    return JSON.stringify({ workspace: before, mode: context.mode, projectId: context.projectId, projectPath: context.workspace, platform: context.platform, workspaceUri: original.href });
+  }
+  // Without a stable native project identity, a switch away and back cannot
+  // prove that a path names the same original workspace.
+  return JSON.stringify({ workspace: before, epoch: state.epoch });
 }
 function eventSetupFailure(error, failures) {
   const failure = new AggregateError([error,...failures], 'Workspace event setup and rollback failed.', {cause:error});
@@ -248,6 +272,10 @@ function installUndoGuards(service, warn) {
       transaction.busy = true; let references = [];
       try {
         transaction.assertWorkspaceCurrent = transaction.captureWorkspaceCurrent?.();
+        if (transaction.resolveWorkspaceIdentity) {
+          const identity = await transaction.resolveWorkspaceIdentity(); transaction.assertWorkspaceCurrent?.();
+          if (identity !== transaction.workspaceIdentity) throw Error('The original workspace changed.');
+        }
         references = await transaction.acquire(direction);
         transaction.assertReady(direction);
         transaction.fenceRecovery={direction,history:snapshotHistory(this,historyResources(this,transaction.records.map(row=>row.resource)))};
@@ -302,9 +330,10 @@ async function applyTextTransaction(workspace, edits, dependencies) {
   const byResource = new Map();
   for (const edit of edits) { const key = edit.resource.toString(); if (!byResource.has(key)) byResource.set(key, []); byResource.get(key).push(edit); }
   if (byResource.size > 2048) throw Error('A workspace text edit exceeds 2048 resources. No files were changed.');
-  const references = [], prepared = [], snippetPlans = []; let characters = 0, resultCharacters = 0, transactionForRelease, applied=false, failed=false, originalFailure;
+  const references = [], prepared = [], snippetPlans = []; let characters = 0, resultCharacters = 0, transactionForRelease, workspaceIdentity, applied=false, failed=false, originalFailure;
   try {
     assertWorkspaceCurrent();
+    if (dependencies.resolveWorkspaceIdentity) { workspaceIdentity = await dependencies.resolveWorkspaceIdentity(); assertWorkspaceCurrent(); }
     // All model resolution and worker work precedes any stack or buffer edit.
     for (const [key, values] of byResource) {
       const reference = await workspace.textModelService.createModelReference(URI.parse(key)); references.push(reference); assertWorkspaceCurrent();
@@ -362,7 +391,7 @@ async function applyTextTransaction(workspace, edits, dependencies) {
     const snippetHandles = [];
     const transaction = {
       busy: false,
-      records, captureWorkspaceCurrent: dependencies.captureWorkspaceCurrent,
+      records, captureWorkspaceCurrent: dependencies.captureWorkspaceCurrent, resolveWorkspaceIdentity: dependencies.resolveWorkspaceIdentity, workspaceIdentity,
       async acquire(direction) {
         const acquired = [], models = [];
         try {
@@ -522,7 +551,7 @@ function install() {
   if (typeof originalBulk !== 'function' || typeof originalText !== 'function') throw Error('Review the Theia workspace edit contract before installing YNX transactions.');
   function dependencies(workspace) {
     const undoRedo = StandaloneServices.get(IUndoRedoService);
-    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, assertWorkspaceCurrent: captureWorkspaceBoundary(), captureWorkspaceCurrent: captureWorkspaceBoundary,
+    return { URI, Range, SingleModelEditStackElement, MultiModelEditStackElement, undoRedo, assertWorkspaceCurrent: captureWorkspaceBoundary(), captureWorkspaceCurrent: captureWorkspaceBoundary, resolveWorkspaceIdentity: captureWorkspaceIdentity,
       readClosed: (resource, encoding) => readClosedDocument(workspace.fileService, TheiaURI.fromComponents(resource), encoding),
       rollbackEdits: (model, edits) => TextModel.prototype.applyEdits.call(model, edits),
       minimalEdits: (uri, values) => StandaloneServices.get(IEditorWorkerService).computeMoreMinimalEdits(uri, values),
@@ -566,4 +595,4 @@ function install() {
   };
   Object.defineProperty(MonacoWorkspace.prototype, transactionMarker, { value: true });
 }
-module.exports = { install, bindWorkspaceBoundary, captureWorkspaceBoundary, setNotification: notify => { notification = notify; }, applyTextTransaction, assertSupported, readClosedDocument, relocateResources, deferEditorEvents, deferWorkspaceSnippetEvents };
+module.exports = { install, bindWorkspaceBoundary, captureWorkspaceBoundary, captureWorkspaceIdentity, setNotification: notify => { notification = notify; }, applyTextTransaction, assertSupported, readClosedDocument, relocateResources, deferEditorEvents, deferWorkspaceSnippetEvents };

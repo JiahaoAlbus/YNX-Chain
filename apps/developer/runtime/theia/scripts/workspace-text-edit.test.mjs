@@ -71,6 +71,45 @@ test('workspace switching while undo acquires models preserves the original edit
  const operation=h.undoRedo.undo(h.resources[0]);await started;changed.fire();changed.fire();release();await operation;
  assert.deepEqual(h.values(),original);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
 });
+test('undo requires the original project after a workspace switch and permits verified return',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ let root='file:///owned';const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>root}}],get workspace(){return {resource:{toString:()=>root}};}};
+ let projectId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';const context={getContext:async()=>({mode:'local',platform:'darwin',workspace:'/owned',projectId,workspaceUri:'file:///owned'})};
+ const unbind=bindWorkspaceBoundary(service,context);t.after(()=>{unbind();changed.dispose();});h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));
+ root='file:///another';changed.fire();await h.undoRedo.undo(h.resources[0]);
+ assert.deepEqual(h.values(),edited);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ root='file:///owned';projectId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';changed.fire();await h.undoRedo.undo(h.resources[0]);
+ assert.deepEqual(h.values(),edited);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ projectId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['twice one','twice two']);
+});
+test('an unavailable project identity does not authorize a workspace edit',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>'file:///owned'}}],workspace:{resource:{toString:()=>'file:///owned'}}};
+ const unbind=bindWorkspaceBoundary(service,{getContext:async()=>undefined});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ await assert.rejects(applyTextTransaction(h.workspace,h.edits(),h.dependencies),/identity is unavailable/i);assert.deepEqual(h.values(),['twice one','twice two']);
+});
+test('a hosted workspace switch cannot be inferred safe merely from the same path',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>'file:///owned'}}],workspace:{resource:{toString:()=>'file:///owned'}}};
+ const unbind=bindWorkspaceBoundary(service,{getContext:async()=>({mode:'hosted'})});t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values();changed.fire();changed.fire();await h.undoRedo.undo(h.resources[0]);
+ assert.deepEqual(h.values(),edited);assert.match(h.warnings.at(-1),/workspace changed/i);
+});
+test('a late original project reply cannot authorize undo across a workspace switch',async t=>{
+ const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary,captureWorkspaceIdentity}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
+ const original={mode:'local',platform:'darwin',workspace:'/owned',projectId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',workspaceUri:'file:///owned'};
+ const service={onWorkspaceChanged:changed.event,tryGetRoots:()=>[{resource:{toString:()=>'file:///owned'}}],workspace:{resource:{toString:()=>'file:///owned'}}};
+ const context={getContext:async()=>original},unbind=bindWorkspaceBoundary(service,context);t.after(()=>{unbind();changed.dispose();});
+ h.dependencies.assertWorkspaceCurrent=captureWorkspaceBoundary();h.dependencies.captureWorkspaceCurrent=captureWorkspaceBoundary;h.dependencies.resolveWorkspaceIdentity=captureWorkspaceIdentity;
+ await applyTextTransaction(h.workspace,h.edits(),h.dependencies);const edited=h.values(),history=h.resources.map(uri=>h.undoRedo.getElements(uri));let release,entered;
+ const ready=new Promise(resolve=>entered=resolve);context.getContext=()=>{entered();return new Promise(resolve=>release=resolve);};
+ const operation=h.undoRedo.undo(h.resources[0]);await ready;changed.fire();changed.fire();release(original);await operation;
+ assert.deepEqual(h.values(),edited);assert.deepEqual(h.resources.map(uri=>h.undoRedo.getElements(uri)),history);assert.match(h.warnings.at(-1),/workspace changed/i);
+ context.getContext=async()=>original;await h.undoRedo.undo(h.resources[0]);assert.deepEqual(h.values(),['twice one','twice two']);
+});
 test('workspace switching while redo acquires models preserves history and allows a later retry',async t=>{
  const h=fixture(t,['twice one','twice two']),{Emitter}=require('@theia/core/lib/common/event'),{bindWorkspaceBoundary,captureWorkspaceBoundary}=require('../../ynx-workbench/lib/workspace-text-edit-adapter.js'),changed=new Emitter();
  const unbind=bindWorkspaceBoundary({onWorkspaceChanged:changed.event});t.after(()=>{unbind();changed.dispose();});
