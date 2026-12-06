@@ -61,6 +61,15 @@ test('original Theia process completion remains bound to its Go task after switc
   assert.equal(await require('../../ynx-workbench/lib/go-task-terminal-ownership').openPrevious(terminalManager,{show:async items=>items[0]},{},outputs),true);assert.deepEqual(openedWidgets,[]);assert.match(channels[0].text,/original-project-output/);
   assert.equal(await require('../../ynx-workbench/lib/go-task-terminal-ownership').openPrevious(restoredManager,{show:async items=>items[0]},{},outputs),true);assert.match(channels[1].text,/original-project-output/);
   assert.equal(await require('../../ynx-workbench/lib/go-task-terminal-ownership').openPrevious(faultManager,{show:async items=>items[0]},{},outputs),true);assert.match(channels[2].text,/original-project-output/);
+  await import('./python-terminal-test-fixture.mjs');const {Terminal}=require('xterm'),term=new Terminal({cols:5,rows:2,allowProposedApi:true}),limited=new Terminal({cols:5,rows:2,scrollback:0,allowProposedApi:true}),previous=widget.buffer;
+  const bufferFor=term=>({term,get length(){return term.buffer.active.length;},getLines(start,count,trim){const b=term.buffer.active;return Array.from({length:count},(_,i)=>b.getLine(start+i).translateToString(trim));}});
+  try{await new Promise(resolve=>term.write('abc  def\r\nabcd中X',resolve));widget.buffer=bufferFor(term);
+   assert.equal(await require('../../ynx-workbench/lib/go-task-terminal-ownership').openPrevious(terminalManager,{show:async items=>items[0]},{},outputs),true);
+   assert.match(channels[3].text,/abc  def\nabcd中X/);
+   await new Promise(resolve=>limited.write('abcdefghijk',resolve));widget.buffer=bufferFor(limited);
+   assert.equal(await require('../../ynx-workbench/lib/go-task-terminal-ownership').openPrevious(terminalManager,{show:async items=>items[0]},{},outputs),true);
+   assert.match(channels[4].text,/Earlier terminal lines are not shown\.\nfghijk/);
+  }finally{widget.buffer=previous;term.dispose();limited.dispose();}
  }finally{server.dispose();}
 });
 

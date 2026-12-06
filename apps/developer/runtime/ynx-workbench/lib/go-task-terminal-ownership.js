@@ -140,7 +140,20 @@ async function openPrevious(manager, picker, messages, outputs, text = {}) {
     }
     const buffer = selected.widget.buffer, length = buffer?.length;
     if (!Number.isSafeInteger(length) || length < 0 || typeof buffer.getLines !== 'function') throw Error('Original terminal output is unavailable.');
-    const start = Math.max(0, length - 10000), lines = buffer.getLines(start, length - start, true);
+    const start = Math.max(0, length - 10000), active = buffer.term?.buffer?.active; let lines, truncated = start > 0;
+    if (active && typeof active.getLine === 'function') {
+      if (active.length !== length) throw Error('Original terminal output changed during inspection.');
+      lines = [];
+      for (let index = start; index < length; index++) {
+        const line = active.getLine(index);
+        if (!line || typeof line.translateToString !== 'function' || typeof line.isWrapped !== 'boolean') throw Error('Original terminal output is unavailable.');
+        const value = line.translateToString(true);
+        if (typeof value !== 'string') throw Error('Original terminal output is unavailable.');
+        if (line.isWrapped && index === start) truncated = true;
+        if (line.isWrapped && lines.length) lines[lines.length - 1] += value; else lines.push(value);
+      }
+      if (buffer.term?.buffer?.active !== active || active.length !== length) throw Error('Original terminal output changed during inspection.');
+    } else lines = buffer.getLines(start, length - start, true);
     if (!Array.isArray(lines) || lines.length > length - start || lines.some(line => typeof line !== 'string')) throw Error('Original terminal output is unavailable.');
     if (changed || current() !== initial || !valid(selected.terminalId, selected.record, selected.widget)) {
       notify('warn', text.changed || 'The project or original terminal changed; no task output was opened.'); return false;
@@ -148,7 +161,7 @@ async function openPrevious(manager, picker, messages, outputs, text = {}) {
     const base = `${text.snapshotLabel || 'Go output snapshot'} · ${selected.record.ctx} · ${selected.record.config.stage}`, names = new Set(outputs.getChannels().map(channel => channel.name));
     let name = base, suffix = 2; while (names.has(name)) name = `${base} (${suffix++})`;
     const channel = outputs.getChannel(name);
-    channel.append(`${text.snapshot || 'Output snapshot; open again to refresh.'}\n${start ? (text.truncated || 'Earlier terminal lines are not shown.') + '\n' : ''}${lines.join('\n')}`);
+    channel.append(`${text.snapshot || 'Output snapshot; open again to refresh.'}\n${truncated ? (text.truncated || 'Earlier terminal lines are not shown.') + '\n' : ''}${lines.join('\n')}`);
     channel.show(); return true;
   } finally { observer.dispose(); }
 }
