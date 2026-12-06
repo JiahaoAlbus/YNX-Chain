@@ -279,7 +279,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     return {
     onStart() {
       releaseWorkspaceBoundary ||= workspaceTextEdits.bindWorkspaceBoundary(context.container.get(WorkspaceService), context.container.get(LocalWorkspaceContextApi));
-      releaseDebugFiles ||= require('./native-save-confirmation').bindDebugFileChanges(context.container.get(DebugSessionManager), context.container.get(FileService));
+      releaseDebugFiles ||= require('./native-save-confirmation').bindDebugFileChanges(context.container.get(DebugSessionManager), context.container.get(FileService), context.container.get(LocalWorkspaceContextApi));
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
       releaseDebugPickReporting ||= require('./debug-selection').installDebugPickReporting(require('@theia/debug/lib/browser/debug-prefix-configuration').DebugPrefixConfiguration.prototype, message => context.container.get(MessageService).error(String(nls.locale || '').startsWith('zh') ? '无法确认所选调试配置是否已启动。请先检查原调试会话，再启动其他会话。' : message));
       require('./test-profile-selection').setNotification(() => context.container.get(MessageService).warn(

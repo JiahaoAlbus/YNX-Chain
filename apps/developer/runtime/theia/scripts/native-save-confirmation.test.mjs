@@ -95,7 +95,7 @@ test('debug save failure is not repeated or treated as success',async()=>{
  const widget={dirty:true};let calls=0;const f=await debugFixture([widget],()=>true,async()=>{calls++;throw Error('original save failed');});
  assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(calls,1);assert.equal(f.notices.length,1);
 });
-async function prelaunchFixture(widget,t) {
+async function prelaunchFixture(widget,t,options={}) {
  const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c),e=source.indexOf('    async runTask(workspaceFolderUri, taskName, checkErrors) {'),f=source.indexOf('    async doPostTaskAction(',e);
  assert.ok(a>=0&&b>a&&c>b&&d>c&&e>d&&f>e);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)} ${source.slice(e,f)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}},task_service_1:{TaskEndedTypes:{TaskExited:1,BackgroundTaskEnded:2}}});
@@ -105,9 +105,60 @@ async function prelaunchFixture(widget,t) {
  const taskService={startUserAction:()=>1,runWorkspaceTask:async()=>{child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.once("data",()=>process.exit(0))'],{stdio:['pipe','ignore','pipe']});started();return{taskId:1};},getExitCode:()=>new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);}),isBackgroundTaskEnded:()=>new Promise(()=>{})};
  Object.assign(manager,{shell:{get widgets(){return[...widgets];},canSaveAll:()=>false,onDidAddWidget(fn){added.add(fn);return{dispose(){added.delete(fn);}};}},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  require('reflect-metadata');const {FileSystemWatcherErrorHandler}=require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler'),watcherErrorHandler=new FileSystemWatcherErrorHandler();watcherErrorHandler.messageService={warn:async()=>{}};watcherErrorHandler.isElectron=()=>false;
- const releaseFiles=adapter.bindDebugFileChanges?.(manager,{watcherErrorHandler,resolveWatcherExcludes:()=>excludes,onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};}});t.after(()=>releaseFiles?.());
+ const releaseFiles=adapter.bindDebugFileChanges?.(manager,{watcherErrorHandler,resolveWatcherExcludes:()=>excludes,onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};},...options.fileService},options.context);t.after(()=>releaseFiles?.());
  return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},filesChanged(event){for(const fn of [...fileListeners])fn(event);},setExcludes(value){excludes=value;},watcherError:()=>watcherErrorHandler.handleError(),retireFiles:()=>releaseFiles?.(),fileListeners:()=>fileListeners.size,addedListeners:()=>added.size,notices,launches:()=>launches};
 }
+test('macOS debug waits for the original file watch acknowledgement before prelaunch',{timeout:5000},async t=>{
+ require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const uri=new URI('file:///project/main.py'),remote=new RemoteFileSystemProvider();let acknowledge;
+ remote.server={watch:()=>new Promise(resolve=>{acknowledge=resolve;}),unwatch:async()=>{}};
+ const handle=remote.watch(uri,{recursive:false,excludes:[]}),entry={resource:uri,options:{recursive:false,excludes:[]},realWatcher:handle,provider:remote};
+ t.after(()=>{handle.dispose();remote.dispose();});
+ const fileService={activeWatchers:new Map([['watch',entry]]),withProvider:async()=>remote,toWatchKey:()=> 'watch',doWatch:async()=>({dispose(){}})};
+ const context={getContext:async()=>({mode:'local',platform:'darwin',workspace:'/project',workspaceUri:'file:///project',projectId:'project',instanceId:'instance'})};
+ const f=await prelaunchFixture({dirty:false,editor:{uri}},t,{fileService,context});let dispatched=false;void f.taskStarted.then(()=>{dispatched=true;});
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await new Promise(resolve=>setTimeout(resolve,30));const early=dispatched;if(early)f.finish();acknowledge({ynxNativeWatchReady:1});if(!early){await f.taskStarted;f.finish();}
+ assert.equal(await pending,'started');assert.equal(early,false);
+});
+async function macWatchFixture(t) {
+ require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const uri=new URI('file:///project/main.py'),remote=new RemoteFileSystemProvider(),replies=[];
+ remote.server={watch:()=>new Promise(resolve=>replies.push(resolve)),unwatch:async()=>{}};
+ const handle=remote.watch(uri,{recursive:false,excludes:[]}),entry={resource:uri,options:{recursive:false,excludes:[]},realWatcher:handle,provider:remote};
+ t.after(()=>{handle.dispose();remote.dispose();});
+ const fileService={activeWatchers:new Map([['watch',entry]]),withProvider:async()=>remote,toWatchKey:()=> 'watch',doWatch:async()=>({dispose(){}})};
+ const state={mode:'local',platform:'darwin',workspace:'/project',workspaceUri:'file:///project',projectId:'project',instanceId:'instance'};
+ const f=await prelaunchFixture({dirty:false,editor:{uri}},t,{fileService,context:{getContext:async()=>({...state})}});
+ return {f,remote,replies,state};
+}
+test('macOS debug does not dispatch without the original native acknowledgement',{timeout:5000},async t=>{
+ const {f,replies}=await macWatchFixture(t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ replies[0](undefined);await assert.rejects(pending,/acknowledgement is unavailable/);assert.equal(f.launches(),0);
+});
+test('macOS debug rejects a watcher reconnected during prelaunch',{timeout:5000},async t=>{
+ const {f,remote,replies}=await macWatchFixture(t);replies[0]({ynxNativeWatchReady:1});
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ remote.reconnect();f.finish();await assert.rejects(pending,/file watch request changed/i);replies[1]({ynxNativeWatchReady:1});assert.equal(f.launches(),0);
+});
+test('macOS debug rejects a project switch during prelaunch',{timeout:5000},async t=>{
+ const {f,replies,state}=await macWatchFixture(t);replies[0]({ynxNativeWatchReady:1});
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ state.projectId='another-project';f.finish();await assert.rejects(pending,/project context changed/i);assert.equal(f.launches(),0);
+});
+test('macOS debug does not assume a file opened during prelaunch was already watched',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,context={getContext:async()=>({mode:'local',platform:'darwin',workspace:'/project',workspaceUri:'file:///project',projectId:'project',instanceId:'instance'})};
+ const f=await prelaunchFixture({dirty:false},t,{context}),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ f.add({dirty:false,editor:{uri:new URI('file:///project/opened.py')}});f.finish();assert.equal(await pending,undefined);assert.equal(f.launches(),0);
+});
+test('timed-out file watch acquisition does not issue a duplicate and releases a late lease',async()=>{
+ const {acquireNativeWatch}=require('../../ynx-workbench/lib/native-watch-readiness'),uri={toString:()=> 'file:///project/main.py'};let finish,calls=0,disposed=0;
+ const service={activeWatchers:new Map(),resolveWatcherExcludes:()=>[],withProvider:async()=>({}),toWatchKey:()=> 'key',doWatch:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}};
+ await assert.rejects(acquireNativeWatch(service,uri,10),/timed out/);await assert.rejects(acquireNativeWatch(service,uri,10),/still unconfirmed/);assert.equal(calls,1);
+ finish({dispose(){disposed++;}});await new Promise(resolve=>setImmediate(resolve));assert.equal(disposed,1);
+});
 test('a new unsaved edit during the original prelaunch process stops debug startup',{timeout:5000},async t=>{
  const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
  await f.taskStarted;widget.dirty=true;f.finish();assert.equal(await pending,undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);
@@ -286,7 +337,7 @@ test('the pinned save service, native command and file write share one completio
 });
 test('owned frontend and prebuild include the save confirmation adapter',async()=>{
  const frontend=await readFile(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),adapter=await readFile(new URL('../../ynx-workbench/lib/native-save-confirmation.js',import.meta.url),'utf8'),pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
- assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(frontend,/bindDebugFileChanges\(context\.container\.get\(DebugSessionManager\), context\.container\.get\(FileService\)\)/);assert.match(adapter,/installDebugSaveAll\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(adapter,/installDebugTaskGuard\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty, require\('@theia\/core\/lib\/browser\/saveable'\)\.Saveable\.get\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
+ assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(frontend,/bindDebugFileChanges\(context\.container\.get\(DebugSessionManager\), context\.container\.get\(FileService\), context\.container\.get\(LocalWorkspaceContextApi\)\)/);assert.match(adapter,/installDebugSaveAll\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(adapter,/installDebugTaskGuard\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty, require\('@theia\/core\/lib\/browser\/saveable'\)\.Saveable\.get\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
 });
 async function allFixture(t,widgets,save){
  const source=await readFile(require.resolve('@theia/core/lib/browser/shell/application-shell'),'utf8'),start=source.indexOf('    async saveAll(options) {'),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);

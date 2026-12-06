@@ -232,6 +232,31 @@ test('actual disk provider forwards real native changes', { timeout: 15000, skip
   await writeFile(source, 'after\n'); await timeout(() => changes.some(event => event.resource.toString() === uri(source).toString()));
 });
 
+test('actual macOS native watch gates and observes prelaunch source changes', { timeout: 15000, skip: process.platform !== 'darwin' }, async t => {
+  const { ParcelFileSystemWatcherService } = require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+  const { FileSystemProviderServer, RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider');
+  const diskAdapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); diskAdapter.install(DiskFileSystemProvider.prototype); diskAdapter.installServer(FileSystemProviderServer.prototype);
+  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+  const { installDebugTaskGuard, bindDebugFileChanges } = require('../../ynx-workbench/lib/native-save-confirmation');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ynx-debug-original-watch-'))), source = join(root, 'source.py'), marker = join(root, 'ready.txt');
+  t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
+  const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } }));
+  const disk = new DiskFileSystemProvider(); disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} }; disk.init();
+  const server = new FileSystemProviderServer(); server.provider = disk; server.init(); const remote = new RemoteFileSystemProvider(); remote.server = server;
+  server.setClient({ notifyDidChangeFile: event => remote.onDidChangeFileEmitter.fire(event.changes.map(change => ({ resource: new URI(change.resource), type: change.type }))), notifyFileWatchError: () => remote.onFileWatchErrorEmitter.fire() });
+  const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = logger; files.watcherErrorHandler = { watchHandlesExhausted: false };
+  const registration = files.registerProvider('file', remote); const events = []; const listener = files.onDidFilesChange(event => events.push(...event.changes));
+  t.after(async () => { listener.dispose(); registration.dispose(); remote.dispose(); server.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
+  let started, finish; const taskStarted = new Promise(resolve => { started = resolve; }), taskFinish = new Promise(resolve => { finish = resolve; }); t.after(() => finish());
+  class Manager { async runTask() { started(); await taskFinish; return true; } }
+  installDebugTaskGuard(Manager.prototype, () => false, () => undefined); const manager = new Manager(), sourceUri = uri(source);
+  manager.shell = { widgets: [{ editor: { uri: sourceUri } }], onDidAddWidget: () => ({ dispose() {} }) }; manager.messageService = { warn() {} };
+  const release = bindDebugFileChanges(manager, files, { getContext: async () => ({ mode: 'local', platform: 'darwin', workspace: root, workspaceUri: uri(root).toString(), projectId: 'test', instanceId: 'instance' }) }); t.after(release);
+  const pending = manager.runTask(undefined, 'build', true); await taskStarted;
+  await writeFile(marker, 'ready\n'); await timeout(() => events.some(event => event.resource.toString() === uri(marker).toString())); events.length = 0;
+  await writeFile(source, 'after\n'); await timeout(() => events.some(event => event.resource.toString() === sourceUri.toString())); finish(); assert.equal(await pending, false);
+});
+
 test('actual backend watch failure reaches FileService through provider server', { timeout: 10000 }, async t => {
   const { FileSystemProviderServer, RemoteFileSystemProvider } = require('@theia/filesystem/lib/common/remote-file-system-provider');
   const { FileSystemWatcherErrorHandler } = require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler');

@@ -22,7 +22,7 @@ function install(prototype) {
       if (current.get(id) === token && provider.watchOptions.get(id) === entry && provider.server === server) provider.onFileWatchErrorEmitter.fire();
       throw error;
     });
-    entry.attempt = { token, ready }; void ready.catch(() => {});
+    entry.attempt = { token, ready, server }; void ready.catch(() => {});
   };
   prototype.watch = function(resource, options) {
     const id = this.watcherSequence++, entry = { uri: resource.toString(), options };
@@ -36,8 +36,12 @@ function install(prototype) {
       const attempt = entry.attempt;
       if (!attempt || this.watchOptions.get(id) !== entry) throw Error('The original file watch request was retired.');
       await attempt.ready;
-      if (entry.attempt !== attempt || this.watchOptions.get(id) !== entry) throw Error('The original file watch request changed.');
+      if (entry.attempt !== attempt || this.watchOptions.get(id) !== entry || this.server !== attempt.server) throw Error('The original file watch request changed.');
       return true;
+    } });
+    Object.defineProperty(toUnwatch, 'ynxNativeWatchAttempt', { value: () => {
+      if (!entry.attempt || this.watchOptions.get(id) !== entry || this.server !== entry.attempt.server) throw Error('The original file watch request was retired.');
+      return entry.attempt.token;
     } });
     this.toDispose.push(toUnwatch); return toUnwatch;
   };

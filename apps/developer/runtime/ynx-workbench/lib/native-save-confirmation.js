@@ -1,6 +1,8 @@
 'use strict';
 const { Minimatch } = require('minimatch');
 const { FileUri } = require('@theia/core/lib/common/file-uri');
+const { readProjectContext } = require('./bounded-project-context');
+const { acquireNativeWatch } = require('./native-watch-readiness');
 
 // The pinned framework save command starts the save service without awaiting
 // it. Native callers need the original completion before acknowledging Save.
@@ -25,10 +27,10 @@ function installFileWatchGuard(prototype) {
   };
   installedFileWatch.add(prototype);
 }
-function bindDebugFileChanges(manager, fileService) {
+function bindDebugFileChanges(manager, fileService, contextApi) {
   if (!manager || typeof fileService?.onDidFilesChange !== 'function') throw Error('File change observation is unavailable.');
   const previous = debugFileBindings.get(manager); if (previous) previous.active = false;
-  const binding = { fileService, watcherErrorHandler: fileService.watcherErrorHandler, active: true }; debugFileBindings.set(manager, binding);
+  const binding = { fileService, contextApi, watcherErrorHandler: fileService.watcherErrorHandler, active: true }; debugFileBindings.set(manager, binding);
   return () => { binding.active = false; if (debugFileBindings.get(manager) === binding) debugFileBindings.delete(manager); };
 }
 function installDebugTaskGuard(prototype, isDirty, getSaveable) {
@@ -42,11 +44,12 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
     const before = this.shell?.widgets;
     if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
     const prior = new Map(before.map(widget => [widget, isDirty(widget)]));
-    const observers = [], observed = new Set(), resources = new Map(); let changed = false, result, failed = false, failure, observationFailed = false, observationFailure;
+    const observers = [], observed = new Set(), resources = new Map(); let changed = false, result, failed = false, failure, observationFailed = false, observationFailure, nativeFence = false, taskDispatched = false;
     try {
       const observe = (widget, added) => {
         if (added && isDirty(widget)) changed = true;
         const uri = widget?.editor?.uri;
+        if (added && nativeFence && taskDispatched && uri?.scheme === 'file' && !resources.has(uri.toString())) changed = true;
         if (uri && typeof uri.toString === 'function') resources.set(uri.toString(), uri);
         const saveable = getSaveable(widget);
         if (typeof saveable?.onContentChanged !== 'function' || observed.has(saveable)) return;
@@ -115,9 +118,34 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
         }
       };
       assertWatcher();
+      let originalContext; const watches = new Map();
+      const readContext = () => readProjectContext(binding.contextApi, 1000);
+      const sameContext = value => value && ['mode', 'platform', 'workspace', 'workspaceUri', 'projectId', 'instanceId'].every(key => value[key] === originalContext[key]);
+      if (binding.contextApi) {
+        originalContext = await readContext();
+        if (!binding.active) throw Error('File change observation is unavailable.');
+        if (!originalContext || !['local', 'hosted'].includes(originalContext.mode)) throw Error('The original project context is unavailable.');
+        if (originalContext.mode === 'local' && typeof originalContext.platform !== 'string') throw Error('The original project context is unavailable.');
+        nativeFence = originalContext.mode === 'local' && originalContext.platform === 'darwin';
+        if (nativeFence) {
+          if (typeof originalContext.workspace !== 'string' || typeof originalContext.instanceId !== 'string') throw Error('The original project context is unavailable.');
+          for (const uri of resources.values()) if (uri.scheme === 'file' && !watches.has(uri.toString())) {
+            const watch = await acquireNativeWatch(binding.fileService, uri); watches.set(uri.toString(), watch); observers.unshift(watch);
+          }
+          if (!binding.active || !sameContext(await readContext())) throw Error('The original project context changed before the pre-launch task.');
+          for (const uri of resources.values()) if (uri.scheme === 'file' && !watches.has(uri.toString())) throw Error('The original file watch identity changed.');
+          for (const watch of watches.values()) watch.verify();
+          assertWatcher();
+        }
+      }
+      taskDispatched = true;
       result = await original.apply(this, args);
       if (result === true) {
         if (!binding.active) throw Error('File change observation is unavailable.');
+        if (nativeFence) {
+          if (!sameContext(await readContext())) throw Error('The original project context changed during the pre-launch task.');
+          for (const watch of watches.values()) watch.verify();
+        }
         assertWatcher();
         if (observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
         const after = this.shell?.widgets;
