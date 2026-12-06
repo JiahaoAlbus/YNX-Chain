@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('reflect-metadata');
-const { trackLoad, trackConfigurationSave, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
+const { trackLoad, trackConfigurationSave, guardWatchRestore, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
 const { LocalWorkbenchStorageStore } = require('../ynx-workbench/lib/local-workbench-storage-store');
 const { LocalWorkbenchStorage } = require('../ynx-workbench/lib/local-workbench-storage');
 const { DebugWatchManager } = require('@theia/debug/lib/browser/debug-watch-manager');
@@ -53,6 +53,35 @@ test('changing a real watch expression during final flush prevents closing with 
   assert.equal(await ui.__ynxLocalWorkbenchClose(requestId), true);
   assert.deepEqual(writes.at(-1).expressions, ['first', 'second']);
  } finally { release?.(); close.onStop(); }
+});
+test('clearing real watch expressions during startup is not undone by a late saved state',async()=>{
+ class Watch extends DebugWatchManager {load(){return super.load();}}
+ guardWatchRestore(Watch.prototype);
+ let release;const watch=new Watch();watch.storage={getData:()=>new Promise(resolve=>{release=resolve;})};
+ const pending=watch.load();watch.addWatchExpression('temporary');watch.removeWatchExpressions();release({expressions:['old saved watch']});await pending;
+ assert.deepEqual([...watch.watchExpressions],[]);
+});
+test('watch restoration preserves additions and stops if a user clears during restoration',async()=>{
+ class Watch extends DebugWatchManager {load(){return super.load();}} guardWatchRestore(Watch.prototype);
+ let release;const watch=new Watch();watch.storage={getData:()=>new Promise(resolve=>{release=resolve;})};
+ let pending=watch.load();watch.addWatchExpression('new');release({expressions:['saved']});await pending;
+ assert.deepEqual([...watch.watchExpressions].map(([,value])=>value),['new','saved']);
+ const other=new Watch();other.storage={getData:async()=>({expressions:['first','second']})};other.onDidChange(()=>other.removeWatchExpressions());await other.load();assert.deepEqual([...other.watchExpressions],[]);
+});
+test('an older watch restore cannot overwrite a newer completed restore',async()=>{
+ class Watch extends DebugWatchManager {load(){return super.load();}} guardWatchRestore(Watch.prototype);
+ const replies=[];const watch=new Watch();watch.storage={getData:()=>new Promise(resolve=>replies.push(resolve))};
+ const old=watch.load(),fresh=watch.load();replies[1]({expressions:['fresh']});await fresh;replies[0]({expressions:['old']});await old;
+ assert.deepEqual([...watch.watchExpressions].map(([,value])=>value),['fresh']);
+});
+test('the product load tracker observes a watch clear immediately after startup begins',async()=>{
+ class Watch extends DebugWatchManager {load(){return super.load();}} guardWatchRestore(Watch.prototype);trackLoad(Watch.prototype);
+ let release;const watch=new Watch();watch.storage={getData:()=>new Promise(resolve=>{release=resolve;})};
+ const pending=watch.load();watch.removeWatchExpressions();release({expressions:['old']});await pending;assert.deepEqual([...watch.watchExpressions],[]);
+});
+test('a watch clear before startup restore is also preserved',async()=>{
+ class Watch extends DebugWatchManager {load(){return super.load();}} guardWatchRestore(Watch.prototype);trackLoad(Watch.prototype);
+ const watch=new Watch();watch.storage={getData:async()=>({expressions:['old']})};watch.removeWatchExpressions();await watch.load();assert.deepEqual([...watch.watchExpressions],[]);
 });
 
 test('breakpoint mutations during close are preserved while transient marker events do not veto close', async () => {

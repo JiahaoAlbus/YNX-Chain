@@ -5,6 +5,27 @@ const loads = new WeakMap();
 const installed = new WeakSet();
 const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
+const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
+function guardWatchRestore(prototype) {
+  if (watchRestores.has(prototype)) return;
+  const clear = prototype.removeWatchExpressions;
+  if (typeof prototype.load !== 'function' || typeof clear !== 'function' || typeof prototype.addWatchExpression !== 'function') throw Error('Review the retained debug watch restore contract.');
+  watchRestores.add(prototype);
+  prototype.removeWatchExpressions = function(...args) {
+    watchClears.set(this, (watchClears.get(this) || 0) + 1);
+    return clear.apply(this, args);
+  };
+  prototype.load = async function() {
+    const token = {}, clearedBeforeLoad = watchClears.has(this), version = watchClears.get(this) || 0;
+    latestWatchLoad.set(this, token);
+    const state = await this.storage.getData(this.storageKey, { expressions: [] });
+    if (clearedBeforeLoad || latestWatchLoad.get(this) !== token || (watchClears.get(this) || 0) !== version) return;
+    for (const expression of state.expressions) {
+      if (latestWatchLoad.get(this) !== token || (watchClears.get(this) || 0) !== version) return;
+      this.addWatchExpression(expression);
+    }
+  };
+}
 function trackLoad(prototype) {
   if (installed.has(prototype)) return;
   installed.add(prototype);
@@ -12,7 +33,13 @@ function trackLoad(prototype) {
   prototype.load = function (...args) {
     const record = {};
     loads.set(this, record);
-    record.promise = Promise.resolve().then(() => original.apply(this, args)).then(value => { record.succeeded = true; return value; });
+    // Capture the watch clear generation at the call boundary. Deferring its
+    // load to a microtask would miss a clear immediately after load() returns.
+    let start;
+    if (watchRestores.has(prototype)) {
+      try { start = Promise.resolve(original.apply(this, args)); } catch (error) { start = Promise.reject(error); }
+    } else start = Promise.resolve().then(() => original.apply(this, args));
+    record.promise = start.then(value => { record.succeeded = true; return value; });
     // Theia's startup contribution does not await these promises. Keep failures
     // observable by the close barrier without an unhandled rejection.
     record.promise.catch(() => {});
@@ -137,9 +164,10 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
 }
 function install() {
   trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);
-  trackLoad(require('@theia/debug/lib/browser/debug-watch-manager').DebugWatchManager.prototype);
+  const watch = require('@theia/debug/lib/browser/debug-watch-manager').DebugWatchManager.prototype;
+  guardWatchRestore(watch); trackLoad(watch);
   const configuration = require('@theia/debug/lib/browser/debug-configuration-manager').DebugConfigurationManager.prototype;
   guardConfigurationRestore(configuration, require('@theia/debug/lib/browser/debug-session-options').DebugSessionOptions);
   trackLoad(configuration); trackConfigurationSave(configuration);
 }
-module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, persistDebugState, install };
+module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, guardWatchRestore, persistDebugState, install };
