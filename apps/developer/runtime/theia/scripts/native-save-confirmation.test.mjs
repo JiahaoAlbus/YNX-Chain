@@ -54,6 +54,36 @@ test('the actual Theia RPC proxy invalidates native watch readiness on channel c
  factory.listen({onClose:second.event});await new Promise(resolve=>setImmediate(resolve));provider.reconnect();assert.equal(await handle.ynxNativeWatchReady(),true);
  handle.dispose();provider.dispose();first.dispose();second.dispose();
 });
+test('actual local WebSocket disconnect invalidates and restores original watch readiness',{timeout:20000,skip:process.platform!=='darwin'},async t=>{
+ require('reflect-metadata');const {createServer}=require('node:http'),{Server}=require('socket.io'),{io}=require('socket.io-client');
+ const {RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{WebSocketChannel}=require('@theia/core/lib/common/messaging/web-socket-channel'),{FileSystemProviderServer,RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ const {DiskFileSystemProvider}=require('@theia/filesystem/lib/node/disk-file-system-provider'),{ParcelFileSystemWatcherService}=require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service');
+ const diskAdapter=require('../../ynx-workbench/lib/disk-file-watch-errors');diskAdapter.install(DiskFileSystemProvider.prototype);diskAdapter.installServer(FileSystemProviderServer.prototype);
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-watch-socket-'))),source=join(root,'source.py');await writeFile(source,'before\n');
+ const http=createServer(),sockets=new Server(http),clients=[],backends=[];let watches=0,provider,handle;
+ sockets.on('connection',socket=>{
+  const service=require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({parcelOptions:{backend:'kqueue'}}));
+  const watch=service.watchFileChanges.bind(service);service.watchFileChanges=(...args)=>{watches++;return watch(...args);};
+  const disk=new DiskFileSystemProvider();disk.watcher={setClient:client=>service.setClient(client),watchFileChanges:(uri,options)=>service.watchFileChanges(0,uri,options),unwatchFileChanges:id=>service.unwatchFileChanges(id),dispose(){}};disk.init();
+  const target=new FileSystemProviderServer();target.provider=disk;target.init();const factory=new RpcProxyFactory(target);target.setClient(factory.createProxy());factory.listen(new WebSocketChannel(socket));
+  socket.on('disconnect',()=>target.dispose());backends.push({service,target});
+ });
+ await new Promise((resolve,reject)=>{http.once('error',reject);http.listen(0,'127.0.0.1',resolve);});
+ t.after(async()=>{handle?.dispose();provider?.dispose();for(const client of clients)client.disconnect();await new Promise(resolve=>sockets.close(resolve));for(const backend of backends){backend.target.dispose();for(const watcher of backend.service.watchers.values())await watcher._dispose();}await rm(root,{recursive:true,force:true});});
+ const factory=new RpcProxyFactory(),server=factory.createProxy();provider=new RemoteFileSystemProvider();provider.server=server;provider.init();
+ async function connect(){const client=io(`http://127.0.0.1:${http.address().port}`,{autoConnect:false,transports:['websocket'],reconnection:false});clients.push(client);const channel=new WebSocketChannel(client);
+  const connected=new Promise((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});client.connect();await connected;
+  const opened=new Promise(resolve=>{const listener=server.onDidOpenConnection(()=>{listener.dispose();resolve();});});factory.listen(channel);await opened;return client;}
+ const first=await connect();await provider.ready;const URI=require('@theia/core/lib/common/uri').default;handle=provider.watch(new URI(require('node:url').pathToFileURL(source).href),{recursive:false,excludes:[]});
+ async function changeAndObserve(text){let listener,timer;const observed=new Promise((resolve,reject)=>{listener=provider.onDidChangeFile(events=>{if(events.some(event=>event.resource.path.toString()===source))resolve();});timer=setTimeout(()=>reject(Error('Original watched file change was not delivered.')),4000);});
+  try{await writeFile(source,text);await observed;}finally{listener.dispose();clearTimeout(timer);}}
+ assert.equal(await handle.ynxNativeWatchReady(),true);assert.equal(watches,1);
+ await changeAndObserve('first connection\n');
+ const closed=new Promise(resolve=>{const listener=server.onDidCloseConnection(()=>{listener.dispose();resolve();});});first.disconnect();await closed;
+ assert.throws(()=>handle.ynxNativeWatchAttempt(),/connection was retired/);await connect();
+ assert.equal(await handle.ynxNativeWatchReady(),true);assert.equal(watches,2);await changeAndObserve('second connection\n');
+});
 test('remote file watch rejection reports the original live subscription error',async()=>{
  require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
