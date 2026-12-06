@@ -98,6 +98,15 @@ function install(prototype, CancellationTokenSource) {
         this.forceVisibleRootNode = false;
         this.refreshModelChildren();
         this.changeEmitter.fire(this.resultTree);
+        // Roots have already changed when this event fires. Preserve the
+        // user's query while binding a fresh search to the new workspace.
+        if (this.searchTerm && this.workspaceService.opened && this.isDisposed !== true) {
+          const pending = this.search(this.searchTerm, this.searchOptions), owner = this[ownerKey];
+          void pending.catch(() => {
+            if (this[ownerKey] !== owner || this.isDisposed === true) return;
+            try { Promise.resolve(this.ynxSearchMessages?.error('Workspace search failed. Check the project and try again.')).catch(() => {}); } catch {}
+          });
+        }
       });
       this[workspaceObserverKey] = observer;
       this.toDispose?.push(observer);

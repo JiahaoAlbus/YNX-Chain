@@ -65,10 +65,41 @@ test('a project switch before the original search acknowledgement cancels its re
   const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),listeners=new Set();let release;
   f.widget.toDispose={push(){}};f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
   f.widget.progressService.showProgress=async()=>({cancel(){}});
-  f.widget.searchService.search=(_term,callbacks)=>{f.callbacks.set(7,callbacks);return new Promise(resolve=>{release=()=>resolve(7);});};
+  let calls=0;f.widget.searchService.search=(_term,callbacks)=>{const id=++calls===1?7:8;f.callbacks.set(id,callbacks);return id===7?new Promise(resolve=>{release=()=>resolve(7);}):Promise.resolve(id);};
   const pending=f.widget.search('needle',{});await new Promise(resolve=>setImmediate(resolve));
   for(const listener of [...listeners])listener();release();await pending;
-  f.callbacks.get(7).onResult(7,{key:'old'});assert.deepEqual([...f.widget.resultTree.keys()],[]);assert.deepEqual(f.cancelled,[7]);
+  f.callbacks.get(7).onResult(7,{key:'old'});f.callbacks.get(8).onResult(8,{key:'new'});f.callbacks.get(8).onDone(8);
+  assert.deepEqual([...f.widget.resultTree.keys()],['needle','new']);assert.deepEqual(f.cancelled,[7]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('switching projects reruns the existing query against the new workspace',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-project-refresh-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),listeners=new Set(),roots=[];let root='project-a';
+  f.widget.toDispose={push(){}};f.widget.workspaceService.onWorkspaceChanged=fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};};
+  f.widget.progressService.showProgress=async()=>({cancel(){}});f.widget.searchInOpenEditors=()=>({matches:[]});
+  f.widget.searchService.search=async(_term,callback)=>{const id=roots.length+1;roots.push(root);f.callbacks.set(id,callback);return id;};
+  await f.widget.search('needle',{});root='project-b';for(const listener of [...listeners])listener();
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(roots,['project-a','project-b']);
+  f.callbacks.get(1).onResult(1,{key:'project-a'});f.callbacks.get(2).onResult(2,{key:'project-b'});f.callbacks.get(2).onDone(2);
+  assert.deepEqual([...f.widget.resultTree.keys()],['project-b']);assert.deepEqual(f.cancelled,[1]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('the real search service reruns against the new project after a workspace change',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-real-switch-'));try{
+  const first=join(dir,'first'),second=join(dir,'second');await mkdir(first);await mkdir(second);
+  await writeFile(join(first,'first.txt'),'needle\n');await writeFile(join(second,'second.txt'),'needle\n');
+  require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  const logger={debug(){},error(){}},server=new RipgrepSearchInWorkspaceServer(logger,({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});return{outputStream:child.stdout,onError:fn=>child.on('error',fn),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8'),start=serviceSource.indexOf('let SearchInWorkspaceService');
+  const methods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',start),serviceSource.indexOf('    async searchWithCallback',start)).trim(),Service=vm.runInNewContext(`(class {${methods}})`,{setTimeout});
+  let root=first;const listeners=new Set(),workspace={opened:true,get roots(){return Promise.resolve([{resource:URI.fromFilePath(root)}]);},onWorkspaceChanged(fn){listeners.add(fn);return{dispose(){listeners.delete(fn);}};}};
+  const service=Object.assign(new Service(),{pendingSearches:new Map(),pendingOnDones:new Map(),lastKnownSearchId:-1,logger,workspaceService:workspace,searchServer:server});service.cancel=id=>server.cancel(id);server.setClient(service);
+  const f=fixture(prototype(),join(first,'first.txt'));f.widget.workspaceService=workspace;f.widget.toDispose={push(){}};f.widget.searchService=service;f.widget.searchInOpenEditors=()=>({matches:[]});
+  f.widget.appendToResultTree=value=>f.widget.resultTree.set(value.fileUri,value);let done;f.widget.progressService.showProgress=async()=>({cancel(){done?.();}});
+  const wait=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('search did not finish')),5000);done=()=>{clearTimeout(timer);resolve();};});
+  let completed=wait();await f.widget.search('needle',{matchCase:true});await completed;assert.deepEqual([...f.widget.resultTree.keys()],[URI.fromFilePath(join(first,'first.txt')).toString()]);
+  root=second;completed=wait();for(const listener of [...listeners])listener();await completed;
+  assert.deepEqual([...f.widget.resultTree.keys()],[URI.fromFilePath(join(second,'second.txt')).toString()]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('a superseded backend start cancels only its original id and cannot retire the new search',async()=>{
