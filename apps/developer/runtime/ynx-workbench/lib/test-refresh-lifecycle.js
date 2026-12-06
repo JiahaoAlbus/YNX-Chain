@@ -11,14 +11,14 @@ function installOn(prototype, CancellationTokenSource) {
     this.refreshing.add(source);
     if (this.refreshing.size === 1) this.onDidChangeIsRefreshingEmitter.fire();
     if (!this.refreshing.has(source)) return;
-    let tasks, observer, cancellationObserver; const retired = new Set();
+    let tasks, controllers, observer, cancellationObserver; const retired = new Set();
     const disposeObservers = () => {
       const failures = [];
       for (const listener of [observer, cancellationObserver]) try { listener?.dispose(); } catch (error) { failures.push(error); }
       observer = undefined; cancellationObserver = undefined; return failures;
     };
     try {
-      const controllers = this.getControllers();
+      controllers = this.getControllers();
       observer = this.onControllersChanged(delta => {
         for (const removed of delta.removed || []) for (const controller of controllers)
           if (removed === controller || typeof removed === 'string' && removed === controller.id) retired.add(controller);
@@ -43,6 +43,13 @@ function installOn(prototype, CancellationTokenSource) {
       if (!this.refreshing.delete(source)) return;
       if (this.refreshing.size === 0) this.onDidChangeIsRefreshingEmitter.fire();
       const errors = [...results.filter(result => result.status === 'rejected').map(result => result.reason), ...cleanupFailures];
+      try {
+        const current = this.getControllers();
+        results.forEach((result, index) => {
+          const controller = controllers?.[index];
+          if (result.status === 'fulfilled' && controller && (retired.has(controller) || !current.includes(controller))) errors.push(Error('A test provider changed during discovery.'));
+        });
+      } catch (error) { errors.push(error); }
       if (errors.length) reportFailure(errors);
     });
   };

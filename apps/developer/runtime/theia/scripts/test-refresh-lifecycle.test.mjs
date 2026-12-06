@@ -79,3 +79,15 @@ test('a removed and re-registered provider cannot make its old discovery look cu
   assert.equal(calls,1);assert.equal(service.isRefreshing,false);assert.equal(service.onControllersChangedEmitter.listeners.length,0);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
  }finally{lifecycle.setNotification();}
 });
+test('provider retirement after its reply still makes the shared discovery incomplete',async()=>{
+ const service=new Service(),notices=[];let finishFast,finishSlow;lifecycle.setNotification(errors=>notices.push(errors));
+ try{const fast={id:'fast',refreshTests:()=>new Promise(resolve=>finishFast=resolve)},slow={id:'slow',refreshTests:()=>new Promise(resolve=>finishSlow=resolve)};service.controllers.set(fast.id,fast);service.controllers.set(slow.id,slow);service.refresh();
+  finishFast();await tick();assert.equal(service.isRefreshing,true);service.controllers.delete(fast.id);service.onControllersChangedEmitter.fire({removed:[fast.id]});finishSlow();await tick();assert.equal(service.isRefreshing,false);assert.equal(notices.length,1);assert.match(notices[0][0].message,/provider changed/i);
+ }finally{lifecycle.setNotification();}
+});
+test('provider retirement does not erase an independent discovery failure',async()=>{
+ const service=new Service(),notices=[];let finishFast,rejectSlow;const failure=Error('original slow provider failure');lifecycle.setNotification(errors=>notices.push(errors));
+ try{const fast={id:'fast',refreshTests:()=>new Promise(resolve=>finishFast=resolve)},slow={id:'slow',refreshTests:()=>new Promise((_,reject)=>rejectSlow=reject)};service.controllers.set(fast.id,fast);service.controllers.set(slow.id,slow);service.refresh();finishFast();await tick();service.controllers.delete(fast.id);service.onControllersChangedEmitter.fire({removed:[fast.id]});rejectSlow(failure);await tick();
+  assert.equal(notices.length,1);assert.ok(notices[0].includes(failure));assert.ok(notices[0].some(error=>/provider changed/i.test(error.message)));assert.equal(service.isRefreshing,false);
+ }finally{lifecycle.setNotification();}
+});
