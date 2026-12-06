@@ -78,6 +78,28 @@ test('actual terminal ring stream retains UTF-8 decoder state between one-byte r
  const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:16});ring.enq('A🙂中B');const reader=ring.getReader(),stream=new MultiRingBufferReadableStream(ring,reader);
  stream.deq(1);assert.equal(stream.read(),'A🙂中B');stream.destroy();
 });
+test('a wrapped terminal ring respects small reads without duplicating output',()=>{
+ const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer');
+ const ring=new MultiRingBuffer({size:8});ring.enq('abcdef');const reader=ring.getReader();assert.equal(ring.deq(reader,5),'abcde');ring.enq('ghij');
+ const stream=new MultiRingBufferReadableStream(ring,reader),chunks=[];stream.more=true;stream.push=value=>{chunks.push(Buffer.from(value));return true;};stream.deq(1);
+ assert.equal(Buffer.concat(chunks).toString(),'fghij');assert.ok(chunks.every(chunk=>chunk.length===1));stream.destroy();
+});
+test('terminal ring advances only readers whose unread output was overwritten',()=>{
+ const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:8});ring.enq('abcdef');
+ const fast=ring.getReader(),slow=ring.getReader();assert.equal(ring.deq(fast,5),'abcde');assert.equal(ring.deq(slow,1),'a');ring.enq('ghij');
+ assert.equal(ring.deq(fast,1),'f');assert.equal(ring.deq(fast),'ghij');assert.equal(ring.deq(slow),'cdefghij');
+});
+test('terminal ring preserves each reader through repeated wraps and small reads',()=>{
+ const {MultiRingBuffer}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:8});
+ const readers=[ring.getReader(),ring.getReader()],expected=['',''];let state=13;
+ const next=()=>{state=(state*1664525+1013904223)>>>0;return state;};
+ for(let i=0;i<150;i++){
+  const chunk=String.fromCharCode(97+i%26).repeat(next()%4+1);ring.enq(chunk);
+  for(let n=0;n<readers.length;n++)expected[n]=(expected[n]+chunk).slice(-8);
+  for(let n=0;n<readers.length;n++)if(next()%3){const size=next()%3+1,actual=ring.deq(readers[n],size,'latin1');assert.equal(actual,expected[n].slice(0,size)||undefined);expected[n]=expected[n].slice(size);}
+ }
+ for(let n=0;n<readers.length;n++)assert.equal(ring.deq(readers[n],-1,'latin1'),expected[n]||undefined);
+});
 test('independent terminal ring readers retain their own decoder state',()=>{
  const {MultiRingBuffer,MultiRingBufferReadableStream}=require('@theia/process/lib/node/multi-ring-buffer'),ring=new MultiRingBuffer({size:32});ring.enq('A🙂中B');
  const first=new MultiRingBufferReadableStream(ring,ring.getReader()),second=new MultiRingBufferReadableStream(ring,ring.getReader());first.deq(1);second.deq(3);

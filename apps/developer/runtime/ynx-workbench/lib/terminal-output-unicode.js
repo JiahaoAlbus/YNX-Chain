@@ -74,8 +74,36 @@ function installRingOn(prototype) {
     } while (bytes !== undefined && this.more === true && this.disposed === false);
   };
 }
+function installRingBufferOn(prototype) {
+  if (installed.has(prototype)) return;
+  if (typeof prototype.incTail !== 'function' || typeof prototype.shouldIncPos !== 'function' || typeof prototype.deq !== 'function') throw Error('Review the retained terminal ring-buffer cursor contract.');
+  installed.add(prototype);
+  const deq = prototype.deq;
+  prototype.deq = function(id, size = -1, encoding = 'utf8') {
+    const position = this.readers.get(id);
+    // The upstream wrapped branch reads to the physical end even when the
+    // requested size is smaller, then advances only by the requested size.
+    if (Number.isSafeInteger(size) && size > 0 && Number.isSafeInteger(position) && position > this.head &&
+        size < this.maxSize - position) {
+      const result = this.buffer.toString(encoding, position, position + size);
+      this.readers.set(id, position + size);
+      return result;
+    }
+    return deq.call(this, id, size, encoding);
+  };
+  prototype.incTails = function(size) {
+    // Determine whether each reader was overwritten against the previous
+    // write head, not the already-advanced retention tail.
+    const head = this.head;
+    this.tail = this.incTail(this.tail, size).newPos;
+    for (const [id, position] of this.readers)
+      if (position !== -1 && this.shouldIncPos(position, head, size)) this.readers.set(id, this.tail);
+  };
+}
 function install() {
   installOn(require('@theia/terminal/lib/node/buffering-stream').StringBufferingStream.prototype);
-  installRingOn(require('@theia/process/lib/node/multi-ring-buffer').MultiRingBufferReadableStream.prototype);
+  const { MultiRingBuffer, MultiRingBufferReadableStream } = require('@theia/process/lib/node/multi-ring-buffer');
+  installRingBufferOn(MultiRingBuffer.prototype);
+  installRingOn(MultiRingBufferReadableStream.prototype);
 }
-module.exports = { install, installOn, installRingOn };
+module.exports = { install, installOn, installRingOn, installRingBufferOn };
