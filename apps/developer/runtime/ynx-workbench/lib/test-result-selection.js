@@ -42,7 +42,14 @@ function installTreeSelectionRefresh(prototype, Event) {
     this.toDispose.push(this.model.onSelectionChanged(() => {
       const node = this.model.selectedNodes[0], run = node?.testItem && node?.controller && this.uiModel.getActiveTestRun(node.controller);
       if (!node?.testItem || !node?.controller) { owner = undefined; return; }
-      if (run) { owner = this.uiModel.selectedOutputSource ? { controller: node.controller, item: node.testItem, run, source: this.uiModel.selectedOutputSource, state: this.uiModel.selectedTestState } : undefined; return; }
+      if (run) {
+        const previous = this.uiModel.selectedOutputSource, item = node.testItem;
+        if (!previous) { owner = undefined; return; }
+        // Theia's tree captures an output array at selection time. A panel
+        // opened later must read output accumulated by this same run meanwhile.
+        const source = { ...previous, get output() { return run.getOutput(item); } };
+        owner = { controller: node.controller, item, run, source, state: this.uiModel.selectedTestState }; this.uiModel.selectedOutputSource = source; return;
+      }
       // An explicit selection of an unrun test owns an empty output view and
       // must be able to follow the first run when the provider starts it.
       const candidate = owner = { controller: node.controller, item: node.testItem, run: undefined, source: this.uiModel.selectedOutputSource, state: undefined };
@@ -58,7 +65,7 @@ function installTreeSelectionRefresh(prototype, Event) {
       if (!selected() || event.controller !== owner.controller || this.uiModel.getActiveTestRun(owner.controller) !== event.activeRun) return;
       const run = event.activeRun;
       if (!run) { owner.state = undefined; this.uiModel.selectedTestState = undefined; if (selected()) this.uiModel.selectedOutputSource = undefined; owner = undefined; return; }
-      const item = owner.item, source = { output: run.getOutput(item), onDidAddTestOutput: Event.map(run.onDidChangeTestOutput, values => values.filter(value => value[0] === item).map(value => value[1])) };
+      const item = owner.item, source = { get output() { return run.getOutput(item); }, onDidAddTestOutput: Event.map(run.onDidChangeTestOutput, values => values.filter(value => value[0] === item).map(value => value[1])) };
       owner = { ...owner, run, source }; this.uiModel.selectedOutputSource = source;
       if (selected()) { const state = run.getTestState(owner.item); owner.state = state; this.uiModel.selectedTestState = state; }
     }));
