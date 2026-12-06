@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {createRequire} from "node:module";
+import {runInNewContext} from "node:vm";
 import {NativeContractClient,parseBFTNativeContract,bftNativeReadMethods,parseNativeContractArtifact} from "./nativeContract";
 
 const target="0x"+"1".repeat(40),origin="https://rpc-testnet.ynxweb4.com",guard=()=>{};
@@ -132,6 +134,42 @@ test("contract streams reject malformed UTF-8 instead of displaying replacement 
     return new Response(bytes);
   });
   await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_INVALID_RESPONSE/);
+});
+test("contract reads work with the WalletConnect React Native UTF-8 shim",async()=>{
+  const require=createRequire(import.meta.url),sandbox={Uint8Array,Uint16Array,ArrayBuffer,Buffer} as {TextDecoder?:typeof TextDecoder};
+  runInNewContext(readFileSync(require.resolve("fast-text-encoding"),"utf8"),sandbox);
+  assert.ok(sandbox.TextDecoder);const original=globalThis.TextDecoder;
+  try{
+    globalThis.TextDecoder=sandbox.TextDecoder;
+    const client=new NativeContractClient(origin,async(url,init)=>{
+      const value=url.endsWith("/contracts/"+target)?{...artifact,name:"合约 🚀"}:{jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917"};
+      const bytes=new TextEncoder().encode(JSON.stringify(value));let position=0;
+      return new Response(new ReadableStream<Uint8Array>({pull(controller){if(position===bytes.length){controller.close();return}controller.enqueue(bytes.subarray(position,++position))}}));
+    });
+    assert.equal((await client.lookup(target,guard)).name,"合约 🚀");
+  }finally{globalThis.TextDecoder=original}
+});
+test("streamed contract metadata rejects invalid UTF-8 sequences even across chunks",async()=>{
+  const sequences=[[0xc0,0x80],[0xe0,0x80,0x80],[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0xe2,0x28,0xa1],[0xe2,0x82]];
+  for(const sequence of sequences){
+    const client=new NativeContractClient(origin,async(url,init)=>{
+      if(!url.endsWith("/contracts/"+target))return new Response(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917"}));
+      const raw=JSON.stringify({...artifact,name:"BEFOREAFTER"}),split=raw.indexOf("AFTER");
+      const bytes=Buffer.concat([Buffer.from(raw.slice(0,split)),Buffer.from(sequence),Buffer.from(raw.slice(split))]);let offset=0;
+      return new Response(new ReadableStream<Uint8Array>({pull(controller){if(offset===bytes.length){controller.close();return}controller.enqueue(bytes.subarray(offset,++offset))}}));
+    });
+    await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_INVALID_RESPONSE/);
+  }
+});
+test("streamed contract reads preserve the exact character limit and initial UTF-8 BOM",async()=>{
+  const client=new NativeContractClient(origin,async(url,init)=>{
+    if(url.endsWith("/contracts/"+target))return new Response(JSON.stringify(artifact));
+    const head=JSON.stringify({jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917",padding:""});
+    const raw=JSON.stringify({jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917",padding:"a".repeat(131072-head.length)});
+    assert.equal(raw.length,131072);
+    return new Response(Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(raw)]));
+  });
+  assert.equal((await client.lookup(target,guard)).address,target);
 });
 test("timed-out contract stream requests cancellation without awaiting cleanup",async()=>{
   let cancelled=false,finishCancel!:()=>void;
