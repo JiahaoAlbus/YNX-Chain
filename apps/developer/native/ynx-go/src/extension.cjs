@@ -22,7 +22,8 @@ function activate(context) {
    }
    const currentFile=method==='run' && request && Object.prototype.hasOwnProperty.call(request,'__ynxExpectedEditorUri');
    const result=await workflow[method](...(currentFile?[{currentFile:true}]:[]));
-   if(result?.cancelled && result.inputUnverified && Number.isInteger(result.observedExitCode))notice('showWarningMessage','Go task exited with code {0}, but input verification was cancelled. Check its task terminal.',result.observedExitCode);
+   if(result?.detached && result.inputUnverified)notice('showWarningMessage','The Go task belongs to the previous project and its result was not verified. Check its original task terminal.');
+   else if(result?.cancelled && result.inputUnverified && Number.isInteger(result.observedExitCode))notice('showWarningMessage','Go task exited with code {0}, but input verification was cancelled. Check its task terminal.',result.observedExitCode);
    else if(result?.unknown)notice('showWarningMessage','Go task ended without a process result. Check its task terminal before running again.');
    else if(Number.isInteger(result?.exitCode) && result.exitCode!==0)notice('showWarningMessage',method==='test'?'Go tests failed with code {0}. See its task terminal output.':method==='build'?'Go build failed with code {0}. See its task terminal output.':'Go program exited with code {0}. See its task terminal output.',result.exitCode);
    return method==='run' && result===undefined ? false : result;

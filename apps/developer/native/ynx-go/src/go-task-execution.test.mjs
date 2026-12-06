@@ -2410,9 +2410,10 @@ test('a dispatched Go program remains attached to its original project after a w
    if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:0});});return execution;}
    execution.terminate=()=>{terminations++;return Promise.resolve();};finish=code=>{for(const fn of listeners)fn({execution,exitCode:code});};started();return execution;
   };
-  const pending=f.workflow.run();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
+  const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)});
+  const pending=commands.get('ynx.go.run')();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(terminations,0);assert.equal(f.workflow.cancel(),false);finish(0);const result=await pending;
-  assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);assert.deepEqual(f.executions,['build','run']);
+  assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);assert.deepEqual(f.executions,['build','run']);assert.equal(notices.length,1);assert.match(notices[0],/previous project.*not verified/i);
  }finally{finish?.(1);await f.close();}
 });
 test('returning to the original Go project permits one verified cancellation of its running program',{timeout:4000},async()=>{
@@ -2527,9 +2528,10 @@ for(const kind of ['build','test'])test(`Go ${kind} keeps its dispatched origina
  const f=await requestFixture();let finish,started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
  try{
   f.hooks.execute=(task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};finish=code=>{for(const listener of listeners)listener({execution,exitCode:code});};started();return execution;};
-  const pending=f.workflow[kind]();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
+  const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)});
+  const pending=commands.get(`ynx.go.${kind}`)();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(terminations,0);assert.equal(f.workflow.status().running,true);assert.equal(f.workflow.cancel(),false);assert.equal(terminations,0);finish(0);
-  const result=await pending;assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.inputUnverified,true);assert.equal(f.workflow.status().running,false);
+  const result=await pending;assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.inputUnverified,true);assert.equal(f.workflow.status().running,false);assert.equal(notices.length,1);assert.match(notices[0],/previous project.*not verified/i);
  }finally{finish?.(1);await f.close();}
 });
 test('the original task-list terminal can still cancel its own detached build', {timeout:4000}, async()=>{

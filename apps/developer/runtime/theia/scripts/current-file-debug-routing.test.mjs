@@ -8,6 +8,13 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('Go task reports an unverified result from the previous project',async()=>{
+ const vm=require('node:vm'),{readFileSync}=require('node:fs'),registry=new CommandRegistry({getContributions:()=>[]}),warnings=[],extension={exports:{}};
+ const detached={detached:true,inputUnverified:true,originalProject:'/old-project',observedExitCode:0},api={window:{showWarningMessage:message=>warnings.push(message),showErrorMessage:()=>{}},commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})}};
+ vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({build:async()=>detached,test:async()=>detached,run:async()=>detached})}:require(name)});extension.exports.activate({subscriptions:[]});
+ for(const id of ['ynx.go.build','ynx.go.test','ynx.go.run']){assert.equal(await registry.executeCommand(id),detached);assert.match(warnings.at(-1),/previous project.*not verified/i);}
+ assert.equal(warnings.length,3);
+});
 test('project toolbar cannot build a replacement Go workspace after command delay',async()=>{
  const vm=require('node:vm'),{readFileSync}=require('node:fs'),{WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]});
  const uri=value=>({scheme:'file',toString:()=>value}),first=uri('file:///project-a'),second=uri('file:///project-b'),workspace={tryGetRoots:()=>[{resource:first}]},api={workspace:{workspaceFolders:[{uri:first}]},window:{showErrorMessage(){}},commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})}},extension={exports:{}};let builds=0;
