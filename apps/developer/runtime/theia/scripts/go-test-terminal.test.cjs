@@ -73,6 +73,22 @@ test('real Theia original task keeps readable output, early lines and original t
  assert.equal(f.markers.length,1);assert.equal(f.markers[0].taskId,info.taskId);assert.equal(f.markers[0].ctx,'fixture');assert.equal(f.markers[0].problems[0].resource.path.fsPath(),path.join(f.root,'sample_test.go'));assert.match(f.markers[0].problems[0].marker.message,/bad result/);
  assert.deepEqual(config.args,['test','-count=1','-v','.']);
 });
+test('real Go test output preserves existing CRLF without adding a second carriage return', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);
+ await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"fmt")\nfunc TestLineEndings(t *testing.T){fmt.Print("YNX_CRLF\\r\\nYNX_LF\\n")}\n`);
+ const info=await f.server.run(f.config(),'line-endings'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.equal(exit.code,0);assert.match(text,/YNX_CRLF\r\nYNX_LF\r\n/);assert.doesNotMatch(text,/YNX_CRLF\r\r\n/);
+});
+test('real Go test output preserves CRLF split across JSON output events', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),raw=[],original=TerminalProcess.prototype.createPseudoTerminal;
+ TerminalProcess.prototype.createPseudoTerminal=function(...args){const result=original.apply(this,args),ring=args[2],enqueue=ring.enq;ring.enq=function(data,...rest){if(typeof data==='string')raw.push(data);return enqueue.call(this,data,...rest);};return result;};
+ t.after(()=>{TerminalProcess.prototype.createPseudoTerminal=original;});
+ await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"fmt";"strings")\nfunc TestSplitCRLF(t *testing.T){fmt.Print(strings.Repeat("Q",1023)+"\\r\\nYNX_END\\n")}\n`);
+ const info=await f.server.run(f.config(),'split-line-endings'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ const outputs=raw.join('').split(/\r?\n/).flatMap(line=>{try{const event=JSON.parse(line);return typeof event.Output==='string'?[event.Output]:[];}catch{return[];}});
+ assert.ok(outputs.some((value,index)=>value.endsWith('\r') && outputs[index+1]?.startsWith('\n')),'the original Go JSON stream must split the CRLF across two output events');
+ assert.equal(exit.code,0);assert.ok(text.includes('Q'.repeat(1023)+'\r\nYNX_END\r\n'));assert.doesNotMatch(text,/Q\r\r\nYNX_END/);
+});
 test('unmatched task retains original arguments and output', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestPass(t *testing.T){t.Log("untouched")}\n`);
  const info=await f.server.run(f.config('other'),'fixture'),task=f.taskRefs.get(info.taskId),exit=await f.wait(info.taskId);assert.equal(exit.code,0);assert.equal(bridge.getSession(task),undefined);

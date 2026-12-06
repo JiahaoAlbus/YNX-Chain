@@ -20,7 +20,12 @@ function installTerminal(prototype) {
   prototype.createPseudoTerminal=function(command,options,ring){
     const session=options?.[marker];if(!session)return original.call(this,command,options,ring);
     if(!ring || typeof ring.enq!=='function')throw Error('Go test output buffer is unavailable.');
-    const enqueue=ring.enq,decoder=createGoTestJsonStream();let raw=false;
+    const enqueue=ring.enq,decoder=createGoTestJsonStream();let raw=false, outputEndsInCR=false;
+    const terminalText=text=>{
+      const result=session.lineEnding==='\r\n' ? text.replace(/\n/g,(_match,index)=> (index ? text[index-1]==='\r' : outputEndsInCR) ? '\n' : '\r\n') : text;
+      if(text.length)outputEndsInCR=text.endsWith('\r');
+      return result;
+    };
     const reportIncomplete=()=>{if(session.degraded&&!session.warned){session.warned=true;enqueue.call(ring,'\r\n[YNX] Go test diagnostics incomplete. Check the original task terminal output.\r\n');}};
     ring.enq=function(data,...rest){
       if(typeof data==='string' && /^\x1b\]133;[^\x07]*\x07$/.test(data))return enqueue.call(this,data,...rest);
@@ -31,7 +36,7 @@ function installTerminal(prototype) {
       let part;try{part=decoder.write(data);}catch{raw=true;session.degraded=true;const result=enqueue.call(this,data,...rest);reportIncomplete();return result;}
       session.degraded ||= part.degraded;
       if(session.diagnostics.length+part.diagnostics.length<=1024){session.diagnostics.push(...part.diagnostics);session.pending.push(...part.diagnostics);try{session.flush?.();}catch{session.degraded=true;}}else session.degraded=true;
-      if(part.output)enqueue.call(this,session.lineEnding==='\r\n'?part.output.replace(/\n/g,'\r\n'):part.output,...rest);
+      if(part.output)enqueue.call(this,terminalText(part.output),...rest);
       reportIncomplete();
     };
     const spawned=original.call(this,command,options,ring);
