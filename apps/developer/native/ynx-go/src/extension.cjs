@@ -10,8 +10,12 @@ function activate(context) {
   try {Promise.resolve(vscode.window[method](t(message,...args))).catch(()=>undefined);}
   catch { /* A disposed notification cannot replace the task result. */ }
  };
- for(const [id,method] of [['ynx.go.configure','configure'],['ynx.go.build','build'],['ynx.go.run','run'],['ynx.go.test','test'],['ynx.go.cancel','cancel']])context.subscriptions.push(vscode.commands.registerCommand(id,async()=>{
+ for(const [id,method] of [['ynx.go.configure','configure'],['ynx.go.build','build'],['ynx.go.run','run'],['ynx.go.test','test'],['ynx.go.cancel','cancel']])context.subscriptions.push(vscode.commands.registerCommand(id,async(request)=>{
   try {
+   if(method==='run' && request && Object.prototype.hasOwnProperty.call(request,'__ynxExpectedEditorUri')){
+    const expected=request.__ynxExpectedEditorUri,uri=vscode.window.activeTextEditor?.document?.uri;
+    if(typeof expected!=='string' || !expected.startsWith('file:') || uri?.scheme!=='file' || uri.toString()!==expected)throw Error(t('The original Go editor changed. Select the file and run again.'));
+   }
    const result=await workflow[method]();
    if(result?.cancelled && result.inputUnverified && Number.isInteger(result.observedExitCode))notice('showWarningMessage','Go task exited with code {0}, but input verification was cancelled. Check its task terminal.',result.observedExitCode);
    else if(result?.unknown)notice('showWarningMessage','Go task ended without a process result. Check its task terminal before running again.');

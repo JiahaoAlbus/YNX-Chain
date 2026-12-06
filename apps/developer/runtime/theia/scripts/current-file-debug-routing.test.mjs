@@ -8,6 +8,22 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('Go current-file run does not start after the editor changes during command dispatch',async()=>{
+ const vm=require('node:vm'),{readFileSync}=require('node:fs'),{WaitUntilEvent}=require('@theia/core/lib/common/event');
+ const registry=new CommandRegistry({getContributions:()=>[]}),first={scheme:'file',toString:()=> 'file:///project/first.go'},second={scheme:'file',toString:()=> 'file:///project/second.go'};
+ const editors={currentEditor:{editor:{uri:first,document:{languageId:'go'}}}},window={activeTextEditor:{document:{uri:first}},showErrorMessage:()=>{}};let launches=0;
+ const api={window,commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})}},extension={exports:{}};
+ const content=readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8');
+ vm.runInNewContext(content,{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({run:async()=>{launches++;return true;}})}:require(name)});
+ extension.exports.activate({subscriptions:[]});new DebugSelectionContribution(registry,editors,{}).registerCommands(registry);
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ const listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.go.run'){event.waitUntil(gate);entered();}});
+ try{
+  const pending=registry.executeCommand('ynx.workbench.runEditorFile');await waiting;editors.currentEditor.editor.uri=second;window.activeTextEditor.document.uri=second;release();assert.equal(await pending,false);assert.equal(launches,0);
+  listener.dispose();assert.equal(await registry.executeCommand('ynx.workbench.runEditorFile'),true);assert.equal(await registry.executeCommand('ynx.go.run'),true);assert.equal(launches,2);
+ }finally{listener.dispose();release();}
+});
 test('selected debug configuration preserves and reports its original launch failure',async()=>{
  const {readFileSync}=require('node:fs'),vm=require('node:vm'),source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),start=source.indexOf('    runConfiguration(configurationOptions) {'),end=source.indexOf('\n    /**',start),pickStart=source.indexOf('    async getPicks(filter, token) {'),pickEnd=source.indexOf('\n    /**',pickStart),methods=source.slice(pickStart,pickEnd)+source.slice(start,end);
  const prototype=vm.runInNewContext(`(class { ${methods} }).prototype`,{debug_commands_1:{DebugCommands:{START:{id:'workbench.action.debug.start'}}},quick_input_service_1:{filterItems:items=>items}}),failure=Error('original start failed'),calls=[],messages=[];
@@ -129,7 +145,7 @@ test('native C++ run reports an unsuccessful runner outcome',async()=>{
 });
 for(const result of [{cancelled:true},{unknown:true}])test(`native Go run does not accept ${Object.keys(result)[0]} as a confirmed start`,async()=>{
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands'),registry=new CommandRegistry({getContributions:()=>[]});
- registry.registerCommand({id:'ynx.go.run'},{execute:async()=>result});const uri={scheme:'file'},document={languageId:'go'};
+ registry.registerCommand({id:'ynx.go.run'},{execute:async()=>result});const uri={scheme:'file',toString:()=> 'file:///project/main.go'},document={languageId:'go'};
  new DebugSelectionContribution(registry,{currentEditor:{editor:{uri,document}}},{}).registerCommands(registry);
  const target={chrome:{webview:{}}},native=new NativeWorkbenchCommands(registry,target,'en',{getContext:async()=>({mode:'local',platform:'win32'})});await native.onStart();
  try{assert.equal((await target.__ynxWindowsWorkbenchCommand('workbench.action.debug.run','fbcf6585-a642-40b7-bc06-57d8f7aff876')).accepted,false);}finally{native.onStop();}

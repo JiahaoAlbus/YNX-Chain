@@ -52,7 +52,7 @@ class DebugSelectionContribution {
       // VS Code Uri, which the pinned Python extensions use as their target.
       return this.commands.executeCommand(command, codeUri);
     }
-    if (/^ynx\.(?:js|ts|cpp)\.(?:run|debug)Active$/.test(command)) {
+    if (/^ynx\.(?:js|ts|cpp)\.(?:run|debug)Active$/.test(command) || command === 'ynx.go.run') {
       const uri = this.editors?.currentEditor?.editor?.uri;
       const value = uri?.toString?.();
       if (uri?.scheme !== 'file' || typeof value !== 'string' || !value.startsWith('file:')) throw Error('The active file identity is unavailable.');
