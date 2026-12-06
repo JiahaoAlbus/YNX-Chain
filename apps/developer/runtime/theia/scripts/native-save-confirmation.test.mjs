@@ -44,8 +44,9 @@ async function prelaunchFixture(widget,t) {
  t.after(()=>{if(child && child.exitCode===null && child.signalCode===null)child.kill();});
  const taskService={startUserAction:()=>1,runWorkspaceTask:async()=>{child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.once("data",()=>process.exit(0))'],{stdio:['pipe','ignore','pipe']});started();return{taskId:1};},getExitCode:()=>new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);}),isBackgroundTaskEnded:()=>new Promise(()=>{})};
  Object.assign(manager,{shell:{get widgets(){return[...widgets];},canSaveAll:()=>false,onDidAddWidget(fn){added.add(fn);return{dispose(){added.delete(fn);}};}},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
- const releaseFiles=adapter.bindDebugFileChanges?.(manager,{onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};}});t.after(()=>releaseFiles?.());
- return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},filesChanged(event){for(const fn of [...fileListeners])fn(event);},retireFiles:()=>releaseFiles?.(),fileListeners:()=>fileListeners.size,addedListeners:()=>added.size,notices,launches:()=>launches};
+ require('reflect-metadata');const {FileSystemWatcherErrorHandler}=require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler'),watcherErrorHandler=new FileSystemWatcherErrorHandler();watcherErrorHandler.messageService={warn:async()=>{}};watcherErrorHandler.isElectron=()=>false;
+ const releaseFiles=adapter.bindDebugFileChanges?.(manager,{watcherErrorHandler,onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};}});t.after(()=>releaseFiles?.());
+ return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},filesChanged(event){for(const fn of [...fileListeners])fn(event);},watcherError:()=>watcherErrorHandler.handleError(),retireFiles:()=>releaseFiles?.(),fileListeners:()=>fileListeners.size,addedListeners:()=>added.size,notices,launches:()=>launches};
 }
 test('a new unsaved edit during the original prelaunch process stops debug startup',{timeout:5000},async t=>{
  const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
@@ -79,22 +80,38 @@ test('an external change to an open source during prelaunch stops debug startup'
 });
 for(const sourceChanged of [true,false])test(`the native Theia watcher ${sourceChanged?'blocks a source change':'allows an unrelated output change'} during prelaunch`,{timeout:10000},async t=>{
  require('reflect-metadata');const {FileUri}=require('@theia/core/lib/common/file-uri'),{FileChangesEvent}=require('@theia/filesystem/lib/common/files'),{ParcelFileSystemWatcherService}=require('@theia/filesystem/lib/node/parcel-watcher/parcel-filesystem-service'),{DiskFileSystemProvider}=require('@theia/filesystem/lib/node/disk-file-system-provider');
- const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-watch-'))),file=join(root,'existing.py'),output=join(root,'output.bin');await writeFile(file,'before\n');await writeFile(output,'before\n');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-debug-watch-'))),file=join(root,'existing.py'),output=join(root,'output.bin'),marker=join(root,'watcher-ready');await writeFile(file,'before\n');await writeFile(output,'before\n');await writeFile(marker,'before\n');
  const service=new ParcelFileSystemWatcherService({verbose:false}),provider=new DiskFileSystemProvider();provider.watcher={setClient:client=>service.setClient(client),dispose(){service.setClient(undefined);}};provider.init();let watcher,subscription,timer;
  t.after(async()=>{clearTimeout(timer);subscription?.dispose();if(watcher)await watcher._dispose();provider.dispose();await rm(root,{recursive:true,force:true});});
- const uri=FileUri.create(file),changedUri=FileUri.create(sourceChanged?file:output),f=await prelaunchFixture({dirty:false,editor:{uri}},t);let resolveEvent;
- const received=new Promise(resolve=>resolveEvent=resolve);subscription=provider.onDidChangeFile(changes=>{const event=new FileChangesEvent(changes);f.filesChanged(event);if(event.contains(changedUri))resolveEvent();});
+ const uri=FileUri.create(file),changedUri=FileUri.create(sourceChanged?file:output),markerUri=FileUri.create(marker),f=await prelaunchFixture({dirty:false,editor:{uri}},t),observed=[];let resolveEvent,resolveReady,armed=false;
+ const received=new Promise(resolve=>resolveEvent=resolve),ready=new Promise(resolve=>resolveReady=resolve);subscription=provider.onDidChangeFile(changes=>{observed.push(...changes.map(c=>({type:c.type,uri:c.resource.toString()})));const event=new FileChangesEvent(changes);f.filesChanged(event);if(event.contains(markerUri))resolveReady();if(armed&&event.contains(changedUri))resolveEvent();});
  await service.watchFileChanges(0,FileUri.create(root).toString(),{ignored:[]});watcher=[...service.watchers.values()][0];assert.equal(await watcher.whenStarted,true);
+ await writeFile(marker,'watcher-ready\n');await Promise.race([ready,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Watcher readiness event did not arrive.')),5000);})]);clearTimeout(timer);observed.length=0;
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ armed=true;
  const writer=spawn(process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],"after\\n")',sourceChanged?file:output],{stdio:'ignore'});
  const writerCode=await new Promise((resolve,reject)=>{writer.once('error',reject);writer.once('exit',resolve);});assert.equal(writerCode,0);
  await Promise.race([received,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Original file change event did not arrive.')),5000);})]);clearTimeout(timer);
- f.finish();assert.equal(await pending,sourceChanged?undefined:'started');assert.equal(f.launches(),sourceChanged?0:1);assert.equal(f.notices.length,sourceChanged?1:0);
+ f.finish();assert.equal(await pending,sourceChanged?undefined:'started',JSON.stringify(observed));assert.equal(f.launches(),sourceChanged?0:1);assert.equal(f.notices.length,sourceChanged?1:0);
 });
 test('an unrelated build output event does not block debug',{timeout:5000},async t=>{
  const URI=require('@theia/core/lib/common/uri').default,{FileChangesEvent}=require('@theia/filesystem/lib/common/files'),uri=new URI('file:///project/main.py'),widget={dirty:false,editor:{uri}},f=await prelaunchFixture(widget,t);
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
  f.filesChanged(new FileChangesEvent([{resource:new URI('file:///project/build/output'),type:0}]));f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);assert.equal(f.fileListeners(),0);
+});
+test('a real Theia watcher error during prelaunch prevents debug startup',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;await f.watcherError();f.finish();
+ await assert.rejects(pending,/file watcher.*error/i);assert.equal(f.launches(),0);assert.equal(f.fileListeners(),0);
+});
+test('a previously reported watcher error prevents a new prelaunch dispatch',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
+ await f.watcherError();const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}}),dispatched=await Promise.race([f.taskStarted.then(()=>true),pending.then(()=>false,()=>false)]);if(dispatched)f.finish();
+ await assert.rejects(pending,/file watcher.*error/i);assert.equal(f.launches(),0);
+});
+test('a watcher error does not block a prelaunch task when no source editor is observed',{timeout:5000},async t=>{
+ const f=await prelaunchFixture({dirty:false},t);await f.watcherError();const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
+ await f.taskStarted;f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);
 });
 test('an external change to a previously opened and closed source remains attributed to the task',{timeout:5000},async t=>{
  const URI=require('@theia/core/lib/common/uri').default,{FileChangesEvent}=require('@theia/filesystem/lib/common/files'),uri=new URI('file:///project/other.py'),other={dirty:false,editor:{uri}},f=await prelaunchFixture({dirty:false},t);

@@ -10,7 +10,7 @@ const debugFileBindings = new WeakMap();
 function bindDebugFileChanges(manager, fileService) {
   if (!manager || typeof fileService?.onDidFilesChange !== 'function') throw Error('File change observation is unavailable.');
   const previous = debugFileBindings.get(manager); if (previous) previous.active = false;
-  const binding = { fileService, active: true }; debugFileBindings.set(manager, binding);
+  const binding = { fileService, watcherErrorHandler: fileService.watcherErrorHandler, active: true }; debugFileBindings.set(manager, binding);
   return () => { binding.active = false; if (debugFileBindings.get(manager) === binding) debugFileBindings.delete(manager); };
 }
 function installDebugTaskGuard(prototype, isDirty, getSaveable) {
@@ -56,9 +56,15 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
       });
       if (typeof fileObserver?.dispose !== 'function') throw Error('File change observation is unavailable.');
       observers.unshift(fileObserver);
+      const assertWatcher = () => {
+        if (resources.size && (!binding.watcherErrorHandler || binding.fileService.watcherErrorHandler !== binding.watcherErrorHandler || binding.watcherErrorHandler.watchHandlesExhausted !== false))
+          throw Error('The original file watcher is unavailable or reported an error.');
+      };
+      assertWatcher();
       result = await original.apply(this, args);
       if (result === true) {
         if (!binding.active) throw Error('File change observation is unavailable.');
+        assertWatcher();
         if (observationFailed) throw Error('Editor change observation is unavailable.', { cause: observationFailure });
         const after = this.shell?.widgets;
         if (!Array.isArray(after)) throw Error('Editor save state is unavailable.');
