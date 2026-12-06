@@ -4,6 +4,32 @@ const pickers = new WeakMap();
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
 function notifyChanged(reason = 'changed') { try { Promise.resolve(notify(reason)).catch(() => {}); } catch {} }
+function dispatchProfile(profile, name, tests, controller) {
+  let reported = false;
+  const failed = error => {
+    if (reported) return; reported = true;
+    console.error('Original test run request is unconfirmed:', error); notifyChanged('run-unknown');
+  };
+  const observe = value => {
+    if (value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function') Promise.resolve(value).catch(failed);
+    return value;
+  };
+  try {
+    let receiver = profile;
+    // The retained Theia profile discards the RPC promise. Observe that same
+    // request without sending another one or treating its reply as a run.
+    if (typeof controller?.id === 'string' && profile?.controllerId === controller.id && profile.id !== undefined && profile.proxy && typeof profile.proxy.$onRunControllerTests === 'function') {
+      const proxy = profile.proxy;
+      receiver = Object.create(profile);
+      receiver.proxy = new Proxy(proxy, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === '$onRunControllerTests') return (...args) => observe(Reflect.apply(value, target, args));
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+    }
+    observe(profile.run.call(receiver, name, tests, [], true));
+  } catch (error) { failed(error); }
+}
 function queuePicker(service, open) {
   const previous = pickers.get(service);
   let request;
@@ -65,7 +91,7 @@ function installOn(prototype, title) {
       if (retired || !this.getControllers().includes(controller) || !controller.testRunProfiles.includes(profile) || profile.kind !== profileKind || !currentItems(controller, items)) {
         notifyChanged(); return;
       }
-      profile.run(`Test run #${this.testRunCounter++}`, items, [], true);
+      dispatchProfile(profile, `Test run #${this.testRunCounter++}`, items, controller);
     } finally { observer?.dispose(); }
   };
   prototype.runTestsWithProfile = function (items) {
@@ -92,7 +118,7 @@ function installOn(prototype, title) {
         if (retired || !this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile) || !currentItems(controller, tests)) {
           notifyChanged(); return;
         }
-        profile.run(`Test run #${this.testRunCounter++}`, tests, [], true);
+        dispatchProfile(profile, `Test run #${this.testRunCounter++}`, tests, controller);
       }, error => { console.error('Test profile picker failed:', error); notifyChanged('picker'); }).finally(() => observer?.dispose());
     }
   };

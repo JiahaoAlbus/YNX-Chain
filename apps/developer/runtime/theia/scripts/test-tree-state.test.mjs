@@ -204,6 +204,39 @@ test('a failed picker reports the failure and releases the next controller', asy
   } finally { selection.setNotification(); }
 });
 
+test('a rejected original Theia test-run request is reported as unconfirmed without replay', async () => {
+  const source = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'), 'utf8');
+  const start = source.indexOf('class TestRunProfileImpl {'), end = source.indexOf('class TestRunImpl {', start);
+  const context = { itemToPath: item => item.path }; vm.runInNewContext(source.slice(start, end) + '\nthis.Profile = TestRunProfileImpl;', context);
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  let calls = 0; const proxy = { $onDidChangeDefault() {}, $onRunControllerTests() { calls++; return Promise.reject(Error('connection lost')); } };
+  const profile = new context.Profile(proxy, 'python', 7, 1, 'Run', true), controller = { id: 'python', tests: [], testRunProfiles: [profile] }, item = { controller, path: ['test'], tests: [] }; controller.tests.push(item);
+  const service = new Service(), notices = []; service.controllers.push(controller); selection.setNotification(reason => notices.push(reason));
+  try {
+    await service.runTestForController(controller, 1, [item]); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1); assert.deepEqual(notices, ['run-unknown']);
+  } finally { selection.setNotification(); }
+});
+
+test('observing the original Theia request retains its target and successful dispatch', async () => {
+  const source = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'), 'utf8');
+  const start = source.indexOf('class TestRunProfileImpl {'), end = source.indexOf('class TestRunImpl {', start);
+  const context = { itemToPath: item => item.path }; vm.runInNewContext(source.slice(start, end) + '\nthis.Profile = TestRunProfileImpl;', context);
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  selection.installOn(Service.prototype, () => 'Pick profile');
+  const requests = [], notices = [], proxy = { $onDidChangeDefault() {}, $onRunControllerTests(value) { assert.equal(this, proxy); requests.push(value); return Promise.resolve(); } };
+  const profile = new context.Profile(proxy, 'python', 7, 1, 'Run', true), controller = { id: 'python', tests: [], testRunProfiles: [profile] }, item = { controller, path: ['suite', 'test'], tests: [] }; controller.tests.push(item);
+  const service = new Service(); service.controllers.push(controller); selection.setNotification(reason => notices.push(reason));
+  try {
+    await service.runTestForController(controller, 1, [item]); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1); assert.equal(requests[0][0].controllerId, 'python'); assert.equal(requests[0][0].profileId, 7);
+    assert.deepEqual(Array.from(requests[0][0].includedTests[0]), ['suite', 'test']); assert.equal(profile.proxy, proxy); assert.deepEqual(notices, []);
+  } finally { selection.setNotification(); }
+});
+
 test('actual service and tree methods connect discovery, selected run and result updates', async () => {
   const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
   const serviceStart = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');
