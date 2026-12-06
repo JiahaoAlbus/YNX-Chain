@@ -304,7 +304,16 @@ function installDebugSaveAll(prototype, isDirty, getSaveable) {
       };
       if (key === 'startConfiguration') return (...values) => {
         if (armed && !observation.permitted()) return Promise.resolve(undefined);
-        return target.startConfiguration(...values);
+        if (!armed) return target.startConfiguration(...values);
+        // A child can await its own configuration or confirmation after the
+        // shared build. Keep the compound's original input observation active
+        // up to that child's dispatch, including children that skip saving.
+        const child = new Proxy(target, { get(owner, childKey) {
+          if (childKey === 'runTask') return async (...taskArgs) => { if (!observation.permitted()) return false; const result = await owner.runTask(...taskArgs); if (!result) return result; return observation.permitted() ? result : false; };
+          if (childKey === 'debug') return { createDebugSession: (...sessionArgs) => { if (!observation.permitted()) throw Error('Editor changes appeared after the compound pre-launch task.'); return owner.debug.createDebugSession(...sessionArgs); } };
+          const value = Reflect.get(owner, childKey, owner); return typeof value === 'function' ? value.bind(owner) : value;
+        } });
+        return target.startConfiguration.call(child, ...values);
       };
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
