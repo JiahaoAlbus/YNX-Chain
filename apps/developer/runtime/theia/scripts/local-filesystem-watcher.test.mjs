@@ -65,6 +65,31 @@ test('watcher binding leaves hosted mode and other OS backends untouched', () =>
   }
 });
 
+test('actual FileService reports local watch setup failure before debug prelaunch', { timeout: 10000 }, async t => {
+  const { installFileWatchGuard, installDebugTaskGuard, bindDebugFileChanges } = require('../../ynx-workbench/lib/native-save-confirmation');
+  const { FileSystemWatcherErrorHandler } = require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler');
+  const expected = Error('controlled watch setup failure'); let report;
+  const logged = new Promise(resolve => { report = resolve; });
+  const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = { error: report };
+  const handler = new FileSystemWatcherErrorHandler(); handler.messageService = { warn: async () => undefined };
+  files.watcherErrorHandler = handler;
+  const disk = new DiskFileSystemProvider(); disk.watch = () => { throw expected; };
+  const registration = files.registerProvider('file', disk);
+  t.after(() => { registration.dispose(); disk.dispose(); });
+  installFileWatchGuard(FileService.prototype);
+  const resource = new URI('file:///isolated-existing-source.py');
+  const watch = files.watch(resource); t.after(() => watch.dispose()); let timer;
+  try { assert.equal(await Promise.race([logged, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('No watcher failure logged')), 3000); })]), expected); }
+  finally { clearTimeout(timer); }
+  assert.equal(handler.watchHandlesExhausted, true);
+  class Manager { async runTask() { assert.fail('Unwatched source must not launch its prelaunch task'); } }
+  installDebugTaskGuard(Manager.prototype, () => false, () => undefined);
+  const manager = new Manager(); manager.shell = { widgets: [{ editor: { uri: resource } }], onDidAddWidget: () => ({ dispose() {} }) };
+  const release = bindDebugFileChanges(manager, files);
+  try { await assert.rejects(manager.runTask(undefined, undefined, true), /file watcher is unavailable or reported an error/); }
+  finally { release(); }
+});
+
 async function exercise(root) {
   const container = new Container();
   container.bind(ILogger).toConstantValue(logger);
