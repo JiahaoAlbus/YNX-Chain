@@ -55,6 +55,14 @@ test('rejected actual profile ends live run and preserves completed results', as
   assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 0);
   f.controller.dispose();
 });
+test('falsy rejected values still mark unfinished tests as errors', async () => {
+  for (const value of [undefined, null, false, 0, '']) {
+    const f = fixture(); let run;
+    f.run(async request => { run = stateRun(f, request); throw value; }); await tick();
+    assert.equal(run.ended, true); assert.deepEqual(f.states().map(state => state.state), [6, 3, 4, 5, 6]);
+    assert.equal(f.states()[0].messages[0].message.value, String(value)); f.controller.dispose();
+  }
+});
 test('a provider failing before creating a run informs the user without inventing a result', async () => {
   const f = fixture(); let calls = 0;
   f.run(async () => { calls++; throw Error('provider startup failed'); }); await tick();

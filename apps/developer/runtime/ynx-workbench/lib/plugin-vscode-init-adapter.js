@@ -605,9 +605,9 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
       this.onDidEndEmitter.fire();
     };
     const entry = requestEntries.get(request);
-    const finish = (error) => {
+    const finish = (error, failed = false) => {
       if (run.ended) return;
-      if (error) {
+      if (failed) {
         const message = { message: error instanceof Error ? error.message : String(error) };
         run.appendOutput(`Test execution error: ${message.message}\r\n`);
         // State values are the retained framework's Queued/Running. Never
@@ -616,7 +616,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
       }
       run.end();
     };
-    runLifecycles.set(run, { fail(error) { if (entry) entry.finish(error); else { finish(error); run.cancel(); } }, cancel() { if (entry) entry.finish(); else { finish(); run.cancel(); } } });
+    runLifecycles.set(run, { fail(error) { if (entry) entry.finish(error, true); else { finish(error, true); run.cancel(); } }, cancel() { if (entry) entry.finish(); else { finish(); run.cancel(); } } });
     if (entry) {
       entry.hadRun = true;
       entry.runs.add(run);
@@ -631,7 +631,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
       entry.finishRun.set(run, finish);
       if (entry.finished) {
         run.cancel();
-        finish(entry.error);
+        finish(entry.error, entry.failed);
       }
     } else if (disposed) {
       run.cancel(); finish();
@@ -646,16 +646,16 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     const handler = profile.runHandler;
     const wrapped = (request) => {
       const source = new Source();
-      const entry = { source, runs: new Set(), finishRun: new WeakMap(), settled: false, finished: disposed, error: undefined,
-        finish(error) {
+      const entry = { source, runs: new Set(), finishRun: new WeakMap(), settled: false, finished: disposed, failed: false, error: undefined,
+        finish(error, failed = false) {
           if (entry.finished) return;
-          entry.finished = true; entry.error = error;
+          entry.finished = true; entry.error = error; entry.failed = failed;
           // Seal results before notifying cancellation listeners, which may
           // synchronously end runs or create another run.
           cancellationDepth++;
           try {
             const live = [...entry.runs];
-            for (const run of live) entry.finishRun.get(run)(error);
+            for (const run of live) entry.finishRun.get(run)(error, failed);
             source.cancel();
             for (const run of live) run.cancel();
           } finally {
@@ -678,12 +678,12 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
           if (!entry.finished && !entry.hadRun) {
             try { Promise.resolve(reportBeforeRunFailure(error)).catch(() => {}); } catch {}
           }
-          entry.finish(error); settled();
+          entry.finish(error, true); settled();
         });
         else settled();
         return result;
       } catch (error) {
-        entry.finish(error);
+        entry.finish(error, true);
         entry.settled = true;
         if (!entry.runs.size) entry.release();
         throw error;
