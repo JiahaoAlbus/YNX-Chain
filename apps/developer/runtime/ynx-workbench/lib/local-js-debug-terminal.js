@@ -1,5 +1,6 @@
 'use strict';
 const URI = require('@theia/core/lib/common/uri').default;
+const { nls } = require('@theia/core/lib/common/nls');
 const { readProjectContext } = require('./bounded-project-context');
 const { beginInputTracking, cancelTrackedInput, confirmTrackedInput, endInputTracking, closeOwnedTerminal, hasOwnedTerminalClose, hasUncertainTerminalStart } = require('./task-terminal-attachment');
 // Theia finalizes output when both the process and its output channel close,
@@ -24,7 +25,30 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 // changes only the response for a current supervised local Node launch.
 // Correlation metadata is not an extension security boundary or a grant.
 class LocalJsDebugTerminalContribution {
-  constructor(context, sessions) { this.context = context; this.sessions = sessions; this.records = new Map(); this.closedTerminals = new WeakMap(); this.terminalBindings = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.startTimeoutMs = 10000; this.openTimeoutMs = 10000; }
+  constructor(context, sessions, terminals, messages) { this.context = context; this.sessions = sessions; this.terminals = terminals; this.messages = messages; this.unconfirmedTerminals = new WeakSet(); this.records = new Map(); this.closedTerminals = new WeakMap(); this.terminalBindings = new WeakMap(); this.stopped = false; this.contextTimeoutMs = 1000; this.inputTimeoutMs = 10000; this.cleanupTimeoutMs = 10000; this.pidTimeoutMs = 10000; this.creationTimeoutMs = 10000; this.startTimeoutMs = 10000; this.openTimeoutMs = 10000; }
+  markUnconfirmed(record, terminal) {
+    if (!terminal || (typeof terminal !== 'object' && typeof terminal !== 'function')) return;
+    (record.unconfirmedTerminals ||= new Set()).add(terminal); this.unconfirmedTerminals.add(terminal);
+  }
+  registerCommands(commands) {
+    const chinese = String(nls.locale || '').toLowerCase().startsWith('zh');
+    commands.registerCommand({ id: 'ynx.debug.inspectUnconfirmedJsTerminals', label: chinese ? 'YNX：检查未确认的 JavaScript 终端' : 'YNX: Inspect unconfirmed JavaScript terminals' }, { execute: () => this.inspectUnconfirmedTerminals() });
+  }
+  async inspectUnconfirmedTerminals() {
+    const all = this.terminals?.all;
+    if (!Array.isArray(all)) throw Error('The original terminal list is unavailable.');
+    const matches = all.filter(terminal => terminal && !terminal.isDisposed && this.unconfirmedTerminals.has(terminal));
+    const names = matches.slice(0, 10).map(terminal => {
+      const value = typeof terminal.id === 'string' ? terminal.id.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : '';
+      const title = typeof terminal.title?.label === 'string' ? terminal.title.label.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : '';
+      return title ? `${title} (${value || 'identity unavailable'})` : value || '(terminal identity unavailable)';
+    });
+    const chinese = String(nls.locale || '').toLowerCase().startsWith('zh');
+    const extra = matches.length > names.length ? ` (+${matches.length - names.length})` : '';
+    const detail = matches.length ? (chinese ? `未确认的 JavaScript 终端：${names.join('、')}${extra}。请在重试前检查原终端。` : `Unconfirmed JavaScript terminals: ${names.join(', ')}${extra}. Inspect the original terminal before retrying.`) : (chinese ? '当前工作台中没有可查询的未确认 JavaScript 终端部件。这不代表之前的操作已经完成。' : 'No unconfirmed JavaScript terminal widgets are currently available in this workbench. This does not confirm any earlier operation completed.');
+    if (!this.messages?.info) throw Error('The terminal status display is unavailable.');
+    await this.messages.info(detail);
+  }
   initialize() {
     if (this.creation || this.stopped) return;
     const creation = this.sessions.onDidCreateDebugSession(session => this.install(session));
@@ -80,7 +104,7 @@ class LocalJsDebugTerminalContribution {
         const { title, cwd, args, env } = request.arguments;
         let creationTimer, abandoned = false;
         const creation = Promise.resolve().then(() => this.terminalServer.newTerminal({ title, cwd, env, kind: 'debug', useServerTitle: false }));
-        void creation.then(terminal => { if (abandoned) (record.unconfirmedTerminals ||= new Set()).add(terminal); }, () => {});
+        void creation.then(terminal => { if (abandoned) owner.markUnconfirmed(record, terminal); }, () => {});
         let terminal;
         try { terminal = await Promise.race([creation, new Promise((_, reject) => {
           creationTimer = setTimeout(() => reject(Error('Original JavaScript terminal creation timed out; its outcome is unconfirmed.')), owner.creationTimeoutMs);
@@ -133,13 +157,13 @@ class LocalJsDebugTerminalContribution {
         } catch (error) {
           // A timed-out start may still create a shell. Its original widget
           // and result must remain available; neither close nor retry it.
-          if (startUnknown) { record.inputFailed = true; (record.unconfirmedTerminals ||= new Set()).add(terminal); throw error; }
+          if (startUnknown) { record.inputFailed = true; owner.markUnconfirmed(record, terminal); throw error; }
           const uncertainStart = hasUncertainTerminalStart(terminal);
           if (inputDispatched || uncertainStart) record.inputFailed = true;
           // An ID observed after an uncertain start is not proof that this
           // widget still owns that process. Keep the original for recovery.
           if (uncertainStart) {
-            (record.unconfirmedTerminals ||= new Set()).add(terminal);
+            owner.markUnconfirmed(record, terminal);
             // An attachment may already have dispatched its own close. Reuse
             // only that recorded outcome; never initiate a new close by ID.
             if (Number.isSafeInteger(terminal.terminalId) && terminal.terminalId >= 0 && hasOwnedTerminalClose(terminal, terminal.terminalId)) {

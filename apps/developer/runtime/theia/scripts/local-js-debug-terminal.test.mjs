@@ -272,6 +272,41 @@ test('a falsy lost shell creation reply retains the original JavaScript terminal
  assert.equal(contribution.records.get(value).unconfirmedTerminals.has(terminal),true);
  await assert.rejects(value.runInTerminal(request),/unresolved/);assert.equal(creates,1);assert.equal(closes,0);contribution.onStop();
 });
+test('the read-only terminal inspection survives the original debug session ending',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let creates=0,closes=0,terminal;
+ const lost=Error('original shell creation reply lost'),messages=[],handlers=new Map();
+ class Widget{}Widget.prototype.start=async function(){return this.shellTerminalServer.create();};installOn(Widget.prototype);
+ value.terminalServer={async newTerminal(){terminal=new Widget();terminal.id='owned-js-terminal';terminal.options={};terminal.terminalId=-1;terminal.shellTerminalServer={async create(){creates++;throw lost;},async close(){closes++;}};return terminal;},async open(){assert.fail('inspection must not open the terminal');}};
+ contribution.terminals={get all(){return terminal?[terminal]:[];}};contribution.messages={async info(text){messages.push(text);}};
+ contribution.registerCommands({registerCommand(command,handler){handlers.set(command.id,handler);}});
+ manager.onDidCreateDebugSessionEmitter.fire(value);await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error===lost);
+ manager.onDidDestroyDebugSessionEmitter.fire(value);assert.equal(contribution.records.size,0);
+ await handlers.get('ynx.debug.inspectUnconfirmedJsTerminals').execute();assert.match(messages[0],/owned-js-terminal/);assert.equal(creates,1);assert.equal(closes,0);
+ terminal.isDisposed=true;await handlers.get('ynx.debug.inspectUnconfirmedJsTerminals').execute();assert.match(messages[1],/does not confirm/i);assert.equal(creates,1);assert.equal(closes,0);contribution.onStop();
+});
+test('a widget arriving after a lost creation reply is inspectable without starting it',async()=>{
+ const {manager,contribution}=fixture(),value=session(),messages=[],handlers=new Map();let reply,starts=0,closes=0,terminal;
+ contribution.creationTimeoutMs=10;contribution.terminals={get all(){return terminal?[terminal]:[];}};contribution.messages={async info(text){messages.push(text);}};
+ contribution.registerCommands({registerCommand(command,handler){handlers.set(command.id,handler);}});
+ value.terminalServer={newTerminal(){return new Promise(resolve=>reply=resolve);},open(){assert.fail('inspection must not open the terminal');}};
+ manager.onDidCreateDebugSessionEmitter.fire(value);await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),/creation.*timed out/i);
+ manager.onDidDestroyDebugSessionEmitter.fire(value);terminal={id:'late-js-terminal',async start(){starts++;},dispose(){closes++;}};reply(terminal);await new Promise(resolve=>setImmediate(resolve));
+ await handlers.get('ynx.debug.inspectUnconfirmedJsTerminals').execute();assert.match(messages[0],/late-js-terminal/);assert.equal(starts,0);assert.equal(closes,0);contribution.onStop();
+});
+test('actual Theia widget manager retains the inspectable original after session destruction',async()=>{
+ const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{WidgetManager}=r('@theia/core/lib/browser/widget-manager'),{Widget}=r('@theia/core/lib/browser/widgets');
+ const {TerminalFrontendContribution}=r('@theia/terminal/lib/browser/terminal-frontend-contribution'),{TERMINAL_WIDGET_FACTORY_ID}=r('@theia/terminal/lib/browser/terminal-widget-impl');
+ const {manager,contribution}=fixture(),value=session(),widgets=new WidgetManager(),service=Object.create(TerminalFrontendContribution.prototype),messages=[];
+ const lost=Error('original create reply lost');let terminal,creates=0,closes=0;
+ class OwnedWidget extends Widget{async start(){return this.shellTerminalServer.create();}}installOn(OwnedWidget.prototype);
+ widgets.factoryProvider={getContributions:()=>[{id:TERMINAL_WIDGET_FACTORY_ID,async createWidget(options){terminal=new OwnedWidget();terminal.id='actual-owned-widget';terminal.options=options;terminal.terminalId=-1;terminal.shellTerminalServer={async create(){creates++;throw lost;},async close(){closes++;}};return terminal;}}]};
+ service.widgetManager=widgets;service.open=()=>assert.fail('inspection must not open a terminal');contribution.terminals=service;contribution.messages={async info(text){messages.push(text);}};value.terminalServer=service;
+ try{
+  manager.onDidCreateDebugSessionEmitter.fire(value);await assert.rejects(value.runInTerminal({arguments:{kind:'integrated',args:[],env:{}}}),error=>error===lost);
+  manager.onDidDestroyDebugSessionEmitter.fire(value);assert.equal(service.all.includes(terminal),true);await contribution.inspectUnconfirmedTerminals();
+  assert.match(messages[0],/actual-owned-widget/);assert.equal(creates,1);assert.equal(closes,0);
+ }finally{terminal?.dispose();contribution.onStop();}
+});
 test('an uncertain JavaScript shell start is retained even when a numeric terminal id appeared',async()=>{
  const {installOn}=r('../../ynx-workbench/lib/task-terminal-attachment'),{manager,contribution}=fixture(),value=session();let creates=0,closes=0,terminal;
  const lost=Error('original shell start unknown');class Widget{}Widget.prototype.start=async function(){this.terminalId=77;return this.shellTerminalServer.create();};installOn(Widget.prototype);

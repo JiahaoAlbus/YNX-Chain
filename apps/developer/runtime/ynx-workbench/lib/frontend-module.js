@@ -213,7 +213,12 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   bind(FrontendApplicationContribution).toDynamicValue(context => new nativeFilePicker.NativeInitialFile(
     context.container.get(EditorManager), context.container.get(WorkspaceService), context.container.get(MessageService), window, NativeFileURI, translateWorkbench,
   )).inSingletonScope();
-  bind(FrontendApplicationContribution).toDynamicValue(context => new (require('./local-js-debug-terminal').LocalJsDebugTerminalContribution)(context.container.get(LocalWorkspaceContextApi), context.container.get(DebugSessionManager))).inSingletonScope();
+  const LocalJsDebugTerminal = Symbol('YNXLocalJsDebugTerminal');
+  bind(LocalJsDebugTerminal).toDynamicValue(context => new (require('./local-js-debug-terminal').LocalJsDebugTerminalContribution)(
+    context.container.get(LocalWorkspaceContextApi), context.container.get(DebugSessionManager), context.container.get(TerminalService), context.container.get(MessageService),
+  )).inSingletonScope();
+  bind(CommandContribution).toService(LocalJsDebugTerminal);
+  bind(FrontendApplicationContribution).toService(LocalJsDebugTerminal);
   const CppDebugTerminal = Symbol('YNXCppDebugTerminal');
   bind(CppDebugTerminal).toDynamicValue(context => new (require('./cpp-debug-terminal').CppDebugTerminalContribution)(
     context.container.get(LocalWorkspaceContextApi), context.container.get(TerminalService), context.container.get(DebugSessionManager), NativeFileURI, require('./local-js-debug-terminal').retainTerminalOutput, context.container.get(MessageService),
@@ -279,7 +284,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
       require('./task-terminal-attachment').setMessageLocale(() => nls.locale);
       require('./task-terminal-attachment').setNotification(reason => context.container.get(MessageService).error(
         reason === 'input' ? (String(nls.locale || '').startsWith('zh') ? '终端输入未确认，请检查原终端状态后再重试。' : 'Terminal input was not confirmed. Check the original terminal before retrying.') :
-          (String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.'));
+          (String(nls.locale || '').startsWith('zh') ? '终端输出连接失败，请先确认原终端状态后再重试。' : 'Terminal output could not connect. Check the original terminal before retrying.')));
     },
     onStop() { require('./test-profile-selection').setNotification(); require('./test-refresh-lifecycle').setNotification(); },
   })).inSingletonScope();
