@@ -32,7 +32,7 @@ function install(watcher,workspace,problems,URI,documents,files){
  });
  function onCreated(event){
   if(event?.config?.type==='ynx-go'&&['build','test'].includes(event.config.stage)&&event.ctx===current()&&event.config._scope===root()){
-   const target=event.config.target;tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,target,edited:new Set(),projectChanged:false});
+   const target=event.config.target;tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,target,runId:event.config.runId,stage:event.config.stage,execution:event.config.__ynxGoExecution,edited:new Set(),projectChanged:false});
    if(typeof target==='string')latestCompiler.set(JSON.stringify([event.config._scope,target]),event.taskId);
   }
   return oldCreated.call(this,event);
@@ -43,7 +43,7 @@ function install(watcher,workspace,problems,URI,documents,files){
   const task=tasks.get(event.taskId);if(disposed||!task||task.epoch!==epoch||task.ctx!==event.ctx||current()!==task.ctx||root()!==task.scope)return;
   const base=new URI(task.scope).path.toString();
   for(const item of rows){const owner=item.description.owner;
-   if(owner.startsWith('ynx-go:')&&(owner!=='ynx-go:'+JSON.stringify([task.scope,task.target])||latestCompiler.get(JSON.stringify([task.scope,task.target]))!==event.taskId))continue;
+   if(owner.startsWith('ynx-go:')&&(typeof task.runId!=='string'||!task.runId||event.config?.runId!==task.runId||event.config?.stage!==task.stage||event.config?.target!==task.target||event.config?._scope!==task.scope||event.config?.__ynxGoExecution!==task.execution||owner!=='ynx-go:'+JSON.stringify([task.scope,task.target])||latestCompiler.get(JSON.stringify([task.scope,task.target]))!==event.taskId))continue;
    if(!item.marker){clear(owner);owners.delete(owner);continue;}
    const resource=item.resource, value=resource?.path?.toString();
    if(resource?.scheme!=='file'||typeof value!=='string'||!value.startsWith(base.endsWith('/')?base:base+'/'))continue;
@@ -54,7 +54,7 @@ function install(watcher,workspace,problems,URI,documents,files){
    problems.setMarkers(resource,owner,[...existing,task.projectChanged?stale(item.marker):item.marker]);owners.add(owner);
   }
  }
- function onExited(event){tasks.delete(event?.taskId);return oldExited.call(this,event);}
+ function onExited(event){const task=tasks.get(event?.taskId),config=event?.config;if(!task?.runId||event?.ctx===task.ctx&&config?.runId===task.runId&&config?.stage===task.stage&&config?.target===task.target&&config?._scope===task.scope&&config?.__ynxGoExecution===task.execution)tasks.delete(event?.taskId);return oldExited.call(this,event);}
  created.fire=onCreated;output.fire=onOutput;exited.fire=onExited;
  return ()=>{if(disposed)return;disposed=true;changed.dispose();edited.dispose();diskChanged.dispose();if(created.fire===onCreated)created.fire=oldCreated;if(output.fire===onOutput)output.fire=oldOutput;if(exited.fire===onExited)exited.fire=oldExited;tasks.clear();latestCompiler.clear();};
 }

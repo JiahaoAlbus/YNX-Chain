@@ -15,16 +15,23 @@ function fixture(){
 test('owned marker follows real TaskWatcher and is invalidated by switching away and back',()=>{const f=fixture();f.created(1);f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.workspace.workspace={resource:f.root};f.changed.fire();f.marker(1);assert.equal(f.data.length,0);assert.equal(f.other.length,0);f.dispose();});
 test('compiler markers require the original project and package owner',()=>{
  const f=fixture(),ctx=f.root.toString(),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
- f.client.onTaskCreated({taskId:7,ctx,config:{type:'ynx-go',stage:'build',target:'pkg',_scope:ctx}});
- const output=actual=>f.client.onDidProcessTaskOutput({taskId:7,ctx,problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner:actual,applyTo:0},marker:{message:'compile failure'}}]});
+ const config={type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId:'run'};f.client.onTaskCreated({taskId:7,ctx,config});
+ const output=actual=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config,problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner:actual,applyTo:0},marker:{message:'compile failure'}}]});
  output('ynx-go:'+JSON.stringify([ctx,'other']));assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,1);assert.equal(f.data[0].owner,owner);
  f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,0);f.dispose();
 });
 test('newer compiler task suppresses late diagnostics only for its own package',()=>{
- const f=fixture(),ctx=f.root.toString(),create=(id,target)=>f.client.onTaskCreated({taskId:id,ctx,config:{type:'ynx-go',stage:'build',target,_scope:ctx}});
- const output=(id,target,message)=>f.client.onDidProcessTaskOutput({taskId:id,ctx,problems:[{resource:URI.fromFilePath('/tmp/original/'+target+'/main.go'),description:{owner:'ynx-go:'+JSON.stringify([ctx,target]),applyTo:0},marker:{message}}]});
+ const f=fixture(),ctx=f.root.toString(),config=(id,target)=>({type:'ynx-go',stage:'build',target,_scope:ctx,runId:'run-'+id}),create=(id,target)=>f.client.onTaskCreated({taskId:id,ctx,config:config(id,target)});
+ const output=(id,target,message)=>f.client.onDidProcessTaskOutput({taskId:id,ctx,config:config(id,target),problems:[{resource:URI.fromFilePath('/tmp/original/'+target+'/main.go'),description:{owner:'ynx-go:'+JSON.stringify([ctx,target]),applyTo:0},marker:{message}}]});
  create(1,'first');create(2,'second');create(3,'first');output(1,'first','old');output(2,'second','other');output(3,'first','new');
  assert.deepEqual(f.data.map(value=>value.data.message),['other','new']);f.dispose();
+});
+test('a reused numeric task id cannot adopt the previous Go compiler result',()=>{
+ const f=fixture(),ctx=f.root.toString(),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
+ const config=runId=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId});
+ f.client.onTaskCreated({taskId:7,ctx,config:config('old-run')});f.client.onTaskExit({taskId:7,ctx});f.client.onTaskCreated({taskId:7,ctx,config:config('new-run')});
+ const output=(runId,message)=>f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config(runId),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message}}]});
+ output('old-run','stale');output(undefined,'unknown');f.client.onTaskExit({taskId:7,ctx,config:config('old-run')});output('new-run','current');assert.deepEqual(f.data.map(value=>value.data.message),['current']);f.dispose();
 });
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});
