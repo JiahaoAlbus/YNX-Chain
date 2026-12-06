@@ -191,7 +191,11 @@ function install(prototype, CancellationTokenSource) {
       // unlimited. Finish with the retained editor matches instead.
       if (limited && remaining === 0) { finish(); return; }
       this.editorManager.all.forEach(editor => {
-        const uri = editor.editor.uri, raw = uri.codeUri?.path;
+        const uri = editor.editor.uri;
+        // Only a file editor represents the disk file searched by ripgrep.
+        // Virtual editors may share its path while containing different text.
+        if (uri.scheme !== 'file') return;
+        const raw = uri.codeUri?.path;
         // Theia Path normalizes a literal backslash to a separator even on
         // Unix. The underlying file URI retains that filename byte.
         const path = literalGlob(typeof raw === 'string' && raw.includes('\\') ? raw : uri.path.toString());

@@ -263,6 +263,12 @@ test('real workspace search treats open filenames as literal exclusions',{timeou
   results.length=0;f.widget.getExcludeGlobs=patterns=>patterns||[];const next=new Promise(resolve=>done=resolve);
   await f.widget.search('needle',{matchCase:true,maxResults:open.length+other.length,exclude:['**/a1.txt']});try{await Promise.race([next,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('filtered search did not finish')),5000);})]);}finally{clearTimeout(timer);}
   assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other.filter(name=>name!=='a1.txt')].sort());
+  // A virtual editor can have the same path as a disk file without being
+  // that file. Its contents must not suppress the workspace file's result.
+  results.length=0;f.widget.editorManager.all=[{editor:{uri:URI.fromFilePath(join(dir,other[0])).withScheme('untitled')}}];
+  f.widget.searchInOpenEditors=()=>({numberOfResults:0,matches:[]});const virtualDone=new Promise(resolve=>done=resolve);
+  await f.widget.search('needle',{matchCase:true});try{await Promise.race([virtualDone,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('virtual search did not finish')),5000);})]);}finally{clearTimeout(timer);}
+  assert.deepEqual(results.map(value=>basename(new URI(value.fileUri).codeUri.fsPath)).sort(),[...open,...other].sort());
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('the original ripgrep process supplies the complete match behind a trimmed preview',{timeout:10000},async()=>{
