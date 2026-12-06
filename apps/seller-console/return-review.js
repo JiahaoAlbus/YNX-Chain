@@ -2,8 +2,14 @@
 export function originalReturnID(order){
  if(!order||order.Status!=='return_requested'||!Array.isArray(order.Timeline))throw new Error('Refresh and review the original return request.');
  const event=order.Timeline.slice().reverse().find(item=>item?.Status==='return_requested');
- if(!event||typeof event.ID!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(event.ID))throw new Error('Original return reference unavailable.');
- return event.ID;
+ if(!event||typeof event.ID!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(event.ID))throw new Error('Original return reference unavailable.');return event.ID;
+}
+
+// Recovery may refer to an earlier return after the order has advanced.
+export function returnEventIDs(order){
+ if(!order||!Array.isArray(order.Timeline)||order.Timeline.length>10000)throw new Error('Original return history unavailable.');
+ const ids=[],seen=new Set();for(const event of order.Timeline){if(event?.Status!=='return_requested')continue;if(typeof event.ID!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(event.ID)||seen.has(event.ID))throw new Error('Original return history invalid.');seen.add(event.ID);ids.push(event.ID);}
+ return ids.reverse();
 }
 
 // Legacy requests may be checked with their original bytes, never newly sent
