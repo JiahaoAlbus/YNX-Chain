@@ -391,6 +391,15 @@ for(const phase of ['bind','activate']) for(const field of ['instanceId','platfo
  try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
  finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
 });
+for(const phase of ['bind','activate']) test(`Python terminal ${phase} rejects a restarted local project host`,async()=>{
+ const f=fixture(),{createLocalProjectApi}=require('../../ynx-workbench/lib/local-project-context');
+ const env={YNX_WORKSPACE_MODE:'local',YNX_LOCAL_WORKSPACE:'/private/tmp/project',YNX_LOCAL_PROJECT_ID:'11111111-2222-4333-8444-555555555555'};
+ let host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');f.lifecycle.context.getContext=async()=>host.getContext();
+ const before=host.getContext(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);if(phase==='activate')await f.lifecycle.bind(cap,widget.id);
+ host=createLocalProjectApi({},class TerminalProcess {},env,'darwin');const after=host.getContext();assert.equal(before.projectId,after.projectId);assert.notEqual(before.instanceId,after.instanceId);
+ try{await assert.rejects(phase==='bind'?f.lifecycle.bind(cap,widget.id):f.lifecycle.activate(cap),/original project changed/i);assert.equal(f.lifecycle.entries.get(cap).phase,phase==='bind'?'prepared':'bound');}
+ finally{f.lifecycle.abandon(cap);f.lifecycle.onStop();}
+});
 for(const [field,value] of [['type','node'],['request','attach'],['program','/private/tmp/project/other.py'],['cwd','/private/tmp/project/sub']])test(`Python terminal refuses a changed original launch ${field}`,async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),widget=f.create(cap);try{
   const session=f.sessions.get('one');session.configuration[field]=value;
