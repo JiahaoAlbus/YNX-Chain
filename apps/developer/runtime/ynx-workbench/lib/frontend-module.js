@@ -415,7 +415,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
   )).inSingletonScope();
   rebind(KeybindingRegistry).to(YnxKeybindingRegistry).inSingletonScope();
   bind(CommandContribution).toDynamicValue(context => new LanguageCommandReadiness(
-    context.container.get(EditorManager), context.container.get(HostedPluginSupport), context.container.get(MonacoCommandService),
+    context.container.get(EditorManager), context.container.get(HostedPluginSupport), context.container.get(MonacoCommandService), context.container.get(WorkspaceService),
   )).inSingletonScope();
   bind(FrontendApplicationContribution).toDynamicValue(context => new JsonSchemaPolicyStatus(
     context.container.get(EditorManager), context.container.get(PreferenceService), context.container.get(StatusBar),
