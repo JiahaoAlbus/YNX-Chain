@@ -97,8 +97,9 @@ test("late cancelled reads and transports ignoring abort cannot publish or wait 
   let active=true;
   const changed=new NativeContractClient(origin,async(_url,init)=>{active=false;return new Response(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(String(init.body)).id,result:"0x1917"}))});
   await assert.rejects(()=>changed.lookup(target,()=>{if(!active)throw new Error("cancelled")}),/cancelled/);
-  const hung=new NativeContractClient(origin,async()=>new Promise(()=>{}),5);
+  let release!:()=>void;const hung=new NativeContractClient(origin,async()=>new Promise(resolve=>{release=()=>resolve(new Response('{}'))}),5);
   await assert.rejects(()=>hung.lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
+  release();await new Promise(resolve=>setImmediate(resolve));
 });
 test("oversized contract streams stop at the response limit without waiting for the rest",async()=>{
   let reads=0,cancelled=false;
@@ -124,11 +125,45 @@ test("contract stream preserves split UTF-8 and the original character limit",as
   assert.equal((await client.lookup(target,guard)).address,target);
 });
 test("timed-out contract stream requests cancellation without awaiting cleanup",async()=>{
-  let cancelled=false;
-  const body=new ReadableStream<Uint8Array>({pull(){return new Promise<void>(()=>{})},cancel(){cancelled=true;return new Promise<void>(()=>{})}},{highWaterMark:0});
+  let cancelled=false,finishCancel!:()=>void;
+  const body=new ReadableStream<Uint8Array>({pull(){return new Promise<void>(()=>{})},cancel(){cancelled=true;return new Promise<void>(resolve=>{finishCancel=resolve})}},{highWaterMark:0});
   const client=new NativeContractClient(origin,async()=>new Response(body),10);
   await assert.rejects(()=>client.lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
   assert.equal(cancelled,true);
+  finishCancel();await new Promise(resolve=>setImmediate(resolve));
+});
+test("unfinished contract reads stay bounded across client instances until the transport ends",async()=>{
+  let calls=0;const releases:Array<()=>void>=[];
+  const transport=async()=>{calls++;return new Promise<Response>(resolve=>releases.push(()=>resolve(new Response('{}'))))};
+  try{
+    for(let i=0;i<2;i++)await assert.rejects(()=>new NativeContractClient(origin,transport,5).lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
+    await assert.rejects(()=>new NativeContractClient(origin,transport,5).lookup(target,guard),/NATIVE_CONTRACT_READ_BUSY/);
+    assert.equal(calls,2);
+    releases[0]!();await new Promise(resolve=>setImmediate(resolve));
+    await assert.rejects(()=>new NativeContractClient(origin,transport,5).lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
+    assert.equal(calls,3);
+  }finally{for(const release of releases)release();await new Promise(resolve=>setImmediate(resolve))}
+});
+test("oversized streams retain their slots until cancellation completes",async()=>{
+  let calls=0;const releases:Array<()=>void>=[];
+  const transport=async()=>{calls++;return new Response(new ReadableStream<Uint8Array>({
+    pull(controller){controller.enqueue(new Uint8Array(131073).fill(120))},
+    cancel(){return new Promise<void>(resolve=>releases.push(resolve))},
+  },{highWaterMark:0}))};
+  try{
+    for(let i=0;i<2;i++)await assert.rejects(()=>new NativeContractClient(origin,transport,50).lookup(target,guard),/NATIVE_CONTRACT_RESPONSE_TOO_LARGE/);
+    await assert.rejects(()=>new NativeContractClient(origin,transport,50).lookup(target,guard),/NATIVE_CONTRACT_READ_BUSY/);assert.equal(calls,2);
+    releases[0]!();await new Promise(resolve=>setImmediate(resolve));
+    await assert.rejects(()=>new NativeContractClient(origin,transport,50).lookup(target,guard),/NATIVE_CONTRACT_RESPONSE_TOO_LARGE/);assert.equal(calls,3);
+  }finally{for(const release of releases)release();await new Promise(resolve=>setImmediate(resolve))}
+});
+test("unfinished non-streaming mobile bodies retain their slots until they settle",async()=>{
+  let calls=0;const releases:Array<()=>void>=[];
+  const transport=async()=>{calls++;return {ok:true,redirected:false,url:"",text:()=>new Promise<string>(resolve=>releases.push(()=>resolve('{}')))} as Response};
+  try{
+    for(let i=0;i<2;i++)await assert.rejects(()=>new NativeContractClient(origin,transport,5).lookup(target,guard),/NATIVE_CONTRACT_READ_TIMEOUT/);
+    await assert.rejects(()=>new NativeContractClient(origin,transport,5).lookup(target,guard),/NATIVE_CONTRACT_READ_BUSY/);assert.equal(calls,2);
+  }finally{for(const release of releases)release();await new Promise(resolve=>setImmediate(resolve))}
 });
 test("non-streaming mobile transport retains the original response limit",async()=>{
   for(const oversized of [false,true]){

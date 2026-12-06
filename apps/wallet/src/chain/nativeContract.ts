@@ -12,21 +12,27 @@ const MAX_CONTRACT_RESPONSE_CHARS=131072;
 // UTF-8 can use up to four bytes for a JS string code point. Preserve the
 // existing character limit while bounding streaming reads before completion.
 const MAX_CONTRACT_RESPONSE_BYTES=4*MAX_CONTRACT_RESPONSE_CHARS;
-async function readContractText(response:Response,signal:AbortSignal):Promise<string>{
+const physicalContractReads=new Set<object>();
+const MAX_PHYSICAL_CONTRACT_READS=2;
+async function readContractText(response:Response,signal:AbortSignal,retainCancellation:(pending:Promise<boolean>)=>void):Promise<string>{
   if(typeof response.body?.getReader!=="function"){
     const raw=await response.text();
     if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     return raw;
   }
-  const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,raw="";
-  const cancel=()=>{try{void Promise.resolve(reader.cancel()).catch(()=>{})}catch{}try{reader.releaseLock()}catch{}};
+  const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,raw="",complete=false,cancelStarted=false;
+  const cancel=()=>{
+    if(cancelStarted)return;cancelStarted=true;
+    try{retainCancellation(Promise.resolve(reader.cancel()).then(()=>true,()=>false))}
+    catch{retainCancellation(Promise.resolve(false))}
+  };
   signal.addEventListener("abort",cancel,{once:true});
   try{
     if(signal.aborted)fail("NATIVE_CONTRACT_READ_TIMEOUT");
     while(true){
       const chunk=await reader.read();
       if(signal.aborted)fail("NATIVE_CONTRACT_READ_TIMEOUT");
-      if(chunk.done)break;
+      if(chunk.done){complete=true;break}
       if(!(chunk.value instanceof Uint8Array))fail("NATIVE_CONTRACT_INVALID_RESPONSE");
       size+=chunk.value.byteLength;
       if(size>MAX_CONTRACT_RESPONSE_BYTES)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
@@ -36,7 +42,7 @@ async function readContractText(response:Response,signal:AbortSignal):Promise<st
     raw+=decoder.decode();
     if(raw.length>MAX_CONTRACT_RESPONSE_CHARS)fail("NATIVE_CONTRACT_RESPONSE_TOO_LARGE");
     return raw;
-  }finally{signal.removeEventListener("abort",cancel);cancel()}
+  }finally{signal.removeEventListener("abort",cancel);if(!complete)cancel();try{reader.releaseLock()}catch{}}
 }
 function text(value:unknown,max=256):string{if(typeof value!=="string"||!value||value.trim()!==value||value.length>max||/[\x00-\x1f\x7f]/.test(value))return fail("NATIVE_CONTRACT_INVALID_RESPONSE");return value}
 function address(value:unknown):string{const result=text(value);if(!/^0x[0-9a-f]{40}$/.test(result))return fail("NATIVE_CONTRACT_INVALID_ADDRESS");return result}
@@ -196,16 +202,21 @@ export class NativeContractClient{
     if(!object(value)||value.jsonrpc!=="2.0"||value.id!==id||value.result!=="0x1917"||Object.hasOwn(value,"error"))fail("NATIVE_CONTRACT_CHAIN_MISMATCH");
   }
   private async request(method:"GET"|"POST",route:string,body:unknown,guard:Guard):Promise<unknown>{
-    guard();const abort=new AbortController();let reject!:(error:Error)=>void;
+    guard();if(physicalContractReads.size>=MAX_PHYSICAL_CONTRACT_READS)fail("NATIVE_CONTRACT_READ_BUSY");
+    const abort=new AbortController();let reject!:(error:Error)=>void;
     const stopped=new Promise<never>((_,stop)=>{reject=stop});
     const timer=setTimeout(()=>{reject(new NativeContractError("NATIVE_CONTRACT_READ_TIMEOUT"));abort.abort()},this.timeoutMs);
     try{
-      const value=await Promise.race([(async()=>{
+      const token={};let cancellation:Promise<boolean>|null=null;physicalContractReads.add(token);
+      const physical=(async()=>{
         const url=this.origin+route,response=await this.fetcher(url,{method,redirect:"error",credentials:"omit",signal:abort.signal,headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},...(body===undefined?{}:{body:JSON.stringify(body)})});
         if(!response.ok||response.redirected||response.url&&response.url!==url)fail("NATIVE_CONTRACT_READ_UNAVAILABLE");
-        const raw=await readContractText(response,abort.signal);
+        const raw=await readContractText(response,abort.signal,pending=>{cancellation=pending});
         try{return JSON.parse(raw)}catch{return fail("NATIVE_CONTRACT_INVALID_RESPONSE")}
-      })(),stopped]);guard();return value;
+      })();
+      const release=()=>{if(cancellation)void (cancellation as Promise<boolean>).then(finished=>{if(finished)physicalContractReads.delete(token)});else physicalContractReads.delete(token)};
+      void physical.then(release,release);
+      const value=await Promise.race([physical,stopped]);guard();return value;
     }catch(error){guard();if(error instanceof NativeContractError)throw error;return fail("NATIVE_CONTRACT_READ_UNAVAILABLE")}
     finally{clearTimeout(timer);abort.abort()}
   }
