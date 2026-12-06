@@ -6,7 +6,7 @@ import ts from "typescript";
 const source=readFileSync(new URL("./MnemonicAccountModal.tsx",import.meta.url),"utf8");
 const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 function deferred(){let resolve!:(value?:unknown)=>void,reject!:(error:Error)=>void;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}}
-function fixture(mode:"backup"|"import"="backup"){
+function fixture(mode:"backup"|"import"="backup",locale="en"){
   const slots:any[]=[],pendingEffects:Array<()=>void>=[],capture=deferred(),allowed:string[]=[],importing=deferred(),timers:Array<()=>void>=[];
   let cursor=0,listeners:Array<(state:string)=>void>=[],closes=0,imports=0,confirms=0,appState="active",current=true;
   const same=(a:unknown[]|undefined,b:unknown[])=>Boolean(a&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i])));
@@ -25,7 +25,7 @@ function fixture(mode:"backup"|"import"="backup"){
     "../security/mnemonicAccount":{importMobileMnemonic:({phrase}:{phrase:string},guard:()=>void)=>{guard();if(phrase!=="public fixture")throw Error("invalid");return{phrase}}}};
   const mod:{exports:any}={exports:{}};
   new Function("require","module","exports","setTimeout","clearTimeout",code)((id:string)=>{if(!Object.hasOwn(modules,id))throw Error("Unexpected module");return modules[id]},mod,mod.exports,(fn:()=>void)=>(timers.push(fn),fn),()=>{});
-  const props={visible:true,mode,locale:"en",accountBinding:"synthetic",operationRevision:1,assertCurrent:()=>{if(!current)throw Error("expired")},backup:{phrase:"public fixture"},
+  const props={visible:true,mode,locale,accountBinding:"synthetic",operationRevision:1,assertCurrent:()=>{if(!current)throw Error("expired")},backup:{phrase:"public fixture"},
     onImport:async(_material:unknown,guard:()=>void)=>{imports++;await importing.promise;guard()},onConfirmBackup:async(_material:unknown,guard:()=>void)=>{confirms++;guard()},onClose:()=>{closes++}};
   const render=()=>{cursor=0;const tree=mod.exports.MnemonicAccountModal(props);for(const run of pendingEffects.splice(0))run();return tree};
   const all=(node:any):any[]=>{if(!node||typeof node!=="object")return[];const children=node.props?.children;return[node,...(Array.isArray(children)?children:[children]).flatMap(all)]};
@@ -60,4 +60,10 @@ test("expired parent context cannot hand recovery input to its owner",async()=>{
 });
 test("time expiry closes the recovery view",async()=>{
   const f=fixture();f.render();f.capture.resolve();await Promise.resolve();f.render();f.timer();assert.equal(f.closes,1);assert.ok(!JSON.stringify(f.render()).includes("public fixture"));
+});
+test("Traditional Chinese recovery view preserves the safety and passphrase warnings",async()=>{
+  const backup=fixture("backup","zh-Hant");backup.render();backup.capture.resolve();await Promise.resolve();const b=JSON.stringify(backup.render());
+  assert.ok(b.includes("儲存前先備份"));assert.ok(b.includes("切勿提供給客服、AI 或網站"));assert.ok(b.includes("60 秒"));
+  const imported=fixture("import","zh-Hant");imported.render();imported.capture.resolve();await Promise.resolve();const i=JSON.stringify(imported.render());
+  assert.ok(i.includes("匯入復原詞組"));assert.ok(i.includes("不支援附加密碼"));assert.ok(i.includes("復原詞組"));
 });
