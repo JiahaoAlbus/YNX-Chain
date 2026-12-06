@@ -513,6 +513,13 @@ async function allFixture(t,widgets,save){
 test('native save all rejects a save that returns with original changes still dirty',async t=>{
  const widgets=[{dirty:true}],f=await allFixture(t,widgets,async()=>{});const result=await f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request);assert.equal(result.accepted,false);assert.equal(widgets[0].dirty,true);
 });
+for(const change of ['document','editor','disposed'])test(`native save all cannot confirm after original ${change} changes`,async t=>{
+ const original={dirty:true},replacement={dirty:false},widget={editor:{document:original},get dirty(){return this.editor.document.dirty;}},widgets=[widget];let release,entered;
+ const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve),f=await allFixture(t,widgets,async()=>{entered();await gate;original.dirty=false;});
+ const pending=f.target.__ynxWindowsWorkbenchCommand('core.saveAll',request);await started;
+ if(change==='document')widget.editor.document=replacement;else if(change==='editor')widget.editor={document:replacement};else widget.isDisposed=true;release();
+ assert.equal((await pending).accepted,false);assert.equal(replacement.dirty,false);
+});
 test('native save all waits for each original file and notices a later dirty editor',async t=>{
  const widgets=[{dirty:true},{dirty:true}];let release;const gate=new Promise(ok=>release=ok),calls=[];
  const f=await allFixture(t,widgets,async widget=>{calls.push(widget);if(calls.length===1)await gate;widget.dirty=false;});let settled=false;

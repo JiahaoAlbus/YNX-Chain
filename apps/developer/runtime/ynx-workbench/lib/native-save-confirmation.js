@@ -331,8 +331,10 @@ function installSaveAll(prototype, isDirty) {
   const original = prototype.saveAll; installedAll.add(prototype);
   prototype.saveAll = async function(options) {
     const before = this.widgets;
+    const originalEditors = before.filter(widget => isDirty(widget)).map(widget => ({ widget, editor: widget?.editor, document: widget?.editor?.document }));
     await original.call(this, options);
-    if ([...before, ...this.widgets].some(widget => isDirty(widget))) throw Error('Some original editor changes remain unconfirmed.');
+    if (originalEditors.some(({widget, editor, document}) => widget?.isDisposed || editor && (widget.editor !== editor || editor.document !== document)) ||
+        [...before, ...this.widgets].some(widget => isDirty(widget))) throw Error('Some original editor changes remain unconfirmed.');
     return true;
   };
 }
