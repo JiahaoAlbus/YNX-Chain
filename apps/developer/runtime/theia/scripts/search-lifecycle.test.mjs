@@ -232,6 +232,16 @@ test('split-result deduplication follows the actual Theia result node identity',
  const first=createResultLineNode(row,hit,{}),split=createResultLineNode({...row},{...hit},{}),other=createResultLineNode({fileUri:'file:///project/b.txt'},hit,{});
  assert.equal(first.id,split.id);assert.notEqual(first.id,other.id);
 });
+test('editing a virtual document replaces only its own existing search results',()=>{
+ const URI=require('@theia/core/lib/common/uri').default;
+ const activeStart=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {'),activeEnd=source.indexOf('\n    /**',activeStart);
+ const nodesStart=source.indexOf('    getFileNodesByUri(uri) {'),nodesEnd=source.indexOf('    filenameAndPath(',nodesStart);
+ const Tree=vm.runInNewContext(`(class {search(){} ${source.slice(activeStart,activeEnd)} ${source.slice(nodesStart,nodesEnd)}})`,{uri_1:{default:URI}});install(Tree.prototype,CancellationTokenSource);
+ const uri=new URI('untitled:///project/file.txt'),virtual={fileUri:uri.toString()},other={fileUri:uri.withQuery('revision=2').toString()},disk={fileUri:uri.withScheme('file').toString()},root={id:'outside',path:'/outside',children:[virtual,other,disk]},removed=[];
+ const tree=Object.assign(new Tree(),{defaultRootName:'outside',resultTree:new Map([['outside',root]]),searchInEditor:()=>undefined,removeFileNode:node=>removed.push(node),handleSearchCompleted(){}});
+ tree.searchActiveEditor({editor:{uri}},'needle',{});assert.deepEqual(removed,[virtual]);
+ assert.equal(tree.getFileNodesByUri(uri.withQuery('revision=2'))[0],other);assert.equal(tree.getFileNodesByUri(uri.withScheme('file'))[0],disk);
+});
 test('open editor regex results use the actual match for selection and multiline navigation',()=>{
  const start=source.indexOf('    findMatches(searchTerm, widget, searchOptions) {'),end=source.indexOf('    /**\n     * Convert a pattern',start);
  const endStart=source.indexOf('    findEndCharacterPosition(node) {'),endEnd=source.indexOf('    renderRootFolderNode(',endStart);

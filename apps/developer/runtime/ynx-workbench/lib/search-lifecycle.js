@@ -53,6 +53,16 @@ function install(prototype, CancellationTokenSource) {
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  const getFileNodes = prototype.getFileNodesByUri;
+  if (typeof getFileNodes === 'function') prototype.getFileNodesByUri = function(uri) {
+    if (uri.scheme === 'file') return getFileNodes.call(this, uri);
+    // Virtual editor URIs must retain their scheme, authority and query.
+    // Converting them to file: can remove an unrelated disk result.
+    const id = uri.toString(), nodes = [];
+    for (const root of this.resultTree.values()) for (const node of root.children || [])
+      if (node.fileUri === id) nodes.push(node);
+    return nodes;
+  };
   if (typeof prototype.findMatches === 'function') prototype.findMatches = function(searchTerm, widget, searchOptions) {
     const document = widget.editor.document;
     if (!document.findMatches) return [];
