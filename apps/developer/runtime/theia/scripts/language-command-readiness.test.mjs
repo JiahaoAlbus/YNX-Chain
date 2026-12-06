@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { ModelService } from '../node_modules/@theia/monaco-editor-core/esm/vs/editor/common/services/modelService.js';
+import { Event } from '../node_modules/@theia/monaco-editor-core/esm/vs/base/common/event.js';
+import { URI } from '../node_modules/@theia/monaco-editor-core/esm/vs/base/common/uri.js';
+import { EDITOR_MODEL_DEFAULTS } from '../node_modules/@theia/monaco-editor-core/esm/vs/editor/common/core/misc/textModelDefaults.js';
+import { UndoRedoService } from '../node_modules/@theia/monaco-editor-core/esm/vs/platform/undoRedo/common/undoRedoService.js';
 const require = createRequire(import.meta.url);
 const { CommandRegistry } = require('@theia/core/lib/common/command');
 const { Emitter } = require('@theia/core/lib/common/event');
@@ -33,6 +38,14 @@ for(const change of ['cursor','content','model'])test(`a ${change} change retire
 test('a temporarily detached editor model does not start a language command',async()=>{
   const s=setup();let activations=0;s.control.getModel=()=>null;s.plugins.activateByLanguage=()=>{activations++;};
   await s.registry.executeCommand(s.id);assert.equal(activations,0);assert.deepEqual(s.calls,[]);
+});
+test('a real Monaco model edit retires its pending Solidity command',async t=>{
+  const undo=new UndoRedoService({prompt(){throw Error('unexpected confirmation');}},{warn(){},error(){}}),tokenization=()=>({dispose(){},onDidChangeLanguage:Event.None,onDidChangeFontTokens:Event.None,_hasListeners:()=>false,handleDidChangeContent(){},handleDidChangeLanguage(){},handleLanguageConfigurationServiceChange(){},getLanguageId:()=> 'plaintext'});
+  const models=new ModelService({onDidChangeConfiguration:Event.None,getValue:key=>key==='editor'?{...EDITOR_MODEL_DEFAULTS,trimAutoWhitespace:false,detectIndentation:false}:undefined},{getEOL:()=> '\n'},undo,{createInstance:(ctor,...args)=>new ctor(...args,undo,{requestRichLanguageFeatures(){}},{onDidChange:Event.None},{createInstance:()=>tokenization()})});
+  const model=models.createModel('contract Original {}','plaintext',URI.parse('file:///project/Original.sol'));t.after(()=>models.dispose());
+  const s=setup();s.control.getModel=()=>model;const pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));model.setValue('contract Changed {}');
+  let timer;try{await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stale command remained pending')),100);})]);}finally{clearTimeout(timer);}
+  s.release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(s.calls,[]);assert.equal(model.getValue(),'contract Changed {}');
 });
 
 test('switching away and back cannot dispatch an old language command',async()=>{
