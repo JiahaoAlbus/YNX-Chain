@@ -6,17 +6,18 @@ const installed = new WeakSet();
 const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
-const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap(), exceptionEdits = new WeakSet();
+const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap(), exceptionEdits = new WeakMap();
 function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
   if (breakpointRestores.has(prototype)) return;
   const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, update = prototype.updateBreakpoint, enable = prototype.enableBreakpoint, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
   if (typeof prototype.load !== 'function' || typeof removeAll !== 'function' || typeof set !== 'function' || typeof update !== 'function' || typeof enable !== 'function' || !enabled?.get || !enabled?.set || !enabled.configurable || !URI || !DebugExceptionBreakpoint) throw Error('Review the retained breakpoint restore contract.');
   const matchesException = require('@theia/debug/lib/browser/breakpoint/breakpoint-marker').ExceptionBreakpoint.matches;
   breakpointRestores.add(prototype);
-  prototype.enableBreakpoint = function(bp, value) { if (this.exceptionBreakpoints.includes(bp)) exceptionEdits.add(bp); return enable.call(this, bp, value); };
+  const markExceptionEdit = (bp, field) => { let edits = exceptionEdits.get(bp); if (!edits) { edits = new Set(); exceptionEdits.set(bp, edits); } edits.add(field); };
+  prototype.enableBreakpoint = function(bp, value) { if (this.exceptionBreakpoints.includes(bp)) markExceptionEdit(bp, 'enabled'); return enable.call(this, bp, value); };
   prototype.updateBreakpoint = function(bp, values) {
-    if (this.exceptionBreakpoints.includes(bp)) exceptionEdits.add(bp);
     if (!this.exceptionBreakpoints.includes(bp) || !values || !Object.hasOwn(values, 'condition')) return update.call(this, bp, values);
+    markExceptionEdit(bp, 'condition');
     // Exception conditions live on the marker itself, whereas source and
     // function conditions are stored in raw DAP breakpoint fields.
     const { condition, ...rest } = values; bp.origin.condition = condition;
@@ -91,7 +92,9 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
           const existing = candidates[0];
           // Preserve the active session-bound object; a deliberate edit made
           // during loading has priority over the older stored configuration.
-          if (!exceptionEdits.has(existing)) { existing.origin.enabled = bp.enabled; existing.origin.condition = bp.condition; }
+          const edits = exceptionEdits.get(existing);
+          if (!edits?.has('enabled')) existing.origin.enabled = bp.enabled;
+          if (!edits?.has('condition')) existing.origin.condition = bp.condition;
         } else restored.push(DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions()));
       }
       this.exceptionBreakpoints = [...restored, ...live];

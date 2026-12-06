@@ -184,6 +184,18 @@ test('a live exception filter and its saved configuration restore as one session
   assert.equal(live.origin.enabled,false);assert.equal(live.origin.condition,edited?'new condition':'saved condition');
  }
 });
+test('editing one exception setting during restore preserves the other saved setting',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);trackLoad(Manager.prototype);
+ const filter={filter:'raised',label:'Raised',default:true,supportsCondition:true};
+ const text=readFileSync(require.resolve('@theia/debug/lib/browser/debug-session'),'utf8'),start=text.indexOf('    async sendExceptionBreakpoints() {'),end=text.indexOf('    async sendFunctionBreakpoints(',start),{sendExceptionBreakpoints}=vm.runInNewContext(`({${text.slice(start,end).trim()}})`);
+ for(const changed of ['condition','enabled']){let release;const manager=new Manager();manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const pending=manager.load();manager.addExceptionBreakpoints([filter],'debug-session');const live=manager.getExceptionBreakpoints()[0];
+  if(changed==='condition')manager.updateBreakpoint(live,{condition:'new'});else manager.enableBreakpoint(live,false);
+  release({breakpointsEnabled:true,breakpoints:{},exceptionBreakpoints:[{id:'saved',enabled:changed==='enabled',condition:'saved',raw:filter}]});await pending;
+  assert.equal(manager.getExceptionBreakpoints().length,1);assert.equal(live.origin.enabled,false);assert.equal(live.origin.condition,changed==='condition'?'new':'saved');assert.equal(live.isEnabledForSession('debug-session'),true);
+  let request;manager.enableBreakpoint(live,true);manager.updateSessionData=()=>{};await sendExceptionBreakpoints.call({id:'debug-session',breakpoints:manager,capabilities:{supportsExceptionFilterOptions:true},async sendRequest(_command,body){request=body;return{};}});assert.equal(request.filterOptions[0].condition,changed==='condition'?'new':'saved');
+ }
+});
 test('ambiguous saved exception filters are retained instead of guessed away',async()=>{
  await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
  class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);trackLoad(Manager.prototype);
