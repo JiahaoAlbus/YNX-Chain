@@ -277,6 +277,7 @@ module.exports.default = new ContainerModule((bind, unbind, isBound, rebind) => 
     onStart() {
       releaseWorkspaceBoundary ||= workspaceTextEdits.bindWorkspaceBoundary(context.container.get(WorkspaceService), context.container.get(LocalWorkspaceContextApi));
       workspaceTextEdits.setNotification(message => context.container.get(MessageService).warn(message));
+      require('./debug-selection').installDebugPickReporting(require('@theia/debug/lib/browser/debug-prefix-configuration').DebugPrefixConfiguration.prototype, message => context.container.get(MessageService).error(String(nls.locale || '').startsWith('zh') ? '无法确认所选调试配置是否已启动。请先检查原调试会话，再启动其他会话。' : message));
       require('./test-profile-selection').setNotification(() => context.container.get(MessageService).warn(
         String(nls.locale || '').startsWith('zh') ? '测试提供器或配置已更改，未启动测试。请刷新测试列表后重试。' : 'The test provider or profile changed. No tests were started; refresh the test list and try again.'));
       require('./test-refresh-lifecycle').setNotification(errors => {

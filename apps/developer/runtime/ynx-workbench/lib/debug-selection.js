@@ -1,3 +1,20 @@
+const reportingInstalled = new WeakSet();
+function installDebugPickReporting(prototype, notify) {
+  if (reportingInstalled.has(prototype)) return;
+  if (typeof prototype?.runConfiguration !== 'function' || typeof notify !== 'function') throw Error('Review the debug configuration picker contract.');
+  prototype.runConfiguration = function(configuration) {
+    this.debugConfigurationManager.current = configuration;
+    let result;
+    try { result = this.commandRegistry.executeCommand('workbench.action.debug.start'); }
+    catch (error) { result = Promise.reject(error); }
+    const operation = Promise.resolve(result);
+    // Quick access does not await its execute callback. Observe the rejection
+    // here without retrying, while preserving the original result for callers.
+    void operation.catch(() => { try { void Promise.resolve(notify('The selected debug start could not be confirmed. Check the original debug session before starting another.')).catch(() => {}); } catch {} });
+    return operation;
+  };
+  reportingInstalled.add(prototype);
+}
 // VS Code extensions and keybindings can invoke the familiar command ID.
 // The framework already provides the picker, dynamic providers and compounds.
 class DebugSelectionContribution {
@@ -47,4 +64,4 @@ class DebugSelectionContribution {
     }
   }
 }
-module.exports = { DebugSelectionContribution };
+module.exports = { DebugSelectionContribution, installDebugPickReporting };

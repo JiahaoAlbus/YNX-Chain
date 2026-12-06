@@ -8,6 +8,14 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('selected debug configuration preserves and reports its original launch failure',async()=>{
+ const {readFileSync}=require('node:fs'),vm=require('node:vm'),source=readFileSync(require.resolve('@theia/debug/lib/browser/debug-prefix-configuration'),'utf8'),start=source.indexOf('    runConfiguration(configurationOptions) {'),end=source.indexOf('\n    /**',start),pickStart=source.indexOf('    async getPicks(filter, token) {'),pickEnd=source.indexOf('\n    /**',pickStart),methods=source.slice(pickStart,pickEnd)+source.slice(start,end);
+ const prototype=vm.runInNewContext(`(class { ${methods} }).prototype`,{debug_commands_1:{DebugCommands:{START:{id:'workbench.action.debug.start'}}},quick_input_service_1:{filterItems:items=>items}}),failure=Error('original start failed'),calls=[],messages=[];
+ const selected={name:'project debug'},provider=Object.assign(Object.create(prototype),{debugConfigurationManager:{all:[selected],provideDynamicDebugConfigurations:async()=>({})},resolveRootFolderName:()=>'',commandRegistry:{executeCommand(id){calls.push(id);return Promise.reject(failure);}}});
+ require('../../ynx-workbench/lib/debug-selection').installDebugPickReporting(prototype,message=>messages.push(message));const picks=await provider.getPicks('',{});assert.equal(picks.length,1);
+ await assert.rejects(picks[0].execute(),error=>error===failure);await new Promise(resolve=>setImmediate(resolve));assert.equal(provider.debugConfigurationManager.current,selected);assert.deepEqual(calls,['workbench.action.debug.start']);assert.equal(messages.length,1);assert.match(messages[0],/could not be confirmed/i);
+ provider.commandRegistry.executeCommand=id=>{calls.push(id);return Promise.resolve('started');};assert.equal(await picks[0].execute(),'started');assert.deepEqual(calls,['workbench.action.debug.start','workbench.action.debug.start']);assert.equal(messages.length,1);
+});
 test('native run command preserves cancellation and original launch failure through its extension handler',async()=>{
  const {createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
