@@ -7,12 +7,13 @@ const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
 const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap(), exceptionEdits = new WeakMap();
-const exceptionSessions = new WeakSet();
+const exceptionSessions = new WeakSet(), exceptionRequests = new WeakMap();
 function guardExceptionSession(prototype) {
   if (exceptionSessions.has(prototype)) return;
   if (typeof prototype.sendExceptionBreakpoints !== 'function') throw Error('Review the debug exception session contract.');
   exceptionSessions.add(prototype);
-  prototype.sendExceptionBreakpoints = async function() {
+  const send = async function() {
+    if (this.toDispose?.disposed) return;
     // Exception filters are contributed by individual adapters. A concurrent
     // session must never receive filters contributed only by another adapter.
     const toSend = this.breakpoints.getExceptionBreakpoints().filter(bp => bp.enabled && bp.isEnabledForSession(this.id));
@@ -30,6 +31,15 @@ function guardExceptionSession(prototype) {
       toSend.forEach(bp => updates.set(bp.id, { verified: false, message }));
     }
     this.breakpoints.updateSessionData(this.id, this.capabilities, updates);
+  };
+  prototype.sendExceptionBreakpoints = function() {
+    // A later setting must not overtake an earlier request at the adapter.
+    // Read the current settings only when this request is ready to be sent.
+    const previous = exceptionRequests.get(this);
+    const current = previous ? previous.catch(() => {}).then(() => send.call(this)) : send.call(this);
+    exceptionRequests.set(this, current);
+    current.finally(() => { if (exceptionRequests.get(this) === current) exceptionRequests.delete(this); }).catch(() => {});
+    return current;
   };
 }
 function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {

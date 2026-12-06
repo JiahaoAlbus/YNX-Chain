@@ -249,6 +249,19 @@ test('editing one exception setting during restore preserves the other saved set
   let request;manager.enableBreakpoint(live,true);manager.updateSessionData=()=>{};await sendExceptionBreakpoints.call({id:'debug-session',breakpoints:manager,capabilities:{supportsExceptionFilterOptions:true},async sendRequest(_command,body){request=body;return{};}});assert.equal(request.filterOptions[0].condition,changed==='condition'?'new':'saved');
  }
 });
+test('exception updates wait for the previous adapter request and use the latest condition',async()=>{
+ const {guardExceptionSession}=require('../ynx-workbench/lib/debug-state-persistence');class Session{sendExceptionBreakpoints(){}}guardExceptionSession(Session.prototype);
+ let finish;const requests=[],updates=[],bp={id:'one',enabled:true,isEnabledForSession:()=>true,origin:{raw:{filter:'raised'},condition:'old'}};
+ const session=new Session();Object.assign(session,{id:'s',capabilities:{supportsExceptionFilterOptions:true},breakpoints:{getExceptionBreakpoints:()=>[bp],updateSessionData:(_id,_caps,value)=>updates.push(value)},logger:{error:assert.fail},sendRequest:(_name,body)=>{requests.push(body);return requests.length===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({});}});
+ const first=session.sendExceptionBreakpoints();await Promise.resolve();bp.origin.condition='new';const second=session.sendExceptionBreakpoints();await Promise.resolve();assert.equal(requests.length,1);
+ finish({});await Promise.all([first,second]);assert.deepEqual(requests.map(body=>body.filterOptions[0].condition),['old','new']);assert.equal(updates.length,2);
+});
+test('queued exception updates do not dispatch after the debug session closes',async()=>{
+ const {guardExceptionSession}=require('../ynx-workbench/lib/debug-state-persistence');class Session{sendExceptionBreakpoints(){}}guardExceptionSession(Session.prototype);
+ let finish,calls=0;const bp={id:'one',enabled:true,isEnabledForSession:()=>true,origin:{raw:{filter:'raised'}}},session=new Session();
+ Object.assign(session,{id:'s',toDispose:{disposed:false},capabilities:{},breakpoints:{getExceptionBreakpoints:()=>[bp],updateSessionData(){}},logger:{error:assert.fail},sendRequest:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
+ const first=session.sendExceptionBreakpoints(),second=session.sendExceptionBreakpoints();session.toDispose.disposed=true;finish({});await Promise.all([first,second]);assert.equal(calls,1);
+});
 test('switching debug adapters retains previously saved exception settings',async()=>{
  await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),{DebugExceptionBreakpoint}=require('@theia/debug/lib/browser/view/debug-exception-breakpoint'),URI=require('@theia/core/lib/common/uri').default;
  class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,DebugExceptionBreakpoint);trackLoad(Manager.prototype);
