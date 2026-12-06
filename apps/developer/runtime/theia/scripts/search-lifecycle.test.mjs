@@ -67,6 +67,45 @@ test('open editor matches at the search limit finish without an unlimited backen
   await f.widget.search('needle',{maxResults:1});assert.deepEqual([...f.widget.resultTree.keys()],['editor']);assert.deepEqual(f.requests,[]);assert.equal(f.widget.cancelIndicator,undefined);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('editing an open file preserves the global workspace search result limit',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-edit-limit-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');
+  const start=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {');
+  const end=source.indexOf('\n    /**',start);
+  const active=vm.runInNewContext(`({${source.slice(start,end).trim()}})`).searchActiveEditor;
+  const proto=prototype(true);proto.searchActiveEditor=active;install(proto,CancellationTokenSource);
+  const f=fixture(proto,file),editor={editor:{uri:'file:///opened.txt'}};let refreshed=0;
+  f.widget.searchInEditor=()=>({root:'project',key:'editor',matches:[{line:1},{line:2},{line:3}]});
+  f.widget.getFileNodesByUri=()=>[];f.widget.removeFileNode=()=>{};f.widget.handleSearchCompleted=()=>{};
+  f.widget.search=async(term,options)=>{assert.equal(term,'needle');assert.equal(options.maxResults,2);refreshed++;};
+  await f.widget.searchActiveEditor(editor,'needle',{maxResults:2});
+  assert.equal(refreshed,1);assert.equal(f.widget.resultTree.size,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('an edited file refreshes its matches through the original limited search',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-edit-refresh-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle\n');
+  const start=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {');
+  const proto=prototype(true);proto.searchActiveEditor=vm.runInNewContext(`({${source.slice(start,source.indexOf('\n    /**',start)).trim()}})`).searchActiveEditor;install(proto,CancellationTokenSource);
+  const f=fixture(proto,file);f.widget.progressService.showProgress=async()=>({cancel(){}});
+  f.widget.searchInOpenEditors=()=>{const rows=readFileSync(file,'utf8').split('\n').filter(line=>line==='needle');return{matches:[{root:'project',key:'editor',matches:rows.map((_,i)=>({line:i+1}))}]};};
+  await f.widget.search('needle',{maxResults:2});assert.equal(f.widget.resultTree.get('editor').matches.length,1);
+  await writeFile(file,'needle\nneedle\nneedle\n');await f.widget.searchActiveEditor({editor:{uri:'file:///opened.txt'}},'needle',{maxResults:2});
+  assert.equal(f.widget.resultTree.get('editor').matches.length,2);assert.equal(f.widget.cancelIndicator,undefined);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('unlimited open-file updates retain the upstream incremental refresh',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-edit-unlimited-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');
+  const start=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {');
+  const proto=prototype(true);proto.searchActiveEditor=vm.runInNewContext(`({${source.slice(start,source.indexOf('\n    /**',start)).trim()}})`).searchActiveEditor;install(proto,CancellationTokenSource);
+  const f=fixture(proto,file);let complete=0;f.widget.searchInEditor=()=>({root:'project',key:'editor',matches:[{line:1}]});
+  f.widget.getFileNodesByUri=()=>[];f.widget.removeFileNode=()=>{};f.widget.handleSearchCompleted=()=>complete++;
+  f.widget.search=()=>assert.fail('unlimited search should remain incremental');
+  f.widget.searchActiveEditor({editor:{uri:'file:///opened.txt'}},'needle',{});
+  assert.equal(f.widget.resultTree.get('editor').matches.length,1);assert.equal(complete,1);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('open editor matches share one result limit across documents',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-limit-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file);f.widget.progressService.showProgress=async()=>({cancel(){}});

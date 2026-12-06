@@ -51,6 +51,14 @@ function install(prototype, CancellationTokenSource) {
   }
   if (installed.has(prototype)) return;
   if (typeof prototype.search !== 'function' || !CancellationTokenSource) throw Error('Review the workspace search lifecycle contract.');
+  const searchActiveEditor = prototype.searchActiveEditor;
+  if (typeof searchActiveEditor === 'function') prototype.searchActiveEditor = function(editor, term, options) {
+    // The upstream incremental refresh replaces one file without accounting
+    // for matches in the other files. Recalculate the shared budget whenever
+    // a limited search changes, using the same cancellation and result path.
+    if (Number.isSafeInteger(options?.maxResults) && options.maxResults > 0) return this.search(term, options);
+    return searchActiveEditor.call(this, editor, term, options);
+  };
   prototype.search = async function(searchTerm, searchOptions) {
     const owner = {}; const previous = this.cancelIndicator; this[ownerKey] = owner;
     if (previous) previous.cancel();
