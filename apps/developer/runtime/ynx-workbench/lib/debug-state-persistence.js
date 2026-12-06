@@ -6,6 +6,61 @@ const installed = new WeakSet();
 const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
+const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), latestBreakpointLoad = new WeakMap();
+function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
+  if (breakpointRestores.has(prototype)) return;
+  const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
+  if (typeof prototype.load !== 'function' || typeof removeAll !== 'function' || typeof set !== 'function' || !enabled?.get || !enabled?.set || !enabled.configurable || !URI || !DebugExceptionBreakpoint) throw Error('Review the retained breakpoint restore contract.');
+  breakpointRestores.add(prototype);
+  prototype.removeBreakpoints = function(...args) { breakpointClears.set(this, (breakpointClears.get(this) || 0) + 1); return removeAll.apply(this, args); };
+  prototype.setBreakpoints = function(uri, values) {
+    if (Array.isArray(values) && values.length === 0) { let files = breakpointEmptyFiles.get(this); if (!files) { files = new Map(); breakpointEmptyFiles.set(this, files); } files.set(uri.toString(), (files.get(uri.toString()) || 0) + 1); }
+    return set.call(this, uri, values);
+  };
+  const kinds = [['functionBreakpoints','setFunctionBreakpoints'], ['instructionBreakpoints','setInstructionBreakpoints'], ['dataBreakpoints','setDataBreakpoints']];
+  const setters = new Map();
+  for (const [kind, name] of kinds) {
+    const original = prototype[name]; if (typeof original !== 'function') throw Error('Review the retained breakpoint restore contract.'); setters.set(kind, original);
+    prototype[name] = function(values) {
+      if (Array.isArray(values) && values.length === 0) { let empty = breakpointEmptyKinds.get(this); if (!empty) { empty = new Map(); breakpointEmptyKinds.set(this, empty); } empty.set(kind, (empty.get(kind) || 0) + 1); }
+      return original.call(this, values);
+    };
+  }
+  Object.defineProperty(prototype, 'breakpointsEnabled', { ...enabled, set(value) { breakpointEnabledChanges.set(this, (breakpointEnabledChanges.get(this) || 0) + 1); return enabled.set.call(this, value); } });
+  prototype.load = async function() {
+    const token = {}, clearedBeforeLoad = breakpointClears.has(this), clearVersion = breakpointClears.get(this) || 0, enabledVersion = breakpointEnabledChanges.get(this) || 0;
+    const emptyBefore = new Map(breakpointEmptyFiles.get(this) || []), kindsBefore = new Map(breakpointEmptyKinds.get(this) || []), baseline = new Map(), categoryBaseline = new Map();
+    for (const uri of this.getUris()) baseline.set(uri, new Set(this.getBreakpoints(new URI(uri)).map(bp => bp.id)));
+    for (const [kind] of [...kinds, ['exceptionBreakpoints']]) categoryBaseline.set(kind, new Set(this[kind].map(bp => bp.id)));
+    latestBreakpointLoad.set(this, token);
+    const data = await this.storage.getData('breakpoints', { breakpointsEnabled: true, breakpoints: {} });
+    const current = () => latestBreakpointLoad.get(this) === token && !clearedBeforeLoad && (breakpointClears.get(this) || 0) === clearVersion;
+    if (!current()) return;
+    if (!breakpointEnabledChanges.has(this) && enabledVersion === 0) this._breakpointsEnabled = data.breakpointsEnabled;
+    for (const value in data.breakpoints) {
+      if (!current()) return;
+      // An explicit empty list is a user clear, including when no restored
+      // breakpoint was visible yet. Do not resurrect saved items for it.
+      if ((breakpointEmptyFiles.get(this)?.get(value) || 0) !== (emptyBefore.get(value) || 0)) continue;
+      const uri = new URI(value), live = this.getBreakpoints(uri), liveIds = new Set(live.map(bp => bp.id)), removed = new Set([...(baseline.get(value) || [])].filter(id => !liveIds.has(id)));
+      const positions = new Set(live.map(bp => `${bp.origin.raw.line}:${bp.origin.raw.column ?? 0}`));
+      const saved = data.breakpoints[value].filter(bp => !removed.has(bp.id) && !liveIds.has(bp.id) && !positions.has(`${bp.raw.line}:${bp.raw.column ?? 0}`));
+      set.call(this, uri, [...saved, ...live.map(bp => bp.origin)]);
+    }
+    if (!current()) return;
+    for (const [kind] of kinds) {
+      if (!current()) return;
+      if (!data[kind] || (breakpointEmptyKinds.get(this)?.get(kind) || 0) !== (kindsBefore.get(kind) || 0)) continue;
+      const live = this[kind], ids = new Set(live.map(bp => bp.id)), removed = new Set([...categoryBaseline.get(kind)].filter(id => !ids.has(id)));
+      setters.get(kind).call(this, [...data[kind].filter(bp => !ids.has(bp.id) && !removed.has(bp.id)), ...live.map(bp => bp.origin)]);
+    }
+    if (current() && data.exceptionBreakpoints) {
+      const live = this.exceptionBreakpoints, ids = new Set(live.map(bp => bp.id)), removed = new Set([...categoryBaseline.get('exceptionBreakpoints')].filter(id => !ids.has(id)));
+      this.exceptionBreakpoints = [...data.exceptionBreakpoints.filter(bp => !ids.has(bp.id) && !removed.has(bp.id)).map(bp => DebugExceptionBreakpoint.create(bp, this.getBreakpointOptions())), ...live];
+      this.fireOnDidChangeMarkers(this.constructor.EXCEPTION_URI);
+    }
+  };
+}
 function guardWatchRestore(prototype) {
   if (watchRestores.has(prototype)) return;
   const clear = prototype.removeWatchExpressions;
@@ -36,7 +91,7 @@ function trackLoad(prototype) {
     // Capture the watch clear generation at the call boundary. Deferring its
     // load to a microtask would miss a clear immediately after load() returns.
     let start;
-    if (watchRestores.has(prototype)) {
+    if (watchRestores.has(prototype) || breakpointRestores.has(prototype)) {
       try { start = Promise.resolve(original.apply(this, args)); } catch (error) { start = Promise.reject(error); }
     } else start = Promise.resolve().then(() => original.apply(this, args));
     record.promise = start.then(value => { record.succeeded = true; return value; });
@@ -163,11 +218,12 @@ async function persistDebugState(managers, assertCurrent = () => {}) {
   }
 }
 function install() {
-  trackLoad(require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype);
+  const breakpoint = require('@theia/debug/lib/browser/breakpoint/breakpoint-manager').BreakpointManager.prototype;
+  guardBreakpointRestore(breakpoint, require('@theia/core/lib/common/uri').default, require('@theia/debug/lib/browser/view/debug-exception-breakpoint').DebugExceptionBreakpoint); trackLoad(breakpoint);
   const watch = require('@theia/debug/lib/browser/debug-watch-manager').DebugWatchManager.prototype;
   guardWatchRestore(watch); trackLoad(watch);
   const configuration = require('@theia/debug/lib/browser/debug-configuration-manager').DebugConfigurationManager.prototype;
   guardConfigurationRestore(configuration, require('@theia/debug/lib/browser/debug-session-options').DebugSessionOptions);
   trackLoad(configuration); trackConfigurationSave(configuration);
 }
-module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, guardWatchRestore, persistDebugState, install };
+module.exports = { trackLoad, trackConfigurationSave, guardConfigurationRestore, guardWatchRestore, guardBreakpointRestore, persistDebugState, install };

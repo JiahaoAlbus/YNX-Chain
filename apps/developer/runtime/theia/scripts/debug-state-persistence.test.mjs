@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('reflect-metadata');
-const { trackLoad, trackConfigurationSave, guardWatchRestore, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
+const { trackLoad, trackConfigurationSave, guardWatchRestore, guardBreakpointRestore, persistDebugState } = require('../ynx-workbench/lib/debug-state-persistence');
 const { LocalWorkbenchStorageStore } = require('../ynx-workbench/lib/local-workbench-storage-store');
 const { LocalWorkbenchStorage } = require('../ynx-workbench/lib/local-workbench-storage');
 const { DebugWatchManager } = require('@theia/debug/lib/browser/debug-watch-manager');
@@ -82,6 +82,55 @@ test('the product load tracker observes a watch clear immediately after startup 
 test('a watch clear before startup restore is also preserved',async()=>{
  class Watch extends DebugWatchManager {load(){return super.load();}} guardWatchRestore(Watch.prototype);trackLoad(Watch.prototype);
  const watch=new Watch();watch.storage={getData:async()=>({expressions:['old']})};watch.removeWatchExpressions();await watch.load();assert.deepEqual([...watch.watchExpressions],[]);
+});
+test('a source breakpoint added during a delayed restore survives alongside saved breakpoints',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const manager=new Manager(),uri=new URI('file:///project/main.c'),origin=(id,line)=>({id,uri:uri.toString(),enabled:true,raw:{line}});
+ manager.toDebugSourceBreakpoint=bp=>({id:bp.id,uri,origin:bp,get line(){return this.origin.raw.line;},get column(){return this.origin.raw.column;}});
+ let release;manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const loading=manager.load();manager.addBreakpoint(origin('new',8));
+ release({breakpointsEnabled:true,breakpoints:{[uri.toString()]:[origin('saved',3)]}});await loading;
+ assert.deepEqual(manager.getBreakpoints(uri).map(bp=>bp.origin.raw.line),[3,8]);
+});
+test('breakpoint restore preserves clears, removals, same-line edits and the user enable setting',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const uri=new URI('file:///project/main.c'),other=new URI('file:///project/other.c'),origin=(id,line,target=uri)=>({id,uri:target.toString(),enabled:true,raw:{line}});
+ function make(){const manager=new Manager();manager.toDebugSourceBreakpoint=bp=>({id:bp.id,uri:new URI(bp.uri),origin:bp,get line(){return this.origin.raw.line;},get column(){return this.origin.raw.column;}});return manager;}
+ for(const action of ['clear-all','clear-file','remove','same-line']){
+  const manager=make();if(action==='remove')manager.addBreakpoint(origin('old',3));let release;manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const loading=manager.load();
+  if(action==='clear-all')manager.removeBreakpoints();if(action==='clear-file')manager.setBreakpoints(uri,[]);if(action==='remove')manager.removeBreakpoint(manager.getBreakpoints(uri)[0]);if(action==='same-line')manager.addBreakpoint(origin('new',3));manager.breakpointsEnabled=false;
+  release({breakpointsEnabled:true,breakpoints:{[uri.toString()]:[origin('old',3)],[other.toString()]:[origin('other',4,other)]}});await loading;
+  assert.equal(manager.breakpointsEnabled,false);assert.deepEqual(manager.getBreakpoints(uri).map(bp=>bp.id),action==='same-line'?['new']:[]);
+  assert.deepEqual(manager.getBreakpoints(other).map(bp=>bp.id),action==='clear-all'?[]:['other']);
+ }
+});
+test('function breakpoint additions and clears survive a delayed restore',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const origin=(id)=>({id,enabled:true,raw:{name:id}});
+ for(const clear of [false,true]){let release;const manager=new Manager();manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const pending=manager.load();
+  manager.setFunctionBreakpoints([origin('new')]);if(clear)manager.setFunctionBreakpoints([]);
+  release({breakpointsEnabled:true,breakpoints:{},functionBreakpoints:[origin('saved')]});await pending;
+  assert.deepEqual(manager.getFunctionBreakpoints().map(bp=>bp.id),clear?[]:['saved','new']);
+ }
+});
+test('instruction and data breakpoints retain saved and newly added entries',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const instruction=id=>({id,enabled:true,raw:{instructionReference:id}}),data=id=>({id,enabled:true,raw:{dataId:id},info:{canPersist:true,description:id}});let release;
+ const manager=new Manager();manager.storage={getData:()=>new Promise(resolve=>{release=resolve;})};const pending=manager.load();
+ manager.setInstructionBreakpoints([instruction('new-i')]);manager.setDataBreakpoints([data('new-d')]);
+ release({breakpointsEnabled:true,breakpoints:{},instructionBreakpoints:[instruction('saved-i')],dataBreakpoints:[data('saved-d')]});await pending;
+ assert.deepEqual(manager.getInstructionBreakpoints().map(bp=>bp.id),['saved-i','new-i']);assert.deepEqual(manager.getDataBreakpoints().map(bp=>bp.id),['saved-d','new-d']);
+});
+test('only the newest pending breakpoint restore can update the manager',async()=>{
+ await import('./python-terminal-test-fixture.mjs');const {BreakpointManager}=require('@theia/debug/lib/browser/breakpoint/breakpoint-manager'),URI=require('@theia/core/lib/common/uri').default;
+ class Manager extends BreakpointManager {} Object.defineProperty(Manager.prototype,'breakpointsEnabled',Object.getOwnPropertyDescriptor(BreakpointManager.prototype,'breakpointsEnabled'));guardBreakpointRestore(Manager.prototype,URI,{create:bp=>({id:bp.id,origin:bp})});trackLoad(Manager.prototype);
+ const uri=new URI('file:///project/main.c'),origin=(id,line)=>({id,uri:uri.toString(),enabled:true,raw:{line}}),manager=new Manager(),replies=[];
+ manager.toDebugSourceBreakpoint=bp=>({id:bp.id,uri,origin:bp});manager.storage={getData:()=>new Promise(resolve=>replies.push(resolve))};
+ const old=manager.load(),fresh=manager.load();replies[1]({breakpointsEnabled:true,breakpoints:{[uri.toString()]:[origin('fresh',2)]}});await fresh;replies[0]({breakpointsEnabled:true,breakpoints:{[uri.toString()]:[origin('old',1)]}});await old;
+ assert.deepEqual(manager.getBreakpoints(uri).map(bp=>bp.id),['fresh']);
 });
 
 test('breakpoint mutations during close are preserved while transient marker events do not veto close', async () => {
