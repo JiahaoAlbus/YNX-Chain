@@ -29,6 +29,7 @@ final class SetupHTTP:URLProtocol,@unchecked Sendable {
         var permissions=["seller.read","catalog.write","inventory.write","team.read"]
         SetupHTTP.handler={r in
             let path=r.request.url!.path
+            if path == "/api/seller/products/read" && r.request.httpMethod == "POST"{try! r.respond(["StoreID":storeID,"QueryOnly":true,"products":products]);return}
             if r.request.httpMethod != "GET"{writes+=1;pending.append(r);return}
             switch path {
             case "/api/seller/stores":try! r.respond(["stores":store.isEmpty ? []:[store],"access":store.isEmpty ? [:]:[storeID:["role":role,"permissions":permissions]]])

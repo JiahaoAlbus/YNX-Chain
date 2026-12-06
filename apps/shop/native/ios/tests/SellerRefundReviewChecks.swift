@@ -56,6 +56,7 @@ final class RefundReviewHTTP:URLProtocol,@unchecked Sendable {
         let journal=SellerMutationJournal(read:{storage[$0]},write:{storage[$0]=$1})
         RefundReviewHTTP.handler={request in
             let path=request.request.url!.path;requests.append((request.request.httpMethod ?? "")+" "+path)
+            if path == "/api/seller/products/read" && request.request.httpMethod == "POST"{try! request.respond(["StoreID":storeID,"QueryOnly":true,"products":[]]);return}
             guard request.request.httpMethod=="GET" else{preconditionFailure("Unexpected Seller financial mutation "+path)}
             switch path{
             case "/api/seller/stores":try! request.respond(["stores":[["ID":storeID,"Owner":account,"Name":"Original store","Description":"","Policy":"Original","TrustURL":"","SettlementAccount":account,"Status":"active"]],"access":[storeID:["role":role,"permissions":permissions]]])
@@ -261,7 +262,7 @@ final class RefundReviewHTTP:URLProtocol,@unchecked Sendable {
         try check(requests.filter{$0=="GET /api/seller/orders/"+orderID}.count==detailBefore && model.orders.isEmpty,"logout during Main reconciliation prevents follow-up private receipt query")
         holdMain=false;try await connect();model.reconcileOriginalPayment(model.orders[0],nativeHash:pendingHash);let lateRead=try await take();model.disconnect();try lateRead.respond(base);await settle()
         try check(model.orders.isEmpty && model.retainedRefundReviews.isEmpty && !model.signedIn,"logout fences late independent receipt read after Main returned")
-        try check(storage==beforeStorage && requests.allSatisfy{$0.hasPrefix("GET ")},"complete review and reconciliation lifecycle preserves journal and never posts Seller funds")
+        try check(storage==beforeStorage && requests.allSatisfy{$0.hasPrefix("GET ") || $0 == "POST /api/seller/products/read"},"complete review and reconciliation lifecycle preserves journal and never posts Seller funds")
         try await explicitRecoveryChecks()
         print("Seller refund review and reconciliation checks PASS \(checks); controlled model/Main/HTTP only, no live Main, signing, broadcast or funds")
     }

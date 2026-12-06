@@ -26,11 +26,17 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         func until(_ predicate:()->Bool)async throws{for _ in 0..<200_000{if predicate(){return};await Task.yield()};throw NSError(domain:"bounded Seller asynchronous condition",code:1)}
         let authority=SellerFixtureAuthority();let account=authority.account,store="store_original"
         var factoryCalls=0,reads=0,allowWrite=true,mutations:[SellerFixtureHTTP]=[],paths:[String]=[],duplicateAcrossStores=false
+        var returnedStore=store,queryOnly=true
         var allowedPermissions=["seller.read","catalog.write","inventory.write","fulfillment.write","returns.resolve","team.read","audit.read","finance.read"]
         var counts:[String:(Int64,Int64)]=["p1":(1,5),"p2":(1,5)]
         func product(_ id:String)->[String:Any]{let value=counts[id]!;return ["ID":id,"StoreID":store,"Title":"Controlled fixture "+id,"Description":"","Category":"","Published":true,"Revision":value.0,"Media":[],"Variants":[["ID":"v"+id,"Name":"Original","SKU":"sku"+id,"PriceYNXT":Int64.max,"Inventory":value.1,"Reserved":0]]]}
         SellerFixtureHTTP.handler={request in
             let path=request.request.url!.path,method=request.request.httpMethod!
+            if path == "/api/seller/products/read" && method == "POST" {
+                let body=try! JSONSerialization.jsonObject(with:request.body()) as! [String:String];precondition(body == ["StoreID":store])
+                var rows=[product("p1"),product("p2")];if duplicateAcrossStores{var duplicate=product("p1");duplicate["StoreID"]="other_store";rows.append(duplicate)}
+                try! request.respond(["StoreID":returnedStore,"QueryOnly":queryOnly,"products":rows]);return
+            }
             if method != "GET"{paths.append(path);mutations.append(request);return}
             precondition(request.request.value(forHTTPHeaderField:"Authorization")==nil)
             switch path {
@@ -56,6 +62,9 @@ final class SellerFixtureHTTP:URLProtocol,@unchecked Sendable {
         duplicateAcrossStores=true;model.refresh();try await until{!model.busy};try check(model.products.isEmpty && model.sectionUnavailable.contains("products"),"duplicate product across stores refuses ambiguous catalog")
         let pathsBefore=paths.count;model.perform(.inventory(productID:"p1",variantID:"vp1",expectedRevision:"1",inventory:"9"));for _ in 0..<1000{await Task.yield()};try check(paths.count==pathsBefore,"ambiguous catalog cannot dispatch inventory change")
         duplicateAcrossStores=false;model.refresh();try await until{!model.busy};try check(model.products.count==2 && !model.sectionUnavailable.contains("products"),"valid seller catalog recovers after ambiguous response")
+        returnedStore="other_store";model.refresh();try await until{!model.busy};try check(model.products.isEmpty && model.sectionUnavailable.contains("products"),"foreign response store rejects catalog without exposing rows")
+        returnedStore=store;queryOnly=false;model.refresh();try await until{!model.busy};try check(model.products.isEmpty && model.sectionUnavailable.contains("products"),"missing query-only proof rejects catalog")
+        queryOnly=true;model.refresh();try await until{!model.busy};try check(model.products.count==2 && !model.sectionUnavailable.contains("products"),"same-store query-only catalog recovers")
         try check(factoryCalls==1 && authority.restores==1 && authority.connections==1 && model.storeRole=="owner" && model.canManageMembers,"explicit Seller connect adopts only its separate actual profile and owned access projection")
         try check(model.products[0].Variants[0].PriceYNXT==Int64.max,"actual Seller API preserves Int64 maximum price through wire decoding")
         let sourceProduct=model.products.first(where:{$0.ID=="p1"})!

@@ -248,10 +248,10 @@ import SwiftUI
         for section in ["products","orders","members","audit","settlements"] {
             do{
                 let path:String
-                switch section{case "products":path="seller/products";case "orders":path="seller/orders";case "members":path="seller/stores/"+store+"/roles";case "audit":path="seller/audit";default:path="seller/settlements"}
-                let value=try await api.raw(path,method:"GET",json:[:]);try check();guard at==epoch,view==selection,selectedStoreID==store else{return}
+                switch section{case "products":path="seller/products/read";case "orders":path="seller/orders";case "members":path="seller/stores/"+store+"/roles";case "audit":path="seller/audit";default:path="seller/settlements"}
+                let value=section == "products" ? try await api.raw(path,json:["StoreID":store]) : try await api.raw(path,method:"GET",json:[:]);try check();guard at==epoch,view==selection,selectedStoreID==store else{return}
                 switch section {
-                case "products":let all:[SellerProduct]=try rows("products",value,as:SellerProduct.self);guard Set(all.map(\.ID)).count==all.count,all.allSatisfy({validID($0.ID)}) else{throw ShopError.security};let items=all.filter{$0.StoreID==store};guard items.allSatisfy({$0.Revision>0 && !$0.Variants.isEmpty && Set($0.Variants.map(\.ID)).count==$0.Variants.count}) else{throw ShopError.security};products=items
+                case "products":guard value["StoreID"] as? String == store,value["QueryOnly"] as? Bool == true else{throw ShopError.security};let items:[SellerProduct]=try rows("products",value,as:SellerProduct.self);guard Set(items.map(\.ID)).count==items.count,items.allSatisfy({validID($0.ID) && $0.StoreID==store && $0.Revision>0 && !$0.Variants.isEmpty && Set($0.Variants.map(\.ID)).count==$0.Variants.count}) else{throw ShopError.security};products=items
                 case "orders":let all:[SellerOrder]=try rows("orders",value,as:SellerOrder.self);guard Set(all.map(\.ID)).count==all.count,all.allSatisfy({validID($0.ID)}) else{throw ShopError.security};let items=all.filter{$0.StoreID==store};guard items.allSatisfy({$0.TotalYNXT>=0}) else{throw ShopError.security};orders=items
                 case "members":guard let roles=value["roles"] as? [String:String] else{throw ShopError.invalidResponse};members=roles.keys.sorted().map{SellerMember(Account:$0,Role:roles[$0]!)};revocations=try rows("revocations",value,as:SellerRevocation.self);invitations=try rows("invitations",value,as:SellerInvitation.self)
                 case "audit":audit=try rows("events",value,as:SellerAudit.self)

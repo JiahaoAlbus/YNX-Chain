@@ -81,6 +81,7 @@ final class FulfillmentHTTP:URLProtocol,@unchecked Sendable {
         var pending:[FulfillmentHTTP]=[],sent:[String]=[],permissions=["seller.read","fulfillment.write","inventory.write","returns.resolve","team.read","audit.read","finance.read"],duplicateAcrossStores=false
         FulfillmentHTTP.handler={request in
             let path=request.request.url!.path
+            if path == "/api/seller/products/read" && request.request.httpMethod == "POST"{try! request.respond(["StoreID":store,"QueryOnly":true,"products":[]]);return}
             if request.request.httpMethod != "GET"{sent.append(path);pending.append(request);return}
             switch path{
             case "/api/seller/stores":try! request.respond(["stores":[["ID":store,"Owner":account,"Name":"Original store","Description":"","Policy":"Original","TrustURL":"","SettlementAccount":account,"Status":"active"]],"access":[store:["role":"owner","permissions":permissions]]])

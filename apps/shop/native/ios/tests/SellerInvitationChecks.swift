@@ -30,6 +30,7 @@ final class InvitationHTTP:URLProtocol,@unchecked Sendable {
   inbox=[row]
   InvitationHTTP.handler={r in
    let path=r.request.url!.path
+   if path == "/api/seller/products/read" && r.request.httpMethod == "POST"{try! r.respond(["StoreID":storeID,"QueryOnly":true,"products":[]]);return}
    if r.request.httpMethod != "GET"{writes+=1;pending.append(r);return}
    switch path {
    case "/api/seller/invitations":try! r.respond(["invitations":inbox])

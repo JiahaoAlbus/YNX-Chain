@@ -28,6 +28,7 @@ final class ProfileHTTP:URLProtocol,@unchecked Sendable {
   let initial:[String:Any]=["ID":id,"Owner":auth.account,"Name":"Original shop","Description":"Original description","Policy":"Original policy","TrustURL":"","SettlementAccount":auth.account,"Status":"onboarding","CreatedAt":time,"UpdatedAt":time]
   var store=initial,pending:[ProfileHTTP]=[],writes=0,role="owner"
   ProfileHTTP.handler={r in
+   if r.request.url!.path == "/api/seller/products/read" && r.request.httpMethod == "POST"{try! r.respond(["StoreID":id,"QueryOnly":true,"products":[]]);return}
    if r.request.httpMethod != "GET"{writes+=1;pending.append(r);return}
    switch r.request.url!.path {
    case "/api/seller/stores":try! r.respond(["stores":[store],"access":[id:["role":role,"permissions":["seller.read","team.read"]]]])
