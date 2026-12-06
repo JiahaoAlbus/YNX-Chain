@@ -1,4 +1,7 @@
 {
+  "Go build result is unconfirmed. Check the original task terminal.": "Go 构建结果尚未确认。请查看原任务终端。",
+  "Go build did not start. Check the project configuration.": "Go 构建未启动。请检查项目配置。",
+  "Go build could not be confirmed.": "无法确认 Go 构建结果。",
   "Select an installed Go toolchain for this project before running.": "运行前，请为此项目选择已安装的 Go 工具链。",
   "Open one trusted local Go project.": "请打开一个受信任的本地 Go 项目。",
   "The original Go editor changed. Select the file and run again.": "原 Go 编辑器已改变。请重新选择文件并运行。",
