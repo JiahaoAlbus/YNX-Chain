@@ -5,7 +5,24 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
 const {createGoTestEvents,createGoTestJsonStream}=createRequire(import.meta.url)('./go-test-events.cjs');
+function admittedParserTestGo() {
+ const go=join(process.env.YNX_TEST_REAL_GO_ROOT,'bin',process.platform==='win32'?'go.exe':'go');
+ const version=spawnSync(go,['version'],{encoding:'utf8',timeout:5000});if(version.error)throw version.error;
+ assert.equal(version.status,0,version.stderr);assert.match(version.stdout.trim(),/^go version go1\.25\.7 (?:darwin|linux|windows)\/(?:arm64|amd64)$/);return go;
+}
+test('official Go parser checks example candidate identities and ambiguous snapshots',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},()=>{
+ const go=admittedParserTestGo(),helper=fileURLToPath(new URL('./example-location-helper.go',import.meta.url)),cases=fileURLToPath(new URL('./example-location-helper_test.go',import.meta.url));
+ const result=spawnSync(go,['test','-p=2','-count=1',helper,cases],{encoding:'utf8',timeout:55000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+ if(result.error)throw result.error;assert.equal(result.status,0,result.stderr||result.stdout);
+});
+test('official Go parser helper exposes a candidate without reading project files',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},()=>{
+ const go=admittedParserTestGo(),helper=fileURLToPath(new URL('./example-location-helper.go',import.meta.url));
+ const request={name:'ExampleValue',files:[{path:join(tmpdir(),'unopened_example_test.go'),text:'package sample\n// ExampleValue is a comment\nfunc ExampleValue() {}\n'}]};
+ const result=spawnSync(go,['run',helper],{input:JSON.stringify(request),encoding:'utf8',timeout:55000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+ if(result.error)throw result.error;assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),{status:'candidate',path:request.files[0].path,line:3});
+});
 test('failed Go examples without a source location mark diagnostics incomplete',()=>{
  const parser=createGoTestEvents(),event=(action,output)=>parser.accept({Package:'pkg',Test:'ExampleValue',Action:action,Output:output});
  event('output','--- FAIL: ExampleValue (0.00s)\ngot:\nactual\nwant:\nexpected\n');assert.deepEqual(event('fail'),[]);assert.equal(parser.degraded,true);
