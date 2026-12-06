@@ -20,6 +20,7 @@ require('./test-range-adapter').install();
 require('./test-tree-state-adapter').install();
 require('./test-profile-selection').install();
 require('./test-refresh-lifecycle').install();
+require('./test-controller-lifecycle').installRegistration();
 require('./test-result-selection').install();
 require('./test-active-run').install();
 require('./test-run-restoration').install();

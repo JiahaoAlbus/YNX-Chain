@@ -1,5 +1,27 @@
 'use strict';
 const installed = Symbol.for('ynx.test-controller-lifecycle');
+const registrationInstalled = Symbol.for('ynx.test-controller-registration');
+function installControllerRegistration(prototype) {
+  if (prototype[registrationInstalled]) return;
+  const register = prototype.registerTestController;
+  if (typeof register !== 'function') throw Error('Review the test controller registration contract.');
+  prototype.registerTestController = function(controller) {
+    const service = this, registration = register.call(this, controller);
+    if (typeof registration?.dispose !== 'function' || typeof service.controllers?.get !== 'function') throw Error('Review the test controller disposal contract.');
+    let disposed = false;
+    return { dispose() {
+      if (disposed) return;
+      disposed = true;
+      // The original disposable removes by ID. A late repeat must not remove
+      // a different controller which has since registered with that ID.
+      if (service.controllers.get(controller.id) === controller) return registration.dispose();
+    } };
+  };
+  Object.defineProperty(prototype, registrationInstalled, { value: true });
+}
+function installRegistration() {
+  installControllerRegistration(require('@theia/test/lib/browser/test-service').DefaultTestService.prototype);
+}
 function installControllerLifecycle(prototype, { results = false } = {}) {
   if (prototype[installed]) return;
   prototype.init = function () {
@@ -37,4 +59,4 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
   };
   Object.defineProperty(prototype, installed, { value: true });
 }
-module.exports = { installControllerLifecycle };
+module.exports = { installControllerLifecycle, installControllerRegistration, installRegistration };

@@ -50,3 +50,10 @@ test('failure without a context-bearing message resets rather than leaking an ol
  const f = fixture(), seen = []; f.model.testContextKeys = { contextValue: { set(value) { seen.push(value); }, reset() { seen.push('reset'); } } };
  f.model.selectedTestState = { state: 4, messages: [] }; assert.deepEqual(seen, ['reset']);
 });
+test('an old registration cannot remove a replacement test provider',()=>{
+ const text=readFileSync(require.resolve('@theia/test/lib/browser/test-service'),'utf8'),start=text.indexOf('let DefaultTestService = class DefaultTestService'),end=text.indexOf('exports.DefaultTestService = DefaultTestService;',start)+'exports.DefaultTestService = DefaultTestService;'.length;
+ const context={exports:{},common_1:{Emitter,Disposable:{create:dispose=>({dispose})}}};vm.runInNewContext(text.slice(start,end),context);require('../ynx-workbench/lib/test-controller-lifecycle').installControllerRegistration(context.exports.DefaultTestService.prototype);const service=new context.exports.DefaultTestService(),model=new Model();model.testService=service;model.init();
+ const make=()=>{const changes=new Emitter(),states=new Emitter(),controller={id:'python',testRuns:[],onRunsChanged:changes.event},run={controller,onDidChangeTestState:states.event};controller.testRuns.push(run);return{controller,run,states};};
+ const old=make(),registration=service.registerTestController(old.controller);registration.dispose();const next=make(),nextRegistration=service.registerTestController(next.controller);
+ registration.dispose();assert.deepEqual(Array.from(service.getControllers()),[next.controller]);assert.equal(model.getActiveTestRun(next.controller),next.run);assert.equal(next.states.listeners.size,1);nextRegistration.dispose();
+});
