@@ -17,13 +17,18 @@ function installOn(prototype) {
   if (typeof init !== 'function') throw Error('Review the original task service contract.');
   installed.add(prototype);
   prototype.init = function (...args) {
-    const service = this, records = new Map(), changed = new Set(), descriptor = Object.getOwnPropertyDescriptor(this, 'getRunningTasks'), getRunningTasks = this.getRunningTasks;
+    const service = this, records = new Map(), changed = new Set(), started = new Set(), earlyExits = new Map(), descriptor = Object.getOwnPropertyDescriptor(this, 'getRunningTasks'), getRunningTasks = this.getRunningTasks;
     if (typeof getRunningTasks !== 'function') throw Error('Review the original task snapshot contract.');
     let snapshot, snapshotContext, result, snapshotPending = true, snapshotOverloaded = false;
     const noteChange = id => {
       if (!snapshotPending || snapshotOverloaded || !Number.isSafeInteger(id)) return;
-      if (changed.size >= 4096 && !changed.has(id)) { snapshotOverloaded = true; changed.clear(); return; }
+      if (changed.size >= 4096 && !changed.has(id)) { snapshotOverloaded = true; changed.clear(); started.clear(); earlyExits.clear(); return; }
       changed.add(id);
+    };
+    const finish = (id, waiter, code, signal) => {
+      waiter.exitCode.resolve(code); waiter.terminateSignal.resolve(signal);
+      const timer = setTimeout(() => { if (service.runningTasks.get(id) === waiter) service.runningTasks.delete(id); }, 60000);
+      timer.unref?.();
     };
     // Reuse the framework's one initial query. Its own handler installs the
     // waiter before our later handler associates the observed task identity.
@@ -36,30 +41,44 @@ function installOn(prototype) {
     finally { if (descriptor) Object.defineProperty(this, 'getRunningTasks', descriptor); else delete this.getRunningTasks; }
     service.taskWatcher.onTaskCreated(event => {
       noteChange(event?.taskId);
+      if (snapshotPending && !snapshotOverloaded && Number.isSafeInteger(event?.taskId)) started.add(event.taskId);
       const key = identity(event), waiter = service.runningTasks.get(event.taskId);
       if (key && service.isEventForThisClient(event.ctx) && waiter) records.set(event.taskId, { key, waiter });
     });
     service.taskWatcher.onTaskExit(event => {
       noteChange(event?.taskId);
       const record = records.get(event?.taskId);
-      if (!record || identity(event) !== record.key || service.runningTasks.get(event.taskId) !== record.waiter) return;
-      if (!Number.isInteger(event.code) && !Number.isInteger(event.signal) && !(typeof event.signal === 'string' && event.signal)) return;
+      const key = identity(event), known = Number.isInteger(event?.code) || Number.isInteger(event?.signal) || typeof event?.signal === 'string' && !!event.signal;
+      if (!record) {
+        if (snapshotPending && !snapshotOverloaded && Number.isSafeInteger(event?.taskId) && !started.has(event.taskId)) {
+          const valid = key && known && event.ctx === snapshotContext && Number.isSafeInteger(event.terminalId) && event.terminalId >= 0 && Number.isSafeInteger(event.processId) && event.processId >= 0;
+          const receipt = valid ? {key,terminalId:event.terminalId,processId:event.processId,code:event.code,signal:event.signal,handled:service.isEventForThisClient(event.ctx)} : null;
+          if (!earlyExits.has(event.taskId)) earlyExits.set(event.taskId, receipt);
+          else if (JSON.stringify(earlyExits.get(event.taskId)) !== JSON.stringify(receipt)) earlyExits.set(event.taskId, null);
+        }
+        return;
+      }
+      if (key !== record.key || service.runningTasks.get(event.taskId) !== record.waiter || !known) return;
       records.delete(event.taskId);
       if (service.isEventForThisClient(event.ctx)) return;
-      record.waiter.exitCode.resolve(event.code);
-      record.waiter.terminateSignal.resolve(event.signal);
-      const timer = setTimeout(() => { if (service.runningTasks.get(event.taskId) === record.waiter) service.runningTasks.delete(event.taskId); }, 60000);
-      timer.unref?.();
+      finish(event.taskId, record.waiter, event.code, event.signal);
     });
     if (snapshot && typeof snapshotContext === 'string' && snapshotContext) void Promise.resolve(snapshot).then(tasks => {
       if (snapshotOverloaded || !Array.isArray(tasks)) return;
       for (const task of tasks) {
-        if (task?.ctx !== snapshotContext || changed.has(task.taskId) || records.has(task.taskId)) continue;
+        if (task?.ctx !== snapshotContext || records.has(task.taskId)) continue;
         const key = identity(task), waiter = service.runningTasks.get(task.taskId);
-        if (key && waiter) records.set(task.taskId, {key, waiter});
+        if (!key || !waiter) continue;
+        if (changed.has(task.taskId)) {
+          const early = earlyExits.get(task.taskId);
+          if (!started.has(task.taskId) && early && early.key === key && early.terminalId === task.terminalId && early.processId === task.processId && !early.handled)
+            finish(task.taskId, waiter, early.code, early.signal);
+          continue;
+        }
+        records.set(task.taskId, {key, waiter});
       }
-    }).catch(() => {}).finally(() => { snapshotPending = false; changed.clear(); });
-    else { snapshotPending = false; changed.clear(); }
+    }).catch(() => {}).finally(() => { snapshotPending = false; changed.clear(); started.clear(); earlyExits.clear(); });
+    else { snapshotPending = false; changed.clear(); started.clear(); earlyExits.clear(); }
     return result;
   };
 }
