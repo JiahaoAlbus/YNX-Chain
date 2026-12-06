@@ -13,7 +13,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   const authorityKey = value => value.replace(/[A-Z]/g, char => char.toLowerCase());
   let monitor = 'stopped', monitorQueue = Promise.resolve(), timer, retryTimer, retried = false, hasMonitored = false, disposed = false;
   const emit = (listeners, value) => { for (const listener of [...listeners]) { try { listener(value); } catch {} } };
-  const reportWatchError = () => { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); };
+  const reportWatchError = () => { if (!disposed) { invalidateChanges({ overflow: true, changes: [] }); emit(watchErrors, undefined); } };
   function invalidateChanges(batch) {
     const paths = new Set(batch.changes.map(change => change.path.toLowerCase()));
     const known = new Set([...versions.keys(), ...readSequences.keys(), ...saving.keys()]);
@@ -24,7 +24,7 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
     }
   }
   function eventSubscription(set, originalEvent, listener, thisArg, disposables) {
-    const callback = value => listener.call(thisArg, value);
+    const callback = value => { if (!disposed) listener.call(thisArg, value); };
     const original = typeof originalEvent === 'function' ? originalEvent.call(disk, callback) : undefined;
     set.add(callback); let closed = false;
     const subscription = { dispose() { if (closed) return; closed = true; set.delete(callback); original?.dispose(); } };

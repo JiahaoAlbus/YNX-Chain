@@ -5,6 +5,17 @@ import { createHash } from 'node:crypto';
 const require = createRequire(import.meta.url), { projectProvider } = require('../../ynx-workbench/lib/windows-project-file-provider.cjs');
 const digestOf = value => createHash('sha256').update(value).digest('hex');
 async function waitFor(check){const end=Date.now()+3000;while(!check()){if(Date.now()>end)throw Error('Original project monitor timed out');await new Promise(resolve=>setTimeout(resolve,10));}}
+test('closed Windows project provider suppresses late underlying file notifications',async()=>{
+ let notify;const events=[],disk={capabilities:2,toFilePath:value=>value,onDidChangeFile(callback){notify=callback;return{dispose(){}};}};
+ const provider=projectProvider(disk,{},'C:\\project');provider.onDidChangeFile(value=>events.push(value));notify(['before']);provider.dispose();notify(['after']);assert.deepEqual(events,[['before']]);
+});
+test('closed Windows project provider stops its original monitor without reporting late poll failure',async()=>{
+ const URI=require('@theia/core/lib/common/uri').default;let rejectPoll,stops=0,errors=0;
+ const disk={capabilities:2,toFilePath:uri=>decodeURIComponent(uri.toString().replace(/^file:\/\/\//,'')).replaceAll('/','\\')};
+ const channel={async watchStart(){},watchPoll(){return new Promise((_,reject)=>{rejectPoll=reject;});},async watchStop(){stops++;}};
+ const provider=projectProvider(disk,channel,'C:\\project',undefined,{intervalMs:10});provider.onFileWatchError(()=>errors++);provider.watch(new URI('file:///C:/project'),{recursive:true});
+ await waitFor(()=>rejectPoll);provider.dispose();rejectPoll(Error('late poll failure'));await waitFor(()=>stops===1);await new Promise(resolve=>setImmediate(resolve));assert.equal(errors,0);assert.equal(stops,1);
+});
 test('the real Theia filesystem server reports a missing brokered project file as not found',async()=>{
  const {FileSystemProviderServer}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  const files=require('@theia/filesystem/lib/common/files');
