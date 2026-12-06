@@ -2,9 +2,9 @@ name: seller-settlement-scope
 on:
   push:
     branches: [main, "codex/shop-*"]
-    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/catalog-scope.js", "apps/seller-console/mutation-intents.js", "apps/seller-console/order-result.js", "apps/seller-console/order-recovery.js", "apps/seller-console/test/order-recovery.test.mjs", "apps/seller-console/return-review.js", "apps/seller-console/test/return-review.test.mjs", "apps/seller-console/test/mutation-intents.test.mjs", "apps/seller-console/package-lock.json", "apps/seller-console/package.json", "apps/seller-console/vendor/ynx-chain-wallet-auth-1.2.0.tgz", "apps/seller-console/test/catalog-scope.test.mjs", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/catalog-scope.js", "apps/seller-console/mutation-intents.js", "apps/seller-console/order-result.js", "apps/seller-console/order-recovery.js", "apps/seller-console/test/order-recovery.test.mjs", "apps/seller-console/test/browser/order-recovery.spec.mjs", "apps/seller-console/return-review.js", "apps/seller-console/test/return-review.test.mjs", "apps/seller-console/test/mutation-intents.test.mjs", "apps/seller-console/package-lock.json", "apps/seller-console/package.json", "apps/seller-console/vendor/ynx-chain-wallet-auth-1.2.0.tgz", "apps/seller-console/test/catalog-scope.test.mjs", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
   pull_request:
-    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/catalog-scope.js", "apps/seller-console/mutation-intents.js", "apps/seller-console/order-result.js", "apps/seller-console/order-recovery.js", "apps/seller-console/test/order-recovery.test.mjs", "apps/seller-console/return-review.js", "apps/seller-console/test/return-review.test.mjs", "apps/seller-console/test/mutation-intents.test.mjs", "apps/seller-console/package-lock.json", "apps/seller-console/package.json", "apps/seller-console/vendor/ynx-chain-wallet-auth-1.2.0.tgz", "apps/seller-console/test/catalog-scope.test.mjs", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/catalog-scope.js", "apps/seller-console/mutation-intents.js", "apps/seller-console/order-result.js", "apps/seller-console/order-recovery.js", "apps/seller-console/test/order-recovery.test.mjs", "apps/seller-console/test/browser/order-recovery.spec.mjs", "apps/seller-console/return-review.js", "apps/seller-console/test/return-review.test.mjs", "apps/seller-console/test/mutation-intents.test.mjs", "apps/seller-console/package-lock.json", "apps/seller-console/package.json", "apps/seller-console/vendor/ynx-chain-wallet-auth-1.2.0.tgz", "apps/seller-console/test/catalog-scope.test.mjs", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
   workflow_dispatch:
 jobs:
   store-scope:
@@ -18,3 +18,17 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: apps/seller-console
       - run: node --test apps/seller-console/test/mutation-intents.test.mjs apps/seller-console/test/order-recovery.test.mjs apps/seller-console/test/return-review.test.mjs apps/seller-console/test/catalog-scope.test.mjs apps/seller-console/test/audit-scope.test.mjs apps/seller-console/test/settlement-scope.test.mjs apps/seller-console/test/ui.test.mjs apps/seller-console/test/request-context.test.mjs
+  original-order-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+        working-directory: apps/seller-console
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/seller-console
+      - run: npx playwright test test/browser/order-recovery.spec.mjs --project=chromium
+        working-directory: apps/seller-console
