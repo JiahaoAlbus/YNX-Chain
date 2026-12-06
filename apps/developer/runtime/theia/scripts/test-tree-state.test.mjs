@@ -398,7 +398,8 @@ test('replacing a test item preserves old run results on the original frontend o
   const old = '12345678-1234-4123-8123-123456789abc', replacement = 'abcdef12-1234-4123-8123-123456789abc';
   main.$notifyDelta('provider', [{ type: 1, path: ['test'], value: { id: 'test', label: 'old', children: [], __ynxTestItemV1: old } }]);
   const original = controller.findItem(['test']), run = new context.Run(controller, {}, 'run', 'original run');
-  run.applyChanges([{ itemPath: ['test'], state: 3 }], []); assert.equal(run.getTestState(original).state, 3);
+  // The retained, unpatched Theia run still accepts the added receipt field.
+  run.applyChanges([{ itemPath: ['test'], state: 3, __ynxTestItemV1: old }], []); assert.equal(run.getTestState(original).state, 3);
   main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { label: 'renamed' } }]); assert.equal(controller.findItem(['test']), original);
   main.$notifyDelta('provider', [{ type: 3, path: ['test'], value: { id: 'test', label: 'new', children: [], __ynxTestItemV1: replacement } }]);
   const current = controller.findItem(['test']); assert.notEqual(current, original); assert.equal(current.label, 'new');

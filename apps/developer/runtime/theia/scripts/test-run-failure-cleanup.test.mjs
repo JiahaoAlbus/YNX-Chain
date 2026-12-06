@@ -118,6 +118,18 @@ test('an extension-created run retains the original selected test identity', () 
   assert.equal(change.args[2][0].__ynxTestItemV1, token); assert.equal(change.args[3][0].__ynxTestItemV1, token);
   f.controller.dispose();
 });
+test('legacy path requests retain the dispatched test identity for later results', () => {
+  const f = fixture(), original = f.items[0]; let run;
+  f.controller.deltaBuilder.flush();
+  const token = f.notifications.filter(n => n.name === '$notifyDelta').flatMap(n => n.args[1]).find(delta => delta.value?.id === original.id).value.__ynxTestItemV1;
+  const profile = f.controller.createRunProfile('Run', 1, request => { run = f.controller.createTestRun(request); }, true);
+  f.controller.runTestsForUI(profile.profileId, '', [original.path], [], false);
+  f.controller.items.add(f.controller.createTestItem(original.id, 'replacement'));
+  run.passed(original); run.appendOutput('legacy output', undefined, original); run.end();
+  const change = f.notifications.filter(n => n.name === '$notifyTestStateChanged').at(-1);
+  assert.equal(change.args[2][0].__ynxTestItemV1, token); assert.equal(change.args[3][0].__ynxTestItemV1, token);
+  f.controller.dispose();
+});
 test('extension-created runs bind newly discovered tests before their results are sent', () => {
   const f = fixture(), run = f.controller.createTestRun({ include: undefined, exclude: [], preserveFocus: true });
   const discovered = f.controller.createTestItem('discovered', 'discovered'); f.controller.items.add(discovered);

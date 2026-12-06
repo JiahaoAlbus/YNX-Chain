@@ -770,7 +770,10 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
           if (!segments.length || segments.some(part => typeof part !== 'string')) throw Error('Invalid test path');
           const item = this.items.find(segments);
           if (!item || (receipt !== undefined && testIdentities.get(item) !== receipt)) throw Error('Test identity changed');
-          if (selected && receipt !== undefined) {
+          // Legacy callers supply paths only. They cannot prove what the
+          // frontend originally selected, but results can still be bound to
+          // the exact host objects resolved at dispatch time.
+          if (selected) {
             protectedSelection = true; const visited = new WeakSet();
             const capture = value => {
               if (!value || typeof value !== 'object' || visited.has(value)) return;
