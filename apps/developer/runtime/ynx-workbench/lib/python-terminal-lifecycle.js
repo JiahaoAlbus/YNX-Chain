@@ -55,7 +55,7 @@ class PythonTerminalLifecycle {
         captureTerminal();
         // A creation event precedes TerminalMain.start(). Wait for the actual
         // open event so cleanup cannot race a start not yet dispatched.
-        if (abandoned && entry.phase === 'creation-unknown' && Number.isSafeInteger(entry.terminalId) && !entry.terminalIdentityChanged) {
+        if (entry.phase === 'creation-unknown' && Number.isSafeInteger(entry.terminalId) && !entry.terminalIdentityChanged) {
           entry.phase = 'prepared';
           try { this.abandon(capability); } catch (error) { if (entry.phase !== 'abandon-waiting') try { console.error('Python terminal creation cleanup is unconfirmed.', error); } catch {} }
         }
@@ -67,7 +67,7 @@ class PythonTerminalLifecycle {
     const entry = this.entries.get(capability);
     if (this.stopped || !entry || entry.phase !== 'prepared' || entry.widget || this.sessions.getSession(entry.sessionId) !== entry.session || !sameLaunch(entry.session, entry.identity))
       throw Error('Python terminal creation identity is unavailable.');
-    entry.phase = 'creation-dispatched'; return true;
+    entry.creationDispatched = true; entry.phase = 'creation-dispatched'; return true;
   }
   async prepare(sessionId) {
     if (this.stopped) throw Error('Python terminal lifecycle has stopped.');
@@ -285,6 +285,12 @@ class PythonTerminalLifecycle {
           (observed === undefined ? widget.terminalId !== -1 : widget.terminalId !== observed)) throw Error('Python terminal identity is unconfirmed; the original terminal was retained.');
     } catch (error) { entry.phase = 'abandon-unknown'; entry.abandonError = error; throw error; }
     if (widget.ownedPythonStartFailure) { const error = widget.ownedPythonStartFailure.error; entry.phase = 'abandon-unknown'; entry.abandonError = error; throw error; }
+    // TerminalMain emits creation before calling start. A cancellation in
+    // that gap must retain the original widget until its open event; disposing
+    // it now does not cancel the already dispatched creation/start sequence.
+    if (entry.creationDispatched && entry.terminalId === undefined && !widget.ownedPythonStartPending) {
+      entry.phase = 'creation-unknown'; entry.abandonError = Error('Python terminal creation is unconfirmed; the original request was retained.'); throw entry.abandonError;
+    }
     if (widget.ownedPythonStartPending) {
       const prior = entry.phase, error = Error('Python terminal start is pending; the original terminal was retained.');
       entry.phase = 'abandon-waiting'; entry.abandonError = error;

@@ -83,6 +83,17 @@ test('a dispatched Python terminal remains owned when cancellation precedes its 
   assert.equal(widget.isDisposed,true);assert.equal(f.lifecycle.entries.has(cap),false);assert.equal(widget.killCalls,1);
  }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
 });
+test('cancellation after creation event retains the widget until its original start opens',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one');let widget;
+ try{
+  f.lifecycle.beginCreation(cap);widget=f.create(cap,true,false);
+  assert.throws(()=>f.lifecycle.abandon(cap),/creation.*unconfirmed/i);
+  assert.equal(widget.isDisposed,false);assert.equal(f.lifecycle.entries.has(cap),true);
+  widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+  await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,true);assert.equal(widget.killCalls,1);assert.equal(f.lifecycle.entries.has(cap),false);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
+});
 test('a late Python terminal whose original start fails is retained without a cleanup retry',async()=>{
  const f=fixture(),cap=await f.lifecycle.prepare('one'),failure=Error('original start outcome unknown');let widget,first;
  try{
@@ -712,6 +723,22 @@ test('cancel after plugin creation retains the original late widget until its st
   assert.equal(f.calls.filter(call=>call.id==='createTerminal').length,1);run.cancel();await flushPythonCallbacks();
   assert.equal(owner.lifecycle.entries.get(cap)?.phase,'creation-unknown');
   widget=owner.create(cap,true,false);assert.equal(widget.isDisposed,false);
+  widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+  await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,true);assert.equal(widget.killCalls,1);assert.equal(owner.lifecycle.entries.has(cap),false);
+  assert.equal(f.calls.some(call=>call.id==='showTerminal'),false);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();f.dispose();try{owner.lifecycle.onStop();}catch{}}
+});
+test('plugin cancellation after the widget arrives does not race its undispatched start',async()=>{
+ const owner=fixture();let cap,widget;
+ const f=await asyncPythonAdapterFixture({idPromise:new Promise(()=>{}),onPty(){widget=owner.create(cap,true,false);},command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation)return owner.lifecycle.beginCreation(...args);
+  if(id===COMMANDS.abandon)return owner.lifecycle.abandon(...args);
+ }});
+ try{
+  const run=await f.open();run.request();await flushPythonCallbacks();assert.ok(widget);run.cancel();await flushPythonCallbacks();
+  assert.equal(widget.isDisposed,false);assert.equal(owner.lifecycle.entries.get(cap)?.phase,'creation-unknown');
   widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
   await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(widget.isDisposed,true);assert.equal(widget.killCalls,1);assert.equal(owner.lifecycle.entries.has(cap),false);
