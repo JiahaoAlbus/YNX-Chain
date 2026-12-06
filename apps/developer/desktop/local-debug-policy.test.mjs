@@ -45,7 +45,7 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
   const decode=dapDecoder(deliver);supervisor.observeDebugAdapterOutput(child.stdout,decode,error=>streamErrors.push(error));
   const wait=match=>{const existing=received.find(match);if(existing)return Promise.resolve(existing);return new Promise((resolve,reject)=>{const waiter={match,resolve};waiters.push(waiter);closed.then(exit=>{if(waiters.includes(waiter)){waiters.splice(waiters.indexOf(waiter),1);reject(Error(`debugpy exited ${JSON.stringify(exit)}: ${stderr}`));}});});};
   const request=(command,args={})=>{const seq=++sequence,body=JSON.stringify({type:'request',seq,command,arguments:args});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);return wait(message=>message.type==='response'&&message.request_seq===seq).then(message=>{assert.equal(message.success,true,`${command}: ${message.message||stderr}`);return message;});};
-  await request('initialize',{clientID:'ynx-local-test',adapterID:'python',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});
+  const initialized=await request('initialize',{clientID:'ynx-local-test',adapterID:'python',linesStartAt1:true,columnsStartAt1:true,pathFormat:'path'});
   const configuration={name:'isolated',type:'python',request:'launch',program,cwd:root,console:'internalConsole',justMyCode:true};
   if(literal){
    const runtimeRequire=createRequire(new URL('../runtime/theia/package.json',import.meta.url)),ownedPath=fileURLToPath(new URL('../runtime/ynx-workbench/lib/python-terminal-lifecycle.js',import.meta.url)),ownedRequire=createRequire(ownedPath),owned={exports:{}};
@@ -68,6 +68,16 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
    const picks=await provider.getPicks('',{});assert.equal(picks.length,1);launch=picks[0].execute();pickNotifications=notifications;
   }
   await wait(message=>message.type==='event'&&message.event==='initialized');
+  // Send the product's exception-filter adapter to the actual debugpy
+  // process before exercising the normal breakpoint and stepping flow.
+  const filter=initialized.body.exceptionBreakpointFilters?.[0];assert.ok(filter?.filter,'debugpy must supply an exception filter');
+  const sessionPrototype={sendExceptionBreakpoints(){}};createRequire(import.meta.url)('../runtime/ynx-workbench/lib/debug-state-persistence.js').guardExceptionSession(sessionPrototype);
+  const exception={id:'real-filter',enabled:true,origin:{raw:filter},isEnabledForSession:id=>id==='real-debugpy'},exceptionCalls=[];
+  const exceptionSession=Object.assign(Object.create(sessionPrototype),{id:'real-debugpy',capabilities:initialized.body,breakpoints:{getExceptionBreakpoints:()=>[exception],updateSessionData(){}},logger:{error:error=>{throw error;}},sendRequest:(name,args)=>{exceptionCalls.push({name,args});return request(name,args);}});
+  await exceptionSession.sendExceptionBreakpoints();exception.enabled=false;await exceptionSession.sendExceptionBreakpoints();
+  assert.equal(exceptionCalls.length,2);assert.equal(exceptionCalls[0].name,'setExceptionBreakpoints');
+  if(initialized.body.supportsExceptionFilterOptions)assert.equal(exceptionCalls[0].args.filterOptions[0].filterId,filter.filter);else assert.deepEqual(exceptionCalls[0].args.filters,[filter.filter]);
+  assert.equal(exceptionCalls[1].args.filters.length,0);if(exceptionCalls[1].args.filterOptions)assert.equal(exceptionCalls[1].args.filterOptions.length,0);
   const breakpoint=await request('setBreakpoints',{source:{path:program},breakpoints:[{line:2}]});assert.equal(breakpoint.body.breakpoints[0].verified,true);
   await request('configurationDone');await launch;if(pickNotifications)assert.deepEqual(pickNotifications,[]);const stopped=await wait(message=>message.type==='event'&&message.event==='stopped');
   const stack=await request('stackTrace',{threadId:stopped.body.threadId});assert.equal(stack.body.stackFrames[0].source.path,program);
