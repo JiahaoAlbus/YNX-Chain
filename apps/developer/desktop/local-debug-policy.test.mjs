@@ -64,7 +64,7 @@ for(const {sandbox,literal} of [{sandbox:false},{sandbox:true},{sandbox:true,lit
    const prototype=vm.runInNewContext(`(class { ${pickerSource.slice(pickStart,pickEnd)} ${pickerSource.slice(runStart,runEnd)} }).prototype`,{quick_input_service_1:{filterItems:items=>items},debug_commands_1:{DebugCommands:{START:{id:'workbench.action.debug.start'}}}}),selected={name:'isolated',configuration},notifications=[];
    createRequire(import.meta.url)('../runtime/ynx-workbench/lib/debug-selection.js').installDebugPickReporting(prototype,message=>notifications.push(message));
    const {CommandRegistry}=runtimeRequire('@theia/core/lib/common/command'),commands=new CommandRegistry({getContributions:()=>[]});
-   const provider=Object.assign(Object.create(prototype),{debugConfigurationManager:{all:[selected],provideDynamicDebugConfigurations:async()=>({})},resolveRootFolderName:()=>'',commandRegistry:commands});commands.registerCommand({id:'workbench.action.debug.start'},{execute(){assert.equal(provider.debugConfigurationManager.current,selected);return request('launch',configuration);}});
+   const provider=Object.assign(Object.create(prototype),{debugConfigurationManager:{all:[selected],provideDynamicDebugConfigurations:async()=>({})},resolveRootFolderName:()=>'',commandRegistry:commands});commands.registerCommand({id:'workbench.action.debug.start'},{execute(value){assert.equal(value,selected);assert.equal(provider.debugConfigurationManager.current,selected);return request('launch',value.configuration);}});
    const picks=await provider.getPicks('',{});assert.equal(picks.length,1);launch=picks[0].execute();pickNotifications=notifications;
   }
   await wait(message=>message.type==='event'&&message.event==='initialized');

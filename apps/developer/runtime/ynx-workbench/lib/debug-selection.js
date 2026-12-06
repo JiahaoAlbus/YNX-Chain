@@ -5,7 +5,10 @@ function installDebugPickReporting(prototype, notify) {
   prototype.runConfiguration = function(configuration) {
     this.debugConfigurationManager.current = configuration;
     let result;
-    try { result = this.commandRegistry.executeCommand('workbench.action.debug.start'); }
+    // The registry can await will-execute listeners before invoking the debug
+    // handler. Pass this selection explicitly so a later selection cannot
+    // replace it while dispatch is suspended.
+    try { result = this.commandRegistry.executeCommand('workbench.action.debug.start', configuration); }
     catch (error) { result = Promise.reject(error); }
     const operation = Promise.resolve(result);
     // Quick access does not await its execute callback. Observe the rejection

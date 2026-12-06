@@ -16,6 +16,16 @@ test('selected debug configuration preserves and reports its original launch fai
  await assert.rejects(picks[0].execute(),error=>error===failure);await new Promise(resolve=>setImmediate(resolve));assert.equal(provider.debugConfigurationManager.current,selected);assert.deepEqual(calls,['workbench.action.debug.start']);assert.equal(messages.length,1);assert.match(messages[0],/could not be confirmed/i);
  provider.commandRegistry.executeCommand=id=>{calls.push(id);return Promise.resolve('started');};assert.equal(await picks[0].execute(),'started');assert.deepEqual(calls,['workbench.action.debug.start','workbench.action.debug.start']);assert.equal(messages.length,1);
 });
+test('a selected debug configuration remains bound while Theia command dispatch waits',async()=>{
+ const {readFileSync}=require('node:fs'),vm=require('node:vm'),file=readFileSync(require.resolve('@theia/debug/lib/browser/debug-frontend-application-contribution'),'utf8'),start=file.indexOf('    async start(noDebug, debugSessionOptions) {'),end=file.indexOf('    async runTo(',start),method=file.slice(start,end);
+ const Frontend=vm.runInNewContext(`(class { ${method} })`),{DebugSessionOptions}=require('@theia/debug/lib/browser/debug-session-options'),{installDebugPickReporting}=require('../../ynx-workbench/lib/debug-selection');
+ const commands=new CommandRegistry({getContributions:()=>[]}),first={name:'first',configuration:{name:'first',type:'debugpy',request:'launch',program:'first.py'}},second={name:'second',configuration:{name:'second',type:'debugpy',request:'launch',program:'second.py'}},configurations={current:undefined},launched=[];
+ const {WaitUntilEvent}=require('@theia/core/lib/common/event');commands.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};
+ const frontend=Object.assign(new Frontend(),{configurations,manager:{async start(value){launched.push(value);}}});commands.registerCommand({id:'workbench.action.debug.start'},{execute:config=>frontend.start(false,DebugSessionOptions.is(config)?config:undefined)});
+ let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);const subscription=commands.onWillExecuteCommand(event=>{if(event.commandId==='workbench.action.debug.start'){event.waitUntil(gate);entered();}});
+ const picker={runConfiguration(){}};installDebugPickReporting(picker,()=>{});const provider=Object.assign(Object.create(picker),{debugConfigurationManager:configurations,commandRegistry:commands});
+ try{const pending=provider.runConfiguration(first);await started;configurations.current=second;release();await pending;assert.equal(launched.length,1);assert.equal(launched[0].configuration.program,'first.py');assert.equal(configurations.current,second);}finally{subscription.dispose();release?.();}
+});
 test('native run command preserves cancellation and original launch failure through its extension handler',async()=>{
  const {createRunCommandHandler}=require('../../../native/ynx-tools/src/run-command-handler.cjs');
  const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
