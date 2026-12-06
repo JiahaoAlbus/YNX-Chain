@@ -18,13 +18,16 @@ class LanguageCommandReadiness {
     if (!this.isSolidityEditor()) return;
     const widget = this.editors.currentEditor, editor = widget.editor, control = editor.getControl();
     const model = control.getModel(), version = model.getVersionId(), selection = control.getSelection();
-    if (typeof this.workspace?.onWorkspaceChanged !== 'function') return;
+    if (typeof this.workspace?.onWorkspaceChanged !== 'function' || typeof this.editors?.onCurrentEditorChanged !== 'function') return;
     const location = () => this.workspace.workspace?.resource?.toString();
     const originalLocation = location();
     let changed = false, retire;
     const retired = new Promise(resolve => { retire = resolve; });
     const listener = this.workspace.onWorkspaceChanged(() => { changed = true; retire(); });
+    let editorListener;
     try {
+      editorListener = this.editors.onCurrentEditorChanged(current => { if (current !== widget) { changed = true; retire(); } });
+      if (this.editors.currentEditor !== widget) return;
       await Promise.race([this.plugins.didStart, retired]);
       if (changed) return;
       await Promise.race([this.plugins.activateByLanguage('solidity'), retired]);
@@ -34,7 +37,7 @@ class LanguageCommandReadiness {
       // Use the existing Monaco delegate without recursing through this handler.
       return this.monacoCommands.executeMonacoCommand(id, ...args);
     } finally {
-      listener.dispose();
+      try { editorListener?.dispose(); } finally { listener.dispose(); }
     }
   }
 }

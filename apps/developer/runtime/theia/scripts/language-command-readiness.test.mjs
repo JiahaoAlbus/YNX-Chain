@@ -16,13 +16,20 @@ function setup() {
   const model = { getVersionId: () => 1 };
   const control = { getModel: () => model, getSelection: () => selection };
   const editor = { uri: { scheme: 'file' }, document: { languageId: 'solidity' }, getControl: () => control };
-  const editors = { currentEditor: { editor } };
+  const editorChanged = new Emitter(), editors = { currentEditor: { editor }, onCurrentEditorChanged: editorChanged.event };
   let release;
   const plugins = { didStart: Promise.resolve(), activateByLanguage: () => new Promise(resolve => { release = resolve; }) };
   const calls = [];
   new LanguageCommandReadiness(editors, plugins, { executeMonacoCommand: (...args) => calls.push(args) }, workspace).registerCommands(registry);
-  return { registry, id, workspace, changed, calls, plugins, release: () => release() };
+  return { registry, id, workspace, changed, calls, plugins, editors, editorChanged, release: () => release() };
 }
+
+test('switching away and back cannot dispatch an old language command',async()=>{
+  const s=setup(),original=s.editors.currentEditor,pending=s.registry.executeCommand(s.id);await new Promise(resolve=>setImmediate(resolve));
+  s.editors.currentEditor={editor:{}};s.editorChanged.fire(s.editors.currentEditor);s.editors.currentEditor=original;s.editorChanged.fire(original);
+  let timer;try{await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stale editor command remained pending')),100);})]);}finally{clearTimeout(timer);}
+  s.release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(s.calls,[]);
+});
 
 test('project switch releases a language command while plugin startup is still pending', async () => {
   const s=setup();let activate=0;s.plugins.didStart=new Promise(()=>{});s.plugins.activateByLanguage=()=>{activate++;};
