@@ -11,6 +11,7 @@ import { inspectBinary, compareVersions } from '../../../scripts/verify-macos-co
 import { claimBuildOutput, verifyBuildOutputIdentity } from '../../../scripts/build-output-root.mjs';
 import { buildNativeTrash } from './native-trash-build-qa.mjs';
 import { stageGoExtension } from './stage-go-extension.mjs';
+import { verifyPythonSaveInput } from './python-save-input.mjs';
 const application = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const developer = resolve(application, '../..');
 const destination = process.argv[2], pluginsInput = process.argv[3];
@@ -70,6 +71,12 @@ if (process.platform === 'darwin') {
   await verifyProcessHelper();
   await verifyProcessHelper({ source: resolve(application, '../ynx-workbench/native/cpp-output-fd.c'), output: join(application, 'lib/backend/ynx-cpp-output-fd') });
 }
+const inputs = JSON.parse(await readFile(join(plugins, 'extension-inputs.json'), 'utf8'));
+for (const input of inputs) if (input.namespace === 'ms-python' && input.name === 'python') {
+  if (input.version !== '2026.6.0') throw Error('Python extension version is not the reviewed save-confirmation input.');
+  const name = `${input.namespace}.${input.name}-${input.version}`;
+  await verifyPythonSaveInput(join(plugins, name));
+}
 const outputIdentity = await claimBuildOutput(destination); // never replace an existing candidate
 async function assertRegularTree(root) {
   for (const name of await readdir(root)) {
@@ -107,7 +114,6 @@ for (const name of ['index.html', 'secondary-window.html']) {
   html = html.replace(/<html lang="en">/, '<html>').replace('<head>', `<head><script data-ynx-workbench-activity="v1">${helper}</script>`);
   await writeFile(path, html);
 }
-const inputs = JSON.parse(await readFile(join(plugins, 'extension-inputs.json'), 'utf8'));
 await mkdir(join(destination, 'plugins'), { mode: 0o700 });
 for (const input of inputs) {
   const name = `${input.namespace}.${input.name}-${input.version}`;
@@ -116,6 +122,7 @@ for (const input of inputs) {
   await assertRegularTree(join(plugins, name));
   if (input.payloadTreeSha256 && await composedTreeDigest(join(plugins, name)) !== input.payloadTreeSha256) throw Error('Pinned extension payload changed.');
   await cp(join(plugins, name), join(destination, 'plugins', name), { recursive: true, errorOnExist: true, force: false });
+  if (input.namespace === 'ms-python' && input.name === 'python') await verifyPythonSaveInput(join(destination, 'plugins', name));
 }
 const tools = join(developer, 'native/ynx-tools');
 await assertRegularTree(tools);
