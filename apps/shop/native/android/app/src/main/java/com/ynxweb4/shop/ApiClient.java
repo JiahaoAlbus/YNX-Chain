@@ -52,6 +52,19 @@ final class ApiClient {
             main.post(()->{try{if(context(expected,generation)&&presentation.current())callback.done(result,failure);}catch(Exception ignored){}});
         });}catch(Exception error){try{privacy().notSent(ticket);}catch(Exception storage){error.addSuppressed(storage);}if(!closed)callback.done(null,error);}
     }
+    // Recovery must use the session and privacy generation that selected the
+    // original operation, rather than capturing whichever account is current later.
+    void requestForOriginalSession(String method,String path,JSONObject body,ProductSession expected,long generation,ContextCheck presentation,Callback callback){
+        final JSONObject frozen;final PrivacyLifecycle.Ticket ticket;
+        try{if(expected==null||!originalRecoveryRoute(method,path))throw new SecurityException("Original recovery session required");frozen=body==null?null:new JSONObject(body.toString());ticket=businessMutation(method,path)?privacy().admit(expected.account,method,path,frozen,generation):null;}
+        catch(Exception error){callback.done(null,error);return;}
+        try{executor.execute(()->{JSONObject value=null;Exception error=null;
+            try{value=executeTracked(privacy(),ticket,()->context(expected,generation)&&presentation.current(),networkCall(method,path,frozen,expected),response->observeResponse(method,path,expected,response));}catch(Exception failure){error=failure;}
+            final JSONObject result=value;final Exception failure=error;
+            main.post(()->{try{if(context(expected,generation)&&presentation.current())callback.done(result,failure);}catch(Exception ignored){}});
+        });}catch(Exception error){try{privacy().notSent(ticket);}catch(Exception storage){error.addSuppressed(storage);}if(!closed)callback.done(null,error);}
+    }
+    static boolean originalRecoveryRoute(String method,String path){if(method==null||path==null)return false;String order="/orders/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}";return method.equals("GET")&&(path.matches(order)||path.matches(order+"/native-pay-intent"))||method.equals("POST")&&path.matches(order+"/native-pay-intent-lookup");}
     JSONObject requestSync(String method,String path,JSONObject body)throws Exception{return requestForSession(method,path,body,session());}
     JSONObject requestForAccount(String method,String path,JSONObject body,String account)throws Exception{
         ProductSession expected=session();if(expected==null||!expected.account.equals(account))throw new SecurityException("Queued request belongs to a different or expired account");return requestForSession(method,path,body,expected);

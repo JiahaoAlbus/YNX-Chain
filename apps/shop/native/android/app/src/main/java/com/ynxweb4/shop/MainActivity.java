@@ -345,11 +345,11 @@ public final class MainActivity extends Activity {
         }catch(Exception error){status.setText(message(error));}
     }
     private void resumeNativeInvoiceReferences(){
-        try{ProductSession expected=api.session();if(expected==null)return;long view=viewRevision;
+        try{ProductSession expected=api.session();if(expected==null)return;long view=viewRevision,generation=PrivacyLifecycle.requireWritable(secure,expected.account);
             JSONObject rows=NativeInvoiceJourney.records(secure,expected.account);
             for(String id:NativeInvoiceJourney.originalKeys(rows)){
                 NativeInvoiceJourney.Record original=new NativeInvoiceJourney.Record(rows.getJSONObject(id));if(original.mayCreate())continue;
-                api.request(original.method(),original.path(),original.method().equals("GET")?null:original.body(),()->view==viewRevision,(result,error)->{
+                api.requestForOriginalSession(original.method(),original.path(),original.method().equals("GET")?null:original.body(),expected,generation,()->view==viewRevision&&isCurrent(expected,generation),(result,error)->{
                     if(error!=null){status.setText(message(error));return;}
                     try{NativeInvoiceJourney.observed(secure,original,result);}catch(Exception invalid){status.setText(message(invalid));}
                 });
@@ -359,7 +359,7 @@ public final class MainActivity extends Activity {
     private void resumePaymentReadback(){
         if(paymentReadbackWork!=null)return;final ProductSession expected;final BuyerPaymentReview.Pending pending;final long generation;final Object work=new Object();final long view=viewRevision;
         try{expected=api.session();if(expected==null)return;generation=PrivacyLifecycle.requireWritable(secure,expected.account);pending=BuyerPaymentReview.restore(secure,expected);if(pending==null)return;}catch(Exception error){status.setText(getString(R.string.security_error));return;}
-        paymentReadbackWork=work;api.request("GET","/orders/"+pending.original.order.optString("ID"),null,()->view==viewRevision,(order,error)->{if(paymentReadbackWork!=work)return;paymentReadbackWork=null;if(view!=viewRevision||!isCurrent(expected,generation))return;if(error!=null){status.setText(message(error));return;}try{BuyerOrderReadback.validate(order,expected);BuyerPaymentReview.observed(secure,expected,pending,order);showOrders();}catch(Exception invalid){status.setText(getString(R.string.security_error));}});
+        paymentReadbackWork=work;api.requestForOriginalSession("GET","/orders/"+pending.original.order.optString("ID"),null,expected,generation,()->paymentReadbackWork==work&&view==viewRevision&&isCurrent(expected,generation),(order,error)->{if(paymentReadbackWork!=work)return;paymentReadbackWork=null;if(view!=viewRevision||!isCurrent(expected,generation))return;if(error!=null){status.setText(message(error));return;}try{BuyerOrderReadback.validate(order,expected);BuyerPaymentReview.observed(secure,expected,pending,order);showOrders();}catch(Exception invalid){status.setText(getString(R.string.security_error));}});
     }
     private void checkPayment(JSONObject order){final long view=viewRevision;final OriginalOrderLink.Read linked=originalOrderRead;try{boolean nativeIntent=NativeIntentObservation.isNative(order);String path=nativeIntent?NativeIntentObservation.confirmationPath(order,api.session().account):"/orders/"+order.optString("ID")+"/confirm-payment";api.request("POST",path,new JSONObject(),()->view==viewRevision&&(linked==null||(originalOrderRead==linked&&linked.current(api.session()))),(value,error)->{if(error!=null){status.setText(message(error));return;}try{if(linked!=null&&originalOrderRead==linked)openOriginalOrderLink(linked.link);else{showOrders();resumePaymentReadback();}}catch(Exception e){status.setText(message(e));}});}catch(Exception e){status.setText(message(e));}}
 
