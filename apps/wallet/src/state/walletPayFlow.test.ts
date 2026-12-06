@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {createSignedNativeTransfer,walletIdentity,ynxAddressFromEVM} from "@ynx-chain/wallet-auth";
 import type {SecureStorageAdapter} from "../storage/walletRepository";
 import {NativeTransferOutbox,NATIVE_OUTBOX_PREFIX} from "../chain/nativeTransferOutbox";
@@ -89,6 +90,21 @@ test("normal recovery reads retained truth across restart without signing or set
   assert.deepEqual((await restarted.recovery(account,guard))?.actions,[]);
   await f.storage.setItem(NATIVE_OUTBOX_PREFIX+account,JSON.stringify(original));
   assert.equal(f.broadcasts(),1);
+});
+test("a retained zero-recipient original remains readable after restart without reopening payment",async()=>{
+  const zero=ynxAddressFromEVM("0x"+"0".repeat(40));
+  const originalInvoice=parseWalletPayInvoice({...invoice,payoutAddress:zero},invoice.id);
+  const original=createSignedNativeTransfer({accountSecret:seed,to:zero,amount:25,nonce:2});
+  const storage=new Memory(),origin="https://rpc-testnet.ynxweb4.com",createdAt="2026-10-02T13:00:00.000Z";
+  const idempotencyKey="wallet-pay-"+createHash("sha256").update(JSON.stringify([account,originalInvoice.id,original.hash])).digest("hex");
+  await storage.setItem("ynx.wallet.pay-binding.v1."+account,JSON.stringify({version:1,account,invoice:originalInvoice,origin,hash:original.hash,phase:"prepared",idempotencyKey,settlement:null}));
+  await storage.setItem(NATIVE_OUTBOX_PREFIX+account,JSON.stringify({version:1,account,origin,...original,phase:"unknown",attempts:1,createdAt,updatedAt:createdAt,replayed:null,durabilityEvidence:null}));
+  const before=new Map(storage.values),f=setup(storage,originalInvoice);
+  const view=await f.flow.recovery(account,guard);
+  assert.equal(view?.hash,original.hash);assert.equal(view?.invoice.payoutAddress,zero);
+  assert.equal(view?.state,"transfer_unconfirmed");assert.deepEqual(view?.actions,["check"]);
+  assert.deepEqual(storage.values,before);assert.equal(f.broadcasts(),0);
+  assert.deepEqual(buildWalletPayReview(account,originalInvoice,null,null,at()).actions,[]);
 });
 test("normal recovery exposes finish only after bound native and settlement proof",async()=>{
   const f=setup();await durableFixture(f);
