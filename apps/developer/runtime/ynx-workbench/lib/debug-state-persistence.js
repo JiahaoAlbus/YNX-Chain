@@ -6,7 +6,7 @@ const installed = new WeakSet();
 const configurationSaves = new WeakSet();
 const configurationRestores = new WeakSet(), selections = new WeakMap(), restoringSelection = new WeakSet(), latestConfigurationLoad = new WeakMap();
 const watchRestores = new WeakSet(), watchClears = new WeakMap(), latestWatchLoad = new WeakMap();
-const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), latestBreakpointLoad = new WeakMap();
+const breakpointRestores = new WeakSet(), breakpointClears = new WeakMap(), breakpointEmptyFiles = new WeakMap(), breakpointEmptyKinds = new WeakMap(), breakpointEnabledChanges = new WeakMap(), breakpointBulkEnable = new WeakMap(), latestBreakpointLoad = new WeakMap();
 function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
   if (breakpointRestores.has(prototype)) return;
   const removeAll = prototype.removeBreakpoints, set = prototype.setBreakpoints, enabled = Object.getOwnPropertyDescriptor(prototype, 'breakpointsEnabled');
@@ -26,6 +26,19 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
       return original.call(this, values);
     };
   }
+  if (typeof prototype.enableAllBreakpoints !== 'function' || typeof prototype.doEnableBreakpoint !== 'function') throw Error('Review the retained breakpoint enable contract.');
+  prototype.enableAllBreakpoints = function(value) {
+    breakpointBulkEnable.set(this, value);
+    for (const uriString of this.getUris()) {
+      const uri = new URI(uriString), breakpoints = this.getBreakpoints(uri); let changed = false;
+      for (const bp of breakpoints) if (this.doEnableBreakpoint(bp, value)) changed = true;
+      if (changed) { this.fireOnDidChangeMarkers(uri); this.onDidChangeBreakpointsEmitter.fire({ uri, added: [], removed: [], changed: [...breakpoints] }); }
+    }
+    for (const [kind, uriName, emitterName] of [['functionBreakpoints','FUNCTION_URI','onDidChangeFunctionBreakpointsEmitter'], ['instructionBreakpoints','INSTRUCTION_URI','onDidChangeInstructionBreakpointsEmitter'], ['dataBreakpoints','DATA_URI','onDidChangeDataBreakpointsEmitter']]) {
+      let changed = false; for (const bp of this[kind]) if (bp.origin.enabled !== value) { bp.origin.enabled = value; changed = true; }
+      if (changed) { const uri = this.constructor[uriName]; this.fireOnDidChangeMarkers(uri); this[emitterName].fire({ uri, added: [], removed: [], changed: [...this[kind]] }); }
+    }
+  };
   Object.defineProperty(prototype, 'breakpointsEnabled', { ...enabled, set(value) { breakpointEnabledChanges.set(this, (breakpointEnabledChanges.get(this) || 0) + 1); return enabled.set.call(this, value); } });
   prototype.load = async function() {
     const token = {}, clearedBeforeLoad = breakpointClears.has(this), clearVersion = breakpointClears.get(this) || 0, enabledVersion = breakpointEnabledChanges.get(this) || 0;
@@ -34,25 +47,28 @@ function guardBreakpointRestore(prototype, URI, DebugExceptionBreakpoint) {
     for (const [kind] of [...kinds, ['exceptionBreakpoints']]) categoryBaseline.set(kind, new Set(this[kind].map(bp => bp.id)));
     latestBreakpointLoad.set(this, token);
     const data = await this.storage.getData('breakpoints', { breakpointsEnabled: true, breakpoints: {} });
-    const current = () => latestBreakpointLoad.get(this) === token && !clearedBeforeLoad && (breakpointClears.get(this) || 0) === clearVersion;
+    const current = () => latestBreakpointLoad.get(this) === token;
+    const restoreOrdinary = () => !clearedBeforeLoad && (breakpointClears.get(this) || 0) === clearVersion;
     if (!current()) return;
     if (!breakpointEnabledChanges.has(this) && enabledVersion === 0) this._breakpointsEnabled = data.breakpointsEnabled;
     for (const value in data.breakpoints) {
       if (!current()) return;
+      if (!restoreOrdinary()) break;
       // An explicit empty list is a user clear, including when no restored
       // breakpoint was visible yet. Do not resurrect saved items for it.
       if ((breakpointEmptyFiles.get(this)?.get(value) || 0) !== (emptyBefore.get(value) || 0)) continue;
       const uri = new URI(value), live = this.getBreakpoints(uri), liveIds = new Set(live.map(bp => bp.id)), removed = new Set([...(baseline.get(value) || [])].filter(id => !liveIds.has(id)));
       const positions = new Set(live.map(bp => `${bp.origin.raw.line}:${bp.origin.raw.column ?? 0}`));
-      const saved = data.breakpoints[value].filter(bp => !removed.has(bp.id) && !liveIds.has(bp.id) && !positions.has(`${bp.raw.line}:${bp.raw.column ?? 0}`));
+      const saved = data.breakpoints[value].filter(bp => !removed.has(bp.id) && !liveIds.has(bp.id) && !positions.has(`${bp.raw.line}:${bp.raw.column ?? 0}`)).map(bp => breakpointBulkEnable.has(this) ? { ...bp, enabled: breakpointBulkEnable.get(this) } : bp);
       set.call(this, uri, [...saved, ...live.map(bp => bp.origin)]);
     }
     if (!current()) return;
     for (const [kind] of kinds) {
       if (!current()) return;
+      if (!restoreOrdinary()) break;
       if (!data[kind] || (breakpointEmptyKinds.get(this)?.get(kind) || 0) !== (kindsBefore.get(kind) || 0)) continue;
       const live = this[kind], ids = new Set(live.map(bp => bp.id)), removed = new Set([...categoryBaseline.get(kind)].filter(id => !ids.has(id)));
-      setters.get(kind).call(this, [...data[kind].filter(bp => !ids.has(bp.id) && !removed.has(bp.id)), ...live.map(bp => bp.origin)]);
+      setters.get(kind).call(this, [...data[kind].filter(bp => !ids.has(bp.id) && !removed.has(bp.id)).map(bp => breakpointBulkEnable.has(this) ? { ...bp, enabled: breakpointBulkEnable.get(this) } : bp), ...live.map(bp => bp.origin)]);
     }
     if (current() && data.exceptionBreakpoints) {
       const live = this.exceptionBreakpoints, ids = new Set(live.map(bp => bp.id)), removed = new Set([...categoryBaseline.get('exceptionBreakpoints')].filter(id => !ids.has(id)));
