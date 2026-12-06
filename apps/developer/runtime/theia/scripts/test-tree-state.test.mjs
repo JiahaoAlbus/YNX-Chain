@@ -99,6 +99,12 @@ test('removing a test controller detaches its discovery listener', () => {
   tree.refresh = () => {}; tree.root = {}; tree.init(); assert.equal(typeof handler, 'function');
   changed({ removed: [controller] }); assert.equal(disposed, 1); assert.equal(handler, undefined);
 });
+test('disposing a discovery tree retires provider listeners without altering tests',()=>{
+  const {Emitter}=require('@theia/core/lib/common/event'),{DisposableCollection}=require('@theia/core/lib/common/disposable'),serviceEvents=new Emitter(),itemEvents=new Emitter(),tree=new TestTree(),controller={id:'python',tests:[{id:'test'}],onItemsChanged:itemEvents.event},controllers=[controller];let refreshes=0;
+  tree.toDispose=new DisposableCollection();tree.testService={getControllers:()=>controllers,onControllersChanged:serviceEvents.event};tree.refresh=()=>refreshes++;tree.root={};tree.init();
+  tree.toDispose.dispose();const count=refreshes;serviceEvents.fire({added:[controller]});itemEvents.fire({added:[{id:'late'}]});
+  assert.equal(tree.controllerListeners.size,0);assert.equal(refreshes,count);assert.equal(controller.tests[0].id,'test');
+});
 
 test('removing and replacing a controller detaches only its original results listener', () => {
   const runSource = readFileSync(require.resolve('@theia/test/lib/browser/view/test-run-widget'), 'utf8');

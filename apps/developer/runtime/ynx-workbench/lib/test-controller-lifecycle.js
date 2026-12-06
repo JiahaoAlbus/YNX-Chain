@@ -26,6 +26,7 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
   if (prototype[installed]) return;
   prototype.init = function () {
     const owners = new Map();
+    let stopped = false;
     const retire = controller => {
       if (owners.get(controller.id) !== controller) return;
       owners.delete(controller.id);
@@ -36,7 +37,7 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
     const add = controller => {
       // Controller notifications can be delivered after a reentrant removal
       // or replacement. Only the service's current object owns this ID.
-      if (!this.testService.getControllers().includes(controller)) return;
+      if (stopped || !this.testService.getControllers().includes(controller)) return;
       const old = owners.get(controller.id);
       if (old === controller) return;
       if (old) retire(old);
@@ -47,7 +48,8 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
     // TestRunTree's root setter starts resolving immediately. Install the
     // existing runs first so that its first snapshot includes their results.
     if (results) this.root = this.ROOT;
-    this.testService.onControllersChanged(delta => {
+    const observer = this.testService.onControllersChanged(delta => {
+      if (stopped) return;
       delta.removed?.forEach(value => {
         if (typeof value !== 'string') { retire(value); return; }
         const owner = owners.get(value);
@@ -59,6 +61,20 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
       if (!results) this.refresh(this.root);
       else if (delta.added?.length) this.refresh(this.ROOT);
     });
+    this.toDispose?.push({ dispose: () => {
+      stopped = true;
+      const failures = [];
+      try { observer?.dispose(); } catch (error) { failures.push(error); }
+      for (const listener of this.controllerListeners.values()) try { listener.dispose(); } catch (error) { failures.push(error); }
+      this.controllerListeners.clear(); owners.clear();
+      // Runs belong to the provider; dispose only this tree's subscriptions.
+      if (results) {
+        for (const info of this.runs.values()) try { info.disposable.dispose(); } catch (error) { failures.push(error); }
+        this.runs.clear();
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, 'Test tree listener cleanup failed.');
+    } });
   };
   Object.defineProperty(prototype, installed, { value: true });
 }

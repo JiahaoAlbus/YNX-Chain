@@ -33,6 +33,14 @@ test('a late old-provider registration cannot replace the current result listene
  controllers.push(current.value);changed({added:[current.value]});changed({added:[old.value]});
  assert.equal(currentListeners.size,1);assert.equal(oldListeners.size,0);assert.equal(tree.runs.has(current.run),true);assert.equal(tree.runs.has(old.run),false);
 });
+test('disposing a results tree retires provider and run listeners without deleting history',()=>{
+ const {Emitter}=require('@theia/core/lib/common/event'),{DisposableCollection}=require('@theia/core/lib/common/disposable'),changes=new Emitter(),states=new Emitter(),properties=new Emitter();
+ const original=controller('python');original.value.onRunsChanged=changes.event;original.run.onDidChangeTestState=states.event;original.run.onDidChangeProperty=properties.event;
+ const tree=new Tree(),serviceEvents=new Emitter(),controllers=[original.value];tree.toDispose=new DisposableCollection();tree.refreshes=[];tree.testService={getControllers:()=>controllers,onControllersChanged:serviceEvents.event};tree.init();
+ assert.equal(tree.runs.has(original.run),true);tree.toDispose.dispose();
+ const late=controller('new');controllers.push(late.value);serviceEvents.fire({added:[late.value]});changes.fire({added:[late.run]});
+ assert.equal(tree.runs.has(late.run),false);assert.deepEqual(original.value.testRuns,[original.run]);assert.equal(tree.controllerListeners.size,0);assert.equal(tree.runs.size,0);
+});
 test('reconnecting the same provider keeps its existing run and single result listener',async()=>{
  const tree=new Tree(),existing=controller('python'),states=new Set(),properties=new Set(),changes=new Set(),controllers=[];let changed;
  existing.value.onRunsChanged=fn=>{changes.add(fn);return{dispose:()=>changes.delete(fn)};};
