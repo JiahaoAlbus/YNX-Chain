@@ -36,8 +36,12 @@ class PythonTerminalLifecycle {
     this.creationListener ||= this.terminals.onDidCreateTerminal(widget => {
       const capability = widget instanceof PythonTerminalWidget && widget.ownedPythonCreation;
       const entry = capability && this.entries.get(capability);
-      if (!entry || entry.widget || !['prepared', 'creation-dispatched', 'creation-unknown'].includes(entry.phase) || this.stopped) return;
-      const abandoned = entry.phase === 'creation-unknown';
+      if (!entry || entry.widget || !['prepared', 'creation-dispatched', 'creation-unknown'].includes(entry.phase) ||
+          this.stopped && !['creation-dispatched', 'creation-unknown'].includes(entry.phase)) return;
+      const abandoned = entry.phase === 'creation-unknown' || this.stopped && entry.phase === 'creation-dispatched';
+      if (abandoned && entry.phase === 'creation-dispatched') {
+        entry.phase = 'creation-unknown'; entry.abandonError ||= Error('Python terminal creation is unconfirmed; the original request was retained.');
+      }
       if (entry.phase === 'creation-dispatched') entry.phase = 'prepared';
       entry.widget = widget;
       entry.close = widget.onDidDispose(() => this.release(capability));
@@ -247,8 +251,16 @@ class PythonTerminalLifecycle {
     this.entries.delete(capability); clearTimeout(entry.timeout);
     const failures = [];
     for (const listener of [entry.close, entry.open]) try { listener?.dispose(); } catch (error) { failures.push(error); }
+    try { this.retireCreationListener(); } catch (error) { failures.push(error); }
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, 'Python terminal listener cleanup failed.', { cause: failures[0] });
+  }
+  retireCreationListener() {
+    if (!this.stopped) return;
+    if (this.creationListenerFailed) throw this.creationListenerFailure;
+    if (!this.creationListener || [...this.entries.values()].some(entry => !entry.widget && ['creation-dispatched', 'creation-unknown'].includes(entry.phase))) return;
+    const listener = this.creationListener; this.creationListener = undefined;
+    try { listener.dispose(); } catch (error) { this.creationListenerFailed = true; this.creationListenerFailure = error; throw error; }
   }
   abandon(capability) {
     const entry = this.entries.get(capability); if (!entry) return;
@@ -301,9 +313,9 @@ class PythonTerminalLifecycle {
   }
   onStop() {
     this.stopped = true; const failures = [];
-    try { this.creationListener?.dispose(); } catch (error) { failures.push(error); }
     for (const session of [...this.threadLifecycles.keys()]) try { this.releaseThreadLifecycle(session); } catch (error) { failures.push(error); }
     for (const [capability, entry] of this.entries) if (!['finish-unknown','finishing','abandon-unknown','abandon-waiting','abandoning'].includes(entry.phase)) try { this.abandon(capability); } catch (error) { failures.push(error); }
+    try { this.retireCreationListener(); } catch (error) { failures.push(error); }
     for (const disposable of this.disposables.splice(0)) try { disposable.dispose(); } catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failures, 'Python terminal shutdown was not fully confirmed.');
   }

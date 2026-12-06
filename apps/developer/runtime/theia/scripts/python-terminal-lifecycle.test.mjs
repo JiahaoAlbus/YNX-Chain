@@ -94,6 +94,34 @@ test('a late Python terminal whose original start fails is retained without a cl
   assert.throws(()=>f.lifecycle.abandon(cap),error=>error===first);
  }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
 });
+test('a dispatched Python terminal remains observable after lifecycle shutdown until its late creation settles',async()=>{
+ const f=fixture(),cap=await f.lifecycle.prepare('one');let widget;
+ try{
+  f.lifecycle.beginCreation(cap);assert.throws(()=>f.lifecycle.onStop(),error=>error instanceof AggregateError&&error.errors.some(value=>/creation.*unconfirmed/i.test(value.message)));assert.equal(f.lifecycle.entries.has(cap),true);
+  widget=f.create(cap,true,false);assert.equal(f.lifecycle.entries.get(cap)?.widget,widget);assert.equal(widget.isDisposed,false);
+  widget.createTerminal=async()=>77;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+  await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(widget.isDisposed,true);assert.equal(widget.killCalls,1);assert.equal(f.lifecycle.entries.has(cap),false);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
+});
+test('shutdown keeps the creation observer until every original late terminal is resolved',async()=>{
+ const f=fixture(),first=await f.lifecycle.prepare('one'),second=await f.lifecycle.prepare('two'),widgets=[];
+ try{
+  f.lifecycle.beginCreation(first);f.lifecycle.beginCreation(second);assert.throws(()=>f.lifecycle.onStop(),AggregateError);
+  for(const cap of [first,second]){
+   const widget=f.create(cap,true,false);widgets.push(widget);assert.equal(f.lifecycle.entries.get(cap)?.widget,widget);
+   widget.createTerminal=async()=>77+widgets.length;widget.resizeTerminalProcess=()=>{};widget.connectTerminalProcess=()=>{};widget.shellTerminalServer.onAttachAttempted=async()=>{};
+   await widget.start();for(let i=0;i<10&&!widget.isDisposed;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(widget.isDisposed,true);
+  }
+  assert.equal(f.lifecycle.entries.size,0);assert.equal(f.lifecycle.creationListener,undefined);
+ }finally{for(const widget of widgets)if(!widget.isDisposed)widget.dispose();try{f.lifecycle.onStop();}catch{}}
+});
+test('uncertain creation observer disposal is not attempted a second time',()=>{
+ const f=fixture(),original=f.lifecycle.creationListener;let calls=0;
+ f.lifecycle.creationListener={dispose(){calls++;throw undefined;}};
+ try{for(let i=0;i<2;i++)assert.throws(()=>f.lifecycle.onStop(),error=>error instanceof AggregateError&&error.errors.length===1&&error.errors[0]===undefined);assert.equal(calls,1);}
+ finally{original.dispose();}
+});
 test('Python terminal preparation cannot adopt a replacement debug session while context is pending',async()=>{
  const f=fixture();let release;f.lifecycle.context.getContext=()=>new Promise(resolve=>release=resolve);
  const pending=f.lifecycle.prepare('one');const old=f.sessions.get('one');f.sessions.set('one',{...old});release({mode:'local',workspace:'/private/tmp/project'});
