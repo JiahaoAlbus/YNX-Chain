@@ -1619,6 +1619,8 @@ test('toolbar runs the selected Go package with the admitted compiler',{skip:!pr
   await f.workflow.configure();const saved=JSON.stringify(f.saved),uri=createRequire(import.meta.url)('node:url').pathToFileURL(file).toString(),doc={uri:{scheme:'file',fsPath:file,toString:()=>uri},languageId:'go',version:1,isDirty:false,isClosed:false,getText:()=>createRequire(import.meta.url)('node:fs').readFileSync(file,'utf8'),save:async()=>true};
   f.switchEditor(doc);f.editors.currentEditor.editor.uri={scheme:'file',toString:()=>uri};
   assert.equal((await f.clickTriangle()).exitCode,0);assert.match(output,/TOOLBAR_PACKAGE/);assert.doesNotMatch(output,/ROOT_PACKAGE/);assert.equal(f.submitted[0].definition.target,'sub');assert.equal(JSON.stringify(f.saved),saved);assert.deepEqual(f.errors,[]);
+  output='';await writeFile(file,'package main\nfunc main( {\n');doc.version++;
+  const failure=await f.clickTriangle();assert.equal(failure,false);assert.match(output,/syntax error/i);assert.deepEqual(f.executions,['build','run','build']);assert.equal(f.submitted[2].definition.target,'sub');assert.equal(JSON.stringify(f.saved),saved);assert.ok(f.errors.some(message=>/Go build failed/i.test(message)));
  }finally{await f.close();}
 });
 test('native Go Run preserves cancelled setup and an original lost task without replay',{timeout:4000},async()=>{
