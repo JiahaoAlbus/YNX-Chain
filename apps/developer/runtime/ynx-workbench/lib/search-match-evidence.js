@@ -11,12 +11,12 @@ function installOn(prototype, FileUri) {
   const original = prototype.setClient, owners = new WeakMap();
   prototype.setClient = function(client) {
     if (!client || (typeof client !== 'object' && typeof client !== 'function')) {
-      const owner = owners.get(this); if (owner) owner.client = undefined;
+      const owner = owners.get(this); if (owner) { owner.client = undefined; owner.session = undefined; }
       return original.call(this, client);
     }
     const server = this; let owner = owners.get(server);
     if (!owner) { owner = { records: new Map(), pending: new WeakMap() }; owners.set(server, owner); }
-    owner.client = client;
+    owner.client = client; const session = owner.session = {};
     const { records, pending } = owner;
     if (!owner.installed) {
       const factory = server.rawProcessFactory, searches = server.ongoingSearches, set = searches?.set;
@@ -108,7 +108,7 @@ function installOn(prototype, FileUri) {
             !signal && Number.isInteger(code) && code > 1 ?
               (/^rg: regex parse error:\r?$/m.test(state.stderr || '') ? 'Invalid search regular expression.' : `Search process failed (exit code ${code}).`) :
             !signal && !Number.isInteger(code) && !state.killed ? 'Search process outcome is unconfirmed.' : undefined;
-          owner.client?.onDone(id, failure);
+          if (owner.session === session) target.onDone(id, failure);
         });
       };
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;

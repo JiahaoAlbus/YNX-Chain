@@ -206,6 +206,17 @@ test('a real invalid regular expression reports search failure instead of no mat
   await server.search('(',[URI.fromFilePath(dir).toString()],{useRegExp:true});const error=await completed;assert.equal(error,'Invalid search regular expression.');assert.match(stderr,/regex parse error/i);assert.equal(exit,2);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('a delayed original search exit cannot notify a replacement client',{timeout:10000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-client-switch-'));try{
+  await writeFile(join(dir,'sample.txt'),'searchable text\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
+  let release,entered;const closeReached=new Promise(resolve=>entered=resolve);let first=true;
+  const server=new RipgrepSearchInWorkspaceServer({debug(){},error(){}},({command,args})=>{const child=spawn(command,args,{stdio:['ignore','pipe','pipe']}),hold=first;first=false;return{outputStream:child.stdout,onError:fn=>child.on('error',fn),onClose:fn=>child.on('close',(code,signal)=>{if(hold){release=()=>fn({code,signal});entered();}else fn({code,signal});}),kill:()=>child.kill()};});server.rgPath=require('@vscode/ripgrep').rgPath;
+  const proto=Object.create(RipgrepSearchInWorkspaceServer.prototype);require('../ynx-workbench/lib/search-match-evidence').installOn(proto,FileUri);Object.setPrototypeOf(server,proto);
+  const original=[],replacement=[];server.setClient({onResult(){},onDone:(...args)=>original.push(args)});await server.search('absent',[URI.fromFilePath(dir).toString()],{});await closeReached;
+  let finish;const nextDone=new Promise(resolve=>finish=resolve);server.setClient({onResult(){},onDone:(...args)=>{replacement.push(args);finish();}});release();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(original,[]);assert.deepEqual(replacement,[]);
+  const id=await server.search('absent',[URI.fromFilePath(dir).toString()],{});await nextDone;assert.deepEqual(replacement,[[id,undefined]]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('real successful and empty searches wait for their own process without reporting failure',{timeout:10000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-exit-'));try{
   await writeFile(join(dir,'sample.txt'),'searchable text\n');require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{FileUri}=require('@theia/core/lib/common/file-uri'),{RipgrepSearchInWorkspaceServer}=require('@theia/search-in-workspace/lib/node/ripgrep-search-in-workspace-server');
