@@ -94,6 +94,27 @@ test("direct SDK response uses the decided original and refuses a late lock",asy
   assert.equal((await recovery.get(f.event as any))?.state,"decided");
  }
 });
+test("a delayed rejected review cannot clear or reject a newer request",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s),binding=pendingSessionBinding(f.session);
+ await recovery.capture("request",f.event as any,account,binding,new Date(f.now),f.now+120000);
+ const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);const old=runtime.snapshot().request!;
+ let release!:()=>void,entered!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve),end=recovery.end.bind(recovery);
+ recovery.end=async(kind,event)=>{entered();await gate;await end(kind,event);};
+ const rejecting=runtime.rejectReviewedEvent(old,5103,"Old review failed.");await started;runtime.clearSensitiveReview();
+ const fresh={...f.event,id:12};const accepted=new Promise<void>(resolve=>{const off=runtime.subscribe(snapshot=>{if(snapshot.request===fresh){off();resolve();}});});
+ sdk.handlers.get("session_request")!(fresh);await accepted;release();await rejecting;
+ assert.equal(runtime.snapshot().request,fresh);assert.equal(sdk.responses.length,0);
+ assert.equal((await recovery.get(f.event as any))?.state,"outcome-unconfirmed");assert.equal((await recovery.get(fresh as any))?.state,"undecided");
+});
+test("a current rejected review persists the original and sends its rejection",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s);
+ await recovery.capture("request",f.event as any,account,pendingSessionBinding(f.session),new Date(f.now),f.now+120000);
+ const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);await runtime.rejectReviewedEvent(runtime.snapshot().request!,5103,"Review failed.");
+ assert.equal(runtime.snapshot().request,null);assert.equal(sdk.responses.length,1);assert.equal(sdk.responses[0].response.id,f.event.id);
+ assert.equal((await recovery.get(f.event as any))?.state,"outcome-unconfirmed");
+});
 test("original proposal needs both eligible pending record and explicit non-quarantined journal review",async()=>{
  for(const quarantined of [false,true]){const s=storage(),f=fixture(),store=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s);await store.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000,true);await journal.review(pairTopic,f.expiry);if(quarantined)await journal.record(pairTopic,f.expiry);
  const sdk=client(f,[],[f.proposal.params]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,new PendingReviewRecovery(s));await runtime.start();await runtime.resumeAfterUnlock(account);

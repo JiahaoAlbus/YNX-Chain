@@ -246,7 +246,9 @@ export class WalletConnectRuntime {
   }
   async rejectReviewedEvent(event: WalletConnectRequest, code: number, message: string): Promise<void> {
     if (this.#snapshot.request !== event) return;
+    const generation=this.#reviewGeneration,client=this.#client;
     this.pendingRecovery&&await this.pendingRecovery.end("request",event);
+    if(this.#snapshot.request!==event||this.#reviewGeneration!==generation||this.#client!==client)return;
     this.#set({ request: null });
     await this.#require().respondSessionRequest({ topic: event.topic, response: { jsonrpc: "2.0", id: event.id, error: { code, message } } });
   }
