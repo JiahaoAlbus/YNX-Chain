@@ -13,6 +13,18 @@ const {Emitter}=require('@theia/core/lib/common/event');
 const {DraftRecoveryStore}=require('../../ynx-workbench/lib/draft-store');
 const {createDraftApi}=require('../../ynx-workbench/lib/draft-recovery-rpc');
 
+test('real editor replacement during baseline lookup leaves the original draft on disk',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ynx-editor-restore-replacement-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const workspace=join(root,'workspace'),profile=join(root,'profile'),file=join(workspace,'main.py');await mkdir(workspace);await mkdir(profile);await writeFile(file,'original disk');
+ const uri=pathToFileURL(file).toString(),store=new DraftRecoveryStore({workspace,profile,processLease:async(_directory,task)=>task()}),baseline=await store.getBaseline(uri,'original disk');
+ await store.upsert({uri,baseHash:baseline.hash,text:'original unsaved draft'});
+ const events=new Emitter(),resource={toString:()=>uri},applied=[],makeDocument=text=>({dirty:false,version:1,getText:()=>text,applySnapshot:({value})=>applied.push(value),onContentChanged:events.event,onDirtyChanged:events.event});
+ const editor={node:globalThis.document.createElement('div'),document:makeDocument('original disk'),isReadonly:false,getResourceUri:()=>resource,onSelectionChanged:events.event,onFocusChanged:events.event,onDidChangeReadOnly:events.event,dispose(){}};
+ const widget=new EditorWidget(editor,{}),original=createDraftApi(store);let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve);
+ const service={...original,async getBaseline(...args){const result=await original.getBaseline(...args);entered();await gate;return result;}},editors={all:[],async open(){return widget;}},recovery=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{});
+ try{const pending=recovery.restore();await waiting;editor.document=makeDocument('new document');release();await assert.rejects(pending,/changed during recovery/i);assert.deepEqual(applied,[]);assert.equal((await store.list()).entries[0].text,'original unsaved draft');assert.equal(await readFile(file,'utf8'),'original disk');}
+ finally{release();widget.dispose();events.dispose();}
+});
 test('real Theia EditorWidget captures dirty text before releasing its model',async()=>{
  let modelDisposed=false;const writes=[],events=new Emitter();
  const document={dirty:true,version:1,getText(){if(modelDisposed)throw Error('editor model has been released');return 'unsaved changes';},onContentChanged:events.event,onDirtyChanged:events.event};
