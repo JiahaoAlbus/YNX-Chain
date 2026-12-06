@@ -118,7 +118,12 @@ function projectProvider(disk, channel, root, fileErrors, watchOptions = {}) {
   }
   const metadata = value => ({ type: value.directory ? 2 : 1, size: value.size, ctime: value.ctime, mtime: value.mtime });
   async function projectRead(operation) {
-    try { return await operation(); }
+    if (disposed) throw Error('The original project provider is closed.');
+    try {
+      const result = await operation();
+      if (disposed) throw Error('The original project provider is closed.');
+      return result;
+    }
     catch (error) {
       if (error?.code === 'PROJECT_NOT_FOUND' && fileErrors) throw fileErrors.createFileSystemProviderError('Original project file was not found.', fileErrors.FileSystemProviderErrorCode.FileNotFound);
       throw error;

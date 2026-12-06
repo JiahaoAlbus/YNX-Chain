@@ -14,6 +14,18 @@ test('the real Theia filesystem server reports a missing brokered project file a
  for(const operation of [()=>server.stat('file:///C:/project/missing.cpp'),()=>server.readFile('file:///C:/project/missing.cpp')])
   await assert.rejects(operation(),error=>files.toFileSystemProviderErrorCode(error)===files.FileSystemProviderErrorCode.FileNotFound);
 });
+for(const operation of ['stat','readdir','readFile'])test(`disposed Windows project provider rejects delayed ${operation} and does not dispatch another`,async()=>{
+ let release,entered,calls=0;const requested=new Promise(resolve=>{entered=resolve;}),pending=new Promise(resolve=>{release=resolve;});
+ const disk={capabilities:2,toFilePath:uri=>uri},channel={stat:async()=>{calls++;entered();return pending;},list:async()=>{calls++;entered();return pending;},read:async()=>{calls++;entered();return pending;}};
+ const provider=projectProvider(disk,channel,'C:\\project'),request=provider[operation]('C:\\project\\file.cpp');await requested;provider.dispose();
+ release(operation==='stat'?{directory:false,size:0,ctime:0,mtime:0}:operation==='readdir'?[]:{content:Buffer.from('old'),sha256:digestOf(Buffer.from('old'))});
+ await assert.rejects(request,/provider.*closed|provider.*disposed/i);await assert.rejects(provider[operation]('C:\\project\\file.cpp'),/provider.*closed|provider.*disposed/i);assert.equal(calls,1);
+});
+test('a delayed Windows project read keeps its original channel failure after disposal',async()=>{
+ let reject,entered;const requested=new Promise(resolve=>{entered=resolve;}),pending=new Promise((_resolve,fail)=>{reject=fail;}),failure=Object.assign(Error('original read failed'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});
+ const provider=projectProvider({capabilities:2,toFilePath:uri=>uri},{read(){entered();return pending;}},'C:\\project');
+ const request=provider.readFile('C:\\project\\file.cpp');await requested;provider.dispose();reject(failure);await assert.rejects(request,error=>error===failure);
+});
 test('unavailable project channel is never misreported as a missing file',async()=>{
  const files=require('@theia/filesystem/lib/common/files'),failure=Object.assign(Error('channel closed'),{code:'PROJECT_CHANNEL_UNAVAILABLE'});
  const provider=projectProvider({capabilities:2,toFilePath:value=>value},{async stat(){throw failure;}},'C:\\project',files);
