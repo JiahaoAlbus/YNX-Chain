@@ -12,6 +12,10 @@ function activate(context) {
  };
  for(const [id,method] of [['ynx.go.configure','configure'],['ynx.go.build','build'],['ynx.go.run','run'],['ynx.go.test','test'],['ynx.go.cancel','cancel']])context.subscriptions.push(vscode.commands.registerCommand(id,async(request)=>{
   try {
+   if((method==='build' || method==='test') && request && Object.prototype.hasOwnProperty.call(request,'__ynxExpectedWorkspaceUri')){
+    const expected=request.__ynxExpectedWorkspaceUri,folders=vscode.workspace?.workspaceFolders,uri=Array.isArray(folders)&&folders.length===1?folders[0]?.uri:undefined;
+    if(typeof expected!=='string' || !expected.startsWith('file:') || uri?.scheme!=='file' || uri.toString()!==expected)throw Error(t('The original Go workspace changed. Select the project and try again.'));
+   }
    if(method==='run' && request && Object.prototype.hasOwnProperty.call(request,'__ynxExpectedEditorUri')){
     const expected=request.__ynxExpectedEditorUri,uri=vscode.window.activeTextEditor?.document?.uri;
     if(typeof expected!=='string' || !expected.startsWith('file:') || uri?.scheme!=='file' || uri.toString()!==expected)throw Error(t('The original Go editor changed. Select the file and run again.'));

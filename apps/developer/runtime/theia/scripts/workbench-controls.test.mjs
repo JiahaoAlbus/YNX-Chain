@@ -369,9 +369,10 @@ test('Go menu dispatches Configure/Build/Run/Test/Cancel commands without file o
 test('Go project toolbar uses its existing build and test commands and respects availability',async()=>{
  const f=fixture(),build=PROJECT_ACTIONS.find(action=>action.id==='task:run:build'),runTests=PROJECT_ACTIONS.find(action=>action.id==='testing.runAll');
  f.controls.editors.currentEditor=f.editor;f.editor.editor={document:{languageId:'go'}};
+ f.controls.workspace={tryGetRoots:()=>[{resource:{scheme:'file',toString:()=> 'file:///project'}}]};
  await assert.rejects(f.controls.runProject(build),/Unavailable in this runtime/);await assert.rejects(f.controls.runProject(runTests),/Unavailable in this runtime/);
- let enabled=true;const buildRegistration=f.commands.registerCommand({id:'ynx.go.build'},{isEnabled:()=>enabled,execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push('go-build');}});
- const testRegistration=f.commands.registerCommand({id:'ynx.go.test'},{isEnabled:()=>enabled,execute:(...args)=>{assert.deepEqual(args,[]);f.calls.push('go-test');}});
+ let enabled=true;const buildRegistration=f.commands.registerCommand({id:'ynx.go.build'},{isEnabled:()=>enabled,execute:(...args)=>{assert.equal(args.length,1);assert.equal(args[0].__ynxExpectedWorkspaceUri,'file:///project');f.calls.push('go-build');}});
+ const testRegistration=f.commands.registerCommand({id:'ynx.go.test'},{isEnabled:()=>enabled,execute:(...args)=>{assert.equal(args.length,1);assert.equal(args[0].__ynxExpectedWorkspaceUri,'file:///project');f.calls.push('go-test');}});
  await f.controls.runProject(build);await f.controls.runProject(runTests);assert.deepEqual(f.calls,['go-build','go-test']);
  enabled=false;await assert.rejects(f.controls.runProject(runTests),/Currently unavailable/);assert.deepEqual(f.calls,['go-build','go-test']);
  buildRegistration.dispose();testRegistration.dispose();f.controls.dispose();

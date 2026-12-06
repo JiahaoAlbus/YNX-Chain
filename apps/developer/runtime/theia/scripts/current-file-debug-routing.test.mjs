@@ -8,6 +8,24 @@ const require = createRequire(import.meta.url);
 const { DebugSelectionContribution } = require('../../ynx-workbench/lib/debug-selection');
 require('reflect-metadata');
 const { CommandRegistry } = require('@theia/core/lib/common/command');
+test('project toolbar cannot build a replacement Go workspace after command delay',async()=>{
+ const vm=require('node:vm'),{readFileSync}=require('node:fs'),{WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]});
+ const uri=value=>({scheme:'file',toString:()=>value}),first=uri('file:///project-a'),second=uri('file:///project-b'),workspace={tryGetRoots:()=>[{resource:first}]},api={workspace:{workspaceFolders:[{uri:first}]},window:{showErrorMessage(){}},commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})}},extension={exports:{}};let builds=0;
+ vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({build:async()=>{builds++;return{exitCode:0};}})}:require(name)});extension.exports.activate({subscriptions:[]});
+ const controls={stopped:false,workspace,commands:registry,state:()=>({enabled:true}),translate:(_key,text)=>text,projectCommand:()=> 'ynx.go.build',run:WorkbenchControlsContribution.prototype.run};
+ registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};let release,entered;const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),listener=registry.onWillExecuteCommand(event=>{if(event.commandId==='ynx.go.build'){event.waitUntil(gate);entered();}});
+ try{const pending=WorkbenchControlsContribution.prototype.runProject.call(controls,{id:'task:run:build'});await waiting;api.workspace.workspaceFolders=[{uri:second}];workspace.tryGetRoots=()=>[{resource:second}];release();await pending;assert.equal(builds,0);}finally{listener.dispose();release();}
+});
+test('Go project toolbar binds build and test to the selected workspace and preserves direct commands',async()=>{
+ const vm=require('node:vm'),{readFileSync}=require('node:fs'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]});
+ const {URI}=require('vscode-uri'),TheiaURI=require('@theia/core/lib/common/uri').default,first=URI.file('/tmp/项目 #?/main'),second=URI.file('/tmp/其他项目'),workspace={tryGetRoots:()=>[{resource:new TheiaURI(first.toString())}]},messages=[],calls=[];
+ const api={workspace:{workspaceFolders:[{uri:first}]},window:{showErrorMessage:message=>messages.push(message)},commands:{registerCommand:(id,execute)=>registry.registerCommand({id},{execute})}},extension={exports:{}};
+ vm.runInNewContext(readFileSync(require.resolve('../../../native/ynx-go/src/extension.cjs'),'utf8'),{module:extension,exports:extension.exports,process,require:name=>name==='vscode'?api:name==='./go-tasks.cjs'?{createGoTasks:()=>({build:async()=>{calls.push('build');return{exitCode:0};},test:async()=>{calls.push('test');return{exitCode:0};}})}:require(name)});extension.exports.activate({subscriptions:[]});
+ const controls={stopped:false,workspace,commands:registry,state:()=>({enabled:true}),translate:(_key,text)=>text,projectCommand:action=>action.id==='build'?'ynx.go.build':'ynx.go.test',run:WorkbenchControlsContribution.prototype.run};
+ await WorkbenchControlsContribution.prototype.runProject.call(controls,{id:'build'});await WorkbenchControlsContribution.prototype.runProject.call(controls,{id:'test'});
+ api.workspace.workspaceFolders=[{uri:second}];await WorkbenchControlsContribution.prototype.runProject.call(controls,{id:'test'});assert.match(messages.at(-1),/workspace changed/i);
+ await registry.executeCommand('ynx.go.build');assert.deepEqual(calls,['build','test','build']);
+});
 test('toolbar run cannot select a different editor while its outer command waits',async()=>{
  const {WaitUntilEvent}=require('@theia/core/lib/common/event'),{WorkbenchControlsContribution}=require('../../ynx-workbench/lib/workbench-controls'),registry=new CommandRegistry({getContributions:()=>[]}),runs=[];
  registry.fireWillExecuteCommand=function(commandId,args){return WaitUntilEvent.fire(this.onWillExecuteCommandEmitter,{commandId,args},1000);};

@@ -114,7 +114,19 @@ class WorkbenchControlsContribution {
   }
   async runProject(action) {
     if (this.stopped) throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
-    return this.run(this.projectCommand(action));
+    const command = this.projectCommand(action);
+    if (command === 'ynx.go.build' || command === 'ynx.go.test') {
+      const state = this.state(command);
+      if (!state.enabled) throw new Error(state.reason);
+      const roots = this.workspace?.tryGetRoots?.();
+      const resource = Array.isArray(roots) && roots.length === 1 && roots[0]?.resource;
+      const uri = resource?.toString?.();
+      if (resource?.scheme !== 'file' || typeof uri !== 'string' || !uri.startsWith('file:')) {
+        throw new Error(this.translate('currentlyUnavailable', 'Currently unavailable'));
+      }
+      return this.run(command, { __ynxExpectedWorkspaceUri: uri });
+    }
+    return this.run(command);
   }
   viewWidget(view) {
     if (view.key === 'terminal') return ['bottom', 'main', 'left', 'right'].flatMap(area => this.shell.getWidgets(area)).find(w => typeof w.id === 'string' && w.id.startsWith('terminal'));
