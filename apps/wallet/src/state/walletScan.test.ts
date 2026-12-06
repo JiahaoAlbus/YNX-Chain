@@ -26,5 +26,9 @@ test('an invalid native address is never treated as an invoice reference',()=>{
  const invalidChecksum=address.slice(0,-1)+(address.endsWith('q')?'p':'q');
  for(const value of [invalidChecksum,address.toUpperCase()])assert.throws(()=>parseWalletScan(value));
  assert.deepEqual(parseWalletScan('invoice-001'),{kind:'invoice',invoiceID:'invoice-001'});
- assert.deepEqual(parseWalletScan('ynx1-shop-order'),{kind:'invoice',invoiceID:'ynx1-shop-order'});
+ assert.deepEqual(parseWalletScan('ynxpay://invoice/ynx1-shop-order'),{kind:'invoice',invoiceID:'ynx1-shop-order'});
+});
+test('ambiguous bare wallet data never becomes an invoice reference',()=>{
+ for(const value of ['ynx1-shop-order','0x'+'1'.repeat(40),'a'.repeat(64),'b'.repeat(128),'xprv'+'1'.repeat(32),'5'+'1'.repeat(50),'bc1'+'q'.repeat(30),'T'+'1'.repeat(33),'1'+'1'.repeat(25)])assert.throws(()=>parseWalletScan(value),(error:unknown)=>error instanceof Error&&!error.message.includes(value));
+ assert.deepEqual(parseWalletScan('ynxpay://invoice/'+'a'.repeat(64)),{kind:'invoice',invoiceID:'a'.repeat(64)});
 });
