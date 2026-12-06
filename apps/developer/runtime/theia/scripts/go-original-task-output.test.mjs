@@ -17,6 +17,23 @@ const {ProblemMatcherRegistry}=require('@theia/task/lib/browser/task-problem-mat
 const pty=require('node-pty');
 const metadata=require('../../../native/ynx-go/package.json');
 
+test('task terminal hydration continues for the new project after the old project query fails',async()=>{
+ const source=readFileSync(require.resolve('@theia/task/lib/browser/task-terminal-widget-manager'),'utf8'),start=source.indexOf('var TaskTerminalWidget;'),end=source.indexOf('exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;',start)+'exports.TaskTerminalWidgetManager = TaskTerminalWidgetManager;'.length;
+ const context={exports:{},common_1:require('@theia/task/lib/common/task-protocol'),core_1:{nls:{localize:(_key,text)=>text}},uri_1:{default:class URI {}}};vm.runInNewContext(source.slice(start,end),context);
+ const Manager=context.exports.TaskTerminalWidgetManager;require('../../ynx-workbench/lib/go-task-terminal-ownership').installOn(Manager.prototype);
+ const manager=new Manager(),queries=[];let project='file:///project-a',changed,rejectOld;
+ const idle={kind:'task',id:'idle',terminalId:17,busy:false,dedicated:false,taskConfig:{type:'user'}};
+ manager.taskWatcher={onTaskCreated(){},onTaskExit(){}};manager.terminalService={all:[idle],onDidCreateTerminal(){},getByTerminalId(){}};manager.newTaskTerminal=async()=>({kind:'task'});
+ manager.workspaceService={ready:Promise.resolve(),workspace:{resource:{toString:()=>project}},onWorkspaceChanged(fn){changed=fn;return{dispose(){}};}};
+ manager.taskServer={getTasks(ctx){queries.push(ctx);return ctx==='file:///project-a'?new Promise((_,reject)=>{rejectOld=reject;}):Promise.resolve([]);}};manager.logger={error(){}};manager.init();
+ while(!rejectOld)await new Promise(resolve=>setImmediate(resolve));project='file:///project-b';changed();rejectOld(Error('old project lookup failed'));
+ for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(queries,['file:///project-a','file:///project-b']);
+ const result=await manager.getWidgetToRunTask({},{taskConfig:{presentation:{panel:'shared'}}});assert.equal(result.widget,idle);assert.equal(result.isNew,false);
+ manager.taskServer.getTasks=ctx=>{queries.push(ctx);return Promise.reject(Error('current project lookup failed'));};project='file:///project-c';changed();
+ for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(queries,['file:///project-a','file:///project-b','file:///project-c']);
+ const uncertain=await manager.getWidgetToRunTask({},{taskConfig:{presentation:{panel:'shared'}}});assert.notEqual(uncertain.widget,idle);assert.equal(uncertain.isNew,true);
+});
+
 test('original Theia process completion remains bound to its Go task after switching projects',{timeout:10000},async t=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-original-project-task-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),runner=new ProcessTaskRunner();

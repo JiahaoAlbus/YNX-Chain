@@ -37,11 +37,11 @@ function installOn(prototype) {
       gate.ready = false;
       if (gate.pending) return;
       gate.pending = true;
-      let attempted;
+      let attempted, attemptedEpoch = gate.epoch;
       void (async () => {
         await manager.workspaceService?.ready;
         for (;;) {
-          const epoch = gate.epoch, ctx = requestedContext || current(); requestedContext = undefined; attempted = ctx;
+          const epoch = gate.epoch, ctx = requestedContext || current(); requestedContext = undefined; attempted = ctx; attemptedEpoch = epoch;
           if (typeof ctx !== 'string' || !ctx || typeof manager.taskServer?.getTasks !== 'function') throw Error('Original task snapshot is unavailable.');
           const snapshot = await manager.taskServer.getTasks(ctx);
           if (!Array.isArray(snapshot)) throw Error('Original task snapshot is unavailable.');
@@ -56,7 +56,13 @@ function installOn(prototype) {
           }
           if (gate.epoch === epoch && current() === ctx) { gate.ready = true; return; }
         }
-      })().catch(error => { if (typeof attempted === 'string' && attempted) gate.failedContexts.add(attempted); try { void Promise.resolve(manager.logger?.error?.('Original task snapshot is unavailable; retained terminals cannot be reused.', error)).catch(() => {}); } catch {} }).finally(() => { gate.pending = false; });
+      })().catch(error => { if (typeof attempted === 'string' && attempted) gate.failedContexts.add(attempted); try { void Promise.resolve(manager.logger?.error?.('Original task snapshot is unavailable; retained terminals cannot be reused.', error)).catch(() => {}); } catch {} }).finally(() => {
+        gate.pending = false;
+        // A workspace change while the old query was pending was coalesced.
+        // Even if that old query failed, the new project still needs its own
+        // snapshot. Never retry a failure without a new workspace generation.
+        if (gate.epoch !== attemptedEpoch) hydrate();
+      });
     };
     gate.retry = hydrate;
     manager.workspaceService?.onWorkspaceChanged?.(() => { gate.epoch++; hydrate(); });
