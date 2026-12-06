@@ -147,7 +147,7 @@ function install(prototype, CancellationTokenSource) {
     if (searchTerm === '') { this.refreshModelChildren(); return; }
     const indicator = new CancellationTokenSource(), token = indicator.token;
     this.cancelIndicator = indicator;
-    let progress, searchId, idKnown = false, backendDone = false, cancelledBackend = false, completed = false, refreshTimer;
+    let progress, searchId, idKnown = false, backendDone = false, cancelledBackend = false, completed = false, refreshTimer, warnedUnsearchable = false;
     const early = [];
     const current = () => this[ownerKey] === owner && this.isDisposed !== true && !token.isCancellationRequested;
     const cancelProgress = () => { try { Promise.resolve(progress?.cancel()).catch(() => {}); } catch {} };
@@ -176,10 +176,19 @@ function install(prototype, CancellationTokenSource) {
       const message = error === 'Invalid search regular expression.' ? 'Invalid search regular expression. Check the expression and try again.' : 'Workspace search failed. Check the project and try again.';
       try { Promise.resolve(this.ynxSearchMessages?.error(message)).catch(() => {}); } catch {}
     };
+    const warnUnsearchable = () => {
+      if (warnedUnsearchable || !current()) return;
+      warnedUnsearchable = true;
+      try { Promise.resolve(this.ynxSearchMessages?.warn('Some open files could not be searched. Save them and search again, or open them in a text editor.')).catch(() => {}); } catch {}
+    };
     const onResult = (id, result) => {
       if (!current() || completed) return;
       if (!idKnown) { early.push([id, result]); return; }
       if (id !== searchId) return;
+      if (typeof result?.fileUri === 'string' && this.editorManager.all.some(editor => {
+        const document = editor.editor?.document;
+        return editor.editor?.uri?.toString() === result.fileUri && document && document.dirty !== false && typeof document.findMatches !== 'function';
+      })) { warnUnsearchable(); return; }
       this.appendToResultTree(result); clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => { if (current() && !completed) this.refreshModelChildren(); }, 100);
     };
@@ -194,9 +203,7 @@ function install(prototype, CancellationTokenSource) {
         return document && document.dirty !== false && typeof document.findMatches !== 'function' &&
           (typeof this.shouldApplySearch !== 'function' || this.shouldApplySearch(editor, options));
       });
-      if (unsearchable && current()) {
-        try { Promise.resolve(this.ynxSearchMessages?.warn('Some open files could not be searched. Save them and search again, or open them in a text editor.')).catch(() => {}); } catch {}
-      }
+      if (unsearchable) warnUnsearchable();
       const limited = Number.isSafeInteger(options.maxResults) && options.maxResults > 0;
       let remaining = limited ? options.maxResults : undefined;
       const matches = limited ? [] : open.matches;
