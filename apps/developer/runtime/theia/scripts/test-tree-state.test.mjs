@@ -237,6 +237,40 @@ test('observing the original Theia request retains its target and successful dis
   } finally { selection.setNotification(); }
 });
 
+test('a test request without a reply warns once without retrying, including after a late rejection', async () => {
+  const source = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/test-main'), 'utf8');
+  const start = source.indexOf('class TestRunProfileImpl {'), end = source.indexOf('class TestRunImpl {', start);
+  const context = { itemToPath: item => item.path }; vm.runInNewContext(source.slice(start, end) + '\nthis.Profile = TestRunProfileImpl;', context);
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  let timeout, rejectOriginal, calls = 0; const timers = { setTimeout(callback, ms) { assert.equal(ms, 15000); timeout = callback; return 1; }, clearTimeout() {} };
+  selection.installOn(Service.prototype, () => 'Pick profile', timers);
+  const proxy = { $onDidChangeDefault() {}, $onRunControllerTests() { calls++; return new Promise((_, reject) => { rejectOriginal = reject; }); } };
+  const profile = new context.Profile(proxy, 'python', 7, 1, 'Run', true), controller = { id: 'python', tests: [], testRunProfiles: [profile] }, item = { controller, path: ['test'] }; controller.tests.push(item);
+  const service = new Service(), notices = []; service.controllers.push(controller); selection.setNotification(reason => notices.push(reason));
+  try {
+    await service.runTestForController(controller, 1, [item]); assert.equal(typeof timeout, 'function'); timeout();
+    assert.equal(calls, 1); assert.deepEqual(notices, ['run-unknown']); rejectOriginal(Error('late original failure')); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1); assert.deepEqual(notices, ['run-unknown']);
+  } finally { selection.setNotification(); }
+});
+
+test('a timely test request reply clears its timer and a late reply does not retract uncertainty', async () => {
+  const selection = require('../../ynx-workbench/lib/test-profile-selection');
+  class Service { constructor() { this.testRunCounter = 0; this.controllers = []; } getControllers() { return this.controllers; } }
+  let timeout, clears = 0, resolveOriginal, calls = 0;
+  const timers = { setTimeout(callback) { timeout = callback; return 1; }, clearTimeout() { clears++; } };
+  selection.installOn(Service.prototype, () => 'Pick profile', timers);
+  const profile = { kind: 1, run() { calls++; return new Promise(resolve => { resolveOriginal = resolve; }); } }, controller = { tests: [], testRunProfiles: [profile] }, item = { controller }; controller.tests.push(item);
+  const service = new Service(), notices = []; service.controllers.push(controller); selection.setNotification(reason => notices.push(reason));
+  try {
+    await service.runTestForController(controller, 1, [item]); resolveOriginal(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(clears, 1); assert.deepEqual(notices, []);
+    await service.runTestForController(controller, 1, [item]); timeout(); resolveOriginal(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2); assert.equal(clears, 2); assert.deepEqual(notices, ['run-unknown']);
+  } finally { selection.setNotification(); }
+});
+
 test('actual service and tree methods connect discovery, selected run and result updates', async () => {
   const serviceSource = readFileSync(require.resolve('@theia/test/lib/browser/test-service'), 'utf8');
   const serviceStart = serviceSource.indexOf('let DefaultTestService = class DefaultTestService');

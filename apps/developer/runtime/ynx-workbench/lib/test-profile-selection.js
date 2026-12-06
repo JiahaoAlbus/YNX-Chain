@@ -4,14 +4,18 @@ const pickers = new WeakMap();
 let notify = () => {};
 function setNotification(callback) { notify = typeof callback === 'function' ? callback : () => {}; }
 function notifyChanged(reason = 'changed') { try { Promise.resolve(notify(reason)).catch(() => {}); } catch {} }
-function dispatchProfile(profile, name, tests, controller) {
+function dispatchProfile(profile, name, tests, controller, timers) {
   let reported = false;
   const failed = error => {
     if (reported) return; reported = true;
     console.error('Original test run request is unconfirmed:', error); notifyChanged('run-unknown');
   };
   const observe = value => {
-    if (value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function') Promise.resolve(value).catch(failed);
+    if (value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function') {
+      const timer = timers.setTimeout(() => failed(Error('Original test run request timed out.')), 15000);
+      timer?.unref?.();
+      void Promise.resolve(value).then(() => timers.clearTimeout(timer), error => { timers.clearTimeout(timer); failed(error); });
+    }
     return value;
   };
   try {
@@ -64,7 +68,7 @@ function currentItems(controller, items) {
     });
   } catch { return false; }
 }
-function installOn(prototype, title) {
+function installOn(prototype, title, timers = globalThis) {
   if (prototype[installed]) return;
   prototype.runTestForController = async function (controller, profileKind, items) {
     items = Array.from(items);
@@ -91,7 +95,7 @@ function installOn(prototype, title) {
       if (retired || !this.getControllers().includes(controller) || !controller.testRunProfiles.includes(profile) || profile.kind !== profileKind || !currentItems(controller, items)) {
         notifyChanged(); return;
       }
-      dispatchProfile(profile, `Test run #${this.testRunCounter++}`, items, controller);
+      dispatchProfile(profile, `Test run #${this.testRunCounter++}`, items, controller, timers);
     } finally { observer?.dispose(); }
   };
   prototype.runTestsWithProfile = function (items) {
@@ -118,7 +122,7 @@ function installOn(prototype, title) {
         if (retired || !this.getControllers().includes(controller) || !Array.isArray(controller.testRunProfiles) || !controller.testRunProfiles.includes(profile) || !currentItems(controller, tests)) {
           notifyChanged(); return;
         }
-        dispatchProfile(profile, `Test run #${this.testRunCounter++}`, tests, controller);
+        dispatchProfile(profile, `Test run #${this.testRunCounter++}`, tests, controller, timers);
       }, error => { console.error('Test profile picker failed:', error); notifyChanged('picker'); }).finally(() => observer?.dispose());
     }
   };
