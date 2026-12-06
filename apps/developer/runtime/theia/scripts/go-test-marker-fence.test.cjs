@@ -41,6 +41,12 @@ test('a reused numeric task id cannot adopt the previous Go test result',()=>{
 });
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});
+test('mixed diagnostics keep Go ownership checks and forward other matchers',()=>{
+ const f=fixture(),ctx=f.root.toString(),config={type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId:'run'};
+ f.client.onTaskCreated({taskId:7,ctx,config});const owned={resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner:'ynx-go:'+JSON.stringify([ctx,'pkg']),applyTo:0},marker:{message:'go'}},foreign={description:{owner:'other-extension'},marker:{message:'other'}};
+ f.client.onDidProcessTaskOutput({taskId:7,ctx,config,problems:[owned,foreign]});assert.equal(f.data.length,1);assert.equal(f.data[0].data.message,'go');assert.equal(f.other.length,1);assert.deepEqual(f.other[0].problems,[foreign]);
+ f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.client.onDidProcessTaskOutput({taskId:7,ctx,config,problems:[owned,foreign]});assert.equal(f.data.length,0);assert.equal(f.other.length,2);assert.deepEqual(f.other[1].problems,[foreign]);f.dispose();
+});
 test('editing a source during the original task suppresses its late marker but not another file',()=>{const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.marker(1);f.marker(1,'other.go');assert.equal(f.data.length,1);assert.equal(f.data[0].uri,URI.fromFilePath('/tmp/original/other.go').toString());f.dispose();});
 test('editing a source removes its already displayed Go test marker',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});assert.equal(f.data.length,0);f.dispose();});
 test('an already dirty editor is not assigned a disk-test marker',()=>{const f=fixture();f.documents.getTextDocument=uri=>uri===URI.fromFilePath('/tmp/original/test.go').toString()?{dirty:true}:undefined;f.created(1);f.marker(1);assert.equal(f.data.length,0);f.dispose();});

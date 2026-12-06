@@ -39,12 +39,15 @@ function install(watcher,workspace,problems,URI,documents,files){
  }
  function onOutput(event){
   const rows=event?.problems;
-  if(!Array.isArray(rows)||!rows.length||!rows.every(row=>typeof row?.description?.owner==='string'&&(row.description.owner.startsWith('ynx-go-test:')||row.description.owner.startsWith('ynx-go:'))))return oldOutput.call(this,event);
+  if(!Array.isArray(rows)||!rows.length)return oldOutput.call(this,event);
+  const owned=[],other=[];for(const row of rows){const owner=row?.description?.owner;(typeof owner==='string'&&(owner.startsWith('ynx-go-test:')||owner.startsWith('ynx-go:'))?owned:other).push(row);}
+  if(!owned.length)return oldOutput.call(this,event);
+  if(other.length)oldOutput.call(this,{...event,problems:other});
   const task=tasks.get(event.taskId);if(disposed||!task||task.epoch!==epoch||task.ctx!==event.ctx||current()!==task.ctx||root()!==task.scope)return;
   const config=event.config;
   if(typeof task.runId!=='string'||!task.runId||config?.type!=='ynx-go'||config?.runId!==task.runId||config?.stage!==task.stage||config?.target!==task.target||config?._scope!==task.scope||config?.__ynxGoExecution!==task.execution)return;
   const base=new URI(task.scope).path.toString();
-  for(const item of rows){const owner=item.description.owner;
+  for(const item of owned){const owner=item.description.owner;
    if(owner.startsWith('ynx-go:')&&(owner!=='ynx-go:'+JSON.stringify([task.scope,task.target])||latestCompiler.get(JSON.stringify([task.scope,task.target]))!==event.taskId))continue;
    if(!item.marker){clear(owner);owners.delete(owner);continue;}
    const resource=item.resource, value=resource?.path?.toString();
