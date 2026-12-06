@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {AppState,Modal,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from "react-native";
 import {allowScreenCaptureAsync,preventScreenCaptureAsync} from "expo-screen-capture";
 import {mnemonicCopy} from "../i18n/mnemonicCopy";
-import type {WalletLocale} from "../i18n/i18n";
+import {isRTL,type WalletLocale} from "../i18n/i18n";
 import {RECOVERY_DISPLAY_MS} from "../security/operationLifecycle";
 import {importMobileMnemonic,type MnemonicAccountMaterial} from "../security/mnemonicAccount";
 
@@ -24,6 +24,7 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
   const [ready,setReady]=useState(false),[input,setInput]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
   const [active,setActive]=useState(AppState.currentState==="active");
   const copy=mnemonicCopy(locale);
+  const rtl=isRTL(locale),textDirection=rtl?styles.rtlText:undefined;
   const current=()=>{
     if(owner.current!==session||!session.alive||!session.protected||!visible||AppState.currentState!=="active")throw Error("Recovery view expired");
     assertCurrent();
@@ -66,12 +67,12 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
   };
   const protectedView=visible&&ready&&active&&session.protected&&session.alive;
   return <Modal visible={visible} transparent animationType="slide" onRequestClose={dismiss}>
-    <View style={styles.overlay}><ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled">
-      <Text style={styles.title}>{mode==="backup"?copy.backupTitle:copy.importTitle}</Text>
+    <View style={styles.overlay}><ScrollView contentContainerStyle={[styles.sheet,rtl&&styles.rtl]} keyboardShouldPersistTaps="handled">
+      <Text style={[styles.title,textDirection]}>{mode==="backup"?copy.backupTitle:copy.importTitle}</Text>
       {protectedView?<>
-        <Text style={styles.body}>{mode==="backup"?copy.backupBody:copy.importBody}</Text>
+        <Text style={[styles.body,textDirection]}>{mode==="backup"?copy.backupBody:copy.importBody}</Text>
         {mode==="backup"&&backup?<Text selectable={false} style={styles.phrase}>{backup.phrase}</Text>:null}
-        <Text style={styles.body}>{mode==="backup"?copy.confirm:copy.phrase}</Text>
+        <Text style={[styles.body,textDirection]}>{mode==="backup"?copy.confirm:copy.phrase}</Text>
         <TextInput value={input} onChangeText={value=>{if(owner.current===session&&session.alive&&!session.busy)setInput(value)}}
           accessibilityLabel={copy.phrase} editable={!busy} secureTextEntry contextMenuHidden autoCorrect={false} spellCheck={false}
           autoCapitalize="none" autoComplete="off" importantForAutofill="no" style={styles.input}/>
@@ -79,10 +80,10 @@ export function MnemonicAccountModal({visible,mode,locale,accountBinding,operati
           <Text style={styles.buttonText}>{mode==="backup"?copy.save:copy.review}</Text>
         </Pressable>
       </>:null}
-      {error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}
-      {!protectedView&&!error?<Text style={styles.body}>{copy.protecting}</Text>:null}
+      {error?<Text accessibilityRole="alert" style={[styles.error,textDirection]}>{error}</Text>:null}
+      {!protectedView&&!error?<Text style={[styles.body,textDirection]}>{copy.protecting}</Text>:null}
       <Pressable accessibilityRole="button" onPress={dismiss} style={styles.button}><Text style={styles.buttonText}>{copy.close}</Text></Pressable>
     </ScrollView></View>
   </Modal>;
 }
-const styles=StyleSheet.create({overlay:{flex:1,justifyContent:"center",backgroundColor:"rgba(0,0,0,.65)",padding:20},sheet:{backgroundColor:"#fff",borderRadius:18,padding:20,gap:14},title:{fontSize:22,fontWeight:"700",color:"#101828"},body:{fontSize:15,lineHeight:22,color:"#344054"},phrase:{fontSize:17,lineHeight:28,color:"#101828"},input:{borderWidth:1,borderColor:"#667085",borderRadius:8,padding:12,color:"#101828"},button:{minHeight:48,justifyContent:"center",alignItems:"center",padding:12,backgroundColor:"#0036a5",borderRadius:8},buttonText:{color:"#fff",fontWeight:"700"},disabled:{opacity:.5},error:{color:"#b42318"}});
+const styles=StyleSheet.create({overlay:{flex:1,justifyContent:"center",backgroundColor:"rgba(0,0,0,.65)",padding:20},sheet:{backgroundColor:"#fff",borderRadius:18,padding:20,gap:14},rtl:{direction:"rtl"},rtlText:{writingDirection:"rtl",textAlign:"right"},title:{fontSize:22,fontWeight:"700",color:"#101828"},body:{fontSize:15,lineHeight:22,color:"#344054"},phrase:{fontSize:17,lineHeight:28,color:"#101828",writingDirection:"ltr",textAlign:"left"},input:{borderWidth:1,borderColor:"#667085",borderRadius:8,padding:12,color:"#101828",writingDirection:"ltr",textAlign:"left"},button:{minHeight:48,justifyContent:"center",alignItems:"center",padding:12,backgroundColor:"#0036a5",borderRadius:8},buttonText:{color:"#fff",fontWeight:"700"},disabled:{opacity:.5},error:{color:"#b42318"}});

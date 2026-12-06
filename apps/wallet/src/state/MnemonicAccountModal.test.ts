@@ -23,7 +23,7 @@ function fixture(mode:"backup"|"import"="backup",locale="en"){
   const modules:Record<string,unknown>={react,"react/jsx-runtime":{jsx,jsxs:jsx,Fragment:"Fragment"},
     "react-native":{AppState:app,Modal:"Modal",Pressable:"Pressable",ScrollView:"ScrollView",Text:"Text",TextInput:"TextInput",View:"View",StyleSheet:{create:(v:unknown)=>v}},
     "expo-screen-capture":{preventScreenCaptureAsync:()=>capture.promise,allowScreenCaptureAsync:(key:string)=>{allowed.push(key);return Promise.resolve()}},
-    "../i18n/mnemonicCopy":{mnemonicCopy},"../security/operationLifecycle":{RECOVERY_DISPLAY_MS:60000},
+    "../i18n/mnemonicCopy":{mnemonicCopy},"../i18n/i18n":{isRTL:(locale:string)=>locale==="ar"},"../security/operationLifecycle":{RECOVERY_DISPLAY_MS:60000},
     "../security/mnemonicAccount":{importMobileMnemonic:({phrase}:{phrase:string},guard:()=>void)=>{guard();if(phrase!=="public fixture")throw Error("invalid");return{phrase}}}};
   const mod:{exports:any}={exports:{}};
   new Function("require","module","exports","setTimeout","clearTimeout",code)((id:string)=>{if(!Object.hasOwn(modules,id))throw Error("Unexpected module");return modules[id]},mod,mod.exports,(fn:()=>void)=>(timers.push(fn),fn),()=>{});
@@ -77,4 +77,12 @@ test("every supported locale supplies every recovery label and safety warning",(
     for(const value of Object.values(copy))assert.ok(typeof value==="string"&&value.trim().length>0,locale);
     if(locale!=="en")assert.notEqual(copy.importBody,mnemonicCopy("en").importBody,locale);
   }
+});
+test("Arabic guidance is right-to-left while the English recovery phrase stays left-to-right",async()=>{
+  const f=fixture("backup","ar");f.render();f.capture.resolve();await Promise.resolve();const tree=f.render();
+  const nodes=f.all(tree),sheet=nodes.find(node=>node.type==="ScrollView"),phrase=nodes.find(node=>node.type==="Text"&&node.props.children==="public fixture");
+  assert.equal(sheet.props.contentContainerStyle[1].direction,"rtl");
+  assert.equal(nodes.find(node=>node.type==="Text"&&node.props.children===mnemonicCopy("ar").backupBody).props.style[1].writingDirection,"rtl");
+  assert.equal(phrase.props.style.writingDirection,"ltr");
+  assert.equal(f.find(tree,"TextInput").props.style.writingDirection,"ltr");
 });
