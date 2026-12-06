@@ -126,6 +126,11 @@ test('a previously reported watcher error prevents a new prelaunch dispatch',{ti
  await f.watcherError();const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}}),dispatched=await Promise.race([f.taskStarted.then(()=>true),pending.then(()=>false,()=>false)]);if(dispatched)f.finish();
  await assert.rejects(pending,/file watcher.*error/i);assert.equal(f.launches(),0);
 });
+test('a watcher error does not block debugging without a prelaunch task',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
+ await f.watcherError();assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),'started');
+ assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);assert.equal(f.fileListeners(),0);
+});
 test('a watcher error does not block a prelaunch task when no source editor is observed',{timeout:5000},async t=>{
  const f=await prelaunchFixture({dirty:false},t);await f.watcherError();const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
  await f.taskStarted;f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);

@@ -34,7 +34,9 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
   if (typeof prototype.runTask !== 'function' || typeof isDirty !== 'function' || typeof getSaveable !== 'function') throw Error('Review the debug prelaunch task contract.');
   const original = prototype.runTask; installedDebugTask.add(prototype);
   prototype.runTask = async function(...args) {
-    if (args[2] !== true) return original.apply(this, args);
+    // Theia calls runTask even without a configured pre-launch task. There is
+    // no task interval to observe in that case; preserve its normal shortcut.
+    if (args[2] !== true || !args[1]) return original.apply(this, args);
     const before = this.shell?.widgets;
     if (!Array.isArray(before)) throw Error('Editor save state is unavailable.');
     const prior = new Map(before.map(widget => [widget, isDirty(widget)]));
