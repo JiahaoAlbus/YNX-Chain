@@ -16,6 +16,8 @@ go run ./internal/commerce/cmd/shopd -http 127.0.0.1:8095
 
 The buyer is served at `/shop/`, Seller Console at `/seller/`, health at `/health`, version at `/version`, and APIs at `/api`. The staging path adapters use `/shop-staging/`, `/seller-staging/`, and `/shop-api-staging/` without changing the production API contract.
 
+For the Android emulator's default debug URL only, `go run -tags commerce_v2 ./internal/commerce/cmd/shopd -local-public-debug` serves an empty, newly isolated public catalog on `127.0.0.1:8095`. This explicit mode does not load the configured Store, private authorities, or payment credentials; it serves only anonymous catalog GETs. It is useful for checking the guest empty state and is not a test of real products, sign-in, or orders. The original production host restrictions remain in the normal modes.
+
 ## Security invariants
 
 - Browser bearers live in module memory only. Native sessions use Android Keystore-encrypted preferences or iOS Keychain.

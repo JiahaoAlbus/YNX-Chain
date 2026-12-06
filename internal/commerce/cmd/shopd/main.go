@@ -18,6 +18,7 @@ import (
 
 func main() {
 	addr := flag.String("http", "127.0.0.1:8095", "HTTP listen address")
+	localPublicDebug := flag.Bool("local-public-debug", false, "serve public catalog only on the Android emulator loopback debug endpoint")
 	nativeAPI := flag.Bool("native-api", false, "serve the independent client's fixed shop-api origin without Web assets")
 	notificationFile := flag.String("native-pay-notification-receivers", "", "explicit private original Pay merchant notification credential file; Native API only, no funds authority")
 	state := flag.String("state", "tmp/shop/state.json", "persistent state path")
@@ -30,6 +31,15 @@ func main() {
 	pruneTransientBefore := flag.String("prune-transient-before", "", "preview or prune terminal AI jobs and rate-limit samples older than this RFC3339 cutoff, then exit")
 	confirmPruneTransient := flag.Bool("confirm-prune-transient", false, "apply the transient retention preview; requires --prune-transient-before and an integrity key")
 	flag.Parse()
+	if *localPublicDebug && (*addr != "127.0.0.1:8095" || *nativeAPI || *notificationFile != "" || *restoreBackup || *exportRollback != "" || *pruneTransientBefore != "" || *confirmPruneTransient) {
+		log.Fatal("local public debug requires 127.0.0.1:8095 and excludes private or state maintenance modes")
+	}
+	if *localPublicDebug {
+		if err := serveLocalPublicDebug(*addr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *notificationFile != "" && !*nativeAPI {
 		log.Fatal("Native notification receiver requires --native-api")
 	}
