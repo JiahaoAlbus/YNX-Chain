@@ -142,6 +142,24 @@ test('mutating original task configuration cannot publish a marker under a diffe
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"time")\nfunc TestBad(t *testing.T){time.Sleep(700*time.Millisecond);t.Error("old task")}\n`);
  const config=f.config(),info=await f.server.run(config,'original');config.options.cwd=path.join(f.root,'other');await f.wait(info.taskId);assert.equal(f.markers.length,0);
 });
+test('an older overlapping Go test cannot publish problems after a newer passing test', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"time";"os")\nfunc TestSame(t *testing.T){if os.Getenv("YNX_TEST_ORDER")=="old" {t.Log("older ready");time.Sleep(4*time.Second);t.Error("old failure")}}\n`);
+ const old=f.config();old.options.env.YNX_TEST_ORDER='old';const first=await f.server.run(old,'same');
+ for(let n=0;n<400&&!/older ready/.test(f.texts.get(first.terminalId)||'');n++)await new Promise(resolve=>setTimeout(resolve,25));
+ assert.match(f.texts.get(first.terminalId)||'',/older ready/);const newer=f.config();newer.options.env.YNX_TEST_ORDER='new';const second=await f.server.run(newer,'same');
+ const newerExit=await f.wait(second.taskId);assert.equal(newerExit.code,0);const olderExit=await f.wait(first.taskId);assert.equal(olderExit.code,1);
+ assert.match(f.texts.get(first.terminalId)||'',/old failure/);assert.equal(f.markers.some(event=>event.taskId===first.taskId&&event.problems?.some(problem=>problem.marker)),false);
+});
+test('a newer Go test retires problems already emitted by an older running test', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"time";"os")\nfunc TestSame(t *testing.T){if os.Getenv("YNX_TEST_ORDER")=="old" {t.Run("early",func(t *testing.T){t.Error("early failure")});t.Log("older ready");time.Sleep(4*time.Second);t.Error("late failure")}}\n`);
+ const old=f.config();old.options.env.YNX_TEST_ORDER='old';const first=await f.server.run(old,'same');
+ for(let n=0;n<400&&!f.markers.some(event=>event.taskId===first.taskId&&event.problems?.some(problem=>problem.marker));n++)await new Promise(resolve=>setTimeout(resolve,25));
+ const early=f.markers.find(event=>event.taskId===first.taskId&&event.problems?.some(problem=>problem.marker));assert.ok(early);const owner=early.problems.find(problem=>problem.marker).description.owner;
+ const newer=f.config();newer.options.env.YNX_TEST_ORDER='new';const second=await f.server.run(newer,'same'),count=f.markers.filter(event=>event.taskId===first.taskId&&event.problems?.some(problem=>problem.marker)).length;
+ assert.ok(f.markers.some(event=>event.taskId===second.taskId&&event.problems?.some(problem=>!problem.marker&&problem.description.owner===owner)));
+ assert.equal((await f.wait(second.taskId)).code,0);assert.equal((await f.wait(first.taskId)).code,1);assert.equal(f.markers.filter(event=>event.taskId===first.taskId&&event.problems?.some(problem=>problem.marker)).length,count);
+ assert.match(f.texts.get(first.terminalId)||'',/late failure/);
+});
 test('a later passing task clears completed failure markers for the same project', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t);await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestBad(t *testing.T){t.Error("failure")}\n`);
  const first=await f.server.run(f.config(),'same');await f.wait(first.taskId);const old=f.markers.find(e=>e.problems?.some(p=>p.marker));assert.ok(old);const owner=old.problems[0].description.owner;

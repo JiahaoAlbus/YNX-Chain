@@ -46,7 +46,7 @@ function installTerminal(prototype) {
   installed.add(prototype);
 }
 function createRunner(delegate, env = process.env) {
-  const completed = new Map();
+  const completed = new Map(), latest = new Map();
   return { async run(config, ctx) {
     if (!eligible(config, env)) return delegate.run(config, ctx);
     const root=env.YNX_LOCAL_WORKSPACE,project=env.YNX_LOCAL_PROJECT_ID,entry=env.YNX_IDE_GO_ENTRY,version=env.YNX_IDE_GO_VERSION;
@@ -55,7 +55,8 @@ function createRunner(delegate, env = process.env) {
     const identity=snapshot();
     const same=()=>{try{const current=fs.statSync(root,{bigint:true});return env.YNX_WORKSPACE_MODE==='local'&&env.YNX_LOCAL_WORKSPACE===root&&env.YNX_LOCAL_PROJECT_ID===project&&env.YNX_IDE_GO_ENTRY===entry&&env.YNX_IDE_GO_VERSION===version&&identity===snapshot()&&current.dev===rootStat.dev&&current.ino===rootStat.ino&&fs.realpathSync(root)===realRoot;}catch{return false;}};
     const modified = {...config, args:[...config.args.slice(0,-1).map(x => x === '-v' ? '-json' : x),'-fullpath',config.args.at(-1)],options:{...config.options,env:{...config.options.env}}};
-    const session = { diagnostics:[], pending:[], degraded:false, original:config, modified, ctx, root, realRoot, project, same, completed, closed:false, cancelled:false, owner:'ynx-go-test:'+randomUUID() };
+    const session = { diagnostics:[], pending:[], degraded:false, original:config, modified, ctx, root, realRoot, project, same, completed, latest, closed:false, cancelled:false, owner:'ynx-go-test:'+randomUUID() };
+    session.generation = { owner: session.owner, didPublish: false };
     const runner = Object.create(delegate);
     runner.getResolvedCommand=function(taskConfig){if(!same())throw Error('The original Go task changed.');const options=delegate.getResolvedCommand.call(this,taskConfig);Object.defineProperty(options,marker,{value:session});return options;};
     runner.taskFactory=function(options){
@@ -88,19 +89,21 @@ function installServer(prototype, URI) {
     // project. Only a later run of that same target retires its old markers.
     const root=path.resolve(session.original.options.cwd), server=this, key=JSON.stringify([session.root,session.project,session.ctx,session.original.target]);
     const old=session.completed.get(key)||[];session.completed.delete(key);
-    for(const owner of old)server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[{description:{owner,applyTo:0}}]});
-    let didPublish=false;
-    let done=false;session.complete=()=>{if(done)return;done=true;if(didPublish){const list=session.completed.get(key)||[];list.push(session.owner);session.completed.set(key,list);}};
+    const previous=session.latest.get(key);session.latest.set(key,session.generation);
+    if(previous?.didPublish)old.push(previous.owner);
+    for(const owner of new Set(old))server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[{description:{owner,applyTo:0}}]});
+    let done=false;const remember=()=>{if(session.generation.didPublish&&session.latest.get(key)===session.generation){const list=session.completed.get(key)||[];if(!list.includes(session.owner))list.push(session.owner);session.completed.set(key,list);}};
+    session.complete=()=>{if(done)return;done=true;remember();};
     task.onExit(session.complete);
     session.flush=()=>{
-      if(!session.same()){session.pending.length=0;return;}
+      if(!session.same()||session.latest.get(key)!==session.generation){session.pending.length=0;return;}
       while(session.pending.length && (!session.closed || !!session.exitEvidence) && !session.cancelled && server.taskManager?.get(task.id)===task) {
         const item=session.pending.shift();if(typeof item.file!=='string'||!path.isAbsolute(item.file))continue;
         const file=path.resolve(item.file);
         let actual;try{actual=fs.realpathSync(file);if(!fs.statSync(actual).isFile())continue;}catch{continue;}
         const within=path.relative(session.realRoot,actual);if(!within||within==='..'||within.startsWith('..'+path.sep)||path.isAbsolute(within)||!session.same())continue;
         const problem={resource:URI.fromFilePath(file),description:{owner:session.owner,applyTo:0},marker:{severity:1,source:'Go test',message:`${item.test}: ${item.message}`,range:{start:{line:item.line-1,character:0},end:{line:item.line-1,character:2147483647}}}};
-        didPublish=true;server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[problem]});
+        session.generation.didPublish=true;server.fireTaskOutputProcessedEvent({taskId:task.id,ctx:session.ctx,config:session.original,problems:[problem]});if(done)remember();
       }
     };
     session.flush();return result;
