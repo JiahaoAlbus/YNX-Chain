@@ -51,6 +51,7 @@ type options struct {
 	offeredRate                                                                  float64
 	dispatchRate                                                                 float64
 	reportOfferFinal                                                             bool
+	reportSubmitWorker                                                           bool
 	timeout, poll                                                                time.Duration
 	terminalStream                                                               bool
 	terminalSink                                                                 func(transactionResult) error
@@ -177,6 +178,7 @@ type report struct {
 	DispatchRate         float64                 `json:"configuredDispatchPermitRate,omitempty"`
 	ObserverConcurrency  int                     `json:"observerConcurrency"`
 	OfferToFinal         *offerFinalReport       `json:"offerToObservedFinalMs,omitempty"`
+	SubmitWorker         *submitWorkerReport     `json:"submitWorker,omitempty"`
 	LoadMode             string                  `json:"loadMode"`
 	LoadQueues           pacedStatistics         `json:"loadQueues"`
 	DurableReadback      durableReaderStats      `json:"durableReadback"`
@@ -222,6 +224,7 @@ func main() {
 	flag.Float64Var(&o.offeredRate, "offered-rate", 0, fmt.Sprintf("paced offers per second (0=legacy closed loop; positive at most %d)", maxTransactions))
 	flag.Float64Var(&o.dispatchRate, "dispatch-rate", 0, "optional dispatch eligibility rate for paced rounds; 0 disables (not a network packet rate; in output file when -output is set)")
 	flag.BoolVar(&o.reportOfferFinal, "report-offer-final", false, "report complete-plan offer-to-observed-final latency for paced rounds (in output file when -output is set)")
+	flag.BoolVar(&o.reportSubmitWorker, "report-submit-worker", false, "report paced-round submission callback occupancy, including failed attempts (in output file when -output is set)")
 	flag.DurationVar(&o.timeout, "timeout", 20*time.Second, "overall setup and workload timeout (positive, at most 30s)")
 	flag.DurationVar(&o.poll, "poll", 100*time.Millisecond, "transaction observation interval (50ms..1s)")
 	flag.IntVar(&o.rounds, "rounds", 1, "bounded rounds using retained fixture senders (1..32; total transactions at most 2048); each round waits for durable finality")
@@ -243,6 +246,9 @@ func main() {
 }
 
 func validateOptions(o options) error {
+	if err := validateSubmitWorkerOptions(o.reportSubmitWorker, pqWholeCaseSelected(o), o.senderMode, o.offeredRate); err != nil {
+		return err
+	}
 	mode, err := normalizeReadyPacingMode(o.pacingMode)
 	if err != nil {
 		return err
@@ -942,6 +948,7 @@ func execute(o options) error {
 		r.Interpretation = append(r.Interpretation, "Signed-input waves use private hash-chained segments persisted before dispatch. readySenders.intentSegments binds their completed inventory. Failed or missing receipt evidence is never a resubmission authorization. Workload and byte caps are unchanged.")
 	}
 	plannedMeasurementCount := 0
+	var submitWorker *submitWorkerCollector
 	runErr := func() error {
 		readInput := readBounded
 		if o.senderMode == "rounds" {
@@ -990,7 +997,7 @@ func execute(o options) error {
 		if err := validateOfferPlan(o.senderMode, len(txs), o.rounds, maxTransactions, o.offeredRate, o.timeout); err != nil {
 			return err
 		}
-		if dispatchPacer != nil || o.reportOfferFinal {
+		if dispatchPacer != nil || o.reportOfferFinal || o.reportSubmitWorker {
 			plannedMeasurementCount = len(txs) * o.rounds
 		}
 		if dispatchPacer != nil {
@@ -1028,6 +1035,9 @@ func execute(o options) error {
 			storageCount = len(txs)
 		}
 		r.Transactions = make([]transactionResult, storageCount)
+		if o.reportSubmitWorker {
+			submitWorker = newSubmitWorkerCollector(storageCount)
+		}
 		r.Summary = summary{Input: len(txs) * o.rounds, NotSubmitted: len(txs) * o.rounds}
 		for i := range r.Transactions {
 			r.Transactions[i] = transactionResult{Index: i, Round: i/len(txs) + 1, Status: "not_submitted", Errors: []errorObservation{}}
@@ -1076,7 +1086,16 @@ func execute(o options) error {
 				r.LoadMode = "paced_submission_and_grouped_observation"
 				workerStats := make([]groupedObservationStats, o.observers)
 				roundQueues := runPacedWorkersDispatch(ctx, o, roundStarted, results, dispatchPacer,
-					func(i int) (time.Time, bool) { return submitTransaction(ctx, clients[i%4], txs[i], &results[i]) },
+					func(i int) (time.Time, bool) {
+						if submitWorker == nil {
+							return submitTransaction(ctx, clients[i%4], txs[i], &results[i])
+						}
+						return submitWorker.measure(results[i].Index, func() (time.Time, bool) {
+							return submitTransaction(ctx, clients[i%4], txs[i], &results[i])
+						}, func() (bool, bool) {
+							return results[i].CheckTxObservedAt != nil, results[i].Status == "submission_unknown"
+						})
+					},
 					func(worker int, queue <-chan acceptedObservation, completed func(int)) {
 						observationClients := make([]observationClient, len(clients))
 						for i, client := range clients {
@@ -1209,7 +1228,7 @@ func execute(o options) error {
 	}
 	if r.MeasurementStartedAt == nil && !o.reuseResultSlots {
 		r.Summary = summarize(r.Transactions, 0)
-		if dispatchPacer != nil || o.reportOfferFinal {
+		if dispatchPacer != nil || o.reportOfferFinal || o.reportSubmitWorker {
 			preserveUnstartedDispatchPlan(&r, plannedMeasurementCount)
 		}
 	}
@@ -1222,6 +1241,17 @@ func execute(o options) error {
 		r.OfferToFinal = &result
 		if r.SchemaVersion < 13 {
 			r.SchemaVersion = 13
+		}
+	}
+	if o.reportSubmitWorker && submitWorker != nil && r.MeasurementStartedAt != nil {
+		rows := make([]submitWorkerRow, len(r.Transactions))
+		for i, transaction := range r.Transactions {
+			rows[i] = submitWorkerRow{Offered: transaction.OfferedAt != nil, Submitted: transaction.SubmittedAt != nil}
+		}
+		result := submitWorker.report(rows)
+		r.SubmitWorker = &result
+		if r.SchemaVersion < 14 {
+			r.SchemaVersion = 14
 		}
 	}
 	if output != nil {
