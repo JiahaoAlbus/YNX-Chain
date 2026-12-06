@@ -4,7 +4,8 @@
 function install(watcher,workspace,problems,URI,documents,files){
  const created=watcher?.onTaskCreatedEmitter,output=watcher?.onOutputProcessedEmitter,exited=watcher?.onTaskExitEmitter;
  if(!created || !output || !exited || typeof workspace?.onWorkspaceChanged!=='function' || typeof documents?.onDidChangeTextDocument!=='function' || typeof files?.onDidFilesChange!=='function' || typeof problems?.setMarkers!=='function')throw Error('Go test marker fence contract is unavailable.');
- const oldCreated=created.fire,oldOutput=output.fire,oldExited=exited.fire,tasks=new Map(),owners=new Set(),latestCompiler=new Map();let epoch=0,disposed=false;
+ const oldCreated=created.fire,oldOutput=output.fire,oldExited=exited.fire,tasks=new Map(),owners=new Set(),latestCompiler=new Map(),retired=new Map();let epoch=0,disposed=false;
+ const identity=(scope,target,runId,stage,execution)=>JSON.stringify([scope,target,runId,stage,execution]);
  const root=()=>{const roots=workspace.tryGetRoots?.();return Array.isArray(roots)&&roots.length===1?roots[0].resource?.toString():undefined;};
  const current=()=>workspace.workspace?.resource?.toString();
  const stalePrefix='[YNX] A file change was observed; verify this location. ';
@@ -32,7 +33,9 @@ function install(watcher,workspace,problems,URI,documents,files){
  });
  function onCreated(event){
   if(event?.config?.type==='ynx-go'&&['build','test'].includes(event.config.stage)&&event.ctx===current()&&event.config._scope===root()){
-   const target=event.config.target;tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,target,runId:event.config.runId,stage:event.config.stage,execution:event.config.__ynxGoExecution,edited:new Set(),projectChanged:false});
+   const target=event.config.target,signature=identity(event.config._scope,target,event.config.runId,event.config.stage,event.config.__ynxGoExecution),previous=tasks.get(event.taskId);
+   if(retired.get(event.taskId)?.has(signature)||previous?.signature===signature)return oldCreated.call(this,event);
+   tasks.set(event.taskId,{epoch,ctx:event.ctx,scope:event.config._scope,target,runId:event.config.runId,stage:event.config.stage,execution:event.config.__ynxGoExecution,signature,edited:new Set(),projectChanged:false});
    if(typeof target==='string')latestCompiler.set(JSON.stringify([event.config._scope,target]),event.taskId);
   }
   return oldCreated.call(this,event);
@@ -59,8 +62,8 @@ function install(watcher,workspace,problems,URI,documents,files){
    problems.setMarkers(resource,owner,[...existing,task.projectChanged?stale(item.marker):item.marker]);owners.add(owner);
   }
  }
- function onExited(event){const task=tasks.get(event?.taskId),config=event?.config;if(!task?.runId||event?.ctx===task.ctx&&config?.type==='ynx-go'&&config?.runId===task.runId&&config?.stage===task.stage&&config?.target===task.target&&config?._scope===task.scope&&config?.__ynxGoExecution===task.execution)tasks.delete(event?.taskId);return oldExited.call(this,event);}
+ function onExited(event){const task=tasks.get(event?.taskId),config=event?.config;if(!task?.runId||event?.ctx===task.ctx&&config?.type==='ynx-go'&&config?.runId===task.runId&&config?.stage===task.stage&&config?.target===task.target&&config?._scope===task.scope&&config?.__ynxGoExecution===task.execution){if(task?.runId){let values=retired.get(event.taskId);if(!values){values=new Set();retired.set(event.taskId,values);}values.add(task.signature);}tasks.delete(event?.taskId);}return oldExited.call(this,event);}
  created.fire=onCreated;output.fire=onOutput;exited.fire=onExited;
- return ()=>{if(disposed)return;disposed=true;changed.dispose();edited.dispose();diskChanged.dispose();if(created.fire===onCreated)created.fire=oldCreated;if(output.fire===onOutput)output.fire=oldOutput;if(exited.fire===onExited)exited.fire=oldExited;tasks.clear();latestCompiler.clear();};
+ return ()=>{if(disposed)return;disposed=true;changed.dispose();edited.dispose();diskChanged.dispose();if(created.fire===onCreated)created.fire=oldCreated;if(output.fire===onOutput)output.fire=oldOutput;if(exited.fire===onExited)exited.fire=oldExited;tasks.clear();latestCompiler.clear();retired.clear();};
 }
 module.exports={install};

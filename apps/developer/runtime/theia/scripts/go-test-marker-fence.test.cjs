@@ -47,6 +47,23 @@ test('mixed diagnostics keep Go ownership checks and forward other matchers',()=
  f.client.onDidProcessTaskOutput({taskId:7,ctx,config,problems:[owned,foreign]});assert.equal(f.data.length,1);assert.equal(f.data[0].data.message,'go');assert.equal(f.other.length,1);assert.deepEqual(f.other[0].problems,[foreign]);
  f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.client.onDidProcessTaskOutput({taskId:7,ctx,config,problems:[owned,foreign]});assert.equal(f.data.length,0);assert.equal(f.other.length,2);assert.deepEqual(f.other[1].problems,[foreign]);f.dispose();
 });
+test('a duplicate task creation cannot erase observed source edits',()=>{
+ const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.created(1);f.marker(1);assert.equal(f.data.length,0);f.dispose();
+});
+test('a duplicate old task creation cannot supersede a newer compiler task',()=>{
+ const f=fixture(),ctx=f.root.toString(),config=id=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId:'run-'+id}),create=id=>f.client.onTaskCreated({taskId:id,ctx,config:config(id)});
+ create(1);create(2);create(1);const owner='ynx-go:'+JSON.stringify([ctx,'pkg']);f.client.onDidProcessTaskOutput({taskId:1,ctx,config:config(1),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message:'old'}}]});assert.equal(f.data.length,0);f.dispose();
+});
+test('a retired task creation cannot replace a new task reusing its numeric id',()=>{
+ const f=fixture(),ctx=f.root.toString(),config=runId=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId}),create=runId=>f.client.onTaskCreated({taskId:7,ctx,config:config(runId)}),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
+ create('old');f.client.onTaskExit({taskId:7,ctx,config:config('old')});create('new');create('old');f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config('new'),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message:'new'}}]});
+ assert.deepEqual(f.data.map(value=>value.data.message),['new']);f.dispose();
+});
+test('retired task identity survives switching away and back to the project',()=>{
+ const f=fixture(),ctx=f.root.toString(),config=runId=>({type:'ynx-go',stage:'build',target:'pkg',_scope:ctx,runId}),create=runId=>f.client.onTaskCreated({taskId:7,ctx,config:config(runId)}),owner='ynx-go:'+JSON.stringify([ctx,'pkg']);
+ create('old');f.client.onTaskExit({taskId:7,ctx,config:config('old')});f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();f.workspace.workspace={resource:f.root};f.changed.fire();create('new');create('old');
+ f.client.onDidProcessTaskOutput({taskId:7,ctx,config:config('new'),problems:[{resource:URI.fromFilePath('/tmp/original/pkg/main.go'),description:{owner,applyTo:0},marker:{message:'new'}}]});assert.deepEqual(f.data.map(value=>value.data.message),['new']);f.dispose();
+});
 test('editing a source during the original task suppresses its late marker but not another file',()=>{const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.marker(1);f.marker(1,'other.go');assert.equal(f.data.length,1);assert.equal(f.data[0].uri,URI.fromFilePath('/tmp/original/other.go').toString());f.dispose();});
 test('editing a source removes its already displayed Go test marker',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});assert.equal(f.data.length,0);f.dispose();});
 test('an already dirty editor is not assigned a disk-test marker',()=>{const f=fixture();f.documents.getTextDocument=uri=>uri===URI.fromFilePath('/tmp/original/test.go').toString()?{dirty:true}:undefined;f.created(1);f.marker(1);assert.equal(f.data.length,0);f.dispose();});
