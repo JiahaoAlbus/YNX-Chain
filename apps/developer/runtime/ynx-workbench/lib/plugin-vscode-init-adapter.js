@@ -614,14 +614,15 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
         // State values are the retained framework's Queued/Running. Never
         // overwrite completed tests or pretend a cancellation is a failure.
         for (const [item, state] of states) if (state === 1 || state === 2) run.errored(item, message);
-        // Some providers create a run and fail before enqueueing anything.
-        // Attribute the provider error only to still-owned, explicitly
-        // selected items; an absent status is not a failed assertion.
-        if (!createdAfterRetirement && !states.size && Array.isArray(request?.include)) {
+        // A provider can fail before reporting some explicitly selected
+        // tests. Preserve all reported states and attribute the provider
+        // error only to still-owned items whose state is absent. With several
+        // runs the request does not identify which run owns an unseen item.
+        if (!createdAfterRetirement && entry?.runCount === 1 && Array.isArray(request?.include)) {
           const seen = new Set(), excluded = Array.isArray(request.exclude) ? request.exclude : [];
           for (const item of request.include) {
             const path = item?.path;
-            if (!Array.isArray(path) || seen.has(item) || controller.items.find(path) !== item) continue;
+            if (!Array.isArray(path) || seen.has(item) || states.has(item) || controller.items.find(path) !== item) continue;
             if (excluded.some(value => Array.isArray(value?.path) && value.path.length <= path.length && value.path.every((part, index) => path[index] === part))) continue;
             seen.add(item); run.errored(item, message);
           }
@@ -632,6 +633,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
     runLifecycles.set(run, { fail(error) { if (entry) entry.finish(error, true); else { finish(error, true); run.cancel(); } }, cancel() { if (entry) entry.finish(); else { finish(); run.cancel(); } } });
     if (entry) {
       entry.hadRun = true;
+      entry.runCount = (entry.runCount || 0) + 1;
       entry.runs.add(run);
       run.onDidEnd(() => {
         entry.runs.delete(run);

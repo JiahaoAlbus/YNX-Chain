@@ -89,6 +89,23 @@ test('provider startup errors do not mark excluded or removed original tests', a
   assert.equal(run.ended, true); assert.deepEqual(f.states().map(state => state.itemPath[0]), f.items.slice(2).map(item => item.id));
   assert.ok(f.states().every(state => state.state === 6)); f.controller.dispose();
 });
+test('provider failure retains completed tests and reports unreported selected tests', async () => {
+  const f = fixture(); let run;
+  f.run(async request => {
+    run = f.controller.createTestRun(request); run.passed(f.items[0]); run.started(f.items[1]); throw Error('provider stopped');
+  }); await tick();
+  assert.equal(run.ended, true); assert.deepEqual(f.states().map(state => state.state), [3, 6, 6, 6, 6]);
+  assert.ok(f.states().slice(1).every(state => state.messages[0].message.value === 'provider stopped')); f.controller.dispose();
+});
+test('multiple runs sharing a request do not invent missing results in either run', async () => {
+  const f = fixture(); let first, second;
+  f.run(async request => {
+    first = f.controller.createTestRun(request); second = f.controller.createTestRun(request);
+    first.passed(f.items[0]); second.started(f.items[1]); throw Error('provider stopped');
+  }); await tick();
+  assert.equal(first.ended, true); assert.equal(second.ended, true);
+  assert.deepEqual(f.states().map(state => state.state), [3, 6]); f.controller.dispose();
+});
 test('a cancelled provider does not report its later failure as a new launch error', async () => {
   const f = fixture(); let reject;
   f.run(() => new Promise((_, fail) => { reject = fail; })); f.controller.cancelRun();
