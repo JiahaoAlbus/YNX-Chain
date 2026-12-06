@@ -14,6 +14,20 @@ const MAX_CONTRACT_RESPONSE_CHARS=131072;
 const MAX_CONTRACT_RESPONSE_BYTES=4*MAX_CONTRACT_RESPONSE_CHARS;
 const physicalContractReads=new Set<object>();
 const MAX_PHYSICAL_CONTRACT_READS=2;
+function discardContractBody(response:Response,retainCancellation:(pending:Promise<boolean>)=>void):void{
+  try{
+    const body=response.body;
+    if(body===null)return;
+    // Some React Native fetch implementations expose text() without a body
+    // stream. Keep the slot until that original body read actually settles.
+    if(body===undefined){
+      if(typeof response.text!=="function"){retainCancellation(Promise.resolve(false));return}
+      retainCancellation(Promise.resolve(response.text()).then(()=>true,()=>false));return;
+    }
+    if(typeof body.cancel!=="function"){retainCancellation(Promise.resolve(false));return}
+    retainCancellation(Promise.resolve(body.cancel()).then(()=>true,()=>false));
+  }catch{retainCancellation(Promise.resolve(false))}
+}
 async function readContractText(response:Response,signal:AbortSignal,retainCancellation:(pending:Promise<boolean>)=>void):Promise<string>{
   if(typeof response.body?.getReader!=="function"){
     const raw=await response.text();
@@ -210,7 +224,7 @@ export class NativeContractClient{
       const token={};let cancellation:Promise<boolean>|null=null;physicalContractReads.add(token);
       const physical=(async()=>{
         const url=this.origin+route,response=await this.fetcher(url,{method,redirect:"error",credentials:"omit",signal:abort.signal,headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},...(body===undefined?{}:{body:JSON.stringify(body)})});
-        if(!response.ok||response.redirected||response.url&&response.url!==url)fail("NATIVE_CONTRACT_READ_UNAVAILABLE");
+        if(!response.ok||response.redirected||response.url&&response.url!==url){discardContractBody(response,pending=>{cancellation=pending});fail("NATIVE_CONTRACT_READ_UNAVAILABLE")}
         const raw=await readContractText(response,abort.signal,pending=>{cancellation=pending});
         try{return JSON.parse(raw)}catch{return fail("NATIVE_CONTRACT_INVALID_RESPONSE")}
       })();
