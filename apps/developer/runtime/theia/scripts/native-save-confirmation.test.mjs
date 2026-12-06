@@ -9,6 +9,31 @@ const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/c
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
+async function debugFixture(widgets,canSaveAll,saveAll) {
+ const source=await readFile(require.resolve('@theia/debug/lib/browser/debug-session-manager'),'utf8'),a=source.indexOf('    async saveAll() {'),b=source.indexOf('    async start(optionsOrName)',a),c=source.indexOf('    async startConfiguration(options) {'),d=source.indexOf('    async startCompound(',c);
+ assert.ok(a>=0&&b>a&&c>b&&d>c);
+ const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}}});
+ require('../../ynx-workbench/lib/native-save-confirmation').installDebugSaveAll?.(Manager.prototype,widget=>!!widget.dirty);
+ const manager=new Manager(),notices=[];let launches=0;
+ Object.assign(manager,{shell:{get widgets(){return [...widgets];},canSaveAll,saveAll},workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],runTask:async()=>true,debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
+ return {manager,notices,launches:()=>launches};
+}
+test('debug start refuses unsaved editor content even when the shell reports no saveable items',async()=>{
+ const widget={dirty:true},f=await debugFixture([widget],()=>false,()=>assert.fail('No save is available'));
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(widget.dirty,true);assert.equal(f.notices.length,1);
+});
+test('debug start continues after an ordinary confirmed save',async()=>{
+ const widget={dirty:true},f=await debugFixture([widget],()=>true,async()=>{widget.dirty=false;});
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),'started');assert.equal(f.launches(),1);assert.deepEqual(f.notices,[]);
+});
+test('debug start retains dirty editors removed or added during the original save',async()=>{
+ const old={dirty:true},widgets=[old],f=await debugFixture(widgets,()=>true,async()=>{widgets.splice(0,1,{dirty:true});});
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(f.notices.length,1);
+});
+test('debug save failure is not repeated or treated as success',async()=>{
+ const widget={dirty:true};let calls=0;const f=await debugFixture([widget],()=>true,async()=>{calls++;throw Error('original save failed');});
+ assert.equal(await f.manager.startConfiguration({configuration:{type:'python',request:'launch'}}),undefined);assert.equal(f.launches(),0);assert.equal(calls,1);assert.equal(f.notices.length,1);
+});
 async function frameworkClass(){
  const source=await readFile(require.resolve('@theia/core/lib/browser/common-frontend-contribution'),'utf8');
  const method=source.match(/    async save\(options\) \{[^}]*\n    \}/)?.[0];assert.ok(method,'The pinned framework save implementation must be reviewed.');
@@ -50,8 +75,8 @@ test('the pinned save service, native command and file write share one completio
  let settled=false;const saving=f.target.__ynxWindowsWorkbenchCommand('core.save',request).then(value=>(settled=true,value));await new Promise(ok=>setImmediate(ok));assert.equal(settled,false);release();assert.equal((await saving).accepted,true);assert.equal(await readFile(file,'utf8'),'after');
 });
 test('owned frontend and prebuild include the save confirmation adapter',async()=>{
- const frontend=await readFile(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
- assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
+ const frontend=await readFile(new URL('../../ynx-workbench/lib/frontend-module.js',import.meta.url),'utf8'),adapter=await readFile(new URL('../../ynx-workbench/lib/native-save-confirmation.js',import.meta.url),'utf8'),pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+ assert.match(frontend,/require\('\.\/native-save-confirmation'\)\.install\(\)/);assert.match(adapter,/installDebugSaveAll\(require\('@theia\/debug\/lib\/browser\/debug-session-manager'\)\.DebugSessionManager\.prototype, isDirty\)/);assert.match(pkg.scripts.prebuild,/scripts\/native-save-confirmation\.test\.mjs/);
 });
 async function allFixture(t,widgets,save){
  const source=await readFile(require.resolve('@theia/core/lib/browser/shell/application-shell'),'utf8'),start=source.indexOf('    async saveAll(options) {'),end=source.indexOf('    /**',start);assert.ok(start>=0&&end>start);
