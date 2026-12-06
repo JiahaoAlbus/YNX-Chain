@@ -1,4 +1,6 @@
 'use strict';
+const { Minimatch } = require('minimatch');
+const { FileUri } = require('@theia/core/lib/common/file-uri');
 
 // The pinned framework save command starts the save service without awaiting
 // it. Native callers need the original completion before acknowledging Save.
@@ -77,6 +79,24 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
       const assertWatcher = () => {
         if (resources.size && (!binding.watcherErrorHandler || binding.fileService.watcherErrorHandler !== binding.watcherErrorHandler || binding.watcherErrorHandler.watchHandlesExhausted !== false))
           throw Error('The original file watcher is unavailable or reported an error.');
+        for (const uri of resources.values()) {
+          if (uri.scheme !== 'file') continue;
+          if (typeof binding.fileService.resolveWatcherExcludes !== 'function') throw Error('File watcher exclusions are unavailable.');
+          const patterns = binding.fileService.resolveWatcherExcludes(uri, []);
+          if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) throw Error('File watcher exclusions are unavailable.');
+          const matchers = patterns.map(pattern => new Minimatch(pattern, { dot: true }));
+          let file = FileUri.fsPath(uri);
+          while (file) {
+            if (matchers.some(matcher => matcher.match(file))) {
+              const message = 'An open source file is excluded from file monitoring. Review files.watcherExclude before running the pre-launch task.';
+              try { Promise.resolve(this.messageService?.warn(message)).catch(() => {}); } catch {}
+              throw Error(message);
+            }
+            const slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+            if (slash <= 0) break;
+            file = file.slice(0, slash);
+          }
+        }
       };
       assertWatcher();
       result = await original.apply(this, args);

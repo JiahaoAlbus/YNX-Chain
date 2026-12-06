@@ -57,13 +57,13 @@ async function prelaunchFixture(widget,t) {
  assert.ok(a>=0&&b>a&&c>b&&d>c&&e>d&&f>e);
  const Manager=vm.runInNewContext(`(class {${source.slice(a,b)} ${source.slice(c,d)} ${source.slice(e,f)}})`,{core_1:{nls:{localizeByDefault:x=>x,localize:(_key,x)=>x}},debug_service_1:{DebugError:{NotFound:{is:()=>false}}},task_service_1:{TaskEndedTypes:{TaskExited:1,BackgroundTaskEnded:2}}});
  const adapter=require('../../ynx-workbench/lib/native-save-confirmation');adapter.installDebugSaveAll(Manager.prototype,w=>!!w.dirty);adapter.installDebugTaskGuard?.(Manager.prototype,w=>!!w.dirty,w=>w.saveable);
- const manager=new Manager(),notices=[],widgets=[widget],added=new Set(),fileListeners=new Set();let child,started,launches=0;const taskStarted=new Promise(resolve=>started=resolve);
+ const manager=new Manager(),notices=[],widgets=[widget],added=new Set(),fileListeners=new Set();let child,started,launches=0,excludes=[];const taskStarted=new Promise(resolve=>started=resolve);
  t.after(()=>{if(child && child.exitCode===null && child.signalCode===null)child.kill();});
  const taskService={startUserAction:()=>1,runWorkspaceTask:async()=>{child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.once("data",()=>process.exit(0))'],{stdio:['pipe','ignore','pipe']});started();return{taskId:1};},getExitCode:()=>new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);}),isBackgroundTaskEnded:()=>new Promise(()=>{})};
  Object.assign(manager,{shell:{get widgets(){return[...widgets];},canSaveAll:()=>false,onDidAddWidget(fn){added.add(fn);return{dispose(){added.delete(fn);}};}},taskService,workspaceTrustService:{requestWorkspaceTrust:async()=>true},progressService:{withProgress:(_text,_area,fn)=>fn()},messageService:{warn:message=>notices.push(message),error:message=>notices.push(message)},logger:{error(){}},fireWillStartDebugSession:async()=>{},resolveConfiguration:async o=>o,sessionConfigurationLabelProvider:{getLabel:()=> 'test'},sessions:[],debug:{createDebugSession:async()=>{launches++;return 'session';}},doStart:async()=> 'started'});
  require('reflect-metadata');const {FileSystemWatcherErrorHandler}=require('@theia/filesystem/lib/browser/filesystem-watcher-error-handler'),watcherErrorHandler=new FileSystemWatcherErrorHandler();watcherErrorHandler.messageService={warn:async()=>{}};watcherErrorHandler.isElectron=()=>false;
- const releaseFiles=adapter.bindDebugFileChanges?.(manager,{watcherErrorHandler,onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};}});t.after(()=>releaseFiles?.());
- return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},filesChanged(event){for(const fn of [...fileListeners])fn(event);},watcherError:()=>watcherErrorHandler.handleError(),retireFiles:()=>releaseFiles?.(),fileListeners:()=>fileListeners.size,addedListeners:()=>added.size,notices,launches:()=>launches};
+ const releaseFiles=adapter.bindDebugFileChanges?.(manager,{watcherErrorHandler,resolveWatcherExcludes:()=>excludes,onDidFilesChange(fn){fileListeners.add(fn);return{dispose(){fileListeners.delete(fn);}};}});t.after(()=>releaseFiles?.());
+ return {manager,taskStarted,finish:()=>child.stdin.end('done'),add(widget){widgets.push(widget);for(const fn of [...added])fn(widget);},remove(widget){widgets.splice(widgets.indexOf(widget),1);},filesChanged(event){for(const fn of [...fileListeners])fn(event);},setExcludes(value){excludes=value;},watcherError:()=>watcherErrorHandler.handleError(),retireFiles:()=>releaseFiles?.(),fileListeners:()=>fileListeners.size,addedListeners:()=>added.size,notices,launches:()=>launches};
 }
 test('a new unsaved edit during the original prelaunch process stops debug startup',{timeout:5000},async t=>{
  const widget={dirty:false},f=await prelaunchFixture(widget,t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
@@ -125,6 +125,20 @@ test('a previously reported watcher error prevents a new prelaunch dispatch',{ti
  const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
  await f.watcherError();const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}}),dispatched=await Promise.race([f.taskStarted.then(()=>true),pending.then(()=>false,()=>false)]);if(dispatched)f.finish();
  await assert.rejects(pending,/file watcher.*error/i);assert.equal(f.launches(),0);
+});
+test('a source excluded from the original watcher cannot start a prelaunch task',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);f.setExcludes(['**/*.py']);
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}}),dispatched=await Promise.race([f.taskStarted.then(()=>true),pending.then(()=>false,()=>false)]);if(dispatched)f.finish();
+ await assert.rejects(pending,/excluded from file monitoring/i);assert.equal(f.launches(),0);
+});
+test('excluding an unrelated file does not stop the original prelaunch task',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);f.setExcludes(['**/*.txt']);
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;f.finish();assert.equal(await pending,'started');assert.equal(f.launches(),1);
+});
+test('a source excluded while prelaunch runs cannot start debugging',{timeout:5000},async t=>{
+ const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;f.setExcludes(['**/project/**']);f.finish();
+ await assert.rejects(pending,/excluded from file monitoring/i);assert.equal(f.launches(),0);
 });
 test('a watcher error does not block debugging without a prelaunch task',{timeout:5000},async t=>{
  const URI=require('@theia/core/lib/common/uri').default,widget={dirty:false,editor:{uri:new URI('file:///project/main.py')}},f=await prelaunchFixture(widget,t);
