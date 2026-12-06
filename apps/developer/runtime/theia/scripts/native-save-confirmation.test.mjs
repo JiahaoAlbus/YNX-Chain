@@ -10,10 +10,11 @@ const require=createRequire(import.meta.url),{CommandRegistry}=require('@theia/c
 const {NativeWorkbenchCommands}=require('../../ynx-workbench/lib/native-workbench-commands');
 const {install,installSaveAll}=require('../../ynx-workbench/lib/native-save-confirmation');
 const request='fbcf6585-a642-40b7-bc06-57d8f7aff876';
+const mockCloseEvent=()=>({dispose(){}});
 test('remote watch readiness waits for the original native acknowledgement',async()=>{
  require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
- const provider=new RemoteFileSystemProvider();let finish;provider.server={watch:()=>new Promise(resolve=>{finish=resolve;}),unwatch:async()=>{}};
+ const provider=new RemoteFileSystemProvider();let finish;provider.server={watch:()=>new Promise(resolve=>{finish=resolve;}),unwatch:async()=>{},onDidCloseConnection:mockCloseEvent};
  const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});let settled=false;
  const ready=handle.ynxNativeWatchReady().then(value=>{settled=true;return value;});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);
  finish({ynxNativeWatchReady:1});assert.equal(await ready,true);handle.dispose();provider.dispose();
@@ -21,11 +22,37 @@ test('remote watch readiness waits for the original native acknowledgement',asyn
 test('remote watch readiness rejects old replies and a changed subscription',async()=>{
  require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
- const provider=new RemoteFileSystemProvider(),pending=[];provider.server={watch:()=>new Promise(resolve=>pending.push(resolve)),unwatch:async()=>{}};
+ const provider=new RemoteFileSystemProvider(),pending=[];provider.server={watch:()=>new Promise(resolve=>pending.push(resolve)),unwatch:async()=>{},onDidCloseConnection:mockCloseEvent};
  const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});
  const old=handle.ynxNativeWatchReady();provider.reconnect();pending[0]({ynxNativeWatchReady:1});await assert.rejects(old,/retired|changed/);
  const current=handle.ynxNativeWatchReady();pending[1](undefined);await assert.rejects(current,/acknowledgement is unavailable/);
  handle.dispose();await assert.rejects(handle.ynxNativeWatchReady(),/retired/);provider.dispose();
+});
+test('remote watch readiness requires an observable connection lifecycle',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const provider=new RemoteFileSystemProvider();provider.server={watch:async()=>({ynxNativeWatchReady:1}),unwatch:async()=>{}};
+ const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});
+ await assert.rejects(handle.ynxNativeWatchReady(),/connection lifecycle is unavailable/);handle.dispose();provider.dispose();
+});
+test('remote watch acknowledgement cannot cross a connection closure',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider'),{Emitter}=require('@theia/core/lib/common/event');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const closed=new Emitter(),provider=new RemoteFileSystemProvider(),replies=[];provider.server={watch:()=>new Promise(resolve=>replies.push(resolve)),unwatch:async()=>{},onDidCloseConnection:closed.event};
+ const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]}),old=handle.ynxNativeWatchReady();
+ closed.fire();replies[0]({ynxNativeWatchReady:1});await assert.rejects(old,/retired/);
+ provider.reconnect();const current=handle.ynxNativeWatchReady();replies[1]({ynxNativeWatchReady:1});assert.equal(await current,true);
+ handle.dispose();provider.dispose();closed.dispose();
+});
+test('the actual Theia RPC proxy invalidates native watch readiness on channel close',async()=>{
+ require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider'),{RpcProxyFactory}=require('@theia/core/lib/common/messaging/proxy-factory'),{Emitter}=require('@theia/core/lib/common/event');
+ require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
+ const factory=new RpcProxyFactory(undefined,channel=>({channel,onNotification(){},sendRequest:async()=>({ynxNativeWatchReady:1}),sendNotification(){}}));
+ const first=new Emitter(),second=new Emitter(),server=factory.createProxy();factory.listen({onClose:first.event});await new Promise(resolve=>setImmediate(resolve));
+ const provider=new RemoteFileSystemProvider();provider.server=server;const handle=provider.watch({toString:()=> 'file:///project/main.py'},{recursive:false,excludes:[]});
+ assert.equal(await handle.ynxNativeWatchReady(),true);first.fire();assert.throws(()=>handle.ynxNativeWatchAttempt(),/connection was retired/);
+ factory.listen({onClose:second.event});await new Promise(resolve=>setImmediate(resolve));provider.reconnect();assert.equal(await handle.ynxNativeWatchReady(),true);
+ handle.dispose();provider.dispose();first.dispose();second.dispose();
 });
 test('remote file watch rejection reports the original live subscription error',async()=>{
  require('reflect-metadata');const {RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
@@ -112,7 +139,7 @@ test('macOS debug waits for the original file watch acknowledgement before prela
  require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
  const uri=new URI('file:///project/main.py'),remote=new RemoteFileSystemProvider();let acknowledge;
- remote.server={watch:()=>new Promise(resolve=>{acknowledge=resolve;}),unwatch:async()=>{}};
+ remote.server={watch:()=>new Promise(resolve=>{acknowledge=resolve;}),unwatch:async()=>{},onDidCloseConnection:mockCloseEvent};
  const handle=remote.watch(uri,{recursive:false,excludes:[]}),entry={resource:uri,options:{recursive:false,excludes:[]},realWatcher:handle,provider:remote};
  t.after(()=>{handle.dispose();remote.dispose();});
  const fileService={activeWatchers:new Map([['watch',entry]]),withProvider:async()=>remote,toWatchKey:()=> 'watch',doWatch:async()=>({dispose(){}})};
@@ -125,14 +152,14 @@ test('macOS debug waits for the original file watch acknowledgement before prela
 async function macWatchFixture(t) {
  require('reflect-metadata');const URI=require('@theia/core/lib/common/uri').default,{RemoteFileSystemProvider}=require('@theia/filesystem/lib/common/remote-file-system-provider');
  require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
- const uri=new URI('file:///project/main.py'),remote=new RemoteFileSystemProvider(),replies=[];
- remote.server={watch:()=>new Promise(resolve=>replies.push(resolve)),unwatch:async()=>{}};
+ const uri=new URI('file:///project/main.py'),remote=new RemoteFileSystemProvider(),replies=[],closed=new (require('@theia/core/lib/common/event').Emitter)();
+ remote.server={watch:()=>new Promise(resolve=>replies.push(resolve)),unwatch:async()=>{},onDidCloseConnection:closed.event};t.after(()=>closed.dispose());
  const handle=remote.watch(uri,{recursive:false,excludes:[]}),entry={resource:uri,options:{recursive:false,excludes:[]},realWatcher:handle,provider:remote};
  t.after(()=>{handle.dispose();remote.dispose();});
  const fileService={activeWatchers:new Map([['watch',entry]]),withProvider:async()=>remote,toWatchKey:()=> 'watch',doWatch:async()=>({dispose(){}})};
  const state={mode:'local',platform:'darwin',workspace:'/project',workspaceUri:'file:///project',projectId:'project',instanceId:'instance'};
  const f=await prelaunchFixture({dirty:false,editor:{uri}},t,{fileService,context:{getContext:async()=>({...state})}});
- return {f,remote,replies,state};
+ return {f,remote,replies,state,closeConnection:()=>closed.fire()};
 }
 test('macOS debug does not dispatch without the original native acknowledgement',{timeout:5000},async t=>{
  const {f,replies}=await macWatchFixture(t),pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});
@@ -142,6 +169,11 @@ test('macOS debug rejects a watcher reconnected during prelaunch',{timeout:5000}
  const {f,remote,replies}=await macWatchFixture(t);replies[0]({ynxNativeWatchReady:1});
  const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
  remote.reconnect();f.finish();await assert.rejects(pending,/file watch request changed/i);replies[1]({ynxNativeWatchReady:1});assert.equal(f.launches(),0);
+});
+test('macOS debug rejects a file service disconnect before reconnection',{timeout:5000},async t=>{
+ const {f,replies,closeConnection}=await macWatchFixture(t);replies[0]({ynxNativeWatchReady:1});
+ const pending=f.manager.startConfiguration({configuration:{type:'python',request:'launch',preLaunchTask:'build'}});await f.taskStarted;
+ closeConnection();f.finish();await assert.rejects(pending,/file watch.*(connection|retired|changed)/i);assert.equal(f.launches(),0);
 });
 test('macOS debug rejects a project switch during prelaunch',{timeout:5000},async t=>{
  const {f,replies,state}=await macWatchFixture(t);replies[0]({ynxNativeWatchReady:1});

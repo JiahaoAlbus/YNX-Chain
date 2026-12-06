@@ -207,7 +207,7 @@ test('actual remote provider receives original native watch readiness', { timeou
   const adapter = require('../../ynx-workbench/lib/disk-file-watch-errors'); adapter.install(DiskFileSystemProvider.prototype); adapter.installServer(FileSystemProviderServer.prototype);
   require('../../ynx-workbench/lib/remote-file-watch-errors').install(RemoteFileSystemProvider.prototype);
   let finish; const disk = new DiskFileSystemProvider(); disk.watcher = { watchFileChanges: () => new Promise(resolve => { finish = resolve; }), unwatchFileChanges: async () => {} };
-  const server = new FileSystemProviderServer(); server.provider = disk; const remote = new RemoteFileSystemProvider(); remote.server = server;
+  const server = new FileSystemProviderServer(); server.provider = disk; server.onDidCloseConnection = () => ({ dispose() {} }); const remote = new RemoteFileSystemProvider(); remote.server = server;
   t.after(() => { remote.dispose(); server.dispose(); disk.dispose(); });
   const watch = remote.watch(new URI('file:///isolated-existing-source.py'), { recursive: false, excludes: [] }); t.after(() => watch.dispose());
   let settled = false; const pending = watch.ynxNativeWatchReady().then(value => { settled = true; return value; });
@@ -224,7 +224,7 @@ test('actual disk provider forwards real native changes', { timeout: 15000, skip
   const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } })), disk = new DiskFileSystemProvider(), changes = [];
   disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} };
   disk.init(); const listener = disk.onDidChangeFile(batch => changes.push(...batch));
-  const server = new FileSystemProviderServer(); server.provider = disk; const remote = new RemoteFileSystemProvider(); remote.server = server;
+  const server = new FileSystemProviderServer(); server.provider = disk; server.onDidCloseConnection = () => ({ dispose() {} }); const remote = new RemoteFileSystemProvider(); remote.server = server;
   const watch = remote.watch(uri(root), { recursive: true, excludes: [] });
   t.after(async () => { watch.dispose(); remote.dispose(); server.dispose(); listener.dispose(); disk.dispose(); for (const watcher of service.watchers.values()) await watcher._dispose(); });
   assert.equal(await watch.ynxNativeWatchReady(), true);
@@ -242,7 +242,7 @@ test('actual macOS native watch gates and observes prelaunch source changes', { 
   t.after(() => rm(root, { recursive: true, force: true })); await writeFile(source, 'before\n'); await writeFile(marker, 'before\n');
   const service = require('../../ynx-workbench/lib/local-filesystem-watcher').requireNativeWatcherReadiness(new ParcelFileSystemWatcherService({ parcelOptions: { backend: 'kqueue' } }));
   const disk = new DiskFileSystemProvider(); disk.watcher = { setClient: client => service.setClient(client), watchFileChanges: (path, options) => service.watchFileChanges(0, path, options), unwatchFileChanges: id => service.unwatchFileChanges(id), dispose() {} }; disk.init();
-  const server = new FileSystemProviderServer(); server.provider = disk; server.init(); const remote = new RemoteFileSystemProvider(); remote.server = server;
+  const server = new FileSystemProviderServer(); server.provider = disk; server.onDidCloseConnection = () => ({ dispose() {} }); server.init(); const remote = new RemoteFileSystemProvider(); remote.server = server;
   server.setClient({ notifyDidChangeFile: event => remote.onDidChangeFileEmitter.fire(event.changes.map(change => ({ resource: new URI(change.resource), type: change.type }))), notifyFileWatchError: () => remote.onFileWatchErrorEmitter.fire() });
   const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = logger; files.watcherErrorHandler = { watchHandlesExhausted: false };
   const registration = files.registerProvider('file', remote); const events = []; const listener = files.onDidFilesChange(event => events.push(...event.changes));
