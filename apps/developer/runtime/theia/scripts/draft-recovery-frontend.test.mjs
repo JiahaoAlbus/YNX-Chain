@@ -14,6 +14,14 @@ vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery-
 const recoveryRequire = name => name === './draft-recovery-rpc' ? rpcModule.exports : require(name);
 vm.runInNewContext(readFileSync(new URL('../../ynx-workbench/lib/draft-recovery.js',import.meta.url),'utf8'),{module,require:recoveryRequire,setTimeout,clearTimeout,Date});
 const {DraftRecoveryContribution}=module.exports;
+for(const replacement of ['document','editor','disposed'])test(`draft recovery cannot apply an old baseline after ${replacement} changes`,async()=>{
+ const uri='file:///project/main.js',hash='a'.repeat(64),entry={uri,baseHash:hash,text:'recovered draft'},applied=[];let release,entered,writes=0;
+ const gate=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>entered=resolve),makeDocument=text=>({dirty:false,version:1,getText:()=>text,applySnapshot:value=>applied.push([text,value.value])});
+ const oldDocument=makeDocument('old disk'),newDocument=makeDocument('replacement disk'),widget={editor:{document:oldDocument}},editors={all:[],async open(){return widget;}},service={async list(){return{status:'ready',generation:1,entries:[entry]};},async getBaseline(){entered();await gate;return{hash};},async relocate(){writes++;},async upsertSnapshot(){writes++;},async removeSnapshot(){writes++;}};
+ const recovery=new DraftRecoveryContribution(editors,service,{warn(){},info(){}},{}),pending=recovery.restore();await waiting;
+ if(replacement==='document')widget.editor.document=newDocument;else if(replacement==='editor')widget.editor={document:newDocument};else widget.isDisposed=true;release();
+ await assert.rejects(pending,/changed during recovery/i);assert.deepEqual(applied,[]);assert.equal(writes,0);
+});
 for(const failure of ['throw','reject'])test(`a ${failure} from the draft warning permits a later warning without replaying a write`,async()=>{
  let calls=0,writes=0;const uri='untitled:warning-failed',error=Error('original draft outcome unknown');
  const recovery=new DraftRecoveryContribution({all:[]},{upsertSnapshot(){writes++;}},{warn(){if(++calls===1){if(failure==='throw')throw Error('notification unavailable');return Promise.reject(Error('notification unavailable'));}return Promise.resolve();}},{});

@@ -698,9 +698,13 @@ class DraftRecoveryContribution {
       }
       if (widget && widget.editor.document.dirty) widget = undefined;
       if (widget) {
-        const version = widget.editor.document.version;
-        baseline = await this.service.getBaseline(entry.uri, widget.editor.document.getText());
-        if (widget.editor.document.dirty || widget.editor.document.version !== version) widget = undefined;
+        const editor = widget.editor, document = editor.document, version = document.version;
+        baseline = await this.service.getBaseline(entry.uri, document.getText());
+        // The baseline belongs to the exact model read above, not another
+        // document that happens to have the same version number.
+        if (widget.isDisposed || widget.editor !== editor || editor.document !== document)
+          throw Error('The original draft changed during recovery. Existing backups were kept.');
+        if (document.dirty || document.version !== version) widget = undefined;
       }
       const preflight=confirmed.get(entry.uri);
       if(preflight && (!widget || widget.editor.document!==preflight.document || widget.editor.document.version!==preflight.version || baseline?.hash!==entry.baseHash)) throw Error('The original draft changed during recovery. Existing backups were kept.');
