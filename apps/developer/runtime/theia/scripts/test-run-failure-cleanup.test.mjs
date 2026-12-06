@@ -72,6 +72,23 @@ test('a provider failing before creating a run informs the user without inventin
   assert.equal(errors.length, 1); assert.match(errors[0].message, /provider startup failed/); assert.match(errors[0].message, /check.*original/i);
   f.controller.dispose();
 });
+test('a provider failing after run creation but before any state marks the selected tests errored', async () => {
+  const f = fixture(); let run;
+  f.run(async request => { run = f.controller.createTestRun(request); throw Error('test tool unavailable'); }); await tick();
+  assert.equal(run.ended, true); assert.equal(f.controller.activeRuns.size, 0);
+  assert.deepEqual(f.states().map(state => state.state), [6, 6, 6, 6, 6]);
+  assert.ok(f.states().every(state => state.messages[0].message.value === 'test tool unavailable'));
+  assert.equal(f.notifications.filter(n => n.name === '$notifyTestRunEnded').length, 1); f.controller.dispose();
+});
+test('provider startup errors do not mark excluded or removed original tests', async () => {
+  const f = fixture(); let run;
+  const profile = f.controller.createRunProfile('Run', 1, async request => {
+    run = f.controller.createTestRun(request); f.controller.items.delete(f.items[1].id); throw Error('startup failed');
+  }, true);
+  f.controller.runTestsForUI(profile.profileId, '', f.items.map(item => item.path), [f.items[0].path], false); await tick();
+  assert.equal(run.ended, true); assert.deepEqual(f.states().map(state => state.itemPath[0]), f.items.slice(2).map(item => item.id));
+  assert.ok(f.states().every(state => state.state === 6)); f.controller.dispose();
+});
 test('a cancelled provider does not report its later failure as a new launch error', async () => {
   const f = fixture(); let reject;
   f.run(() => new Promise((_, fail) => { reject = fail; })); f.controller.cancelRun();

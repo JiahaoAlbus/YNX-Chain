@@ -605,6 +605,7 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
       this.onDidEndEmitter.fire();
     };
     const entry = requestEntries.get(request);
+    const createdAfterRetirement = !!entry?.finished;
     const finish = (error, failed = false) => {
       if (run.ended) return;
       if (failed) {
@@ -613,6 +614,18 @@ exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () =
         // State values are the retained framework's Queued/Running. Never
         // overwrite completed tests or pretend a cancellation is a failure.
         for (const [item, state] of states) if (state === 1 || state === 2) run.errored(item, message);
+        // Some providers create a run and fail before enqueueing anything.
+        // Attribute the provider error only to still-owned, explicitly
+        // selected items; an absent status is not a failed assertion.
+        if (!createdAfterRetirement && !states.size && Array.isArray(request?.include)) {
+          const seen = new Set(), excluded = Array.isArray(request.exclude) ? request.exclude : [];
+          for (const item of request.include) {
+            const path = item?.path;
+            if (!Array.isArray(path) || seen.has(item) || controller.items.find(path) !== item) continue;
+            if (excluded.some(value => Array.isArray(value?.path) && value.path.length <= path.length && value.path.every((part, index) => path[index] === part))) continue;
+            seen.add(item); run.errored(item, message);
+          }
+        }
       }
       run.end();
     };
