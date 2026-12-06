@@ -9,7 +9,7 @@ struct SellerShipment:Codable {let Carrier,TrackingNumber,Status,UpdatedAt:Strin
 struct SellerAddress:Codable {let Recipient,Line1,City,Region,PostalCode,Country:String}
 struct SellerOrderLine:Codable,Identifiable {let ProductID,VariantID,Title,VariantName:String;let Quantity,UnitPriceYNXT:Int64;var NativePrice:NativeCheckoutUnitPrice?=nil;var id:String{String(ProductID.utf8.count)+":"+ProductID+VariantID}}
 struct SellerTimelineEvent:Codable,Identifiable {let ID,Actor,Role,Action,Status,Detail,At:String;var id:String{self.ID}}
-struct SellerSettlement:Codable,Identifiable {let InvoiceID,IntentID,Merchant,PayoutAddress,TransactionHash,Status,Payer,Currency,AuditHash:String;let AmountYNXT:Int64;let BlockHeight:UInt64;let ConfirmedAt:String;var id:String{InvoiceID}}
+struct SellerSettlement:Codable,Identifiable,Hashable {let InvoiceID,IntentID,Merchant,PayoutAddress,TransactionHash,Status,Payer,Currency,AuditHash:String;let AmountYNXT:Int64;let BlockHeight:UInt64;let ConfirmedAt:String;var id:String{InvoiceID}}
 struct SellerRefund:Codable {let ID,Signer,Merchant,IntentID,Currency,Reason,Status,IdempotencyKey,RequestHash,TransactionHash,AuditHash:String;let AmountYNXT:Int64;let BlockHeight:UInt64;let RecordedAt:String}
 struct SellerResolution:Codable {let Kind,Status,Reason,Explanation:String}
 struct SellerReturnItem:Codable,Equatable,Identifiable {let ProductID,VariantID,Quantity:String;var id:String{String(ProductID.utf8.count)+":"+ProductID+VariantID}}
@@ -42,6 +42,20 @@ struct SellerRefundReview {
     }
 }
 struct SellerOrder:Codable,Identifiable {let ID,Buyer,StoreID,Status,Currency,InvoiceID,PayIntentID:String;let SubtotalYNXT,ShippingYNXT,TaxYNXT,TotalYNXT:Int64;let TaxStatus,LogisticsStatus,RefundStatus,TrustStatus:String;let Lines:[SellerOrderLine];let Address:SellerAddress;let Shipment:SellerShipment?;let Resolution:SellerResolution?;let Settlement:SellerSettlement?;let Refund:SellerRefund?;let Timeline:[SellerTimelineEvent];var PayMerchant:String?=nil;var PayPayoutAddress:String?=nil;var NativePayment:NativePaymentProjection?=nil;var NativePrice:NativeCheckoutPrice?=nil;var ReturnReceipts:[SellerReturnReceipt]?=nil;var id:String{self.ID};var originalReturnID:String?{Timeline.last(where:{$0.Action=="order_transition" && $0.Status=="return_requested"})?.ID}}
+
+// The settlement endpoint spans authorized stores and carries no store ID.
+// Match every displayed record to the selected store's original order evidence.
+func sellerStoreSettlements(storeID:String,orders:[SellerOrder],records:[SellerSettlement])->[SellerSettlement] {
+    guard !storeID.isEmpty else{return []}
+    let originals=Set(orders.compactMap{order -> SellerSettlement? in
+        guard order.StoreID==storeID,!order.PayIntentID.hasPrefix("npi_"),let proof=order.Settlement,
+              !order.InvoiceID.isEmpty,order.InvoiceID==proof.InvoiceID,!proof.TransactionHash.isEmpty,
+              proof.AmountYNXT>0,proof.BlockHeight>0 else{return nil}
+        return proof
+    })
+    var seen=Set<SellerSettlement>()
+    return records.filter{originals.contains($0) && seen.insert($0).inserted}
+}
 struct SellerMember:Identifiable {let Account,Role:String;var id:String{Account}}
 struct SellerAudit:Codable,Identifiable {let ID,Actor,Role,Action,ObjectType,ObjectID,Outcome,Detail,At:String;var id:String{self.ID}}
 struct SellerVariantDraft:Codable,Identifiable {var ID,Name,SKU,PriceYNXT,Inventory:String;var nativePrice:SellerNativePriceDraft?=nil;var id:String{self.ID};init(ID:String="",Name:String="",SKU:String="",PriceYNXT:String="",Inventory:String="",nativePrice:SellerNativePriceDraft?=nil){self.ID=ID;self.Name=Name;self.SKU=SKU;self.PriceYNXT=PriceYNXT;self.Inventory=Inventory;self.nativePrice=nativePrice}}

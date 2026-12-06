@@ -310,7 +310,7 @@ private struct SellerReconciliationView:View {
     @EnvironmentObject var seller:ShopSellerModel
     let desktop:Bool
     private var nativeOrders:[SellerOrder]{seller.orders.filter{$0.StoreID==seller.selectedStoreID && sellerIsNativePayment($0)}}
-    private var related:[SellerSettlement]{let ids=Set(seller.orders.filter{$0.StoreID==seller.selectedStoreID && !sellerIsNativePayment($0)}.map(\.InvoiceID).filter{!$0.isEmpty});return seller.settlements.filter{ids.contains($0.InvoiceID)}}
+    private var related:[SellerSettlement]{sellerStoreSettlements(storeID:seller.selectedStoreID,orders:seller.orders,records:seller.settlements)}
     private var unresolved:[SellerOrder]{seller.orders.filter{$0.StoreID==seller.selectedStoreID && sellerPaymentNeedsReview($0)}}
     var body:some View{SellerPage("seller_reconciliation",subtitle:"seller_finance_read_only",desktop:desktop){
         ShopNotice(title:"seller_network_fee_unavailable")

@@ -56,6 +56,13 @@ final class FulfillmentHTTP:URLProtocol,@unchecked Sendable {
         pendingSale["RefundStatus"]="not_requested";pendingSale["Status"]="return_requested"
         try check(try decode(pendingSale).hasAftersalesRecord,"original return request remains visible in aftersales")
         let original=try decode(first)
+        var foreignRaw=makeOrder("foreign");foreignRaw["StoreID"]="other_store"
+        let foreignSettlementOrder=try decode(foreignRaw),proof=original.Settlement!,foreignProof=foreignSettlementOrder.Settlement!
+        var changedRaw=first["Settlement"] as! [String:Any];changedRaw["TransactionHash"]="0x"+String(repeating:"c",count:64)
+        let changed=try JSONDecoder().decode(SellerSettlement.self,from:CanonicalJSON.data(changedRaw))
+        let scoped=sellerStoreSettlements(storeID:store,orders:[original,foreignSettlementOrder],records:[foreignProof,changed,proof,proof])
+        try check(scoped==[proof],"settlements require exact original evidence and selected store, without duplicates")
+        try check(sellerStoreSettlements(storeID:"other_store",orders:[original,foreignSettlementOrder],records:[proof,foreignProof]) == [foreignProof],"store switch changes the matched settlement set")
         try check(original.approvedReturnIDs==["return_order_first"] && original.remainingReturnItems?.first?.Quantity=="2" && original.hasOriginalPaidRecord,"original approved sale exposes bounded warehouse quantities")
         var projection=received(first,"receipt_projection")
         try check(try decode(projection).remainingReturnItems?.first?.Quantity=="1" && decode(projection).originalReturnID=="return_order_first","warehouse events retain the original return and reduce only received goods")
