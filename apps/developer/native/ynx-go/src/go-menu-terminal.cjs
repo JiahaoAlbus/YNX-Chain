@@ -14,6 +14,11 @@ function createGoMenuTerminal(api, run, cancel, t = text => text) {
       started = true;
       Promise.resolve().then(() => cancelled ? { cancelled: true } : run()).then(result => {
         if (result?.unknown) { output.fire('Go build result is unconfirmed. Check the original task terminal.\r\n'); unconfirmed = true; finishReconciled(); }
+        else if (result?.detached) {
+          output.fire(t('The original project changed; this build result is not verified. Check the original task terminal.')+'\r\n');
+          if(Number.isInteger(result.observedExitCode)) { output.fire(`${t('Go build process exit code:')} ${result.observedExitCode}\r\n`); settled=true; ended.fire(1); }
+          else { unconfirmed=true; finishReconciled(); }
+        }
         else if (result?.cancelled) { if(result.inputUnverified && Number.isInteger(result.observedExitCode))output.fire(`${t('Go build process exit code:')} ${result.observedExitCode}. ${t('Input verification was cancelled.')}\r\n`);settled = true; ended.fire(130); }
         else if (Number.isInteger(result?.exitCode)) { if(result.error)output.fire(result.error+'\r\n'); settled = true; ended.fire(result.exitCode); }
         else { settled = true; output.fire('Go build did not start. Check the project configuration.\r\n'); ended.fire(1); }

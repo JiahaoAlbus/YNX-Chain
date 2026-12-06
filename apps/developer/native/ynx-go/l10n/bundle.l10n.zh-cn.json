@@ -59,6 +59,7 @@
   "Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.": "Go 构建已结束，但无法验证项目或源文件。请查看任务终端并重新运行构建。",
   "Go build process exit code:": "Go 构建进程退出码：",
   "Input verification was cancelled.": "输入核验已取消。",
+  "The original project changed; this build result is not verified. Check the original task terminal.": "原项目已变化，构建结果尚未核验。请查看原任务终端。",
   "The Go disk source does not match the editor. Save the Go sources and run again.": "磁盘上的 Go 源文件与编辑器内容不一致。请保存 Go 源文件后重新运行。",
   "The Go embedded resource on disk does not match the editor. Save it and run again.": "磁盘上的 Go 嵌入资源与编辑器内容不一致。请保存该资源后重新运行。",
   "The Go embedded resource encoding cannot be verified. Save and close its editor before running.": "无法核验 Go 嵌入资源的编码。请保存并关闭该资源的编辑器后再运行。",

@@ -55,6 +55,16 @@ test('Go task-list shows the unverified original exit in Chinese',async()=>{
   assert.match(messages.join(''),/无法验证项目或源文件/);assert.match(messages.join(''),/Go 构建进程退出码： 7/);
  }finally{await f.close();}
 });
+test('Go task-list reports the original build after project switch without claiming verified success',async()=>{
+ const f=await requestFixture();let finish,started;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  f.hooks.execute=(_task,execution,listeners)=>{finish=()=>{for(const fn of listeners)fn({execution,exitCode:0});};started();return execution;};
+  const terminal=await task.execution.callback(task.definition),messages=[];terminal.onDidWrite(value=>messages.push(value));const closed=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();
+  await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();finish();assert.equal(await closed,1);
+  assert.match(messages.join(''),/original project changed/i);assert.match(messages.join(''),/exit code: 0/i);assert.doesNotMatch(messages.join(''),/did not start/i);assert.deepEqual(f.executions,['build']);
+ }finally{await f.close();}
+});
 test('Go task-list terminal retains an unconfirmed build rather than reporting completion',async()=>{
  class Emitter{listeners=[];event=listener=>{this.listeners.push(listener);return{dispose(){}};};fire(value){for(const listener of this.listeners)listener(value);}}
  for(const run of [async()=>({unknown:true}),async()=>{throw Error('lost reply');}]){let cancels=0;const terminal=createGoMenuTerminal({EventEmitter:Emitter},run,()=>{cancels++;}),exits=[],messages=[];terminal.onDidClose(value=>exits.push(value));terminal.onDidWrite(value=>messages.push(value));terminal.open();await new Promise(done=>setImmediate(done));assert.deepEqual(exits,[]);assert.equal(messages.length,1);terminal.close();assert.equal(cancels,1);}
@@ -877,10 +887,10 @@ test('Go list callback refuses a missing backend execution identity before dispa
  const runtime=createRequire(new URL('../../../runtime/theia/package.json',import.meta.url)),{CustomExecution}=runtime('@theia/plugin-ext/lib/plugin/types-impl'),f=await requestFixture();
  try{await f.workflow.configure();f.api.CustomExecution=CustomExecution;const [task]=await f.provider.provideTasks(),terminal=await task.execution.callback(task.definition),messages=[],ends=[];terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[]);assert.deepEqual(f.executions,[]);}finally{await f.close();}
 });
-test('Go list callback refuses changed task type, target or request before dispatch',async()=>{
+test('Go list callback confirms rejection of changed type, target or request before dispatch',async()=>{
  const f=await requestFixture();try{
   await f.workflow.configure();const [task]=await f.provider.provideTasks();
-  for(const change of [{type:'other'},{target:'other'},{runId:randomUUID()}]){const terminal=await task.execution.callback({...task.definition,...change}),messages=[],ends=[];terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[]);}
+  for(const change of [{type:'other'},{target:'other'},{runId:randomUUID()}]){const terminal=await task.execution.callback({...task.definition,...change}),messages=[],ends=[];terminal.onDidWrite(value=>messages.push(value));terminal.onDidClose(value=>ends.push(value));terminal.open();await new Promise(resolve=>setImmediate(resolve));assert.match(messages.join(''),/identity.*unavailable/i);assert.deepEqual(ends,[1]);}
   assert.deepEqual(f.executions,[]);
  }finally{await f.close();}
 });
@@ -2361,7 +2371,7 @@ for(const action of ['cancel','workspace'])test(`real Go program stops its origi
   assert.equal(signalCount,1);assert.equal(program.signalCode,'SIGTERM');assert.deepEqual(f.executions,['build','run']);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
  }finally{releaseAck();if(program && program.exitCode===null && program.signalCode===null){program.kill('SIGTERM');await new Promise(resolve=>program.once('close',resolve));}await f.close();}
 });
-for(const kind of ['build','test'])test(`real Go ${kind} stops its original process when the project changes`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:60000},async()=>{
+for(const kind of ['build','test'])test(`real Go ${kind} stops its original process on explicit cancellation`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:60000},async()=>{
  const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
  let child,closed,signals=0,releaseAck,resolveReady,output='',timer;const ack=new Promise(resolve=>{releaseAck=resolve;}),ready=new Promise((resolve,reject)=>{resolveReady=resolve;timer=setTimeout(()=>reject(Error('The original Go task did not become ready.')),25000);});
  try{
@@ -2373,9 +2383,45 @@ for(const kind of ['build','test'])test(`real Go ${kind} stops its original proc
    execution.terminate=()=>{signals++;process.kill(-child.pid,'SIGTERM');return closed.then(()=>ack);};return execution;
   };
   const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)}),pending=commands.get(`ynx.go.${kind}`)();let settled=false;void pending.then(()=>{settled=true;});
-  await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();await closed;await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);releaseAck();
+  await ready;clearTimeout(timer);assert.equal(f.workflow.cancel(),true);await closed;await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);releaseAck();
   const result=await pending;assert.equal(result?.cancelled,true);assert.equal(signals,1);assert.equal(child.signalCode,'SIGTERM');assert.deepEqual(f.executions,[kind]);assert.deepEqual(notices,[]);assert.equal(f.workflow.status().running,false);
  }finally{clearTimeout(timer);releaseAck();if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
+});
+
+for(const kind of ['build','test'])test(`Go ${kind} keeps its dispatched original task when the workspace changes`,{timeout:4000},async()=>{
+ const f=await requestFixture();let finish,started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  f.hooks.execute=(task,execution,listeners)=>{execution.terminate=()=>{terminations++;return Promise.resolve();};finish=code=>{for(const listener of listeners)listener({execution,exitCode:code});};started();return execution;};
+  const pending=f.workflow[kind]();await ready;f.api.workspace.workspaceFolders=[];f.workspaceChanged();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(terminations,0);assert.equal(f.workflow.status().running,true);assert.equal(f.workflow.cancel(),false);assert.equal(terminations,0);finish(0);
+  const result=await pending;assert.equal(result.detached,true);assert.equal(result.observedExitCode,0);assert.equal(result.inputUnverified,true);assert.equal(f.workflow.status().running,false);
+ }finally{finish?.(1);await f.close();}
+});
+test('the original task-list terminal can still cancel its own detached build', {timeout:4000}, async()=>{
+ const f=await requestFixture();let finish,started,terminations=0;const ready=new Promise(resolve=>{started=resolve;});
+ try{
+  await f.workflow.configure();const [task]=await f.provider.provideTasks();
+  f.hooks.execute=(_task,execution,listeners)=>{finish=()=>{for(const fn of listeners)fn({execution,exitCode:143});};execution.terminate=()=>{terminations++;finish();return Promise.resolve();};started();return execution;};
+  const terminal=await task.execution.callback(task.definition),closed=new Promise(resolve=>terminal.onDidClose(resolve));terminal.open();await ready;
+  f.api.workspace.workspaceFolders=[];f.workspaceChanged();assert.equal(f.workflow.cancel(),false);terminal.close();assert.equal(await closed,130);assert.equal(terminations,1);
+ }finally{await f.close();}
+});
+
+for(const kind of ['build','test'])test(`real Go ${kind} retains its original process and output after project switch`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT || process.platform==='win32',timeout:90000},async()=>{
+ const root=await realpath(process.env.YNX_TEST_REAL_GO_ROOT),toolchain=await createRequire(import.meta.url)('./go-toolchain.cjs').inspectToolchain(root),f=await requestFixture(toolchain,true);
+ let child,closed,signals=0,readyResolve,output='',timer;const ready=new Promise((resolve,reject)=>{readyResolve=resolve;timer=setTimeout(()=>reject(Error('The original Go task did not start.')),30000);});
+ try{
+  if(kind==='test')await writeFile(join(f.environment.YNX_LOCAL_WORKSPACE,'owned_test.go'),'package main\nimport ("fmt"; "testing"; "time")\nfunc TestOriginal(t *testing.T){fmt.Println("original-ready");time.Sleep(500*time.Millisecond);fmt.Println("original-after-switch")}\n');
+  f.hooks.execute=(task,execution,listeners)=>{
+   child=spawn(task.execution.command,task.execution.args,{cwd:task.execution.options.cwd,env:{...process.env,...task.execution.options.env,GOMAXPROCS:'2'},stdio:['ignore','pipe','pipe'],detached:true});
+   closed=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>{for(const listener of listeners)listener({execution,exitCode:code??undefined});resolve({code,signal});});});
+   child.stdout.on('data',part=>{output+=part;if(kind==='test' && output.includes('original-ready'))readyResolve();});child.stderr.on('data',part=>{output+=part;});if(kind==='build')child.once('spawn',readyResolve);
+   execution.terminate=()=>{signals++;process.kill(-child.pid,'SIGTERM');return closed;};return execution;
+  };
+  const pending=f.workflow[kind]();await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();
+  const result=await pending,exit=await closed;assert.equal(signals,0);assert.equal(exit.code,0,output);assert.equal(result.detached,true);assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);
+  if(kind==='test')assert.match(output,/original-after-switch/);assert.deepEqual(f.executions,[kind]);
+ }finally{clearTimeout(timer);if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
 });
 
 test('Go project menu and toolbar reach the registered extension and actual offline build and test',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:120000},async()=>{

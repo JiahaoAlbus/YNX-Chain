@@ -370,7 +370,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
   if(active || configuring || recoveryCancellation)throw Error(t('A Go operation is already running. Cancel it before running again.'));
   // Claim the original request before the first asynchronous read. Configuration
   // and execution share this owner; callbacks cannot create a second Run.
-  const operation={cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
+  const operation={kind,cancelled:false,preparing:true,document:api.window?.activeTextEditor?.document,cancelController:new AbortController(),savedSources:[],descriptorProofs:new Map()};
   if(menuOwner)menuOwner.operation=operation;
   operation.onCleanup=code=>{if(active===operation)active=undefined;menuOwner?.confirmOriginalExit?.(code);};active=operation;
   try {
@@ -643,11 +643,13 @@ function createGoTasks(api,context,environment,t=text=>text) {
     // Cancellation is returned only after the original task has finished its
     // stop handshake. A project switch can already have retired the binding.
     if(operation.cancelled)return {cancelled:true};
+    if(operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:exitCode};
     if(exitCode===undefined) { await binding.verify();return {unknown:true}; }
     // Once the test has ended, browsing another tab does not change the
     // original project or its saved inputs. All other identity checks remain.
     try { await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {
+     if(operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:exitCode};
      if(operation.cancelled && cause===operation.cancelController.signal.reason)return {cancelled:true,inputUnverified:true,observedExitCode:exitCode};
      const error=Error(t('Go test finished, but the project or sources could not be verified. Check the task terminal and run the test again.'),{cause});
      error.code='YNX_GO_TEST_UNVERIFIED';error.exitCode=exitCode;throw error;
@@ -656,9 +658,11 @@ function createGoTasks(api,context,environment,t=text=>text) {
    }
    const buildExit=await executeGoTask(api,prepared.build,operation);
    if(operation.cancelled)return {cancelled:true};
+   if(kind==='build' && operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:buildExit};
    if(kind==='build' && Number.isInteger(buildExit) && !operation.cancelled) {
     try { await binding.verify();if(buildExit===0)await verifyEmbedSet();await operation.verify(true); }
     catch(cause) {
+     if(operation.detached)return {detached:true,inputUnverified:true,originalProject:binding.root,observedExitCode:buildExit};
      if(operation.cancelled && cause===operation.cancelController.signal.reason)return {cancelled:true,inputUnverified:true,observedExitCode:buildExit};
      const error=Error(t('Go build finished, but the project or sources could not be verified. Check the task terminal and run the build again.'),{cause});
      error.code='YNX_GO_BUILD_UNVERIFIED';error.exitCode=buildExit;throw error;
@@ -692,8 +696,16 @@ function createGoTasks(api,context,environment,t=text=>text) {
   } catch(error) {if(operation.cancelled && error===operation.cancelController.signal.reason)return {cancelled:true};throw error;}
   finally {if(active===operation && !operation.cleanupPending)active=undefined;}
  }
- const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();lifetime.cancel();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
- if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{recoveryCancellation?.cancelController.abort();if(active || configurationAbort)lifetime.cancel();}));
+ function cancelOriginal(){if(active){active.cancelled=true;active.cancelController.abort();}if(configurationAbort){configurationAbort.abort();return true;}if(!active)return disposed?false:cancelRestored();active.execution?.terminate();return true;}
+ const lifetime={configure,build:()=>execute('build'),run:()=>execute('run'),test:()=>execute('test'),cancelMenu(id,instance){const entry=menuControllers.get(instance);if(!entry || entry.runId!==id)return false;entry.terminal.close();return true;},cancel(){if(active?.detached)return false;return cancelOriginal();},dispose(){disposed=true;recoveryCancellation?.cancelController.abort();cancelOriginal();},status:()=>{const recovered=recoveredTasks();return {running:!!active||!!recoveryCancellation||recovered.unknown||recovered.owned.length>0,configuring};}};
+ if(api.workspace.onDidChangeWorkspaceFolders)context.subscriptions.push(api.workspace.onDidChangeWorkspaceFolders(()=>{
+  recoveryCancellation?.cancelController.abort();
+  // Once the original build or test has been handed to the task host, keep
+  // that exact task and its terminal alive. Its exit remains an observation
+  // of the old project, not a verified build of the newly selected workspace.
+  if(active && !active.cancelled && ['build','test'].includes(active.kind) && active.dispatchedStage===active.kind) active.detached=true;
+  else if(active || configurationAbort)lifetime.cancel();
+ }));
  if(api.window?.onDidChangeActiveTextEditor)context.subscriptions.push(api.window.onDidChangeActiveTextEditor(editor=>{
   if(active?.preparing && editor?.document!==active.document){active.cancelled=true;active.cancelController.abort();configurationAbort?.abort();}
  }));
@@ -727,7 +739,7 @@ function createGoTasks(api,context,environment,t=text=>text) {
       ? `\r\n${t('Go build process exit code:')} ${error.exitCode}` : '';
      return {exitCode:1,error:message+observed};
     }
-   },()=>{if(owner.operation && active===owner.operation)lifetime.cancel();},t);
+   },()=>{if(owner.operation && active===owner.operation)cancelOriginal();},t);
    owner.confirmOriginalExit=code=>terminal.confirmOriginalExit(code);
    const entry={runId:definition.runId,terminal};menuControllers.set(instance,entry);
    terminal.onDidClose(()=>{if(menuControllers.get(instance)===entry)menuControllers.delete(instance);});
@@ -823,7 +835,7 @@ function executeGoTask(api,task,operation) {
     if(earlyEnds.has(execution)){markEnd(earlyEnds.get(execution));return;}
     if(operation.cancelled || operation.cleanupPending)terminateOwned();
    });
-   Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();dispatched=true;return api.tasks.executeTask(task);}).then(value=>{
+   Promise.resolve().then(async()=>{if(operation.cancelled){finish(undefined,undefined);return;}if(operation.verify)await operation.verify();if(operation.cancelled){finish(undefined,undefined);return;}operation.assertCurrent?.();dispatched=true;operation.dispatchedStage=task.definition.stage;return api.tasks.executeTask(task);}).then(value=>{
     if(done)return;
     if(!value || typeof value.terminate!=='function'){finish(Error('Go task did not return a live execution. Check its task terminal before retrying.'),undefined,true);return;}
     if(!matches({execution:value})){finish(Error('Go task launch reply does not match the original task identity. Check its task terminal before retrying.'),undefined,true);return;}
