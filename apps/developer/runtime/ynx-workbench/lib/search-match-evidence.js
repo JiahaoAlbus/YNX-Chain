@@ -84,7 +84,13 @@ function installOn(prototype, FileUri) {
         stream.on = function(event, listener) {
           if (event === 'data' && !attached) {
             attached = true;
-            return on.call(this, event, function(chunk) { capture(chunk); return listener.apply(this, arguments); });
+            return on.call(this, event, function(chunk, ...args) {
+              // Both the evidence collector and Theia's JSON parser must see
+              // the same streaming UTF-8 text. Buffer.toString per chunk can
+              // otherwise corrupt a filename split inside a character.
+              const text = typeof chunk === 'string' ? chunk : state.decoder.write(chunk);
+              capture(text); return listener.call(this, text, ...args);
+            });
           }
           return on.apply(this, arguments);
         };
