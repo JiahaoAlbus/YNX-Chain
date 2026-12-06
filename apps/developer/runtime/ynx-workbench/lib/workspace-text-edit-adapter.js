@@ -42,9 +42,10 @@ async function captureWorkspaceIdentity() {
         (context.platform === 'win32' ? windowsKey(selected) !== windowsKey(original) : selected.href !== original.href)) throw Error('The original workspace changed.');
     return JSON.stringify({ workspace: before, mode: context.mode, projectId: context.projectId, projectPath: context.workspace, platform: context.platform, workspaceUri: original.href });
   }
-  // Without a stable native project identity, a switch away and back cannot
-  // prove that a path names the same original workspace.
-  return JSON.stringify({ workspace: before, mode: context?.mode ?? 'unverified', epoch: state.epoch });
+  // Hosted paths alone cannot identify a backend across restarts. Old backends
+  // without an instance identity cannot authorize workspace edits or replay.
+  if (state.context && (typeof context?.instanceId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(context.instanceId))) throw Error('The original project identity is unavailable.');
+  return JSON.stringify({ workspace: before, mode: context?.mode ?? 'unverified', instanceId: context?.instanceId, epoch: state.epoch });
 }
 function eventSetupFailure(error, failures) {
   const failure = new AggregateError([error,...failures], 'Workspace event setup and rollback failed.', {cause:error});

@@ -9,9 +9,10 @@ function localProjectContext(env, platform) {
     pythonDefault:env.YNX_IDE_PYTHON_ENTRY};
 }
 function createLocalProjectApi(processManager, TerminalProcess, env = process.env, platform = process.platform) {
+  const instanceId = require('node:crypto').randomUUID();
   const { createCppTerminalDevice, createCppTerminalControl } = require('./cpp-terminal-device'), control = createCppTerminalControl(processManager, TerminalProcess, env);
   return Object.freeze({
-    getContext: () => localProjectContext(env, platform),
+    getContext: () => ({...localProjectContext(env, platform), instanceId}),
     getCppTerminalDevice: createCppTerminalDevice(processManager, TerminalProcess, env),
     armCppTerminalExit: control.arm,
     observeCppTerminalExit: control.observe,
