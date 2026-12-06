@@ -22,3 +22,9 @@ test('invoice scan extracts only an original reference and cannot supply amount,
 test('wrong network, asset, unknown callback and arbitrary URL never reach either route',()=>{
  for(const value of [createPaymentURI(address).replace('6423','1'),createPaymentURI(address).replace('YNXT','ETH'),createPaymentURI(address)+'&callback=https://example.com','https://example.com',`wc:${'a'.repeat(64)}@1?relay-protocol=irn&symKey=${'b'.repeat(64)}`,null,'x'.repeat(2049)])assert.throws(()=>parseWalletScan(value));
 });
+test('an invalid native address is never treated as an invoice reference',()=>{
+ const invalidChecksum=address.slice(0,-1)+(address.endsWith('q')?'p':'q');
+ for(const value of [invalidChecksum,address.toUpperCase()])assert.throws(()=>parseWalletScan(value));
+ assert.deepEqual(parseWalletScan('invoice-001'),{kind:'invoice',invoiceID:'invoice-001'});
+ assert.deepEqual(parseWalletScan('ynx1-shop-order'),{kind:'invoice',invoiceID:'ynx1-shop-order'});
+});
