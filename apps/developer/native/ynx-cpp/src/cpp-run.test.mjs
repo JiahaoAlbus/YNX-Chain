@@ -310,6 +310,25 @@ test('project trust and path guard reject foreign source without reading its con
  f.document.uri.fsPath = join(foreign, 'other.cpp'); await assert.rejects(sourceContext(f.vscode, f.env), /Select a saved/);
  f.document.uri.fsPath = f.path; f.vscode.workspace.isTrusted = false; await assert.rejects(sourceContext(f.vscode, f.env), /trusted/);
 });
+test('C++ restoration refuses continuously changing task snapshots and allows a transient change', async t => {
+ const {createCppRestorationGuard}=require('./cpp-task-restoration.cjs');
+ for (const unstable of [true,false]) await t.test(unstable?'continuous changes':'one change',async()=>{
+  const a={task:{definition:{type:'process'},name:'Other task A',source:'Other'}},b={task:{definition:{type:'process'},name:'Other task B',source:'Other'}};
+  let reads=0; const tasks={get taskExecutions(){reads++;return unstable?(reads<=8?(reads%2?[a]:[b]):[a]):(reads===1?[a]:[b]);}};
+  const vscode={tasks,commands:{executeCommand:async()=>1}};const guard=createCppRestorationGuard(vscode,'/isolated/project',new Set());
+  if(unstable){await assert.rejects(guard.verify(),/task state changed/i);assert.throws(()=>guard.assertCurrent(),/task state changed/i);assert.ok(reads<=8,'unstable snapshots must not retry indefinitely');}
+  else {await guard.verify();guard.assertCurrent();assert.ok(reads>=4);}
+ });
+});
+
+test('unstable restoration stops the C++ command before saving or dispatching a task', async t => {
+ const f=await fixture();t.after(()=>rm(f.base,{recursive:true,force:true}));await writeFile(f.path,'int main(){}');
+ const a={task:{definition:{type:'process'},name:'Other A',source:'Other'}},b={task:{definition:{type:'process'},name:'Other B',source:'Other'}};let reads=0,saves=0,dispatches=0;
+ Object.defineProperty(f.vscode.tasks,'taskExecutions',{get(){return ++reads%2?[a]:[b];}});
+ f.document.save=async()=>{saves++;return true;}; f.vscode.tasks.executeTask=async()=>{dispatches++;throw Error('unexpected dispatch');};
+ await f.commands.get('ynx.cpp.runActive')();assert.equal(saves,0);assert.equal(dispatches,0);assert.match(f.errors.at(-1),/task state changed/i);assert.equal(reads,6);
+});
+
 test('fast task completion before executeTask promise and unrelated tasks are handled by execution identity', async () => {
  const end = emitter(), ended = emitter(), execution = {}, token = { isCancellationRequested: false, onCancellationRequested: emitter().event };
  const vscode = { Task, tasks: { onDidEndTaskProcess: end.event, onDidEndTask: ended.event, executeTask: async () => { end.fire({ execution: {}, exitCode: 9 }); end.fire({ execution, exitCode: 0 }); ended.fire({ execution }); return execution; } } };

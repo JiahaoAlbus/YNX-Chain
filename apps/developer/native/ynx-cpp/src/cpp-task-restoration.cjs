@@ -56,7 +56,9 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
   }
   async function verify() {
     checkedSnapshot = undefined;
-    for (;;) {
+    // A busy workspace can keep changing between the two observations.
+    // Retry brief churn, but do not leave the user's operation pending forever.
+    for (let attempt = 0; attempt < 3; attempt++) {
       await barrier();
       const tasks = vscode.tasks?.taskExecutions;
       if (!Array.isArray(tasks)) throw unavailable();
@@ -85,6 +87,7 @@ function createCppRestorationGuard(vscode, root, ownRequests, options = {}) {
       if (!Array.isArray(current)) throw unavailable();
       if (same(observed,current)) { checkedSnapshot = observed; return; }
     }
+    throw Error(messages.changed);
   }
   function assertCurrent() {
     const current = vscode.tasks?.taskExecutions;
