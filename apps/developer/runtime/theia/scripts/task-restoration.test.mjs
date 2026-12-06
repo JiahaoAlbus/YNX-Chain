@@ -50,6 +50,24 @@ function testForeignTaskCompletion() {
     assert.equal(await Promise.race([next.exitCode.promise, tick().then(() => 'unresolved')]), 'unresolved');
   });
 }
+nodeTest('a task restored from the original snapshot keeps its exit after the workspace changes', {timeout:4000}, async () => {
+  const source=readFileSync(require.resolve('@theia/task/lib/browser/task-service'),'utf8');
+  const start=source.indexOf('let TaskService = class TaskService'),end=source.indexOf('    getTaskIdentifier(',start);
+  const isolated={exports:{},async_mutex_1:require('async-mutex'),promise_util_1:require('@theia/core/lib/common/promise-util')};vm.runInNewContext(source.slice(start,end)+'}; exports.TaskService = TaskService;',isolated);
+  const {TaskService}=isolated.exports;require('../../ynx-workbench/lib/go-foreign-task-result').installOn(TaskService.prototype);
+  const watcher=new TaskWatcher(),client=watcher.getTaskClient(),service=new TaskService();let current='file:///original',queries=0;
+  const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///original',stage:'build',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666'};
+  service.taskWatcher=watcher;service.getContext=()=>current;service.isEventForThisClient=ctx=>ctx===current;service.getRunningTasks=()=>{queries++;return Promise.resolve([{taskId:71,terminalId:12,ctx:'file:///original',config}]);};service.messageService={error(){assert.fail('old project notification');},info(){assert.fail('old project notification');}};service.logger={error(){}};
+  const getOriginal=service.getRunningTasks;service.init();assert.equal(service.getRunningTasks,getOriginal);await tick();const original=service.runningTasks.get(71);assert.ok(original);assert.equal(queries,1);current='file:///new';
+  client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config});assert.equal(await Promise.race([original.exitCode.promise,tick().then(()=>'unresolved')]),'unresolved');
+  client.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config,code:7});assert.equal(await Promise.race([original.exitCode.promise,tick().then(()=>'unresolved')]),7);
+  let release;current='file:///original';const nextWatcher=new TaskWatcher(),nextClient=nextWatcher.getTaskClient(),nextService=new TaskService();
+  nextService.taskWatcher=nextWatcher;nextService.getContext=()=>current;nextService.isEventForThisClient=ctx=>ctx===current;nextService.getRunningTasks=()=>new Promise(resolve=>{release=resolve;});nextService.messageService=service.messageService;nextService.logger=service.logger;nextService.init();
+  current='file:///new';const nextConfig={...config,_scope:'file:///new',__ynxGoExecution:'33333333-4444-4555-8666-777777777777'};
+  nextClient.onTaskCreated({taskId:71,ctx:'file:///new',config:nextConfig});const next=nextService.runningTasks.get(71);
+  release([{taskId:71,terminalId:12,ctx:'file:///original',config}]);await tick();nextClient.onTaskExit({taskId:71,terminalId:12,ctx:'file:///original',config,code:0});
+  assert.equal(await Promise.race([next.exitCode.promise,tick().then(()=>'unresolved')]),'unresolved');
+});
 const test = (name, body) => nodeTest(name, { timeout: 4000 }, body);
 test('a running original Go terminal cannot be reused after the workspace changes during connection', async () => {
   const source=readFileSync(require.resolve('@theia/task/lib/browser/task-terminal-widget-manager'),'utf8');
