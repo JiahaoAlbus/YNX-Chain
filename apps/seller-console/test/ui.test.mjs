@@ -7,6 +7,10 @@ test('seller UI wires operations instead of navigation shells', async () => {
   const js = await readFile(new URL('../app.js', import.meta.url), 'utf8');
   for (const text of ['Catalog', 'Orders', 'Returns & refunds', 'Settlements', 'Store & policy', 'Team & roles', 'Integrations', 'Data & recovery', 'Audit', 'authoritative Pay settlement evidence', 'Store onboarding']) assert.ok(html.includes(text), text);
   for (const path of ['/seller/stores', '/seller/products', '/seller/inventory', '/seller/settlements', '/seller/audit', '/roles', '/revoke', '/seller/invitations', '/invitations', '/accept', '/cancel', '/providers', '/exports', '/orders', '/transition', '/ai/jobs']) assert.ok(js.includes(path), path);
+  assert.ok(js.includes("api('/seller/orders')"));
+  assert.ok(js.includes('`/seller/orders/${orderID}/transition`'));
+  assert.ok(js.includes('withLegacyOrderGuard'));
+  assert.ok(js.includes('originalSellerOrderResult'));
   for (const action of ['Publish explicitly', 'shipped', 'return_approved', 'return_rejected', 'refund_approved', 'refund_rejected']) assert.ok(js.includes(action), action);
   for (const workflow of ['catalog_creation', 'fulfillment_triage']) assert.ok(js.includes(workflow), workflow);
   for (const role of ['admin', 'catalog', 'inventory', 'fulfillment', 'finance', 'support', 'viewer']) assert.ok(html.includes(`<option>${role}</option>`), role);

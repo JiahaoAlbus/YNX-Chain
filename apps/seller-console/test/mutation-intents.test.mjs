@@ -1,8 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createMutationIntents} from '../mutation-intents.js';
+import {originalSellerOrderResult} from '../order-result.js';
 function fixture(){let actor='account-a';const values=new Map(),locks=new Map();const options={storage:{getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},withLock:async(key,work)=>{const previous=locks.get(key)??Promise.resolve();let release;const now=new Promise(resolve=>release=resolve);locks.set(key,now);await previous;try{return await work()}finally{release();if(locks.get(key)===now)locks.delete(key)}}};return {values,options,setActor:value=>actor=value,create:()=>createMutationIntents(()=>actor,options)}}
 const body={Action:'shipped',TrackingNumber:'original-private-number'},path='/orders/one/transition';
+test('seller route waits for original legacy outcome and never sends over an unresolved key',async()=>{
+ const f=fixture(),old=f.create(),modern=f.create(),next='/seller/orders/one/transition';let entered,release,sends=0;
+ const started=new Promise(resolve=>entered=resolve);
+ const pending=old.execute('POST',path,body,()=>{},async(_,mark)=>{mark();entered();await new Promise(resolve=>release=resolve);throw Error('lost response')});
+ const lost=assert.rejects(pending,/lost response/);await started;
+ const attempted=modern.withLegacyOrderGuard('POST',next,path,()=>{},()=>modern.execute('POST',next,body,()=>{},()=>{sends++;}));
+ const blocked=assert.rejects(attempted,e=>e.code==='SELLER_MUTATION_UNRESOLVED');release();await lost;await blocked;assert.equal(sends,0);
+ await old.execute('POST',path,body,()=>{},()=>assert.fail('legacy resend'),async()=>({ID:'one'}),true);
+ await modern.withLegacyOrderGuard('POST',next,path,()=>{},()=>modern.execute('POST',next,body,()=>{},async(_,mark)=>{mark();sends++;return {ID:'one'}}));assert.equal(sends,1);
+ await assert.rejects(modern.withLegacyOrderGuard('POST','/seller/orders/two/transition',path,()=>{},()=>{}),/Original Seller order route required/);
+});
+test('foreign order result preserves the original key for read-only recovery',async()=>{
+ const f=fixture(),r=f.create(),next='/seller/orders/one/transition';let key,writes=0;
+ await assert.rejects(r.withLegacyOrderGuard('POST',next,path,()=>{},()=>r.execute('POST',next,body,()=>{},async(value,mark)=>{key=value.IdempotencyKey;mark();writes++;return originalSellerOrderResult({ID:'one',StoreID:'foreign'},'one','original-store')})),/unconfirmed/);
+ await r.withLegacyOrderGuard('POST',next,path,()=>{},()=>r.execute('POST',next,body,()=>{},()=>assert.fail('resend'),async value=>{assert.equal(value.IdempotencyKey,key);return originalSellerOrderResult({ID:'one',StoreID:'original-store'},'one','original-store')}));
+ assert.equal(writes,1);
+});
+test('legacy route guard rejects an account switch before work starts',async()=>{
+ const f=fixture(),r=f.create();let release,started;const held=new Promise(resolve=>started=resolve);
+ const first=r.withLegacyOrderGuard('POST','/seller/orders/one/transition',path,()=>{},async()=>{started();await new Promise(resolve=>release=resolve)});
+ await held;let sends=0;const second=f.create().withLegacyOrderGuard('POST','/seller/orders/one/transition',path,()=>{},()=>{sends++});const rejected=assert.rejects(second,e=>e.code==='COMMERCE_CONTEXT_CHANGED');
+ f.setActor('account-b');release();await assert.rejects(first,e=>e.code==='COMMERCE_CONTEXT_CHANGED');await rejected;assert.equal(sends,0);assert.equal(f.values.size,0);
+});
 test('cold reopen preserves the original key and unknown outcome can only read back',async()=>{const f=fixture();let original,writes=0,reads=0;await assert.rejects(f.create().execute('POST',path,body,()=>{},async(value,mark)=>{mark();original=value;writes++;throw Error('lost')}));await f.create().execute('POST',path,{...body},()=>{},()=>assert.fail('resend'),async value=>{reads++;assert.deepEqual(value,original);return {ID:'one'}});assert.equal(writes,1);assert.equal(reads,1);assert.equal([...f.values.keys()].filter(key=>!key.endsWith(':revision')).length,0)});
 test('unknown changed input is blocked while another actor or target remains independent',async()=>{const f=fixture(),r=f.create();const original=await r.prepare('POST',path,body);await assert.rejects(r.prepare('POST',path,{...body,TrackingNumber:'edited'}),e=>e.code==='SELLER_MUTATION_UNRESOLVED');f.setActor('account-b');assert.notEqual((await r.prepare('POST',path,body)).key,original.key);f.setActor('account-a');assert.equal((await f.create().prepare('POST',path,body)).key,original.key);assert.notEqual((await r.prepare('POST','/orders/two/transition',body)).key,original.key)});
 test('durable record is opaque and malformed or unavailable storage prevents dispatch',async()=>{const f=fixture(),r=f.create();await r.prepare('POST',path,body);const raw=JSON.stringify([...f.values]);for(const value of ['account-a',path,body.TrackingNumber,'TrackingNumber'])assert.equal(raw.includes(value),false);f.values.set([...f.values.keys()][0],'{broken');let sends=0;await assert.rejects(r.execute('POST',path,body,()=>{},()=>sends++));assert.equal(sends,0);assert.equal([...f.values.values()][0],'{broken');const bad=fixture();bad.options.storage.setItem=()=>{throw Error('unavailable')};await assert.rejects(bad.create().execute('POST',path,body,()=>{},()=>sends++));assert.equal(sends,0)});
