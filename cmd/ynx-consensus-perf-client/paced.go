@@ -80,6 +80,13 @@ func runPacedWorkers(ctx context.Context, o options, started time.Time, results 
 			defer submitters.Done()
 			for job := range jobs {
 				pendingSubmit.Add(-1)
+				// An elapsed deadline can precede cancellation notification. Keep
+				// queued work unsubmitted in that interval; notified cancellation
+				// still reaches submit so its original reason can be recorded.
+				// Preemption after this check can still race the callback.
+				if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) && ctx.Err() == nil {
+					continue
+				}
 				start, ok := submit(job.index)
 				if !start.IsZero() {
 					delay := start.Sub(job.offered).Seconds() * 1000
