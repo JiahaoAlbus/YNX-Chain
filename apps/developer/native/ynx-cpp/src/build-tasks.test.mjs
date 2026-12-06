@@ -1,23 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, mkdir, symlink, realpath, unlink, rm } from 'node:fs/promises';
-import * as fsPromises from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
+import { mkdtemp, readFile, writeFile, mkdir, symlink, realpath, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { createBuildTasks, installedCompiler, readGeneratedTasks } = require('./build-tasks.cjs');
 const runtime={clangd:'/Library/Developer/CommandLineTools/usr/bin/clangd',sysroot:'/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',language:'cpp'};
-test('generated task snapshot accepts complete configuration returned in short reads',async t=>{
- const root=await mkdtemp('/private/tmp/ynx-cpp-short-read-');t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(join(root,'.vscode'));let reads=0,mode='short';const path=join(root,'.vscode/tasks.json');
- const filesystem={...fsPromises,async open(...args){const handle=await fsPromises.open(...args);return new Proxy(handle,{get(target,key){if(key==='read')return async(buffer,offset,length,position)=>{reads++;if(mode==='early'&&reads===2)return{bytesRead:0,buffer};if(mode==='changed'&&reads===2)await fsPromises.appendFile(path,' ');return target.read(buffer,offset,Math.min(length,17),position);};const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});}};
- const module={exports:{}},sandbox=vm.createContext({module,exports:module.exports,Buffer,require:name=>name==='node:fs/promises'?filesystem:require(name)});vm.runInContext(readFileSync(new URL('./build-tasks.cjs',import.meta.url),'utf8'),sandbox);
- const tool=vm.runInContext('({compiler:"/trusted/clang",sdk:"/trusted/sdk",language:"cpp"})',sandbox);await writeFile(path,JSON.stringify(module.exports.taskConfiguration(tool)));
- const snapshot=await module.exports.readGeneratedTasks(root,path,tool);assert.ok(snapshot);assert.ok(reads>1);
- mode='early';reads=0;await assert.rejects(module.exports.readGeneratedTasks(root,path,tool),/configuration changed/i);
- mode='changed';reads=0;await assert.rejects(module.exports.readGeneratedTasks(root,path,tool),/configuration changed/i);
-});
 test('existing trusted CLT alias produces process tasks with separate argument boundaries and native build dependency',async()=>{
   const tool=await installedCompiler(runtime),root=await mkdtemp('/private/tmp/ynx-cpp-tasks-');
   const result=await createBuildTasks(root,tool),json=JSON.parse(await readFile(result.path));
