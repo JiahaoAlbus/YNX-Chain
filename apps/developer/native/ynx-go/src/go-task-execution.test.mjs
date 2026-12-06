@@ -2555,9 +2555,10 @@ for(const kind of ['build','test'])test(`real Go ${kind} retains its original pr
    child.stdout.on('data',part=>{output+=part;if(kind==='test' && output.includes('original-ready'))readyResolve();});child.stderr.on('data',part=>{output+=part;});if(kind==='build')child.once('spawn',readyResolve);
    execution.terminate=()=>{signals++;process.kill(-child.pid,'SIGTERM');return closed;};return execution;
   };
-  const pending=f.workflow[kind]();await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();
+  const notices=[],commands=await commandFixture(f.workflow,{showErrorMessage:message=>notices.push(message),showWarningMessage:message=>notices.push(message)});
+  const pending=commands.get(`ynx.go.${kind}`)();await ready;clearTimeout(timer);f.api.workspace.workspaceFolders=[];f.workspaceChanged();
   const result=await pending,exit=await closed;assert.equal(signals,0);assert.equal(exit.code,0,output);assert.equal(result.detached,true);assert.equal(result.inputUnverified,true);assert.equal(result.observedExitCode,0);assert.equal(result.originalProject,f.environment.YNX_LOCAL_WORKSPACE);
-  if(kind==='test')assert.match(output,/original-after-switch/);assert.deepEqual(f.executions,[kind]);
+  if(kind==='test')assert.match(output,/original-after-switch/);assert.deepEqual(f.executions,[kind]);assert.equal(notices.length,1);assert.match(notices[0],/previous project.*not verified/i);
  }finally{clearTimeout(timer);if(child && child.exitCode===null && child.signalCode===null){try{process.kill(-child.pid,'SIGTERM');}catch{}await closed?.catch(()=>{});}await f.close();}
 });
 
