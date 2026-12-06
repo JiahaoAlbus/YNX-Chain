@@ -200,7 +200,7 @@ function install(prototype, CancellationTokenSource) {
       if (!current()) return;
       const unsearchable = this.editorManager.all.some(editor => {
         const document = editor.editor?.document;
-        return document && document.dirty !== false && typeof document.findMatches !== 'function' &&
+        return document && (editor.editor.uri?.scheme !== 'file' || document.dirty !== false) && typeof document.findMatches !== 'function' &&
           (typeof this.shouldApplySearch !== 'function' || this.shouldApplySearch(editor, options));
       });
       if (unsearchable) warnUnsearchable();

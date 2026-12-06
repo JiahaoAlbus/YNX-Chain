@@ -252,6 +252,13 @@ test('open editor regex results use the actual match for selection and multiline
  assert.deepEqual(JSON.parse(JSON.stringify(tree.findEndCharacterPosition(matches[0]))),{line:0,character:6});
  assert.deepEqual(JSON.parse(JSON.stringify(tree.findEndCharacterPosition(matches[1]))),{line:1,character:4});
 });
+test('an unsearchable virtual editor is reported even when marked clean',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ynx-search-virtual-warning-'));try{
+  const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),warnings=[];
+  const uri=require('@theia/core/lib/common/uri').default.fromFilePath(file).withScheme('untitled');f.widget.editorManager.all=[{editor:{uri,document:{dirty:false}}}];f.widget.searchInOpenEditors=()=>({matches:[]});f.widget.shouldApplySearch=()=>true;f.widget.ynxSearchMessages={warn:message=>warnings.push(message)};f.widget.progressService.showProgress=async()=>({cancel(){}});
+  await f.widget.search('needle',{});f.callbacks.get(1).onDone(1);assert.equal(warnings.length,1);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('a disk result is not published after its unsearchable open editor becomes dirty',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'ynx-search-dirty-race-'));try{
   const file=join(dir,'opened.txt');await writeFile(file,'needle');const f=fixture(prototype(),file),warnings=[];
