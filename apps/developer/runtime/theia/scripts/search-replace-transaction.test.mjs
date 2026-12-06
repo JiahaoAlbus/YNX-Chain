@@ -41,7 +41,13 @@ test('preview open failures are reported without hiding normal editor open failu
 test('installed Theia preview uses the current model and its normal in-memory URI',async()=>{
  await import('./python-terminal-test-fixture.mjs');require('reflect-metadata');
  const adapter=require('../../ynx-workbench/lib/search-replace-transaction'),{SearchInWorkspaceResultTreeWidget}=require('@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget'),Module=require('node:module'),load=Module._load;
+ // Match the product's install order: the replacement adapter delegates
+ // non-Monaco documents to the lifecycle adapter installed before it.
+ require('../../ynx-workbench/lib/search-lifecycle').install(SearchInWorkspaceResultTreeWidget.prototype,require('@theia/core/lib/common/cancellation').CancellationTokenSource);
  try{Module._load=function(id,...args){if(id==='@theia/core/shared/inversify')return{inject:()=>()=>{}};if(id==='@theia/monaco/lib/browser/monaco-workspace')return{MonacoWorkspace:class{}};if(id==='./draft-recovery')return{DraftRecoveryContribution:class{}};if(id==='@theia/monaco-editor-core/esm/vs/editor/browser/services/bulkEditService')return{ResourceTextEdit:class{}};return load.call(this,id,...args);};adapter.install();}finally{Module._load=load;}
+ const virtualDocument={findMatches:()=>[{matches:['bbb'],range:{start:{line:1,character:4},end:{line:1,character:7}}}],getLineContent:()=> 'aa bbb'};
+ const virtualMatch=SearchInWorkspaceResultTreeWidget.prototype.findMatches.call({},'b+',{editor:{document:virtualDocument}},{useRegExp:true})[0];
+ assert.equal(virtualMatch.length,3);assert.equal(virtualMatch.__ynxOriginalMatch,'bbb');
  const root={id:'project',folderUri:'file:///project',path:'/project',parent:{},selected:false,expanded:true,children:[]};
  const file={id:'file',fileUri:'file:///project/file.txt',path:'/project',parent:root,selected:false,expanded:true,children:[]};root.children.push(file);
  const row={id:'match',fileUri:file.fileUri,line:1,character:1,length:3,lineText:'old',parent:file,selected:false};file.children.push(row);
