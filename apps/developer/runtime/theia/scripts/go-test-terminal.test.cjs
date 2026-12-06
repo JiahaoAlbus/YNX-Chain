@@ -134,6 +134,19 @@ test('compiler diagnostics still pass through original Theia collector', {timeou
  const info=await f.server.run(f.config(),'compile',{customization:{problemMatcher:[matcher]}});const exit=await f.wait(info.taskId);assert.equal(exit.code,1);
  assert.match(f.texts.get(info.terminalId)||'',/undefined: missing/);assert.ok(f.markers.some(e=>e.taskId===info.taskId&&e.problems.some(p=>/undefined: missing/.test(p.marker?.message||''))));
 });
+test('late real Go compiler output cannot replace a newer task result', {timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t),URI=load('@theia/core/lib/common/uri').default,{TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager');
+ const root=URI.fromFilePath(f.root),changed=new Emitter(),watcher=new TaskWatcher(),problems=new ProblemManager(),workspace={workspace:{resource:root},tryGetRoots:()=>[{resource:root}],onWorkspaceChanged:changed.event};
+ const dispose=require('../../ynx-workbench/lib/go-test-marker-fence.cjs').install(watcher,workspace,problems,URI,{onDidChangeTextDocument:new Emitter().event},{onDidFilesChange:new Emitter().event});t.after(dispose);
+ const client=watcher.getTaskClient(),held=[],old=f.config();let firstId;f.server.clients.push(new Proxy(client,{get(target,key){if(key==='onTaskCreated')return event=>{if(event.config?.runId===old.runId)firstId=event.taskId;return target.onTaskCreated(event);};if(key==='onDidProcessTaskOutput')return event=>{if(event.config?.runId===old.runId&&event.problems?.some(row=>row.marker)){held.push(event);return;}return target.onDidProcessTaskOutput(event);};if(key==='onTaskExit')return event=>{if(event.taskId===firstId)return;return target.onTaskExit(event);};const value=target[key];return typeof value==='function'?value.bind(target):value;}}));
+ const registry=new ProblemMatcherRegistry(),meta=load(path.join(source,'apps/developer/native/ynx-go/package.json')),matcher=await registry.getProblemMatcherFromContribution(meta.contributes.problemMatchers.find(value=>value.name==='ynx-go-compile'));matcher.owner='ynx-go:'+JSON.stringify([root.toString(),'.']);matcher.filePrefix=f.root;
+ await fs.writeFile(path.join(f.root,'bad.go'),'package sample\nfunc bad(){ missing() }\n');await fs.writeFile(path.join(f.root,'sample_test.go'),'package sample\n');
+ const first=await f.server.run(old,root.toString(),{customization:{problemMatcher:[matcher]}});assert.equal((await f.wait(first.taskId)).code,1);assert.ok(held.length);
+ for(const event of held)client.onDidProcessTaskOutput(event);assert.ok(problems.findMarkers().length>0,'the original task remains observable before the newer task starts');
+ for(const item of problems.findMarkers())problems.setMarkers(new URI(item.uri),item.owner,[]);
+ await fs.writeFile(path.join(f.root,'bad.go'),'package sample\nfunc good(){}\n');const next=await f.server.run(f.config(),root.toString(),{customization:{problemMatcher:[matcher]}});assert.equal((await f.wait(next.taskId)).code,0);
+ for(const event of held)client.onDidProcessTaskOutput(event);assert.equal(problems.findMarkers().length,0);
+});
 test('a delayed real Go compiler marker cannot cross a project switch', {timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t),vm=require('node:vm'),URI=load('@theia/core/lib/common/uri').default,{TaskWatcher}=load('@theia/task/lib/common/task-watcher'),{Emitter}=load('@theia/core/lib/common/event'),{ProblemManager}=load('@theia/markers/lib/browser/problem/problem-manager');
  await fs.writeFile(path.join(f.root,'bad.go'),'package sample\nfunc bad(){ missing() }\n');await fs.writeFile(path.join(f.root,'sample_test.go'),'package sample\n');

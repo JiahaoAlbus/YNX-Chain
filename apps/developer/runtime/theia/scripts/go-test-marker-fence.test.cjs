@@ -20,6 +20,12 @@ test('compiler markers require the original project and package owner',()=>{
  output('ynx-go:'+JSON.stringify([ctx,'other']));assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,1);assert.equal(f.data[0].owner,owner);
  f.workspace.workspace={resource:URI.fromFilePath('/tmp/other')};f.changed.fire();assert.equal(f.data.length,0);output(owner);assert.equal(f.data.length,0);f.dispose();
 });
+test('newer compiler task suppresses late diagnostics only for its own package',()=>{
+ const f=fixture(),ctx=f.root.toString(),create=(id,target)=>f.client.onTaskCreated({taskId:id,ctx,config:{type:'ynx-go',stage:'build',target,_scope:ctx}});
+ const output=(id,target,message)=>f.client.onDidProcessTaskOutput({taskId:id,ctx,problems:[{resource:URI.fromFilePath('/tmp/original/'+target+'/main.go'),description:{owner:'ynx-go:'+JSON.stringify([ctx,target]),applyTo:0},marker:{message}}]});
+ create(1,'first');create(2,'second');create(3,'first');output(1,'first','old');output(2,'second','other');output(3,'first','new');
+ assert.deepEqual(f.data.map(value=>value.data.message),['other','new']);f.dispose();
+});
 test('owned current task adds its marker without forwarding it twice',()=>{const f=fixture();f.created(1);f.marker(1);assert.equal(f.data.length,1);assert.equal(f.other.length,0);f.dispose();});
 test('unrelated task output keeps its original watcher route',()=>{const f=fixture();const event={taskId:7,problems:[{description:{owner:'other-extension'},marker:{message:'untouched'}}]};f.client.onDidProcessTaskOutput(event);assert.deepEqual(f.other,[event]);assert.equal(f.data.length,0);f.dispose();});
 test('editing a source during the original task suppresses its late marker but not another file',()=>{const f=fixture();f.created(1);f.edits.fire({model:{uri:URI.fromFilePath('/tmp/original/test.go').toString()}});f.marker(1);f.marker(1,'other.go');assert.equal(f.data.length,1);assert.equal(f.data[0].uri,URI.fromFilePath('/tmp/original/other.go').toString());f.dispose();});
