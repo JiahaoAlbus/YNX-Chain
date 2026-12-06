@@ -327,6 +327,11 @@ test('a symlinked test file outside the original project does not create an exte
  await fs.writeFile(path.join(outside,'external_test.go'),`package sample\nimport "testing"\nfunc TestExternal(t *testing.T){t.Error("outside project")}\n`);await fs.rm(path.join(f.root,'sample_test.go'));await fs.symlink(path.join(outside,'external_test.go'),path.join(f.root,'external_test.go'));
  const info=await f.server.run(f.config(),'outside'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';assert.equal(exit.code,1);assert.match(text,/outside project/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.markers.length,0);
 });
+test('a post-test runtime fatal error warns in the original Go task terminal',{timeout:30000,skip:!realGo},async t=>{
+ const f=await setup(t,{preserve:true});await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport ("testing";"sync")\nfunc TestOne(t *testing.T){}\nfunc TestMain(m *testing.M){m.Run();var lock sync.Mutex;lock.Unlock()}\n`);
+ const info=await f.server.run(f.config(),'post-test-fatal'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';
+ assert.notEqual(exit.code,0);assert.match(text,/fatal error:/);assert.equal((text.match(/Go test diagnostics incomplete/gi)||[]).length,1);assert.equal(f.markers.length,0);assert.equal(f.taskRefs.size,1);
+});
 test('a post-test panic warns in the original Go task terminal without a guessed marker',{timeout:30000,skip:!realGo},async t=>{
  const f=await setup(t,{preserve:true});await fs.writeFile(path.join(f.root,'sample_test.go'),`package sample\nimport "testing"\nfunc TestOne(t *testing.T){}\nfunc TestMain(m *testing.M){m.Run();panic("after tests")}\n`);
  const info=await f.server.run(f.config(),'post-test-panic'),exit=await f.wait(info.taskId),text=f.texts.get(info.terminalId)||'';

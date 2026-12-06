@@ -36,10 +36,11 @@ function createGoTestEvents() {
         const later = postTestOutput.get(event.Package); postTestOutput.delete(event.Package);
         // Output after tests begin can be ordinary printed text. Do not turn it
         // into a source marker, but disclose a possible process panic on failure.
-        if (event.Action === 'fail' && later?.panic) overflow = true;
+        if (event.Action === 'fail' && later?.fatal) overflow = true;
         const initial = initialization.get(event.Package); initialization.delete(event.Package);
         if (typeof initial === 'string') {
           size -= Buffer.byteLength(initial);
+          if (event.Action === 'fail' && /^fatal error: /m.test(initial)) overflow = true;
           if (event.Action === 'fail') for (const item of panicFrames(initial, event.Package, 'Go test process')) {
             const id = JSON.stringify([item.file, item.line, item.message]); if (!seen.has(id)) { seen.add(id); diagnostics.push(item); }
           }
@@ -65,12 +66,12 @@ function createGoTestEvents() {
         }
         const previous = initialization.get(event.Package);
         if (previous === true) {
-          const prior = postTestOutput.get(event.Package) || { tail: '', panic: false };
+          const prior = postTestOutput.get(event.Package) || { tail: '', fatal: false };
           const text = prior.tail + event.Output;
-          const panic = prior.panic || /(?:^|\n)panic: /.test(text);
-          // Retain only enough to recognise a panic prefix split across events.
-          const tail = text.length > 8 ? '~' + text.slice(-8) : text;
-          postTestOutput.set(event.Package, { tail, panic });
+          const fatal = prior.fatal || /(?:^|\n)(?:panic: |fatal error: )/.test(text);
+          // Retain only enough to recognise a fatal prefix split across events.
+          const tail = text.length > 14 ? '~' + text.slice(-14) : text;
+          postTestOutput.set(event.Package, { tail, fatal });
           return [];
         }
         if (typeof previous !== 'string') return [];

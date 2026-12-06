@@ -181,6 +181,27 @@ test('post-test panic-like process output warns only on package failure and neve
  const parser=createGoTestEvents();parser.accept({Package:'pkg',Test:'TestOne',Action:'run'});parser.accept({Package:'pkg',Action:'output',Output:'ordinary failure output\n'});
  assert.deepEqual(parser.accept({Package:'pkg',Action:'fail'}),[]);assert.equal(parser.degraded,false);
 });
+test('runtime fatal text is incomplete only for failed packages and works across output chunks',()=>{
+ for(const afterTest of [false,true])for(const action of ['pass','skip','fail']){
+  const parser=createGoTestEvents();if(afterTest)parser.accept({Package:'pkg',Test:'TestOne',Action:'pass'});
+  parser.accept({Package:'pkg',Action:'output',Output:'ordinary output\nfatal er'});parser.accept({Package:'pkg',Action:'output',Output:'ror: runtime problem\n'});
+  assert.deepEqual(parser.accept({Package:'pkg',Action:action}),[]);assert.equal(parser.degraded,action==='fail');
+ }
+});
+test('real Go Goexit deadlock after a test reports incomplete diagnostics',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-post-test-fatal-')),file=join(root,'main_test.go');
+ await writeFile(file,'package sample\nimport ("testing"; "runtime")\nfunc TestOne(t *testing.T) {}\nfunc TestMain(m *testing.M) { m.Run(); runtime.Goexit() }\n');
+ const go=admittedParserTestGo(),result=spawnSync(go,['test','-timeout=2s','-json','-fullpath','.'],{cwd:root,encoding:'utf8',timeout:10000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+ if(result.error)throw result.error;assert.notEqual(result.status,0);const parser=createGoTestJsonStream(),parsed=parser.write(result.stdout),end=parser.finish();
+ assert.match(parsed.output,/fatal error:/);assert.ok(parsed.degraded||end.degraded,'an unattributed runtime fatal failure must be reported as incomplete');
+});
+test('real Go runtime fatal failure after a test reports incomplete diagnostics',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:20000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-go-post-test-fatal-')),file=join(root,'main_test.go');
+ await writeFile(file,'package sample\nimport ("testing"; "sync")\nfunc TestOne(t *testing.T) {}\nfunc TestMain(m *testing.M) { m.Run(); var lock sync.Mutex; lock.Unlock() }\n');
+ const go=admittedParserTestGo(),result=spawnSync(go,['test','-json','-fullpath','.'],{cwd:root,encoding:'utf8',timeout:15000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
+ if(result.error)throw result.error;assert.notEqual(result.status,0);const parser=createGoTestJsonStream(),parsed=parser.write(result.stdout),end=parser.finish();
+ assert.match(parsed.output,/fatal error:/);assert.ok(parsed.degraded||end.degraded,'an unattributed runtime fatal failure must be reported as incomplete');
+});
 test('real Go post-test process panic is reported or marked incomplete',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},async()=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-post-test-panic-')),file=join(root,'main_test.go');
  await writeFile(file,'package sample\nimport "testing"\nfunc TestOne(t *testing.T) {}\nfunc TestMain(m *testing.M) { m.Run(); panic("after tests") }\n');
