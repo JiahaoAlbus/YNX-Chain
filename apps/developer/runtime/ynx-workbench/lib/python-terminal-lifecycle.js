@@ -2,7 +2,7 @@
 const URI = require('@theia/core/lib/common/uri').default;
 const { PythonTerminalWidget } = require('./python-terminal-widget');
 const { readProjectContext } = require('./bounded-project-context');
-const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', beginCreation: 'ynx.debug.terminal.beginCreation', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
+const COMMANDS = Object.freeze({ prepare: 'ynx.debug.terminal.prepare', beginCreation: 'ynx.debug.terminal.beginCreation', cancelCreation: 'ynx.debug.terminal.cancelCreation', bind: 'ynx.debug.terminal.bind', activate: 'ynx.debug.terminal.activate', finish: 'ynx.debug.terminal.finish', status: 'ynx.debug.terminal.status', abandon: 'ynx.debug.terminal.abandon' });
 const launchIdentity = session => [session?.configuration?.type, session?.configuration?.request, session?.configuration?.program, session?.configuration?.cwd, session?.options?.workspaceFolderUri];
 const sameLaunch = (session, identity) => launchIdentity(session).every((value,index) => Object.is(value,identity[index]));
 function belongsToProject(session, workspace) {
@@ -68,6 +68,15 @@ class PythonTerminalLifecycle {
     if (this.stopped || !entry || entry.phase !== 'prepared' || entry.widget || this.sessions.getSession(entry.sessionId) !== entry.session || !sameLaunch(entry.session, entry.identity))
       throw Error('Python terminal creation identity is unavailable.');
     entry.creationDispatched = true; entry.phase = 'creation-dispatched'; return true;
+  }
+  cancelCreation(capability) {
+    const entry = this.entries.get(capability);
+    // The owning adapter invokes this only after admission is acknowledged and
+    // before it has invoked createTerminal. Never use it to settle an unknown
+    // creation or a terminal already observed by the frontend.
+    if (this.stopped || !entry || entry.phase !== 'creation-dispatched' || entry.widget)
+      throw Error('Python terminal creation cancellation is unconfirmed.');
+    this.release(capability); return true;
   }
   async prepare(sessionId) {
     if (this.stopped) throw Error('Python terminal lifecycle has stopped.');

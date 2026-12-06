@@ -62,7 +62,7 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         try { socket = connect(environment.YNX_DEBUG_SOCKET); socket.setEncoding('utf8'); }
         catch (error) { cleanup(); socket?.destroy(); throw error; }
         let ready = false, disposed = false, startDispatched = false, graceful = false, terminationPublished = false, cleanupProven = false, supervisorFinal = false, cleanupWarned = false, buffer = '', terminal, terminalExited = false, terminalRequest;
-        let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, deferredTermination, drainTimer, processing = Promise.resolve();
+        let terminalCapability, terminalClosed = false, terminalResultPublished = false, terminalFinishDispatched = false, terminalAbandonment, terminalAdmissionPending = false, terminalAdmissionTimer, terminalCleanupWarned = false, deferredTermination, drainTimer, processing = Promise.resolve();
         let terminalBound = false, ptyOpened = false, ptyActivating = false, ptyStarted = false, pendingDimensions, pendingInputBytes = 0, inputHighSurrogate = '';
         const pendingInput = [];
         const terminalSize = value => {
@@ -111,15 +111,20 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
         const preparation = new Promise((ok, fail) => { resolve = ok; reject = fail; });
         const timeout = setTimeout(() => fail(Error('Local Python supervisor did not admit this session')), 10000);
         const releaseTerminal = () => { writes.dispose(); exits.dispose(); };
-        const abandonTerminal = () => {
+        const reportTerminalCleanup = error => {
+          if (terminalCleanupWarned) return; terminalCleanupWarned = true;
+          try { console.error('Python terminal cleanup:', error); } catch {}
+          try { Promise.resolve(api.window?.showErrorMessage?.('Python terminal cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
+        };
+        const abandonTerminal = (unusedCreation = false) => {
           if (!terminalCapability || terminalResultPublished || terminalClosed) return Promise.resolve();
           // A prepare reply can arrive after dispose, when no capability was
           // available to retire yet. Abandon exactly that late owned creation.
-          return terminalAbandonment ||= Promise.resolve().then(() => api.commands.executeCommand('ynx.debug.terminal.abandon', terminalCapability))
-            .catch(error => {
-              try { console.error('Python terminal cleanup:', error); } catch {}
-              try { Promise.resolve(api.window?.showErrorMessage?.('Python terminal cleanup is unconfirmed. Check the original session before retrying.')).catch(() => {}); } catch {}
-            }).finally(releaseTerminal);
+          return terminalAbandonment ||= Promise.resolve().then(async () => {
+              const accepted = await api.commands.executeCommand(unusedCreation ? 'ynx.debug.terminal.cancelCreation' : 'ynx.debug.terminal.abandon', terminalCapability);
+              if (unusedCreation && accepted !== true) throw Error('Python terminal creation cancellation is unconfirmed.');
+            })
+            .catch(reportTerminalCleanup).finally(releaseTerminal);
         };
         const reportUnconfirmedStop = error => {
           if (cleanupWarned) return; cleanupWarned = true;
@@ -169,7 +174,11 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
           // Result widgets are user-owned after process completion. Disposing
           // the adapter must not discard their transcript or actual exit code.
           if (!terminal || terminalClosed) releaseTerminal();
-          if (terminalCapability && !terminalResultPublished && !terminalClosed && !terminalFinishDispatched) {
+          if (terminalCapability && terminalAdmissionPending) {
+            terminalAdmissionTimer = setTimeout(() => reportTerminalCleanup(Error('Python terminal creation admission is unconfirmed.')), 1500);
+            terminalAdmissionTimer.unref?.();
+          }
+          if (terminalCapability && !terminalResultPublished && !terminalClosed && !terminalFinishDispatched && !terminalAdmissionPending) {
             // No finish request was dispatched, so this unfinished widget can
             // still be retired. A dispatched request may already have applied.
             void abandonTerminal();
@@ -236,9 +245,13 @@ exports.adaptLocalDebugging = (api, environment = process.env) => {
                     throw error;
                   }
                   if (disposed) { await abandonTerminal(); return; }
-                  const admitted = await api.commands.executeCommand('ynx.debug.terminal.beginCreation', terminalCapability);
-                  if (admitted !== true) throw Error('The original Python terminal creation was not admitted');
-                  if (disposed) { await abandonTerminal(); return; }
+                  let admitted;
+                  terminalAdmissionPending = true;
+                  try { admitted = await api.commands.executeCommand('ynx.debug.terminal.beginCreation', terminalCapability); }
+                  catch (error) { if (disposed) void abandonTerminal(); throw error; }
+                  finally { terminalAdmissionPending = false; clearTimeout(terminalAdmissionTimer); }
+                  if (admitted !== true) { if (disposed) void abandonTerminal(); throw Error('The original Python terminal creation was not admitted'); }
+                  if (disposed) { await abandonTerminal(true); return; }
                   terminal = createPythonTerminal(terminalCapability, { name: dap.arguments.title || 'Python Debug', pty: {
                     onDidWrite: writes.event, onDidClose: exits.event,
                     open(dimensions) { ptyOpened = true; const size = terminalSize(dimensions); if (size) pendingDimensions = size; startOwnedPty(); },

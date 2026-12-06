@@ -700,8 +700,64 @@ test('Python cancellation while creation admission is pending never sends the cr
  const f=await asyncPythonAdapterFixture({command(id){if(id===COMMANDS.prepare)return Promise.resolve(capability);if(id===COMMANDS.beginCreation){entered();return new Promise(resolve=>reply=resolve);}}});
  try{const run=await f.open();run.request();await admitting;run.cancel();reply(true);await flushPythonCallbacks();
   assert.equal(f.calls.filter(x=>x.id===COMMANDS.beginCreation).length,1);assert.equal(f.calls.some(x=>x.id==='createTerminal'),false);assert.equal(f.calls.some(x=>x.id==='showTerminal'),false);
-  assert.deepEqual(f.calls.filter(x=>x.id===COMMANDS.abandon).map(x=>x.args),[[capability]]);
+  assert.deepEqual(f.calls.filter(x=>x.id===COMMANDS.cancelCreation).map(x=>x.args),[[capability]]);
  }finally{f.dispose();}
+});
+test('confirmed admission cancelled before creation releases the original unused capability',async()=>{
+ const owner=fixture(),notices=[];let cap,reply,entered;
+ const admitted=new Promise(resolve=>entered=resolve);
+ const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation){owner.lifecycle.beginCreation(...args);entered();return new Promise(resolve=>reply=resolve);}
+  if(id===COMMANDS.abandon)return owner.lifecycle.abandon(...args);
+  if(id===COMMANDS.cancelCreation)return owner.lifecycle.cancelCreation(...args);
+ }});
+ try{
+  const run=await f.open();run.request();await admitted;run.cancel();reply(true);await flushPythonCallbacks();
+  assert.equal(f.calls.some(call=>call.id==='createTerminal'),false);
+  assert.equal(owner.lifecycle.entries.has(cap),false);assert.deepEqual(notices,[]);
+ }finally{f.dispose();try{owner.lifecycle.onStop();}catch{}}
+});
+test('lost admission reply retains the original creation as unknown without replay',async()=>{
+ const owner=fixture(),notices=[];let cap,reject,entered;
+ const admitted=new Promise(resolve=>entered=resolve),lost=Error('admission reply lost');
+ const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation){owner.lifecycle.beginCreation(...args);entered();return new Promise((_,fail)=>reject=fail);}
+  if(id===COMMANDS.abandon)return owner.lifecycle.abandon(...args);
+  if(id===COMMANDS.cancelCreation)return owner.lifecycle.cancelCreation(...args);
+ }});
+ try{
+  const run=await f.open();run.request();await admitted;run.cancel();reject(lost);await flushPythonCallbacks();
+  assert.equal(f.calls.some(call=>call.id==='createTerminal'),false);
+  assert.equal(f.calls.some(call=>call.id===COMMANDS.cancelCreation),false);
+  assert.equal(owner.lifecycle.entries.get(cap)?.phase,'creation-unknown');assert.equal(notices.length,1);
+ }finally{f.dispose();try{owner.lifecycle.onStop();}catch{}}
+});
+test('stalled admission reports uncertainty once and later retires a confirmed unused capability',{timeout:4000},async()=>{
+ const owner=fixture(),notices=[];let cap,reply,entered;
+ const admitted=new Promise(resolve=>entered=resolve);
+ const f=await asyncPythonAdapterFixture({onNotice:message=>notices.push(message),command(id,args){
+  if(id===COMMANDS.prepare)return owner.lifecycle.prepare('one').then(value=>(cap=value));
+  if(id===COMMANDS.beginCreation){owner.lifecycle.beginCreation(...args);entered();return new Promise(resolve=>reply=resolve);}
+  if(id===COMMANDS.abandon)return owner.lifecycle.abandon(...args);
+  if(id===COMMANDS.cancelCreation)return owner.lifecycle.cancelCreation(...args);
+ }});
+ try{
+  const run=await f.open();run.request();await admitted;run.cancel();await new Promise(resolve=>setTimeout(resolve,1650));
+  assert.equal(notices.length,1);assert.match(notices[0],/unconfirmed/i);assert.equal(owner.lifecycle.entries.has(cap),true);
+  reply(true);await flushPythonCallbacks();assert.equal(owner.lifecycle.entries.has(cap),false);assert.equal(notices.length,1);
+ }finally{f.dispose();try{owner.lifecycle.onStop();}catch{}}
+});
+test('unused creation cancellation cannot retire an observed or unknown terminal',async()=>{
+ const owner=fixture(),cap=await owner.lifecycle.prepare('one'),unknown=await owner.lifecycle.prepare('two');let widget;
+ try{
+  owner.lifecycle.beginCreation(cap);widget=owner.create(cap,true,false);
+  assert.throws(()=>owner.lifecycle.cancelCreation(cap),/unconfirmed/);
+  assert.equal(widget.isDisposed,false);assert.equal(owner.lifecycle.entries.has(cap),true);
+  owner.lifecycle.beginCreation(unknown);assert.throws(()=>owner.lifecycle.abandon(unknown),/unconfirmed/);
+  assert.throws(()=>owner.lifecycle.cancelCreation(unknown),/unconfirmed/);assert.equal(owner.lifecycle.entries.has(unknown),true);
+ }finally{if(widget&&!widget.isDisposed)widget.dispose();try{owner.lifecycle.onStop();}catch{}}
 });
 test('Python terminal creation admission precedes its single create and bind calls',async()=>{
  const capability='66666666-6666-4666-8666-666666666666',f=await asyncPythonAdapterFixture({command:id=>id===COMMANDS.prepare?Promise.resolve(capability):undefined});
