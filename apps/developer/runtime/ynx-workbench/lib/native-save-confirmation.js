@@ -82,13 +82,29 @@ function installDebugTaskGuard(prototype, isDirty, getSaveable) {
         for (const uri of resources.values()) {
           if (uri.scheme !== 'file') continue;
           if (typeof binding.fileService.resolveWatcherExcludes !== 'function') throw Error('File watcher exclusions are unavailable.');
-          const patterns = binding.fileService.resolveWatcherExcludes(uri, []);
-          if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) throw Error('File watcher exclusions are unavailable.');
+          const resolved = binding.fileService.resolveWatcherExcludes(uri, []);
+          if (!Array.isArray(resolved) || resolved.some(pattern => typeof pattern !== 'string')) throw Error('File watcher exclusions are unavailable.');
+          const patterns = [...resolved];
+          // A preference change does not rewrite existing subscriptions. The
+          // open file may still use its earlier exclusions, or be covered by
+          // a recursive parent's earlier watcher.
+          const active = binding.fileService.activeWatchers;
+          if (active instanceof Map) for (const entry of active.values()) {
+            if (entry?.resource?.toString() !== uri.toString()) continue;
+            const visited = new Set(); let current = entry;
+            while (current) {
+              if (visited.has(current)) throw Error('File watcher exclusions are unavailable.');
+              visited.add(current);
+              const prior = current.options?.excludes;
+              if (!Array.isArray(prior) || prior.some(pattern => typeof pattern !== 'string')) throw Error('File watcher exclusions are unavailable.');
+              patterns.push(...prior); current = current.subsumingParent;
+            }
+          }
           const matchers = patterns.map(pattern => new Minimatch(pattern, { dot: true }));
           let file = FileUri.fsPath(uri);
           while (file) {
             if (matchers.some(matcher => matcher.match(file))) {
-              const message = 'An open source file is excluded from file monitoring. Review files.watcherExclude before running the pre-launch task.';
+              const message = 'An open source file is excluded from file monitoring. Review files.watcherExclude and reopen the file before running the pre-launch task.';
               try { Promise.resolve(this.messageService?.warn(message)).catch(() => {}); } catch {}
               throw Error(message);
             }

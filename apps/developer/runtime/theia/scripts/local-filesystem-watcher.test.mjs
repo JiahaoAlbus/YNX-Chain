@@ -86,8 +86,25 @@ test('actual FileService reports local watch setup failure before debug prelaunc
   installDebugTaskGuard(Manager.prototype, () => false, () => undefined);
   const manager = new Manager(); manager.shell = { widgets: [{ editor: { uri: resource } }], onDidAddWidget: () => ({ dispose() {} }) };
   const release = bindDebugFileChanges(manager, files);
-  try { await assert.rejects(manager.runTask(undefined, undefined, true), /file watcher is unavailable or reported an error/); }
+  try { await assert.rejects(manager.runTask(undefined, 'build', true), /file watcher is unavailable or reported an error/); }
   finally { release(); }
+});
+
+test('actual FileService retains old watch exclusions after preferences change', { timeout: 10000 }, async t => {
+  const { installDebugTaskGuard, bindDebugFileChanges } = require('../../ynx-workbench/lib/native-save-confirmation');
+  const files = new FileService(); files.preferences = { get: (_key, fallback) => fallback }; files.logger = logger;
+  files.watcherErrorHandler = { watchHandlesExhausted: false };
+  const disk = new DiskFileSystemProvider(); disk.watch = () => ({ dispose() {} });
+  const registration = files.registerProvider('file', disk); t.after(() => { registration.dispose(); disk.dispose(); });
+  const resource = new URI('file:///isolated-existing-source.py');
+  const oldWatch = await files.doWatch(resource, { recursive: false, excludes: ['**/*.py'] }); t.after(() => oldWatch.dispose());
+  let calls = 0; class Manager { async runTask() { calls++; return true; } }
+  installDebugTaskGuard(Manager.prototype, () => false, () => undefined);
+  const manager = new Manager(); manager.shell = { widgets: [{ editor: { uri: resource } }], onDidAddWidget: () => ({ dispose() {} }) };
+  const release = bindDebugFileChanges(manager, files); t.after(release);
+  await assert.rejects(manager.runTask(undefined, 'build', true), /excluded from file monitoring/); assert.equal(calls, 0);
+  oldWatch.dispose(); const replacement = await files.doWatch(resource, { recursive: false, excludes: [] }); t.after(() => replacement.dispose());
+  assert.equal(await manager.runTask(undefined, 'build', true), true); assert.equal(calls, 1);
 });
 
 async function exercise(root) {
