@@ -116,7 +116,13 @@ function installOn(prototype, FileUri) {
         if (group && Array.isArray(result.matches)) {
           result = { ...result, matches: result.matches.map(hit => {
             const evidence = group.matches.get(JSON.stringify([hit.line, hit.character, hit.length]));
-            return !evidence ? hit : { ...hit, ...evidence.position, __ynxOriginalMatch: evidence.exact };
+            if (!evidence) return hit;
+            const corrected = { ...hit, ...evidence.position, __ynxOriginalMatch: evidence.exact };
+            if (!evidence.position && hit.lineText && typeof hit.lineText === 'object' && typeof hit.lineText.text === 'string') {
+              const start = Math.max(hit.character - 1 - 25, 0), lead = start >= 25 ? 3 : 0;
+              corrected.lineText = { ...hit.lineText, character: hit.character - start + lead };
+            }
+            return corrected;
           }) };
           state.bytes -= group.bytes; state.count -= group.count; if (!queue.length) state.files.delete(result.fileUri);
         }
