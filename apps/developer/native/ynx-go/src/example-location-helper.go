@@ -8,6 +8,7 @@ package main
 import (
 	"encoding/json"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -49,9 +50,18 @@ func locateExample(request locationRequest) locationResult {
 		}
 		seen[source.Path] = true
 		files := token.NewFileSet()
-		file, err := parser.ParseFile(files, source.Path, source.Text, parser.AllErrors)
+		file, err := parser.ParseFile(files, source.Path, source.Text, parser.AllErrors|parser.ParseComments)
 		if err != nil {
 			return unavailable
+		}
+		runnable := false
+		for _, example := range doc.Examples(file) {
+			if "Example"+example.Name == request.Name && (example.Output != "" || example.EmptyOutput) {
+				runnable = true
+			}
+		}
+		if !runnable {
+			continue
 		}
 		for _, decl := range file.Decls {
 			function, ok := decl.(*ast.FuncDecl)

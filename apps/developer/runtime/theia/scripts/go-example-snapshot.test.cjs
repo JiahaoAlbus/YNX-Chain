@@ -8,7 +8,7 @@ async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'ynx-go-example-snapshot-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'example_test.go');
-  await fs.writeFile(file, 'package sample\n// func ExampleValue() {}\nfunc ExampleValue() {}\n');
+  await fs.writeFile(file, 'package sample\n// func ExampleValue() {}\nfunc ExampleValue() {\n// Output:\n}\n');
   let current = true;
   return { root, file, options: { root, directory: root, name: 'ExampleValue', sameTask: () => current }, retire: () => { current = false; } };
 }

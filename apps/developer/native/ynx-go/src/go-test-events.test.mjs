@@ -19,9 +19,17 @@ test('official Go parser checks example candidate identities and ambiguous snaps
 });
 test('official Go parser helper exposes a candidate without reading project files',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},()=>{
  const go=admittedParserTestGo(),helper=fileURLToPath(new URL('./example-location-helper.go',import.meta.url));
- const request={name:'ExampleValue',files:[{path:join(tmpdir(),'unopened_example_test.go'),text:'package sample\n// ExampleValue is a comment\nfunc ExampleValue() {}\n'}]};
+ const request={name:'ExampleValue',files:[{path:join(tmpdir(),'unopened_example_test.go'),text:'package sample\n// ExampleValue is a comment\nfunc ExampleValue() {\n// Output:\n}\n'}]};
  const result=spawnSync(go,['run',helper],{input:JSON.stringify(request),encoding:'utf8',timeout:55000,env:{...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'}});
  if(result.error)throw result.error;assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),{status:'candidate',path:request.files[0].path,line:3});
+});
+test('example candidate eligibility agrees with real Go test discovery',{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:60000},async t=>{
+ const go=admittedParserTestGo(),dir=await mkdtemp(join(tmpdir(),'ynx-go-example-discovery-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'example_test.go'),text='package sample\nfunc Ignored() {}\nfunc Value() {}\nfunc ExampleIgnored() {}\nfunc ExampleValue() {\n// Output:\n}\n';await writeFile(file,text);
+ const env={...process.env,GO111MODULE:'off',GOTOOLCHAIN:'local',GOPROXY:'off',GOSUMDB:'off',GOMAXPROCS:'2'};
+ const discovered=spawnSync(go,['test','-p=2','-list','^Example'],{cwd:dir,encoding:'utf8',timeout:55000,env});if(discovered.error)throw discovered.error;assert.equal(discovered.status,0,discovered.stderr);assert.match(discovered.stdout,/^ExampleValue$/m);assert.doesNotMatch(discovered.stdout,/^ExampleIgnored$/m);
+ const helper=fileURLToPath(new URL('./example-location-helper.go',import.meta.url));
+ for(const [name,status] of [['ExampleIgnored','missing'],['ExampleValue','candidate']]) { const result=spawnSync(go,['run',helper],{input:JSON.stringify({name,files:[{path:file,text}]}),encoding:'utf8',timeout:55000,env});if(result.error)throw result.error;assert.equal(result.status,0,result.stderr);assert.equal(JSON.parse(result.stdout).status,status); }
 });
 test('failed Go examples without a source location mark diagnostics incomplete',()=>{
  const parser=createGoTestEvents(),event=(action,output)=>parser.accept({Package:'pkg',Test:'ExampleValue',Action:action,Output:output});

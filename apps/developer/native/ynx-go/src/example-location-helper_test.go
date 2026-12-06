@@ -12,7 +12,7 @@ func examplePath(name string) string {
 }
 
 func TestLocateExampleUsesGoSyntaxAndOriginalLine(t *testing.T) {
-	text := "package sample\n// func ExampleValue() {}\nvar raw = `func ExampleValue() {}`\nfunc ExampleValue(\n) { println(raw) }\n"
+	text := "package sample\n// func ExampleValue() {}\nvar raw = `func ExampleValue() {}`\nfunc ExampleValue(\n) { println(raw)\n// Output:\n}\n"
 	got := locateExample(locationRequest{Name: "ExampleValue", Files: []sourceSnapshot{{Path: examplePath("sample_test.go"), Text: text}}})
 	if got.Status != "candidate" || got.Path != examplePath("sample_test.go") || got.Line != 4 {
 		t.Fatalf("unexpected result: %#v", got)
@@ -20,15 +20,29 @@ func TestLocateExampleUsesGoSyntaxAndOriginalLine(t *testing.T) {
 }
 
 func TestLocateExampleIgnoresLineDirectives(t *testing.T) {
-	text := "package sample\n//line imaginary.go:1000\nfunc ExampleValue() {}\n"
+	text := "package sample\n//line imaginary.go:1000\nfunc ExampleValue() {\n// Output:\n}\n"
 	got := locateExample(locationRequest{Name: "ExampleValue", Files: []sourceSnapshot{{Path: examplePath("sample_test.go"), Text: text}}})
 	if got.Status != "candidate" || got.Path != examplePath("sample_test.go") || got.Line != 3 {
 		t.Fatalf("expected physical source line, got %#v", got)
 	}
 }
 
+func TestLocateExampleRequiresRunnableOutputDirective(t *testing.T) {
+	path := examplePath("sample_test.go")
+	for _, tc := range []struct{ text, status string }{
+		{"package sample\nfunc ExampleValue() {}\n", "missing"},
+		{"package sample\nfunc ExampleValue() {\n// Output:\n}\n", "candidate"},
+		{"package sample\nfunc ExampleValue() {\n// Unordered output:\n// value\n}\n", "candidate"},
+	} {
+		got := locateExample(locationRequest{Name: "ExampleValue", Files: []sourceSnapshot{{Path: path, Text: tc.text}}})
+		if got.Status != tc.status {
+			t.Fatalf("expected %s, got %#v", tc.status, got)
+		}
+	}
+}
+
 func TestLocateExampleRejectsAmbiguousOrUnparseableSnapshots(t *testing.T) {
-	source := "package sample\nfunc ExampleValue() {}\n"
+	source := "package sample\nfunc ExampleValue() {\n// Output:\n}\n"
 	first := sourceSnapshot{Path: examplePath("first_test.go"), Text: source}
 	second := sourceSnapshot{Path: examplePath("second_test.go"), Text: source}
 	if got := locateExample(locationRequest{Name: "ExampleValue", Files: []sourceSnapshot{first, second}}); got.Status != "ambiguous" || got.Path != "" {
