@@ -1093,7 +1093,7 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	events, err := s.store.SellerAudit(sess.Account)
+	events, err := s.store.SellerAuditEntries(sess.Account)
 	if err != nil {
 		fail(w, status(err), err)
 		return

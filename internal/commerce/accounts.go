@@ -1066,6 +1066,50 @@ func (s *Store) Settlements(actor string) ([]SettlementEvidence, error) {
 func (s *Store) SellerAudit(actor string) ([]AuditEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.sellerAuditLocked(actor)
+}
+
+// SellerAuditEntry adds a response-only association; historical audit records
+// remain unchanged and entries without an original association stay unscoped.
+type SellerAuditEntry struct {
+	AuditEvent
+	StoreID string `json:",omitempty"`
+}
+
+func (s *Store) SellerAuditEntries(actor string) ([]SellerAuditEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	events, err := s.sellerAuditLocked(actor)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SellerAuditEntry, 0, len(events))
+	for _, event := range events {
+		entry := SellerAuditEntry{AuditEvent: event}
+		switch event.ObjectType {
+		case "store":
+			if _, ok := s.s.Stores[event.ObjectID]; ok {
+				entry.StoreID = event.ObjectID
+			}
+		case "product":
+			if product, ok := s.s.Products[event.ObjectID]; ok {
+				entry.StoreID = product.StoreID
+			}
+		case "order":
+			if order, ok := s.s.Orders[event.ObjectID]; ok {
+				entry.StoreID = order.StoreID
+			}
+		case "invitation":
+			if invitation, ok := s.s.SellerInvitations[event.ObjectID]; ok {
+				entry.StoreID = invitation.StoreID
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func (s *Store) sellerAuditLocked(actor string) ([]AuditEvent, error) {
 	owned := map[string]bool{}
 	for storeID := range s.s.SellerRoles {
 		role, ok := s.sellerRoleLocked(storeID, actor)

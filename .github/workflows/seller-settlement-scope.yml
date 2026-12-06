@@ -2,9 +2,9 @@ name: seller-settlement-scope
 on:
   push:
     branches: [main, "codex/shop-*"]
-    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
   pull_request:
-    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
+    paths: ["apps/seller-console/app.js", "apps/seller-console/settlement-scope.js", "apps/seller-console/audit-scope.js", "apps/seller-console/test/audit-scope.test.mjs", "apps/seller-console/test/settlement-scope.test.mjs", ".github/workflows/seller-settlement-scope.yml"]
   workflow_dispatch:
 jobs:
   store-scope:
@@ -15,4 +15,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test apps/seller-console/test/settlement-scope.test.mjs apps/seller-console/test/ui.test.mjs apps/seller-console/test/request-context.test.mjs
+      - run: node --test apps/seller-console/test/audit-scope.test.mjs apps/seller-console/test/settlement-scope.test.mjs apps/seller-console/test/ui.test.mjs apps/seller-console/test/request-context.test.mjs
