@@ -867,7 +867,11 @@ func execute(o options) error {
 	}
 	var cohort *declaredCohort
 	runErr := func() error {
-		data, err := readBounded(o.manifest, 1024*1024)
+		readInput := readBounded
+		if o.senderMode == "rounds" {
+			readInput = readOrdinaryInput
+		}
+		data, err := readInput(o.manifest, 1024*1024)
 		if err != nil {
 			return err
 		}
@@ -899,7 +903,7 @@ func execute(o options) error {
 		for _, n := range m.Nodes {
 			r.Endpoints = append(r.Endpoints, n.RPCURL)
 		}
-		data, err = readBounded(o.transactions, 8*1024*1024)
+		data, err = readInput(o.transactions, 8*1024*1024)
 		if err != nil {
 			return err
 		}
