@@ -23,8 +23,15 @@ test('existing results appear and expand when the results tree starts', async ()
  const children = await tree.resolveChildren(initial[0]); assert.equal(children.length, 1); assert.equal(children[0].item, existing.item);
 });
 test('a newly attached controller with existing results refreshes the root', () => {
- const tree = new Tree(); tree.refreshes = []; let changed; tree.testService = { getControllers: () => [], onControllersChanged(fn) { changed = fn; } }; tree.init();
- const existing = controller('python'); changed({ added: [existing.value] }); assert.equal(tree.runs.has(existing.run), true); assert.ok(tree.refreshes.includes(tree.ROOT));
+ const tree = new Tree(),controllers=[]; tree.refreshes = []; let changed; tree.testService = { getControllers: () => controllers, onControllersChanged(fn) { changed = fn; } }; tree.init();
+ const existing = controller('python'); controllers.push(existing.value);changed({ added: [existing.value] }); assert.equal(tree.runs.has(existing.run), true); assert.ok(tree.refreshes.includes(tree.ROOT));
+});
+test('a late old-provider registration cannot replace the current result listener',()=>{
+ const tree=new Tree(),old=controller('python'),current=controller('python'),controllers=[],oldListeners=new Set(),currentListeners=new Set();let changed;
+ old.value.onRunsChanged=fn=>{oldListeners.add(fn);return{dispose:()=>oldListeners.delete(fn)};};current.value.onRunsChanged=fn=>{currentListeners.add(fn);return{dispose:()=>currentListeners.delete(fn)};};
+ tree.refreshes=[];tree.testService={getControllers:()=>controllers,onControllersChanged:fn=>{changed=fn;}};tree.init();
+ controllers.push(current.value);changed({added:[current.value]});changed({added:[old.value]});
+ assert.equal(currentListeners.size,1);assert.equal(oldListeners.size,0);assert.equal(tree.runs.has(current.run),true);assert.equal(tree.runs.has(old.run),false);
 });
 test('reconnecting the same provider keeps its existing run and single result listener',async()=>{
  const tree=new Tree(),existing=controller('python'),states=new Set(),properties=new Set(),changes=new Set(),controllers=[];let changed;

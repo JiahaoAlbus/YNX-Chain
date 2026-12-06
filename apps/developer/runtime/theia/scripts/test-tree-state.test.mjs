@@ -109,10 +109,10 @@ test('removing and replacing a controller detaches only its original results lis
   const Tree = runContext.exports.TestRunTree; installControllerLifecycle(Tree.prototype, { results: true });
   function source(id) { let callback; return { id, testRuns: [], onRunsChanged(fn) { callback = fn; return { dispose() { callback = undefined; } }; }, fire(delta) { callback?.(delta); }, get listening() { return !!callback; } }; }
   function run(controller) { return { controller, items: [], onDidChangeTestState() { return { dispose() {} }; }, onDidChangeProperty() { return { dispose() {} }; } }; }
-  const tree = new Tree(), old = source('python'), fresh = source('python'); let changed;
-  tree.testService = { getControllers: () => [old], onControllersChanged(fn) { changed = fn; } }; tree.refresh = () => {}; tree.init();
+  const tree = new Tree(), old = source('python'), fresh = source('python'); let changed, controllers = [old];
+  tree.testService = { getControllers: () => controllers, onControllersChanged(fn) { changed = fn; } }; tree.refresh = () => {}; tree.init();
   const historical = run(old); old.fire({ added: [historical] }); assert.equal(tree.runs.has(historical), true);
-  changed({ removed: [old], added: [fresh] }); assert.equal(old.listening, false); assert.equal(fresh.listening, true);
+  controllers = [fresh];changed({ removed: [old], added: [fresh] }); assert.equal(old.listening, false); assert.equal(fresh.listening, true);
   changed({ removed: [old] }); assert.equal(fresh.listening, true);
   const replacement = run(fresh); fresh.fire({ added: [replacement] });
   assert.equal(tree.runs.has(historical), true); assert.equal(tree.runs.has(replacement), true);

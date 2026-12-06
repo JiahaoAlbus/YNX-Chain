@@ -34,6 +34,9 @@ function installControllerLifecycle(prototype, { results = false } = {}) {
       listeners?.dispose();
     };
     const add = controller => {
+      // Controller notifications can be delivered after a reentrant removal
+      // or replacement. Only the service's current object owns this ID.
+      if (!this.testService.getControllers().includes(controller)) return;
       const old = owners.get(controller.id);
       if (old === controller) return;
       if (old) retire(old);
