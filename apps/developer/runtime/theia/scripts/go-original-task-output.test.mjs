@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
 const require=createRequire(import.meta.url);
 require('reflect-metadata');
 const {TaskServerImpl}=require('@theia/task/lib/node/task-server');
@@ -14,6 +16,30 @@ const {ProcessTask}=require('@theia/task/lib/node/process/process-task');
 const {ProblemMatcherRegistry}=require('@theia/task/lib/browser/task-problem-matcher-registry');
 const pty=require('node-pty');
 const metadata=require('../../../native/ynx-go/package.json');
+
+test('original Theia process completion remains bound to its Go task after switching projects',{timeout:10000},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ynx-original-project-task-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const logger={debug(){},info(){},warn(){},error(){}},manager=new TaskManager(logger),server=new TaskServerImpl(),runner=new ProcessTaskRunner();
+ runner.logger=logger;let terminalText='',terminalId=1;
+ runner.taskTerminalProcessFactory=options=>{
+  const terminal=pty.spawn(options.command,options.args,{...options.options,name:'xterm',cols:100,rows:24});
+  const stream=new PassThrough(),listeners=new Set();terminal.onData(data=>{terminalText+=data;stream.write(data);});
+  terminal.onExit(event=>{stream.end();for(const fn of [...listeners])fn({code:event.exitCode,signal:event.signal||undefined});});
+  return{id:terminalId++,pid:terminal.pid,outputStream:stream,onStart:fn=>queueMicrotask(fn),onError(){},onClose:fn=>{listeners.add(fn);return{dispose(){listeners.delete(fn);}};},kill:()=>terminal.kill()};
+ };
+ runner.taskFactory=options=>new ProcessTask(manager,logger,options);server.logger=logger;server.taskManager=manager;server.runnerRegistry={getRunner:()=>runner};
+ const source=readFileSync(require.resolve('@theia/task/lib/browser/task-service'),'utf8'),start=source.indexOf('let TaskService = class TaskService'),end=source.indexOf('    getTaskIdentifier(',start);
+ const isolated={exports:{},async_mutex_1:require('async-mutex'),promise_util_1:require('@theia/core/lib/common/promise-util')};vm.runInNewContext(source.slice(start,end)+'}; exports.TaskService = TaskService;',isolated);
+ const {TaskService}=isolated.exports;require('../../ynx-workbench/lib/go-foreign-task-result').installOn(TaskService.prototype);
+ const {TaskWatcher}=require('@theia/task/lib/common/task-watcher'),watcher=new TaskWatcher(),service=new TaskService();service.taskWatcher=watcher;service.getRunningTasks=async()=>[];
+ let workspace='file:///project-a';service.isEventForThisClient=ctx=>ctx===workspace;service.messageService={error(){assert.fail('old project leaked an error');},info(){assert.fail('old project leaked a notification');}};service.logger=logger;
+ service.init();await new Promise(resolve=>setImmediate(resolve));server.clients=[watcher.getTaskClient()];
+ const config={type:'ynx-go',_source:'YNX Go',_scope:'file:///project-a',stage:'build',target:'.',runId:'11111111-2222-4333-8444-555555555555',__ynxGoExecution:'22222222-3333-4444-8555-666666666666',executionType:'process',label:'Original task',command:process.execPath,args:['-e','setTimeout(()=>{console.log("original-project-output");process.exit(7)},200)'],options:{cwd:root,env:process.env}};
+ try{
+  const task=await server.run(config,workspace,{}),original=service.runningTasks.get(task.taskId);assert.ok(original);workspace='file:///project-b';
+  assert.equal(await original.exitCode.promise,7);assert.match(terminalText,/original-project-output/);assert.equal(service.runningTasks.get(task.taskId),original);
+ }finally{server.dispose();}
+});
 
 for(const json of [false,true])test(`original Theia Go task ${json?'exposes JSON to terminal':'keeps terminal logs without a failed-test marker'}`,{skip:!process.env.YNX_TEST_REAL_GO_ROOT,timeout:30000},async t=>{
  const root=await mkdtemp(join(tmpdir(),'ynx-go-task-output-'));t.after(()=>rm(root,{recursive:true,force:true}));

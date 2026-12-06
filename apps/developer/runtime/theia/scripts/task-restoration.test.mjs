@@ -21,6 +21,35 @@ const { Uint8ArrayReadBuffer, Uint8ArrayWriteBuffer } = require('@theia/core/lib
 const { TaskWatcher } = require('@theia/task/lib/common/task-watcher');
 const mainSource = readFileSync(require.resolve('@theia/plugin-ext/lib/main/browser/tasks-main'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+testForeignTaskCompletion();
+function testForeignTaskCompletion() {
+  nodeTest('the original task exit remains attributable after a workspace switch', {timeout:4000}, async () => {
+    const source = readFileSync(require.resolve('@theia/task/lib/browser/task-service'), 'utf8');
+    const start = source.indexOf('let TaskService = class TaskService'), end = source.indexOf('    getTaskIdentifier(', start);
+    const isolated = { exports:{}, async_mutex_1:require('async-mutex'), promise_util_1:require('@theia/core/lib/common/promise-util') };
+    vm.runInNewContext(source.slice(start, end) + '}; exports.TaskService = TaskService;', isolated);
+    const { TaskService } = isolated.exports;
+    require('../../ynx-workbench/lib/go-foreign-task-result').installOn(TaskService.prototype);
+    const service = new TaskService(), watcher = new TaskWatcher(), client = watcher.getTaskClient();
+    service.taskWatcher = watcher; service.getRunningTasks = async () => [];
+    service.workspaceService = { workspace: { resource: { toString: () => 'file:///original' } } };
+    service.isEventForThisClient = ctx => ctx === service.workspaceService.workspace.resource.toString();
+    service.messageService = { error() { assert.fail('Old project must not display errors in the new project'); }, info() { assert.fail('Old project must not display messages in the new project'); } };
+    service.logger = { error() {} }; service.init(); await tick();
+    const config = { type:'ynx-go', _source:'YNX Go', _scope:'file:///original', stage:'build', target:'.', runId:'11111111-2222-4333-8444-555555555555', __ynxGoExecution:'22222222-3333-4444-8555-666666666666' };
+    client.onTaskCreated({ taskId:71, ctx:'file:///original', config });
+    const original = service.runningTasks.get(71); assert.ok(original);
+    service.workspaceService.workspace.resource = { toString: () => 'file:///new' };
+    client.onTaskExit({ taskId:71, ctx:'file:///original', config:{...config,__ynxGoExecution:'33333333-4444-4555-8666-777777777777'}, code:0 });
+    assert.equal(await Promise.race([original.exitCode.promise, tick().then(() => 'unresolved')]), 'unresolved');
+    client.onTaskExit({ taskId:71, ctx:'file:///original', config, code:7 });
+    assert.equal(await Promise.race([original.exitCode.promise, tick().then(() => 'unresolved')]), 7);
+    const nextConfig = {...config, _scope:'file:///new', __ynxGoExecution:'44444444-5555-4666-8777-888888888888'};
+    client.onTaskCreated({ taskId:71, ctx:'file:///new', config:nextConfig }); const next = service.runningTasks.get(71); assert.notEqual(next, original);
+    client.onTaskExit({ taskId:71, ctx:'file:///original', config, code:0 });
+    assert.equal(await Promise.race([next.exitCode.promise, tick().then(() => 'unresolved')]), 'unresolved');
+  });
+}
 const test = (name, body) => nodeTest(name, { timeout: 4000 }, body);
 function deferred() {
   let resolve, reject;
