@@ -576,7 +576,7 @@ function adaptTestDebugging(debug) {
     } catch (error) { fail(error); throw error; }
   };
 }
-exports.adaptTestController = (controller, Source) => {
+exports.adaptTestController = (controller, Source, reportBeforeRunFailure = () => {}) => {
   if (controllers.has(controller)) return controller;
   controllers.add(controller);
   const requests = new Map();
@@ -618,6 +618,7 @@ exports.adaptTestController = (controller, Source) => {
     };
     runLifecycles.set(run, { fail(error) { if (entry) entry.finish(error); else { finish(error); run.cancel(); } }, cancel() { if (entry) entry.finish(); else { finish(); run.cancel(); } } });
     if (entry) {
+      entry.hadRun = true;
       entry.runs.add(run);
       run.onDidEnd(() => {
         entry.runs.delete(run);
@@ -673,7 +674,11 @@ exports.adaptTestController = (controller, Source) => {
           if (!entry.runs.size) entry.release();
         };
         if (result?.then) result.then(settled, error => {
-          console.error(error); entry.finish(error); settled();
+          console.error(error);
+          if (!entry.finished && !entry.hadRun) {
+            try { Promise.resolve(reportBeforeRunFailure(error)).catch(() => {}); } catch {}
+          }
+          entry.finish(error); settled();
         });
         else settled();
         return result;
@@ -745,7 +750,10 @@ exports.adaptApi = api => {
     testApis.add(api.tests);
     const create = api.tests.createTestController;
     api.tests.createTestController = function (...args) {
-      return exports.adaptTestController(create.apply(this, args), CompatibleSource);
+      return exports.adaptTestController(create.apply(this, args), CompatibleSource, error => {
+        const detail = error?.message || String(error);
+        return api.window?.showErrorMessage?.(`Test provider failed before reporting a run: ${detail}. Check the original test state before retrying.`);
+      });
     };
   }
   return api;

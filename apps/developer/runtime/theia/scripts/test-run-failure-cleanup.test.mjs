@@ -24,7 +24,7 @@ function fixture() {
   };
   const api = adaptApi({ CancellationTokenSource, debug, tests: {
     createTestController: () => new TestControllerImpl(() => {}, proxy, 'actual-tests', 'Tests'),
-  } });
+  }, window: { showErrorMessage(message) { notifications.push({ name: 'windowError', message }); return Promise.resolve(); } } });
   const controller = api.tests.createTestController();
   const items = ['pending', 'passed', 'failed', 'skipped', 'queued'].map(id => {
     const item = controller.createTestItem(id, id); controller.items.add(item); return item;
@@ -52,6 +52,23 @@ test('rejected actual profile ends live run and preserves completed results', as
   assert.deepEqual(f.states().map(s => s.state), [6, 3, 4, 5, 6]);
   assert.equal(f.states()[0].messages[0].message.value, 'adapter crashed');
   assert.equal(f.notifications.filter(n => n.name === '$notifyTestRunEnded').length, 1);
+  assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 0);
+  f.controller.dispose();
+});
+test('a provider failing before creating a run informs the user without inventing a result', async () => {
+  const f = fixture(); let calls = 0;
+  f.run(async () => { calls++; throw Error('provider startup failed'); }); await tick();
+  assert.equal(calls, 1); assert.equal(f.controller.activeRuns.size, 0);
+  assert.equal(f.notifications.filter(n => n.name === '$notifyTestRunCreated').length, 0);
+  const errors = f.notifications.filter(n => n.name === 'windowError');
+  assert.equal(errors.length, 1); assert.match(errors[0].message, /provider startup failed/); assert.match(errors[0].message, /check.*original/i);
+  f.controller.dispose();
+});
+test('a cancelled provider does not report its later failure as a new launch error', async () => {
+  const f = fixture(); let reject;
+  f.run(() => new Promise((_, fail) => { reject = fail; })); f.controller.cancelRun();
+  reject(Error('late failure after cancellation')); await tick();
+  assert.equal(f.notifications.filter(n => n.name === 'windowError').length, 0); assert.equal(f.controller.activeRuns.size, 0);
   f.controller.dispose();
 });
 test('synchronous handler throw cleans a native run and rethrows the original error', () => {
