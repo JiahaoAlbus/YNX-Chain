@@ -33,7 +33,7 @@ export interface PQHeldOperation {
  close():Promise<PQPublicOutcome>;
 }
 type Mode='transaction'|'registered-restore'|'original-query';
-type NativeAPI={prepare(reference:string,mode:Mode):Promise<PQHeldOperation>;assertRuntimeCurrent?:()=>void;requestAppRetire?:()=>void};
+type NativeAPI={prepareSelectedOriginalQuery?:()=>Promise<PQHeldOperation>;prepare(reference:string,mode:Mode):Promise<PQHeldOperation>;assertRuntimeCurrent?:()=>void;requestAppRetire?:()=>void};
 type NativeInstaller={install():boolean;readPublicStatus?():unknown};
 let installed:NativeAPI|null=null;
 export type PQPublicRuntime='not-installed'|'initializing'|'ready'|'retaining';
@@ -110,4 +110,13 @@ export function preparePQOperation(input:Readonly<{reference:string;mode:Mode}>)
  if(!input||Object.keys(input).sort().join()!=='mode,reference'||typeof input.reference!=='string'||
     !/^[\x21-\x7e]{1,128}$/.test(input.reference)||!['transaction','registered-restore','original-query'].includes(input.mode))throw Error('PQ_MOBILE_SELECTION_INVALID');
  return native().prepare(input.reference,input.mode);
+}
+
+/** User selection stays with the original Android account picker. No JS
+ * reference, account, operation ID or transaction capability is supplied. */
+export function selectOriginalQuery():Promise<PQHeldOperation>{
+ if(arguments.length)throw Error('PQ_ARGUMENTS_INVALID');
+ const api=native();
+ if(typeof api.prepareSelectedOriginalQuery!=='function')throw Error('PQ_ORIGINAL_PICKER_UNAVAILABLE');
+ return api.prepareSelectedOriginalQuery();
 }

@@ -15,12 +15,12 @@ const compiled=ts.transpileModule(dashboard+"\nreturn Dashboard;",{
 
 // Render the production JSX and exercise only tab/modal choices. No effects,
 // authorization, keys, storage, host, network or signing capabilities are supplied.
-function renderDashboard(offlineQA:boolean,observerQA=false){
+function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false){
   const states:unknown[]=[],nodes:Array<{type:string;props:Record<string,any>}>=[];
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    ...components,offlineQA,observerQA,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    Platform:{OS:"android"},NativeModules:{},...components,offlineQA,observerQA,custodyPreview,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
     React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
     useState:(value:unknown)=>{
@@ -107,4 +107,13 @@ test("ADB observer is a separate launch-only application without Internet, signi
   assert.match(manifest,/android.permission.INTERNET" tools:node="remove"/);
   assert.match(manifest,/intent-filter tools:node="removeAll"/);
   assert.doesNotMatch(manifest,/android.intent.action.VIEW/);
+});
+
+test('custody preview has a separate original picker in Records and no legacy payment or external network controls',()=>{
+  const page=renderDashboard(true,false,true);
+  assert.equal(page.has("OriginalLookup"),false);
+  page.press("wallet-tab-records");
+  assert.equal(page.has("OriginalLookup"),true);
+  assert.equal(page.nodes.find(n=>n.type==="OriginalLookup")?.props.account,"local-public-account");
+  for(const type of ["SendModal","WalletConnectButton","EvmCompatibilityModal","WalletCenter","WalletScanner"])assert.equal(page.has(type),false);
 });

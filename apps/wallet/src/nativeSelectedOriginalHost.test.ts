@@ -131,3 +131,51 @@ test('undefined App retire failure remains unconfirmed and explicit child recove
   assert.equal((await f.host.retryPQNativeHostShutdownCleanup()).cleanupConfirmed,false);
   assert.equal(retires,1);
 });
+
+const user='0x'+'12'.repeat(20);
+const selected={...outcome(),operationSucceeded:true,firstCause:null,cleanupCause:null,cancelled:false,
+  signEntered:true,restoreEntered:false,submitEntered:false,queryEntered:true,
+  account:user,networkId:'0x'+'23'.repeat(32),requestDigest:'0x'+'34'.repeat(32),transactionHash:null};
+function localRead(before:object,after:object,wait?:Promise<void>){
+  const child=operation({copyOriginalPublicOutcome:()=>before,queryOriginal:()=>after,close:()=>({...selected,closed:true})});
+  const f=fixture({async prepareSelectedOriginalQuery(...args:unknown[]){
+    assert.equal(args.length,0);await wait;return child.value;
+  }});
+  f.host.initializePQNativeHost();
+  return {host:f.host,actions:child.calls};
+}
+test('Android picker reads the original retained member or submission ACK without sending or inferring finality',async()=>{
+  for(const submitEntered of [false,true]){
+    const original={...selected,submitEntered,state:submitEntered?'submission-unknown':'signing-unknown',memberRetained:false,queryEntered:false};
+    const {host,actions}=localRead(original,submitEntered?{...original,queryEntered:true,queryObserved:true}:selected);
+    const result=await host.querySelectedOriginal(user,()=>{});
+    assert.equal(result.consensusFinality,false);assert.equal(result.canRetry,false);
+    assert.equal(result.localResponse,submitEntered);assert.equal(result.retainedSignature,!submitEntered);
+    assert.equal(result.transactionHash,null);assert.equal(result.requestDigest,selected.requestDigest);
+    assert.deepEqual(actions,['copyOriginalPublicOutcome','queryOriginal','copyOriginalPublicOutcome','cancel','retire','join','close']);
+    assert.equal(host.readPQNativeHostStatus().retainedChildren,0);
+  }
+});
+test('selection failure, wrong account and changed original all fail closed and drain their own child',async()=>{
+  for(const change of [{account:'0x'+'56'.repeat(20)},{firstCause:{code:1}},{networkId:null}]){
+    const f=localRead({...selected,...change},selected);
+    await assert.rejects(f.host.querySelectedOriginal(user,()=>{}));
+    assert.ok(!f.actions.includes('queryOriginal'));assert.ok(f.actions.includes('close'));
+  }
+  for(const change of [{networkId:'0x'+'67'.repeat(32)},{requestDigest:'0x'+'89'.repeat(32)},{memberRetained:false},{consensusFinality:true}]){
+    const f=localRead(selected,{...selected,...change});
+    await assert.rejects(f.host.querySelectedOriginal(user,()=>{}));assert.ok(f.actions.includes('close'));
+  }
+});
+test('single physical picker, lock or shutdown before return still drains late original without reading it',async()=>{
+  for(const shutdown of [true,false]){
+    let release!:()=>void,locked=false;
+    const f=localRead(selected,selected,new Promise<void>(ok=>{release=ok}));
+    const result=f.host.querySelectedOriginal(user,()=>{if(locked)throw Error('locked')});
+    await Promise.resolve();assert.throws(()=>f.host.querySelectedOriginal(user,()=>{}));
+    const end=shutdown?f.host.retirePQNativeHostForAppShutdown():null;
+    locked=!shutdown;release();await assert.rejects(result);await end;
+    assert.equal(f.actions.includes('queryOriginal'),false);assert.equal(f.actions.filter(x=>x==='close').length,1);
+    assert.equal(f.host.readPQNativeHostStatus().retainedChildren,0);
+  }
+});

@@ -1,6 +1,6 @@
 import {
   initializePQNativeRuntime, assertPQNativeRuntimeCurrent, requestPQNativeAppRetire,
-  readPQPublicStatus, type PQHeldOperation, type PQPublicOutcome,
+  readPQPublicStatus, selectOriginalQuery, type PQHeldOperation, type PQPublicOutcome,
 } from '../../modules/ynx-pq-custody';
 
 // Own only this application's runtime and SAME already-issued Native children.
@@ -56,7 +56,7 @@ export function retainIssuedPQOperation(operation:PQHeldOperation):void{
   assertPQNativeHostCurrent();
   if(children.has(operation))return;
   // Closed historical rows preserve metadata but no longer occupy debt slots.
-  if([...children.values()].filter(row=>!row.closed).length>=64)throw Error('PQ_MAIN_RETAINED_CAPACITY');
+  if([...children.values()].filter(row=>!row.closed).length+(selectionPending?1:0)>=64)throw Error('PQ_MAIN_RETAINED_CAPACITY');
   children.set(operation,{closed:false,failureCount:0});
 }
 
@@ -102,6 +102,7 @@ export function retirePQNativeHostForAppShutdown(){
   // Install the single-flight before executing any child callback, including
   // synchronous throws. Every sibling gets its own complete drain attempt.
   shutdownFlight=Promise.resolve().then(async()=>{
+    if(selectionFlight)await selectionFlight.catch(()=>{});
     await Promise.all([...children].map(([operation,row])=>drain(operation,row)));
     requestAppRetireAfterChildren();
     return readPQNativeHostStatus();
@@ -128,4 +129,69 @@ export function retryPQNativeHostShutdownCleanup(){
     return readPQNativeHostStatus();
   }).finally(()=>{cleanupFlight=null;});
   return cleanupFlight;
+}
+
+
+export type OriginalObservation=Readonly<{
+  networkId:string; requestDigest:string; transactionHash:string|null;
+  retainedSignature:boolean; submissionEntered:boolean; localResponse:boolean;
+  consensusFinality:false; canRetry:false;
+}>;
+let selectionPending=false;
+let selectionFlight:Promise<OriginalObservation>|null=null;
+const digest=(value:unknown):value is string=>typeof value==='string'&&/^0x[0-9a-f]{64}$/.test(value)&&!/^0x0+$/.test(value);
+function inspectOriginal(out:PQPublicOutcome,account:string){
+  if(out.version!==1||out.firstCause!==null||out.cleanupCause!==null||out.operationSucceeded!==true||
+    out.closed!==false||out.cancelled!==false||out.signEntered!==true||out.restoreEntered!==false||
+    out.account!==account||!digest(out.networkId)||!digest(out.requestDigest)||
+    (out.transactionHash!==null&&!digest(out.transactionHash))||out.canRetry!==false||
+    out.consensusFinality!==false||out.clearsOriginal!==false||
+    (out.submitEntered===true?out.state!=='submission-unknown':
+      out.submitEntered!==false||!['signing-unknown','signed-unsubmitted'].includes(out.state)))
+    throw Error('PQ_ORIGINAL_UNCONFIRMED');
+  return {networkId:out.networkId,requestDigest:out.requestDigest,transactionHash:out.transactionHash};
+}
+
+// The native picker validates the original network and device registration.
+// Never merge this local evidence into a selected network's balance or finality.
+// A retained submission receipt may be checkpointed locally by Native.
+export function querySelectedOriginal(account:string,assertCurrent:()=>void):Promise<OriginalObservation>{
+  const check=()=>{assertCurrent();assertPQNativeHostCurrent()};
+  check();
+  if(!/^0x[0-9a-f]{40}$/.test(account)||selectionFlight||readPQNativeHostStatus().retainedChildren>=64)
+    throw Error('PQ_ORIGINAL_SELECTION_UNAVAILABLE');
+  selectionPending=true;
+  const run=async():Promise<OriginalObservation>=>{
+    check();
+    const op=await selectOriginalQuery();
+    // Even failed preparation returns a real child. Adopt it before observing
+    // a lock, shutdown or account change. Shutdown joins this flight first.
+    selectionPending=false;
+    if(children.has(op))throw Error('PQ_ORIGINAL_ALREADY_HELD');
+    const row:Child={closed:false,failureCount:0};
+    children.set(op,row);
+    let result:OriginalObservation;
+    try{
+      check();
+      const first=await op.copyOriginalPublicOutcome();check();
+      const prior=inspectOriginal(first,account);
+      const out=await queryRetainedPQOriginal(op);check();
+      const current=inspectOriginal(out,account);
+      if(out.queryEntered!==true||current.networkId!==prior.networkId||current.requestDigest!==prior.requestDigest||
+        (prior.transactionHash!==null&&current.transactionHash!==prior.transactionHash)||
+        first.submitEntered!==out.submitEntered)throw Error('PQ_ORIGINAL_CHANGED');
+      const retained=out.storageConfirmed===true&&out.memberRetained===true;
+      if(!out.submitEntered&&(!retained||out.state!=='signed-unsubmitted'))throw Error('PQ_ORIGINAL_UNCONFIRMED');
+      result=Object.freeze({...current,retainedSignature:retained,submissionEntered:out.submitEntered,
+        localResponse:out.submitEntered&&out.queryObserved===true,consensusFinality:false,canRetry:false});
+    }finally{
+      await drain(op,row);
+      if(row.closed&&!row.failureCount)children.delete(op);
+    }
+    check();
+    if(!row.closed||row.failureCount||row.lastOutcome?.cleanupCause!==null)throw Error('PQ_ORIGINAL_CLOSE_UNCONFIRMED');
+    return result;
+  };
+  selectionFlight=Promise.resolve().then(run).finally(()=>{selectionFlight=null;selectionPending=false});
+  return selectionFlight;
 }

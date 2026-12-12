@@ -1,4 +1,4 @@
-import {applicationId as walletApplicationId} from "expo-application";
+import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -12,7 +12,7 @@ import {LocalCodeSelection,reviewLocalDraft,type LocalCode} from "./src/state/lo
 import {LabObservations} from "./src/chain/isolatedAccount";
 import {labCopy} from "./src/i18n/ledgerLabCopy";
 import {draftCopy} from "./src/i18n/localDraftCopy";
-import {readPQNativeHostStatus} from "./native/selected-original-host/runtime";
+import {readPQNativeHostStatus,querySelectedOriginal,type OriginalObservation} from "./native/selected-original-host/runtime";
 import {exportReceivePNG} from "./src/state/receivePNG";
 import {receivePNGCopy} from "./src/i18n/receivePNGCopy";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -130,7 +130,11 @@ function WalletRoot({payIntegration}:{payIntegration:WalletSignedPayIntegration|
 
 const accountSavedNotice=Symbol("account-saved");
 const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
-const offlineQA=observerQA||walletApplicationId==="com.ynxweb4.wallet.offline";
+// Custody commissioning must never fall back to the legacy sending or
+// approval routes. The actual enrollment and local original picker stay live.
+const custodyPreview=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
+  (nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
+const offlineQA=observerQA||custodyPreview||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
   const [highContrast,setHighContrast]=useState(false);
@@ -360,7 +364,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
-    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
+    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -470,6 +474,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       </>:null}
 
       {section==="records"?<>
+        {custodyPreview?<OriginalLookup key={selected.account} locale={locale} account={selected.account}/>:null}
         {offlineQA?<Text style={styles.sheetText}>{walletDashboardCopy(locale,"localOnly")}</Text>:<>
           <SecondaryButton label={translate(locale,"activity")} onPress={()=>setCenter(true)}/>
           <SecondaryButton label={walletCopy(locale,"Review stored transfer")} onPress={()=>setSend(true)}/>
@@ -734,6 +739,40 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
     </View>
     <SecondaryButton label={labCopy(locale,state==="loading"?"loading":state==="idle"?"refresh":"retry")} disabled={state==="loading"} onPress={()=>void refresh()}/>
   </>;
+}
+
+function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,account);
+  const [state,setState]=useState<"idle"|"reading"|"unknown"|OriginalObservation>("idle");
+  const pending=useRef(false);
+  const c=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
+  useEffect(()=>operations.subscribe(()=>{setState("idle")}),[operations]);
+  const lookup=async()=>{
+    if(pending.current||AppState.currentState!=="active"||!operations.isUnlocked())return;
+    let lease:WalletOperationLease;
+    try{lease=scope.begin({account})}catch{return}
+    pending.current=true;setState("reading");
+    try{
+      const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),lease.assert);
+      if(lease.isCurrent())setState(result);
+    }catch{if(lease.isCurrent())setState("unknown")}
+    finally{pending.current=false;if(lease.ownsScope()&&!lease.isCurrent())setState("unknown");lease.finish()}
+  };
+  return <View style={styles.auditRow}>
+    <Text style={styles.infoTitle}>{c("Original transfer","原交易查询")}</Text>
+    <Text style={styles.infoBody}>{c("Select a registered transfer on this device. A local receipt can be saved. This does not send funds or verify settlement.","从设备中选择已登记的交易。查询可以保存本地回执，不发送资金，也不代表链上确认。")}</Text>
+    <SecondaryButton disabled={state==="reading"} label={state==="reading"?c("Reading…","读取中…"):c("Check original transfer","查询原交易")} onPress={()=>void lookup()}/>
+    {state==="unknown"?<Text accessibilityRole="alert" style={styles.error}>{c("Result unknown. Check the original device and enrollment. Do not pay again.","结果未知，请核对原设备与登记状态。请勿再次付款。")}</Text>:null}
+    {typeof state==="object"?<>
+      <Text accessibilityRole="alert" style={styles.sheetText}>{state.submissionEntered?
+        c("Submission started. Settlement unknown. Do not pay again.","已尝试提交，链上结果未知，请勿再次付款。"):
+        c("Signature recovered. No submission recorded on this device. Do not sign again.","已找回原签名。本机未记录提交，请勿重复签名。")}</Text>
+      <ReviewRow label={c("Original network","原网络标识")} value={state.networkId}/>
+      <ReviewRow label={c("Request digest","原请求摘要")} value={state.requestDigest}/>
+      {state.transactionHash?<ReviewRow label={c("Transaction hash","交易哈希")} value={state.transactionHash}/>:null}
+      {state.localResponse?<Text style={styles.footnote}>{c("Local response found. Check the chain for confirmation.","已找到本地回执，仍须核对链上确认。")}</Text>:null}
+    </>:null}
+  </View>
 }
 
 function NativeCustodyStatus({locale}:{locale:WalletLocale}){
