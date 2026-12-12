@@ -237,6 +237,31 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("secure"
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
 }
 
+// AGP does not copy a shared library imported via a static library's
+// INTERFACE into the final APK. Stage just this file in the two full
+// custody variants. The post-package check verifies the bytes again.
+def splitCore = findProperty("ynxAuthMobileCoreRuntime")
+if (splitCore) {
+    def original = file(splitCore)
+    def output = layout.buildDirectory.dir("generated/custodyCore/jniLibs")
+    def stage = tasks.register("stageCustodyCore", Sync) {
+        from(original)
+        into(output.map { it.dir("arm64-v8a") })
+        doFirst {
+            if (!original.isFile() || original.canonicalFile != original.absoluteFile ||
+                    original.name != "libynx_artifact_release.so" ||
+                    java.security.MessageDigest.getInstance("SHA-256").digest(original.bytes).encodeHex().toString()
+                        != "d9c1910bd22dde95bae01dc6e876f8831350027fc0027a050c0c0ed49ac08034") {
+                throw new GradleException("Expected the pinned arm64 Core runtime")
+            }
+        }
+    }
+    ["debug","release"].each { name ->
+        android.sourceSets.getByName(name).jniLibs.srcDir(output)
+        tasks.matching { it.name == "pre${name.capitalize()}Build" }.configureEach { dependsOn stage }
+    }
+}
+
 // Never strip or substitute the pinned arm64 c-shared Core. Keep the
 // qualified combined archive path independent of the split runtime check.
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
