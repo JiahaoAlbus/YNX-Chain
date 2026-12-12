@@ -56,6 +56,7 @@ def verify(directory, approved_digest, payload):
         raise refused("The packaged launch daemon plist is group- or world-writable")
     issuer = payload / EXECUTABLE.relative_to("/")
     args = argparse.Namespace(issuer_executable=issuer, issuer_sha256=binding["issuerSHA256"], team_id=team,
+                              build_number=receipt["buildNumber"],
                               public_key_sha256=binding["approvalPublicKeySHA256"],
                               review_public_key_sha256=receipt["issuerReviewPublicKeySHA256"])
     with tempfile.TemporaryDirectory(prefix="ynx-check-issuer-delivery-") as tmp:

@@ -165,12 +165,28 @@ def source_snapshot(source, pins, resources, generated, output, reader, *, tor_s
         selected_pins[name] = digest(replacement)
     for name, raw in (resources or {}).items():
         write_new(output / 'resources' / name, raw, 0o500 if name == 'nym-socks5-client' else 0o400)
+    # The signed successor's reviewed patch must travel with the selected source
+    # as well as the runtime supply. The build cannot infer its effects from V2.
+    if resources is not None and 'successor.patch' in resources:
+        relative = 'apps/browser/privacy-routing/nym/successor.patch'
+        patch = resources['successor.patch']
+        manifest = intake_module().unique_json(resources['manifest.json'])
+        require(digest(patch) == manifest.get('successorPatchSHA256'),
+                'selected-successor-patch-mismatch')
+        destination = selected / relative
+        if relative in pins:
+            destination.unlink()  # This fresh selected copy only; original input is retained.
+        write_new(destination, patch, 0o400)
+        selected_pins[relative] = digest(patch)
     for name, pin in pins.items():
         checked(reader, source / name, pin)
         checked(reader, selected / name, selected_pins[name])
     selected_generator = load(selected / GENERATOR_PATH, 'nym_selected_build_generator',
                               checked(reader, selected / GENERATOR_PATH, selected_pins[GENERATOR_PATH]))
     selected_generator.check_source_set()
+    require(callable(getattr(selected_generator, 'check_runtime_compatibility', None)),
+            'frozen-runtime-compatibility-check-required')
+    selected_generator.check_runtime_compatibility()
     # The actual production supply reader imports its generator by module name.
     scripts = selected / 'apps/browser/scripts'
     previous = sys.modules.get('nym_build_pins')

@@ -37,6 +37,8 @@ def public(path, expected):
 
 def build(args):
     team = args.team_id
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", args.build_number):
+        raise ValueError("Expected the Browser's positive decimal CFBundleVersion")
     pins = (args.decision_public_key, args.decision_sha256, args.review_public_key, args.review_sha256)
     if args.disabled:
         if team or any(p is not None for p in pins):
@@ -54,7 +56,7 @@ def build(args):
     snapshot = {k: (SOURCE / k).read_bytes() for k in INPUTS}
     out.mkdir(mode=0o700)
     info = {"CFBundleIdentifier": IDENTIFIER, "CFBundleExecutable": IDENTIFIER,
-            "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0", "LSMinimumSystemVersion": "15.0"}
+            "CFBundleVersion": args.build_number, "CFBundleShortVersionString": "1.0", "LSMinimumSystemVersion": "15.0"}
     extra = []
     if not args.disabled:
         info.update(YNXReviewedTeamIdentifier=team, YNXDecisionPublicKeySHA256=args.decision_sha256,
@@ -97,6 +99,7 @@ def build(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--build-number", default="1", help="Same build number as the Browser and filter")
     arm = parser.add_mutually_exclusive_group(required=True)
     arm.add_argument("--disabled", action="store_true")
     arm.add_argument("--team-id")

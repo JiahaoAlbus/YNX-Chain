@@ -23,6 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--team-id", default="NOT_CONFIGURED")
+    parser.add_argument("--build-number", default="1", help="Use the Browser's reviewed decimal CFBundleVersion")
     parser.add_argument("--test-cohort", type=Path, help="Build/run only own-process identity tests plus reducer replay of this preserved C receipt; never activate NE")
     parser.add_argument("--test-lease", action="store_true", help="Only new health-lease/client/protocol delta; no old suite or activation")
     parser.add_argument("--test-start-gate", action="store_true", help="New suspended owned-child lifecycle/ACK delta only; no NE activation or vendor network")
@@ -30,6 +31,8 @@ def main():
     parser.add_argument("--synthetic-acceptance", action="store_true", help="Compile separate QA-only real canary selector/drop instrumentation; no production admission or automatic activation")
     parser.add_argument("--synthetic-provider-self-fault", action="store_true", help="Explicit QA-only one-shot self-exit selector, requiring real synthetic canary/live/exclusive Root; never activated by this builder")
     args = parser.parse_args()
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", args.build_number):
+        parser.error("Expected a positive, canonical Browser build number (1 to 9999)")
     if args.synthetic_provider_self_fault and not args.synthetic_acceptance:
         parser.error("Provider self-fault requires the separate synthetic acceptance build")
     if not args.output.is_absolute() or args.output.exists():
@@ -41,7 +44,7 @@ def main():
     ext = app / "Contents/Library/SystemExtensions" / (PROVIDER + ".systemextension")
     for directory in [app / "Contents/MacOS", ext / "Contents/MacOS", args.output / "objects"]:
         directory.mkdir(parents=True, mode=0o700)
-    common = {"CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1", "LSMinimumSystemVersion": "15.0", "YNXReviewedTeamIdentifier": args.team_id}
+    common = {"CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": args.build_number, "CFBundleShortVersionString": "0.1", "LSMinimumSystemVersion": "15.0", "YNXReviewedTeamIdentifier": args.team_id}
     host_info = dict(common, CFBundleIdentifier=HOST, CFBundleName="YNX Route Filter Host", CFBundleExecutable="YNXFilterHost", CFBundlePackageType="APPL", LSUIElement=True, NSSystemExtensionUsageDescription="Enable the separately reviewed YNX dedicated Browser route fence. No other application's payload is inspected.")
     if not args.synthetic_acceptance and not args.synthetic_provider_self_fault:
         host_info["YNXRouteFilterSetupVersion"] = 1
@@ -65,7 +68,7 @@ def main():
         commands.append(command)
         subprocess.run(command, check=True)
     run(["xcrun", "clang", "-isysroot", sdk, "-mmacosx-version-min=14.0", "-Wno-deprecated-declarations", "-c", str(HERE / "IdentityBridge.c"), "-o", str(c_object)])
-    swift_base = ["xcrun", "swiftc", "-swift-version", "5", "-sdk", sdk, "-target", "arm64-apple-macos15.0", "-module-cache-path", str(cache), "-parse-as-library", "-framework", "Foundation", "-framework", "Security", "-framework", "NetworkExtension"]
+    swift_base = ["xcrun", "swiftc", "-j1", "-swift-version", "5", "-sdk", sdk, "-target", "arm64-apple-macos15.0", "-module-cache-path", str(cache), "-parse-as-library", "-framework", "Foundation", "-framework", "Security", "-framework", "NetworkExtension"]
     if args.synthetic_acceptance: swift_base += ["-D", "YNX_PRIVACY_ACCEPTANCE"]
     if args.synthetic_provider_self_fault: swift_base += ["-D", "YNX_SYNTHETIC_PROVIDER_SELF_FAULT"]
     swift = swift_base + ["-import-objc-header", str(HERE / "IdentityBridge.h"), "-lbsm"]
@@ -138,6 +141,7 @@ def main():
     inputs = {str(path.relative_to(HERE)): sha(path) for path in HERE.iterdir() if path.is_file()}
     receipt = {"schema": "P05_NE_FILTER_BUILD_V2", "output": str(app), "teamID": args.team_id, "sdk": sdk, "moduleCache": str(cache), "commands": commands, "inputs": inputs, "hostSHA256": sha(app / "Contents/MacOS/YNXFilterHost"), "providerSHA256": sha(ext / "Contents/MacOS/YNXPrivacyFilter"), "nativeClientFramework": str(client), "nativeClientSHA256": sha(client / "YNXRouteIsolation"), "startHelper": str(helper), "startHelperRelativePath": "Contents/Helpers/YNXBackendStartGate", "startHelperSHA256": sha(helper), "codesignInvoked": False, "automaticLinkerAdHocSignatureIsNotAuthorizedSigning": True, "installed": False, "activated": False, "networkExtensionAcceptance": "NOT_RUN", "productionRouteAdmission": False, "syntheticAcceptanceCompiled": args.synthetic_acceptance}
     receipt["syntheticProviderSelfFaultCompiled"] = args.synthetic_provider_self_fault
+    receipt["buildNumber"] = args.build_number
     receipt["reviewedSigningRecipe"] = signing_recipe
     (args.output / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({"receipt": str(args.output / "build-receipt.json"), "app": str(app), "signedByAuthorizedIdentity": False, "activated": False}))

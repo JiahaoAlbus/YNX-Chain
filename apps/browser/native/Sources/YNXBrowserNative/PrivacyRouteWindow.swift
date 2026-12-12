@@ -39,6 +39,10 @@ import YNXBrowserCore
     private let statusLabel = NSTextField(labelWithString: "")
     private var protection: BrowserRouteProtection?
     private var page: RoutedBrowserPage?
+    private var tabs: [RoutedBrowserPage] = []
+    private let connectedView = NSStackView()
+    private let tabBar = NSStackView()
+    private let pageHost = NSView()
     private var closing = false
     private var startupRefused = false
     private var startupTask: Task<Void, Never>?
@@ -131,6 +135,178 @@ import YNXBrowserCore
         page?.focusAddress()
     }
 
+    /// Commands belong only to this window's current protected page. Retirement
+    /// keeps old pages alive for cleanup, never as navigation command targets.
+    private var commandPage: RoutedBrowserPage? {
+        guard !closing, reconnectTask == nil, lateRetirementTask == nil,
+              let page, let window, NSApp.keyWindow === window,
+              !page.view.isHiddenOrHasHiddenAncestor,
+              (window.contentView === page.view ||
+                (window.contentView === connectedView && pageHost.subviews.contains(where: { $0 === page.view }))),
+              tabs.isEmpty || tabs.contains(where: { $0 === page }) else { return nil }
+        return page
+    }
+    var canGoBack: Bool { commandPage?.canGoBack == true }
+    var canGoForward: Bool { commandPage?.canGoForward == true }
+    var canReloadPage: Bool { commandPage?.canReloadPage == true }
+    var canStopPage: Bool { commandPage?.canStopPage == true }
+    var canShowDownloads: Bool { commandPage?.canShowDownloads == true }
+    func goBack() { commandPage?.goBackFromMenu() }
+    func goForward() { commandPage?.goForwardFromMenu() }
+    func reloadPage() { commandPage?.reloadFromMenu() }
+    func stopPage() { commandPage?.stopFromMenu() }
+    func showDownloads() { commandPage?.showDownloadsFromMenu() }
+
+    var canNewTab: Bool { commandPage?.canCreateSiblingTab == true }
+    var canCloseTab: Bool { canNewTab && !tabs.isEmpty }
+    var canSwitchTab: Bool { canNewTab && tabs.count > 1 }
+    func newTab() {
+        guard canNewTab, let session, let protection, let window else { return }
+        do {
+            try appendConnectedTab(session: session, protection: protection, window: window)
+            page?.focusAddress() // A new tab starts empty; no URL or query is replayed.
+        } catch { protection.close(); retireCurrentPages("新标签页的保护绑定已失效。") }
+    }
+    func closeTab() {
+        guard canCloseTab, let page else { return }
+        closeTab(page)
+    }
+    private func closeTab(_ original: RoutedBrowserPage) {
+        guard canCloseTab, let index = tabs.firstIndex(where: { $0 === original }) else { return }
+        let expected = attemptID
+        // Establish custody before block/cancel can synchronously deliver a download.
+        retainRetiredPage(original)
+        original.retireForTabClose()
+        guard isCurrentAttempt(expected), tabs.contains(where: { $0 === original }) else { return }
+        tabs.removeAll { $0 === original }
+        if tabs.isEmpty {
+            page = nil
+            retireEmptyTabRoute()
+        } else if page === original {
+            selectConnectedTab(tabs[min(index, tabs.count - 1)])
+        } else { rebuildTabBar() }
+    }
+    private func retireEmptyTabRoute() {
+        attemptID = UUID(); startupTask?.cancel(); protection?.close()
+        let originalSession = session, originalStartup = startupTask, originalCleanup = cleanup
+        showBlockedView(); setStatus("正在关闭旧路线")
+        reconnectButton.isEnabled = false
+        guard lateRetirementTask == nil else { return }
+        lateRetirementTask = Task { @MainActor [self] in
+            await originalSession?.stop()
+            await originalStartup?.value
+            let backendClosed = await originalCleanup()
+            let downloadsClosed = await awaitRetiredDownloads()
+            lateRetirementTask = nil
+            guard !closing else { return }
+            setStatus("已关闭全部标签页")
+            reasonLabel.stringValue = backendClosed && downloadsClosed
+                ? "旧路线和全部下载已退出。可重新连接；不会恢复网址或重发请求。"
+                : "旧路线或下载退出尚未确认。重新连接前必须完成清理。"
+            reconnectButton.isEnabled = reconnectTask == nil
+        }
+    }
+    func nextTab() { moveTab(by: 1) }
+    func previousTab() { moveTab(by: -1) }
+    private func moveTab(by offset: Int) {
+        guard canSwitchTab, let page, let index = tabs.firstIndex(where: { $0 === page }) else { return }
+        selectConnectedTab(tabs[(index + offset + tabs.count) % tabs.count])
+    }
+    @objc private func chooseTab(_ sender: NSButton) {
+        guard canNewTab, let original = tabs.first(where: { $0.tabID.uuidString == sender.identifier?.rawValue }) else { return }
+        selectConnectedTab(original)
+    }
+    @objc private func closeTabButton(_ sender: NSButton) {
+        guard let original = tabs.first(where: { $0.tabID.uuidString == sender.identifier?.rawValue }) else { return }
+        closeTab(original)
+    }
+    @objc private func newTabButton() { newTab() }
+    private func prepareTabContainer() {
+        guard connectedView.arrangedSubviews.isEmpty else { return }
+        connectedView.orientation = .vertical; connectedView.spacing = 0
+        tabBar.orientation = .horizontal; tabBar.spacing = 6
+        tabBar.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+        let scroll = NSScrollView()
+        scroll.hasHorizontalScroller = true; scroll.drawsBackground = false
+        scroll.documentView = tabBar
+        tabBar.translatesAutoresizingMaskIntoConstraints = false
+        tabBar.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor).isActive = true
+        tabBar.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor).isActive = true
+        connectedView.addArrangedSubview(scroll); connectedView.addArrangedSubview(pageHost)
+        for item in [scroll, pageHost] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            item.widthAnchor.constraint(equalTo: connectedView.widthAnchor).isActive = true
+        }
+        scroll.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        pageHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 400).isActive = true
+    }
+    private func rebuildTabBar() {
+        let mayCreate = canNewTab
+        let mayClose = mayCreate && !tabs.isEmpty
+        for item in tabBar.arrangedSubviews { tabBar.removeArrangedSubview(item); item.removeFromSuperview() }
+        for tab in tabs {
+            let select = NSButton(title: tab.tabTitle, target: self, action: #selector(chooseTab(_:)))
+            select.identifier = NSUserInterfaceItemIdentifier(tab.tabID.uuidString)
+            select.state = tab === page ? .on : .off
+            select.setButtonType(.toggle)
+            select.setAccessibilityLabel("选择标签页 · \(tab.tabTitle)")
+            select.isEnabled = mayCreate
+            let close = NSButton(title: "×", target: self, action: #selector(closeTabButton(_:)))
+            close.identifier = select.identifier; close.setAccessibilityLabel("关闭标签页 · \(tab.tabTitle)")
+            close.isEnabled = mayClose
+            let pair = NSStackView(views: [select, close]); pair.spacing = 2
+            tabBar.addArrangedSubview(pair)
+        }
+        let add = NSButton(title: "+", target: self, action: #selector(newTabButton))
+        add.setAccessibilityLabel("新建标签页"); add.isEnabled = mayCreate
+        tabBar.addArrangedSubview(add)
+    }
+    private func selectConnectedTab(_ selected: RoutedBrowserPage) {
+        guard !closing, tabs.contains(where: { $0 === selected }) else { return }
+        page = selected
+        for old in pageHost.subviews { old.removeFromSuperview() }
+        let view = selected.view
+        view.translatesAutoresizingMaskIntoConstraints = false; pageHost.addSubview(view)
+        NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: pageHost.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor), view.topAnchor.constraint(equalTo: pageHost.topAnchor),
+            view.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor)])
+        window?.contentView = connectedView
+        window?.title = "\(mode.rawValue) · \(selected.tabTitle)"
+        rebuildTabBar()
+    }
+    private func appendConnectedTab(session: PrivacyRouteSession, protection: BrowserRouteProtection, window: NSWindow) throws {
+        try protection.authorizeNewRequest()
+        guard !closing, self.session === session, self.protection === protection else { throw PrivacyRouteError.stale }
+        let expected = attemptID
+        let next = try RoutedBrowserPage(mode: mode, window: window, session: session, protection: protection)
+        do {
+            try protection.authorizeNewRequest()
+            try session.confirmBrowserRouteBinding()
+            guard isCurrentAttempt(expected), self.session === session, self.protection === protection else { throw PrivacyRouteError.stale }
+        } catch { next.retireForTabClose(); throw error }
+        next.isSelectedTab = { [weak self, weak next] in
+            guard let self, let next, self.isCurrentAttempt(expected), self.page === next,
+                  self.tabs.contains(where: { $0 === next }), self.window?.contentView === self.connectedView else { return false }
+            return self.pageHost.subviews.contains(where: { $0 === next.view })
+        }
+        next.onTitleChanged = { [weak self, weak next] in
+            guard let self, let next, self.isCurrentAttempt(expected), self.tabs.contains(where: { $0 === next }) else { return }
+            self.rebuildTabBar()
+        }
+        next.onReconnectRequested = { [weak self] in
+            guard let self, self.isCurrentAttempt(expected) else { return }
+            self.requestReconnect()
+        }
+        tabs.append(next); selectConnectedTab(next)
+    }
+    private func retireCurrentPages(_ reason: String) {
+        let originals = tabs.isEmpty ? page.map { [$0] } ?? [] : tabs
+        for original in originals { retainRetiredPage(original) }
+        for original in originals { original.block(reason) }
+        rebuildTabBar()
+    }
+    func windowDidBecomeKey(_ notification: Notification) { rebuildTabBar() }
+
     private func showBlockedView() {
         window?.contentView = blockedView
     }
@@ -157,7 +333,7 @@ import YNXBrowserCore
             let lost: @MainActor (ProtectionLeaseFailure) -> Void = { [weak self] failure in
                 guard let self, self.isCurrentAttempt(expected) else { return }
                 self.setStatus("已阻断")
-                self.page?.block("保护连接已失效。")
+                self.retireCurrentPages("保护连接已失效。")
                 let originalSession = self.session
                 Task {
                     await originalSession?.block("Protection lease lost: \(failure.rawValue)")
@@ -293,10 +469,10 @@ import YNXBrowserCore
         // Fence the old callback epoch and all page effects before the first await.
         attemptID = UUID()
         startupTask?.cancel()
-        let originalStartup = startupTask, originalSession = session, originalPage = page
+        let originalStartup = startupTask, originalSession = session
         let originalCleanup = cleanup
-        if let originalPage { retainRetiredPage(originalPage) }
-        protection?.close(); originalPage?.block("正在关闭旧路线，随后重新检查资格。")
+        retireCurrentPages("正在关闭旧路线，随后重新检查资格。")
+        protection?.close()
         reconnectButton.isEnabled = false
         showBlockedView()
         setStatus("正在关闭旧路线")
@@ -322,7 +498,7 @@ import YNXBrowserCore
             }
             // Only a completed retirement permits a fresh protection owner, user
             // action, provider, session and WebKit binding. Never revive the old owner.
-            page = nil; session = nil; protection = nil; startupTask = nil
+            page = nil; tabs.removeAll(); session = nil; protection = nil; startupTask = nil
             cleanup = { true }; backendFailureDetail = { nil }
             // The new attempt owns the retry button while its route is connecting.
             beginAttempt()
@@ -345,8 +521,8 @@ import YNXBrowserCore
         // attempt synchronously before the old page requests cancellation.
         attemptID = UUID(); startupTask?.cancel()
         let originalSession = session, originalStartup = startupTask, originalCleanup = cleanup
-        if let page { retainRetiredPage(page) }
-        protection?.close(); page?.block("旧页面仍有下载退出待确认。")
+        retireCurrentPages("旧页面仍有下载退出待确认。")
+        protection?.close()
         guard !closing else { return } // shutdown owns the same retained set.
         reconnectButton.isEnabled = false
         showBlockedView(); setStatus("正在关闭路线")
@@ -382,17 +558,12 @@ import YNXBrowserCore
     private func showConnectedPage(session: PrivacyRouteSession) throws {
         guard !closing, let protection, let window,
               session.readiness.releaseApproved.state == .ready else { throw PrivacyRouteError.blocked }
-        let protectedPage = try RoutedBrowserPage(mode: mode, window: window, session: session, protection: protection)
-        let expected = attemptID
-        protectedPage.onReconnectRequested = { [weak self] in
-            guard let self, self.isCurrentAttempt(expected) else { return }
-            self.requestReconnect()
-        }
-        page = protectedPage; window.contentView = protectedPage.view
+        prepareTabContainer()
+        try appendConnectedTab(session: session, protection: protection, window: window)
         window.styleMask.insert(.resizable); window.minSize = NSSize(width: 760, height: 520)
         window.setContentSize(NSSize(width: 1000, height: 700))
         setStatus("已连接")
-        protectedPage.openHome()
+        page?.openHome()
     }
     private func setStatus(_ status: String) {
         let title = "\(mode.rawValue) · \(status)"
@@ -497,9 +668,9 @@ import YNXBrowserCore
     }
     func shutdown() async -> Bool {
         if let shutdownTask { return await shutdownTask.value }
-        closing = true; attemptID = UUID(); protection?.close(); startupTask?.cancel()
-        if let page { retainRetiredPage(page) }
-        page?.block("隐私窗口已关闭。")
+        closing = true; attemptID = UUID(); startupTask?.cancel()
+        retireCurrentPages("隐私窗口已关闭。")
+        protection?.close()
         let originalStartup = startupTask, originalReconnect = reconnectTask, originalLateRetirement = lateRetirementTask
         let task = Task { @MainActor [self] in
             await session?.stop()
@@ -517,11 +688,17 @@ import YNXBrowserCore
     }
     func presentCleanupBlocked() {
         closing = true; statusLabel.stringValue = "\(mode.rawValue) · 已阻断；后台退出尚未确认"
-        page?.block("后台退出尚未确认，请重试退出。")
+        retireCurrentPages("后台退出尚未确认，请重试退出。")
         window?.title = "\(mode.rawValue) · 已阻断"
         showWindow(nil); window?.makeKeyAndOrderFront(nil)
     }
-    override func close() { closing = true; protection?.close(); Task { _ = await shutdown() }; super.close() }
-    func windowWillClose(_ notification: Notification) { closing = true; protection?.close(); Task { _ = await shutdown() } }
+    override func close() {
+        closing = true; retireCurrentPages("隐私窗口已关闭。"); protection?.close()
+        Task { _ = await shutdown() }; super.close()
+    }
+    func windowWillClose(_ notification: Notification) {
+        closing = true; retireCurrentPages("隐私窗口已关闭。"); protection?.close()
+        Task { _ = await shutdown() }
+    }
     required init?(coder: NSCoder) { nil }
 }

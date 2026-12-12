@@ -6,6 +6,15 @@ import Foundation
 // construct a window, start NSApplication.run, or use the workspace doubles below.
 @MainActor private final class MenuAddressTarget: NSObject {
     @objc func focusMenuAddress(_ sender: Any?) {}
+    @objc func back() {}
+    @objc func forward() {}
+    @objc func reload() {}
+    @objc func stop() {}
+    @objc func downloads() {}
+    @objc func newTab() {}
+    @objc func closeTab() {}
+    @objc func nextTab() {}
+    @objc func previousTab() {}
 }
 @main @MainActor enum RoutedMenuProbe {
     static func descendants(_ menu: NSMenu) -> [NSMenuItem] {
@@ -46,7 +55,41 @@ import Foundation
             }
             checks[label + "/one-edit-submenu"] = editMenus.count == 1
         }
+        let commands: [(Selector, String, NSEvent.ModifierFlags)] = [
+            (#selector(MenuAddressTarget.back), "[", command),
+            (#selector(MenuAddressTarget.forward), "]", command),
+            (#selector(MenuAddressTarget.reload), "r", command),
+            (#selector(MenuAddressTarget.stop), ".", command),
+            (#selector(MenuAddressTarget.downloads), "j", [.command, .option])
+        ]
+        for title in ["Quit Tor", "Quit Nym"] {
+            let menu = RoutedBrowserMenu.make(addressTarget: target, addressAction: action, quitTitle: title,
+                navigationActions: (commands[0].0, commands[1].0, commands[2].0, commands[3].0, commands[4].0))
+            let items = descendants(menu)
+            for (selector, key, modifiers) in commands {
+                let matching = items.filter { $0.action == selector }
+                checks[title + "/navigation/" + NSStringFromSelector(selector)] = matching.count == 1 &&
+                    matching[0].target === target && matching[0].keyEquivalent == key &&
+                    matching[0].keyEquivalentModifierMask == modifiers
+            }
+            verifyEdits(menu, prefix: title + "/navigation-keeps-responder/")
+            checks[title + "/no-find-or-save-bypass"] = !items.contains { $0.action.map(NSStringFromSelector) == "performFindPanelAction:" || $0.action.map(NSStringFromSelector) == "saveDocument:" }
+        }
         verifyEdits(RoutedBrowserMenu.makeTextEditMenu(), prefix: "shared-text-edit/")
+        let tabCommands: [(Selector, String, NSEvent.ModifierFlags)] = [
+            (#selector(MenuAddressTarget.newTab), "t", .command),
+            (#selector(MenuAddressTarget.closeTab), "w", .command),
+            (#selector(MenuAddressTarget.nextTab), "]", [.command, .shift]),
+            (#selector(MenuAddressTarget.previousTab), "[", [.command, .shift])]
+        for mode in ["Tor", "Nym"] {
+            let menu = RoutedBrowserMenu.make(addressTarget: target, addressAction: action,
+                tabActions: (tabCommands[0].0, tabCommands[1].0, tabCommands[2].0, tabCommands[3].0))
+            for (selector, key, modifiers) in tabCommands {
+                let matches = descendants(menu).filter { $0.action == selector }
+                checks[mode + "/tabs/" + NSStringFromSelector(selector)] = matches.count == 1 &&
+                    matches[0].target === target && matches[0].keyEquivalent == key && matches[0].keyEquivalentModifierMask == modifiers
+            }
+        }
         let replacement = RoutedBrowserMenu.make(addressTarget: other, addressAction: action)
         let address = descendants(replacement).filter { $0.action == action }
         checks["new-menu-uses-new-address-owner"] = address.count == 1 && address[0].target === other

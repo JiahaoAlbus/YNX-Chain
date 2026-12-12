@@ -96,7 +96,7 @@ class DeliveryTests(unittest.TestCase):
     def test_matching_job_and_embedded_identity_still_require_real_signature(self):
         info = dict(CFBundleIdentifier=tool["IDENTIFIER"], YNXReviewedTeamIdentifier=TEAM,
                     YNXDecisionPublicKeySHA256=self.decision, YNXReviewPublicKeySHA256=self.reviewer)
-        data = plistlib.dumps(info) + b"\0"
+        data = plistlib.dumps(dict(info, CFBundleVersion="70")) + b"\0"
         offset = 32 + 72 + 80
         size = offset + len(data)
         header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 1, 152, 0, 0)

@@ -182,7 +182,7 @@ class StageTests(unittest.TestCase):
         # production staging action verifies the real signature before this step.
         info = dict(CFBundleIdentifier=stage["review"]["IDENTIFIER"], YNXReviewedTeamIdentifier=TEAM,
                     YNXDecisionPublicKeySHA256=DECISION, YNXReviewPublicKeySHA256=REVIEW)
-        payload = plistlib.dumps(info) + b"\0"
+        payload = plistlib.dumps(dict(info, CFBundleVersion="75")) + b"\0"
         offset = 32 + 72 + 80
         header = struct.pack("<8I", 0xfeedfacf, 0x01000007, 3, 2, 1, 152, 0, 0)
         segment = struct.pack("<2I16s4Q4I", 25, 152, b"__TEXT", 0, offset+len(payload), 0, offset+len(payload), 5, 5, 1, 0)
@@ -193,7 +193,13 @@ class StageTests(unittest.TestCase):
             executable.write_bytes(header + segment + section + payload)
             args = argparse.Namespace(issuer_executable=executable, issuer_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
                                       team_id=TEAM, public_key_sha256=DECISION, review_public_key_sha256=REVIEW)
+            args.build_number = 75
             stage["embedded_issuer"](args, root)
+            args.build_number = 74
+            other = root / "mismatch"
+            other.mkdir()
+            with self.assertRaisesRegex(refused, "approval service build"):
+                stage["embedded_issuer"](args, other)
 
 
 if __name__ == "__main__":

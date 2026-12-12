@@ -412,9 +412,12 @@ struct ReviewedBrowserRouteEntry: Equatable {
         try authorizeNewRequest()
     }
     func forgetDownload(_ download: WKDownload) { content.downloads.remove(ObjectIdentifier(download)) }
-    func observePageInvalidation(_ withdraw: @escaping @MainActor () -> Void) throws {
-        guard !content.invalidated, content.withdrawPage == nil else { throw PrivacyRouteError.stale }
-        content.withdrawPage = withdraw
+    @discardableResult
+    func observePageInvalidation(_ withdraw: @escaping @MainActor () -> Void) throws -> UUID {
+        try content.observe(withdraw)
+    }
+    func forgetPageInvalidation(_ id: UUID) {
+        content.forget(id)
     }
 
     #if YNX_PRIVACY_ACCEPTANCE
@@ -451,14 +454,27 @@ struct ReviewedBrowserRouteEntry: Equatable {
     var generation: UInt64 = 0
     private(set) var invalidated = false
     var onInvalidate: (() -> Void)?
-    var withdrawPage: (@MainActor () -> Void)?
+    private var pageObservers: [UUID: @MainActor () -> Void] = [:]
+
+    func observe(_ withdraw: @escaping @MainActor () -> Void) throws -> UUID {
+        let id = UUID()
+        guard !invalidated, pageObservers[id] == nil else { throw PrivacyRouteError.stale }
+        pageObservers[id] = withdraw
+        return id
+    }
+
+    func forget(_ id: UUID) { pageObservers.removeValue(forKey: id) }
+
     func invalidate() {
         guard !invalidated else { return }
         generation &+= 1
         invalidated = true
         downloads.removeAll()
-        let withdraw = withdrawPage; withdrawPage = nil
-        withdraw?() // The page holds the only cancel callback and its staging lease.
+        // Page teardown can synchronously close the owner or detach an observer.
+        // Every page that was live at revocation must cancel its own staged downloads.
+        let withdrawals = Array(pageObservers.values)
+        pageObservers.removeAll()
+        for withdraw in withdrawals { withdraw() }
         onInvalidate?()
         let stopped = backends; backends.removeAll()
         for backend in stopped { Task { await backend.stop() } }

@@ -89,6 +89,12 @@ import CryptoKit
     private var blocked = false
     var onReconnectRequested: (@MainActor () -> Void)?
     var onRetiredDownloadActivity: (@MainActor () -> Void)?
+    let tabID = UUID()
+    var isSelectedTab: (@MainActor () -> Bool)?
+    var onTitleChanged: (@MainActor () -> Void)?
+    private var invalidationObserver: UUID?
+    private var retiringOnlyThisTab = false
+    var tabTitle: String { String((web?.title ?? web?.url?.host ?? "新标签页").prefix(40)) }
     private var reconnectButton: NSButton?
     private let addressGETRetry = RoutedAddressGETRetry()
     private let pageLoading = RoutedPageLoadingState()
@@ -185,9 +191,9 @@ import CryptoKit
         address.isEnabled = session is PrivacyRouteSession
         engineControl.isEnabled = address.isEnabled
         updateEngineMenu()
-        let reloadControl = button("arrow.clockwise", "重新载入", #selector(reloadOrStop))
+        let reloadControl = button("arrow.clockwise", "重新载入", #selector(reloadOrStopFromToolbar))
         reloadButton = reloadControl
-        let bar = NSStackView(views: [button("chevron.left", "后退", #selector(back)), button("chevron.right", "前进", #selector(forward)), reloadControl, engineControl, address])
+        let bar = NSStackView(views: [button("chevron.left", "后退", #selector(goBackFromMenu)), button("chevron.right", "前进", #selector(goForwardFromMenu)), reloadControl, engineControl, address])
         bar.spacing = 10; bar.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         let separator = NSBox(); separator.boxType = .separator
         status.font = .systemFont(ofSize: 12); status.maximumNumberOfLines = 2
@@ -206,7 +212,7 @@ import CryptoKit
         web.navigationDelegate = self; web.uiDelegate = self
         observePageLoading(web)
         try session.confirmBrowserRouteBinding()
-        try protection.observePageInvalidation { [weak self] in self?.block("保护连接已失效。") }
+        invalidationObserver = try protection.observePageInvalidation { [weak self] in self?.block("保护连接已失效。") }
     }
     private func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
         let item = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
@@ -310,12 +316,18 @@ import CryptoKit
         parts.path = "/"; parts.query = nil
         if let home = parts.url { load(home.absoluteString, retryableAddressGET: true) }
     }
+    private var isCurrentPageContainer: Bool {
+        if let isSelectedTab { return isSelectedTab() }
+        return window?.contentView === view // Existing single-page acceptance host.
+    }
     var canFocusAddress: Bool {
         guard !blocked, let session = session as? PrivacyRouteSession,
               session.state == .connected, session.endpoint != nil,
               let window, window.isKeyWindow, NSApp.keyWindow === window,
-              window.contentView === view, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              isCurrentPageContainer, window.attachedSheet == nil, NSApp.modalWindow == nil,
               let web, web.window === window, address.window === window,
+              !view.isHiddenOrHasHiddenAncestor, !web.isHiddenOrHasHiddenAncestor,
+              !address.isHiddenOrHasHiddenAncestor,
               address.isEnabled, address.isEditable, address.isSelectable else { return false }
         return true
     }
@@ -324,6 +336,42 @@ import CryptoKit
               canFocusAddress else { return false }
         address.selectText(nil)
         return address.currentEditor() != nil
+    }
+    private var canPerformPageCommand: Bool {
+        guard canFocusAddress else { return false }
+        do { try authorizeProtection() }
+        catch { block("保护连接已失效。"); return false }
+        // Qualification may synchronously withdraw the page while being checked.
+        return canFocusAddress
+    }
+    var canGoBack: Bool { canPerformPageCommand && web?.canGoBack == true }
+    var canGoForward: Bool { canPerformPageCommand && web?.canGoForward == true }
+    var canReloadPage: Bool { canPerformPageCommand && (addressGETRetry.canRetry || web?.url != nil) }
+    var canStopPage: Bool {
+        canPerformPageCommand && !pageLoading.stoppedByUser &&
+            (web?.isLoading == true || searchNavigationPending)
+    }
+    var canShowDownloads: Bool { canPerformPageCommand && !downloadMenu.isHidden && downloadMenu.isEnabled }
+    var canCreateSiblingTab: Bool { canPerformPageCommand }
+    @objc func goBackFromMenu() { guard canGoBack else { return }; back() }
+    @objc func goForwardFromMenu() { guard canGoForward else { return }; forward() }
+    func reloadFromMenu() { guard canReloadPage else { return }; reload() }
+    func stopFromMenu() { guard canStopPage else { return }; stopLoading() }
+    func showDownloadsFromMenu() {
+        guard canShowDownloads else { return }
+        downloadMenu.performClick(nil) // Existing local transfer/cancellation menu only.
+    }
+    @objc private func reloadOrStopFromToolbar() {
+        guard canPerformPageCommand else { return }
+        reloadOrStop()
+    }
+    /// Closing one tab withdraws only its page effects; the shared route remains
+    /// authoritative for the other pages. The window retains this page's downloads.
+    func retireForTabClose() {
+        retiringOnlyThisTab = true
+        if let invalidationObserver { protection.forgetPageInvalidation(invalidationObserver) }
+        invalidationObserver = nil
+        block("此标签页已关闭。")
     }
     func block(_ reason: String) {
         guard !blocked else { return }; blocked = true
@@ -334,7 +382,8 @@ import CryptoKit
         activeNavigation = nil; downloadNavigation = nil; displayedDocument = nil
         let retiringWeb = web
         web = nil // Keep only the local cleanup reference; late callbacks cannot regain this view.
-        protection.close()
+        loadingObservation = nil
+        if !retiringOnlyThisTab { protection.close() }
         invalidateSearchObservation()
         clearPrivateAddressInput()
         // Resolve pending destinations before cancelling panels or WebKit can reenter.
@@ -371,7 +420,8 @@ import CryptoKit
             panel.orderOut(nil)
         }
         status.stringValue = "\(mode.rawValue) · 已阻断。\(reason) 不会转为直连。"
-        window?.title = "\(mode.rawValue) · 已阻断"
+        if !retiringOnlyThisTab { window?.title = "\(mode.rawValue) · 已阻断" }
+        onTitleChanged?()
     }
     private func clearPrivateAddressInput() {
         // The window's field editor is shared; only touch it while this control owns it.
@@ -454,6 +504,7 @@ import CryptoKit
         }
     }
     @objc private func go() {
+        guard canPerformPageCommand else { return }
         defer { if oneShot != nil { resetChoice() } }
         load(address.stringValue, retryableAddressGET: true)
     }
@@ -635,7 +686,8 @@ import CryptoKit
         } else {
             displayedDocument = nil
         }
-        window?.title = "\(mode.rawValue) · \(web.title ?? web.url?.host ?? "YNX Browser")"
+        if isCurrentPageContainer { window?.title = "\(mode.rawValue) · \(web.title ?? web.url?.host ?? "YNX Browser")" }
+        onTitleChanged?()
         if let code = siteResponseStatus, code >= 400 {
             status.stringValue = "网站返回 HTTP \(code)。此为网站访问结果；不会直连或更换路线。"
         } else {
@@ -939,7 +991,10 @@ import CryptoKit
             completionHandler(.performDefaultHandling, nil)
         } catch { completionHandler(.cancelAuthenticationChallenge, nil) }
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { protection.close(); block("网页进程已停止。") }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !blocked, web === webView else { return }
+        protection.close(); block("网页进程已停止。")
+    }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard !blocked, session is PrivacyRouteSession, self.web === webView, action.targetFrame == nil,
               configuration.websiteDataStore === webView.configuration.websiteDataStore else { return nil }

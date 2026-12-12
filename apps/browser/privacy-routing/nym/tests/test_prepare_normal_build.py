@@ -32,6 +32,8 @@ BUILD_OBSERVATIONS = []
 BASE_SOURCE = BROWSER.parent.parent
 TOR_FIXTURE_SUPPLY = None
 SELECTOR_SOURCE = MODULE
+ORIGINAL_OVERLAY = None
+SUCCESSOR_SOURCE = 'apps/browser/privacy-routing/nym/successor.patch'
 TOR_PATHS = {
     "apps/browser/native/Sources/YNXBrowserNative/" + name
     for name in ("BundledTorBackend.swift", "PrivacyTorPlatform.swift", "TorProtectedRouteProvider.swift")
@@ -40,22 +42,31 @@ TOR_PATHS = {
 
 class NormalBuildSelectionTests(unittest.TestCase):
     def setUp(self):
+        overlay_path = ORIGINAL_OVERLAY or NYM / 'protected-numeric/protected-numeric.patch'
+        overlay_raw = overlay_path.read_bytes()
+        overlay_pin = tool.digest(overlay_raw)
+        if overlay_pin == '69a07fa7d1e0b043d21b6d6776608060ac0248b46e07780e8f712fd90722ed85':
+            self.fail('Missing exact original backend overlay 382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3; public fixture-redacted patch is not backend supply; provide --original-overlay')
+        self.assertEqual(overlay_pin, '382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3')
         self.root = Path(tempfile.mkdtemp(prefix='case-', dir=OUT))
         self.source = self.root / 'base/source'
         self.intake = tool.intake_module()
         self.reader = self.intake.shared_reader()
         names = [*tool.SOURCE_PATHS.values(), *['apps/browser/scripts/' + name for name in (
             'nym_build_pins.py', 'privacy_backend_supply.py', 'build-macos-app.sh', 'package-macos-native.py')],
-            'apps/browser/native/AppBundle/Info.plist']
+            'apps/browser/native/AppBundle/Info.plist',
+            'apps/browser/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift',
+            'apps/browser/privacy-routing/nym/protected-numeric/protected-numeric.patch']
         self.pins = {}
         for relative in names:
-            raw = (BASE_SOURCE / relative).read_bytes()
+            raw = (overlay_raw if relative == 'apps/browser/privacy-routing/nym/protected-numeric/protected-numeric.patch'
+                   else (BASE_SOURCE / relative).read_bytes())
             tool.write_new(self.source / relative, raw)
             self.pins[relative] = tool.digest(raw)
         generator = tool.load(self.source / 'apps/browser/scripts/nym_build_pins.py', 'nym_fixture_generator')
         fixture = TEST.parent / 'fixtures/normal-build-selection'
         payload = {
-            'base-overlay.patch': (NYM / 'protected-numeric/protected-numeric.patch').read_bytes(),
+            'base-overlay.patch': overlay_raw,
             'normal-directory-progress-from-9cf032.patch': gzip.decompress(
                 (fixture / 'normal-directory-progress-from-9cf032.patch.gz').read_bytes()),
             'LICENSE.Apache-2.0.txt': (fixture / 'LICENSE.Apache-2.0.txt').read_bytes(),
@@ -182,8 +193,8 @@ sys.exit(73)
             self.skipTest('Optional public Tor notice/bridge bytes not supplied; no signature success simulated')
         sources, _ = self.tor_codec()
         output, selected = self.dual_snapshot(sources, stage_public_tor=True)
-        changed = {name for name in selected if selected[name] != self.pins[name]}
-        self.assertEqual(changed, set(tool.SOURCE_PATHS.values()) | TOR_PATHS)
+        changed = {name for name in selected if selected[name] != self.pins.get(name)}
+        self.assertEqual(changed, set(tool.SOURCE_PATHS.values()) | TOR_PATHS | {SUCCESSOR_SOURCE})
         for name in self.pins:
             expected = (sources[name] if name in sources else
                         self.generated[next(key for key, rel in tool.SOURCE_PATHS.items() if rel == name)]
@@ -261,7 +272,7 @@ sys.exit(73)
             self.skipTest('Optional public Tor notice/bridge bytes not supplied; no signature success simulated')
         sources, _ = self.tor_codec()
         output, selected = self.dual_snapshot(sources, tor_only=True, stage_public_tor=True)
-        changed = {name for name in selected if selected[name] != self.pins[name]}
+        changed = {name for name in selected if selected[name] != self.pins.get(name)}
         self.assertEqual(changed, TOR_PATHS)
         for name in tool.SOURCE_PATHS.values():
             self.assertEqual((output / 'source' / name).read_bytes(), (self.source / name).read_bytes())
@@ -303,8 +314,9 @@ sys.exit(73)
         old = json.loads(old_marker.read_text())
         self.assertNotEqual(old['runtimeSHA256'], self.expected_runtime)
         selected, pins = self.snapshot()
-        changed = {name for name in pins if self.pins[name] != pins[name]}
-        self.assertEqual(changed, set(tool.SOURCE_PATHS.values()))
+        changed = {name for name in pins if self.pins.get(name) != pins[name]}
+        self.assertEqual(changed, set(tool.SOURCE_PATHS.values()) | {SUCCESSOR_SOURCE})
+        self.assertEqual((selected / 'source' / SUCCESSOR_SOURCE).read_bytes(), self.resources['successor.patch'])
         code, marker, _ = self.build_preflight(selected / 'source', 'selected')
         self.assertEqual(code, 73)
         observed = json.loads(marker.read_text())
@@ -313,6 +325,18 @@ sys.exit(73)
         self.assertFalse((selected / 'BUILD-SELECTION.json').exists())  # DATA codec never publishes readiness.
         for name, pin in self.pins.items():
             self.assertEqual(tool.digest((self.source / name).read_bytes()), pin)
+
+    def test_original_build_refuses_incompatible_runtime_policy_before_compiler(self):
+        selected, _ = self.snapshot()
+        provider = selected / 'source/apps/browser/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift'
+        before = provider.read_text()
+        self.assertIn('let schema = "YNX_NYM_REVIEWED_NETWORK_V1"', before)
+        provider.write_text(before.replace('let schema = "YNX_NYM_REVIEWED_NETWORK_V1"',
+                                           'let schema = "YNX_NYM_REVIEWED_NETWORK_UNKNOWN"', 1))
+        code, marker, stderr = self.build_preflight(selected / 'source', 'incompatible-policy')
+        self.assertNotEqual(code, 73)
+        self.assertFalse(marker.exists())
+        self.assertIn(b'Nym runtime policy schema disagrees with reviewed vendor', stderr)
 
     def test_original_build_refuses_mixed_selected_triplet_before_compiler(self):
         selected, _ = self.snapshot()
@@ -368,6 +392,31 @@ sys.exit(73)
         with self.assertRaisesRegex(ValueError, 'incomplete-frozen-source-contract'):
             tool.prepare(manifest, tool.digest(manifest_bytes), root, tool.digest(raw), self.root / 'untouched')
         self.assertFalse((self.root / 'untouched').exists())
+
+    def test_selected_successor_requires_the_actual_received_patch(self):
+        resources = dict(self.resources)
+        resources.pop('successor.patch')
+        with self.assertRaisesRegex(ValueError, 'successor patch is required in selected source'):
+            self.snapshot('missing-successor', resources=resources)
+
+    def test_selected_successor_rejects_received_patch_drift(self):
+        resources = dict(self.resources)
+        resources['successor.patch'] += b'\n'
+        with self.assertRaisesRegex(ValueError, 'selected-successor-patch-mismatch'):
+            self.snapshot('changed-successor', resources=resources)
+
+    def test_public_static_overlay_cannot_replace_backend_resource(self):
+        resources = dict(self.resources)
+        lines = resources['resume-unconfigured.patch'].decode().splitlines(keepends=True)
+        self.assertTrue(lines[210].startswith('+        let original = '))
+        self.assertTrue(lines[211].startswith('+        let selected = '))
+        lines[210] = '+        let original = "REDACTED_NYM_FIXTURE_ID_6.REDACTED_NYM_FIXTURE_ID_1@REDACTED_NYM_FIXTURE_ID_7";\n'
+        lines[211] = '+        let selected = "REDACTED_NYM_FIXTURE_ID_5.REDACTED_NYM_FIXTURE_ID_2@REDACTED_NYM_FIXTURE_ID_3";\n'
+        resources['resume-unconfigured.patch'] = ''.join(lines).encode()
+        self.assertEqual(tool.digest(resources['resume-unconfigured.patch']),
+                         '69a07fa7d1e0b043d21b6d6776608060ac0248b46e07780e8f712fd90722ed85')
+        with self.assertRaisesRegex(ValueError, 'fixed backend byte mismatch'):
+            self.snapshot('public-not-backend', resources=resources)
 
     def test_normal_reader_refuses_resource_drift(self):
         changed = dict(self.resources)
@@ -447,14 +496,17 @@ sys.exit(73)
 
 
 def main():
-    global OUT, BASE_SOURCE, TOR_FIXTURE_SUPPLY, SELECTOR_SOURCE, tool
+    global OUT, BASE_SOURCE, TOR_FIXTURE_SUPPLY, SELECTOR_SOURCE, ORIGINAL_OVERLAY, tool
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--module-source', type=Path, help='Explicit selector before-image; keeps original module location for its pinned dependencies')
     parser.add_argument('--base-source', type=Path, help='Optional actual frozen source/ root, e.g. Build65')
     parser.add_argument('--tor-fixture-supply', type=Path, help='Optional fixed public Tor notice/bridge bytes for DATA codec full readback; never signed admission')
     parser.add_argument('--dual-only', action='store_true')
+    parser.add_argument('--original-overlay', type=Path, help='Optional exact original backend overlay for private DATA codec controls; public redacted patch is never backend supply')
     args = parser.parse_args()
+    if args.original_overlay:
+        ORIGINAL_OVERLAY = args.original_overlay.resolve(strict=True)
     if args.module_source:
         SELECTOR_SOURCE = args.module_source.resolve(strict=True)
         exec(compile(SELECTOR_SOURCE.read_bytes(), str(SELECTOR_SOURCE), 'exec'), tool.__dict__)
@@ -471,18 +523,25 @@ def main():
     suite = loader.loadTestsFromTestCase(NormalBuildSelectionTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     receipt = {'schema': 'P05_NYM_NORMAL_BUILD_SELECTION_CONTROLS_V1', 'passed': result.wasSuccessful(),
-               'testsRun': result.testsRun, 'sourceSHA256': tool.digest(source_before),
+               'testsRun': result.testsRun, 'testsExecuted': result.testsRun - len(result.skipped),
+               'backendCodecVerified': result.wasSuccessful() and result.testsRun > len(result.skipped),
+               'sourceSHA256': tool.digest(source_before),
                'sourceDrift': SELECTOR_SOURCE.read_bytes() != source_before,
                'sourcePath': str(SELECTOR_SOURCE), 'baseSource': str(BASE_SOURCE),
                'torFixtureSupply': str(TOR_FIXTURE_SUPPLY) if TOR_FIXTURE_SUPPLY else None,
+               'originalOverlay': str(ORIGINAL_OVERLAY) if ORIGINAL_OVERLAY else None,
                'skipped': [{'test': str(test), 'reason': reason} for test, reason in result.skipped], 'testSHA256': tool.digest(TEST.read_bytes()),
                'actualOriginalBuildPreflight': BUILD_OBSERVATIONS,
                'signaturePositive': 'NOT_RUN_NO_RETURNED_DEVELOPER_ID_COMPONENT',
                'signatureVerifierMocked': False, 'compilerExecuted': False, 'vendorExecuted': False,
                'positiveFixture': 'DATA_CODEC_ONLY_FALSE_SIGNATURE_FLAGS_NO_PUBLISHED_READY_SELECTION',
                'network': False, 'productionEligibility': False}
+    receipt['status'] = ('VERIFIED_DATA_CONTROLS' if receipt['backendCodecVerified']
+                         else 'NOT_RUN_ORIGINAL_BACKEND_OVERLAY_NOT_SUPPLIED')
     tool.write_new(OUT / 'RESULT.json', tool.encode(receipt))
-    print(json.dumps({'passed': receipt['passed'], 'testsRun': result.testsRun, 'receipt': str(OUT / 'RESULT.json')}))
+    print(json.dumps({'passed': receipt['passed'], 'status': receipt['status'],
+                      'testsRun': result.testsRun, 'testsExecuted': receipt['testsExecuted'],
+                      'receipt': str(OUT / 'RESULT.json')}))
     return 0 if result.wasSuccessful() and not receipt['sourceDrift'] else 1
 
 

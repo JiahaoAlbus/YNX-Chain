@@ -171,7 +171,12 @@ enum BrowserRoutedPackage {
               Bundle.main.bundleIdentifier == mode.bundleIdentifier else { NSApp.terminate(nil); return }
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = RoutedBrowserMenu.make(addressTarget: self, addressAction: #selector(focusAddress),
-                                                quitTitle: "Quit \(mode.rawValue)")
+                                                quitTitle: "Quit \(mode.rawValue)",
+                                                navigationActions: (back: #selector(goBack), forward: #selector(goForward),
+                                                    reload: #selector(reloadPage), stop: #selector(stopPage),
+                                                    downloads: #selector(showDownloads)),
+                                                tabActions: (new: #selector(newTab), close: #selector(closeTab),
+                                                    next: #selector(nextTab), previous: #selector(previousTab)))
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceLaunch {
             do {
@@ -201,10 +206,44 @@ enum BrowserRoutedPackage {
         guard !terminationPending else { return }
         controller?.focusAddress()
     }
+    @objc private func goBack() {
+        guard !terminationPending else { return }
+        controller?.goBack()
+    }
+    @objc private func goForward() {
+        guard !terminationPending else { return }
+        controller?.goForward()
+    }
+    @objc private func reloadPage() {
+        guard !terminationPending else { return }
+        controller?.reloadPage()
+    }
+    @objc private func stopPage() {
+        guard !terminationPending else { return }
+        controller?.stopPage()
+    }
+    @objc private func showDownloads() {
+        guard !terminationPending else { return }
+        controller?.showDownloads()
+    }
+    @objc private func newTab() { guard !terminationPending else { return }; controller?.newTab() }
+    @objc private func closeTab() { guard !terminationPending else { return }; controller?.closeTab() }
+    @objc private func nextTab() { guard !terminationPending else { return }; controller?.nextTab() }
+    @objc private func previousTab() { guard !terminationPending else { return }; controller?.previousTab() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(focusAddress) {
             return !terminationPending && controller?.canFocusAddress == true
+        }
+        if menuItem.action == #selector(goBack) { return !terminationPending && controller?.canGoBack == true }
+        if menuItem.action == #selector(goForward) { return !terminationPending && controller?.canGoForward == true }
+        if menuItem.action == #selector(reloadPage) { return !terminationPending && controller?.canReloadPage == true }
+        if menuItem.action == #selector(stopPage) { return !terminationPending && controller?.canStopPage == true }
+        if menuItem.action == #selector(showDownloads) { return !terminationPending && controller?.canShowDownloads == true }
+        if menuItem.action == #selector(newTab) { return !terminationPending && controller?.canNewTab == true }
+        if menuItem.action == #selector(closeTab) { return !terminationPending && controller?.canCloseTab == true }
+        if menuItem.action == #selector(nextTab) || menuItem.action == #selector(previousTab) {
+            return !terminationPending && controller?.canSwitchTab == true
         }
         return true
     }
@@ -288,13 +327,42 @@ extension RoutedBrowserApplicationDelegate: ProtectedAcceptanceWindowHosting {
     }
 
     static func make(addressTarget: AnyObject, addressAction: Selector,
-                     quitTitle: String = "Quit YNX Browser") -> NSMenu {
+                     quitTitle: String = "Quit YNX Browser",
+                     navigationActions: (back: Selector, forward: Selector, reload: Selector,
+                                         stop: Selector, downloads: Selector)? = nil,
+                     tabActions: (new: Selector, close: Selector, next: Selector, previous: Selector)? = nil) -> NSMenu {
         let menu = NSMenu()
         let application = NSMenu()
         application.addItem(withTitle: quitTitle, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let navigation = NSMenu(title: "Navigate")
         let address = navigation.addItem(withTitle: "Open Address", action: addressAction, keyEquivalent: "l")
         address.target = addressTarget
+        if let actions = navigationActions {
+            navigation.addItem(.separator())
+            for (title, action, key, modifiers) in [
+                ("Back", actions.back, "[", NSEvent.ModifierFlags.command),
+                ("Forward", actions.forward, "]", .command),
+                ("Reload Page", actions.reload, "r", .command),
+                ("Stop Loading", actions.stop, ".", .command),
+                ("Downloads", actions.downloads, "j", [.command, .option])
+            ] {
+                let item = navigation.addItem(withTitle: title, action: action, keyEquivalent: key)
+                item.target = addressTarget
+                item.keyEquivalentModifierMask = modifiers
+            }
+        }
+        if let actions = tabActions {
+            navigation.addItem(.separator())
+            for (title, action, key, modifiers) in [
+                ("New Tab", actions.new, "t", NSEvent.ModifierFlags.command),
+                ("Close Tab", actions.close, "w", .command),
+                ("Next Tab", actions.next, "]", [.command, .shift]),
+                ("Previous Tab", actions.previous, "[", [.command, .shift])
+            ] {
+                let item = navigation.addItem(withTitle: title, action: action, keyEquivalent: key)
+                item.target = addressTarget; item.keyEquivalentModifierMask = modifiers
+            }
+        }
         for submenu in [application, makeTextEditMenu(), navigation] {
             let item = NSMenuItem()
             item.submenu = submenu

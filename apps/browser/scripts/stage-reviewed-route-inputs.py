@@ -131,6 +131,8 @@ def embedded_issuer(args, work):
             raw = stream.read(length)
         info = plistlib.loads(raw if raw.startswith(b"bplist00") else raw.rstrip(b"\0"))
         verify_peer_info(info, args.team_id, args.public_key_sha256, args.review_public_key_sha256)
+        if info.get("CFBundleVersion") != str(args.build_number):
+            raise refused("Signed approval service build does not match the Browser build")
     return stamp
 
 

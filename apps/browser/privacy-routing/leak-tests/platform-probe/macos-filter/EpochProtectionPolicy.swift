@@ -19,8 +19,14 @@ struct KnownBackendDenyLedger {
     func scope(sourceApp: Data?, sourceProcess: Data?, activeBackendOwners: [Data: Data], roots: Set<Data>) -> Scope {
         // Retired responsibility is also denied if the OS omits/changes the source-process token.
         for token in [sourceProcess, sourceApp].compactMap({ $0 }) where tokens.contains(token) && activeBackendOwners[token] == nil { return .retiredOwnedDeny }
-        if let process = sourceProcess, let root = activeBackendOwners[process] { return .activeRoot(root) }
-        if let app = sourceApp, let root = activeBackendOwners[app] { return .activeRoot(root) }
+        if let process = sourceProcess, let root = activeBackendOwners[process] {
+            // An endpoint grant is never a capability for a different window,
+            // even if a stale or inconsistent owner index still names the pin.
+            guard roots.contains(root), !roots.contains(process),
+                  sourceApp == process || sourceApp == root else { return .retiredOwnedDeny }
+            return .activeRoot(root)
+        }
+        if let app = sourceApp, activeBackendOwners[app] != nil { return .retiredOwnedDeny }
         if let app = sourceApp, roots.contains(app) { return .activeRoot(app) }
         if let process = sourceProcess, roots.contains(process) { return .activeRoot(process) }
         return .unrelatedAllow
@@ -41,11 +47,14 @@ struct KnownWebKitResponsibility {
         let session: UUID
     }
     private var owners: [Data: Owner] = [:]
+    private var withdrawn: Set<Data> = []
     let capacity: Int
     init(capacity: Int = 8192) { self.capacity = capacity }
 
+    func contains(_ process: Data) -> Bool { owners[process] != nil }
+
     mutating func remember(_ process: Data, root: Data, session: UUID) -> Bool {
-        guard process.count == 32, root.count == 32, process != root else { return false }
+        guard process.count == 32, root.count == 32, process != root, !withdrawn.contains(process) else { return false }
         let owner = Owner(root: root, session: session)
         if let original = owners[process] { return original == owner }
         guard owners.count < capacity else { return false }
@@ -58,6 +67,14 @@ struct KnownWebKitResponsibility {
         // responsibility slot alone cannot release the flow to the unrelated-app path.
         if let sourceApp, owners[sourceApp] != nil { return true }
         guard let sourceProcess, let owner = owners[sourceProcess] else { return false }
-        return sourceApp != owner.root || session != owner.session
+        return withdrawn.contains(sourceProcess) || sourceApp != owner.root || session != owner.session
+    }
+
+    // Only an already authenticated child can lose this authority. Preserve
+    // the original owner/session so a late callback cannot revoke a successor.
+    // No shared resolver or unseen WebKit process is claimed on missing data.
+    mutating func withdraw(_ process: Data) -> (root: Data, session: UUID)? {
+        guard let owner = owners[process], withdrawn.insert(process).inserted else { return nil }
+        return (owner.root, owner.session)
     }
 }

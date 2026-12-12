@@ -107,10 +107,41 @@ struct FilterEndpoint: Codable, Equatable, Hashable {
     let port: UInt16
     let transport: Int32 // IPPROTO_TCP=6 / IPPROTO_UDP=17; never infer protocol from port.
     func validate(loopbackEntry: Bool = false) throws {
+        // BootstrapGraphPolicy recognizes exactly these two spellings as local
+        // edges requiring a verified listener. Reject aliases at admission; do
+        // not silently rewrite a reviewed remote destination into a local one.
+        if loopbackEntry || host == "127.0.0.1" || host == "::1" {
+            guard ["127.0.0.1", "::1"].contains(host), port >= 1024, transport == 6 else {
+                throw FilterFailure.rejected("Only exact nonprivileged loopback TCP entries are allowed")
+            }
+            return
+        }
+        guard port > 0, [6, 17].contains(transport), host.utf8.count <= 45,
+              host.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) ||
+                                     (97...102).contains($0) || $0 == 46 || $0 == 58 }) else {
+            throw FilterFailure.rejected("Only unscoped literal-IP/port/protocol endpoints are allowed")
+        }
         var v4 = in_addr(), v6 = in6_addr()
-        let literal = host.withCString { inet_pton(AF_INET, $0, &v4) == 1 || inet_pton(AF_INET6, $0, &v6) == 1 }
-        guard literal, !["0.0.0.0", "::"].contains(host), port > 0, [6, 17].contains(transport) else { throw FilterFailure.rejected("Only explicit literal-IP/port/protocol endpoints are allowed") }
-        if loopbackEntry { guard ["127.0.0.1", "::1"].contains(host), port >= 1024, transport == 6 else { throw FilterFailure.rejected("Browser may use only exact nonprivileged loopback TCP proxy entries") } }
+        if host.withCString({ inet_pton(AF_INET, $0, &v4) == 1 }) {
+            guard v4.s_addr != 0, UInt32(bigEndian: v4.s_addr) >> 24 != 127 else {
+                throw FilterFailure.rejected("Wildcard or loopback alias cannot be a remote peer")
+            }
+            return
+        }
+        guard host.withCString({ inet_pton(AF_INET6, $0, &v6) == 1 }) else {
+            throw FilterFailure.rejected("Literal IP required")
+        }
+        // IPv6 unspecified/loopback (including expanded notation) and
+        // IPv4-compatible or mapped local addresses share a zero prefix.
+        let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+        if bytes.prefix(10).allSatisfy({ $0 == 0 }) {
+            let compatible = bytes[10] == 0 && bytes[11] == 0
+            let mapped = bytes[10] == 255 && bytes[11] == 255
+            if (compatible || mapped) && (bytes[12] == 127 || bytes.suffix(4).allSatisfy({ $0 == 0 })) ||
+               (compatible && bytes[12...].elementsEqual([0, 0, 0, 1])) {
+                throw FilterFailure.rejected("Wildcard or loopback alias cannot be a remote peer")
+            }
+        }
     }
 }
 struct BackendPin: Codable {
@@ -140,6 +171,11 @@ struct ReviewedFilterRun: Codable {
         guard schema == "P05_REVIEWED_FILTER_RUN_V1", runID.range(of: "^[a-z0-9-]{1,40}$", options: .regularExpression) != nil, UUID(uuidString: epoch) != nil, expiresAt > now, expiresAt <= now + 600, !entries.isEmpty, entries.count <= 4, !backends.isEmpty, backends.count <= 8, Set(backends.map { $0.process.auditTokenHex }).count == backends.count else { throw FilterFailure.rejected("One bounded reviewed run/epoch and exact backend set required") }
         try browser.validate(); try entryOwner.validate(); for endpoint in entries { try endpoint.validate(loopbackEntry: true) }; for backend in backends { try backend.validate() }
         guard backends.contains(where: { $0.process == entryOwner }), !backends.contains(where: { $0.process.token == browser.token }) else { throw FilterFailure.rejected("Proxy listener must be an independently pinned backend process, not Browser authority") }
+        for backend in backends {
+            guard backend.responsibleAppTokens.allSatisfy({ $0 == browser.auditTokenHex || $0 == backend.process.auditTokenHex }) else {
+                throw FilterFailure.rejected("A backend may be attributed only to itself or its own routed root")
+            }
+        }
     }
     func verifyLive() throws { _ = try browser.verifyLive(); _ = try entryOwner.verifyLive(); for backend in backends { _ = try backend.process.verifyLive() } }
 }
@@ -193,7 +229,10 @@ struct ScopedRunRules {
         default: return false
         }
     }
-    func isPotentiallyOwned(sourceApp: Data?, sourceProcess: Data?) -> Bool { sourceApp == review.browser.token || sourceProcess == review.browser.token || review.backends.contains(where: { $0.process.token == sourceProcess }) }
+    func isPotentiallyOwned(sourceApp: Data?, sourceProcess: Data?) -> Bool {
+        sourceApp == review.browser.token || sourceProcess == review.browser.token ||
+            review.backends.contains(where: { $0.process.token == sourceProcess || $0.process.token == sourceApp })
+    }
     private mutating func denyMissingEntry() -> Verdict {
         guard !entryLossFenced, !entryGenerations.isEmpty else { return .ownedDrop }
         entryListenerLost()
@@ -230,7 +269,10 @@ struct ScopedRunRules {
         }
         if let backend = review.backends.first(where: { $0.process.token == sourceProcess }) {
             // OS may attribute a backend launched by Browser to Browser's responsible app token.
-            guard now < review.expiresAt, live(backend.process), let sourceApp, backend.responsibleAppTokens.contains(sourceApp.hex), let endpoint else { return .ownedDrop }
+            guard now < review.expiresAt, let sourceApp,
+                  sourceApp == review.browser.token || sourceApp == backend.process.token,
+                  backend.responsibleAppTokens.contains(sourceApp.hex), let endpoint,
+                  live(backend.process) else { return .ownedDrop }
             if backend.role == "nym-helper" {
                 // The final graph precedes proof registration and only describes a possible edge.
                 guard mode == .nym, direction == .outbound, review.entries.contains(endpoint),
@@ -257,8 +299,7 @@ struct ScopedRunRules {
             }
             return .backendExactEndpointAllow
         }
-        let directlyPinnedBrowser = sourceProcess == review.browser.token
-        guard sourceApp == review.browser.token || directlyPinnedBrowser else { return .unownedAllow }
+        guard isPotentiallyOwned(sourceApp: sourceApp, sourceProcess: sourceProcess) else { return .unownedAllow }
         guard sourceApp == review.browser.token, direction == .outbound, now < review.expiresAt, connected, live(review.browser), let sourceProcess, sourceProcess.count == 32, sourceProcess == review.browser.token || webKit(sourceProcess), let endpoint, endpoint.transport == 6, review.entries.contains(endpoint) else { return .ownedDrop }
         let current = mode == .nym ? nymEntryIsCurrent(endpoint) :
             currentPinnedEntry(endpoint, listenerGeneration: listenerGeneration)

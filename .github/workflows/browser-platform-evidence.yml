@@ -196,6 +196,8 @@ jobs:
           /usr/bin/python3 -B apps/browser/scripts/test_prepare_route_approver.py
           /usr/bin/python3 -B apps/browser/scripts/test_stage_reviewed_route_inputs.py
           /usr/bin/python3 -B apps/browser/privacy-routing/approval-service/test_verify_delivery.py
+          /usr/bin/python3 -B apps/browser/scripts/test_route_suite.py
+          /usr/bin/python3 -B apps/browser/native/Tests/BrowserRoutedLaunchTests/test-route-lifetime.py
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_receipt_atomic_write.py
           /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserChromeComponents.swift apps/browser/test/AddressFieldEditingProbe.swift -o "$RUNNER_TEMP/ynx-address-editing"
@@ -235,6 +237,7 @@ jobs:
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_successor_cli_bundle_seal.py --output "$RUNNER_TEMP/ynx-tor-cli-bundle-seal"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_successor_prepare_stages.py "$RUNNER_TEMP/ynx-tor-cli-prepare-stages"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_signed_supply_intake.py "$RUNNER_TEMP/ynx-tor-signed-supply-intake"
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_runtime_supply_compatibility.py --output "$RUNNER_TEMP/ynx-nym-runtime-contract"
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_prepare_normal_build.py --output "$RUNNER_TEMP/ynx-nym-build-selection"
           /usr/bin/python3 apps/browser/privacy-routing/tor/tests/test_snowflake_safe_phases.py --synthetic-only --output "$RUNNER_TEMP/ynx-snowflake-safe-phases"
           /usr/bin/python3 apps/browser/scripts/ci-public-egress-guard.py --output "$RUNNER_TEMP/ynx-public-egress-guard"

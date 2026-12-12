@@ -373,6 +373,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             guard data.count <= 16384 else { throw FilterFailure.rejected("Root request too large") }
             let request = try JSONDecoder().decode(RootPreparationRequest.self, from: data), root = try request.materialize(caller: caller)
             guard request.providerGeneration == nil else { throw FilterFailure.rejected("Initial preparation may not reuse an old provider generation") }
+            guard !backendDenies.contains(root.token), !webKitResponsibility.contains(root.token) else {
+                throw FilterFailure.rejected("A known backend or WebKit incarnation cannot become a routed root")
+            }
             if let old = contexts[root.token] {
                 guard closureState(old) == .closedDenyOnly else { throw FilterFailure.rejected("Prior controls and pending flow drops must retire before a new epoch") }
                 block(old, all: true)
@@ -399,7 +402,16 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             let message = try JSONDecoder().decode(RoutedEnrollment.self, from: data), review = try message.materialize(callerMode: mode, callerPID: caller.pid, callerUID: caller.uid, requirement: caller.role.requirement)
             guard let c = contexts[review.browser.token], c.root == review.browser, c.mode == mode, c.runID == review.runID, c.epoch == review.epoch, c.preparationSession != nil, c.ownerSession == nil else { throw FilterFailure.rejected("A matching prior root-only deny fence is mandatory") }
             guard canEnroll(callerEpoch: caller.controlEpoch, preparationEpoch: c.controlEpoch) else { throw FilterFailure.rejected("Root preparation retired before enrollment") }
-            for b in review.backends { guard backendOwners[b.process.token] == nil else { throw FilterFailure.rejected("Backend process already belongs to another context") } }
+            for backend in review.backends {
+                let token = backend.process.token
+                // A process must have a single role across both routes. A WebKit
+                // process cannot inherit a reviewed backend's UDP destinations,
+                // including before the first flow recorded its responsibility.
+                guard contexts[token] == nil, backendOwners[token] == nil,
+                      !webKitResponsibility.contains(token), !PublicIdentity.trustedWebKit(token) else {
+                    throw FilterFailure.rejected("Backend process conflicts with an existing route or WebKit role")
+                }
+            }
             let cache = try VerifiedPinCache(pins: [review.browser] + review.backends.map { $0.process })
             _ = try BootstrapGraphPolicy.validate(current: review, proposed: message.backendReview, connected: false, live: cache.isCurrent, listener: cache.ownsListener)
             // Quota/reuse is checked atomically before replacing current policy. Previously known
@@ -979,7 +991,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     #endif
     #endif
     private func rebuildBackendIndex() { backendOwners = [:]; for (root, c) in contexts { for b in c.rules?.review.backends ?? [] { backendOwners[b.process.token] = root } } }
-    private func endpoint(_ value: Network.NWEndpoint?, _ protocol_: Int32) -> FilterEndpoint? { guard let value, case let .hostPort(host, port) = value else { return nil }; return .init(host: String(describing: host), port: port.rawValue, transport: protocol_) }
+    private func endpoint(_ value: Network.NWEndpoint?, _ protocol_: Int32) -> FilterEndpoint? {
+        guard let value, case let .hostPort(host, port) = value else { return nil }
+        // A hostname whose text resembles an IP is not a numeric socket peer.
+        switch host {
+        case .ipv4, .ipv6: return .init(host: String(describing: host), port: port.rawValue, transport: protocol_)
+        default: return nil
+        }
+    }
     override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
         lock.lock()
         let previousCallback = callbackSocket
@@ -991,7 +1010,15 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         let sourceApp = flow.sourceAppAuditToken
         let sourceProcess = flow.sourceProcessAuditToken
         let session = sourceApp.flatMap { contexts[$0]?.webKitSession }
-        guard !webKitResponsibility.denies(sourceApp: sourceApp, sourceProcess: sourceProcess, session: session) else { return .drop() }
+        guard !webKitResponsibility.denies(sourceApp: sourceApp, sourceProcess: sourceProcess, session: session) else {
+            // A newly observed loss of responsibility invalidates the child's
+            // previously accepted TCP sockets too, not just this datagram.
+            if let process = sourceProcess, let owner = webKitResponsibility.withdraw(process),
+               let original = contexts[owner.root], original.webKitSession == owner.session {
+                drop(original, scope: .process(process))
+            }
+            return .drop()
+        }
         let scope = backendDenies.scope(sourceApp: sourceApp, sourceProcess: sourceProcess, activeBackendOwners: backendOwners, roots: Set(contexts.keys))
         let key: Data
         switch scope {
@@ -1005,7 +1032,12 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         // that ownership across later callbacks even while the route is down.
         var verifiedWebKit: Data?
         if sourceApp == c.root.token, let child = sourceProcess, child != c.root.token,
-           !backendDenies.contains(child), PublicIdentity.trustedWebKit(child) {
+           !backendDenies.contains(child) {
+            guard PublicIdentity.trustedWebKit(child) else {
+                if let owner = webKitResponsibility.withdraw(child), owner.root == key,
+                   owner.session == c.webKitSession { drop(c, scope: .process(child)) }
+                return .drop()
+            }
             guard webKitResponsibility.remember(child, root: c.root.token, session: c.webKitSession) else {
                 c.graphAuthorityValid = false
                 block(c, all: true)
@@ -1040,6 +1072,7 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         }
         let localEndpoint = endpoint(socket.localFlowEndpoint, socket.socketProtocol)
         let remoteEndpoint = endpoint(socket.remoteFlowEndpoint, socket.socketProtocol)
+        guard socket.direction == .outbound || socket.direction == .inbound else { return .drop() }
         let direction: ScopedRunRules.Direction = socket.direction == .outbound ? .outbound : .inbound
         let verdict = active.decision(sourceApp: socket.sourceAppAuditToken, sourceProcess: sourceProcess, endpoint: remoteEndpoint, localEndpoint: localEndpoint, direction: direction, live: c.cache.isCurrent, listener: c.cache.ownsListener, listenerGeneration: c.cache.listenerGeneration, proofAuthorized: { proofFlowAuthorized($0, entry: $1, in: c) }, webKit: { token in
             guard token == verifiedWebKit else { return false }
@@ -1098,7 +1131,15 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             return .drop()
         }
         guard let owner = retainedFlowOwners[socket.identifier], owner.flow === socket, let c = contexts[owner.root],
-              c.epoch == owner.epoch, c.webKitSession == owner.webKitSession,
+              c.epoch == owner.epoch, c.webKitSession == owner.webKitSession else { return rejected() }
+        if let child = owner.verifiedWebKit, socket.sourceAppAuditToken != owner.sourceApp ||
+            socket.sourceProcessAuditToken != child ||
+            webKitResponsibility.denies(sourceApp: owner.sourceApp, sourceProcess: child, session: owner.webKitSession) {
+            if let original = webKitResponsibility.withdraw(child), original.root == owner.root,
+               original.session == owner.webKitSession { drop(c, scope: .process(child)) }
+            return rejected()
+        }
+        guard socket.direction == .outbound || socket.direction == .inbound,
               socket.sourceAppAuditToken == owner.sourceApp, socket.sourceProcessAuditToken == owner.sourceProcess,
               c.graphAuthorityValid, c.ownerSession != nil, c.preparationSession != nil,
               ownerLeaseCurrent(c), var active = c.rules else { return rejected() }

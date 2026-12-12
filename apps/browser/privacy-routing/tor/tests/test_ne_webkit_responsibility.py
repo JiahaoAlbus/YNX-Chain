@@ -56,13 +56,28 @@ final class NEFilterSocketFlow: NEFilterFlow {
 }
 final class NEFilterNewFlowVerdict: Equatable {
     let allowedFlow: Bool
+    let filtersBothDirections: Bool
     var shouldReport = false
-    init(_ allowed: Bool) { allowedFlow = allowed }
+    init(_ allowed: Bool, filtersBothDirections: Bool = false) {
+        allowedFlow = allowed; self.filtersBothDirections = filtersBothDirections
+    }
     static func ==(lhs: NEFilterNewFlowVerdict, rhs: NEFilterNewFlowVerdict) -> Bool { lhs.allowedFlow == rhs.allowedFlow }
     static var allowed: NEFilterNewFlowVerdict { .init(true) }
     static var dropped: NEFilterNewFlowVerdict { .init(false) }
     static func allow()->NEFilterNewFlowVerdict { .allowed }
     static func drop()->NEFilterNewFlowVerdict { .dropped }
+    static func filterDataVerdict(withFilterInbound inbound: Bool, peekInboundBytes: Int,
+                                  filterOutbound outbound: Bool, peekOutboundBytes: Int)->NEFilterNewFlowVerdict {
+        .init(true, filtersBothDirections: inbound && outbound && peekInboundBytes == 1 && peekOutboundBytes == 1)
+    }
+}
+enum NEFilterDataVerdict { case dropped; static func drop()->Self { .dropped } }
+enum TrafficDirection { case any }
+// Controlled delivery boundary: no system queue or Network Extension is started.
+final class VerdictQueue {
+    var pending: [DispatchWorkItem] = []
+    func async(execute item: DispatchWorkItem) { pending.append(item) }
+    func drain() { let items=pending;pending.removeAll();for item in items { item.perform() } }
 }
 final class Cache {
     func isCurrent(_ pin: ProcessPin)->Bool { true }
@@ -71,6 +86,7 @@ final class Cache {
 }
 final class Context {
     let root=ProcessPin(token:Data(repeating:1,count:32))
+    let epoch=UUID().uuidString
     let webKitSession = UUID()
     let cache=Cache()
     var rules: ScopedRunRules?
@@ -86,19 +102,28 @@ final class Context {
         rules=value
     }
 }
+typealias FilterRunContext = Context
 final class ActualFlowProvider {
     let lock=NSRecursiveLock()
     var contexts: [Data:Context]=[:],backendOwners: [Data:Data]=[:]
     var backendDenies=KnownBackendDenyLedger()
     var webKitResponsibility=KnownWebKitResponsibility()
     var endpointReads=0,blocks=0
+    var updates: [UUID]=[],updatesOutsideCallback=true
+    let flowVerdictQueue=VerdictQueue()
+__RETAINED_STATE__
     init() throws { let c=try Context();contexts[c.root.token]=c }
     var current: Context { contexts.values.first! }
     func ownerLeaseCurrent(_ c: Context)->Bool { c.graphAuthorityValid && c.ownerSession != nil && c.preparationSession != nil }
     func proofFlowAuthorized(_ child: ProcessPin,entry: FilterEndpoint,in c: Context)->Bool { false }
     func endpoint(_ value: Network.NWEndpoint?,_ transport: Int32)->FilterEndpoint? { endpointReads += 1;return value?.value }
-    func block(_ c: Context,all: Bool) { blocks += 1;c.rules?.block();_ = c.retained.take(.all) }
+    func revokeRouteProofs(_ c: Context) { blocks += 1 }
+    func update(_ flow: NEFilterSocketFlow,using verdict: NEFilterDataVerdict,for direction: TrafficDirection) {
+        updatesOutsideCallback = updatesOutsideCallback && flowCallbackDepth == 0
+        updates.append(flow.identifier)
+    }
 __HANDLE__
+__REVOKE__
 }
 @main struct Probe {
     static func main() throws {
@@ -108,9 +133,15 @@ __HANDLE__
             .init(app:app,process:process,host:transport==6 ? "127.0.0.1":"203.0.113.1",port:port,transport:transport)
         }
         let provider=try ActualFlowProvider()
-        checks["actualConnectedRulesAllowOnlyOwnedProxyTCP"] = provider.handleNewFlow(socket(root,wk,6,50123)) == .allowed
+        let originalSocket=socket(root,wk,6,50123)
+        let originalVerdict=provider.handleNewFlow(originalSocket)
+        checks["actualConnectedRulesAllowOnlyOwnedProxyTCP"] = originalVerdict == .allowed
+        checks["acceptedProxyRetainsBothDataFiltersAndReport"] = originalVerdict.filtersBothDirections && originalVerdict.shouldReport
         let readBefore=provider.endpointReads
         checks["sameWKMissingResponsibilityDropsBeforeEndpointAccess"] = provider.handleNewFlow(socket(nil,wk)) == .dropped && provider.endpointReads==readBefore
+        checks["responsibilityLossWithdrawsPriorFlowBeforeUpdate"] = provider.current.retained.isEmpty && provider.updates.isEmpty && provider.flowVerdictQueue.pending.count == 1
+        provider.flowVerdictQueue.drain()
+        checks["priorFlowDropIsDeliveredOutsideCallback"] = provider.updates == [originalSocket.identifier] && provider.updatesOutsideCallback
         checks["sameWKChangedResponsibilityCannotBecomeUnrelated"] = provider.handleNewFlow(socket(ordinary,wk)) == .dropped
         checks["sameWKMissingResponsibilityDNSAlsoDropped"] = provider.handleNewFlow(socket(nil,wk,17,53)) == .dropped
         checks["sameWKMissingResponsibilityUnknownFlowAlsoDropped"] = provider.handleNewFlow(NEFilterFlow(app:nil,process:wk)) == .dropped
@@ -173,8 +204,14 @@ def main():
     text=inputs[here/'RunPolicy.swift'].decode();epoch=inputs[here/'EpochProtectionPolicy.swift'].decode()
     types='\n'.join(segment(text,s) for s in ['struct FilterEndpoint:','struct ScopedRunRules {','struct RetainedRouteFlows<'])
     types+='\n'+'\n'.join(segment(epoch,s) for s in ['struct KnownBackendDenyLedger {','enum EpochProtectionFailure:','struct KnownWebKitResponsibility {'])
-    handle=segment(inputs[provider].decode(),'override func handleNewFlow(').replace('override func handleNewFlow(','func handleNewFlow(')
-    swift=out/'ActualFlowDispatcher.swift';swift.write_text(FIXTURE.replace('__TYPES__',types).replace('__HANDLE__',handle))
+    source=inputs[provider].decode()
+    handle=segment(source,'override func handleNewFlow(').replace('override func handleNewFlow(','func handleNewFlow(')
+    retained=segment(source,'private struct RetainedFlowOwner')
+    for prefix in ('private var retainedFlowOwners:', 'private var callbackSocket:',
+                   'private var flowCallbackDepth ', 'private var deferredFlowDrops:', 'private var dropFlushScheduled '):
+        retained+='\n'+next(line for line in source.splitlines() if line.strip().startswith(prefix))
+    revoke='\n'.join(segment(source,marker) for marker in ('private func drop(', 'private func flushDeferredFlowDrops(', 'private func block('))
+    swift=out/'ActualFlowDispatcher.swift';swift.write_text(FIXTURE.replace('__TYPES__',types).replace('__HANDLE__',handle).replace('__RETAINED_STATE__',retained).replace('__REVOKE__',revoke))
     binary=out/'webkit-responsibility'
     stages={'compile':run(['/usr/bin/xcrun','swiftc','-swift-version','6','-j','1','-parse-as-library','-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(out/'module-cache'),str(swift),'-o',str(binary)],out,'compile',30)}
     if stages['compile']['originalWait']==0:stages['probe']=run([str(binary)],out,'probe',5)
