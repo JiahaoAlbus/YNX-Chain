@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.ynxweb4.wallet",
-      "versionCode": 22,
+      "versionCode": 36,
       "permissions": ["USE_BIOMETRIC", "CAMERA"],
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

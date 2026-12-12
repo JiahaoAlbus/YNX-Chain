@@ -20,18 +20,43 @@ import kotlinx.coroutines.withContext
  * persistence. Activity recreation never replays a write in a fallback callback. */
 class YnxReceivePngModule : Module() {
   private var picker: AppContextActivityResultLauncher<String, Destination>? = null
-  private val saving = AtomicBoolean(false)
+  private var openPicker: AppContextActivityResultLauncher<String, PublicReceiptSelection>? = null
+  private val occupied = AtomicBoolean(false)
   @Volatile private var foreground = false
   @Volatile private var destroyed = false
   override fun definition() = ModuleDefinition {
     Name("YnxReceivePng")
-    RegisterActivityContracts { picker = registerForActivityResult(CreatePNG()) }
+    RegisterActivityContracts {
+      picker = registerForActivityResult(CreatePNG())
+      openPicker = registerForActivityResult(OpenReceivingPNG())
+    }
     OnActivityEntersForeground { foreground = true }
     OnActivityEntersBackground { foreground = false }
     OnDestroy { destroyed = true }
+    AsyncFunction("pickReceivingCode") Coroutine { ->
+      if (destroyed || !foreground || !occupied.compareAndSet(false, true)) throw ReadFailure()
+      try {
+        val launcher = openPicker ?: throw ReadFailure()
+        val selected = withContext(Dispatchers.Main) { launcher.launch("YNXT") }
+        if (selected.cancelled) null else {
+          val context = appContext.reactContext ?: throw ReadFailure()
+          if (destroyed) throw ReadFailure()
+          val uri = selected.uri ?: throw ReadFailure()
+          val result = withContext(Dispatchers.IO) { readReceivingURI(context, uri) }
+          if (destroyed) throw ReadFailure()
+          result
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        throw ReadFailure()
+      } finally {
+        occupied.set(false)
+      }
+    }
     AsyncFunction("savePng") Coroutine { base64: String, filename: String ->
       if (destroyed || !foreground) throw ExportFailure("RECEIVE_PNG_NOT_FOREGROUND")
-      if (!saving.compareAndSet(false, true)) throw ExportFailure("RECEIVE_PNG_BUSY")
+      if (!occupied.compareAndSet(false, true)) throw ExportFailure("RECEIVE_PNG_BUSY")
       try {
         val bytes = validatePNG(base64, filename)
         val launcher = picker ?: throw ExportFailure("RECEIVE_PNG_UNAVAILABLE")
@@ -50,7 +75,7 @@ class YnxReceivePngModule : Module() {
           }
           mapOf("status" to "saved")
         }
-      } finally { saving.set(false) }
+      } finally { occupied.set(false) }
     }
   }
   private data class Destination(val cancelled: Boolean, val uri: Uri? = null)
@@ -73,5 +98,6 @@ class YnxReceivePngModule : Module() {
     if (bounds.outMimeType != "image/png" || bounds.outWidth !in 64..2048 || bounds.outHeight !in 64..2048) throw ExportFailure("INVALID_RECEIVE_PNG")
     return bytes
   }
+  private class ReadFailure : CodedException("INVALID_RECEIVING_QR", "No valid YNX receiving code was read.", null)
   private class ExportFailure(code: String) : CodedException(code, "Receiving PNG was not confirmed saved. Check the chosen file before trying again.", null)
 }

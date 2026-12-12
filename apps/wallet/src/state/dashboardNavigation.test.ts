@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import ts from "typescript";
+import {draftCopy} from "../i18n/localDraftCopy";
 import {walletDashboardCopy} from "../i18n/dashboardCopy";
 import {translate, walletCopy} from "../i18n/i18n";
 import {controlCopy} from "../control/controlCopy";
@@ -19,7 +20,7 @@ function renderDashboard(offlineQA:boolean){
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    ...components,offlineQA,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    ...components,offlineQA,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
     React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
     useState:(value:unknown)=>{

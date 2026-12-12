@@ -8,3 +8,19 @@ android {
   namespace 'com.ynxweb4.receivepng'
   defaultConfig { versionCode 1; versionName '0.1.0' }
 }
+
+// Same bundled on-device decoder already used by expo-camera; never use
+// the Play Services downloadable model for the offline variant.
+dependencies {
+  implementation 'com.google.mlkit:barcode-scanning:17.3.0'
+  implementation 'com.google.android.gms:play-services-tasks:18.2.1'
+  // Align the standalone module compile classpath with expo-camera.
+  constraints {
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.core:core-ktx:1.18.0'
+    implementation 'androidx.activity:activity:1.8.0'
+    implementation 'androidx.annotation:annotation-experimental:1.4.1'
+    implementation 'androidx.exifinterface:exifinterface:1.4.2'
+    implementation 'com.google.android.gms:play-services-basement:18.10.0'
+  }
+}
