@@ -1,0 +1,12 @@
+{
+  "packageId": "com.ynx.social.m1qa",
+  "versionCode": 14,
+  "versionName": "1.0.12-INCOMPLETE-QA-P02R25-R3",
+  "targetArtifactDigest": "4a87dc9fc7488aab754c51cd345faaa761a47b478eca1c35de079f58e79c6ba4",
+  "certificateDigest": "d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e",
+  "callbackManifestDigest": "a22e98c299527bc86504ba79a025e934b35546b413e357342ec7ec37d42109a1",
+  "assetLinksFileSha256": "f8965a46e28dc2ab144cbd4f4f919742af60492988710dc5c8e754b647bcb825",
+  "packagedManifestSha256": "42561727418396ef55577de6413f9190aa0f473de9a19ff13e4e2e12cbe68f47",
+  "androidDomainVerified": "VERIFY_SEPARATELY_ON_DEVICE",
+  "status": "PUBLIC_CANDIDATE_ONLY_NO_REGISTRATION_OR_GRANT"
+}
