@@ -1,0 +1,682 @@
+[
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/native/vendor/link/libynx_artifact_release.a",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 15553360
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/node_modules",
+    "reason": "symlink/dependency cache",
+    "bytes": 151
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/test/fixtures/pq-migration-proof-af1cbaf.json.gz",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 4084898
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/test/mobile-accountproof-host-v1/PUBLIC-open-u64.bin",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 97
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/test/mobile-accountproof-host-v1/PUBLIC-partial-code0.bin",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 97
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/testdata/ynx-batch-v01-candidate-0.1.0-candidate.2.tgz",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 17804
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/testdata/ynx-batch-v01-candidate-0.1.0-candidate.3.tgz",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 21185
+  },
+  {
+    "source": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-fixed-v4-math-20261121-owllr5in/packages/wallet-auth/testdata/ynx-chain-open-protocol-0.0.0-dev.4.tgz",
+    "reason": "generated/binary/dependency artifact or local log; retained in original directory",
+    "bytes": 52065
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/browser-install-evidence.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2131
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/pwa-arabic-dark-rtl-390.jpg",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 28172
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/pwa-browser-evidence.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1803
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/pwa-first-open-light-390.jpg",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 38045
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/pwa-rpc-fail-closed-390.jpg",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 42610
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/pwa-second-open-rtl-dark-390.jpg",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 28172
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser-install-20260813/rpc-probe.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 389
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/branded-local-install-ui-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2851
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/local-wallet-390-arabic-dark-fixed-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 39743
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/local-wallet-390-arabic-offline-fail-closed-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 44740
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/local-wallet-390-english-fail-closed-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 107839
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/local-wallet-product-visible-audit-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2627
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/official-wallet-pwa-identity-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1620
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-mobile-wallet-discovery-before-deploy-20260815.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2199
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-390-english-dark-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 42518
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-390-english-light-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 45504
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-390-offline-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 41781
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-390-second-load-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 133372
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-console-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-default-20260814.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 233893
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-dom-first-20260814.txt",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 6252
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-dom-recovered-english-20260814.txt",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 6265
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-network-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 17559
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-publication-visible-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2872
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/public-wallet-visible-audit-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3814
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/pwa-v9-public-recovery-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4127
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/pwa-v9-public-wallet-visible-20260822.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 71098
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-companion-provider-public-20260821.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3951
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-connect-nonsensitive-regression-20260821.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 5448
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-connect-preapproval-20260821.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2637
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-web-v10-callback-failclosed-20260822.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 41265
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-web-v10-nonsensitive-public-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3632
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/browser/wallet-web-v10-public-nonsensitive-20260822.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 95353
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/canonical-sensitive-consumer-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1739
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/extension-store-source-bound-packaging-20260823.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3059
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/package-source-identity-gate-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3101
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/router-standard-interop-authority-consumption-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2892
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/wallet-auth-consumer-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1781
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/wallet-web-companion-lifecycle-20260815.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3484
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/ynx-extension-provider-identity-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1898
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/ynx-extension-vault-signer-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4948
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/contracts/ynx-independent-provider-core-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4118
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/actions-runner-capability.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1432
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/artifact-integrity-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 810
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-chrome-cdp-lifecycle-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4223
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-chrome-injection.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 768
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-accounts.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1257
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-add-chain.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1025
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-cdp-lifecycle-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3879
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-chain-id.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1004
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-injection.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 857
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-lifecycle.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1479
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-rpc.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1002
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-switch-chain.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1028
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-tamper.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1044
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-edge-wrong-chain.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2784
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-extension-install-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2734
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-extension-visible-popup-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2800
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-isolated-runtime-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2044
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-popup-live-rpc-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1063
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-runtime-stages.ndjson",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1992
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/branded-temporary-runtime.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3549
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/built-discovery-fail-closed-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4122
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/built-localized-error-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 8510
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/built-localized-region-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 8046
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/built-platform-download-matrix-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 7365
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/chromium-compatible-active-tab-runtime-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3432
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/chromium-compatible-extension-browser-runtime-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3716
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/content-provider-bridge-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1752
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/edge-control-unavailable-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1830
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/edge-pwa-installed-local-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2600
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/edge-unpacked-real-user-gesture-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2473
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/extension-minimum-permissions-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2963
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/extension-provider-network-lifecycle-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1159
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/extension-rpc-mutation-gates-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1646
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/extension-sensitive-actions-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1047
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/extension-upgrade-migration-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4774
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-branded-temporary-runtime-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 34999
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-branded-temporary-runtime-partial-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 868
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-compatible-temporary-runtime.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1333
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-compatible-web-ext-output.txt",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 14097
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-official-stable-install-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1839
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/firefox-temporary-nonpersistence-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 8545
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/mobile-wallet-routing-built-gate-20260815.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2088
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/official-wallet-platform-download-audit-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3608
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/official-wallet-pwa-manifest-publication-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 641
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/official-web-artifact-hosting-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2049
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/provider-identity-error-ui-invalidation-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1052
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/public-deployment-source-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 617
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-built-installability-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3532
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-built-network-readiness-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2435
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-cache-integrity-lifecycle-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1897
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-offline-rpc-recovery-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1053
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-preferences-second-launch-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1591
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/pwa-v8-to-v11-upgrade-20260822.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 4425
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/sensitive-action-live-account-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1457
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/testnet-rpc-recovered-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 578
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/vercel-blob-upload-boundary-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2224
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/wallet-discovery-fallback-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1705
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/wallet-web-production-publication-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1972
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/wallet-web-publication-three-origin-gate-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 6600
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/website-publication-capability-audit-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3236
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/runtime/ynx-wallet-fallback-hosted-20260814.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1210
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/testnet-rpc-fail-closed.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 476
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/README.md",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 3750
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/ar-1280.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 47424
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/ar-390-dark-large-focus.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 41446
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/ar-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 34324
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/ar-768.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 39454
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/build-integrity.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 513
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/en-1280.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 51007
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/en-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 37949
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/en-768.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 42749
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/keyboard.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 256
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/responsive.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 2273
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/zh-CN-1280.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 45469
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/zh-CN-390-installation-details.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 63385
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/zh-CN-390-keyboard-focus.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 32432
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/zh-CN-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 31862
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/20260906/zh-CN-768.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 38244
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/ar-dark-rtl-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 88972
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/en-dark-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 92033
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/en-light-390.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 96371
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/evidence/ui/viewport-smoke.json",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 1100
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/public/ynx-icon-192.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 9838
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/public/ynx-icon-512.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 45914
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/public/ynx-icon-maskable-512.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 45914
+  },
+  {
+    "source": "git:6864645bcfc0d335f9e63c42ab9385e7f7870c08:apps/wallet-web/public/ynx-logo.png",
+    "reason": "legacy evidence/binary asset; original Git blob retained",
+    "bytes": 172128
+  }
+]
