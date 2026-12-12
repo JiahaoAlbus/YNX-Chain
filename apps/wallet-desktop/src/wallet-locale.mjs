@@ -23,7 +23,6 @@ import {CAMERA_COPY} from "./wallet-locale-camera.mjs";
 import {CONTRACT_COPY} from "./wallet-locale-contracts.mjs";
 import {DIAGNOSTIC_COPY} from "./wallet-locale-diagnostics.mjs";
 import {MNEMONIC_COPY} from "./wallet-locale-mnemonic.mjs";
-import {MULTICHAIN_COPY} from './wallet-locale-multichain.mjs';
 import {FAMILY_COPY} from './wallet-locale-family.mjs';
 import {BUILD_INFO_COPY} from './wallet-locale-build-info.mjs';
 export const WALLET_LOCALE_KEY = "ynx-wallet-locale-v1";
@@ -58,10 +57,25 @@ keys.push(zoomKey);for(const locale of WALLET_LOCALES)rows[locale]+="|"+zoomRows
 const resolverTitle='Address Resolver';
 const resolverTitleRows={en:resolverTitle,'zh-Hans':'地址格式转换','zh-Hant':'地址格式轉換',ja:'アドレス形式変換',ko:'주소 형식 변환',es:'Conversor de formato de direcciones',fr:'Conversion du format des adresses',de:'Adressformat-Konvertierung',pt:'Conversor de formato de endereços',ru:'Преобразование формата адреса',ar:'تحويل تنسيق العنوان',id:'Konversi format alamat'};
 keys.push(resolverTitle);for(const locale of WALLET_LOCALES)rows[locale]+='|'+resolverTitleRows[locale];
+const refreshRows={
+en:'Refresh',
+'zh-Hans':'刷新',
+'zh-Hant':'重新整理',
+ja:'更新',
+ko:'새로고침',
+es:'Actualizar',
+fr:'Actualiser',
+de:'Aktualisieren',
+pt:'Atualizar',
+ru:'Обновить',
+ar:'تحديث',
+id:'Segarkan'
+};
+keys.push('Refresh');for(const locale of WALLET_LOCALES)rows[locale]+='|'+refreshRows[locale];
 export const WALLET_COPY = Object.freeze(Object.fromEntries(WALLET_LOCALES.map(locale=>{
   const values=rows[locale].split("|");
   if(values.length!==keys.length||values.some(value=>!value))throw Error(`Incomplete Wallet copy: ${locale}`);
-  return [locale,Object.freeze({...Object.fromEntries(keys.map((key,index)=>[key,values[index]])),...TRANSFER_COPY[locale],...TRANSFER_ERROR_COPY[locale],...POLICY_FAILURE_COPY[locale],[NATIVE_AMOUNT_DRAFT_KEY]:NATIVE_AMOUNT_DRAFT_COPY[locale],[NATIVE_AMOUNT_RANGE_KEY]:NATIVE_AMOUNT_RANGE_COPY[locale],[POLICY_UNAVAILABLE_KEY]:POLICY_UNAVAILABLE_COPY[locale],...RECIPIENT_COPY[locale],...RECOVERY_COPY[locale],...PASSWORD_COPY[locale],...ACCOUNT_LABEL_COPY[locale],...ACCOUNT_STATE_COPY[locale],...RECEIVE_COPY[locale],...BACKUP_COPY[locale],...FLOW_NOTICE_COPY[locale],...TRANSACTION_COPY[locale],...RECEIPT_COPY[locale],...HISTORY_COPY[locale],...TRANSACTION_NOTICE_COPY[locale],...PAY_COPY[locale],...INVOICE_REFERENCE_COPY[locale],...PAY_NOTICE_COPY[locale],...PERMISSION_COPY[locale],...BALANCE_COPY[locale],...SESSION_COPY[locale],...CAMERA_COPY[locale],...CONTRACT_COPY[locale],...DIAGNOSTIC_COPY[locale],...MNEMONIC_COPY[locale],...MULTICHAIN_COPY[locale],...FAMILY_COPY[locale],...BUILD_INFO_COPY[locale]})];
+  return [locale,Object.freeze({...Object.fromEntries(keys.map((key,index)=>[key,values[index]])),...TRANSFER_COPY[locale],...TRANSFER_ERROR_COPY[locale],...POLICY_FAILURE_COPY[locale],[NATIVE_AMOUNT_DRAFT_KEY]:NATIVE_AMOUNT_DRAFT_COPY[locale],[NATIVE_AMOUNT_RANGE_KEY]:NATIVE_AMOUNT_RANGE_COPY[locale],[POLICY_UNAVAILABLE_KEY]:POLICY_UNAVAILABLE_COPY[locale],...RECIPIENT_COPY[locale],...RECOVERY_COPY[locale],...PASSWORD_COPY[locale],...ACCOUNT_LABEL_COPY[locale],...ACCOUNT_STATE_COPY[locale],...RECEIVE_COPY[locale],...BACKUP_COPY[locale],...FLOW_NOTICE_COPY[locale],...TRANSACTION_COPY[locale],...RECEIPT_COPY[locale],...HISTORY_COPY[locale],...TRANSACTION_NOTICE_COPY[locale],...PAY_COPY[locale],...INVOICE_REFERENCE_COPY[locale],...PAY_NOTICE_COPY[locale],...PERMISSION_COPY[locale],...BALANCE_COPY[locale],...SESSION_COPY[locale],...CAMERA_COPY[locale],...CONTRACT_COPY[locale],...DIAGNOSTIC_COPY[locale],...MNEMONIC_COPY[locale],...FAMILY_COPY[locale],...BUILD_INFO_COPY[locale]})];
 })));
 export function systemWalletLocale(languages=[]) {
   for(const tag of languages){if(typeof tag!=="string")continue;const value=tag.toLowerCase();if(value.startsWith("zh"))return /(?:hant|tw|hk|mo)/.test(value)?"zh-Hant":"zh-Hans";const locale=WALLET_LOCALES.find(item=>value===item.toLowerCase()||value.startsWith(item.toLowerCase()+"-"));if(locale)return locale}
@@ -136,10 +150,10 @@ export function initWalletLocale({document,getStorage=()=>null,systemLanguages=[
   const records=new Map(),attributeRecords=new Map(),select=document.querySelector("#wallet-language"),status=document.querySelector("#wallet-language-status");
   let locale=systemWalletLocale(systemLanguages);
   try{locale=parseWalletLocale(getStorage()?.getItem(WALLET_LOCALE_KEY),locale)}catch{}
-  function setCopy(node,key,values={}){
-    if(!node||!Object.hasOwn(WALLET_COPY.en,key))return false;
+  function setCopy(node,key,values={},dictionary){
+    if(!node||(!Object.hasOwn(WALLET_COPY.en,key)&&!Object.hasOwn(dictionary?.en??{},key)))return false;
     const params=Object.freeze(Object.fromEntries(Object.entries(values).map(([name,value])=>[name,String(value)])));
-    renderWalletCopy(node,walletCopy(locale,key),params);records.set(node,{key,params,lastText:node.textContent});return true;
+    renderWalletCopy(node,dictionary?.[locale]?.[key]??walletCopy(locale,key),params);records.set(node,{key,params,dictionary,lastText:node.textContent});return true;
   }
   function setAttributeCopy(node,attribute,key){
     if(!node?.getAttribute||!node?.setAttribute||!["aria-label","placeholder"].includes(attribute)||!Object.hasOwn(WALLET_COPY.en,key))return false;
@@ -154,7 +168,7 @@ export function initWalletLocale({document,getStorage=()=>null,systemLanguages=[
       // Raw data or a new render owns its node. A later locale switch cannot
       // overwrite it with an earlier translated state.
       if(node.isConnected===false||node.textContent!==record.lastText){records.delete(node);continue}
-      renderWalletCopy(node,walletCopy(locale,record.key),record.params);record.lastText=node.textContent;
+      renderWalletCopy(node,record.dictionary?.[locale]?.[record.key]??walletCopy(locale,record.key),record.params);record.lastText=node.textContent;
     }
     for(const [node,attributes]of attributeRecords){
       for(const [attribute,record]of attributes){if(node.isConnected===false||node.getAttribute(attribute)!==record.lastText){attributes.delete(attribute);continue}const text=walletCopy(locale,record.key);node.setAttribute(attribute,text);record.lastText=text}
@@ -185,4 +199,4 @@ export function renderWalletCopy(node,template,values={}){
     const isolated=node.ownerDocument.createElement("bdi");isolated.dir=part==="{name}"?"auto":"ltr";isolated.textContent=valueOf(part);return isolated;
   }));
 }
-export function setWalletCopy(node,key,values={}){const instance=instances.get(node?.ownerDocument);if(!instance?.setCopy(node,key,values)&&node)renderWalletCopy(node,key,values)}
+export function setWalletCopy(node,key,values={},dictionary){const instance=instances.get(node?.ownerDocument);if(!instance?.setCopy(node,key,values,dictionary)&&node)renderWalletCopy(node,key,values)}

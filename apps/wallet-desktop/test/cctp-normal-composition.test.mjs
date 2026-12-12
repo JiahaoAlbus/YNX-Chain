@@ -14,14 +14,12 @@ import {CctpHistory} from '../src/features/cross-chain/cctp-history.mjs';
 import {CctpReadonlyRecovery} from '../src/features/cross-chain/cctp-readonly-recovery.mjs';
 import {CctpReadonlyJournal} from '../src/features/cross-chain/cctp-readonly-journal.mjs';
 import {EVMAdapter} from '../src/multichain-evm.mjs';
-test('actual Main composition and preload expose the nine CCTP handlers without raw signing IPC',async t=>{
+import {installLegacyMaintenance} from '../src/multichain-family-maintenance.mjs';
+test('source-only legacy maintenance composition and preload expose the nine CCTP handlers without raw signing IPC',async t=>{
  const userData=await mkdtemp(path.join(tmpdir(),'PUBLIC-cctp-main-'));t.after(()=>rm(userData,{recursive:true,force:true}));
  const main=await readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),preload=await readFile(new URL('../src/preload.cjs',import.meta.url),'utf8'),handlers=new Map(),events=[];
- const start=main.indexOf('  const cctpFile=path.join('),end=main.indexOf('  let pairConfig,',start);assert.ok(start>0&&end>start);
  const context={nativeOnly:false,app:{isPackaged:false},path,userData,MultiConfigStore,MultiJournal,MultichainService,CctpStore,CctpFlow,installCctpIPC,CctpReader,CctpEVMAdapter,CctpReadonlyRecovery,walletAuthority:{accountStatus:async()=>({account:'0x'+'11'.repeat(20)})},keyAccess:{status:()=>({locked:true,revision:1}),current:()=>assert.fail('No signing guard for these reads')},passwordVault:{withSecret:()=>assert.fail('No key access')},mainWindow:{webContents:{send:(...args)=>events.push(args)}},handleWalletIPC:(name,callback)=>handlers.set(name,callback),safeIPC:async action=>({ok:true,value:await action()}),sensitiveIPC:()=>assert.fail('No sensitive operation for these reads')};
- context.fixtureAction={CctpEVMAdapter};context.fixtureFlow={CctpStore,CctpFlow,installCctpIPC};context.fixtureReader={CctpReader};
- const block=main.slice(start,end).replace("import('./features/cross-chain/cctp-action.mjs')",'Promise.resolve(fixtureAction)').replace("import('./features/cross-chain/cctp-flow.mjs')",'Promise.resolve(fixtureFlow)').replace("import('./features/cross-chain/cctp-reader.mjs')",'Promise.resolve(fixtureReader)');
- context.multichain=await runInNewContext(`(async()=>{let multichain;${block}return multichain})()`,context);
+ context.multichain=await installLegacyMaintenance(context);
  let api;const electron={contextBridge:{exposeInMainWorld(_name,value){api=value;}},ipcRenderer:{invoke:(name,input)=>handlers.get(name)({},input),on(){},removeListener(){}}};
  runInNewContext(preload,{require:()=>electron,process:{argv:['electron','--ynx-crosschain-development']}});
  assert.deepEqual(Object.keys(api.crossChain).sort(),['cancel','check','confirm','history','preflight','prepare','quote','routes','start']);
@@ -40,9 +38,14 @@ test('PUBLIC packaged Main registers only read-only original history and does no
  const userData=await mkdtemp(path.join(tmpdir(),'PUBLIC-native-release-'));t.after(()=>rm(userData,{recursive:true,force:true}));
  const main=await readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),handlers=new Map();
  const start=main.indexOf('  const cctpFile=path.join('),end=main.indexOf('  let pairConfig,',start);assert.ok(start>0&&end>start);
- const context={nativeOnly:true,app:{isPackaged:true},path,userData,MultiConfigStore,MultiJournal,MultichainService,CctpHistory,CctpReadonlyRecovery,CctpReadonlyJournal,CctpReader,EVMAdapter,walletAuthority:{accountStatus:async()=>({account:'0x'+'11'.repeat(20)})},keyAccess:{status:()=>({locked:true,revision:1})},passwordVault:{withSecret:()=>assert.fail('No signer')},mainWindow:null,handleWalletIPC:(name,callback)=>handlers.set(name,callback),safeIPC:async action=>({ok:true,value:await action()})};
- const service=await runInNewContext(`(async()=>{let multichain;${main.slice(start,end)}return multichain})()`,context);
- assert.equal(service.allowCctp,false);assert.deepEqual([...handlers.keys()],['wallet:cross-chain-original-history','wallet:cross-chain-original-observe']);
+ let locked=true;
+ const context={nativeOnly:true,app:{isPackaged:true},path,userData,MultiConfigStore,MultiJournal,MultichainService,CctpHistory,CctpReadonlyRecovery,CctpReadonlyJournal,CctpReader,EVMAdapter,walletAuthority:{accountStatus:async()=>({account:'0x'+'11'.repeat(20)})},keyAccess:{assertUnlocked(){if(locked)throw Error('LOCKED')},status:()=>({account:'0x'+'11'.repeat(20),locked,revision:1})},passwordVault:{withSecret:()=>assert.fail('No signer')},mainWindow:null,handleWalletIPC:(name,callback)=>handlers.set(name,callback),safeIPC:async action=>({ok:true,value:await action()})};
+ const installed=await runInNewContext(`(async()=>{let multichain;${main.slice(start,end)}return multichain})()`,context);
+ assert.equal(installed,undefined);assert.deepEqual([...handlers.keys()],['wallet:cross-chain-original-history','wallet:cross-chain-original-observe']);
+ await assert.rejects(handlers.get('wallet:cross-chain-original-history')({}),/LOCKED/);
+ locked=false;
+ const store=new CctpHistory({filePath:path.join(userData,'cross-chain-cctp-v1.json')});
+ const service=new MultichainService({config:{putNetwork:()=>assert.fail('Cannot mutate')},journal:{pendingNetwork:async()=>0},adapter:{verify:()=>assert.fail('No network')},pendingRouteNetwork:id=>store.pendingNetwork(id)});
  if(!['darwin','linux'].includes(process.platform)){
   await assert.rejects(handlers.get('wallet:cross-chain-original-history')({}),{code:'CCTP_STORE_READ_UNSUPPORTED'});
   await assert.rejects(service.putNetwork({name:'PUBLIC',rpcUrl:'https://example.com',chainId:'11155111',symbol:'ETH',decimals:18,genesis:'0x'+'aa'.repeat(32)}),{code:'CCTP_STORE_READ_UNSUPPORTED'});return;

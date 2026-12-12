@@ -7,14 +7,14 @@ import {pathToFileURL} from 'node:url';
 import {assertWalletIPC} from '../src/wallet-ipc-policy.mjs';
 import {createYNXEVMCompatibilityReceiveCode,resolveReceivingAddress} from '../src/receive-code.mjs';
 const main=await readFile(new URL('../src/main.mjs',import.meta.url),'utf8');
-const preload=await readFile(new URL('../src/preload.cjs',import.meta.url),'utf8');
+const preload=await readFile(new URL('../src/preload-native.cjs',import.meta.url),'utf8');
 const account='ynx1sj7g39cewyrc63g2clxrrkdywawkuvr9fmrvvt';
 const evm='0x84bc88971971078d450ac7cc31d9a4775d6e3065';
 function fixture(){
  const directory='/public-installed/src',url=pathToFileURL(path.join(directory,'index.html')).href;
  const frame={url},contents={mainFrame:frame,isDestroyed:()=>false},event={sender:contents,senderFrame:frame};
  const handlers=new Map();let reads=0,status={initialized:true,account:evm,ynxAccount:account};
- const sandbox={ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},assertWalletIPC,mainWindow:{webContents:contents},directory,path,pathToFileURL,
+ const sandbox={app:{isPackaged:true},ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},assertWalletIPC,mainWindow:{webContents:contents},directory,path,pathToFileURL,
   safeIPC:async fn=>{try{return {ok:true,value:await fn()};}catch(error){return {ok:false,error};}},
   walletAuthority:{accountStatus:async()=>{reads++;return status;}},createYNXEVMCompatibilityReceiveCode,resolveReceivingAddress};
  const guard=main.slice(main.indexOf('function handleWalletIPC('),main.indexOf('const isolatedProfile'));

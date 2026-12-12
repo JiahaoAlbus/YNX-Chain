@@ -1,4 +1,4 @@
-import {exactObject, multiError} from '../../multichain-config.mjs';
+import {exactObject, multiError} from '../../original-network-fields.mjs';
 import {ROUTE,encodeApprove} from './cctp-wire.mjs';
 
 const fail=(code,message)=>{throw multiError('CCTP_RECOVERY_'+code,message)};

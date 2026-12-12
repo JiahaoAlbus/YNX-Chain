@@ -1,5 +1,5 @@
 import {Transaction,keccak256} from 'ethers';
-import {exactObject,multiError,validateNetwork} from '../../multichain-config.mjs';
+import {exactObject,multiError,validateNetwork} from '../../original-network-fields.mjs';
 import {ROUTE,encodeApprove,encodeBurn,encodeMint,decodeAndValidateMessage} from './cctp-wire.mjs';
 import {validateCctpBinding} from './cctp-binding.mjs';
 const fail=(code,message)=>{throw multiError('CCTP_'+code,message)};

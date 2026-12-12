@@ -133,6 +133,21 @@ export function checkQaLinks(resources){
   }
 }
 
+// Check the files actually copied, including the development bundle that does
+// not use electron-builder's afterPack hook.
+export function verifyQaScope(runtime){
+  for(const file of readdirSync(path.join(runtime,'src'),{recursive:true})){
+    if(isNativeOnlyExcludedRuntime('apps/wallet-desktop/src/'+file))throw Error('Out-of-scope runtime file: '+file);
+  }
+  for(const file of ['preload-native.cjs','native-receive-code-ui.mjs','native-payment-recipient-ui.mjs',
+    'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
+    'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
+    'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
+    'features/cross-chain/cctp-readonly-journal.mjs']){
+    if(!lstatSync(path.join(runtime,'src',file)).isFile())throw Error('Missing YNX runtime file: '+file);
+  }
+}
+
 function build(destination,archive){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
@@ -157,6 +172,7 @@ function build(destination,archive){
       }});
     }
   }
+  verifyQaScope(runtime);
   const lock=readLocks(runtime,sdk);
   const scratch=mkdtempSync(path.join(destination,'.inputs-'));
   try{

@@ -1,5 +1,5 @@
-import {exactObject,multiError,validateNetwork} from '../../multichain-config.mjs';
-import {address} from '../../multichain-evm.mjs';
+import {exactObject,multiError,validateNetwork} from '../../original-network-fields.mjs';
+import {address} from '../../evm-original-read.mjs';
 import {ROUTE} from './cctp-wire.mjs';
 const fail=(code,message)=>{throw multiError('CCTP_'+code,message)};
 const uint=v=>typeof v==='string'&&/^(?:0|[1-9][0-9]*)$/.test(v)&&BigInt(v)<(1n<<256n);

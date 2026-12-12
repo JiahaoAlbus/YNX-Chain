@@ -17,9 +17,10 @@ export function createDesktopOverviewActivityUI({document:doc,parent,securityCar
    if(history.error)recentCard.append(make('p',rows.length?t('Refresh unavailable; showing previously verified records.','无法刷新，显示之前已核对的记录。'):t('Saved history could not be read. Original records remain on this device.','无法读取已保存历史；原记录仍保留在此设备。'),'desktop-warning'));
    else if(history.busy)recentCard.append(make('p',rows.length?t('Refreshing; these records are retained snapshots.','正在刷新；以上为保留快照。'):t('Reading saved activity…','正在读取已保存活动…')));
    else if(!history.loaded&&rows.length===0)recentCard.append(make('p',t('Saved activity has not been verified.','已保存活动尚未核对。')));
-   else if(history.loaded&&rows.length===0)recentCard.append(make('p',t('No verified completed transfers saved for this account.','此账户没有已保存且经核对的已完成转账。')));
+   else if(history.loaded&&rows.length===0)recentCard.append(make('p',t('No verified completed transfers saved for this account.','本机暂无已核对的转出记录。')));
   }
-  const all=make('button',t('View all transactions','查看全部交易'));all.type='button';all.className='text-button';const before={...actor};all.addEventListener('click',()=>{if(current(before))openHistory();});recentCard.append(all,make('p',t('Local outgoing snapshots only; UNKNOWN operations stay in their original recovery panel. Independent consensus finality is not supplied.','仅本地转出快照；结果未知的操作保留在原恢复面板。未供给独立共识最终性。'),'desktop-overview-caption'));
+  const info=make('details');info.append(make('summary',t('About these records','记录说明')),make('p',t('Independent consensus finality is not supplied.','本机记录不能独立证明最终到账。')));
+  const all=make('button',t('View all transactions','查看全部交易'));all.type='button';all.className='text-button';const before={...actor};all.addEventListener('click',()=>{if(current(before))openHistory();});recentCard.append(all,make('p',t('Local outgoing records only. UNKNOWN operations stay in Transactions. Check the original before taking any further action.','仅显示本机转出记录。结果未知时，请在交易记录中查询原交易，切勿重发。'),'desktop-overview-caption'),info);
  }
  function updatePending(value){if(!current(actor)||value?.account!==actor.account||value.revision!==actor.revision)return;const counts=[value.matchingCount,value.unassignedCount];queued=counts.every(v=>Number.isSafeInteger(v)&&v>=0&&v<=65)?{matchingCount:counts[0],unassignedCount:counts[1]}:null;render();}
  function updateHistory(view,sourceActor){if(!current(actor)||sourceActor?.account!==actor.account||sourceActor.revision!==actor.revision)return;

@@ -18,7 +18,7 @@ import {DesktopAuthorizationController,parseWalletConnectActivation} from '../sr
 test('PUBLIC packaged preload exposes original history but no cross-chain execution API',async()=>{
  const source=await readFile(new URL('../src/preload-native.cjs',import.meta.url),'utf8'),calls=[];let exposed;
  const ipc={invoke:(...args)=>{calls.push(args);return Promise.resolve()},on(){},removeListener(){}};
- vm.runInNewContext(source,{require:name=>{assert.equal(name,'electron');return {ipcRenderer:ipc,contextBridge:{exposeInMainWorld:(_name,value)=>{exposed=value}}}},process:{argv:['electron']}});
+ vm.runInNewContext(source,{process:{argv:['electron']},require:name=>{assert.equal(name,'electron');return {ipcRenderer:ipc,contextBridge:{exposeInMainWorld:(_name,value)=>{exposed=value}}}},process:{argv:['electron']}});
  assert.equal(exposed.crossChain,undefined);assert.equal(exposed.onCrossChainContextChanged,undefined);
  await exposed.crossChainHistory();await exposed.crossChainObserve({id:'original',operationId:'step'});assert.deepEqual(calls,[['wallet:cross-chain-original-history'],['wallet:cross-chain-original-observe',{id:'original',operationId:'step'}]]);
 });
@@ -55,15 +55,15 @@ test('PUBLIC release file rules exclude execution modules and keep shared origin
  assert.doesNotThrow(()=>assertNativeOnlyPackageProfile(metadata,profile));assert.throws(()=>assertNativeOnlyPackageProfile(metadata,{...profile,crossChainExecution:true}),/NATIVE_ONLY_RELEASE_PROFILE_INVALID/);
  assert.throws(()=>assertNativeOnlyPackageProfile({...metadata,build:{...metadata.build,files:files.filter(rule=>rule!=='!src/features/cross-chain/cctp-flow.mjs')}},profile),/NATIVE_ONLY_RELEASE_PROFILE_INVALID/);
  for(const name of ['apps/wallet-desktop/src/preload.cjs','apps/wallet-desktop/src/features/cross-chain/cctp-flow.mjs','apps/wallet-desktop/src/features/cross-chain/cctp-ui.test.mjs','apps/wallet-desktop/src/features/cross-chain/INTEGRATION.md'])assert.equal(isNativeOnlyExcludedRuntime(name),true);
- for(const name of ['apps/wallet-desktop/src/preload-native.cjs','apps/wallet-desktop/src/features/cross-chain/cctp-history.mjs','apps/wallet-desktop/src/features/cross-chain/cctp-record.mjs','apps/wallet-desktop/src/multichain-journal.mjs','packages/wallet-auth/src/pq-wallet-policy.js'])assert.equal(isNativeOnlyExcludedRuntime(name),false);
+ for(const name of ['apps/wallet-desktop/src/preload-native.cjs','apps/wallet-desktop/src/features/cross-chain/cctp-history.mjs','apps/wallet-desktop/src/features/cross-chain/cctp-record.mjs','apps/wallet-desktop/src/original-journal-validation.mjs','packages/wallet-auth/src/pq-wallet-policy.js'])assert.equal(isNativeOnlyExcludedRuntime(name),false);
 });
 
 test('PUBLIC after-pack validation refuses execution files and mismatched release preload',async()=>{
  const dev=await readFile(new URL('../src/preload.cjs',import.meta.url),'utf8'),native=await readFile(new URL('../src/preload-native.cjs',import.meta.url),'utf8');
- const entries=['/src/preload-native.cjs','/src/features/cross-chain/cctp-history.mjs','/src/features/cross-chain/cctp-original-json.mjs','/src/features/cross-chain/cctp-readonly-journal.mjs','/src/features/cross-chain/cctp-readonly-recovery.mjs','/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/multichain-config.mjs','/src/multichain-journal.mjs','/src/multichain-evm.mjs'];
+ const entries=['/src/preload-native.cjs','/src/features/cross-chain/cctp-history.mjs','/src/features/cross-chain/cctp-original-json.mjs','/src/features/cross-chain/cctp-readonly-journal.mjs','/src/features/cross-chain/cctp-readonly-recovery.mjs','/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/original-network-fields.mjs','/src/original-journal-validation.mjs','/src/legacy-records-ui.mjs','/src/native-payment-recipient.mjs','/src/native-receive-code.mjs','/src/local-transfer-draft.mjs','/src/native-receive-code-ui.mjs','/src/native-recipient-camera-ui.mjs','/src/native-recipient-scan-ui.mjs','/src/native-payment-recipient-ui.mjs','/src/evm-original-read.mjs'];
  const asar={listPackage:()=>entries,extractFile:()=>Buffer.from(native)};verifyNativeOnlyArchive(asar,'PUBLIC',dev);
  const originalJson=entries.indexOf('/src/features/cross-chain/cctp-original-json.mjs');entries.splice(originalJson,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/);entries.splice(originalJson,0,'/src/features/cross-chain/cctp-original-json.mjs');
- for(const dependency of ['/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/multichain-config.mjs','/src/multichain-journal.mjs','/src/multichain-evm.mjs']){const index=entries.indexOf(dependency);entries.splice(index,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/,dependency);entries.splice(index,0,dependency)}
+ for(const dependency of ['/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/original-network-fields.mjs','/src/original-journal-validation.mjs','/src/legacy-records-ui.mjs','/src/native-payment-recipient.mjs','/src/native-receive-code.mjs','/src/local-transfer-draft.mjs','/src/native-receive-code-ui.mjs','/src/native-recipient-camera-ui.mjs','/src/native-recipient-scan-ui.mjs','/src/native-payment-recipient-ui.mjs','/src/evm-original-read.mjs']){const index=entries.indexOf(dependency);entries.splice(index,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/,dependency);entries.splice(index,0,dependency)}
  entries.push('/src/features/cross-chain/cctp-flow.mjs');assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
  for(const extra of ['/src/multichain-family-tron-submit.mjs','/node_modules/bitcoinjs-lib/index.js','/src/multichain-ui.mjs']){
   entries.push(extra);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
@@ -107,12 +107,13 @@ test('packaged bridge cannot start another network or submit a legacy transactio
  const source=await readFile(new URL('../src/preload-native.cjs',import.meta.url),'utf8');
  let exposed;
  runBridge();
- function runBridge(){vm.runInNewContext(source,{require:()=>({ipcRenderer:{on(){}},contextBridge:{exposeInMainWorld(_name,api){exposed=api}}})})}
+ function runBridge(){vm.runInNewContext(source,{process:{argv:['electron']},require:()=>({ipcRenderer:{on(){}},contextBridge:{exposeInMainWorld(_name,api){exposed=api}}})})}
+ assert.equal(exposed.localTransferDraft,undefined);
  assert.deepEqual(Object.keys(exposed).filter(name=>/^(?:family|multichain)/i.test(name)),[]);
  for(const name of ['crossChainHistory','crossChainObserve','receiveCode','paymentRecipient','onPayInvoiceLink'])assert.equal(typeof exposed[name],'function',name);
  const metadata=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
  for(const name of ['bitcoinjs-lib','tiny-secp256k1','tronweb','ecpair'])assert.equal(metadata.dependencies[name],undefined);
- for(const name of ['multichain-family-bitcoin-transfer','multichain-family-tron-submit','multichain-ui','multichain-bitcoin','multichain-tron']){
+ for(const name of ['multichain-family-bitcoin-transfer','multichain-family-tron-submit','multichain-ui','multichain-bitcoin','multichain-tron','multichain-family-maintenance','multichain-journal','multichain-config','wallet-locale-multichain','receive-code-ui','recipient-camera-ui','recipient-scan-ui','payment-recipient-ui','multichain-service','multichain-evm','payment-recipient','receive-code']){
    assert.equal(isNativeOnlyExcludedRuntime('apps/wallet-desktop/src/'+name+'.mjs'),true);
  }
 });

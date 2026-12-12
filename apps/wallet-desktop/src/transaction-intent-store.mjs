@@ -213,6 +213,7 @@ export class FileTransactionIntentStore {
   #pqFinalityResults = new Map();
   #pqTerminalResults = new Map();
   #pqClosing = false;
+  #transferCustody = new WeakSet();
   constructor({ filePath, io = filesystem, filePolicy = new PrivateFilePolicy({ io }), finalityProtection = null }) { if (!path.isAbsolute(filePath ?? "")) throw new Error("Transaction journal requires an absolute path"); try{this.#observationKey=privateFileObservationKey(filePath)}catch{throw invalid()} this.filePath = filePath; this.io = io; this.filePolicy = filePolicy; this.finalityProtection=finalityProtection; }
   #assertPQTerminalStored(account){for(const slot of this.#pqTerminalResults.values())if(slot.original.account===account&&!slot.stored)throw capabilityError('PQ_FINALITY_TERMINAL_SAVE_UNCONFIRMED','Preserve the verified result; reconcile its original local save before another transaction.');}
   #completionSlot(token){const slot=[...this.#sessionCompletionSlots.values()].find(s=>s.token===token);if(!slot)throw capabilityError('SESSION_COMPLETION_LIVE_OWNER_REQUIRED','Cold completion originals are query-only.');return slot;}
@@ -641,13 +642,14 @@ export class FileTransactionIntentStore {
       return Object.freeze({transportHash:original.hash,memberHash:original.typed.memberHash});
     }catch(cause){this.originalFailed(account,cause);throw cause}
   }
-  capturePQTransferMember(account,member,{operationId,registeredPublicBinding=null,signingSnapshot=null}){
+  capturePQTransferMember(account,member,{operationId,registeredPublicBinding=null,signingSnapshot=null,retainOnly=false}){
     const slot=owner(this).get(account);
     if(slot?.kind!=='pq-transfer'||Object.hasOwn(slot,'pqMemberUnverified'))throw invalid();
     slot.pqMemberUnverified=member;
     try{
       if(!nativeTypes.isUint8Array(member)||nativeTypes.isProxy(member)||member.buffer instanceof SharedArrayBuffer||member.byteLength>98304)throw invalid();
       slot.pqMemberData=Buffer.from(member);
+      if(retainOnly)return null; // Failed Native result, never eligible for a manual save.
       // Capture first, then authenticate the detached bytes. On failure the
       // original stays held and the durable preparation stays UNKNOWN. Never
       // put an unverified transfer in slot.pq, even for a later manual save.
@@ -664,8 +666,40 @@ export class FileTransactionIntentStore {
       });
       if(verified.memberCount!==1||verified.memberIndex!==0)throw invalid();
       const original=createPQOriginalRecord({account,kind:'pq-transfer',operationId,request:preparePQTransferTransport(slot.pqMemberData)});
-      this.captureOriginal(account,original,'pq-transfer');return Object.freeze({transportHash:original.hash});
+      this.captureOriginal(account,original,'pq-transfer');
+      const retained=slot.pq;
+      // Only the verified capture hands this operation-local continuation to
+      // Main. It is never serialized, given to the renderer or restored.
+      return Object.freeze({transportHash:original.hash,
+        beginCustody:guard=>this.#beginTransferCustody(slot,retained,guard)});
     }catch(cause){this.originalFailed(account,cause);throw cause;}
+  }
+  #beginTransferCustody(slot,original,guard){
+    const {account,hash,operationId}=original;
+    const same=()=>{
+      if(owner(this).get(account)!==slot||slot.pq!==original||slot.operationId!==operationId||
+          slot.intent?.id!==operationId||slot.kind!=='pq-transfer')throw invalid();
+    };
+    same();
+    if(typeof guard!=='function'||this.#transferCustody.has(slot)||slot.pqSaveAttempted)throw invalid();
+    this.#transferCustody.add(slot);
+    let saved=false,finished=false;
+    const current=()=>{guard();same();};
+    // Start the existing serialized private journal write now. Keep the live
+    // owner until the Vault and independent permission have both returned.
+    const result=this.#savePQOriginal(account,hash,current,slot).then(value=>{saved=true;return value;});
+    // Native capture is synchronous. Observe an early rejection immediately
+    // even when the caller is still waiting on the Vault's cleanup.
+    void result.catch(()=>{});
+    return Object.freeze({result,finish:accepted=>{
+      if(finished)throw invalid();
+      finished=true;
+      this.#transferCustody.delete(slot);
+      if(accepted){
+        same();if(!saved)throw invalid();
+        this.originalSaved(account);
+      }
+    }});
   }
   capturePQEthereumValueMember(account,member,archive){
     const slot=owner(this).get(account);
@@ -704,7 +738,10 @@ export class FileTransactionIntentStore {
     if(slot.storageCausePresent&&(error===slot.storageCause||cause&&cause.value===slot.storageCause))return;
     slot.originalCause=error;slot.originalCausePresent=true;
   }
-  originalSaved(account){if(owner(this).delete(account))advanceOwnerRevision(this,account)}
+  originalSaved(account){
+    if(this.#transferCustody.has(owner(this).get(account)))throw invalid();
+    if(owner(this).delete(account))advanceOwnerRevision(this,account);
+  }
   // SAVE is custody only. No producer, RPC or outward-effect capability is
   // consumed here; the renderer cannot provide the original being published.
   async saveOriginal(account,hash,guard,{policy}={}){
@@ -770,10 +807,11 @@ export class FileTransactionIntentStore {
       }catch(error){this.originalFailed(account,error);throw error}
     });
   }
-  async #savePQOriginal(account,hash,guard){
+  async #savePQOriginal(account,hash,guard,retaining=null){
     return this.#mutate(async()=>{
       guard();const slot=owner(this).get(account);
       if(!PQ_ORIGINAL_KINDS.includes(slot?.kind)||!slot.pq||slot.pq.hash!==hash)throw invalid();
+      if(this.#transferCustody.has(slot)&&retaining!==slot)throw invalid();
       if(slot.pqSaveAttempted)throw capabilityError('PQ_ORIGINAL_RECONCILE_REQUIRED','Read back this same original; do not repeat its save or signature.');
       const current=()=>{guard();if(owner(this).get(account)!==slot)throw invalid();};
       try{
@@ -781,6 +819,7 @@ export class FileTransactionIntentStore {
         if(state.schemaVersion<6||!state.preparations.some(x=>x.account===account&&x.kind===slot.kind)||state.pqOriginals.some(x=>x.account===account))throw invalid();
         const original=parsePQOriginalRecord(slot.pq);
         const marker=state.preparations.find(x=>x.account===account&&x.kind===slot.kind);
+        if(slot.kind==='pq-transfer'&&marker.operationId!==slot.operationId)throw invalid();
         if(slot.intent){
           if(!marker.intent||canonicalJSON(marker.intent)!==canonicalJSON(slot.intent))throw invalid();
           (slot.kind==='pq-transfer'?assertPQTransferIntentOriginal:slot.kind==='pq-typed-action'?assertPQTypedPreparationOriginal:assertPQEthereumValuePreparationOriginal)(marker.intent,original);
@@ -791,10 +830,11 @@ export class FileTransactionIntentStore {
         // A successful save must not consume space promised to another original
         // signer. Refuse before the first write and keep this captured result.
         if(Buffer.byteLength(JSON.stringify(original))>budget||Buffer.byteLength(JSON.stringify(next))+remaining>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_ORIGINAL_STORAGE_CAPACITY','Keep the signed original; protected output capacity cannot be verified.');
-        current();slot.pqSaveAttempted=true;await this.#write(next);current();
+        current();slot.pqSaveAttempted=true;await this.#write(next,retaining?current:null);current();
         const readback=await this.#read();current();
         if(!readback.pqOriginals?.some(x=>canonicalJSON(x)===canonicalJSON(original))||readback.preparations?.some(x=>x.account===account))throw invalid();
-        this.originalSaved(account);return Object.freeze({account,hash,savedLocally:true,submitted:false,confirmed:false});
+        if(!retaining)this.originalSaved(account);
+        return Object.freeze({account,hash,savedLocally:true,submitted:false,confirmed:false});
       }catch(error){this.originalFailed(account,error,{storage:true});throw error;}
     });
   }
@@ -1367,7 +1407,7 @@ export class FileTransactionIntentStore {
     });
   }
   #mutate(action) { const result = this.#mutations.then(action); this.#mutations = result.catch(() => {}); return result; }
-  async #write(state) {
+  async #write(state, beforeReplace = null) {
     const directory = path.dirname(this.filePath), temporary = `${this.filePath}.${randomUUID()}.tmp`;
     let file;
     try {
@@ -1378,6 +1418,7 @@ export class FileTransactionIntentStore {
       await this.filePolicy.protect(temporary);
       await file.writeFile(encoded, "utf8"); await file.sync(); await file.close(); file = null;
       if (capabilityFingerprint(await this.#read(temporary)) !== capabilityFingerprint(state)) throw invalid();
+      beforeReplace?.();
       // Publication may commit even if its acknowledgement is lost.
       observedJournalFiles.add(this.#observationKey);
       await this.filePolicy.replace(temporary, this.filePath);

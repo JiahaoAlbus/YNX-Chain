@@ -1,5 +1,5 @@
-import {multiError} from '../../multichain-config.mjs';
-import {validateJournal} from '../../multichain-journal.mjs';
+import {multiError} from '../../original-network-fields.mjs';
+import {validateJournal} from '../../original-journal-validation.mjs';
 import {readOriginalFile} from './cctp-history.mjs';
 import {parseOriginalHistoryJSON} from './cctp-original-json.mjs';
 

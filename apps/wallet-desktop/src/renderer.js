@@ -1,3 +1,8 @@
+import {createLegacyRecordsUI} from './legacy-records-ui.mjs';
+const localAccountQA=window.ynxWallet.localAccountQA===true;
+if(localAccountQA)document.body.dataset.localAccountQa='true';
+if(localAccountQA && window.ynxWallet.localLedger===true)document.body.dataset.localLedger='true';
+let legacyRecords=null;
 import {createWalletConnectDeleteStatusUI} from './walletconnect-delete-status-ui.mjs';
 import {nativeAmountDraftIssue} from './native-amount-draft-ui.mjs';
 import {createDesktopAgentDelegationsRenderer} from './desktop-agent-delegations-renderer.mjs';
@@ -23,9 +28,9 @@ import {appendPQFinalityActions} from './wallet-pq-finality-ui.mjs';
 import {mountWalletIDEIdentityPanel} from './wallet-ide-identity-panel.mjs';
 import {mountWalletProjectControlPanel} from './wallet-project-control-panel.mjs';
 import { createPasswordVaultUI } from "./password-vault-ui.mjs";
-import { createReceiveCodeUI } from "./receive-code-ui.mjs";
+import { createReceiveCodeUI } from "./native-receive-code-ui.mjs";
 import { createReceiveReadQueue } from "./receive-read-queue.mjs";
-import { createPaymentRecipientUI } from "./payment-recipient-ui.mjs";
+import { createPaymentRecipientUI } from "./native-payment-recipient-ui.mjs";
 import { createTransactionHistoryUI } from "./transaction-history-ui.mjs";
 import { projectTransactionResolution, projectPendingTransactions,projectPQOriginalObservation,projectPQEthereumNodeObservation } from "./transaction-resolution-display.mjs";
 import {createPQTransferReviewUI} from './wallet-pq-transfer-ui.mjs';
@@ -53,19 +58,16 @@ import { createNativeContractUI } from "./native-contract-ui.mjs";
 import { createInvoiceReferenceUI } from "./wallet-invoice-reference-ui.mjs";
 import {mountDesktopPayUI} from "./wallet-pay-ui.mjs";
 import { setWalletCopy } from "./wallet-locale.mjs";
-import { createRecipientScanUI } from "./recipient-scan-ui.mjs";
-import {createRecipientCameraUI,captureRecipientFrame} from "./recipient-camera-ui.mjs";
+import { createRecipientScanUI } from "./native-recipient-scan-ui.mjs";
+import {createRecipientCameraUI,captureRecipientFrame} from "./native-recipient-camera-ui.mjs";
 import {createQRFileInput} from "./qr-file-input.mjs";
 import {renderPermissionError} from "./permission-error-ui.mjs";
 import {ADDRESS_ONLY_CONNECTION_NOTICE} from './wallet-locale-permissions.mjs';
 import {createTransferAttemptUI} from "./transfer-attempt-ui.mjs";
 import {renderTransferPreparationError} from './transfer-preparation-error-ui.mjs';
 import {createMnemonicUI,createMnemonicImportUI} from './mnemonic-ui.mjs';
-let multichainUI;
-let cctpUI;
 let ideIdentityUI;
 let projectControlUI;
-let familyUI;
 
 // Explicit product copy only; never pass an original request/value container.
 function copyUI(node,key,values={}){if(typeof setWalletCopy==="function")setWalletCopy(node,key,values);else node.textContent=key.replace(/\{([a-zA-Z][a-zA-Z0-9]*)\}/g,(match,name)=>Object.hasOwn(values,name)?String(values[name]):match)}
@@ -244,7 +246,7 @@ const paymentRecipientUI = createPaymentRecipientUI({
   getContext: () => ({ open: document.querySelector("#send-sheet").open, account: accountState?.account, locked: keyState.locked, keyRevision: keyState.revision }),
   parse: input => window.ynxWallet.paymentRecipient(input),
   decode: input => window.ynxWallet.paymentQR(input),
-  onStart: () => { paymentDraftRevision++; recipientCameraUI?.stop(); },
+  onStart: () => { if(window.ynxWallet.localAccountQA===true)document.querySelector("#transfer-result").textContent=""; paymentDraftRevision++; recipientCameraUI?.stop(); },
   apply: address => {
     paymentDraftRevision++;
     document.querySelector("#transfer-to").value = address;
@@ -275,7 +277,7 @@ document.querySelector("#stop-recipient-camera").addEventListener("click",()=>{r
 window.addEventListener("blur",()=>recipientCameraUI.stop());
 window.addEventListener("pagehide",()=>recipientCameraUI.stop());
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")recipientCameraUI.stop();});
-function invalidatePaymentInput() { paymentDraftRevision++; paymentRecipientUI.invalidate(); recipientScanUI.invalidate(); document.querySelector("#prepare-transfer").disabled=keyState.locked||keyState.authenticating; }
+function invalidatePaymentInput() { if(window.ynxWallet.localAccountQA===true)document.querySelector('#transfer-result').textContent=''; paymentDraftRevision++; paymentRecipientUI.invalidate(); recipientScanUI.invalidate(); document.querySelector("#prepare-transfer").disabled=keyState.locked||keyState.authenticating; }
 // Public metadata was identity-checked by the main-process vault. Protocol keys remain EVM addresses.
 const nativeAccountLabel = account => accountState?.accounts?.find(item => item.account === account)?.ynxAccount ?? account;
 const network = document.querySelector("#network");
@@ -457,7 +459,7 @@ mnemonicBackupButton.addEventListener('click',()=>mnemonicUI.openBackup());
 function renderAccount(payload) {
   originalRecoveryUI?.invalidate();
   if(typeof clearLocalTransferExpiry==='function')clearLocalTransferExpiry();
-  cctpUI?.invalidate();
+  if(typeof legacyRecords!=='undefined')legacyRecords?.invalidate();
   accountStatusObserved=true;
   const incomingStatus=payload?.ok===true?payload.value:payload;
   // Preserve the user's selected representation only for the same unlocked
@@ -504,7 +506,7 @@ function renderAccount(payload) {
   const previousAccount = activeAccount;
   activeAccount = status?.account ?? null;
   void originalRecoveryUI?.refresh();
-  multichainUI?.render();
+  if(typeof legacyRecords!=='undefined')void legacyRecords?.show();
   if(typeof transferAttemptUI!=="undefined")void transferAttemptUI.refresh();
   if (previousAccount !== activeAccount) {
     document.querySelector("#transfer-to").value = "";
@@ -1214,6 +1216,11 @@ const BALANCE_WAIT_MS = 75000, BALANCE_MAX_UNDERLYING = 2;
 async function refreshAssets() {
   const revision = balanceRevision, account = activeAccount;
   if (!account) { balanceFlight = null; return; }
+  if(window.ynxWallet?.localAccountQA===true&&!window.ynxWallet.localLedger){
+    clearAssetBalance();
+    document.querySelector('#balance-status').textContent=document.documentElement.lang.startsWith('zh')?'离线测试版无法查询余额。可查看地址、导出收款码或核对转账草稿。':'Balance unavailable offline. View your address, save a QR code, or check a draft.';
+    return;
+  }
   // Keep one outstanding read per account, even if the view switches away
   // and back; another account never waits for this account’s request.
   const existing = balanceFlights.get(account);
@@ -1360,7 +1367,8 @@ document.querySelector("#transfer-form").addEventListener("submit", async event 
   const draftIsCurrent = () => draftRevision === paymentDraftRevision && document.querySelector("#send-sheet").open && to === document.querySelector("#transfer-to").value.trim() && amount === document.querySelector("#transfer-amount").value.trim();
   const current = () => accountOperationCurrent(operation) && !keyState.locked && !keyState.authenticating && keyState.revision === revision && account === activeAccount && draftIsCurrent();
   button.disabled = true; transferReview = null; document.querySelector("#transfer-review").hidden = true;
-  copyUI(output,"Checking recipient, balance and network fee…");
+  if(window.ynxWallet.localAccountQA===true)output.textContent=document.documentElement.lang.startsWith('zh')?'正在核对收款人和金额…':'Checking recipient and amount…';
+  else copyUI(output,"Checking recipient, balance and network fee…");
   try {
     const amountIssue=nativeAmountDraftIssue(amount);
     if(amountIssue){if(current())copyUI(output,amountIssue);return;}
@@ -1379,6 +1387,19 @@ document.querySelector("#transfer-form").addEventListener("submit", async event 
       recipient = parsed.value.ynxAccount;
     }
     if (!current()) return;
+    if(window.ynxWallet.localAccountQA===true){
+      const draft=await window.ynxWallet.localTransferDraft({to:recipient,amount});
+      if(!current())return;
+      const zh=document.documentElement.lang.startsWith('zh'),v=draft?.value;
+      if(!draft?.ok||!v||v.from!==account||v.network!=='ynx_6423-1'||v.asset!=='YNXT'||v.signed!==false||v.submitted!==false){
+        output.textContent=zh?'请核对金额，并使用另一个有效的 YNX 收款地址。':'Check the amount and enter another valid YNX address.';return;
+      }
+      output.textContent=[zh?'转账草稿 · 未签名，未发送':'Draft · Not signed or sent',
+        'YNX Testnet · 6423',(zh?'收款人 ':'To ')+v.to,(zh?'金额 ':'Amount ')+v.amount+' YNXT',
+        (zh?'手续费 ':'Fee ')+v.fee+' YNXT',(zh?'合计 ':'Total ')+v.total+' YNXT',
+        zh?'未核对余额和账户序号，当前版本不能提交。':'Balance and nonce unchecked. Submission unavailable in this build.'].join('\n');
+      return;
+    }
     const result = await window.ynxWallet.prepareTransfer({ to: recipient, amount });
     const value=result?.value,request=value?.request;
     const original=result?.ok===true&&value?.protocol==='YNX-BATCH/v0.1'&&typeof value.requestId==='string'&&value.signed===false&&value.submitted===false&&value.account===account&&request?.id===value.requestId&&request?.method==='ynx_signPQNativeTransfer'&&request?.origin==='ynx-wallet:local-pq'&&request?.review?.account===account?request:null;
@@ -1453,6 +1474,7 @@ function setView(name) {
   }
   copyUI(document.querySelector("#page-title"),{overview:"Assets",connections:"Connections",accounts:"Accounts & backup",history:"Transactions",security:"Security center",agents:"AI Agent",permissions:"Permissions",resolver:"Address Resolver",settings:"Settings"}[name]);
   desktopUI?.viewChanged(name);
+  if(typeof legacyRecords!=='undefined')void legacyRecords?.show();
   window.scrollTo({ top: 0 });
 }
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => {desktopUI?.enterWorkspace();setView(button.dataset.view);});
@@ -1510,6 +1532,7 @@ function renderKeyDetail() {
   if(lockReason){lockReason.hidden=!state.locked||!Number.isSafeInteger(state.lockedAt);if(!lockReason.hidden)copyUI(lockReason,"Wallet locked: {reason} · {time}",{reason:state.lockReason,time:new Date(state.lockedAt).toLocaleTimeString()});else lockReason.textContent="";}
   const send = document.querySelector("#open-send");
   copyUI(send,state.authenticating ? "Unlocking…" : state.locked ? "Unlock to send" : "Send YNXT");
+  if(window.ynxWallet?.localAccountQA===true&&!state.locked&&!state.authenticating)send.textContent=document.documentElement.lang.startsWith('zh')?'转账草稿':'Transfer draft';
   send.disabled = !accountState?.initialized || state.authenticating || state.locked && !state.unlockAvailable;
   copyUI(detail,!accountState ? "Checking local Wallet protection…" : !accountState.passwordConfigured ? accountState.initialized ? "Existing accounts use OS protection. Set a local password to explicitly migrate all accounts." : "Set a local password to encrypt your Wallet before creating or importing accounts." : accountState.recoveryRequired ? "This account needs its offline backup. Public accounts remain visible; their previous keys are not silently replaced." : state.locked ? "Your local password encrypts this Wallet. Leaving the app, locking the screen or switching accounts cancels pending key operations." : "Review each request before approving. Wallet locks after two minutes or when it loses focus.");
 }
@@ -1552,11 +1575,9 @@ function renderKeyState(state) {
   updateOriginalAdmissionSecurity(previousKeyState,state);
   renderDeviceCreationStatus();void refreshDeviceCreationStatus();
   if(securityChanged&&!keyState.locked)void deviceRegistrationUI?.refresh();
-  if(securityChanged)familyUI?.invalidate();
-  if(securityChanged&&typeof cctpUI!=='undefined')cctpUI?.invalidate();
+  if(securityChanged&&typeof legacyRecords!=='undefined')void legacyRecords?.show();
   if(securityChanged)ideIdentityUI?.invalidate();else ideIdentityUI?.render();
   if(securityChanged)projectControlUI?.invalidate();else projectControlUI?.render();
-  multichainUI?.render();
   if(typeof mnemonicUI!=="undefined")mnemonicUI.render();
   const title = document.querySelector("#key-security-title"), detail = document.querySelector("#key-security-detail"), unlock = document.querySelector("#unlock-wallet");
   copyUI(title,state.locked ? "Wallet locked" : "Wallet unlocked");
@@ -1595,39 +1616,34 @@ document.querySelector("#lock-wallet").addEventListener("click", () => window.yn
 nativePayProductUI=mountNativePayProductUI({document,window,api:window.ynxWallet,getContext:()=>({account:keyState.account,keyRevision:keyState.revision,locked:keyState.locked||keyState.authenticating,focused:document.hasFocus()}),reviewPending:presentApproval});
 document.getElementById('open-native-pay').addEventListener('click',()=>void nativePayProductUI.open());
 mountDesktopPayUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.ynxAccount??null,keyRevision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating})});
-const toolRow=document.querySelector('#open-multichain').parentElement;
-if(window.ynxWallet.crossChain){
-for(const node of document.querySelectorAll('[data-desktop-action="networks"],[data-desktop-action="family"],#open-multichain'))node.hidden=false;
-const {createMultichainUI}=await import('./multichain-ui.mjs');
-const {createFamilyUI}=await import('./multichain-family-ui.mjs');
-multichainUI=createMultichainUI({document,api:window.ynxWallet,writeClipboard:writeReceivingClipboard,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
-familyUI=createFamilyUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
-window.addEventListener('blur',()=>familyUI.invalidate());
-window.addEventListener('blur',()=>multichainUI.invalidate());
-}else{
-  for(const node of document.querySelectorAll('[data-desktop-action="networks"],[data-desktop-action="family"],#open-multichain,#family-sheet,#multichain-sheet,#multichain-review'))node.remove();
+const toolRow=document.getElementById('ecosystem-tools');
+legacyRecords=createLegacyRecordsUI({
+  root:document.getElementById('legacy-records'),api:window.ynxWallet,
+  language:()=>document.documentElement.lang||'en',
+  context:()=>({account:activeAccount,revision:keyState.revision,
+    locked:keyState.locked||keyState.authenticating||activeAccount!==keyState.account,
+    visible:document.querySelector('[data-panel="history"]').hidden===false})
+});
+function refreshLocalLabels(){
+  const zh=document.documentElement.lang.startsWith('zh');
+  for(const id of ['open-native-pay','open-invoice','open-contracts','walletconnect-pair','walletconnect-uri','walletconnect-qr','start-recipient-camera']){
+    const node=document.getElementById(id);
+    if(node){node.disabled=true;node.title=zh?'此测试版未启用':'Unavailable in this test build';}
+  }
+  document.querySelector('#prepare-transfer').textContent=zh?'核对转账草稿':'Check transfer draft';
+  document.getElementById('send-title').textContent=zh?'核对转账草稿':'Check transfer draft';
+  if(!window.ynxWallet.localLedger){
+    document.getElementById('refresh-balance').hidden=true;
+    if(activeAccount&&!keyState.locked)void refreshAssets();
+  }
+  const description=document.querySelector('#send-sheet > p:first-of-type');
+  if(description)description.textContent=zh?'仅核对收款地址与金额，不会签名或转账。':'Check the address and amount without signing or sending.';
+  const hint=document.getElementById('native-amount-hint');
+  if(hint)hint.textContent=zh?'输入整数 YNXT，测试规则手续费为 1 YNXT。':'Whole YNXT only. The test fee is 1 YNXT.';
 }
-let cctpOpen=null;
-if(window.ynxWallet.crossChain){
-  const {mountCctpUI}=await import('./features/cross-chain/cctp-ui.mjs');
-const cctpDialog=document.createElement('dialog'),cctpRoot=document.createElement('section'),cctpClose=document.createElement('button');cctpOpen=document.createElement('button');
-cctpDialog.setAttribute('aria-label','Cross-chain test transfer / 测试资产跨链');cctpClose.type='button';cctpClose.textContent='Close / 关闭';cctpOpen.type='button';cctpOpen.textContent='Cross-chain test transfer / 测试资产跨链';
-cctpDialog.append(cctpClose,cctpRoot);document.body.append(cctpDialog);toolRow.append(cctpOpen);
-cctpUI=mountCctpUI({root:cctpRoot,api:window.ynxWallet.crossChain,locale:document.documentElement.lang||'en'});
-cctpOpen.addEventListener('click', () => {
-  if (cctpDialog.open) return;
-  cctpDialog.showModal();
-  void cctpUI.open();
-});
-cctpClose.addEventListener('click', () => {
-  cctpUI.invalidate();
-  cctpDialog.close();
-});
-cctpDialog.addEventListener('cancel', () => cctpUI.invalidate());
-cctpDialog.addEventListener('close', () => {
-  if (!cctpDialog.open) cctpUI.invalidate();
-});
-window.addEventListener('blur',()=>cctpUI.invalidate());window.ynxWallet.onCrossChainContextChanged?.(()=>cctpUI.invalidate());
+if(localAccountQA){
+  refreshLocalLabels();
+  new MutationObserver(refreshLocalLabels).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
 }
 const ideIdentityDialog=document.createElement('dialog'),ideIdentityRoot=document.createElement('section'),ideIdentityClose=document.createElement('button'),ideIdentityOpen=document.createElement('button');
 ideIdentityDialog.setAttribute('aria-label','IDE 身份请求 / IDE identity request');ideIdentityClose.type='button';ideIdentityClose.textContent='关闭视图 / Close view';ideIdentityOpen.type='button';ideIdentityOpen.textContent='IDE 身份请求 / IDE identity request';
@@ -1648,6 +1664,6 @@ window.addEventListener('blur',()=>projectControlUI.invalidate());
 // Full approved desktop presentation consumes only existing public state and
 // delegates all protected actions to their original controls/controllers.
 transferReviewSummaryUI=createDesktopPQTransferSummary({root:document.getElementById('provider-transfer-summary'),document,getContext:()=>keyState});
-desktopUI=createApprovedDesktopUI({agentManagement:createDesktopAgentDelegationsRenderer(window.ynxWallet),document,api:window.ynxWallet,navigate:setView,unlock:()=>document.querySelector('#unlock-wallet').click(),openImport:()=>document.querySelector('#open-import').click(),openCrossChain:()=>{if(window.ynxWallet.crossChain)cctpOpen?.click();},openNetworks:()=>document.querySelector('#open-multichain')?.click(),reviewPending:presentApproval,writeClipboard:writeReceivingClipboard});
+desktopUI=createApprovedDesktopUI({agentManagement:createDesktopAgentDelegationsRenderer(window.ynxWallet),document,api:window.ynxWallet,navigate:setView,unlock:()=>document.querySelector('#unlock-wallet').click(),openImport:()=>document.querySelector('#open-import').click(),reviewPending:presentApproval,writeClipboard:writeReceivingClipboard});
 presentApproval();
 if(accountStatusObserved)desktopUI.render(accountState,keyState);

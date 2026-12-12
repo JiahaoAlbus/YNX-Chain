@@ -1,4 +1,6 @@
-import {setWalletCopy} from './wallet-locale.mjs';
+import {setWalletCopy as localize} from './wallet-locale.mjs';
+import {MULTICHAIN_COPY} from './wallet-locale-multichain.mjs';
+const setWalletCopy=(node,key,values)=>localize(node,key,values,MULTICHAIN_COPY);
 import {EVM_NETWORK_PRESETS} from './multichain-evm-presets.mjs';
 import {drawEVMReceiveCode} from './receive-code-ui.mjs';
 import {createPaymentRecipientUI} from './payment-recipient-ui.mjs';

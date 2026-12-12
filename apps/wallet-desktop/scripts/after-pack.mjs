@@ -23,7 +23,7 @@ export function verifyNativeOnlyArchive(asar,archive,developmentPreload){
     if(isNativeOnlyExcludedRuntime('apps/wallet-desktop/'+file)||/(?:^|\/)node_modules\/(?:bitcoinjs-lib|tiny-secp256k1|tronweb|ecpair)\//.test(file))throw Error('NATIVE_ONLY_EXECUTION_FILE_PACKAGED');
   }
   for(const file of ['src/preload.cjs','src/features/cross-chain/cctp-action.mjs','src/features/cross-chain/cctp-flow.mjs','src/features/cross-chain/cctp-ui.mjs'])if(entries.has(file))throw Error('NATIVE_ONLY_EXECUTION_FILE_PACKAGED');
-  for(const file of ['src/preload-native.cjs','src/features/cross-chain/cctp-history.mjs','src/features/cross-chain/cctp-original-json.mjs','src/features/cross-chain/cctp-readonly-journal.mjs','src/features/cross-chain/cctp-readonly-recovery.mjs','src/features/cross-chain/cctp-binding.mjs','src/features/cross-chain/cctp-record.mjs','src/features/cross-chain/cctp-wire.mjs','src/features/cross-chain/cctp-reader.mjs','src/private-file-observation.mjs','src/multichain-config.mjs','src/multichain-journal.mjs','src/multichain-evm.mjs'])if(!entries.has(file))throw Error('NATIVE_ONLY_RECOVERY_FILE_MISSING');
+  for(const file of ['src/preload-native.cjs','src/features/cross-chain/cctp-history.mjs','src/features/cross-chain/cctp-original-json.mjs','src/features/cross-chain/cctp-readonly-journal.mjs','src/features/cross-chain/cctp-readonly-recovery.mjs','src/features/cross-chain/cctp-binding.mjs','src/features/cross-chain/cctp-record.mjs','src/features/cross-chain/cctp-wire.mjs','src/features/cross-chain/cctp-reader.mjs','src/private-file-observation.mjs','src/original-network-fields.mjs','src/original-journal-validation.mjs','src/legacy-records-ui.mjs','src/native-payment-recipient.mjs','src/native-receive-code.mjs','src/local-transfer-draft.mjs','src/native-receive-code-ui.mjs','src/native-recipient-camera-ui.mjs','src/native-recipient-scan-ui.mjs','src/native-payment-recipient-ui.mjs','src/evm-original-read.mjs'])if(!entries.has(file))throw Error('NATIVE_ONLY_RECOVERY_FILE_MISSING');
   const begin='  // BEGIN DEVELOPMENT CROSS-CHAIN API\n',end='  // END DEVELOPMENT CROSS-CHAIN API\n',start=developmentPreload.indexOf(begin),finish=developmentPreload.indexOf(end,start);
   if(start<0||finish<start||developmentPreload.indexOf(begin,start+1)!==-1||developmentPreload.indexOf(end,finish+1)!==-1)throw Error('NATIVE_ONLY_PRELOAD_MARKERS_INVALID');
   const expected=developmentPreload.slice(0,start)+developmentPreload.slice(finish+end.length),actual=asar.extractFile(archive,'src/preload-native.cjs').toString('utf8');
@@ -44,6 +44,9 @@ export function hardenMacInfoPlist(appOutDir, productFilename, version, minimumS
     JSON.stringify([{
       CFBundleURLName: "com.ynxweb4.wallet.authorization",
       CFBundleURLSchemes: ["ynxwallet"]
+    }, {
+      CFBundleURLName: "com.ynxweb4.wallet.invoice",
+      CFBundleURLSchemes: ["ynxpay"]
     }]),
     plist
   ]);

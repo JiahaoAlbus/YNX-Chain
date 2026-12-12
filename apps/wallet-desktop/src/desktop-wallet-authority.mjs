@@ -919,7 +919,11 @@ export class DesktopWalletAuthority {
         const plan=planPQNativeTransfer(refreshed,reviewed.plan.transfer);guard.assert();
         const nativePolicy=reviewed.owner.copyOriginalPolicyBytes();guard.assert();
         const request=deepFreeze({action:'sign',networkId:this.#pqNetworkId,nativeChainId:'6423',account:status.account,operationId:pending.id,origin:'ynx-wallet:local-pq',transfer:{...plan.transfer},requestDigest:createHash('sha256').update(encodePQNativeTransfer(plan.transfer)).digest('hex'),policyRevision:pending.review.policyRevision,expiresAt:pending.review.expiresAt});
-        let auth,borrowed,hash,failed=false;
+        let auth,borrowed,hash,custody,unconfirmed=false,failed=false;
+        const current=()=>{
+          guard.assert();permission.assert();
+          if(failed||auth.assertCurrent()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native permission is not current.');
+        };
         try{
           borrowed=this.#borrowPQTransactionReview(pending,reviewed,guard,request);
           try{auth=await this.#pqTxSource(request,capsule,borrowed.borrow);}
@@ -930,19 +934,39 @@ export class DesktopWalletAuthority {
           await store.reserveOriginal(status.account,'pq-transfer',{intent:reviewed.preview,operationId:pending.id});
           guard.assert();if(auth.assertCurrent()!==undefined||auth.enterSign()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native sign entry must be exact.');
           await this.vault.withPQNativeTransaction(pqRegisteredPublicBinding(refreshed),{messageOriginal:Buffer.from(encodePQNativeTransfer(plan.transfer)),policyOriginal:nativePolicy,nativeChainId:plan.transfer.nativeChainId,keyVersion:refreshed.activeRevision,executionHeight:refreshed.executionHeight},outcome=>{
+            // Native can retain a Member even on an error or during close.
+            // Only the complete status tuple permits early local custody.
+            const complete=outcome.callStatus===0&&outcome.copyStatus===0&&outcome.primitiveStatus===0&&outcome.cleanupStatus===2&&outcome.selected===true;
+            unconfirmed=!complete&&['callStatus','copyStatus','primitiveStatus','cleanupStatus','selected'].some(k=>Object.hasOwn(outcome,k));
             const captured=store.capturePQTransferMember(status.account,outcome.member,{
-              operationId:pending.id,registeredPublicBinding:pqRegisteredPublicBinding(refreshed),signingSnapshot:refreshed
+              operationId:pending.id,registeredPublicBinding:pqRegisteredPublicBinding(refreshed),signingSnapshot:refreshed,retainOnly:unconfirmed
             });
+            if(unconfirmed)return; // Let the Native owner report its original failure.
             hash=captured.transportHash;
             guard.assert();if(auth.assertCurrent()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native permission is not current.');
             const decoded=decodePQTransferRequest(outcome.member),pair=pqPublicBindingToRegistrationKeys(pqRegisteredPublicBinding(refreshed));
             if(JSON.stringify(decoded.transfer)!==JSON.stringify(plan.transfer)||decoded.pkA!==pair.pkA||decoded.pkB!==pair.pkB)throw providerError(4100,'PQ_NATIVE_ORIGINAL_BINDING','Keep the returned original; its exact reviewed transfer did not match.');
             borrowed.captureProduced(hash);if(auth.complete({outcome:'returned',transportHash:hash})!==undefined)throw providerError(4100,'PQ_TRANSACTION_RESULT_BINDING','Keep the original Native result.');
-          },Object.freeze({assert:()=>{permission.assert();guard.assert();if(auth.assertCurrent()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native permission is not current.');}}));
-          const current=()=>{guard.assert();auth.assertCurrent();};
-          current();const saved=await store.saveOriginal(status.account,hash,current);current();return success(saved);
-        }catch(error){failed=true;store.originalFailed(status.account,error);throw error;}
-        finally{if(auth)try{await this.#closePQTransactionPermission(auth);}catch(error){if(!failed)throw error;}else borrowed?.borrow.retire();}
+            current();
+            if(complete)custody=captured.beginCustody(()=>{
+              current();
+              if(this.vault.pqCleanupUnresolved?.()===true)throw providerError(4100,'PQ_KEY_CLEANUP_UNRESOLVED','Keep the original and finish Native cleanup first.');
+            });
+          },Object.freeze({assert:current}));
+          if(unconfirmed)throw providerError(4100,'PQ_NATIVE_SIGN_RESULT_UNCONFIRMED','Keep the original signer result; do not retry.');
+          current();const saved=await (custody?custody.result:store.saveOriginal(status.account,hash,current));current();return success(saved);
+        }catch(error){
+          failed=true;store.originalFailed(status.account,error);
+          if(custody)await custody.result.catch(()=>{});
+          throw error;
+        }finally{
+          try{
+            if(auth)await this.#closePQTransactionPermission(auth);else borrowed?.borrow.retire();
+            if(custody&&!failed){guard.assert();permission.assert();}
+          }catch(error){
+            if(!failed){failed=true;store.originalFailed(status.account,error);throw error;}
+          }finally{custody?.finish(!failed);}
+        }
       }
       case CENTRAL_BROWSER_METHOD:
         return this.vault.withSecret((secret, identity) => {

@@ -1,5 +1,5 @@
 import {Interface, zeroPadValue} from 'ethers';
-import {EVMAdapter, address, quantity} from '../../multichain-evm.mjs';
+import {OriginalReadAdapter, address, quantity} from '../../evm-original-read.mjs';
 import {ROUTE, decodeAndValidateMessage, encodeBurn, encodeMint} from './cctp-wire.mjs';
 
 // Circle V2 ABIs: circlefin/evm-cctp-contracts src/v2/{TokenMessengerV2,MessageTransmitterV2}.sol.
@@ -62,7 +62,7 @@ function receiptEvidence(receipt) {
 
 /** Public read-only reader. The main-only original wallet owns every review, signature and send. */
 export class CctpReader {
-  constructor({evm = new EVMAdapter(), fetchImpl = globalThis.fetch, now = Date.now} = {}) {
+  constructor({evm = new OriginalReadAdapter(), fetchImpl = globalThis.fetch, now = Date.now} = {}) {
     this.evm = evm; this.fetch = fetchImpl; this.now = now;
   }
 

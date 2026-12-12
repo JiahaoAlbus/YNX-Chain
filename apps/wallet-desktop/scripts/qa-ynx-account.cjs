@@ -35,7 +35,17 @@ async function exercise(mode){
     const errors=[];
     page.on('pageerror',e=>errors.push(e.name));
     page.setDefaultTimeout(15000);
+    const waitForWalletFocus=async()=>{
+      await page.waitForFunction(()=>document.hasFocus(),undefined,{timeout:30000});
+      assert.ok(await app.evaluate(({BrowserWindow})=>Boolean(BrowserWindow.getFocusedWindow())),'Wallet window must have OS focus');
+    };
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].focus());
+    await page.bringToFront();
     await page.waitForLoadState('domcontentloaded');
+    await waitForWalletFocus();
+    app.on('window',()=>console.log('additional app window'));
+    page.on('pageerror',e=>console.log('renderer failure',e.name,e.stack?.match(/([a-z0-9-]+\.[mj]+s:\d+)/i)?.[1]));
+    page.on('console',msg=>{if(msg.type()==='error')console.log('renderer console error',msg.location()?.lineNumber);});
     const click=async selector=>{step=mode+' '+selector;console.log(step);await page.locator(selector).click()};
     const visible=selector=>page.locator(selector).waitFor({state:'visible'});
     const fill=async(selector,value)=>page.locator(selector).fill(value);
@@ -54,6 +64,12 @@ async function exercise(mode){
       assert.equal(fs.realpathSync(actual),fs.realpathSync(expected));
     }
     assert.deepEqual(await page.evaluate(()=>Object.keys(window.ynxWallet).filter(k=>/^(?:family|multichain)|^crossChain$/.test(k))),[]);
+    assert.equal(await page.locator('#open-multichain,#family-sheet,#desktop-open-crosschain').count(),0);
+    assert.deepEqual(await page.locator('.nav-item[data-view]').evaluateAll(ns=>ns.map(n=>n.dataset.view)),['overview','history','accounts','connections','security','settings']);
+    if(resources){
+      const {verifyQaScope}=await import('./build-local-account-qa.mjs');
+      verifyQaScope(cwd);
+    }
     if (lab) assert.equal(await page.evaluate(async()=> (await window.ynxWallet.balance()).ok),false);
     else assert.equal(await page.evaluate(async()=> (await window.ynxWallet.balance()).error.code),'LOCAL_ACCOUNT_QA');
     const newAccount=async button=>{
@@ -82,10 +98,25 @@ async function exercise(mode){
         await click('#import-submit');
       }
     }
+    await visible('#desktop-unlock');
+    await waitForWalletFocus();
     await click('#desktop-unlock');await password(false);
     await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
+    let originalQR;
+    const closeAfterRead=async()=>{
+      const lock=page.locator('#desktop-unlock');
+      if(!await lock.isVisible())await click('[data-close="receive-sheet"]');
+      if(await lock.isVisible()){
+        const status=await page.evaluate(()=>window.ynxWallet.securityStatus());
+        assert.ok(status.locked&&status.lockReason==='focus-lost');
+        console.log('Focus loss after QR read locked the app. Reopening with test account password.');
+        await waitForWalletFocus();
+        await click('#desktop-unlock');await password(false);
+        await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
+      }
+    };
     const receive=async(absent=false)=>{
-    await click('[data-view="overview"]');await click('#refresh-balance');
+    await click('[data-view="overview"]');if(lab)await click('#refresh-balance');
     const checkIsolated=async()=>{
       await page.waitForFunction(absent=>{
         const label=document.getElementById('balance-status').textContent;
@@ -110,10 +141,11 @@ async function exercise(mode){
     const account=await page.locator('#receive-address').inputValue();
     assert.match(account,/^ynx1[a-z0-9]+$/);
 
-    const img=await page.locator('#receive-qr').evaluate(canvas=>({width:canvas.width,height:canvas.height,data:Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data)}));
+    const img=await page.locator('#receive-qr').evaluate(canvas=>({png:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height,data:Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data)}));
     const qr=jsqr(Uint8ClampedArray.from(img.data),img.width,img.height);
     assert.ok(qr?.data==='ynx:'+account+'?chainId=ynx_6423-1&asset=YNXT');
-    await click('[data-close="receive-sheet"]');
+    if(!originalQR)originalQR=img.png;
+    await closeAfterRead();
     return account;
     };
     const first=await receive();
@@ -124,7 +156,35 @@ async function exercise(mode){
       const extra=await newAccount('#add-account');
       extra.fill('');
       await click('#desktop-unlock');await password(false);
-      assert.ok((await receive(true))!==first);
+      const second=await receive(true);
+      assert.notEqual(second,first);
+      assert.ok((await page.locator('#selected-account-address').textContent()).includes(second.slice(0,6)));
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      if(process.env.YNX_QA_OVERVIEW)await page.screenshot({path:process.env.YNX_QA_OVERVIEW});
+      await click('#open-send');
+      await click('#scan-recipient');
+      await page.locator('#recipient-qr-file').setInputFiles({name:'public-ynx.png',mimeType:'image/png',buffer:Buffer.from(originalQR,'base64')});
+      await page.waitForFunction(first=>document.getElementById('transfer-to').value===first,first,{timeout:7000});
+      assert.equal(await page.locator('#transfer-amount').inputValue(),'');
+      console.log('Recipient QR image round trip: selected account A, no automatic amount or review');
+      await fill('#transfer-to','ynx:'+first+'?chainId=ynx_6423-1&asset=YNXT');
+      await fill('#transfer-amount','5');
+      await click('#prepare-transfer');
+      await page.waitForFunction(first=>{
+        const text=document.getElementById('transfer-result').textContent;
+        return [first,'6423','5 YNXT','1 YNXT','6 YNXT'].every(x=>text.includes(x))&&/Not signed or sent|未签名，未发送/.test(text);
+      },first,{timeout:5500});
+      assert.equal(await page.locator('#confirm-transfer').isVisible(),false);
+      await fill('#transfer-amount','6');
+      assert.equal(await page.locator('#transfer-result').textContent(),'');
+      await fill('#transfer-to',second);
+      await click('#prepare-transfer');
+      await page.waitForFunction(()=>/another valid|另一个有效/.test(document.getElementById('transfer-result').textContent));
+      await click('[data-close="send-sheet"]');
+      console.log('Local draft: original URI, amount 5, fee 1, total 6, edit invalidation and self rejection OK');
+      for(const view of ['connections','security','settings']){
+        await click('.nav-item[data-view="'+view+'"]');await visible('[data-panel="'+view+'"]');
+      }
       await click('.nav-item[data-view="accounts"]');
       await click('#account-list button:not(:disabled)');
       await click('#desktop-unlock');await password(false);
@@ -161,5 +221,5 @@ async function exercise(mode){
   try{await exercise('cold');await exercise('restore');}finally{await lab?.stop();}
 
 })()
-  .catch(e=>{console.error('QA failed at',step,e.name);process.exitCode=1})
+  .catch(e=>{console.error('QA failed at',step,e.name,e.stack?.split('\n').filter(l=>l.includes('qa-ynx-account.cjs:')).map(l=>l.split('qa-ynx-account.cjs:')[1]));process.exitCode=1})
   .finally(()=>{words.fill('');passwords.fill('')});
