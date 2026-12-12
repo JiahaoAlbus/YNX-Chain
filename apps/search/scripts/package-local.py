@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-VERSION = "0.6.0-r1"
+VERSION = "0.6.0-r2"
 FOLDER = f"YNX Search Local {VERSION}"
 APP = "apps/search"
 SOURCES = (
@@ -21,7 +21,7 @@ SCOPED = (
     *(f"packages/web4-permissions/src/{name}.js" for name in ("contracts", "i18n", "index")),
     f"{APP}/scripts/start-local.mjs",
     f"{APP}/scripts/seed-local-doc.mjs",
-    f"{APP}/local/python-doc.json",
+    f"{APP}/local/python-docs.json",
 )
 
 

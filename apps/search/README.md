@@ -20,8 +20,9 @@ launches reuse the same profile. `--port 4314` selects another port and
 `--data-root /path/to/profiles` selects another profile directory. Press
 Ctrl+C in the service terminal when finished.
 
-The standalone local package includes the public Python `zoneinfo` title and
-link. Its launcher uses `--bundled-docs` and defaults to port 4315. The bundled
+The standalone local package indexes titles and links for 11 Python standard
+library pages. Try `sqlite3`, `pathlib`, `decimal`, or `asyncio` after startup.
+Its launcher uses `--bundled-docs` and defaults to port 4318. The bundled
 catalog initializes a new profile once, while existing profiles keep their
 current records and withdrawals. Build the ZIP from a committed tree with
 `python3 scripts/package-local.py --revision <commit> --output <new-zip-path>`.

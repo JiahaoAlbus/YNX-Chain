@@ -11,7 +11,7 @@ const { values } = parseArgs({
     "bundled-docs": { type: "boolean", default: false },
   },
 });
-const portText = values.port ?? (values["bundled-docs"] ? "4315" : "4313");
+const portText = values.port ?? (values["bundled-docs"] ? "4318" : "4313");
 const port = Number(portText);
 if (!/^\d+$/.test(portText) || port < 1 || port > 65535) {
   throw new Error("Choose a TCP port from 1 to 65535.");
