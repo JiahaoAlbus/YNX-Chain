@@ -193,6 +193,12 @@ android {
         }
     }
     applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == "release" && project.findProperty("ynxAuthMobileCoreRuntime")) {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 40
+                output.versionNameOverride = "1.0.34-testnet-preview-custody"
+            }
+        }
         if (variant.buildType.name == "secure") {
             variant.outputs.each { output ->
                 output.versionCodeOverride = 39
