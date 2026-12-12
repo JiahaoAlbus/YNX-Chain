@@ -72,6 +72,15 @@ import AppKit
     private var location = ""
     private var hasDraft = false
 
+    func restoreDraft(_ text: String, selection: NSRange) -> Bool {
+        guard window?.makeFirstResponder(self) == true, let editor = currentEditor() as? NSTextView,
+              !editor.hasMarkedText(), NSMaxRange(selection) <= text.utf16.count else { return false }
+        hasDraft = true
+        stringValue = text
+        editor.setSelectedRange(selection)
+        return true
+    }
+
     func displayLocation(_ value: String, for tab: UUID, replacingDraft: Bool = false) {
         let switchedTabs = tabID != tab
         tabID = tab
@@ -145,6 +154,10 @@ import AppKit
     private let field = NSTextField()
     private let submit: (String) -> Void
     var textValue: String { field.stringValue }
+    var editingDraft: String? {
+        if let editor = field.currentEditor() as? NSTextView { return editor.hasMarkedText() ? nil : editor.string }
+        return field.stringValue.isEmpty ? nil : field.stringValue
+    }
     init(onSubmit: @escaping (String) -> Void) {
         submit = onSubmit
         super.init(cornerRadius: 27)

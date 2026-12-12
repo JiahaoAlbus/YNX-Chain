@@ -55,6 +55,7 @@ final class LibraryDocumentView: NSView {
         let provider: BrowserSearchProvider
     }
     private var nextAddressSearch: SearchEngineChoice?
+    private var menuAddressChoice: SearchEngineChoice?
     private var addressFeedback: (previous: String, hint: String)?
     private let security = NSTextField(labelWithString: "Search the web or enter an HTTP(S) address")
     private let tabStrip = NSStackView()
@@ -63,6 +64,11 @@ final class LibraryDocumentView: NSView {
     private let pageFinder = BrowserPageFinder()
     private var libraryPanel: NSView!
     private var sidebarButtons: [String: NSButton] = [:]
+    private weak var sidebarView: NSView?
+    private weak var sidebarToggle: NSButton?
+    private var sidebarLeading: NSLayoutConstraint?
+    private var tabLeading: NSLayoutConstraint?
+    private static let sidebarWidth: CGFloat = 220
     private var homeTabIDs = Set<UUID>()
     // Native Home/Search is a temporary surface over this tab, not a new web visit.
     private var homeOverlayTabIDs = Set<UUID>()
@@ -504,6 +510,9 @@ final class LibraryDocumentView: NSView {
         guard let root = window.contentView else { return }
         BrowserChromeTheme.paint(root, background: BrowserChromeTheme.background)
         let sidebar = buildSidebar(); sidebar.translatesAutoresizingMaskIntoConstraints = false
+        sidebarView = sidebar
+        let toggle = symbolButton("sidebar.left", #selector(toggleSidebar), "Show sidebar")
+        sidebarToggle = toggle
         let tabBackground = BrowserChromeSurface(cornerRadius: 0)
         BrowserChromeTheme.paint(tabBackground, background: BrowserChromeTheme.surface)
         tabBackground.translatesAutoresizingMaskIntoConstraints = false
@@ -545,27 +554,52 @@ final class LibraryDocumentView: NSView {
             route.menu?.addItem(item)
         }
         route.widthAnchor.constraint(equalToConstant: 122).isActive = true
-        let bar = NSStackView(views: [back, forward, reload, addressBox, route, bookmark, account, more]); bar.orientation = .horizontal; bar.spacing = 11; bar.translatesAutoresizingMaskIntoConstraints = false
+        let bar = NSStackView(views: [toggle, back, forward, reload, addressBox, route, bookmark, account, more]); bar.orientation = .horizontal; bar.spacing = 11; bar.translatesAutoresizingMaskIntoConstraints = false
         addressBox.setContentHuggingPriority(.defaultLow, for: .horizontal)
         security.font = .systemFont(ofSize: 10); security.textColor = BrowserChromeTheme.muted; security.lineBreakMode = .byTruncatingTail; security.translatesAutoresizingMaskIntoConstraints = false
         pageHost.translatesAutoresizingMaskIntoConstraints = false; BrowserChromeTheme.paint(pageHost, background: BrowserChromeTheme.background)
         libraryPanel = buildLibraryPanel()
         for child in [sidebar, tabBackground, bar, security, pageHost] { root.addSubview(child) }
+        let leading = sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor)
+        let tabsLeading = tabsScroll.leadingAnchor.constraint(equalTo: tabBackground.leadingAnchor)
+        sidebarLeading = leading
+        tabLeading = tabsLeading
         NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.topAnchor.constraint(equalTo: root.topAnchor), sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: 220),
+            leading, sidebar.topAnchor.constraint(equalTo: root.topAnchor), sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
             tabBackground.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), tabBackground.trailingAnchor.constraint(equalTo: root.trailingAnchor), tabBackground.topAnchor.constraint(equalTo: root.topAnchor), tabBackground.heightAnchor.constraint(equalToConstant: 52),
-            tabsScroll.leadingAnchor.constraint(equalTo: tabBackground.leadingAnchor, constant: 20), tabsScroll.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -10), tabsScroll.topAnchor.constraint(equalTo: tabBackground.topAnchor, constant: 8), tabsScroll.bottomAnchor.constraint(equalTo: tabBackground.bottomAnchor, constant: -4), addTab.trailingAnchor.constraint(equalTo: tabBackground.trailingAnchor, constant: -18), addTab.centerYAnchor.constraint(equalTo: tabsScroll.centerYAnchor),
+            tabsLeading, tabsScroll.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -10), tabsScroll.topAnchor.constraint(equalTo: tabBackground.topAnchor, constant: 8), tabsScroll.bottomAnchor.constraint(equalTo: tabBackground.bottomAnchor, constant: -4), addTab.trailingAnchor.constraint(equalTo: tabBackground.trailingAnchor, constant: -18), addTab.centerYAnchor.constraint(equalTo: tabsScroll.centerYAnchor),
             bar.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 22), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18), bar.topAnchor.constraint(equalTo: tabBackground.bottomAnchor, constant: 9), addressBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 230),
             security.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 4), security.trailingAnchor.constraint(equalTo: bar.trailingAnchor), security.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 4),
             pageHost.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), pageHost.trailingAnchor.constraint(equalTo: root.trailingAnchor), pageHost.topAnchor.constraint(equalTo: security.bottomAnchor, constant: 7), pageHost.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
+        setSidebarVisible(defaults.bool(forKey: "ordinarySidebarVisible"))
+    }
+
+    private func setSidebarVisible(_ visible: Bool) {
+        sidebarLeading?.constant = visible ? 0 : -Self.sidebarWidth
+        // The native titlebar controls share the tab row in full-size content windows.
+        tabLeading?.constant = visible ? 20 : 84
+        sidebarView?.isHidden = !visible
+        let label = visible ? "Hide sidebar" : "Show sidebar"
+        sidebarToggle?.setAccessibilityLabel(label)
+        sidebarToggle?.toolTip = label
+    }
+
+    @objc private func toggleSidebar() {
+        guard window.isKeyWindow, let sidebarView else { return }
+        let visible = sidebarView.isHidden
+        if isPrivateWindow { setSidebarVisible(visible); return }
+        defaults.set(visible, forKey: "ordinarySidebarVisible")
+        let root = coordinator ?? self
+        for controller in [root] + root.ownedWindows where !controller.isPrivateWindow {
+            controller.setSidebarVisible(visible)
+        }
     }
 
     private func buildSidebar() -> NSView {
         let sidebar = BrowserChromeSurface(cornerRadius: 0); BrowserChromeTheme.paint(sidebar, background: BrowserChromeTheme.surface)
-        let brand = BrowserChromeTheme.label("YNX", size: 25, weight: .bold)
-        let subtitle = BrowserChromeTheme.label("Browser + Search", size: 13)
-        let heading = NSStackView(views: [brand, subtitle]); heading.orientation = .vertical; heading.alignment = .leading; heading.spacing = 1; heading.translatesAutoresizingMaskIntoConstraints = false
+        let heading = BrowserChromeTheme.label("YNX Browser", size: 19, weight: .semibold)
+        heading.translatesAutoresizingMaskIntoConstraints = false
         let nav = NSStackView(); nav.orientation = .vertical; nav.alignment = .width; nav.spacing = 8; nav.translatesAutoresizingMaskIntoConstraints = false
         let entries: [(String, String, String, Selector)] = [("home", "Home", "house.fill", #selector(showHomeAction)), ("search", "Search", "magnifyingglass", #selector(showSearchAction)), ("spaces", "Spaces", "square.grid.2x2", #selector(showSpaces)), ("downloads", "Downloads", "arrow.down.to.line", #selector(showDownloads)), ("history", "History", "clock", #selector(showHistory)), ("bookmarks", "Bookmarks", "star", #selector(showBookmarks)), ("settings", "Settings", "gearshape", #selector(showSettings))]
         for (id, title, symbol, action) in entries {
@@ -605,42 +639,24 @@ final class LibraryDocumentView: NSView {
         }
     }
     private func makeHomeView() -> BrowserHomeView {
-        BrowserHomeView(actions: .init(
-            navigate: { [weak self] in self?.navigate($0) },
-            openSavedPage: { [weak self] in self?.openSavedPage($0) },
-            openSection: { [weak self] section in
-                switch section {
-                case .home: self?.showHomeAction()
-                case .search: self?.showSearchAction()
-                case .spaces: self?.showSpaces()
-                case .downloads: self?.showDownloads()
-                case .history: self?.showHistory()
-                case .settings: self?.showSettings()
-                }
+        BrowserHomeView(
+            navigate: { [weak self] input in _ = self?.navigate(input) },
+            retry: { [weak self] in
+                guard let self, let id = self.activeID, self.failedTargets[id] != nil,
+                      let target = self.pendingTargets[id], self.retryableGETTargets[id] == target else { return }
+                self.reload()
             },
-            chooseRoute: { [weak self] mode in
-                switch mode {
-                case .standard: self?.showOrdinaryWindow()
-                case .tor: self?.openRoutedWindow(mode: .tor)
-                case .nym: self?.openRoutedWindow(mode: .nym)
-                }
-            },
-            newPrivateWindow: { [weak self] in self?.createWindow(privateMode: true) },
-            newOrdinaryWindow: { [weak self] in self?.newOrdinaryWindow() },
-            searchSettings: { [weak self] in self?.setSearchProvider() },
-            clearBrowsingData: { [weak self] in self?.clearData() },
-            openQuickApp: { [weak self] _ in self?.showBoundary(title: "App not connected", message: "This app is not connected to Browser yet.") },
-            clearRecent: { [weak self] in self?.clearRecentRecords() }
-        ))
+            back: { [weak self] in self?.goBack() }
+        )
     }
     private func updateHomeData() {
-        let isPrivate = activeID.flatMap { id in tabs.first(where: { $0.id == id }) }?.isPrivate ?? isPrivateWindow
-        homeView.updatePrivateMode(isPrivate)
+        guard let id = activeID else { return }
+        homeView.updatePrivateMode(tabs.first(where: { $0.id == id })?.isPrivate ?? isPrivateWindow)
         homeView.updateSearchProvider(name: providerDisplayName, host: searchDestination)
-        let visits: [VisitRecord] = isPrivate ? [] : ((try? JSONDecoder().decode([VisitRecord].self, from: defaults.data(forKey: "history") ?? Data())) ?? [])
-        homeView.updateRecent(isPrivate ? [] : Array(visits.prefix(10)).map { .init(title: $0.title, url: $0.url, visitedAt: $0.visitedAt) })
-        homeView.updateQuickApps([("wallet", "Wallet", "wallet.pass"), ("social", "Social", "person.2.fill"), ("cloud", "Cloud", "cloud.fill"), ("pay", "Pay", "creditcard.fill"), ("shop", "Shop", "bag.fill"), ("ai", "AI", "sparkles")].map { .init(id: $0.0, title: $0.1, symbol: $0.2, available: false) })
-        homeView.updateRouteState(.init(mode: .standard, status: .connected, detail: "Direct connection. Your IP address is not hidden."))
+        let failed = failedTargets[id] != nil && !homeOverlayTabIDs.contains(id)
+        let canRetry = pendingTargets[id].map { retryableGETTargets[id] == $0 } ?? false
+        let canGoBack = recoverableFailureView(for: id) != nil || webViews[id]?.canGoBack == true
+        homeView.updateRecoveryActions(canRetry: failed && canRetry, canGoBack: failed && canGoBack)
     }
     @objc private func showHomeAction() {
         guard window.isKeyWindow else { return }
@@ -692,7 +708,8 @@ final class LibraryDocumentView: NSView {
             }
         }
     }
-    private func clearRecentRecords() {
+    @objc private func clearRecentRecords() {
+        guard window.isKeyWindow, !isPrivateWindow else { return }
         let alert = NSAlert(); alert.messageText = "Clear local recent history?"; alert.informativeText = "This removes local visited-page records. Bookmarks and downloaded files remain."
         alert.addButton(withTitle: "Clear"); alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -702,6 +719,9 @@ final class LibraryDocumentView: NSView {
         let menu = NSMenu()
         for (title, action) in [("Select Current Page", #selector(aiPageAction)), ("Review Selected Pages", #selector(reviewSelectedPages)), ("Clear Selected Pages", #selector(clearSelectedPages)), ("New Private Window", #selector(privateTabAction)), ("New Ordinary Window", #selector(newOrdinaryWindow)), ("Site Permissions", #selector(showPermissions)), ("Settings", #selector(showSettings))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
+        }
+        if !isPrivateWindow {
+            menu.addItem(withTitle: "Clear Browsing History…", action: #selector(clearRecentRecords), keyEquivalent: "").target = self
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
     }
@@ -843,9 +863,9 @@ final class LibraryDocumentView: NSView {
                     homeView.updateNavigationFeedback(title: "Saved page not restored", detail: "The original request is unavailable. Your saved address and title remain. Return to the original page to submit its form again, or press Return in the address bar to open this address without resubmitting.", isLoading: false)
                 }
             } else if let failure = failedTargets[id] {
-                homeView.updateNavigationFeedback(title: "Unable to connect", detail: failure + " No other search engine or network was used.", isLoading: false)
+                homeView.updateNavigationFeedback(title: "Unable to connect", detail: failure, isLoading: false)
             } else if let pending = pendingTargets[id] {
-                homeView.updateNavigationFeedback(title: "Connecting to " + (pending.host ?? "page"), detail: pending.absoluteString, isLoading: true)
+                homeView.updateNavigationFeedback(title: "Connecting to " + (pending.host ?? "page"), detail: "", isLoading: true)
             } else { homeView.clearNavigationFeedback() }
         } else if let view = webViews[id] { attachToPageHost(view); selectSidebar("") }
         if unavailableRestoration { security.stringValue = "Saved page · automatic restoration unavailable · no request sent" }
@@ -1117,6 +1137,16 @@ final class LibraryDocumentView: NSView {
 
     @objc private func showSearchEngineMenu(_ sender: NSButton) {
         guard window.isKeyWindow, let tab = activeID else { return }
+        let draft: (text: String, selection: NSRange)?
+        if let editor = address.currentEditor() as? NSTextView {
+            guard !editor.hasMarkedText() else { return }
+            draft = (editor.string, editor.selectedRange())
+        } else if let home = homeViews[tab], home.superview === pageHost, let text = home.editingSearchDraft {
+            draft = (text, NSRange(location: text.utf16.count, length: 0))
+        } else {
+            draft = nil
+        }
+        menuAddressChoice = nil
         let menu = NSMenu()
         var choices = standardSearchProviders
         for provider in [searchProvider, savedProvider(forKey: "ordinaryCustomSearchProvider")].compactMap({ $0 }) {
@@ -1145,18 +1175,24 @@ final class LibraryDocumentView: NSView {
             local.state = effectiveLocalPort == nil ? .off : .on
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
-    }
-
-    @objc private func useEngineOnce(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab, window.isKeyWindow else { return }
-        if address.currentEditor() == nil {
-            guard window.makeFirstResponder(address) else { return }
-            address.selectText(nil)
+        // AppKit owns the field editor while tracking a menu. Restore the user's
+        // draft after tracking finishes and only in the tab that opened the menu.
+        guard let choice = menuAddressChoice else { return }
+        menuAddressChoice = nil
+        guard activeID == choice.tab, window.isKeyWindow, !closedWindow else { return }
+        if let draft {
+            guard address.restoreDraft(draft.text, selection: draft.selection) else { return }
+        } else {
+            focusAddress()
             guard address.currentEditor() != nil else { return }
         }
         nextAddressSearch = choice
         refreshSearchPresentation()
         showAddressFeedback("Next address-bar search uses \(searchName(choice.provider)).")
+    }
+    @objc private func useEngineOnce(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab else { return }
+        menuAddressChoice = choice
     }
     @objc private func useDefaultEngine(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab, window.isKeyWindow else { return }
@@ -1639,7 +1675,11 @@ final class LibraryDocumentView: NSView {
             self.refreshDownloadActivityList()
         }
     }
-    @objc private func newTabAction() { guard window.isKeyWindow else { return }; openHomeTab(isPrivate: isPrivateWindow) }
+    @objc private func newTabAction() {
+        guard window.isKeyWindow else { return }
+        openHomeTab(isPrivate: isPrivateWindow)
+        focusAddress()
+    }
     @objc private func privateTabAction() { guard window.isKeyWindow else { return }; createWindow(privateMode: true) }
     @objc private func selectTab(_ sender: TabButton) { guard canOperateTabs() else { return }; if let id = sender.tabID { activate(id) } }
     @objc private func closeSpecifiedTab(_ sender: TabCloseButton) { closeTabFromControls(sender.tabID) }
