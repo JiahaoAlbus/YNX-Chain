@@ -7,14 +7,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
-import java.security.MessageDigest
-import java.util.zip.ZipFile
 
 /** Emulator-only laboratory. No caller-provided endpoint, address lookup,
  * proxy, redirect, mutable settings, ADB bridge, or network-provided pins. */
 internal object LabTransport {
     const val variant = "direct"
-    private const val LIBRARY = "lib/arm64-v8a/libynx_artifact_release.so"
+    const val presentation = variant
+    const val httpHost = "127.0.0.1"
     private external fun hasRuntime(): Boolean
 
     private data class Deployment(val port: Int, val pins: String)
@@ -28,21 +27,7 @@ internal object LabTransport {
         check(binding.size == 3)
         val (port, pins, hash) = binding
         check(port.toInt() in 1024..65535 && pins.matches(Regex("[0-9a-f]{192}")) && hash.matches(Regex("[0-9a-f]{64}")))
-        // Check the bytes installed in this APK, not a copy in app data.
-        val digest = MessageDigest.getInstance("SHA-256")
-        ZipFile(context.applicationInfo.sourceDir).use { apk ->
-            apk.getInputStream(checkNotNull(apk.getEntry(LIBRARY))).use { input ->
-                val block = ByteArray(65536)
-                while (true) {
-                    val n = input.read(block)
-                    if (n < 0) break
-                    digest.update(block, 0, n)
-                }
-            }
-        }
-        if (digest.digest().joinToString("") { "%02x".format(it) } != hash) throw LinkageError()
-        System.loadLibrary("ynx_lab_runtime")
-        if (!hasRuntime()) throw LinkageError()
+        LabRuntime.verify(context, hash, ::hasRuntime)
         return Deployment(port.toInt(), pins).also { deployment = it }
     }
 

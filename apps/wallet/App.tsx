@@ -683,14 +683,17 @@ function FaucetDetail({label,value}:{label:Parameters<typeof walletCopy>[1];valu
 }
 
 const observations=new LabObservations();
-type ObservationState="runtime"|"idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
+type ObservationState="tlsRejected"|"runtime"|"idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
 function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<ObservationState>("idle");
+  const transport=NativeModules.YNXIsolatedLedger?.transport;
+  const admitted=["direct","observer","tlsLab","tlsDevice"].includes(transport);
+  const secure=transport==="tlsLab"||transport==="tlsDevice";
   const busy=useRef(false);
   useEffect(()=>operations.subscribe(()=>{busy.current=false;setState("idle")}),[operations]);
   const refresh=async()=>{
-    if(!observerQA||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
+    if(!observerQA||!admitted||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
     busy.current=true;setState("loading");
@@ -699,12 +702,16 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
       if(lease.isCurrent())setState(result);
     }catch(error){
       const code=(error as {code?:string})?.code;
-      if(lease.isCurrent())setState(code==="LAB_RUNTIME"?"runtime":code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
+      if(lease.isCurrent())setState(code==="LAB_TLS"?"tlsRejected":code==="LAB_RUNTIME"?"runtime":code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
     }finally{
       if(lease.ownsScope())busy.current=false;
       lease.finish();
     }
   };
+  if(!admitted)return <View style={styles.balanceCard}>
+    <Text style={styles.balanceLabel}>{labCopy(locale,"title")}</Text>
+    <Text accessibilityRole="alert" style={styles.balanceMeta}>{labCopy(locale,"noEndpoint")}</Text>
+  </View>;
   const snapshot=typeof state==="object"?state:null;
   return <>
     <View style={styles.balanceCard}>
@@ -714,9 +721,10 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
         <Text selectable style={styles.balanceMeta}>Nonce {snapshot.nonce}</Text>
       </>}
       <Text style={styles.balanceMeta}>{labCopy(locale,"height")} {snapshot.height}</Text>
-      {NativeModules.YNXIsolatedLedger?.transport==="direct"?<Text style={styles.balanceMeta}>{labCopy(locale,"direct")}</Text>:null}
+      {secure?<Text style={styles.balanceMeta}>{labCopy(locale,"tlsVerified")}</Text>:null}
+      {transport==="direct"?<Text style={styles.balanceMeta}>{labCopy(locale,"direct")}</Text>:null}
       <Text style={styles.balanceMeta}>{labCopy(locale,"note")}</Text></>:
-        <Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,typeof state==="object"||state==="idle"?"hint":state)}</Text>}
+        <Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,typeof state==="object"||state==="idle"?(secure?"tlsHint":"hint"):state)}</Text>}
     </View>
     <SecondaryButton label={labCopy(locale,state==="loading"?"loading":state==="idle"?"refresh":"retry")} disabled={state==="loading"} onPress={()=>void refresh()}/>
   </>;

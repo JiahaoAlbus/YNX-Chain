@@ -1,10 +1,70 @@
 # Android observer QA
 
 Use only a disposable Wallet1212 Android emulator with fresh test accounts.
-Versions 37 and 38 share the separate package `com.ynxweb4.wallet.observer`.
-Both retain local biometric protection and are read-only for ledger data.
+Versions 37, 38 and 39 share the separate package `com.ynxweb4.wallet.observer`.
+All retain local biometric protection and are read-only for ledger data.
 Keep the validator directory private. Never copy it into an APK or attach it
 to a report. No observation grants access to a real wallet.
+
+## Pinned HTTPS 39
+
+Build 39 upgrades the QA package. It connects only after the user requests a
+read. On Android Emulator the destination is 10.0.2.2 on the generated
+Gateway port plus one. A dedicated TLS listener accepts only the bounded
+committed-observation request and forwards it unchanged to the corresponding
+loopback Gateway. No ADB reverse socket or system trust-store edit is needed.
+
+A physical device has no approved endpoint in this source revision. It must
+report an unknown balance and nonce without offering a read. A future device
+deployment requires an independently reviewed IPv4 address, system-trusted
+certificate for the fixed host, SPKI SHA-256, expiration and all three chain
+digests from the issuing team. The emulator leaf and ledger do not supply any
+of that authority. There is no signing, payment or submission path.
+
+1. Use the same prepared LAB, CONFIG_SHA, RUNTIME, tools and previous APK as
+   Direct 38 below. Keep the emulator server key private in a separate
+   temporary directory. For example, with OpenSSL 3 and a five-day lifetime
+
+   ~~~sh
+   umask 077
+   TLS=$(mktemp -d)
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+     -subj '/CN=YNX Android QA' -addext 'basicConstraints=critical,CA:FALSE' \
+     -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
+     -addext 'subjectAltName=IP:10.0.2.2' -days 5 \
+     -keyout "$TLS/test.key" -out "$TLS/test.pem"
+   openssl x509 -in "$TLS/test.pem" -outform der -out "$TLS/test.der"
+   LEAF_SHA=$(shasum -a 256 "$TLS/test.der" | cut -d' ' -f1)
+   ~~~
+
+2. Build and check the APK against the independent original files
+
+   ~~~sh
+   (cd android && ./gradlew :app:assembleSecure --offline --max-workers=1 \
+     --no-daemon --no-parallel -PreactNativeArchitectures=arm64-v8a \
+     "-PynxLabConfig=$LAB/config.json" "-PynxLabConfigSha256=$CONFIG_SHA" \
+     "-PynxLabRuntime=$RUNTIME" "-PynxEmulatorLeaf=$TLS/test.der" \
+     "-PynxEmulatorLeafSha256=$LEAF_SHA")
+   APK=android/app/build/outputs/apk/secure/app-secure.apk
+   node scripts/check-direct-ledger-apk.mjs "$APK" "$LAB/config.json" \
+     "$CONFIG_SHA" "$ANDROID_HOME/build-tools/36.0.0" "$PREVIOUS_APK" "$LEAF_SHA"
+   adb -s "$SERIAL" install -r "$APK"
+   ~~~
+
+3. Start the original prepared ledger in its own terminal as for Direct 38.
+   In another terminal use the matching server key and empty ADB reverse list
+
+   ~~~sh
+   node scripts/android-ledger-tls.mjs "$LAB/config.json" "$CONFIG_SHA" \
+     "$TLS/test.der" "$LEAF_SHA" "$TLS/test.key"
+   ~~~
+
+4. Confirm the original public address in Receive. Use Assets → Read balance
+   and nonce. After stopping the TLS listener with `stop`, refresh and check
+   that the old numbers disappear. With a second independently generated
+   leaf and key on the listener only, check rejection before any address GET.
+   Restart with the original leaf and refresh. Stop both terminals with
+   `stop`. Expiration or changing the server key requires a new build.
 
 ## Direct 38
 

@@ -15,6 +15,7 @@ import java.io.OutputStream
 import java.io.IOException
 import java.io.StringReader
 import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -28,7 +29,7 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
     }
 
     override fun getName() = NAME
-    override fun getConstants() = mutableMapOf<String, Any>("transport" to LabTransport.variant)
+    override fun getConstants() = mutableMapOf<String, Any>("transport" to LabTransport.presentation)
 
     @ReactMethod
     fun observe(owner: String, promise: Promise) {
@@ -48,6 +49,8 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
                 promise.reject("LAB_RUNTIME", "Test library unavailable")
             } catch (_: SocketTimeoutException) {
                 promise.reject("LAB_TIMEOUT", "Account read timed out")
+            } catch (_: SSLException) {
+                promise.reject("LAB_TLS", "Ledger server could not be verified")
             } catch (_: IOException) {
                 // Android LocalSocket may surface SO_RCVTIMEO expiry as
                 // IOException (EAGAIN), without SocketTimeoutException.
@@ -84,7 +87,7 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
         val (native, comet, state) = pins.chunked(64)
         val query = "nativeGenesisHash=$native&cometGenesisSHA256=$comet&migrationStateHash=$state"
         val path = "/accounts/$owner/committed-observation?$query"
-        val request = "GET $path HTTP/1.0\r\nHost: 127.0.0.1\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        val request = "GET $path HTTP/1.0\r\nHost: ${LabTransport.httpHost}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         setDeadline()
         output.write(request.toByteArray(Charsets.US_ASCII))
 

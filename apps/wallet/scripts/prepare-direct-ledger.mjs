@@ -2,7 +2,7 @@
 // come from the local four-validator generator, never from the HTTP endpoint.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {createHash} from "node:crypto";
+import {createHash, X509Certificate} from "node:crypto";
 import {lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -31,17 +31,40 @@ export function directBinding(bytes,expected){
   return [port,fields.join(""),soSHA,""].join("\n");
 }
 
-function prepare([config,digest,runtime,ndk,destination,architecture]){
+// Only the Android Emulator host alias is eligible for this isolated leaf.
+// No supplied URL, private key, root CA or production trust record is accepted.
+export function emulatorTLS(bytes,expected) {
+  assert.equal(sha(bytes),expected,"Unexpected lab certificate");
+  const leaf=new X509Certificate(bytes);
+  assert.ok(bytes.equals(leaf.raw) && !leaf.ca && leaf.subjectAltName==="IP Address:10.0.2.2");
+  assert.ok(leaf.verify(leaf.publicKey) && leaf.checkIP("10.0.2.2")==="10.0.2.2");
+  assert.ok(Date.parse(leaf.validFrom)<=Date.now() && Date.now()<Date.parse(leaf.validTo));
+  assert.ok(Date.parse(leaf.validTo)-Date.parse(leaf.validFrom)<=7*86400000);
+  assert.ok(leaf.keyUsage?.includes("1.3.6.1.5.5.7.3.1"));
+  return sha(leaf.publicKey.export({type:"spki",format:"der"}));
+}
+
+function prepare([config,digest,runtime,ndk,destination,architecture,...tls]){
   assert.ok(config && digest && runtime && ndk && destination,"Supply ynxLabConfig, ynxLabConfigSha256 and ynxLabRuntime");
   assert.equal(architecture,"arm64-v8a","Direct QA requires -PreactNativeArchitectures=arm64-v8a");
   const binding=directBinding(checked(config,digest,1024),digest);
+  const files=["isolated-ledger.txt"];
+  let cert,spki;
+  if(tls.length){
+    assert.equal(tls.length,2);
+    assert.ok(tls[0]&&tls[1],"Supply an independent emulator DER leaf and digest");
+    cert=checked(tls[0],tls[1],4096);
+    spki=emulatorTLS(cert,tls[1]);
+    files.push("isolated-leaf.der","isolated-leaf.sha256");
+    assert.ok(Number(binding.split("\n")[0])<65535);
+  }
   const library=checked(join(runtime,v2+".so"),soSHA,8*1024*1024);
   checked(join(runtime,v2+".h"),headerSHA,8192);
   const tools=join(ndk,"toolchains/llvm/prebuilt",process.platform==="darwin"?"darwin-x86_64":"linux-x86_64","bin");
   const libs=join(destination,"libs","arm64-v8a"),assets=join(destination,"assets");
   mkdirSync(libs,{recursive:true});mkdirSync(assets,{recursive:true});
   const image=join(libs,v2+".so"),loader=join(libs,"libynx_lab_runtime.so");
-  for(const [directory,names] of [[join(destination,"libs"),["arm64-v8a"]],[libs,[v2+".so","libynx_lab_runtime.so"]],[assets,["isolated-ledger.txt"]]]){
+  for(const [directory,names] of [[join(destination,"libs"),["arm64-v8a"]],[libs,[v2+".so","libynx_lab_runtime.so"]],[assets,files]]){
     assert.ok(lstatSync(directory).isDirectory());
     for(const name of readdirSync(directory))assert.ok(names.includes(name)&&!lstatSync(join(directory,name)).isSymbolicLink(),"Unexpected staging entry");
   }
@@ -58,6 +81,11 @@ function prepare([config,digest,runtime,ndk,destination,architecture]){
   for(const symbol of ["YNXTransactionBatchReadOriginalV2","YNXAuthSourceStatementVerifyV2","YNXTransactionBatchSignOnceV2"])
     assert.equal(symbols.filter(s=>s===symbol).length,1,"Missing required V2 symbol: "+symbol);
   writeFileSync(join(assets,"isolated-ledger.txt"),binding);
-  console.log("Direct read-only QA deployment",digest,"Android V2 runtime",soSHA);
+  if(cert){
+    writeFileSync(join(assets,"isolated-leaf.der"),cert);
+    writeFileSync(join(assets,"isolated-leaf.sha256"),spki);
+    console.log("Emulator HTTPS SPKI",spki);
+  }
+  console.log("Read-only QA deployment",digest,"Android V2 runtime",soSHA);
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))prepare(process.argv.slice(2));

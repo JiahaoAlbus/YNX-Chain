@@ -38,6 +38,8 @@ const releaseFiles = [
   ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/observer"))),
   ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/observerCommon"))),
   ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/direct"))),
+  ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/verifiedRuntime"))),
+  ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/secure"))),
   path.join(walletRoot, "android/app/src/direct/jni/runtime.c"),
   path.join(walletRoot, "android/app/build.gradle"),
 ];

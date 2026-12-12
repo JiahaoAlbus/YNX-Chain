@@ -135,6 +135,12 @@ android {
         release.java.srcDir 'src/withCustody/java'
         observer.java.srcDir 'src/observerCommon/java'
         direct.java.srcDir 'src/observerCommon/java'
+        direct.java.srcDir 'src/verifiedRuntime/java'
+        secure.java.srcDir 'src/observerCommon/java'
+        secure.java.srcDir 'src/verifiedRuntime/java'
+        secure.res.srcDir 'src/observer/res'
+        secure.jniLibs.srcDir layout.buildDirectory.dir('generated/secureLedger/libs')
+        secure.assets.srcDir layout.buildDirectory.dir('generated/secureLedger/assets')
         direct.res.srcDir 'src/observer/res'
         direct.jniLibs.srcDir layout.buildDirectory.dir('generated/directLedger/libs')
         direct.assets.srcDir layout.buildDirectory.dir('generated/directLedger/assets')
@@ -153,6 +159,13 @@ android {
         direct {
             applicationIdSuffix ".observer"
             versionNameSuffix "-direct"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
+        secure {
+            applicationIdSuffix ".observer"
+            versionNameSuffix "-secure"
             signingConfig signingConfigs.debug
             matchingFallbacks = ["release"]
             debuggable false
@@ -180,6 +193,12 @@ android {
         }
     }
     applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == "secure") {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 39
+                output.versionNameOverride = "1.0.33-testnet-preview-secure"
+            }
+        }
         if (variant.buildType.name == "direct") {
             variant.outputs.each { output ->
                 output.versionCodeOverride = 38
@@ -208,6 +227,10 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("direct"
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType("secure")) { variant ->
+    variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
+}
+
 // No fallback to a previous lab, device settings, remote discovery or the
 // production archive. Check the external originals every time we assemble.
 def prepareDirectLedger = tasks.register("prepareDirectLedger", Exec) {
@@ -219,6 +242,17 @@ def prepareDirectLedger = tasks.register("prepareDirectLedger", Exec) {
         findProperty("reactNativeArchitectures") ?: ""
 }
 tasks.matching { it.name == "preDirectBuild" }.configureEach { dependsOn prepareDirectLedger }
+
+def prepareSecureLedger = tasks.register("prepareSecureLedger", Exec) {
+    workingDir projectRoot
+    commandLine "node", "scripts/prepare-direct-ledger.mjs",
+        findProperty("ynxLabConfig") ?: "", findProperty("ynxLabConfigSha256") ?: "",
+        findProperty("ynxLabRuntime") ?: "", android.ndkDirectory.absolutePath,
+        layout.buildDirectory.dir("generated/secureLedger").get().asFile.absolutePath,
+        findProperty("reactNativeArchitectures") ?: "",
+        findProperty("ynxEmulatorLeaf") ?: "", findProperty("ynxEmulatorLeafSha256") ?: ""
+}
+tasks.matching { it.name == "preSecureBuild" }.configureEach { dependsOn prepareSecureLedger }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`
 // Accepts values in comma delimited lists, example:

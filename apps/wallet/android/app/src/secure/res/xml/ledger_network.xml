@@ -1,0 +1,11 @@
+<network-security-config>
+  <!-- Emulator HTTPS uses only its build-bound leaf certificate.
+       The approved device host also requires a platform chain and SPKI. -->
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors/>
+  </base-config>
+  <domain-config cleartextTrafficPermitted="false">
+    <domain includeSubdomains="false">rpc-testnet.ynxweb4.com</domain>
+    <trust-anchors><certificates src="system"/></trust-anchors>
+  </domain-config>
+</network-security-config>

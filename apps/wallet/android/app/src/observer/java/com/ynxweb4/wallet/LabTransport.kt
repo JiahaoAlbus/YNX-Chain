@@ -9,6 +9,8 @@ import java.io.IOException
  * pins before the original HTTP response, just as in observer 37. */
 internal object LabTransport {
     const val variant = "observer"
+    const val presentation = variant
+    const val httpHost = "127.0.0.1"
 
     fun <T> use(@Suppress("UNUSED_PARAMETER") context: Context, deadline: Long, exchange: LabExchange<T>): T =
         LocalSocket().use { socket ->
