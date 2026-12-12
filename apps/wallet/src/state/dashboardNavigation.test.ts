@@ -20,7 +20,7 @@ function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    Platform:{OS:"android"},NativeModules:{},...components,offlineQA,observerQA,custodyPreview,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
     React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
     useState:(value:unknown)=>{

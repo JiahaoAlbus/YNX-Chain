@@ -12,7 +12,7 @@ import {LocalCodeSelection,reviewLocalDraft,type LocalCode} from "./src/state/lo
 import {LabObservations} from "./src/chain/isolatedAccount";
 import {labCopy} from "./src/i18n/ledgerLabCopy";
 import {draftCopy} from "./src/i18n/localDraftCopy";
-import {readPQNativeHostStatus,querySelectedOriginal,type OriginalObservation} from "./native/selected-original-host/runtime";
+import {readPQNativeHostStatus,querySelectedOriginal,reviewSelectedTransfer,selectedTransferNetwork,type SignedTransferView,type OriginalObservation} from "./native/selected-original-host/runtime";
 import {exportReceivePNG} from "./src/state/receivePNG";
 import {receivePNGCopy} from "./src/i18n/receivePNGCopy";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -134,6 +134,7 @@ const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
 // approval routes. The actual enrollment and local original picker stay live.
 const custodyPreview=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
   (nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
+const registeredNetwork=()=>custodyPreview?selectedTransferNetwork():null;
 const offlineQA=observerQA||custodyPreview||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
@@ -364,7 +365,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
-    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
+    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -467,7 +468,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
         {offlineQA?<>
           <SecondaryButton label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
           {localCode==="failed"?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalidQR")}</Text>:null}
-          <SecondaryButton label={draftCopy(locale,recipient?"selected":"draft")} disabled={localCode==="reading"} onPress={()=>{setDraft(recipient);clearCode()}}/>
+          <SecondaryButton label={custodyPreview&&registeredNetwork()?translate(locale,"send"):draftCopy(locale,recipient?"selected":"draft")} disabled={localCode==="reading"} onPress={()=>{setDraft(recipient);clearCode()}}/>
           <Text style={styles.footnote}>{draftCopy(locale,"help")}</Text>
         </>:null}
         {copyError?<Text accessibilityRole="alert" style={styles.error}>{copyError}</Text>:null}
@@ -779,31 +780,92 @@ function NativeCustodyStatus({locale}:{locale:WalletLocale}){
   // Passive process report only. Installing again, preparing an operation,
   // or inferring registration from a running worker would be incorrect.
   const report=useMemo(()=>readPQNativeHostStatus(),[]);
+  const network=registeredNetwork();
   const missing=report.bootFailed||report.native.nativeLink!=="native-reported"||report.native.runtime!=="ready";
   return <View style={styles.auditRow}>
-    <Text style={styles.infoTitle}>{draftCopy(locale,"unavailable")}</Text>
+    <Text style={styles.infoTitle}>{network?(locale.startsWith("zh")?"交易审批":"Transfer approval"):draftCopy(locale,"unavailable")}</Text>
     <Text style={styles.infoBody}>{draftCopy(locale,missing?"missing":"unverified")}</Text>
   </View>;
 }
 
+function RegisteredTransfer({review,network,locale}:{review:ReturnType<typeof reviewLocalDraft>;network:string;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,review.from);
+  const running=useRef<AbortController|null>(null);
+  const gesture=useRef<null|(()=>void)>(null);
+  const [phase,setPhase]=useState<"ready"|"signing"|"signed"|"sending"|"unknown"|"submitted">("ready");
+  const [observed,setObserved]=useState<SignedTransferView|null>(null);
+  const c=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
+  useEffect(()=>{
+    const cancel=()=>{gesture.current=null;running.current?.abort()};
+    const unsubscribe=operations.subscribe(()=>{cancel();setObserved(null);setPhase("unknown")});
+    return ()=>{unsubscribe();cancel()};
+  },[operations]);
+  const start=async()=>{
+    if(running.current||phase!=="ready"||AppState.currentState!=="active"||
+        review.chainId!=="ynx_6423-1"||review.fee!==1||review.asset!=="YNXT")return;
+    let lease:WalletOperationLease;
+    try{lease=scope.begin({account:review.from})}catch{return}
+    const controller=new AbortController();
+    running.current=controller;setPhase("signing");
+    const active=()=>{lease.assert();if(AppState.currentState!=="active")throw Error("WALLET_INACTIVE")};
+    const timer=setTimeout(()=>{
+      gesture.current=null;controller.abort();
+      if(lease.ownsScope())setPhase("unknown");
+    },120000);
+    try{
+      const intent={from:evmAddressFromYNX(review.from).toLowerCase(),to:evmAddressFromYNX(review.to).toLowerCase(),
+        amount:review.amount,fee:"1" as const,chainId:"6423" as const,network};
+      const result=await reviewSelectedTransfer(intent,active,controller.signal,(signed,request)=>{
+        active();setObserved(signed);setPhase("signed");
+        gesture.current=()=>{
+          gesture.current=null;
+          if(!lease.isCurrent()||AppState.currentState!=="active"){controller.abort();setPhase("unknown");return}
+          setPhase("sending");request();
+        };
+      });
+      active();setObserved(result);setPhase("submitted");
+    }catch{if(lease.ownsScope())setPhase("unknown")}
+    finally{gesture.current=null;clearTimeout(timer);lease.finish()}
+  };
+  return <>
+    <ReviewRow label={c("Registered network","登记网络标识")} value={network}/>
+    {observed?<ReviewRow label={c("Original request","原请求摘要")} value={observed.requestDigest}/>:null}
+    {observed?.transactionHash?<ReviewRow label={c("Transaction hash","交易哈希")} value={observed.transactionHash}/>:null}
+    {phase==="ready"?<Button label={c("Check and sign on this device","在设备上核对并签名")} onPress={()=>void start()}/>:null}
+    {phase==="signed"?<>
+      <Text style={styles.sheetText}>{c("Original signature saved. The transfer has not been sent. Sending needs separate approval.","已保存原签名，尚未发送。提交需要再次批准。")}</Text>
+      <Button label={c("Approve submission","批准提交")} onPress={()=>gesture.current?.()}/>
+    </>:null}
+    {phase==="signing"||phase==="sending"?<Text style={styles.sheetText}>{c("Review the system prompt. Confirm only if every field matches.","请核对系统提示。所有字段一致时才确认。")}</Text>:null}
+    {phase==="unknown"||phase==="submitted"?<Text accessibilityRole="alert" style={styles.sheetText}>
+      {phase==="submitted"?c("Submission observed. No final confirmation.","已收到提交响应，尚无最终确认。"):c("Could not confirm the result.","未能确认结果。")}
+      {c(" Check the original transfer under Records. Do not sign or pay again.","请到记录页查询原交易。请勿再次签名或付款。")}
+    </Text>:null}
+  </>;
+}
+
 function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccount;initialRecipient:string;close:()=>void}){
   const locale=useContext(WalletLocaleContext);
+  const [network]=useState(registeredNetwork);
   const [recipient,setRecipient]=useState(initialRecipient),[amount,setAmount]=useState("");
   const [review,setReview]=useState<ReturnType<typeof reviewLocalDraft>|null>(null),[invalid,setInvalid]=useState(false);
   const edit=()=>{setReview(null);setInvalid(false)};
   const check=()=>{try{setReview(reviewLocalDraft(account.account,recipient,amount));setInvalid(false)}catch{setReview(null);setInvalid(true)}};
   if(!offlineQA)return null;
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={close}>
-    <Sheet title={draftCopy(locale,"draft")} close={close}>
-      <Text style={styles.sheetText}>{draftCopy(locale,"help")}</Text>
+    <Sheet title={network?translate(locale,"send"):draftCopy(locale,"draft")} close={close}>
+      <Text style={styles.sheetText}>{network?(locale.startsWith("zh")?"仅签署与已登记请求一致的转账。请核对网络、地址和费用。":"Only a matching registered transfer can be signed. Check network, recipient and fee."):draftCopy(locale,"help")}</Text>
       <ReviewRow label={translate(locale,"account")} value={account.label+"\n"+account.account}/>
       <ReviewRow label={translate(locale,"network")} value="ynx_6423-1 · YNXT"/>
+      {!review||!network?<>
       <Field label={walletAppFlowCopy(locale,"Recipient")} value={recipient} onChangeText={value=>{edit();setRecipient(value)}} multiline/>
       <Field label={draftCopy(locale,"amount")} value={amount} onChangeText={value=>{edit();setAmount(value)}}/>
+      </>:null}
       {invalid?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalid")}</Text>:null}
       {review?<View style={styles.auditRow}>
         <ReviewRow label={walletAppFlowCopy(locale,"Recipient")} value={review.to}/>
         <ReviewRow label={walletAppFlowCopy(locale,"Amount / fee / total")} value={review.amount+" / "+review.fee+" / "+review.total+" "+review.asset}/>
+        {network?<RegisteredTransfer review={review} network={network} locale={locale}/>:null}
       </View>:<Button label={draftCopy(locale,"review")} onPress={check}/>}
       <SecondaryButton label={translate(locale,"close")} onPress={close}/>
     </Sheet>

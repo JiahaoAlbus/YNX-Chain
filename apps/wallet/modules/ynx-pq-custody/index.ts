@@ -120,3 +120,26 @@ export function selectOriginalQuery():Promise<PQHeldOperation>{
  if(typeof api.prepareSelectedOriginalQuery!=='function')throw Error('PQ_ORIGINAL_PICKER_UNAVAILABLE');
  return api.prepareSelectedOriginalQuery();
 }
+
+type AndroidTransferAPI=NativeAPI & {
+ reviewedTransferNetwork?:()=>string|null;
+ prepareSelectedTransfer?:(from:string,to:string,amount:string,fee:string,chainId:string)=>Promise<PQHeldOperation>;
+};
+export function reviewedPQTransferNetwork():string|null {
+ const api=installed as AndroidTransferAPI|null;
+ if(!api?.reviewedTransferNetwork||!api.prepareSelectedTransfer)return null;
+ assertPQNativeRuntimeCurrent();
+ const id=api.reviewedTransferNetwork();
+ return typeof id==='string'&&/^0x[0-9a-f]{64}$/.test(id)&&!/^0x0+$/.test(id)?id:null;
+}
+export type PQIntent=Readonly<{network:string;from:string;to:string;amount:string;fee:'1';chainId:'6423'}>;
+export function selectOriginalTransfer(intent:PQIntent){
+ const api=installed as AndroidTransferAPI|null;
+ const {network,from,to,amount,fee,chainId}=intent;
+ if(!api?.prepareSelectedTransfer||typeof network!=='string'||network!==reviewedPQTransferNetwork()||
+    ![from,to].every(address=>typeof address==='string'&&/^0x[0-9a-f]{40}$/.test(address))||
+    from===to||chainId!=='6423'||fee!=='1'||typeof amount!=='string'||
+    !/^[1-9][0-9]{0,15}$/.test(amount)||!Number.isSafeInteger(Number(amount)+1))
+   throw Error('PQ_TRANSFER_SELECTION_UNAVAILABLE');
+ return api.prepareSelectedTransfer(from,to,amount,fee,chainId);
+}

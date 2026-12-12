@@ -1,6 +1,6 @@
 import {
   initializePQNativeRuntime, assertPQNativeRuntimeCurrent, requestPQNativeAppRetire,
-  readPQPublicStatus, selectOriginalQuery, type PQHeldOperation, type PQPublicOutcome,
+  readPQPublicStatus, selectOriginalQuery, reviewedPQTransferNetwork, selectOriginalTransfer, type PQIntent, type PQHeldOperation, type PQPublicOutcome,
 } from '../../modules/ynx-pq-custody';
 
 // Own only this application's runtime and SAME already-issued Native children.
@@ -102,6 +102,8 @@ export function retirePQNativeHostForAppShutdown(){
   // Install the single-flight before executing any child callback, including
   // synchronous throws. Every sibling gets its own complete drain attempt.
   shutdownFlight=Promise.resolve().then(async()=>{
+    abortTransfer?.();
+    if(transferFlight)await transferFlight.catch(()=>{});
     if(selectionFlight)await selectionFlight.catch(()=>{});
     await Promise.all([...children].map(([operation,row])=>drain(operation,row)));
     requestAppRetireAfterChildren();
@@ -158,7 +160,7 @@ function inspectOriginal(out:PQPublicOutcome,account:string){
 export function querySelectedOriginal(account:string,assertCurrent:()=>void):Promise<OriginalObservation>{
   const check=()=>{assertCurrent();assertPQNativeHostCurrent()};
   check();
-  if(!/^0x[0-9a-f]{40}$/.test(account)||selectionFlight||readPQNativeHostStatus().retainedChildren>=64)
+  if(!/^0x[0-9a-f]{40}$/.test(account)||transferFlight||selectionFlight||readPQNativeHostStatus().retainedChildren>=64)
     throw Error('PQ_ORIGINAL_SELECTION_UNAVAILABLE');
   selectionPending=true;
   const run=async():Promise<OriginalObservation>=>{
@@ -186,7 +188,7 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void):Pro
         localResponse:out.submitEntered&&out.queryObserved===true,consensusFinality:false,canRetry:false});
     }finally{
       await drain(op,row);
-      if(row.closed&&!row.failureCount)children.delete(op);
+      if(row.closed&&!row.failureCount&&!row.lastOutcome?.cleanupCause)children.delete(op);
     }
     check();
     if(!row.closed||row.failureCount||row.lastOutcome?.cleanupCause!==null)throw Error('PQ_ORIGINAL_CLOSE_UNCONFIRMED');
@@ -194,4 +196,91 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void):Pro
   };
   selectionFlight=Promise.resolve().then(run).finally(()=>{selectionFlight=null;selectionPending=false});
   return selectionFlight;
+}
+
+// A network pin is only a prerequisite for review. It conveys no approval.
+export function selectedTransferNetwork(){
+  try{assertPQNativeHostCurrent();return reviewedPQTransferNetwork()}catch{return null}
+}
+export type SignedTransferView=Readonly<{requestDigest:string;transactionHash:string|null;networkId:string}>;
+type TransferOutcome=SignedTransferView&Readonly<{state:'submission-unknown';consensusFinality:false;canRetry:false}>;
+let transferFlight:Promise<TransferOutcome>|null=null;
+let abortTransfer:(()=>void)|null=null;
+function exactTransfer(out:PQPublicOutcome,intent:PQIntent,stage:'prepared'|'signed-unsubmitted'|'submission-unknown',prior?:SignedTransferView):SignedTransferView{
+  const signed=stage!=='prepared';
+  if(out.version!==1||out.firstCause!==null||out.cleanupCause!==null||out.cancelled!==false||
+    out.closed!==false||out.operationSucceeded!==true||out.restoreEntered!==false||out.queryEntered!==false||
+    out.account!==intent.from||out.networkId!==intent.network||out.state!==stage||
+    out.reviewAvailable!==true||out.signEntered!==signed||out.submitEntered!==(stage==='submission-unknown')||
+    out.canRetry!==false||out.consensusFinality!==false||out.clearsOriginal!==false||!digest(out.requestDigest)||
+    (out.transactionHash!==null&&!digest(out.transactionHash))||
+    (prior&&(out.requestDigest!==prior.requestDigest||(prior.transactionHash!==null&&prior.transactionHash!==out.transactionHash)))||
+    (signed&&(out.storageConfirmed!==true||out.memberRetained!==true||out.primitiveStatus!==0||out.primitiveCleanup!==2)))
+      throw Error('PQ_ORIGINAL_TRANSFER_UNCONFIRMED');
+  return Object.freeze({requestDigest:out.requestDigest,transactionHash:out.transactionHash,networkId:out.networkId});
+}
+
+// No signed bytes leave Native. The second gesture is delivered only while
+// holding this exact child. Closing a view never creates a new submission.
+export function reviewSelectedTransfer(input:PQIntent,assertCurrent:()=>void,signal:AbortSignal,
+    onSigned:(evidence:SignedTransferView,requestSend:()=>void)=>void):Promise<TransferOutcome>{
+  if(transferFlight||selectionFlight||readPQNativeHostStatus().retainedChildren>=64)
+    throw Error('PQ_TRANSFER_BUSY');
+  const intent=Object.freeze({...input});
+  let cancelled=false,child:PQHeldOperation|undefined,release:((send:boolean)=>void)|undefined;
+  let cancellation:Promise<void>|undefined;
+  const stop=()=>{
+    if(cancelled)return;
+    cancelled=true;
+    release?.(false);
+    if(child){
+      const op=child;
+      const row=children.get(op)!;
+      try{cancellation=op.cancel().then(out=>keep(row,out),error=>keepCause(row,error))}
+      catch(error){keepCause(row,error)}
+    }
+  };
+  const check=()=>{
+    assertCurrent();
+    if(cancelled||signal.aborted||closing||!intent.network||intent.network!==selectedTransferNetwork())
+      throw Error('PQ_TRANSFER_STALE');
+  };
+  check();selectionPending=true;abortTransfer=stop;
+  signal.addEventListener('abort',stop);
+  const run=async():Promise<TransferOutcome>=>{
+    check();
+    const op=await selectOriginalTransfer(intent);
+    selectionPending=false;
+    if(children.has(op))throw Error('PQ_ORIGINAL_ALREADY_HELD');
+    const row:Child={closed:false,failureCount:0};children.set(op,row);child=op;
+    let result:TransferOutcome;
+    try{
+      check();
+      const first=await op.captureOriginalReview();check();
+      const reviewed=exactTransfer(first,intent,'prepared');
+      const outcome=await op.signOnce();check();
+      const signed=exactTransfer(outcome,intent,'signed-unsubmitted',reviewed);
+      const send=await new Promise<boolean>(resolve=>{
+        release=resolve;
+        onSigned(signed,()=>{if(!cancelled&&!signal.aborted)resolve(true)});
+      });
+      release=undefined;check();
+      if(!send)throw Error('PQ_TRANSFER_CLOSED');
+      const submitted=await op.submitSignedOnce();check();
+      const observed=exactTransfer(submitted,intent,'submission-unknown',signed);
+      result=Object.freeze({...observed,state:'submission-unknown',canRetry:false,consensusFinality:false});
+    }finally{
+      child=undefined;release=undefined;
+      if(cancellation)await cancellation;
+      await drain(op,row);
+      if(row.closed&&!row.failureCount&&!row.lastOutcome?.cleanupCause)children.delete(op);
+    }
+    check();
+    if(!row.closed||row.failureCount||row.lastOutcome?.cleanupCause!==null)throw Error('PQ_ORIGINAL_CLOSE_UNCONFIRMED');
+    return result;
+  };
+  transferFlight=Promise.resolve().then(run).finally(()=>{
+    signal.removeEventListener('abort',stop);selectionPending=false;abortTransfer=null;transferFlight=null;
+  });
+  return transferFlight;
 }

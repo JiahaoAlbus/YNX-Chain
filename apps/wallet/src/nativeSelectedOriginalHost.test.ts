@@ -179,3 +179,58 @@ test('single physical picker, lock or shutdown before return still drains late o
     assert.equal(f.host.readPQNativeHostStatus().retainedChildren,0);
   }
 });
+
+// Control only the TS lifecycle and call count. No native approval, signed
+// bytes, credentials or network are involved in this suite.
+const intent={network:selected.networkId,from:user,to:'0x'+'45'.repeat(20),amount:'5',fee:'1',chainId:'6423'};
+function transferControl(change:Record<string,unknown>={},ack=true){
+  const calls:string[]=[];
+  const original={...selected,queryEntered:false,primitiveCleanup:2,primitiveStatus:0,reviewAvailable:true};
+  const controls=operation();
+  const api={reviewedTransferNetwork(){return intent.network},prepareSelectedTransfer(...args:string[]){
+    assert.deepEqual(args,[intent.from,intent.to,'5','1','6423']);calls.push('prepare');
+    return {...controls.value,
+      captureOriginalReview(){calls.push('review');return {...original,state:'prepared',signEntered:false,memberRetained:false,storageConfirmed:false,...change}},
+      signOnce(){calls.push('sign');return {...original,storageConfirmed:ack}},
+      submitSignedOnce(){calls.push('submit');return {...original,state:'submission-unknown',submitEntered:true,submissionObserved:true}},
+      async cancel(){calls.push('cancel');return original},
+      close(){calls.push('close');return {...original,closed:true}}};
+  }};
+  const {host}=fixture(api);host.initializePQNativeHost();
+  return {host,calls};
+}
+test('original device approval and separate submission gesture stay on the selected child; no finality from ACK',async()=>{
+  const {host,calls}=transferControl();
+  const result=await host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,(_:unknown,request:()=>void)=>{
+    assert.deepEqual(calls,['prepare','review','sign']);
+    assert.throws(()=>host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,()=>{}));
+    request();request();
+  });
+  assert.deepEqual(calls,['prepare','review','sign','submit','cancel','close']);
+  assert.equal(result.state,'submission-unknown');assert.equal(result.canRetry,false);assert.equal(result.consensusFinality,false);
+});
+test('no registered network, wrong account, mismatched review and missing storage ACK cannot lead to submission',async()=>{
+  const f=fixture();f.host.initializePQNativeHost();assert.equal(f.host.selectedTransferNetwork(),null);
+  assert.throws(()=>f.host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,()=>{}));
+  assert.ok(!f.calls.includes('prepare'));
+  for(const change of [{account:intent.to},{networkId:'0x'+'13'.repeat(32)},{reviewAvailable:false},{firstCause:{code:9}},null]){
+    const {host,calls}=transferControl(change??{},change!==null);
+    await assert.rejects(host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,()=>assert.fail()));
+    assert.equal(calls.includes('sign'),change===null);assert.ok(!calls.includes('submit'));assert.equal(calls.at(-1),'close');
+  }
+});
+test('lock, expiry or user closing the signed view drains the same child; late gestures cannot submit',async()=>{
+  for(const event of ['lock','shutdown','expiry']){
+    const {host,calls}=transferControl(),abort=new AbortController();
+    let stale=false;
+    const work=host.reviewSelectedTransfer(intent,()=>{if(stale)throw Error('stale')},abort.signal,(_:unknown,request:()=>void)=>{
+      if(event==='shutdown')void host.retirePQNativeHostForAppShutdown();
+      if(event==='expiry')stale=true;
+      if(event==='lock')abort.abort();
+      request();
+    });
+    await assert.rejects(work);
+    assert.equal(calls.includes('submit'),false);
+    assert.equal(calls.filter(c=>c==='close').length,1);
+  }
+});
