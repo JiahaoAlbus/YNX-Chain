@@ -13,6 +13,15 @@ inline bool signedJournalMatches(uint32_t mode, bool claimed, bool signedHere,
         !original.empty() && original.size()<=98304 && stored==original;
 }
 
+// A separate broadcast approval never follows a replacement signed Member.
+// Before admission require state 3. After the journal transition require 7.
+inline bool submissionJournalMatches(uint32_t flags,bool submitSelected,
+                                     const Bytes& stored,const Bytes& reviewed){
+ constexpr uint32_t signedFlags=YNX_MOBILE_PQ_SIGN_ENTERED|YNX_MOBILE_PQ_SIGNED_ACK;
+ const uint32_t expected=submitSelected?(signedFlags|YNX_MOBILE_PQ_SUBMIT_ENTERED):signedFlags;
+ return flags==expected&&!reviewed.empty()&&reviewed.size()<=98304&&stored==reviewed;
+}
+
 template<class Capture>
 bool retainedHere(const Capture& p) {
  return p.mode==YNX_MOBILE_PQ_TRANSACTION && !p.first && p.signAttempt && p.signOwner &&

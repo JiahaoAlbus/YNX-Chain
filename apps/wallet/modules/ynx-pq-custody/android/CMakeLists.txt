@@ -10,7 +10,7 @@ if(NOT YNX_AUTH_MOBILE_ARCHIVE OR NOT EXISTS "${YNX_AUTH_MOBILE_ARCHIVE}")
 endif()
 add_library(ynx_auth_mobile STATIC IMPORTED)
 set_target_properties(ynx_auth_mobile PROPERTIES IMPORTED_LOCATION "${YNX_AUTH_MOBILE_ARCHIVE}")
-add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.cpp src/main/cpp/SelectedAppDirectoryAndroid.cpp src/main/cpp/NativeAccountPickerAndroid.cpp
+add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.cpp src/main/cpp/SelectedAppDirectoryAndroid.cpp src/main/cpp/NativeAccountPickerAndroid.cpp src/main/cpp/AndroidReview.cpp
  src/main/cpp/auth-ordinary/NativeBackupFormat.cpp
  src/main/cpp/auth-ordinary/NativeOrdinary.cpp
  src/main/cpp/auth-ordinary/AndroidOrdinaryCrypto.cpp

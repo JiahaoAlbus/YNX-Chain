@@ -11,7 +11,7 @@ import java.lang.ref.WeakReference
 /** Private Native picker. No React methods, account writes or approval result. */
 internal object NativeSelectedAccountUI : LifecycleEventListener {
     private val main = Handler(Looper.getMainLooper())
-    private var context: WeakReference<ReactApplicationContext>? = null
+    @Volatile private var context: WeakReference<ReactApplicationContext>? = null
     private val dialogs = mutableMapOf<Long, AlertDialog>() // main thread only
 
     fun bind(actual: ReactApplicationContext) {
@@ -21,6 +21,12 @@ internal object NativeSelectedAccountUI : LifecycleEventListener {
             context = WeakReference(actual)
             actual.addLifecycleEventListener(this)
         }
+    }
+
+    fun resumedHost(): android.app.Activity? {
+        val actual = context?.get() ?: return null
+        if (actual.lifecycleState != LifecycleState.RESUMED) return null
+        return actual.currentActivity?.takeUnless { it.isFinishing || it.isDestroyed }
     }
 
     @JvmStatic fun showOriginal(token: Long, rows: Array<String>) {
@@ -77,6 +83,7 @@ internal object NativeSelectedAccountUI : LifecycleEventListener {
         // Revoke held selections before posting any UI cleanup. A delayed
         // dismissal cannot carry the old selection through a resume.
         nativeInvalidateSelections()
+        if (android.os.Build.VERSION.SDK_INT >= 28) NativeSelectedApproval.revokePending()
         main.post { for (token in dialogs.keys.toList()) { nativeSelected(token, -1, 9803); dismissOriginal(token) } } }
     override fun onHostDestroy() = onHostPause()
     private external fun nativeInvalidateSelections()

@@ -32,8 +32,9 @@
     "android/src/main/cpp/auth-ordinary/tx_batch.h": "8c963d7fd62b6ed64b7e08d1bbf8ffb99b8b747cb95e868b192afbdfe9d66a62"
   },
   "patched": {
-    "MobileCapturePrivate.hpp": "d2fb82af195fbd90ed035f4c626cbee6094535506f737cbb0f280b031fa68924",
-    "MobileQualifiedOriginal.cpp": "63d54689e72c9e34848bd9cda57871fc1f34d8fd757e69273f256abb54a2f63c",
-    "MobileRegisteredCapture.cpp": "3b132e90299471c1dd4635bd4afc82f80c9f31c7bfc49143c59aabb45efb5539"
+    "MobileCapturePrivate.hpp": "2a040cf72b9c6eb37e6028412cbd45d9e49e01286d4575834e31cb5527023c0c",
+    "MobileQualifiedOriginal.cpp": "5a027adad9c455f644c3f9730b9e5f5074c7bd35a032a6a13c84762e3a3109c6",
+    "MobileRegisteredCapture.cpp": "1f5aa3ed12e7935b84efed1c4ab41cd058bf348c9ffb7ba4217b1ffded76e8e4",
+    "MobileQualifiedOriginal.hpp": "9f283e0429b11e1f7db753b38e8b7624fb820934e00183feda9c96b997f4cc0b"
   }
 }

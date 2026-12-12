@@ -4,6 +4,10 @@
 // registered records and three Source18 statements have all been verified.
 #include "MobileQualifiedOriginal.hpp"
 #include "NativeAccountPicker.h"
+#include "AndroidTransferReview.hpp"
+#include "AndroidReviewBind.h"
+#include "AndroidOriginalSubmit.h"
+#include <cstring>
 #include "SelectedAppDirectoryPrivate.h"
 #include <chrono>
 #include "AndroidOriginalDirectory.h"
@@ -55,6 +59,10 @@ struct Candidate {
               {"registered-subject.original",8388608}};
   if(!row.policy.originalRegistrationDigest.empty())
    copy.files.push_back({"registered-original-subject.original",8388608});
+  if(!registration&&row.mode!=3){
+   copy.files.push_back({"review.original",2097152});
+   if(row.mode==1)copy.files.push_back({"message.original",8192});
+  }
   auto opened=q::physical::openSelectedPublicOriginals(std::move(copy));
   held=opened.owner;
   if(opened.error||!held)return opened.error?opened.error:d::io;
@@ -102,6 +110,9 @@ struct Owner {
  std::vector<std::unique_ptr<Candidate>> candidates;
  Candidate* selected=nullptr;
  uint64_t ticket=0;
+ review::Child approval,submission;
+ bool claimAttempt=false,submitAttempt=false;
+ std::string summary;
  int32_t first=0;
  bool closed=false;
  Owner(bool r,uint32_t m):registration(r),mode(m){}
@@ -116,14 +127,83 @@ struct Owner {
  int32_t check(uint32_t phase){
   if(first)return first;
   if(closed||!selected)return d::closed;
-  // Only an inventory check and original-only query are implemented here.
-  // No attempt to infer a Native review from the profile, picker or biometrics.
-  if(phase!=1&&(registration||phase!=5))return fail(d::notSupplied);
+  if(phase<1||phase>6||(registration&&phase!=1)||
+     (mode==3&&phase!=1&&phase!=5)||(phase==4&&mode!=2)||
+     ((phase==2||phase==3||phase==6)&&mode!=1))return fail(d::invalid);
+  // Current checks never prompt, sign or consume. An original-only query
+  // does not need fresh approval and cannot turn into an effect phase.
+  if(phase!=1&&phase!=5){
+   if(!approval.current()||(phase==3&&!submission.current()))return fail(d::changed);
+  }
   if(auto rc=appCurrent())return fail(rc);
   if(auto rc=selected->current())return fail(rc);
   if(auto rc=appCurrent())return fail(rc);
   if(steady_clock::now()>=selected->deadline)return fail(d::changed);
   return 0;
+ }
+ int32_t confirm(review::Child& child,const std::string& purpose,const std::string& suffix){
+  if(auto rc=check(1))return rc;
+  const auto& row=selected->row;
+  const auto& src=selected->source;
+  // The SPKI is supplied only by the independent, commissioned Auth row.
+  // Neither the signed scope, a local certificate nor the approval UI
+  // is allowed to select or mint its own trust anchor.
+  if(!q::data::hex(row.androidApprovalSpkiSHA256)||row.minimumProtection>3||
+     !row.minimumProtection||row.uiTimeoutMS<1000)return fail(d::notSupplied);
+  const auto remaining=duration_cast<milliseconds>(selected->deadline-steady_clock::now()).count();
+  if(remaining<1000)return fail(d::closed);
+  auto prompt=purpose+"\n"+summary+"\nOperation "+src.operationID+suffix;
+  // Domain separated and length prefixed. scopeOriginal includes the original
+  // operation, account, network, nonce, budget, review and every input digest.
+  q::Bytes input;
+  auto add=[&](const std::string&v){
+   for(int shift=24;shift>=0;shift-=8)input.push_back(uint8_t(v.size()>>shift));
+   input.insert(input.end(),v.begin(),v.end());
+  };
+  add("YNX-ANDROID-PROTECTED-REVIEW/v1");add(src.scopeOriginal);
+  add(row.policy.rootDigest);add(row.policy.enrollmentDigest);add(row.androidApprovalSpkiSHA256);
+  add(std::to_string(epoch.runtime));add(std::to_string(epoch.generation));add(prompt);
+  auto rc=child.confirm(prompt,row.androidApprovalSpkiSHA256,q::originalSHA256(input),
+    std::max<uint32_t>(2,row.minimumProtection),std::min<uint32_t>(row.uiTimeoutMS,uint32_t(remaining)));
+  if(rc)return fail(rc);
+  if(!child.current())return fail(d::changed);
+  return check(1);
+ }
+ int32_t claim(YNXMobileSelectedPublicSpan scope,YNXMobileSelectedPublicSpan original){
+  if(auto rc=check(1))return rc;
+  if(registration||mode==3||claimAttempt)return fail(d::invalid);
+  claimAttempt=true; // never renew a child after decline, expiry or lost response
+  const auto&src=selected->source;
+  if(!scope.bytes||scope.length!=src.scopeOriginal.size()||
+      memcmp(scope.bytes,src.scopeOriginal.data(),scope.length))return fail(d::changed);
+  auto read=[&](const std::string&name,q::Bytes&bytes){
+   if(selected->held->copyCaptured(name+".original",bytes)||bytes.empty())return false;
+   const auto&ref=src.scope.at("originals").at(name);
+   return ref.at("bytes").number()==bytes.size()&&ref.at("sha256").text()==q::originalSHA256(bytes);
+  };
+  q::Bytes raw;
+  if(!read("review",raw)||!original.bytes||original.length!=raw.size()||
+     memcmp(original.bytes,raw.data(),raw.size()))return fail(d::changed);
+  const auto&ctx=src.context;
+  auto&account=ctx.at("account").text();auto&network=ctx.at("networkId").text();
+  const auto& chain=ctx.at("nativeChainID").text();
+  if(mode==2){
+   summary="Registered account "+account+"\nYNX chain "+chain+"\nNetwork "+network+
+     "\nKey version "+ctx.at("keyVersion").text()+"\nVault revision "+ctx.at("vaultRevision").text();
+   return confirm(approval,"Restore registered account to empty slot","");
+  }
+  q::Bytes wire;
+  if(!read("message",wire))return fail(d::changed);
+  summary=review::transfer(wire,network,account,chain).summary();
+  return confirm(approval,"Sign transfer only. Do not send.","");
+ }
+ int32_t claimSubmit(YNXMobileSelectedPublicSpan member){
+  if(auto rc=check(6))return rc;
+  if(submitAttempt||!member.bytes||!member.length||member.length>98304)return fail(d::invalid);
+  submitAttempt=true;
+  const auto digest=q::originalSHA256(q::Bytes(member.bytes,member.bytes+member.length));
+  if(auto rc=confirm(submission,"Send signed transfer","\nSigned member SHA256 "+digest))return rc;
+  return check(3);
  }
  int32_t initialize(YNXMobilePQSelectedOriginal*token){
   if(!picker::current(epoch))return d::closed;
@@ -173,6 +253,7 @@ struct Owner {
    if((rc=picker::releaseClosed(ticket)))return rc;
    ticket=0;
   }
+  if(!submission.close()||!approval.close())return d::debt;
   for(auto&c:candidates)if(auto rc=c->close())return rc;
   if(app){auto rc=app->close();if(!app->isClosed())return rc?rc:d::debt;}
   closed=true;return first;
@@ -236,6 +317,16 @@ extern "C" int32_t ynx_mobile_pq_selected_original_read_v1(YNXMobilePQSelectedOr
   if(auto rc=o->check(1))return rc;
   *out=value;return 0;
  }catch(...){return d::changed;}
+}
+extern "C" int32_t ynx_mobile_pq_selected_original_claim_review_v1(
+ YNXMobilePQSelectedOriginal*t,YNXMobileSelectedPublicSpan scope,YNXMobileSelectedPublicSpan original){
+ auto o=get(t);if(auto rc=actor(o))return rc;
+ try{return o->claim(scope,original);}catch(...){return o->fail(d::changed);}
+}
+extern "C" int32_t ynx_mobile_pq_selected_original_claim_submit_review_v1(
+ YNXMobilePQSelectedOriginal*t,YNXMobileSelectedPublicSpan member){
+ auto o=get(t);if(auto rc=actor(o))return rc;
+ try{return o->claimSubmit(member);}catch(...){return o->fail(d::changed);}
 }
 extern "C" void ynx_mobile_pq_selected_original_retire_v1(YNXMobilePQSelectedOriginal*t){
  if(auto o=get(t))o->retired.store(true);

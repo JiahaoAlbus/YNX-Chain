@@ -58,6 +58,7 @@ class YNXPQCustodyModule(private val context: ReactApplicationContext) : ReactCo
             invalidated = true; installed = false; runtimeBinding
         }
         if (binding == 0L) { lifecycle.shutdown(); super.invalidate(); return }
+        if (android.os.Build.VERSION.SDK_INT >= 28) NativeSelectedApproval.revokePending()
         nativeRequestInvalidate(binding) // stop effects/completions before async drain
         lifecycle.execute {
             // Native retains its worker on false; never force-free custody or

@@ -134,18 +134,12 @@ Runtime replacement waits for every original ticket release. A presentation
 exception or missing completion cannot manufacture a closed ACK. The platform
 adapters are in the normal CMake/pod source closure and the Android private
 class is kept through R8; there is no React account selector method/setter.
-These UI mechanics are not the missing genuine selected7/account inventory
-producer. The strong production factories remain required, not stubbed.
-
-The normal protected account/original-operation selector is not yet supplied.
-`preparePQOperation` still accepts only a lookup constraint and must never be
-used with a fabricated reference for availability detection. Auth owns the
-actual mobile QualifiedOriginal producer and independent registered review/op
-inventory. Its old empty release loop is not a completed selector. Original
-Native will consume that real private inventory/selection contract; no JS
-reference, approval bool, classic account or decrypted public binding supplies
-Root qualification. UI keeps protected effects disabled until that actual
-normal selector and platform/Auth qualification are integrated.
+The Android component build now includes the Native inventory and separate
+action approval implementation in [android/auth-component](android/auth-component/README.md).
+Its private registration table still requires independently issued rows,
+matching protected device state and a qualified archive. The account picker
+cannot supply these. A JS reference is a lookup constraint only. Protected
+effects stay unavailable on an uncommissioned installation.
 
 `cancel` closes new effects but keeps same-owner original query custody.
 `retire` ends the capture; `join` is a worker queue fence, not proof of closure.
@@ -237,9 +231,9 @@ without recursing into Auth, retire on actual account/lifecycle invalidation,
 and require inventory `close`/`isClosed` before mother release. The directory
 bridge calls that same selected current before/after physical checks. No
 stand-in selected map, generic provider or permanent-denial implementation is
-supplied here. Native account picker/review, the authenticated account backend/
-ledger receipt, Main normal initialization/receipt glue and matching mobile
-archive remain required production code. Missing strong callees fail platform linking;
+supplied here. The Android component builds the Native picker and protected review.
+The authenticated account backend and ledger receipt, Main initialization,
+trusted registration and matching mobile archive are still required. Missing strong callees fail platform linking;
 the PUBLIC test mother establishes none of those production gates. This entire
 successor must stay separate from the frozen earlier module/image until the
 real mother and receipt producer are linked together.

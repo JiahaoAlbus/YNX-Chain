@@ -5,3 +5,4 @@
 -keep class com.ynx.wallet.pq.NativeSelectedAppContext { *; }
 -keep class com.ynx.wallet.pq.NativeSelectedAccountUI { *; }
 -keepclassmembers class com.ynx.wallet.pq.YNXPQCustodyModule { native <methods>; }
+-keep class com.ynx.wallet.pq.NativeSelectedApproval { *; }

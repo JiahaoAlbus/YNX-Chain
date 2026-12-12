@@ -78,7 +78,7 @@ if(ndkBin){
  writeFileSync(join(output,'unresolved.txt'),symbols,{flag:'wx'});
  const definitions=execFileSync(tool('llvm-nm'),['-C','-g','--defined-only',join(output,'AndroidSelectedOriginal.cpp.o')],{encoding:'utf8',maxBuffer:8*1024*1024}).split('\n');
  for(const name of ['ynx_mobile_pq_registered_account_acquire_v1',
-  ...['acquire','current','read','retire','close','release_closed'].map(op=>'ynx_mobile_pq_selected_original_'+op+'_v1'),
+  ...['acquire','current','read','retire','close','release_closed','claim_review','claim_submit_review'].map(op=>'ynx_mobile_pq_selected_original_'+op+'_v1'),
   'ynx::mobilepq::directories::selectedDirectoryInventory(YNXMobilePQSelectedOriginal*)']){
   assert.equal(definitions.filter(line=>line.endsWith(' T '+name)).length,1,'one strong implementation required for '+name);
  }

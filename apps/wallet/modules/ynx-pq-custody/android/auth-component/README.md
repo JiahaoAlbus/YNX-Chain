@@ -55,8 +55,8 @@ bash "$PRODUCER/scripts/verify/wallet-android-v2.sh" "$NDK" "$NEW_CORE"
 node android/auth-component/link-component.mjs "$FRESH_OUTPUT" "$NEW_CORE" "$NDK_LLVM_BIN" "$PREFAB_CMAKE" "$NEW_LINK"
 ```
 
-The NDK link retains --no-undefined. The current source stops at the nine
-missing registered Native owner symbols. Inspect NEW_LINK/link.log and
+The NDK link retains --no-undefined. The selection, approval and lifecycle
+implementations are required strong symbols in the checked graph. Inspect NEW_LINK/link.log and
 inputs.sha256. No weak fallback, private key, account or review is used.
 Go 1.26.11 does not offer c-archive for android/arm64. The experimental
 c-shared library has a stable SONAME and 16 KiB-aligned segments. This
@@ -87,13 +87,53 @@ directory/file identities and bytes, verifies the registered roles and
 Source18 statements, expires on either clock, and rechecks the same inventory
 across the actual system picker. Backgrounding, runtime loss, or a subsequent
 completed selection invalidate the prior epoch. The UI selection conveys no
-permission. Only inventory phase 1 and original query phase 5 can pass here.
+permission.
 
-The strict link still requires the real
-`ynx_mobile_pq_selected_original_claim_review_v1` from the Android approval
-owner. That owner must consume the same independently authorized original
-scope, operation and review once, retain its revocation/lifetime witness in
-the actual selection, and implement matching phase checks for signing,
-separate submission, restore and signed-original inspection. A matching digest
-or a picker result does not supply that witness. The missing authenticated
-dispatch and V2 transaction integration remain separate from selection.
+## Independent Android action approval
+
+The Android Auth build must rebuild the entire private row layout using
+`final-r1-current.patch`. The original trusted device issuer must verify
+Android hardware key attestation, including a fresh independent enrollment
+challenge, the application identity and Trusted Confirmation enforcement,
+before pinning the 64 lower-case hex SHA-256 of that device's DER SPKI in
+`ReviewedMobileRelease.androidApprovalSpkiSHA256`. The dedicated key alias
+is `ynx.wallet.pq.device-approval.v1`, with AndroidKeyStore EC P-256,
+SHA-256, signing usage and user confirmation required. This consumer neither
+creates an untrusted key nor fills missing enrollment data from the local
+certificate. Empty or mismatched pins refuse. API 28+, hardware protection
+at least TEE, and supported [Android Protected Confirmation](https://developer.android.com/privacy-and-security/security-android-protected-confirmation)
+are needed. A device without that capability cannot approve through this path.
+
+The Native selection compares the complete scope and held review bytes to
+the same original supplied to Auth. Plain transfer review decodes the actual
+13-field SDK YNX-NATIVE-TRANSFER/v2 bytes with whole YNXT amounts. It shows
+both addresses, chain, network, fee, total, nonce and operation. Registered
+restore has a distinct purpose. Other transaction encodings refuse approval.
+The private Android child checks the exact Android confirmation CBOR prompt
+and challenge, including a fresh random nonce, before verifying the original
+hardware signature. This EC signature covers only the local approval. It does
+not replace either PQ transaction signature.
+
+A submission gesture requires a second approval covering the same retained
+Member after journal state 3. Rechecks before and after the state 7 transition
+compare the original bytes. There is no prompt during an original query.
+An activity pause, invalidation, pending UI close, wrong account or a stale
+Source prevents admission. Missing transport stops submission before prompting
+or persisting a submit attempt. Neither abort nor UNKNOWN permits signing
+again.
+
+The current uncommissioned build has no accepted issuer row, hardware
+attestation, authenticated dispatch or device approval result. The existing
+ordinary transaction bridge still selects SignV1. Availability of a V2
+runtime symbol alone does not connect SignOnceV2 or ReadOriginalV2.
+No component test or diagnostic link is an install or approval witness.
+
+The component check exercises the public v2 transfer wire, real temporary
+journal and signed-member predicates. The separate Kotlin payload control
+is plain JVM code and can run without a device or AndroidKeyStore.
+
+```sh
+kotlinc android/src/main/java/com/ynx/wallet/pq/OriginalConfirmationPayload.kt \
+  test/OriginalConfirmationPayloadTest.kt -include-runtime -d "$FRESH_OUTPUT/payload.jar"
+java -jar "$FRESH_OUTPUT/payload.jar"
+```

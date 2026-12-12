@@ -1,4 +1,7 @@
 #include "CustodySession.h"
+#if defined(__ANDROID__)
+#include "AndroidOriginalSubmit.h"
+#endif
 #include "SignedOriginalCurrent.h"
 #include "CustodyABI.h"
 #include <algorithm>
@@ -160,7 +163,14 @@ bool CustodySession::submitSignedOnce(){
  if(mode_!=YNX_MOBILE_PQ_TRANSACTION)return fail(Mode);
  if(outcome_.submitEntered)return fail(Duplicate);
  if(!outcome_.signEntered||outcome_.member.empty()||!outcome_.storageConfirmed||outcome_.primitiveStatus!=0||outcome_.primitiveCleanup!=2)return fail(Unconfirmed);
- if(outcome_.cancelled||outcome_.firstCause.present||outcome_.cleanupCause.present||!current(YNX_MOBILE_PQ_CURRENT_BROADCAST))return false;
+ if(outcome_.cancelled||outcome_.firstCause.present||outcome_.cleanupCause.present)return false;
+#if defined(__ANDROID__)
+ // An explicit submit gesture is the only path to a second review. Never
+ // ask from a current check, cold query or signing completion.
+ if(!current(YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL))return false;
+ if(auto rc=ynx_auth_mobile_pq_review_submit_v1(capture_))return fail(rc);
+#endif
+ if(!current(YNX_MOBILE_PQ_CURRENT_BROADCAST))return false;
  // Mark uncertainty before entering the original durable admission, even if
  // it loses ACK. Such an attempt can only query its original operation.
  outcome_.submitEntered=true;outcome_.state="submission-unknown";
