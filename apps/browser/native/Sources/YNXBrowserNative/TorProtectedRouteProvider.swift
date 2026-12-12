@@ -405,7 +405,9 @@ struct TorProtectedBackendGraph {
             let firstAck = try await protection.enrollBootstrapGraph(review: firstReview)
             try requireGeneration(expected)
             try upstream.requireApproval(firstAck, for: firstReview)
-            let external = try await transport.resume(after: firstAck, review: firstReview, lease: { try protection.bootstrapControlLease })
+            let external = try await transport.resume(after: firstAck, review: firstReview, lease: {
+                try Self.resumeControlLease(protection: protection, upstream: upstream)
+            })
             try requireGeneration(expected)
             guard let externalPort = external.externalProxyPort, externalPort >= 1024 else { throw TorCoordinatorFailure.invalidEndpoint }
             let config = try Self.clientConfiguration(entryPort: entryPort, sessionDirectory: backend.directory, bridge: external)
@@ -420,7 +422,7 @@ struct TorProtectedBackendGraph {
             try await transport.discardOutput(after: secondAck, review: secondReview, lease: { try protection.bootstrapControlLease })
             try requireGeneration(expected)
             try upstream.requireApproval(secondAck, for: secondReview)
-            try await gate.resume(after: secondAck, lease: try protection.bootstrapControlLease)
+            try await gate.resume(after: secondAck, lease: try Self.resumeControlLease(protection: protection, upstream: upstream))
             try requireGeneration(expected)
             let readyMarker = try await awaitOfficialReady(gate: gate, protection: protection, expected: expected)
             try requireGeneration(expected)
@@ -634,6 +636,13 @@ struct TorProtectedBackendGraph {
         try requireArtiHealth(gate)
         throw TorCoordinatorFailure.bootstrapTimedOut
     }
+    private static func resumeControlLease(protection: BrowserRouteProtection, upstream: TorTransportUpstream) throws -> ProtectionLeaseView {
+        // Local qualification inspects the installation and can outlast the Nym listener observation.
+        let controlLease = try protection.bootstrapControlLease
+        _ = try upstream.reference()
+        return controlLease
+    }
+
     private func requireGeneration(_ expected: UUID) throws {
         try Task.checkCancellation(); guard generation == expected, [.starting, .backendReady].contains(phase) else { throw TorCoordinatorFailure.cancelled }
         #if YNX_PRIVACY_ACCEPTANCE

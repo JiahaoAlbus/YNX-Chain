@@ -82,14 +82,23 @@ import Darwin
 }
 @MainActor final class WKWebView {
  let configuration: WKWebViewConfiguration
+ let backForwardList = History()
+ final class History { var currentItem: String? }
+ var superview: String?
+ var url: URL?
+ var isLoading = false
  init(_ value: WKWebViewConfiguration) { configuration = value }
 }
 """ + helper.replace("import WebKit\n", "") + """
 @MainActor final class DispatchFixture {
  let environment: [String: String]
  var privateStore: WKWebsiteDataStore?
+ var isPrivateWindow = false
+ var initialStandardView: WKWebView?
  init(_ suite: String?) { environment = suite.map { ["YNX_BROWSER_PROFILE_SUITE": $0] } ?? [:] }
- func makeWebView(configuration: WKWebViewConfiguration) -> WKWebView { WKWebView(configuration) }
+ func makeWebView(configuration: WKWebViewConfiguration, prepared: WKWebView? = nil) -> WKWebView {
+  prepared ?? WKWebView(configuration)
+ }
 """ + "\n".join(properties) + "\n" + method + "\nfunc clear() {\n" + clear[0] + "\n}\n}" + """
 @main @MainActor struct DispatchProbe {
  static func main() {
@@ -105,6 +114,27 @@ import Darwin
   let privateA = a.makeWebView(isPrivate: true).configuration.websiteDataStore
   precondition(a.makeWebView(isPrivate: true).configuration.websiteDataStore === privateA)
   precondition(privateA.identifier != storeA.identifier)
+  // The launch optimization must not let a private tab borrow an ordinary
+  // view, or reuse a loaded, attached or foreign-profile document.
+  let configuration = WKWebViewConfiguration()
+  configuration.websiteDataStore = storeA
+  let blank = WKWebView(configuration)
+  a.initialStandardView = blank
+  precondition(a.makeWebView(isPrivate: true).configuration.websiteDataStore === privateA)
+  precondition(a.initialStandardView === blank)
+  precondition(a.makeWebView(isPrivate: false) === blank)
+  precondition(a.initialStandardView == nil && a.makeWebView(isPrivate: false) !== blank)
+  for state in ["loading", "attached", "history", "visited", "other-store"] {
+   let stale = WKWebView(configuration)
+   if state == "loading" { stale.isLoading = true }
+   if state == "attached" { stale.superview = "other" }
+   if state == "history" { stale.backForwardList.currentItem = "other" }
+   if state == "visited" { stale.url = URL(string: "https://example.invalid/")! }
+   if state == "other-store" { stale.configuration.websiteDataStore = storeB }
+   a.initialStandardView = stale
+   let selected = a.makeWebView(isPrivate: false)
+   precondition(selected !== stale && a.initialStandardView == nil && selected.configuration.websiteDataStore === storeA)
+  }
   a.clear()
   precondition(storeA.clearCalls == 1 && storeB.clearCalls == 0 && WKWebsiteDataStore.sharedDefault.clearCalls == 0)
   print("PASS actual makeWebView and Clear dispatch; nil/default and private behavior retained (spies only)")

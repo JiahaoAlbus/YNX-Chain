@@ -98,7 +98,7 @@ enum Mode { case nym }
         // PRODUCT_OWNER
         auxiliaryPreparations.append(prep)
         let output = Data("bounded public output fixture".utf8)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(scenario.hasPrefix("elapsed-") ? -1 : 1))
         func drain() throws {}
         if scenario == "incomplete-output" { gate.completeOutput = false }
         if scenario == "failed-exit" {
@@ -145,6 +145,11 @@ enum Mode { case nym }
             ("init-effects-unknown", "init", original, "provisioningUnknown", false),
             ("add-effects-unknown", "add-gateway", original, "provisioningUnknown", false),
             ("switch-effects-unknown", "switch-gateway", original, "provisioningUnknown", false),
+            ("elapsed-directory", "ynx-reviewed-directory", original, "directoryTimedOut", false),
+            ("elapsed-list", "list-gateways", original, "gatewayTimedOut", false),
+            ("elapsed-init", "init", original, "provisioningUnknown", false),
+            ("elapsed-add", "add-gateway", original, "provisioningUnknown", false),
+            ("elapsed-switch", "switch-gateway", original, "provisioningUnknown", false),
             ("unrecognized-effects-unknown", "other", original, "provisioningUnknown", false),
             ("unreaped-stays-unknown", "ynx-reviewed-directory",
              .init(pid: original.pid, code: 7, signal: nil, childReaped: false), "provisioningUnknown", false),

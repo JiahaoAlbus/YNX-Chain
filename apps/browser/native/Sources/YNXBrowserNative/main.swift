@@ -40,6 +40,9 @@ final class LibraryDocumentView: NSView {
     private var closedWindow = false
     private var terminatingApp = false
     private var launchCompleted = false
+    // A single unbound, never-navigated surface for a fresh Standard launch.
+    // It is not a tab or a page and must never satisfy a WebKit popup configuration.
+    private var initialStandardView: WKWebView?
     private var queuedExternalNavigations: [URL] = []
     private var sessionPersistence = BrowserSessionPersistenceSelection()
     private(set) var originalPagesProducer: BrowserNativePageReadoutProducer?
@@ -227,6 +230,10 @@ final class LibraryDocumentView: NSView {
         let externalTargets = queuedExternalNavigations
         queuedExternalNavigations.removeAll()
         for target in externalTargets { openExternalNavigation(target) }
+        if coordinator == nil, !isPrivateWindow, externalTargets.isEmpty,
+           tabs.count == 1, let home = activeID, homeTabIDs.contains(home) {
+            DispatchQueue.main.async { [weak self] in self?.prepareInitialStandardView(for: home) }
+        }
     }
 
     private func clearLegacyWindowFrames() {
@@ -748,15 +755,42 @@ final class LibraryDocumentView: NSView {
     }
 
 
+    private func prepareInitialStandardView(for home: UUID) {
+        guard coordinator == nil, !isPrivateWindow, !closedWindow, !terminatingApp,
+              window.isVisible, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              activeID == home, homeTabIDs.contains(home), tabs.count == 1,
+              tabs.first?.isPrivate == false, webViews.isEmpty, initialStandardView == nil else { return }
+        // WKWebView construction may take a full run-loop turn on a cold start.
+        // Do that work once after the native window is up, without a URL, DNS
+        // hint, speculative search, script, navigation delegate or network load.
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = ordinaryWebsiteDataStore
+        configuration.preferences.isElementFullscreenEnabled = true
+        let blank = WKWebView(frame: .zero, configuration: configuration)
+        initialStandardView = blank
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self, weak blank] in
+            guard let self, let blank, self.initialStandardView === blank else { return }
+            self.initialStandardView = nil
+        }
+    }
+
     private func makeWebView(isPrivate: Bool) -> WKWebView {
+        if !isPrivate, !isPrivateWindow, let blank = initialStandardView {
+            initialStandardView = nil
+            let configuration = blank.configuration
+            if configuration.websiteDataStore === ordinaryWebsiteDataStore, blank.url == nil,
+               !blank.isLoading, blank.backForwardList.currentItem == nil, blank.superview == nil {
+                return makeWebView(configuration: configuration, prepared: blank)
+            }
+        }
         let configuration = WKWebViewConfiguration()
         if isPrivate { if privateStore == nil { privateStore = .nonPersistent() }; configuration.websiteDataStore = privateStore! }
         else { configuration.websiteDataStore = ordinaryWebsiteDataStore }
         configuration.preferences.isElementFullscreenEnabled = true
         return makeWebView(configuration: configuration)
     }
-    private func makeWebView(configuration: WKWebViewConfiguration) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: configuration)
+    private func makeWebView(configuration: WKWebViewConfiguration, prepared: WKWebView? = nil) -> WKWebView {
+        let view = prepared ?? WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self; view.uiDelegate = self; view.allowsBackForwardNavigationGestures = true; view.translatesAutoresizingMaskIntoConstraints = false
         documentURLObservers[ObjectIdentifier(view)] = view.observe(\.url, options: [.new]) { [weak self] view, _ in
             Task { @MainActor [weak self, weak view] in
@@ -2132,6 +2166,7 @@ final class LibraryDocumentView: NSView {
             tabs.removeAll(); homeTabIDs.removeAll(); pendingTargets.removeAll(); failedTargets.removeAll()
             openHomeTab(isPrivate: true); return
         }
+        initialStandardView = nil
         clearClosedTabHistory()
         ordinaryWebsiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
         defaults.removeObject(forKey: "history")

@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import WebKit
 
-/// Opt-in timing for the two isolated Standard QA profiles. No URL, title, query,
+/// Opt-in timing for isolated Standard QA profiles. No URL, title, query,
 /// profile name, response headers, error descriptions or absolute times go to disk.
 @MainActor final class StandardNavigationMetrics {
     private final class Trace {
@@ -33,7 +33,7 @@ import WebKit
     init() {
         let env = ProcessInfo.processInfo.environment
         let suite = env["YNX_BROWSER_PROFILE_SUITE"] ?? ""
-        let allowed = ["com.ynxweb4.browser.qa.r71.", "com.ynxweb4.browser.qa.r72."].contains {
+        let allowed = ["com.ynxweb4.browser.qa.r71.", "com.ynxweb4.browser.qa.r72.", "com.ynxweb4.browser.qa.r73."].contains {
             suite.hasPrefix($0) && suite.count > $0.count
         }
         if Bundle.main.bundleIdentifier == "com.ynxweb4.browser.macos",
@@ -187,7 +187,9 @@ import WebKit
             var fields: [String: Any] = ["stage": stage, "nativeViewVisible": self.isShown(view),
                                          "documentVisible": values["documentVisible"] as? Bool == true]
             for key in ["firstContentfulPaintMs", "foregroundFrameOpportunityMs", "domainLookupMs", "connectMs",
-                        "tlsMs", "requestToFirstByteMs", "responseBodyMs", "redirectMs", "sampleTimeMs"] {
+                        "tlsMs", "requestToFirstByteMs", "responseBodyMs", "redirectMs", "sampleTimeMs",
+                        "fetchStartMs", "lookupStartMs", "lookupEndMs", "connectStartMs", "connectEndMs",
+                        "requestStartMs", "responseStartMs", "responseEndMs"] {
                 if let n = values[key] as? Double, n.isFinite, n >= 0 { fields[key] = n }
                 else { fields[key] = NSNull() }
             }
@@ -223,6 +225,11 @@ import WebKit
     const span = (a,b) => Number.isFinite(a) && a > 0 && Number.isFinite(b) && b > a ? b-a : null;
     return {valid:true, documentVisible:document.visibilityState === "visible", sampleTimeMs:performance.now(),
         firstContentfulPaintMs:fcp?.startTime ?? null, foregroundFrameOpportunityMs:frame,
+        // The offsets allow us to locate gaps without calling them DNS or TLS.
+        // Zero or coincident boundaries may also indicate connection reuse.
+        fetchStartMs:nav?.fetchStart, lookupStartMs:nav?.domainLookupStart, lookupEndMs:nav?.domainLookupEnd,
+        connectStartMs:nav?.connectStart, connectEndMs:nav?.connectEnd,
+        requestStartMs:nav?.requestStart, responseStartMs:nav?.responseStart, responseEndMs:nav?.responseEnd,
         domainLookupMs:span(nav?.domainLookupStart,nav?.domainLookupEnd),
         connectMs:span(nav?.connectStart,nav?.connectEnd), tlsMs:span(nav?.secureConnectionStart,nav?.connectEnd),
         requestToFirstByteMs:span(nav?.requestStart,nav?.responseStart),

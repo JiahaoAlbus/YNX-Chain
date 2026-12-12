@@ -133,6 +133,23 @@ PROBE = r'''
         for field in ["epoch","providerGeneration","processAuditTokenSHA256","runtimeSHA256","port","socketGeneration","unknown"] {
             checks["wrong-listener-"+field] = rejects { _ = try LookupValidation.reference(observed,tor:sample.root,field:field,inner:true) }
         }
+        let transient = TorNymListenerLease(port: 19053)
+        let chainedUpstream = TorTransportUpstream.protectedNym(transient)
+        _ = try chainedUpstream.reference()
+        let expireDuringQualification = BrowserRouteProtection {
+            transient.close(notify: false)
+            return 7
+        }
+        checks["upstream-expiring-during-local-qualification-prevents-resume"] =
+            rejects { _ = try TorProtectedRouteProvider.resumeControlLease(protection: expireDuringQualification, upstream: chainedUpstream) }
+        let allowed = BrowserRouteProtection { 8 }
+        checks["live-upstream-keeps-exact-control-lease"] =
+            try TorProtectedRouteProvider.resumeControlLease(protection: allowed, upstream: proxy) == 8
+        checks["standalone-resume-needs-no-upstream"] =
+            try TorProtectedRouteProvider.resumeControlLease(protection: allowed, upstream: .bridgePeers) == 8
+        let denied = BrowserRouteProtection { throw TorTransportFailure.protectionUnavailable }
+        checks["local-qualification-failure-still-prevents-resume"] =
+            rejects { _ = try TorProtectedRouteProvider.resumeControlLease(protection: denied, upstream: proxy) }
         proxy.close()
         checks["revoked-lookup-blocks-graph"] = rejects { _ = try protectedGraph.encoded() }
         checks["revoked-lookup-blocks-child-environment"] = rejects { try proxy.bind(to:&direct) }
@@ -154,6 +171,12 @@ def main():
     provider = (native / 'YNXBrowserNative/TorProtectedRouteProvider.swift').read_text()
     adapter = (native / 'YNXBrowserNative/PrivacyTorPlatform.swift').read_text()
     core = (native / 'YNXBrowserCore/PrivacyRouteProvider.swift').read_text()
+    # Both suspended children must use the checked getter at their own gate handoff.
+    lyrebird_resume = provider.split('let external = try await transport.resume(', 1)[1].split('try requireGeneration', 1)[0]
+    arti_resume = provider.split('try await gate.resume(after: secondAck,', 1)[1].split('try requireGeneration', 1)[0]
+    checked = 'try Self.resumeControlLease(protection: protection, upstream: upstream)'
+    assert 'lease: { ' + checked + ' }' in ' '.join(lyrebird_resume.split())
+    assert 'lease: ' + checked in ' '.join(arti_resume.split())
     source = '\n'.join([
         'import Foundation\nimport CryptoKit\nimport Darwin',
         'enum TorCoordinatorFailure: Error { case invalidEndpoint, identityRejected }',
@@ -209,7 +232,12 @@ def main():
         segment(adapter, 'enum TorPlatformError:'),
         'enum ArtiProcessAdapter {' + segment(adapter, 'struct BridgeConfiguration {') + '\n' +
         segment(adapter, 'static func configuration(port:') + '}',
-        'enum TorProtectedRouteProvider { static let artiRequirement = "arti", transportRequirement = "pt"\n' + segment(provider, 'static func clientConfiguration(') + '}',
+        'typealias ProtectionLeaseView = Int\n'
+        'struct BrowserRouteProtection { let qualify: () throws -> ProtectionLeaseView; '
+        'var bootstrapControlLease: ProtectionLeaseView { get throws { try qualify() } } }',
+        'enum TorProtectedRouteProvider { static let artiRequirement = "arti", transportRequirement = "pt"\n'
+        + segment(provider, 'static func clientConfiguration(') + '\n@MainActor '
+        + segment(provider, 'private static func resumeControlLease(').removeprefix('private ') + '}',
         PROBE
     ])
     with tempfile.TemporaryDirectory(prefix='ynx-tor-onion-upstream-', dir=args.scratch_parent) as tmp:
@@ -221,8 +249,11 @@ def main():
                         '-target', platform.machine() + '-apple-macosx14.0',
                         '-module-cache-path', str(dest / 'module-cache'),
                         '-parse-as-library', str(swift), '-o', str(binary)], check=True, timeout=90)
-        result = subprocess.run([str(binary)], text=True, capture_output=True, check=True, timeout=10)
-        print(json.dumps(json.loads(result.stdout), sort_keys=True))
+        result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=10)
+        # Preserve the concrete failed checks before propagating the probe exit.
+        # check=True used to discard this captured evidence from CI output.
+        print(json.dumps(json.loads(result.stdout), sort_keys=True), flush=True)
+        result.check_returncode()
 
 
 if __name__ == '__main__':

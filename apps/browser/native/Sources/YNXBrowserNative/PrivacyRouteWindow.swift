@@ -413,6 +413,30 @@ import YNXBrowserCore
             "Tor 网桥或引导超时。可以选择重新连接，待旧路线退出后重新检查资格。"
         case (.tor, TorCoordinatorFailure.bootstrapOutputReadFailed.rawValue):
             "读取 Tor 引导日志失败，无法确认引导状态。旧路线退出后可以重新连接。"
+        case (.tor, TorCoordinatorFailure.networkUnavailable.rawValue):
+            "当前没有可用的网络路径。网络恢复后请重新连接 Tor。"
+        case (.tor, TorCoordinatorFailure.artiTerminatedBySignal.rawValue):
+            "Tor 客户端收到终止信号。旧进程退出后请重新连接。"
+        case (.tor, TorCoordinatorFailure.artiExitNonzero.rawValue):
+            "Tor 客户端异常退出。请重新连接。"
+        case (.tor, TorCoordinatorFailure.transportProtocolRejected.rawValue):
+            "Tor 网桥组件的启动响应未通过校验。请检查安装版本。"
+        case (.tor, TorCoordinatorFailure.protectionLost.rawValue), (.nym, NymProtectedFailure.controlLeaseLost.rawValue):
+            "当前连接的网络保护已失效。重新连接时会再次校验。"
+        case (.tor, TorCoordinatorFailure.cleanupUnconfirmed.rawValue), (.nym, NymProtectedFailure.cleanupUnconfirmed.rawValue):
+            "尚未确认旧路线已安全退出。为避免同时运行两条路线，暂不能重新连接。"
+        case (.tor, TorCoordinatorFailure.cancelled.rawValue), (.nym, NymProtectedFailure.cancelled.rawValue):
+            "本次连接已取消。"
+        case (.nym, NymProtectedFailure.directoryTimedOut.rawValue):
+            "等待 Nym 目录读取完成超时。可重新连接以获取新目录。"
+        case (.nym, NymProtectedFailure.gatewayTimedOut.rawValue):
+            "读取 Nym 已注册网关清单超时。可稍后重新连接。"
+        case (.nym, NymProtectedFailure.staleNumericPlan.rawValue):
+            "本次 Nym 网络配置已过期。重新连接时会重新检查配置和上次操作状态。"
+        case (.nym, NymProtectedFailure.provisioningUnknown.rawValue):
+            "上次 Nym 初始化或网关变更的结果尚未确认。已保留记录，不会自动重复操作。"
+        case (.nym, NymProtectedFailure.bootstrapTimedOut.rawValue):
+            "等待 Nym 客户端就绪超时。旧连接关闭后可重新连接。"
         case (.nym, NymProtectedFailure.bootstrapFailed.rawValue):
             "Nym 启动未完成，路线已阻断。"
         case (.nym, NymProtectedFailure.backendOutputClosed.rawValue):

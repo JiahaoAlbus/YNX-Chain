@@ -666,18 +666,36 @@ import CryptoKit
         if value.domain == NSURLErrorDomain && value.code == NSURLErrorCancelled { addressGETRetry.discard(navigation); return }
         addressGETRetry.failed(navigation)
         invalidateSearchObservation()
-        if let url = requestedURL ?? web?.url, isSearchWebsite(url) {
+        let destination = requestedURL ?? web?.url
+        if let url = destination, isSearchWebsite(url) {
+            guard let original = web else { return }
             recordSearchAvailability(.init(state: .failed, reason: "Search website navigation failed; no alternative route or provider was selected"))
+            // Recording may synchronously revoke the session. Keep the original
+            // protection error and never offer Retry on a retired page.
+            guard !blocked, web === original else { return }
         }
-        if (requestedURL ?? web?.url)?.host?.lowercased() == BrowserSearchProvider.duckOnionHost {
-            status.stringValue = addressGETRetry.canRetry
-                ? "DuckDuckGo onion 未能连接。请点重新载入重试，或手动选择其他引擎。仍使用 Tor。"
-                : "DuckDuckGo onion 未能连接。请重新输入或选择其他引擎。未自动重发或切换路线。"
+        // Neither an arbitrary localized description nor a failing URL is safe
+        // to display. An opaque proxy error cannot identify an exit or site.
+        let failure: String
+        switch (value.domain, value.code) {
+        case (NSURLErrorDomain, NSURLErrorTimedOut): failure = "请求超时"
+        case (NSURLErrorDomain, NSURLErrorNetworkConnectionLost): failure = "连接中断"
+        case (NSURLErrorDomain, NSURLErrorSecureConnectionFailed): failure = "无法建立安全连接"
+        case (NSURLErrorDomain, NSURLErrorServerCertificateHasBadDate),
+             (NSURLErrorDomain, NSURLErrorServerCertificateNotYetValid),
+             (NSURLErrorDomain, NSURLErrorServerCertificateUntrusted),
+             (NSURLErrorDomain, NSURLErrorServerCertificateHasUnknownRoot):
+            failure = "无法验证网站证书"
+        default: failure = "网页未能载入"
+        }
+        if destination?.host?.lowercased() == BrowserSearchProvider.duckOnionHost {
+            let suggestion = addressGETRetry.canRetry ? "可点重新载入重试，或手动选择其他引擎。" : "请重新输入或手动选择其他引擎。"
+            status.stringValue = "DuckDuckGo onion · \(failure)。\(suggestion)未切换路线。"
             return
         }
         status.stringValue = addressGETRetry.canRetry
-            ? "网页未能载入。可点重新载入以重试刚输入的地址；不会直连或切换搜索引擎。"
-            : "网页未能载入。可重新输入网址；未重发原请求，不会直连或切换搜索引擎。"
+            ? "\(failure)。可点重新载入重试。不会直连或切换搜索引擎。"
+            : "\(failure)。请重新输入网址。未重发原请求，不会直连或切换搜索引擎。"
     }
     private func finishNoContentNavigation(to url: URL) {
         guard !blocked, !searchNavigationPending, requestedURL == url,

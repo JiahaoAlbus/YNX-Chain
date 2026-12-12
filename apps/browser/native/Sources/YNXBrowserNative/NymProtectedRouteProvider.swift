@@ -14,7 +14,8 @@ enum NymProtectedFailure: String, Error {
     case backendOutputClosed, backendOutputReadFailed, backendOutputIdentityLost, bootstrapFailed
     case helperControlClosed, systemSleep, systemWake, noEligibleTLSGateway
     case proofNotSupplied, controlPlaneFailed, invalidProfileReceipt, unsupportedRuntime
-    case supplyRejected, directoryFailed, gatewayFailed, controlLeaseLost, proofTimedOut, networkChanged
+    case supplyRejected, directoryFailed, gatewayFailed, directoryTimedOut, gatewayTimedOut
+    case controlLeaseLost, proofTimedOut, networkChanged
     case helperContractMismatch, outputCaptureIncomplete, qualificationNotSupplied, qualificationLost
     case proofScopeNotSupplied, proofScopeLost
     case proofTLSFailed, proofTransportFailed, proofResponseRejected, proofBodyTooLarge
@@ -184,6 +185,15 @@ struct NymReviewedNetworkPolicy: Codable {
     enum CodingKeys: String, CodingKey {
         case schema, runID, stage, issuedAt, expiresAt, directoryEpoch, directorySHA256, entryIdentity, endpoints
         case bootstrapSourceSHA256 = "networkDefaultsSHA256"
+    }
+    /// The vendor checks whole UNIX seconds at install, including age <= 120 and
+    /// clock skew <= 5. Anchor its original last instant before any gate awaits.
+    func requireInstallable(issuedWall: Date, issuedClock: ContinuousClock.Instant,
+                            wall: Date = Date(), clock: ContinuousClock.Instant = .now) throws {
+        let end = min(Double(expiresAt), Double(issuedAt) + 121)
+        let monotonicEnd = issuedClock.advanced(by: .seconds(end - issuedWall.timeIntervalSince1970))
+        guard wall.timeIntervalSince1970 >= Double(issuedAt) - 5,
+              wall.timeIntervalSince1970 < end, clock < monotonicEnd else { throw NymProtectedFailure.staleNumericPlan }
     }
     func bytes() throws -> Data {
         guard runID.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression) != nil,
@@ -575,8 +585,10 @@ enum NymTorListenerObservation {
             let rootHex = root.map { String(format: "%02x", $0) }.joined()
             let gateExecutable = bundle.bundleURL.appendingPathComponent(OwnedBackendStartGate.helperRelativePath)
             let profileRoot = plan.profileURL.deletingLastPathComponent().deletingLastPathComponent()
-            let policyBytes = try NymReviewedNetworkPolicy(runID: prep.configuration.runID, stage: "route-runtime", issuedAt: UInt64(Date().timeIntervalSince1970), expiresAt: UInt64(selection.validUntil.timeIntervalSince1970), directoryEpoch: selection.epoch,
-                directorySHA256: [selection.basicSHA256, selection.describedSHA256, selection.epochSHA256], entryIdentity: selection.entryIdentity, bootstrapSourceSHA256: nil, endpoints: expectedEndpoints).bytes()
+            let issuedClock = ContinuousClock.now, issuedWall = Date()
+            let policy = NymReviewedNetworkPolicy(runID: prep.configuration.runID, stage: "route-runtime", issuedAt: UInt64(issuedWall.timeIntervalSince1970), expiresAt: UInt64(selection.validUntil.timeIntervalSince1970), directoryEpoch: selection.epoch,
+                directorySHA256: [selection.basicSHA256, selection.describedSHA256, selection.epochSHA256], entryIdentity: selection.entryIdentity, bootstrapSourceSHA256: nil, endpoints: expectedEndpoints)
+            let policyBytes = try policy.bytes()
             let policyURL = profileRoot.appendingPathComponent("network-" + prep.configuration.epoch.uuidString.lowercased() + ".json")
             try NymModeProfileReceipt.writeNew(policyBytes, to: policyURL)
             var runArguments = plan.runArguments
@@ -611,7 +623,9 @@ enum NymTorListenerObservation {
                 probe: try .decode(pi.processPinJSON, executable: helper.executable, sha256: helper.sha256, requirement: helper.requirement), port: plan.port, peers: input.peers.peers)
             let ack = try await protection.enrollBootstrapGraph(review: graph.encoded(listenerVerified: false)); try require(expected)
             try input.peers.validate(selection: selection, now: Date()); try plan.validateDirectory()
-            try await vendor.resume(after: ack, lease: try protection.bootstrapControlLease); try require(expected)
+            let resumeLease = try protection.bootstrapControlLease
+            try policy.requireInstallable(issuedWall: issuedWall, issuedClock: issuedClock)
+            try await vendor.resume(after: ack, lease: resumeLease); try require(expected)
             operationStage = .bootstrap
             let observedStartupLineSHA256 = try await awaitMarker(vendor, selection: selection, expected: expected)
             // The original helper verifies this exact observed complete line inside its own
@@ -1698,7 +1712,8 @@ private extension NymProtectedRouteProvider {
         if !auxiliaryProtections.contains(where: { $0 === owner }) { auxiliaryProtections.append(owner) }
         if !auxiliaryPreparations.contains(where: { $0 === prep }) { auxiliaryPreparations.append(prep) }
         try requireAuxiliary(expected)
-        let now = UInt64(Date().timeIntervalSince1970)
+        let issuedClock = ContinuousClock.now, issuedWall = Date()
+        let now = UInt64(issuedWall.timeIntervalSince1970)
         let policy = NymReviewedNetworkPolicy(runID: prep.configuration.runID, stage: selection == nil ? "directory-bootstrap" : "route-runtime", issuedAt: now,
             expiresAt: selection.map { UInt64($0.validUntil.timeIntervalSince1970) } ?? now + 120,
             directoryEpoch: selection?.epoch, directorySHA256: selection.map { [$0.basicSHA256, $0.describedSHA256, $0.epochSHA256] }, entryIdentity: selection?.entryIdentity,
@@ -1722,11 +1737,16 @@ private extension NymProtectedRouteProvider {
             "backends": [["role": "nym", "process": pinObject, "responsibleAppTokens": [rootHex, pin.auditTokenHex], "destinations": destinations, "listeningEntries": []]]]
         let ack = try await owner.enrollBootstrapGraph(review: JSONSerialization.data(withJSONObject: review, options: [.sortedKeys])); try requireAuxiliary(expected)
         if let selection { guard Date() < selection.validUntil else { throw NymProtectedFailure.staleNumericPlan } }
+        try policy.requireInstallable(issuedWall: issuedWall, issuedClock: issuedClock)
         try beforeResume() // Durable UNKNOWN before the first possible official init side effect.
         if let action = gatewayAction {
             pendingGatewayEffects.append(.init(journal: action.journal, operation: action.operation, gate: gate, preparation: prep))
         }
-        try await gate.resume(after: ack, lease: try owner.bootstrapControlLease); try requireAuxiliary(expected)
+        // Both the durable write and synchronous qualification read can outlast
+        // the policy. Retain any recorded intent and check the clock last.
+        let resumeLease = try owner.bootstrapControlLease
+        try policy.requireInstallable(issuedWall: issuedWall, issuedClock: issuedClock)
+        try await gate.resume(after: ack, lease: resumeLease); try requireAuxiliary(expected)
         let outputIdentity = try NymOwnedOutputIdentity(fileDescriptor: gate.backendOutput.fileDescriptor)
         let fd = outputIdentity.fileDescriptor, flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw NymProtectedFailure.backendOutputReadFailed }
@@ -1741,12 +1761,12 @@ private extension NymProtectedRouteProvider {
             }
         }
         while ContinuousClock.now < deadline {
-            try requireAuxiliary(expected); guard try owner.bootstrapControlLease.phase == .blocked else { throw NymProtectedFailure.cancelled }
+            try requireAuxiliary(expected); guard try owner.bootstrapControlLease.phase == .blocked else { throw NymProtectedFailure.controlLeaseLost }
             try drain()
             if let exit = try await gate.poll() {
                 try requireAuxiliary(expected)
                 guard try owner.bootstrapControlLease.phase == .blocked else { throw NymProtectedFailure.controlLeaseLost }
-                guard ContinuousClock.now < deadline else { throw NymProtectedFailure.bootstrapTimedOut }
+                guard ContinuousClock.now < deadline else { throw Self.auxiliaryTimeout(for: arguments.first) }
                 try drain()
                 guard exit.childReaped, exit.code == 0, exit.signal == nil else {
                     // A confirmed read-only CLI failure is not an unknown registration.
@@ -1789,7 +1809,16 @@ private extension NymProtectedRouteProvider {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        throw NymProtectedFailure.bootstrapTimedOut
+        try requireAuxiliary(expected)
+        guard try owner.bootstrapControlLease.phase == .blocked else { throw NymProtectedFailure.controlLeaseLost }
+        throw Self.auxiliaryTimeout(for: arguments.first)
+    }
+    static func auxiliaryTimeout(for command: String?) -> NymProtectedFailure {
+        switch command {
+        case "ynx-reviewed-directory": return .directoryTimedOut
+        case "list-gateways": return .gatewayTimedOut
+        default: return .provisioningUnknown // A resumed mutation may already have taken effect.
+        }
     }
     func requireAuxiliary(_ expected: UUID) throws {
         try Task.checkCancellation(); guard generation == expected, phase == .starting else { throw NymProtectedFailure.cancelled }

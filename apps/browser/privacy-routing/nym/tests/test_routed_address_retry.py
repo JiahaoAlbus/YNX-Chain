@@ -93,6 +93,11 @@ HELPER
     METHODS
     func input(_ url: URL) { address.stringValue = url.absoluteString; go() }
     func retry() { reload() }
+    func failWith(_ navigation: WKNavigation, _ code: Int, domain: String = NSURLErrorDomain) {
+        navigationFailed(NSError(domain: domain, code: code, userInfo: [
+            NSLocalizedDescriptionKey: "private-query-marker", NSURLErrorFailingURLErrorKey: URL(string: "https://search.invalid/?q=private-query-marker")!
+        ]), navigation: navigation)
+    }
     func fail(_ navigation: WKNavigation?, cancelled: Bool = false) {
         navigationFailed(NSError(domain: NSURLErrorDomain, code: cancelled ? NSURLErrorCancelled : NSURLErrorCannotFindHost), navigation: navigation)
     }
@@ -183,6 +188,28 @@ HELPER
             return
         }
         for mode in [PrivacyRouteMode.tor, .nym] {
+            let retired = Page(mode), retiredView = retired.web!
+            let retiring = retiredView.nextNavigation!
+            retired.input(URL(string: "https://search.invalid/")!)
+            retired.webView(retiredView, didStartProvisionalNavigation: retiring)
+            retired.revokeOnSearchObservation = true
+            retired.status.stringValue = "protection revoked"
+            retired.failWith(retiring, NSURLErrorSecureConnectionFailed)
+            check(retired.blocked && retired.web == nil && retired.status.stringValue == "protection revoked" &&
+                  !retired.addressGETRetry.canRetry && retiredView.loads.count == 1, "\(mode)-search-failure-keeps-revocation")
+            for (domain, code, expected) in [
+                (NSURLErrorDomain, NSURLErrorTimedOut, "超时"),
+                (NSURLErrorDomain, NSURLErrorSecureConnectionFailed, "安全连接"),
+                (NSURLErrorDomain, NSURLErrorServerCertificateUntrusted, "证书"),
+                (NSURLErrorDomain, NSURLErrorNetworkConnectionLost, "中断"),
+                ("UnknownDomain", NSURLErrorTimedOut, "未能载入")
+            ] {
+                let (victim, nav) = ready(mode)
+                victim.failWith(nav, code, domain: domain)
+                check(victim.status.stringValue.contains(expected) && !victim.status.stringValue.contains("private-query-marker")
+                      && victim.web!.loads.count == 1 && victim.addressGETRetry.canRetry,
+                      "\(mode)-bounded-error-\(domain)-\(code)")
+            }
             let observing = Page(mode)
             let originalView = observing.web!
             observing.revokeOnSearchObservation = true
@@ -365,8 +392,9 @@ enum PrivacyRouteError: Error { case blocked }
                     if child.returncode: raise RuntimeError(name + '-failed')
         assert page.read_bytes() == raw
         assert all((core / name).read_bytes() == data for name, data in core_inputs.items())
-        if args.initial_home_only:
+        if not args.baseline_page:
             result = json.loads((out / 'probe.stdout').read_bytes())
+        if args.initial_home_only:
             home_result = result
         elif not args.baseline_page:
             home_result = json.loads((out / 'initial-home.stdout').read_bytes())
@@ -381,6 +409,7 @@ enum PrivacyRouteError: Error { case blocked }
             remainingOwned=[] if all(s.get('reaped') for s in steps) else 'UNKNOWN'), indent=2)+'\n')
     print((out / 'probe.stdout').read_text())
     if not args.initial_home_only and not args.baseline_page: print((out / 'initial-home.stdout').read_text())
+    if result is not None and not result['passed']: raise SystemExit(1)
     if home_result is not None and not home_result['passed']: raise SystemExit(1)
 
 

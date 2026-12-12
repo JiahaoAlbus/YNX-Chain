@@ -55,6 +55,8 @@ def main():
     methods = '\n'.join(block(source, signature) for signature in [
         'func requireAuxiliary(', 'private func fence(', 'private func recordFailure(',
         'static func hasConfirmedGateCleanup('])
+    if 'static func auxiliaryTimeout(' in source:
+        methods += '\n' + block(source, 'static func auxiliaryTimeout(')
     swift = (fixture_raw.decode().replace('// PRODUCT_ERRORS', errors)
              .replace('// PRODUCT_CALLBACK_SETUP', callback).replace('// PRODUCT_OWNER', constructor)
              .replace('// PRODUCT_SUCCESS_BRANCH', tail).replace('// PRODUCT_METHODS', methods))

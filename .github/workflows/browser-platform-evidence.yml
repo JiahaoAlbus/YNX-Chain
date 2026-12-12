@@ -106,6 +106,7 @@ jobs:
           /usr/bin/python3 -B -m unittest -v test_nym_fault_no_fallback
           /usr/bin/python3 -B ../tests/test_notification_generation.py --output "$RUNNER_TEMP/nym-notification-generation"
           /usr/bin/python3 -B ../tests/test_auxiliary_retirement.py --output "$RUNNER_TEMP/nym-auxiliary-retirement"
+          /usr/bin/python3 -B ../tests/test_policy_resume_window.py
           /usr/bin/python3 -B ../tests/test_pending_enrollment.py --output "$RUNNER_TEMP/nym-pending-enrollment"
           /usr/bin/python3 -B ../tests/test_runtime_endpoint_port_delta.py --release --output "$RUNNER_TEMP/nym-gateway-directory"
           (cd ../qa-cdn-directory/successors/body-recovery && /usr/bin/python3 -B -m unittest -v test_recovery_observation)
