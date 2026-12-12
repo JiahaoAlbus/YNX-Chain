@@ -183,3 +183,35 @@ kotlinc android/src/main/java/com/ynx/wallet/pq/OriginalConfirmationPayload.kt \
   test/OriginalConfirmationPayloadTest.kt -include-runtime -d "$FRESH_OUTPUT/payload.jar"
 java -jar "$FRESH_OUTPUT/payload.jar"
 ```
+
+## Build the Android Wallet integration archive
+
+The ordinary Android build consumes an archive of eight C++ translation
+units, separately from the single pinned arm64 Go runtime. Supply the exact
+Auth and Core18 sources identified above. The producer stages and verifies
+all original files, final-r1 postimages and local includes. The source and
+object allowlists exclude PUBLIC support, the host journal driver and any
+previously linked objects. It does not accept extra compiler flags or an
+enrollment override. Keep output private and outside the checkout.
+
+```sh
+node android/auth-component/build-archive.mjs "$AUTH_SOURCE" "$CORE18_INCLUDE" "$NDK" "$NEW_AUTH_OUTPUT"
+```
+
+Use a fresh output directory. Check archive.json and keep both inputs
+unchanged until the build and APK inspection finish. From apps/wallet/android
+the corresponding application build is
+
+```sh
+./gradlew -PreactNativeArchitectures=arm64-v8a \\
+  "-PynxAuthMobilePQArchive=$NEW_AUTH_OUTPUT/libynx_auth_mobile.a" \\
+  "-PynxAuthMobileCoreRuntime=$NEW_CORE/libynx_artifact_release.so" :app:assembleDebug
+```
+
+This archive contains the real Auth sources with zero commissioned device
+rows. It can be linked into an internal application to exercise initialization
+and refusal. Selection on a device without an admitted row returns notSupplied.
+Source18 commissioning, live revocation checks and authenticated transmission
+must be established before any transaction can be approved and sent. Archive
+creation and APK inspection do not provide those capabilities or qualify an
+installation for public release.

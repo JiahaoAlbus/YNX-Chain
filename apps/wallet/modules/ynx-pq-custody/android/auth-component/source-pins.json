@@ -31,7 +31,18 @@
     "android/src/main/cpp/auth-ordinary/NativePQCustody.h": "eba22148997ef01ecd867c22ee98f9e5ad80f1d6df95579081f1266463375fd9",
     "android/src/main/cpp/auth-ordinary/tx_batch.h": "8c963d7fd62b6ed64b7e08d1bbf8ffb99b8b747cb95e868b192afbdfe9d66a62",
     "android/src/main/cpp/auth-ordinary/tx_original.h": "1ef456cf1dd0148962c0ebac32e4f5fc5b37be538ff1d5875770fd38757c259b",
-    "native/AndroidOriginalV2.h": "3126bf23d8f3b8925c7773078bc4ea72ac57eb047a15fea2cd9a5dbdba00442e"
+    "native/AndroidOriginalV2.h": "3126bf23d8f3b8925c7773078bc4ea72ac57eb047a15fea2cd9a5dbdba00442e",
+    "android/auth-component/AndroidOriginalDirectory.h": "99d6214ee698ca79fe9fe6addfaec7128db18fd01396b0b55452da5d05681293",
+    "android/auth-component/AndroidSelectedOriginal.cpp": "cb92bdd1ca5b959148d8c7840e39bc2038c01df72c53872dc5a7bc85d4e04fb3",
+    "android/auth-component/AndroidTransferReview.hpp": "fff35d305bb9161a9e35b276a045e915f550decd8a8001d9687a1ce75c19e784",
+    "android/auth-component/SignedOriginalFence.hpp": "0ef5ac9270a3b24667bffb7e38fdc91cefca0bfe659dd33519b43bc3c1b514d0",
+    "android/auth-component/final-r1-current.patch": "2431bf68c01846e9bb0a575f50ee2a03d6ab3782c47699d0c3af4ff3e1a9473f",
+    "native/AndroidReviewBind.h": "25b57f7ffd7e697f47a72bb8264e3beac8efab39b3ad32b010f2604e337ab9d4",
+    "native/AndroidOriginalSubmit.h": "e64b1e3c2624f04b209397723d1fa31a39a5aa350141a493e4e2eed60bba8952",
+    "native/NativeAccountPicker.h": "8b464647f0d892bedac0538b655650c2141de65808784d1f5ec2dc1bfbe13c31",
+    "native/SelectedAppDirectoryPrivate.h": "3d20151a8ce57d4678e74de7d5d5322f21622e73ae6bb9792e512dcd55cef41d",
+    "native/SelectedDirectoryInventory.h": "ea865a57c2d68a6a1a1743da029c7b5fc0394fd429c5a6f684e6851e07084734",
+    "native/SignedOriginalCurrent.h": "b21d2537b8a147486f58be15c02e153354a4e2ab0c51a4fbd1eeaa1bd4a9b7a9"
   },
   "patched": {
     "MobileCapturePrivate.hpp": "f760af0f8e44a91e6004768eaa1f6d9e1bfa035d5410ede2d09b57a5eea4ac85",

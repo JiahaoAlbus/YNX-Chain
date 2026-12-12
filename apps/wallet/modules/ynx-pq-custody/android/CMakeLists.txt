@@ -31,4 +31,4 @@ add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.
  ../native/CustodySession.cpp ../native/SerialCustodyWorker.cpp ../native/CustodyJSI.cpp ../native/NativeAccountPicker.cpp)
 target_include_directories(ynx_pq_custody PRIVATE ../native)
 target_link_libraries(ynx_pq_custody PRIVATE ReactAndroid::jsi ReactAndroid::reactnative fbjni::fbjni ynx_auth_mobile log)
-target_link_options(ynx_pq_custody PRIVATE -Wl,--no-undefined)
+target_link_options(ynx_pq_custody PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
