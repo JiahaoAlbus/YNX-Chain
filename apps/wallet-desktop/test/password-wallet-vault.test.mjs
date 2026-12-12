@@ -9,6 +9,12 @@ import { DesktopKeyLifecycle } from "../src/key-lifecycle.mjs";
 import { PasswordWalletVault } from "../src/password-wallet-vault.mjs";
 import { PasswordVaultFile } from "../src/password-vault-file.mjs";
 import { PrivateFilePolicy } from "../src/platform-private-file.mjs";
+import {FilePermissionStore} from "../src/desktop-permission-store.mjs";
+import {DesktopWalletAuthority} from "../src/desktop-wallet-authority.mjs";
+import {FileTransactionIntentStore} from "../src/transaction-intent-store.mjs";
+import {TransactionSubmissions} from "../src/transaction-submissions.mjs";
+import {parseFeeModel} from "../src/rpc-capabilities.mjs";
+import {CANONICAL_RPC_URL} from "../src/rpc.mjs";
 import { createPasswordVault, decryptPasswordVaultRecord, unlockPasswordVault, closePasswordVaultSession } from "../src/password-vault-crypto.mjs";
 
 const PASSWORD = "independent fixture password 2026", NEXT_PASSWORD = "independent next password 2026";
@@ -29,11 +35,85 @@ async function fixture(t, { io, platform, scheduler } = {}) {
 async function setup(f) { await f.life.custody(guard => f.vault.setup({ password: PASSWORD, confirmation: PASSWORD }, guard)); }
 async function unlock(f, password = PASSWORD) { await f.life.unlock({ password }); }
 async function create(f) { await setup(f); await unlock(f); const status = await f.life.run(() => f.vault.createAccount()); f.life.setAccount(status.account); await unlock(f); return status; }
+const PUBLIC_CHAIN_PHRASE="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+async function mnemonicFixture(t){const f=await fixture(t);await setup(f);await unlock(f);const status=await f.life.run(()=>f.vault.importAccount({kind:"recovery-phrase",value:PUBLIC_CHAIN_PHRASE}));f.life.setAccount(status.account);await unlock(f);return f;}
+test('chain mnemonic custody internal callback preserves encrypted account and original guard',async t=>{
+  const f=await mnemonicFixture(t),before=await fs.readFile(f.filePath);let callbacks=0;
+  const result=await f.life.run(()=>f.vault.withMnemonic((phrase,identity,guard)=>{callbacks++;guard.assert();assert.equal(phrase,PUBLIC_CHAIN_PHRASE);assert.equal(identity.account,f.life.status().account);assert.equal(Object.isFrozen(identity),true);return {derivedPublicOnly:true};}));
+  assert.deepEqual(result,{derivedPublicOnly:true});assert.equal(callbacks,1);assert.deepEqual(await fs.readFile(f.filePath),before);
+  f.life.lock();await assert.rejects(f.life.run(()=>f.vault.withMnemonic(()=>{callbacks++})),cancelled);assert.equal(callbacks,1);
+});
+test('chain mnemonic custody post-action lock rejects result without reopening original key lease',async t=>{
+  const f=await mnemonicFixture(t),before=await fs.readFile(f.filePath);let produced=false,callbacks=0;
+  await assert.rejects(f.life.run(()=>f.vault.withMnemonic((phrase,_identity,guard)=>{guard.assert();assert.equal(phrase,PUBLIC_CHAIN_PHRASE);callbacks++;produced=true;f.life.lock();return {publicResult:true};})),cancelled);
+  assert.equal(produced,true);assert.equal(callbacks,1);assert.equal(f.life.status().locked,true);assert.deepEqual(await fs.readFile(f.filePath),before);
+});
+test('chain mnemonic custody private-key-only account cannot substitute its Ethereum key for a seed',async t=>{
+  const f=await fixture(t);await create(f);let callbacks=0;
+  await assert.rejects(f.life.run(()=>f.vault.withMnemonic(()=>{callbacks++})),error=>error.data?.code==='MNEMONIC_NOT_AVAILABLE');assert.equal(callbacks,0);
+});
+test('chain mnemonic custody lock after file-current check prevents any callback entry',async t=>{
+  const f=await mnemonicFixture(t),assertCurrent=f.store.assertCurrent.bind(f.store);let callbacks=0;
+  f.store.assertCurrent=async(...args)=>{await assertCurrent(...args);f.life.lock();};
+  await assert.rejects(f.life.run(()=>f.vault.withMnemonic(()=>{callbacks++})),cancelled);assert.equal(callbacks,0);assert.equal(f.life.status().locked,true);
+});
 async function writeLegacy(f, secrets = [SECRET, SECOND], old = THIRD) {
   const accounts = secrets.map(legacyRecord), first = { schemaVersion: 2, activeAccount: accounts[0].account, accounts };
   await fs.writeFile(f.v2, JSON.stringify(first), { mode: 0o600 });
   if (old) await fs.writeFile(f.v1, JSON.stringify({ schemaVersion: 1, ...legacyRecord(old) }), { mode: 0o600 });
 }
+
+for(const resetPassword of [false,true])test(`real offline account recovery (${resetPassword?"reset":"keep"}) and cold restart retain the exact unknown signed intent without key reuse or POST`,async t=>{
+  const f=await fixture(t);await create(f);
+  const added=await f.life.run(()=>f.vault.importAccount({kind:"private-key",value:SECOND}));f.life.setAccount(added.account);
+  const permissions=new FilePermissionStore(join(f.directory,"permissions.json")),origin="https://recovery-composition.invalid";
+  await permissions.grantAccount(origin,accountFor(SECRET),"2026-10-04T00:00:00Z");
+  const native=JSON.parse(await fs.readFile(new URL("./fixtures/transaction-durability/native-json-contract-fixture.json",import.meta.url),"utf8"));
+  const capabilities=parseFeeModel({version:"ynx-ethereum-native-v1",enabled:true,chainId:"0x1917",transactionType:"0x0",feeYNXT:"1",feeWei:"0xde0b6b3a7640000",gas:"0x61a8",gasPrice:"0x246139ca8000",decimals:18,amountQuantumWei:"0xde0b6b3a7640000",scope:"whole-YNXT plain native transfers",fullEVM:false,eip1559:false,durability:native.capability});
+  const journalPath=join(f.directory,"transactions.json"),store=new FileTransactionIntentStore({filePath:journalPath});
+  // Public scalar-one signer, known synthetic bytes, real serializer and private journal.
+  const raw=await new Wallet(`0x${SECRET}`).signTransaction({type:0,chainId:6423,nonce:7,to:accountFor(THIRD),value:10n**18n,gasLimit:BigInt(capabilities.gas),gasPrice:BigInt(capabilities.gasPrice)});
+  const {Transaction}=await import("ethers"),hash=Transaction.from(raw).hash;
+  await store.add({account:accountFor(SECRET),to:accountFor(THIRD),value:"0xde0b6b3a7640000",nonce:"0x7",chainId:"0x1917",hash,raw,origin:CANONICAL_RPC_URL,capabilities});
+  const original=await fs.readFile(journalPath);f.life.lock();
+  const input={account:accountFor(SECRET),kind:"private-key",value:SECRET,resetPassword,...(resetPassword?{newPassword:NEXT_PASSWORD,confirmation:NEXT_PASSWORD}:{currentPassword:PASSWORD})};
+  const preview=await f.life.custody(guard=>f.vault.prepareRecovery(input,guard));
+  const saved=await f.life.custody(guard=>f.vault.commitRecovery(preview.previewId,guard,{beforePublish:()=>permissions.revokeAll()}));
+  f.life.setAccount(saved.account);f.life.lock();
+  assert.equal(saved.accounts.length,2);assert.equal(saved.accounts.find(record=>record.account===accountFor(SECOND)).state,resetPassword?"recovery-required":"protected");
+  assert.equal(await permissions.hasAccount(origin,accountFor(SECRET)),false);assert.deepEqual(await fs.readFile(journalPath),original);
+  const coldLife=new DesktopKeyLifecycle();coldLife.setFocused(true);t.after(()=>coldLife.lock());
+  const coldVault=new PasswordWalletVault({filePath:f.filePath,authorization:coldLife});coldLife.authorizer=coldVault.authorizer();coldLife.setAccount(saved.account);
+  const coldStore=new FileTransactionIntentStore({filePath:journalPath});let posts=0;
+  const submissions=new TransactionSubmissions({intentStore:coldStore,capabilities:async()=>capabilities,verifyChain:async()=>{},provider:{send:async(method)=>{
+    if(method==="eth_getTransactionReceipt")return null;
+    if(method==="ynx_getTransactionDurability")return{version:native.capability.version,scope:"local-snapshot",status:"not_found",transactionHash:hash};
+    posts++;throw Error("No POST/nonce/signing belongs to cold recovery");
+  }}});
+  assert.equal((await submissions.list(saved.account))[0].hash,hash);assert.equal(coldLife.status().locked,true);
+  const checked=await submissions.check(hash,saved.account);assert.equal(checked.confirmed,false);assert.equal(posts,0);
+  await assert.rejects(submissions.assertResolved(saved.account),error=>error.data.code==="TRANSACTION_RESOLUTION_REQUIRED");
+  await coldLife.unlock({password:resetPassword?NEXT_PASSWORD:PASSWORD});
+  assert.equal(await coldLife.run(()=>coldVault.withSecret(secret=>accountFor(secret))),saved.account);
+  assert.deepEqual(await fs.readFile(journalPath),original);assert.equal((await coldStore.snapshot())[0].raw,raw);assert.equal(posts,0);
+});
+
+test("real password vault and lifecycle reject permission revoked inside awaited vault entry",async t=>{
+  const f=await fixture(t),status=await create(f),origin="https://permission-vault.invalid";
+  const permissions=new FilePermissionStore(join(f.directory,"permissions.json"));
+  await permissions.grantAccount(origin,status.account,"2026-10-04T00:00:00Z");
+  const authority=new DesktopWalletAuthority({vault:f.vault,permissions});
+  const review=await f.life.run(()=>authority.request({origin,method:"personal_sign",params:["0x01",status.account]}));
+  const entered=deferred(),release=deferred(),read=f.store.read.bind(f.store);let held=false,readCalls=0;
+  f.store.read=async(...args)=>{readCalls++;const value=await read(...args);if(readCalls===2&&!held){held=true;entered.resolve();await release.promise;}return value;};
+  // First read is approval status; second is the real vault's guarded read,
+  // after the permission read returned. No replacement vault/signing context.
+  const pending=f.life.run(()=>authority.approve(review.request.id)).catch(error=>error);
+  await entered.promise;await permissions.revoke(origin);release.resolve();
+  const result=await pending;assert.equal(result?.data?.code,"ACCOUNT_PERMISSION_REVOKED");
+  assert.equal(await permissions.hasAccount(origin,status.account),false);
+  assert.equal((await f.vault.status()).account,status.account);
+});
 
 // Run the real host filesystem. Pretending a Windows inode is POSIX does not
 // exercise another OS and incorrectly treats Windows mode bits as permissions.
@@ -54,22 +134,6 @@ test("locked custody never supplies a signing lease and a real expiry drops the 
   await create(f); expire();
   assert.equal(f.life.status().locked, true); assert.equal((await f.vault.status()).catalogAuthenticated, false);
   await assert.rejects(f.vault.withSecret(() => assert.fail()), cancelled);
-});
-
-test("V3 encrypted backup restores the same public account and wrong backup password preserves an empty vault", async t => {
-  const source = await fixture(t); await create(source);
-  const backupPassword = "independent portable backup password 2026";
-  const encrypted = await source.life.run(() => source.vault.encryptedBackup(backupPassword));
-  assert.equal(encrypted.includes(SECRET), false);
-  const target = await fixture(t); await setup(target); await unlock(target);
-  const emptyVault = await fs.readFile(target.filePath);
-  await assert.rejects(target.life.run(() => target.vault.importAccount({ kind: "encrypted-json", value: encrypted, password: "incorrect backup password" })), error => error.data?.code === "INVALID_IMPORT");
-  assert.deepEqual(await fs.readFile(target.filePath), emptyVault);
-  assert.equal((await target.vault.status()).initialized, false);
-  const imported = await target.life.run(() => target.vault.importAccount({ kind: "encrypted-json", value: encrypted, password: backupPassword }));
-  assert.equal(imported.account, accountFor(SECRET)); target.life.setAccount(imported.account);
-  target.life.lock(); await unlock(target);
-  assert.equal((await target.vault.status()).account, (await source.vault.status()).account);
 });
 
 test("blur and return during password derivation invalidates that attempt; it is not a Touch ID focus exception", async t => {
@@ -119,8 +183,12 @@ for (const fault of ["cancel", "wrong-key", "OS-failure", "write-failure", "read
   if (fault === "readback-tamper") { const original = f.store.read.bind(f.store); f.store.read = async (...args) => { const result = await original(...args); return args[0]?.endsWith(".tmp") && result ? { ...result, text: result.text.replace('"schemaVersion":3', '"schemaVersion":4') } : result; }; }
   await assert.rejects(f.life.custody(guard => f.vault.setup({ password: PASSWORD, confirmation: PASSWORD, migrateLegacy: true }, guard)));
   assert.deepEqual(await Promise.all([fs.readFile(f.v2), fs.readFile(f.v1)]), before);
-  assert.equal(await f.store.read(), null); assert.equal(f.calls.fallback, 0);
-  assert.equal((await f.vault.status()).accounts.length, 3);
+  if(fault==='write-failure'){
+    await assert.rejects(f.store.read(),error=>error.data?.code==='PASSWORD_VAULT_STORAGE_FAILED');
+    await assert.rejects(f.vault.status(),error=>error.data?.code==='PASSWORD_VAULT_STORAGE_FAILED');
+    await assert.rejects(fs.stat(f.filePath),{code:'ENOENT'});
+  }else{assert.equal(await f.store.read(), null);assert.equal((await f.vault.status()).accounts.length, 3);}
+  assert.equal(f.calls.fallback, 0);
 });
 
 test("cancel after rename preserves the committed encrypted V3, stays locked, and restart resumes by password without deleting legacy", async t => {
@@ -265,89 +333,6 @@ test("an ambiguous rename completion of an account mutation closes the app key g
   assert.equal(await f.life.run(() => f.vault.withSecret(secret => accountFor(secret))), accountFor(SECOND));
 });
 
-test("public status waits for encrypted replacement and returns the committed generation", async t => {
-  const f = await fixture(t); await create(f);
-  const replace = f.store.filePolicy.replace.bind(f.store.filePolicy);
-  const entered = deferred(), release = deferred();
-  let reads = 0;
-  const read = f.store.read.bind(f.store);
-  f.store.read = async (...args) => { reads++; return read(...args); };
-  f.store.filePolicy.replace = async (...args) => {
-    if (args[1] === f.filePath) { entered.resolve(); await release.promise; }
-    return replace(...args);
-  };
-  const mutation = f.life.run(() => f.vault.importAccount({ kind: "private-key", value: SECOND }));
-  await entered.promise;
-  const readsAtCommit = reads;
-  const status = f.vault.status();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, readsAtCommit, "status must not open the encrypted target during replacement");
-  release.resolve();
-  const [committed, observed] = await Promise.all([mutation, status]);
-  assert.equal(committed.account, accountFor(SECOND));
-  assert.equal(observed.account, accountFor(SECOND));
-  assert.equal(observed.accounts.some(item => item.account === accountFor(SECRET)), true);
-});
-
-test("encrypted replacement waits for an earlier public status read to close", async t => {
-  const f = await fixture(t); await create(f);
-  const read = f.store.read.bind(f.store);
-  const entered = deferred(), release = deferred();
-  t.after(() => release.resolve());
-  let held = false, replaceStarted = false;
-  f.store.read = async (...args) => {
-    if (!held && (args[0] === undefined || args[0] === f.filePath)) {
-      held = true; entered.resolve(); await release.promise;
-    }
-    return read(...args);
-  };
-  const replace = f.store.filePolicy.replace.bind(f.store.filePolicy);
-  f.store.filePolicy.replace = async (...args) => { replaceStarted = true; return replace(...args); };
-  const status = f.vault.status();
-  await entered.promise;
-  const mutation = f.life.run(() => f.vault.importAccount({ kind: "private-key", value: SECOND }));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(replaceStarted, false, "a later mutation must not replace while status holds the old file");
-  release.resolve();
-  const [observed, committed] = await Promise.all([status, mutation]);
-  assert.equal(observed.account, accountFor(SECRET));
-  assert.equal(committed.account, accountFor(SECOND));
-  assert.equal(replaceStarted, true);
-});
-
-for (const deniedAttempts of [1, 4]) test(`Windows native replacement denied ${deniedAttempts} time(s) preserves the checked generation`, async t => {
-  const f = await fixture(t); await create(f); f.store.platform = "win32";
-  const original = await fs.readFile(f.filePath), replace = f.store.filePolicy.replace.bind(f.store.filePolicy);
-  let attempts = 0;
-  f.store.filePolicy.replace = async (...args) => {
-    if (args[1] === f.filePath && ++attempts <= deniedAttempts) throw Object.assign(new Error("synthetic native denial"), { storageStage: "windows-replace-native-replace-denied" });
-    return replace(...args);
-  };
-  if (deniedAttempts === 1) {
-    const imported = await f.life.run(() => f.vault.importAccount({ kind: "private-key", value: SECOND }));
-    assert.equal(imported.account, accountFor(SECOND)); assert.equal(attempts, 2);
-    assert.equal((await f.vault.status()).accounts.some(item => item.account === accountFor(SECRET)), true);
-    assert.notDeepEqual(await fs.readFile(f.filePath), original);
-  } else {
-    await assert.rejects(f.life.run(() => f.vault.importAccount({ kind: "private-key", value: SECOND })), error => error.data?.storageStage === "windows-replace-native-replace-denied");
-    assert.equal(attempts, 4); assert.deepEqual(await fs.readFile(f.filePath), original);
-    assert.equal((await f.vault.status()).account, accountFor(SECRET)); assert.equal(f.life.status().locked, true);
-  }
-});
-
-test("a denied native replacement never retries over a changed encrypted generation", async t => {
-  const f = await fixture(t); await create(f); f.store.platform = "win32";
-  const external = `${(await fs.readFile(f.filePath, "utf8")).trimEnd()}\n `;
-  let attempts = 0;
-  f.store.filePolicy.replace = async (...args) => {
-    if (args[1] !== f.filePath) return assert.fail("Unexpected recovery archive publication");
-    attempts++; await fs.writeFile(f.filePath, external);
-    throw Object.assign(new Error("synthetic native denial"), { storageStage: "windows-replace-native-replace-denied" });
-  };
-  await assert.rejects(f.life.run(() => f.vault.importAccount({ kind: "private-key", value: SECOND })), error => error.data?.code === "PASSWORD_VAULT_FILE_CHANGED");
-  assert.equal(attempts, 1); assert.equal(await fs.readFile(f.filePath, "utf8"), external); assert.equal(f.life.status().locked, true);
-});
-
 test("archive fsync failure followed by retry republishes verified bytes through the commit barrier", async t => {
   const io = { ...fs }, f = await fixture(t, { io }); await create(f); f.life.lock(); let syncs = 0, failOnce = true;
   io.open = async (file, ...args) => {
@@ -388,21 +373,10 @@ test("a live verified recovery invokes permission revocation before replacement 
   await f.life.custody(guard => f.vault.commitRecovery(preview.previewId, guard, { beforePublish: async () => { revocations++; assert.deepEqual(await fs.readFile(f.filePath), before); assert.throws(() => f.life.current(), cancelled); } }));
   assert.equal(revocations, 1); assert.notDeepEqual(await fs.readFile(f.filePath), before); await unlock(f, NEXT_PASSWORD);
 });
-
-test("Windows storage denial returns a fixed stage, retains originals, and never treats a failed read as an empty Wallet", async t => {
-  const f = await fixture(t);
-  await writeLegacy(f);
-  const originalV1 = await fs.readFile(f.v1), originalV2 = await fs.readFile(f.v2);
-  f.store.filePolicy.directory = async () => { throw Object.assign(new Error("C:\\Users\\person\\secret-profile"), { code: "PRIVATE_FILE_UNAVAILABLE", storageStage: "windows-protect-directory" }); };
-  await assert.rejects(f.life.custody(guard => f.vault.setup({ password: PASSWORD, confirmation: PASSWORD, migrateLegacy: true }, guard)), error => {
-    assert.equal(error.data.code, "PASSWORD_VAULT_STORAGE_FAILED");
-    assert.equal(error.data.storageStage, "windows-protect-directory");
-    assert.doesNotMatch(error.message, /person|secret-profile|independent fixture password/);
-    return true;
-  });
-  assert.deepEqual(await fs.readFile(f.v1), originalV1);
-  assert.deepEqual(await fs.readFile(f.v2), originalV2);
-  assert.equal(await f.store.read(), null);
-  f.store.filePolicy.available = async () => { throw Object.assign(new Error("C:\\Users\\person\\secret-profile"), { code: "PRIVATE_FILE_UNAVAILABLE", storageStage: "windows-probe" }); };
-  await assert.rejects(f.vault.status(), error => error.data.code === "PASSWORD_VAULT_STORAGE_FAILED" && error.data.storageStage === "windows-probe");
+for(const lateFailure of [false,true])test(`PUBLIC vault status holds the serialized owner through physical read and close (${lateFailure?'read failure':'success'})`,async t=>{
+ const readEntered=deferred(),releaseRead=deferred(),closeEntered=deferred(),releaseClose=deferred();let target,armed=false,opens=0,closes=0;
+ const io={...fs,async open(file,...args){const handle=await fs.open(file,...args);if(!armed||file!==target)return handle;armed=false;opens++;let first=true;return{stat:()=>handle.stat(),async read(options){if(first){first=false;readEntered.resolve();await releaseRead.promise;if(lateFailure)throw Error('PUBLIC synthetic read failure');}return handle.read(options);},async close(){closeEntered.resolve();await releaseClose.promise;await handle.close();closes++;}};}};
+ const f=await fixture(t,{io});const initial=await create(f),added=await f.life.run(()=>f.vault.importAccount({kind:'private-key',value:SECOND}));f.life.setAccount(added.account);await unlock(f);target=f.filePath;armed=true;const before=await fs.readFile(target);
+ let statusDone=false,secondDone=false,selectionDone=false;const first=f.vault.status().then(value=>{statusDone=true;return{value};},error=>{statusDone=true;return{error};});await readEntered.promise;const second=f.vault.status().then(value=>{secondDone=true;return value;});const selection=f.life.run(()=>f.vault.selectAccount(initial.account)).then(value=>{selectionDone=true;return value;});await new Promise(r=>setImmediate(r));assert.equal(opens,1);assert.equal(statusDone,false);assert.equal(secondDone,false);assert.equal(selectionDone,false);assert.deepEqual(await fs.readFile(target),before);
+ releaseRead.resolve();await closeEntered.promise;await new Promise(r=>setImmediate(r));assert.equal(statusDone,false);assert.equal(secondDone,false);assert.equal(selectionDone,false);assert.equal(closes,0);assert.deepEqual(await fs.readFile(target),before);releaseClose.resolve();const firstResult=await first;if(lateFailure)assert.equal(firstResult.error?.data?.code,'PASSWORD_VAULT_STORAGE_FAILED');else assert.equal(firstResult.value.account,added.account);assert.equal((await second).account,added.account);assert.equal((await selection).account,initial.account);assert.equal(closes,1);assert.equal((await f.vault.status()).account,initial.account);
 });

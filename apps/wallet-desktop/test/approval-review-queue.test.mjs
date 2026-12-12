@@ -1,6 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApprovalReviewQueue } from "../src/approval-review-queue.mjs";
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {WALLET_COPY,WALLET_LOCALES} from '../src/wallet-locale.mjs';
+
+test('the transfer expiry notice has a hidden live region and complete localized copy',()=>{
+ const html=readFileSync(new URL('../src/index.html',import.meta.url),'utf8'),key='Transfer review expired. Prepare a new review to continue.';assert.match(html,/<p id="local-transfer-expiry" role="status"[^>]*hidden><\/p>/);
+ for(const language of WALLET_LOCALES){assert.ok(WALLET_COPY[language][key]);if(language!=='en')assert.notEqual(WALLET_COPY[language][key],key);}
+});
+
+function mountedExpiry(){
+ const source=readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8'),nodes=new Map();let now=1000,tick,interval;
+ const get=id=>{if(!nodes.has(id)){const item={open:false,hidden:false,textContent:'',dataset:{},showModal(){this.open=true},close(){this.open=false},querySelector(){return get('count')},querySelectorAll(){return []}};nodes.set(id,item)}return nodes.get(id)};
+ const doc={querySelector:id=>id==='dialog[open]'?[get('authorization'),get('#walletconnect-proposal'),get('#provider-request')].find(n=>n.open)??null:get(id),getElementById:get};get('#local-transfer-expiry').hidden=true;
+ const calls=[],pending=[];const context={document:doc,authorization:get('authorization'),desktopUI:null,transferReviewSummaryUI:null,nativePayProductUI:null,deviceRegistrationUI:{refresh(){}},refreshTransactions(){},refreshDeviceCreationStatus(){},walletConnectDetail:{textContent:''},copyUI:(node,key)=>{node.textContent=key},activeAccount:'public-account',accountViewRevision:1,accountSecurityIntent:1,keyState:{locked:false,account:'public-account',revision:1},readableProviderReview:()=>'',setInterval:(fn,ms)=>{tick=fn;interval=ms},Date:class extends Date{static now(){return now}},window:{ynxWallet:{providerAction:(id,action)=>{calls.push({id,action});return new Promise(resolve=>pending.push(resolve))}}}};
+ const queue=new ApprovalReviewQueue({now:()=>now,onChange:()=>queueMicrotask(()=>context.presentApproval())});context.approvalQueue=queue;
+ const start=source.indexOf('function presentApproval()'),end=source.indexOf('\nfunction scopeLabel(',start),actionStart=source.indexOf('async function providerAction(action)'),actionEnd=source.indexOf('document.querySelector("#reject-provider")',actionStart),timerStart=source.indexOf('function clearLocalTransferExpiry()'),timerEnd=source.indexOf('window.ynxWallet.onAuthorizationRequest',timerStart);assert.ok(start>=0&&end>start&&actionStart>=0&&actionEnd>actionStart&&timerStart>=0&&timerEnd>timerStart);runInNewContext(source.slice(start,end)+'\n'+source.slice(actionStart,actionEnd)+'\n'+source.slice(timerStart,timerEnd),context);assert.equal(interval,1000);
+ const request=(id,expires=1500)=>({id,origin:'ynx-wallet:local-pq',method:'ynx_signPQNativeTransfer',review:{title:'PUBLIC local review',account:'public-account',expiresAt:new Date(expires).toISOString()}});
+ return {queue,get,request,context,calls,pending,expire(){now=1500;tick()},flush:()=>new Promise(resolve=>queueMicrotask(resolve))};
+}
+test('actual renderer sweep closes an expired local transfer approval without another user action',async()=>{
+ const h=mountedExpiry();h.queue.enqueue('provider',h.request('original'));await h.flush();assert.equal(h.get('#provider-request').open,true);h.expire();await h.flush();assert.equal(h.queue.count,0);assert.equal(h.get('#provider-request').open,false);assert.equal(h.get('#provider-request').hidden,true);
+ assert.equal(h.get('#local-transfer-expiry').hidden,false);assert.match(h.get('#local-transfer-expiry').textContent,/review expired/i);assert.equal(h.calls.length,0);
+});
+test('actual renderer sweep retains a different queued provider after the local review expires',async()=>{
+ const h=mountedExpiry();h.queue.enqueue('provider',h.request('original'));h.queue.enqueue('provider',{id:'other',origin:'public-app',method:'public-review',review:{title:'PUBLIC other'}});await h.flush();h.expire();await h.flush();assert.equal(h.queue.current.review.id,'other');assert.equal(h.queue.count,1);assert.equal(h.get('#provider-request').open,true);assert.equal(h.get('#provider-title').textContent,'PUBLIC other');
+ assert.equal(h.get('#local-transfer-expiry').hidden,true);
+});
+test('an in-flight local review stays owned until its late callback settles',async()=>{
+ const h=mountedExpiry();h.queue.enqueue('provider',h.request('original'));h.queue.enqueue('provider',{id:'other',origin:'public-app',method:'public-review',review:{title:'PUBLIC other'}});await h.flush();const action=h.context.providerAction('approve'),owner=h.queue.current;await h.flush();h.expire();await h.flush();assert.equal(h.queue.current,owner);assert.equal(h.queue.busy,true);assert.equal(h.queue.begin('provider:other'),null);assert.equal(h.get('#provider-request').open,true);assert.deepEqual(h.calls,[{id:'original',action:'approve'}]);h.pending[0]({ok:true,value:{status:'success'}});await action;await h.flush();assert.equal(h.context.walletConnectDetail.textContent,'');assert.equal(h.queue.current.review.id,'other');assert.equal(h.get('#provider-title').textContent,'PUBLIC other');assert.equal(h.calls.length,1);
+});
+test('a new approval clears the expired transfer notice instead of hiding the new request',async()=>{
+ const h=mountedExpiry();h.queue.enqueue('provider',h.request('original'));await h.flush();h.expire();await h.flush();assert.equal(h.get('#local-transfer-expiry').hidden,false);h.queue.enqueue('provider',{id:'other',origin:'public-app',method:'public-review',review:{title:'PUBLIC other'}});await h.flush();assert.equal(h.get('#local-transfer-expiry').hidden,true);assert.equal(h.get('#provider-title').textContent,'PUBLIC other');
+});
+for(const condition of ['cancelled','different-account','locked'])test(`no natural-expiry notice for ${condition}`,async()=>{
+ const h=mountedExpiry();h.queue.enqueue('provider',h.request('original'));await h.flush();if(condition==='cancelled')h.queue.remove('provider','original');if(condition==='different-account'){h.context.activeAccount='new-account';h.context.keyState.account='new-account'}if(condition==='locked')h.context.keyState.locked=true;h.expire();await h.flush();assert.equal(h.get('#local-transfer-expiry').hidden,true);assert.equal(h.calls.length,0);
+});
+test('local PQ transfer uses its original nested deadline and rejects missing or expired review',()=>{
+ let now=1000;const q=new ApprovalReviewQueue({now:()=>now});const original=(id,expiresAt)=>({id,origin:'ynx-wallet:local-pq',method:'ynx_signPQNativeTransfer',review:{expiresAt}});
+ assert.equal(q.enqueue('provider',original('expired',new Date(500).toISOString())),false);assert.equal(q.enqueue('provider',original('missing',undefined)),false);assert.equal(q.enqueue('provider',original('bad','invalid')),false);
+ const valid=original('valid',new Date(1500).toISOString());valid.expiresAt=new Date(9999).toISOString();assert.equal(q.enqueue('provider',valid),true);assert.equal(q.current.expiresAt,1500);now=1500;assert.equal(q.begin('provider:valid'),null);assert.equal(q.count,0);
+ assert.equal(q.enqueue('provider',{id:'other',origin:'app',method:'ynx_signPQNativeTransfer'}),true);
+});
 
 test("an incoming login cannot replace a message the user is reviewing or approving", () => {
   const queue = new ApprovalReviewQueue({ now: () => 1000 });
@@ -63,4 +105,9 @@ test("account setup refreshes only the original unsigned request and callback re
   queue.begin(approval.key);
   queue.finish(approval.key);
   assert.equal(queue.current.key, "provider:later");
+});
+test('PUBLIC Ethereum preview observes its own exact nested deadline',()=>{
+ let now=1000;const queue=new ApprovalReviewQueue({now:()=>now});
+ assert.equal(queue.enqueue('provider',{id:'preview',method:'ynx_viewPQEthereumValue',review:{expiresAt:new Date(1500).toISOString()}}),true);
+ now=1500;queue.sweep();assert.equal(queue.count,0);
 });

@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WalletConnectTransport, WALLETCONNECT_CHAIN, WALLETCONNECT_METHODS, WALLETCONNECT_EVENTS } from "../src/walletconnect-transport.mjs";
-import { createECDH } from "node:crypto";
-import { createProductSessionRequest, encodeRequestDeepLink } from "@ynx-chain/wallet-auth";
-import { PRODUCT_SESSION_REGISTRY } from "../src/wallet-auth-contract.mjs";
 
 // Public synthetic addresses only; these tests never initialize a key or contact a relay.
 const ACCOUNT_A = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -28,14 +25,14 @@ function storage() {
   const records = new Map();
   return { records, async getItem(key) { return structuredClone(records.get(key)); }, async setItem(key, value) { records.set(key, structuredClone(value)); } };
 }
-async function fixture({ sessions = [session("topic-a"), session("topic-b", ACCOUNT_B)], pendingRequests = [], store = storage(), disconnect = async () => {}, handlers: callbacks = {} } = {}) {
+async function fixture({ sessions = [session("topic-a"), session("topic-b", ACCOUNT_B)], store = storage(), disconnect = async () => {}, handlers: callbacks = {} } = {}) {
   const active = Object.fromEntries(sessions.map(value => [value.topic, value]));
   const handlers = new Map(), responses = [], events = [], approvals = [];
   const kit = {
-    core: { storage: store, relayer: { connected: false } },
+    core: { storage: store, relayer: { connected: false }, pairing: {getPairings:()=>[],disconnect:async()=>{}} },
+    pair:async()=>{}, rejectSession:async()=>{},getPendingSessionProposals:()=>[],
     on(name, callback) { handlers.set(name, callback); },
     getActiveSessions() { return active; },
-    getPendingSessionRequests() { return pendingRequests; },
     disconnectSession: disconnect,
     async respondSessionRequest(response) { responses.push(response); },
     async emitSessionEvent(event) { events.push(event); },
@@ -46,40 +43,39 @@ async function fixture({ sessions = [session("topic-a"), session("topic-b", ACCO
   return { transport, kit, active, handlers, responses, events, approvals, store };
 }
 function code(expected) { return error => error?.code === expected; }
-
-test("native Product Session requires the approved method, exact peer origin and selected session account",async()=>{
-  const device=createECDH("prime256v1");device.setPrivateKey(Buffer.alloc(32,0x42));
-  const product=createProductSessionRequest(PRODUCT_SESSION_REGISTRY,{productId:"creator-studio",platform:"web",deviceId:"pair-binding-test",deviceKey:device.getPublicKey(null,"compressed").toString("base64url"),nonce:"nonce_abcdefghijklmnopqrstuvwxyz12",state:"state_abcdefghijklmnopqrstuvwxyz12",scopes:["creator:account"],purpose:"Sign in to Creator Studio."},new Date(NOW));
-  const approved=session("native-topic");approved.peer.metadata.url=product.origin;
-  const {transport}=await fixture({sessions:[approved]});
-  const event={topic:"native-topic",id:1,params:{chainId:WALLETCONNECT_CHAIN,request:{method:"ynx_requestProductSessionV2",params:[encodeRequestDeepLink(product)]}}};
-  assert.equal(transport.authorizeRequest(event,ACCOUNT_A).origin,product.origin);
-  assert.throws(()=>transport.authorizeRequest(event,ACCOUNT_B),code("UNAUTHORIZED_WALLETCONNECT_ACCOUNT"));
-  approved.peer.metadata.url=ORIGIN;
-  const wrong=await fixture({sessions:[approved]});
-  assert.throws(()=>wrong.transport.authorizeRequest(event,ACCOUNT_A),code("PRODUCT_SESSION_ORIGIN_MISMATCH"));
-  approved.peer.metadata.url=product.origin;approved.namespaces.eip155.methods=["personal_sign"];
-  const notGranted=await fixture({sessions:[approved]});
-  assert.throws(()=>notGranted.transport.authorizeRequest(event,ACCOUNT_A),code("UNAUTHORIZED_WALLETCONNECT_METHOD"));
-});
-
-test("cold startup reoffers SDK pending requests for fresh review without executing or approving", async () => {
-  const pending = request("topic-a", "personal_sign", ACCOUNT_A);
-  pending.params.request.expiryTimestamp = NOW / 1000 + 60;
-  const received = [], { approvals, responses } = await fixture({ pendingRequests: [pending], handlers: { onSessionRequest: event => received.push(event) } });
-  assert.equal(received.length, 1); assert.equal(received[0].restored, true);
-  assert.deepEqual(received[0].params, pending.params);
-  assert.deepEqual(approvals, []); assert.deepEqual(responses, []);
+test('explicitly approved WalletConnect read methods use the selected session account',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);
+ const methods=['eth_accounts','eth_chainId','net_version'];await f.handlers.get('session_proposal')(proposal(121,{eip155:{chains:[WALLETCONNECT_CHAIN],methods,events:[]}}));
+ assert.deepEqual(f.transport.proposalPermissions(121).methods,methods);await f.transport.bindProposalAccount(121,ACCOUNT_A);await f.transport.approveSession(121,ACCOUNT_A);
+ for(const method of methods){const e={topic:'approved-topic',id:21,params:{chainId:WALLETCONNECT_CHAIN,request:{method,params:[]}}};assert.equal(f.transport.authorizeRequest(e,ACCOUNT_A).method,method);assert.throws(()=>f.transport.authorizeRequest(e,ACCOUNT_B));assert.throws(()=>f.transport.authorizeRequest({...e,params:{...e.params,request:{method,params:['unexpected']}}},ACCOUNT_A));}
 });
 
 test("all signing methods require the requested account in this topic and selected in the Wallet", async () => {
   const { transport } = await fixture();
-  for (const method of ["personal_sign", "eth_signTypedData_v4", "eth_sendTransaction"]) {
+  for (const method of ["eth_sendTransaction", "personal_sign", "eth_signTypedData_v4"]) {
     assert.throws(() => transport.authorizeRequest(request("topic-a", method, ACCOUNT_B), ACCOUNT_B), code("UNAUTHORIZED_WALLETCONNECT_ACCOUNT"));
     assert.throws(() => transport.authorizeRequest(request("topic-a", method, ACCOUNT_A), ACCOUNT_B), code("UNAUTHORIZED_WALLETCONNECT_ACCOUNT"));
     assert.equal(transport.authorizeRequest(request("topic-b", method, ACCOUNT_B), ACCOUNT_B).topic, "topic-b");
     assert.throws(() => transport.authorizeRequest(request("topic-a", method, ACCOUNT_A)), code("INVALID_WALLETCONNECT_ACCOUNT"));
   }
+});
+test('contract methods require explicit namespace method, selected account and original live session',async()=>{
+ const {transport,active}=await fixture();
+ for(const method of ['ynx_preparePQContractAction','ynx_preparePQContractBroadcast','ynx_getPQContractOriginal']){
+  const payload=method==='ynx_preparePQContractAction'?{version:1,account:ACCOUNT_A,action:{kind:'contract_execute',fee:'2',payload:{name:'SampleEVMWriteCounter'}}}:{version:1,account:ACCOUNT_A,operationId:'original_1',...(method==='ynx_getPQContractOriginal'?{refresh:false}:{})};
+  const event={topic:'topic-a',id:1,params:{chainId:WALLETCONNECT_CHAIN,request:{method,params:[payload]}}};
+  assert.equal(transport.authorizeRequest(event,ACCOUNT_A).method,method);
+  assert.throws(()=>transport.authorizeRequest(event,ACCOUNT_B),code('UNAUTHORIZED_WALLETCONNECT_ACCOUNT'));
+  active['topic-a'].namespaces.eip155.methods=active['topic-a'].namespaces.eip155.methods.filter(x=>x!==method);
+  assert.throws(()=>transport.authorizeRequest(event,ACCOUNT_A),code('UNAUTHORIZED_WALLETCONNECT_METHOD'));
+ }
+});
+test('remote errors retain only the bounded machine code, never arbitrary original diagnostic data',async()=>{
+ const {transport,responses}=await fixture();
+ await transport.respond('topic-a',1,{status:'error',code:4100,message:'Keep original',data:{code:'PQ_CONNECTION_ORIGINAL_RECONCILE_REQUIRED',wire:'DO_NOT_RETURN',cause:{private:true}}});
+ assert.deepEqual(responses[0].response.error.data,{code:'PQ_CONNECTION_ORIGINAL_RECONCILE_REQUIRED'});
+ await transport.respond('topic-a',2,{status:'error',code:4100,message:'Keep original',data:{code:'unsafe\ncode'}});
+ assert.equal(Object.hasOwn(responses[1].response.error,'data'),false);
 });
 
 test("even a multi-account namespace cannot sign as an account other than the selected one", async () => {
@@ -159,23 +155,27 @@ test("failed persistence still revokes locally and malformed saved revocations f
 });
 
 function proposal(id, requiredNamespaces, optionalNamespaces = {}) {
-  return { id, expiryTimestamp: NOW / 1000 + 600, params: { proposer: { metadata: { name: "Synthetic DApp", url: ORIGIN } }, requiredNamespaces, optionalNamespaces } };
+  return {id,params:{id,pairingTopic:"c".repeat(64),expiryTimestamp:NOW/1000+600,proposer:{metadata:{name:"Synthetic DApp",url:ORIGIN}},requiredNamespaces,optionalNamespaces}};
 }
+const pairURI = `wc:${"c".repeat(64)}@2?relay-protocol=irn&symKey=${"d".repeat(64)}&expiryTimestamp=${NOW/1000+300}`;
 
 test("optional-only EIP155 proposals show and grant only supported Testnet permissions", async () => {
   const visible = [];
   const { transport, handlers, approvals } = await fixture({ sessions: [], handlers: { onSessionProposal: value => visible.push(value.id) } });
-  handlers.get("session_proposal")(proposal(101, {}, { eip155: { chains: ["eip155:1", WALLETCONNECT_CHAIN], methods: ["personal_sign", "eth_sign", "eth_sendTransaction"], events: ["accountsChanged", "unsupported-event"] }, solana: { chains: ["solana:mainnet"], methods: ["solana_signMessage"], events: [] } }));
+  await transport.pair(pairURI);
+  await handlers.get("session_proposal")(proposal(101, {}, { eip155: { chains: ["eip155:1", WALLETCONNECT_CHAIN], methods: ["personal_sign", "eth_sign", "eth_sendTransaction"], events: ["accountsChanged", "unsupported-event"] }, solana: { chains: ["solana:mainnet"], methods: ["solana_signMessage"], events: [] } }));
   assert.deepEqual(visible, [101]);
   const review = transport.proposalPermissions(101);
   assert.deepEqual(review, { chains: [WALLETCONNECT_CHAIN], methods: ["personal_sign", "eth_sendTransaction"], events: ["accountsChanged"] });
+  await transport.bindProposalAccount(101, ACCOUNT_A);
   await transport.approveSession(101, ACCOUNT_A);
   assert.deepEqual(approvals[0].namespaces.eip155, { ...review, accounts: [`${WALLETCONNECT_CHAIN}:${ACCOUNT_A}`] });
 });
 
 test("chain-qualified optional namespace is supported without widening required permissions", async () => {
   const { transport, handlers } = await fixture({ sessions: [] });
-  handlers.get("session_proposal")(proposal(102, {}, { [WALLETCONNECT_CHAIN]: { methods: ["personal_sign"], events: [] } }));
+  await transport.pair(pairURI);
+  await handlers.get("session_proposal")(proposal(102, {}, { [WALLETCONNECT_CHAIN]: { methods: ["personal_sign"], events: [] } }));
   assert.deepEqual(transport.proposalPermissions(102), { chains: [WALLETCONNECT_CHAIN], methods: ["personal_sign"], events: [] });
 });
 
@@ -187,7 +187,86 @@ test("unsupported required namespaces and proposals without Testnet never reach 
     proposal(202, { solana: { chains: ["solana:mainnet"], methods: [], events: [] } }, { eip155: { chains: [WALLETCONNECT_CHAIN], methods: ["personal_sign"], events: [] } }),
     proposal(203, {}, { eip155: { chains: ["eip155:1"], methods: ["personal_sign"], events: [] } }),
     proposal(204, { eip155: { chains: [], methods: [], events: [] } }),
-  ]) handlers.get("session_proposal")(value);
+  ]) await handlers.get("session_proposal")(value);
   assert.deepEqual(visible, []);
   assert.deepEqual(invalid, Array(4).fill("UNSUPPORTED_WALLETCONNECT_NAMESPACE"));
+});
+test('first-party address-only proposal retains empty methods and cannot authorize any remote RPC',async()=>{
+ const visible=[],f=await fixture({sessions:[],handlers:{onSessionProposal:value=>visible.push(value.id)}});
+ await f.transport.pair(pairURI);
+ const input=proposal(301,{eip155:{chains:[WALLETCONNECT_CHAIN],methods:[],events:[...WALLETCONNECT_EVENTS]}});
+ input.params.proposer.metadata.url='https://wallet.ynxweb4.com';await f.handlers.get('session_proposal')(input);
+ assert.deepEqual(visible,[301]);assert.deepEqual(f.transport.proposalPermissions(301).methods,[]);
+ await f.transport.bindProposalAccount(301,ACCOUNT_A);await f.transport.approveSession(301,ACCOUNT_A);
+ assert.deepEqual(f.approvals[0].namespaces.eip155,{chains:[WALLETCONNECT_CHAIN],accounts:[`${WALLETCONNECT_CHAIN}:${ACCOUNT_A}`],methods:[],events:[...WALLETCONNECT_EVENTS]});
+ for(const method of ['personal_sign','eth_signTypedData_v4','eth_sendTransaction','ynx_requestProductSessionV2','ynx_requestCentralBrowserSignIn','eth_accounts']){
+  assert.throws(()=>f.transport.authorizeRequest({topic:'approved-topic',id:100,params:{chainId:WALLETCONNECT_CHAIN,request:{method,params:[]}}},ACCOUNT_A),code('UNAUTHORIZED_WALLETCONNECT_METHOD'));
+ }
+ assert.deepEqual(f.responses,[]);
+});
+test('PUBLIC pairing lost write ACK does not automatically overwrite its original quarantine',async()=>{
+ const f=await fixture({sessions:[]}),originalSet=f.store.setItem.bind(f.store),writes=[],failure=Error('PUBLIC pairing ACK lost');let failed=false,sdk=0;f.kit.pair=async()=>{sdk++};
+ f.store.setItem=async(key,value)=>{if(key==='ynx-wallet:walletconnect-pairing-quarantine:v1'){writes.push(structuredClone(value));if(!failed){failed=true;await originalSet(key,value);throw failure;}}return originalSet(key,value)};
+ await assert.rejects(f.transport.pair(pairURI),error=>error===failure);await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));assert.equal(writes.length,1);assert.equal(sdk,0);assert.deepEqual(f.store.records.get('ynx-wallet:walletconnect-pairing-quarantine:v1'),writes[0]);assert.equal(f.transport.status().pair.cleanup,'unconfirmed');
+});
+test('PUBLIC duplicate proposal after lost write ACK cannot reopen its original review',async()=>{
+ const visible=[],f=await fixture({sessions:[],handlers:{onSessionProposal:value=>visible.push(value.id)}});await f.transport.pair(pairURI);const originalSet=f.store.setItem.bind(f.store),writes=[],failure=Error('PUBLIC proposal ACK lost');let failed=false,rejected=0;f.kit.rejectSession=async()=>{rejected++};
+ f.store.setItem=async(key,value)=>{if(key==='ynx-wallet:walletconnect-proposal-reviews:v1'){writes.push(structuredClone(value));if(!failed){failed=true;await originalSet(key,value);throw failure;}}return originalSet(key,value)};
+ const raw=proposal(901,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);await f.handlers.get('session_proposal')(raw);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(visible,[]);assert.equal(writes.length,1);assert.deepEqual(f.store.records.get('ynx-wallet:walletconnect-proposal-reviews:v1'),writes[0]);assert.equal(f.approvals.length,0);assert.equal(rejected,0);
+});
+test('PUBLIC duplicate proposals wait for original durable capture and are displayed once',async()=>{
+ const visible=[],f=await fixture({sessions:[],handlers:{onSessionProposal:value=>visible.push(value.id)}});await f.transport.pair(pairURI);const base=f.store.setItem.bind(f.store),entered=Promise.withResolvers(),release=Promise.withResolvers();let writes=0,rejections=0;f.kit.rejectSession=async()=>{rejections++};
+ f.store.setItem=async(key,value)=>{if(key==='ynx-wallet:walletconnect-pairing-quarantine:v1'&&value.records.some(x=>x.review===true)){entered.resolve();await release.promise;}if(key==='ynx-wallet:walletconnect-proposal-reviews:v1')writes++;return base(key,value)};
+ const raw=proposal(902,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}}),one=f.handlers.get('session_proposal')(raw);await entered.promise;const two=f.handlers.get('session_proposal')(raw);await new Promise(r=>setImmediate(r));assert.deepEqual(visible,[]);release.resolve();await Promise.all([one,two]);
+ assert.deepEqual(visible,[902]);assert.equal(writes,1);assert.equal(rejections,0);
+});
+test('PUBLIC failed approval decision cannot be replaced by a later rejection',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(903,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);await f.transport.bindProposalAccount(903,ACCOUNT_A);
+ const base=f.store.setItem.bind(f.store),failure=Error('PUBLIC decision ACK lost');let writes=0,rejects=0;f.kit.rejectSession=async()=>{rejects++};f.store.setItem=async(key,value)=>{if(key==='ynx-wallet:walletconnect-proposal-reviews:v1'&&value.records.some(x=>x.decision==='approve')){writes++;await base(key,value);throw failure}return base(key,value)};
+ await assert.rejects(f.transport.approveSession(903,ACCOUNT_A),error=>error===failure);assert.equal(f.transport.proposalRecords.get('903').decision,'approve');await assert.rejects(f.transport.rejectSession(903));assert.equal(f.transport.proposalRecords.get('903').decision,'approve');assert.equal(writes,1);assert.equal(rejects,0);assert.equal(f.approvals.length,0);
+});
+test('PUBLIC reject ACK unknown preserves first failure and never rejects the original twice',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(907,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);let calls=0;const first=Error('PUBLIC rejection ACK unknown');f.kit.rejectSession=async()=>{calls++;throw first;};
+ await assert.rejects(f.transport.rejectSession(907),e=>e===first);const before=structuredClone(f.store.records.get('ynx-wallet:walletconnect-proposal-reviews:v1'));
+ await assert.rejects(f.transport.rejectSession(907),e=>e===first);assert.equal(calls,1);assert.deepEqual(f.store.records.get('ynx-wallet:walletconnect-proposal-reviews:v1'),before);assert.equal(f.transport.proposalRecords.get('907').decision,'reject');
+});
+test('PUBLIC approve ACK unknown cannot be overwritten by a rejection',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(908,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);await f.transport.bindProposalAccount(908,ACCOUNT_A);
+ const first=Error('PUBLIC approval ACK unknown');let approvals=0,rejections=0;f.kit.approveSession=async()=>{approvals++;throw first;};f.kit.rejectSession=async()=>{rejections++;};
+ await assert.rejects(f.transport.approveSession(908,ACCOUNT_A),e=>e===first);const before=structuredClone(f.store.records.get('ynx-wallet:walletconnect-proposal-reviews:v1'));
+ await assert.rejects(f.transport.rejectSession(908),e=>e.code==='WALLETCONNECT_PROPOSAL_ALREADY_DECIDED');assert.equal(approvals,1);assert.equal(rejections,0);assert.deepEqual(f.store.records.get('ynx-wallet:walletconnect-proposal-reviews:v1'),before);assert.equal(f.transport.proposalRecords.get('908').decision,'approve');
+});
+test('PUBLIC concurrent rejection never sends twice and retains a falsy first cause',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(909,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);
+ let entered,release,calls=0;const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);f.kit.rejectSession=async()=>{calls++;entered();await gate;throw false;};
+ const one=f.transport.rejectSession(909);await ready;await assert.rejects(f.transport.rejectSession(909),e=>e.code==='WALLETCONNECT_PROPOSAL_ACTION_IN_PROGRESS');release();await assert.rejects(one,e=>e===false);await assert.rejects(f.transport.rejectSession(909),e=>e===false);assert.equal(calls,1);
+});
+test('PUBLIC rejection refuses a different persisted original decision without overwriting it',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(910,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);
+ const key='ynx-wallet:walletconnect-proposal-reviews:v1',changed=structuredClone(f.store.records.get(key));changed.records[0].state='decided';changed.records[0].decision='approve';f.store.records.set(key,changed);let rejects=0;f.kit.rejectSession=async()=>{rejects++;};
+ await assert.rejects(f.transport.rejectSession(910),e=>e.code==='WALLETCONNECT_ORIGINAL_PROPOSAL_UNAVAILABLE');assert.equal(rejects,0);assert.deepEqual(f.store.records.get(key),changed);assert.equal(f.transport.proposalRecords.get('910').state,'undecided');
+});
+test('PUBLIC restart does not reopen a rejection whose SDK acknowledgement was lost',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(911,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);let sent=0;const first=Error('PUBLIC reject acknowledgement lost');f.kit.rejectSession=async()=>{sent++;throw first;};await assert.rejects(f.transport.rejectSession(911),e=>e===first);
+ const visible=[],cold=await fixture({sessions:[],store:f.store,handlers:{onSessionProposal:p=>visible.push(p.id)}});let retried=0;cold.kit.rejectSession=async()=>{retried++;};await cold.handlers.get('session_proposal')(raw);assert.deepEqual(visible,[]);assert.equal(cold.transport.proposalRecords.get('911').decision,'reject');assert.equal(sent,1);assert.equal(retried,0);
+});
+test('PUBLIC rejection cannot enter SDK after the original changes during storage read',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(912,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);
+ let enter,release,rejects=0;const started=new Promise(r=>enter=r),gate=new Promise(r=>release=r),base=f.store.getItem.bind(f.store);f.kit.rejectSession=async()=>{rejects++;};
+ f.store.getItem=async key=>{const snapshot=await base(key);if(key==='ynx-wallet:walletconnect-proposal-reviews:v1'){enter();await gate;}return snapshot;};
+ const work=f.transport.rejectSession(912);await started;f.transport.proposals.delete('912');release();await assert.rejects(work,e=>e.code==='WALLETCONNECT_ORIGINAL_PROPOSAL_UNAVAILABLE');assert.equal(rejects,0);assert.equal(f.transport.proposalRecords.get('912').state,'undecided');
+});
+test('PUBLIC capture write before effect preserves original request without automatic SDK decision',async()=>{
+ const visible=[],invalid=[],f=await fixture({sessions:[],handlers:{onSessionProposal:v=>visible.push(v.id),onProposalInvalid:v=>invalid.push(v.code)}});await f.transport.pair(pairURI);const base=f.store.setItem.bind(f.store),failure=Error('PUBLIC storage unavailable before write');let writes=0,rejects=0;f.kit.rejectSession=async()=>{rejects++};
+ f.store.setItem=async(k,v)=>{if(k==='ynx-wallet:walletconnect-proposal-reviews:v1'){writes++;throw failure}return base(k,v)};
+ const raw=proposal(904,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);await f.handlers.get('session_proposal')(raw);const malformed=structuredClone(raw);malformed.params.proposer.metadata.url='http://unsafe.example';await f.handlers.get('session_proposal')(malformed);
+ assert.equal(writes,1);assert.equal(rejects,0);assert.deepEqual(visible,[]);assert.equal(f.approvals.length,0);assert.equal(invalid[0],'WALLETCONNECT_PROPOSAL_CAPTURE_UNCONFIRMED');await assert.rejects(f.transport.proposalWrites,e=>e===failure);
+});
+test('PUBLIC invalid new input receives one SDK rejection without creating a review',async()=>{
+ const f=await fixture({sessions:[]});let rejects=0;f.kit.rejectSession=async()=>{rejects++};const invalid=proposal(905,{solana:{chains:['solana:mainnet'],methods:[],events:[]}});await f.handlers.get('session_proposal')(invalid);await f.handlers.get('session_proposal')(invalid);assert.equal(rejects,1);assert.equal(f.transport.proposalRecords.has('905'),false);assert.equal(f.approvals.length,0);
+});
+test('PUBLIC restart retains persisted approval decision without another SDK decision',async()=>{
+ const f=await fixture({sessions:[]});await f.transport.pair(pairURI);const raw=proposal(906,{}, {eip155:{chains:[WALLETCONNECT_CHAIN],methods:['personal_sign'],events:[]}});await f.handlers.get('session_proposal')(raw);await f.transport.bindProposalAccount(906,ACCOUNT_A);const base=f.store.setItem.bind(f.store),failure=Error('PUBLIC decision ACK lost');f.store.setItem=async(k,v)=>{if(k==='ynx-wallet:walletconnect-proposal-reviews:v1'&&v.records.some(x=>x.decision==='approve')){await base(k,v);throw failure}return base(k,v)};await assert.rejects(f.transport.approveSession(906,ACCOUNT_A),e=>e===failure);
+ f.store.setItem=base;const visible=[],g=await fixture({sessions:[],store:f.store,handlers:{onSessionProposal:v=>visible.push(v.id)}});let rejects=0;g.kit.rejectSession=async()=>{rejects++};await g.handlers.get('session_proposal')(raw);assert.deepEqual(visible,[]);assert.equal(rejects,0);assert.equal(g.approvals.length,0);assert.equal(g.transport.proposalRecords.get('906').decision,'approve');
 });

@@ -33,7 +33,11 @@ async function fixture(t, changes = {}) {
     if (request.method === "eth_sendRawTransaction") {
       state.raw.push(request.params[0]); state.hash = Transaction.from(request.params[0]).hash;
       const journal = JSON.parse(await fs.readFile(filePath, "utf8"));
-      assert.equal(journal.schemaVersion, 2); assert.equal(journal.records[0].raw, request.params[0]); assert.equal(journal.records[0].hash, state.hash); // Actual on-disk marker before every POST.
+      // Original-owner reservation legitimately preserves V5 instead of
+      // downgrading to V2. A stale fixture assertion here masked the intended
+      // lost-ACK/retry response as a transport failure before it was returned.
+      assert.ok([2,5].includes(journal.schemaVersion));assert.deepEqual(journal.preparations??[],[]);
+      assert.equal(journal.records[0].raw, request.params[0]); assert.equal(journal.records[0].hash, state.hash); // Actual on-disk original before every POST.
       await state.onBroadcast?.(request);
       if (state.mode === "timeout") throw new Error("fixture lost ACK");
       if (state.mode === "reject") error = { code: -32003, message: "fixture definite rejection" }; else result = state.hash;
@@ -125,15 +129,13 @@ for (const change of ["old-fee-model", "missing-method", "malformed-method", "ma
   await assert.rejects(f.send(), code("RPC_DURABILITY_UNSUPPORTED")); assert.equal(f.state.signs, 0); assert.equal(f.state.raw.length, 0);
 });
 
-test("restart resumes exact persisted raw without a key or new nonce; later rejection cannot erase an unknown attempt", async t => {
-  const f = await fixture(t); await assert.rejects(f.send()); const original = f.state.raw[0], resumed = f.restart();
-  assert.equal((await new PrivateFilePolicy().assertPrivate(f.filePath)).private, true); assert.equal((await resumed.sender.submissions.list(account))[0].canRetryExact, true);
-  f.state.nonce = "0xff"; f.state.mode = "reject";
-  await assert.rejects(f.life.run(guard => resumed.sender.submissions.retry(f.state.hash, account, guard)), error => error.data.outcomeUnknown === true && error.data.rpcCode === -32003);
-  assert.equal(f.state.raw[1], original); assert.equal(f.state.signs, 1); assert.equal((await resumed.store.snapshot())[0].attempts, 2);
-  f.state.mode = "ack"; await f.life.run(guard => resumed.sender.submissions.retry(f.state.hash, account, guard));
-  assert.equal(f.state.raw[2], original); assert.equal((await resumed.store.snapshot()).length, 1);
-  const publicRow = (await resumed.sender.submissions.list(account))[0]; assert.equal("raw" in publicRow, false);
+test("restart retains original UNKNOWN without another send or key use", async t => {
+  const f=await fixture(t);await assert.rejects(f.send());const original=f.state.raw[0],resumed=f.restart();
+  assert.equal((await new PrivateFilePolicy().assertPrivate(f.filePath)).private,true);assert.equal((await resumed.sender.submissions.list(account))[0].canRetryExact,false);
+  f.state.nonce="0xff";f.state.mode="ack";
+  await assert.rejects(f.life.run(guard=>resumed.sender.submissions.retry(f.state.hash,account,guard)),code("EXACT_RETRY_UNAVAILABLE"));
+  assert.deepEqual(f.state.raw,[original]);assert.equal(f.state.signs,1);assert.equal((await resumed.store.snapshot())[0].attempts,1);
+  const publicRow=(await resumed.sender.submissions.list(account))[0];assert.equal("raw" in publicRow,false);
 });
 
 test("old complete receipt and pending durable proof never clear an unresolved record, while exact durable mined evidence is retained", async t => {
@@ -147,6 +149,13 @@ test("old complete receipt and pending durable proof never clear an unresolved r
   assert.equal(done.confirmed, true); assert.equal(done.confirmationScope, "local-snapshot"); assert.equal(done.consensusFinality, false);
   const saved = JSON.parse(await fs.readFile(f.filePath, "utf8")); assert.equal(saved.records.length, 0); assert.equal(saved.resolutions[0].receipt.ynxDurability.transactionHash, f.state.hash); assert.equal(saved.resolutions[0].intent.raw, f.state.raw[0]);
   assert.equal((await f.restart().store.snapshot()).length, 0);
+  const history = await f.restart().sender.submissions.history(account);
+  assert.equal(history.records.length, 1); assert.equal(history.records[0].hash, f.state.hash);
+  assert.equal(history.records[0].actualFee, "1.0"); assert.equal(history.records[0].amount, "2.0");
+  assert.equal(history.records[0].consensusFinality, false); assert.equal("raw" in history.records[0], false);
+  assert.equal(history.nextCursor, null); assert.equal((await f.restart().sender.submissions.history(to)).records.length, 0);
+  await assert.rejects(f.sender.submissions.history(account, `0x${"ff".repeat(32)}`), code("INVALID_HISTORY_PAGE"));
+  await assert.rejects(f.sender.submissions.history(account, null, 51), code("INVALID_HISTORY_PAGE"));
 });
 
 test("schema1 pending entries migrate conservatively without inventing raw bytes, then resolve only with the new proof", async t => {
@@ -211,13 +220,12 @@ test("a proof for another transaction or a capability downgrade cannot release t
   assert.deepEqual(await f.store.snapshot(), before);
 });
 
-test("signed-byte retry is account-bound and lock after dispatch preserves its real acknowledgement", async t => {
-  const f = await fixture(t); await assert.rejects(f.send()); const resumed = f.restart();
-  f.life.setAccount(to); await f.life.unlock();
-  await assert.rejects(f.life.run(guard => resumed.sender.submissions.retry(f.state.hash, account, guard)), code("ACCOUNT_CHANGED")); assert.equal(f.state.raw.length, 1);
-  f.life.setAccount(account); await f.life.unlock(); f.state.mode = "ack"; f.state.onBroadcast = () => f.life.lock();
-  const result = await f.life.run(guard => resumed.sender.submissions.retry(f.state.hash, account, guard));
-  assert.equal(result.hash, f.state.hash); assert.equal(result.confirmed, false); assert.equal(f.life.status().locked, true); assert.equal((await f.store.snapshot()).length, 1); assert.equal(f.state.signs, 1);
+test("original readonly recovery is account-bound and never dispatches UNKNOWN", async t => {
+  const f=await fixture(t);await assert.rejects(f.send());const resumed=f.restart();
+  f.life.setAccount(to);await f.life.unlock();await assert.rejects(f.life.run(guard=>resumed.sender.submissions.retry(f.state.hash,account,guard)),code("ACCOUNT_CHANGED"));
+  f.life.setAccount(account);await f.life.unlock();f.state.mode="ack";
+  await assert.rejects(f.life.run(guard=>resumed.sender.submissions.retry(f.state.hash,account,guard)),code("EXACT_RETRY_UNAVAILABLE"));
+  assert.equal(f.state.raw.length,1);assert.equal((await f.store.snapshot()).length,1);assert.equal(f.state.signs,1);
 });
 
 test("proof nonce and heights use uint64 arithmetic without float conversion", () => {

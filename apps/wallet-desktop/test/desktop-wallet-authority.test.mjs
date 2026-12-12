@@ -1,3 +1,4 @@
+import {pngHeader} from "./helpers/qr-image-headers.mjs";
 import { fixtureKeyAuthorization } from "./fixture-key-authorization.mjs";
 import assert from "node:assert/strict";
 import { createECDH } from "node:crypto";
@@ -6,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { verifyMessage, verifyTypedData, Wallet } from "ethers";
-import { createProductSessionRequest, encodeRequestDeepLink, parseProductSessionReturnURL, walletIdentity } from "@ynx-chain/wallet-auth";
+import { createProductSessionRequest, parseProductSessionReturnURL, walletIdentity } from "@ynx-chain/wallet-auth";
 import { PRODUCT_SESSION_REGISTRY } from "../src/wallet-auth-contract.mjs";
 import { APPROVAL_TTL_MS, DesktopWalletAuthority, MemoryPermissionStore, YNX_EIP155_CHAIN, YNX_EVM_CHAIN_ID } from "../src/desktop-wallet-authority.mjs";
 import { FilePermissionStore } from "../src/desktop-permission-store.mjs";
@@ -18,52 +19,14 @@ const SECRET = "0000000000000000000000000000000000000000000000000000000000000001
 const SECOND_SECRET = "0000000000000000000000000000000000000000000000000000000000000002";
 const ORIGIN = "https://example-dapp.invalid";
 
-test("central identity consent requires explicit review, stays native, and expires without granting product permissions", async () => {
-  const {authority,status}=await fixture();
-  const base=import.meta.resolve("@ynx-chain/wallet-auth");
-  const {createCentralBrowserSessionRegistry}=await import(new URL("./central-browser-session-registry.js",base));
-  const {CENTRAL_BROWSER_ISSUER:origin,CENTRAL_BROWSER_PURPOSE:purpose}=await import(new URL("./central-browser-session-contract.js",base));
-  const clients=createCentralBrowserSessionRegistry(PRODUCT_SESSION_REGISTRY),client=clients[0],now=authority.clock().getTime();
-  const challenge={version:1,issuer:origin,purpose,challengeId:"a".repeat(43),browserBinding:"b".repeat(64),nonce:"c".repeat(43),initiator:{clientId:client.clientId,origin:client.origin,redirectUri:client.redirectUri,state:"d".repeat(43),codeChallenge:"e".repeat(43),codeChallengeMethod:"S256"},clients:clients.map(c=>({clientId:c.clientId,origin:c.origin,audience:c.audience,scopes:[...c.scopes]})).sort((a,b)=>a.clientId.localeCompare(b.clientId)),issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+120000).toISOString()};
-  const input={origin,method:"ynx_requestCentralBrowserSignIn",params:[challenge]};
-  await assert.rejects(authority.request({...input,origin:client.origin}));
-  const pending=await authority.request(input);
-  assert.equal(pending.status,"approval-required");
-  assert.equal(pending.result,undefined);
-  assert.deepEqual(pending.request.review.clients,challenge.clients);
-  assert.equal(pending.request.review.purpose,purpose);
-  const approved=await authority.approve(pending.request.id);
-  assert.equal(approved.result.account,status.ynxAccount);
-  assert.equal(approved.result.challengeId,challenge.challengeId);
-  assert.deepEqual((await authority.request({origin,method:"eth_accounts"})).result,[]);
-  await assert.rejects(authority.approve(pending.request.id));
-  const expired=await authority.request(input);authority.clock=()=>new Date(now+120000);
-  await assert.rejects(authority.approve(expired.request.id));
-});
-
-test("Pair native Product Session returns the exact official approval only after review, with origin, expiry and permission enforced", async () => {
-  const { authority, status } = await fixture();
-  const now = new Date("2026-08-22T00:00:00Z"), device = createECDH("prime256v1");
-  device.setPrivateKey(Buffer.alloc(32,0x42));
-  const request = createProductSessionRequest(PRODUCT_SESSION_REGISTRY,{productId:"creator-studio",platform:"web",deviceId:"pair-authority-test",deviceKey:device.getPublicKey(null,"compressed").toString("base64url"),nonce:"nonce_abcdefghijklmnopqrstuvwxyz12",state:"state_abcdefghijklmnopqrstuvwxyz12",scopes:["creator:account"],purpose:"Sign in to Creator Studio."},now);
-  const params = [encodeRequestDeepLink(request)];
-  await assert.rejects(authority.request({origin:request.origin,method:"ynx_requestProductSessionV2",params}),error=>error.data.code==="ACCOUNT_PERMISSION_REQUIRED");
-  await authority.approveOrigin(request.origin,status.account);
-  await authority.approveOrigin(ORIGIN,status.account);
-  await assert.rejects(authority.request({origin:ORIGIN,method:"ynx_requestProductSessionV2",params}),error=>error.data.code==="PRODUCT_SESSION_ORIGIN_MISMATCH");
-  const pending = await authority.request({origin:request.origin,method:"ynx_requestProductSessionV2",params});
-  assert.equal(pending.status,"approval-required");
-  assert.deepEqual(pending.request.review.request,request);
-  const returned = (await authority.approve(pending.request.id)).result;
-  assert.equal(returned.version,2);
-  const verified = parseProductSessionReturnURL(PRODUCT_SESSION_REGISTRY,request,returned.returnUrl,now);
-  assert.equal(verified.status,"ready");
-  assert.equal(verified.approval.account,status.ynxAccount);
-  assert.equal(verified.approval.origin,request.origin);
-  await assert.rejects(authority.approve(pending.request.id));
-  const expired = await authority.request({origin:request.origin,method:"ynx_requestProductSessionV2",params});
-  authority.clock=()=>new Date(Date.parse(request.expiresAt)+1000);
-  await assert.rejects(authority.approve(expired.request.id));
+test("finite isolated product request cannot create a classic grant when current PQ policy is absent",async()=>{
+  const {authority,status}=await fixture(),device=createECDH("prime256v1");device.setPrivateKey(Buffer.alloc(32,7));
+  const at=new Date("2026-10-02T00:00:00.000Z");
+  const request=createProductSessionRequest(PRODUCT_SESSION_REGISTRY,{productId:"finance",platform:"web",deviceId:"desktop-finite-fixture",deviceKey:device.getPublicKey(null,"compressed").toString("base64url"),nonce:"n".repeat(32),state:"s".repeat(32),scopes:["finance.profile.write"],purpose:"Review fixed service access",finiteServiceSeconds:3600},at);
+  const snapshot=JSON.stringify(request);
+  await assert.rejects(authority.approveCanonicalAuthorization(request,at.toISOString(),status.account),e=>e.data?.code==="ACCOUNT_POLICY_SOURCE_NOT_SUPPLIED");
+  assert.equal(JSON.stringify(request),snapshot);assert.deepEqual(request.scopes,["finance.profile.write"]);
+  await assert.rejects(authority.approveCanonicalAuthorization(request,request.expiresAt,status.account));
 });
 
 test("desktop Wallet exposes no account before explicit origin approval", async () => {
@@ -115,31 +78,12 @@ test("approved personal_sign and EIP-712 signatures recover only the approved ac
   assert.equal(verifyTypedData(typed.domain, { Action: typed.types.Action }, typed.message, signature).toLowerCase(), status.account);
 });
 
-test("canonical v2 approval signs only the reviewed account and exact registered callback", async () => {
-  const { authority, status } = await fixture();
-  const productDeviceKey = createECDH("prime256v1");
-  productDeviceKey.setPrivateKey(Buffer.alloc(32, 0x42));
-  const now = new Date("2026-08-22T00:00:00.000Z");
-  const authorization = createProductSessionRequest(PRODUCT_SESSION_REGISTRY, {
-    productId: "creator-studio", platform: "web", deviceId: "desktop-authority-test",
-    deviceKey: productDeviceKey.getPublicKey(null, "compressed").toString("base64url"),
-    nonce: "nonce_abcdefghijklmnopqrstuvwxyz12", state: "state_abcdefghijklmnopqrstuvwxyz12",
-    scopes: ["creator:account", "creator:publish"], purpose: "Sign in to Creator Studio.",
-  }, now);
-  const issuedAt = "2026-08-22T00:01:00.000Z";
-  await assert.rejects(authority.approveCanonicalAuthorization(authorization, issuedAt), error => error.data.code === "ACCOUNT_REVIEW_REQUIRED");
-  await assert.rejects(authority.approveCanonicalAuthorization(authorization, issuedAt, "0x" + "22".repeat(20)), error => error.data.code === "ACCOUNT_CHANGED");
-  const approved = await authority.approveCanonicalAuthorization(authorization, issuedAt, status.account);
-  const verified = parseProductSessionReturnURL(PRODUCT_SESSION_REGISTRY, authorization, approved.callbackUrl, new Date(issuedAt));
-  assert.equal(verified.status, "ready");
-  assert.equal(verified.approval.account, status.ynxAccount);
-  assert.equal(verified.approval.origin, "https://creator.ynxweb4.com");
-  assert.deepEqual(verified.approval.scopes, authorization.scopes);
-  assert.match(approved.callbackUrl, /^https:\/\/creator\.ynxweb4\.com\/wallet-auth\/callback\?result=approved&approval=/);
-  assert.equal(new URL(approved.callbackUrl).searchParams.get("nonce"), authorization.nonce);
-  assert.equal(new URL(approved.callbackUrl).searchParams.get("state"), authorization.state);
-  await assert.rejects(authority.approveCanonicalAuthorization(authorization, authorization.expiresAt, status.account), { code: "SESSION_EXPIRED" });
-  await assert.rejects(authority.approveCanonicalAuthorization({ ...authorization, origin: "https://attacker.example" }, issuedAt, status.account), { code: "SESSION_BINDING_MISMATCH" });
+test("canonical first-party approval requires reviewed account and current PQ source, never legacy callback signing", async () => {
+  const {authority,status}=await fixture(),device=createECDH("prime256v1");device.setPrivateKey(Buffer.alloc(32,0x42));
+  const now=new Date("2026-08-22T00:00:00.000Z"),request=createProductSessionRequest(PRODUCT_SESSION_REGISTRY,{productId:"creator-studio",platform:"web",deviceId:"desktop-authority-test",deviceKey:device.getPublicKey(null,"compressed").toString("base64url"),nonce:"nonce_abcdefghijklmnopqrstuvwxyz12",state:"state_abcdefghijklmnopqrstuvwxyz12",scopes:["creator:account","creator:publish"],purpose:"Sign in to Creator Studio."},now),snapshot=JSON.stringify(request);
+  await assert.rejects(authority.approveCanonicalAuthorization(request,now.toISOString()),e=>e.data?.code==="ACCOUNT_REVIEW_REQUIRED");
+  for(const [input,at,account] of [[request,now.toISOString(),status.account],[request,now.toISOString(),"0x"+"22".repeat(20)],[request,request.expiresAt,status.account],[{...request,origin:"https://attacker.example"},now.toISOString(),status.account]])await assert.rejects(authority.approveCanonicalAuthorization(input,at,account),e=>e.data?.code==="ACCOUNT_POLICY_SOURCE_NOT_SUPPLIED");
+  assert.equal(JSON.stringify(request),snapshot);
 });
 
 test("transaction review binds account, chain and exact values before transport", async () => {
@@ -287,10 +231,10 @@ test("pending approvals expire, are bounded, and cannot survive permission revoc
 
 test("WalletConnect remains fail closed without a real project ID", async () => {
   const transport = new WalletConnectTransport({ projectId: "", metadata: { name: "YNX Wallet", description: "YNX Testnet Wallet", url: "https://wallet.ynxweb4.com", icons: [] } });
-  assert.deepEqual(transport.status(), { configured: false, started: false, relayConnected: false, activeSessionCount: 0, code: "WALLETCONNECT_PROJECT_ID_UNAVAILABLE" });
+  assert.deepEqual(transport.status(), { configured: false, started: false, relayConnected: false, pairing:false, pair:{phase:"idle",cleanup:"none"}, activeSessionCount: 0, code: "WALLETCONNECT_PROJECT_ID_UNAVAILABLE" });
   await assert.rejects(transport.start({}), error => error.code === "WALLETCONNECT_PROJECT_ID_UNAVAILABLE");
   assert.equal(WALLETCONNECT_CHAIN, "eip155:6423");
-  assert.deepEqual(WALLETCONNECT_METHODS, ["eth_sendTransaction", "personal_sign", "eth_signTypedData_v4", "ynx_requestProductSessionV2", "ynx_requestCentralBrowserSignIn"]);
+  assert.deepEqual(WALLETCONNECT_METHODS, ["eth_sendTransaction", "personal_sign", "eth_signTypedData_v4", "ynx_requestProductSessionV2", "ynx_requestCentralBrowserSignIn", "ynx_preparePQContractAction", "ynx_preparePQContractBroadcast", "ynx_getPQContractOriginal", "eth_accounts", "eth_chainId", "net_version"]);
 });
 
 test("desktop QR import is local-only, bounded and accepts only WalletConnect v2", async () => {
@@ -304,14 +248,14 @@ test("desktop QR import is local-only, bounded and accepts only WalletConnect v2
   const uri = "wc:0123456789abcdef@2?relay-protocol=irn&symKey=0123456789abcdef";
   let observed;
   const result = decodeWalletConnectQR({
-    bytes: Buffer.from([1]),
+    bytes: pngHeader(),
     mimeType: "image/png",
     createImage: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toBitmap: () => Buffer.from([3, 2, 1, 255]) }),
     decode: (rgba, width, height, options) => { observed = { rgba: [...rgba], width, height, options }; return { data: uri }; }
   });
   assert.deepEqual(observed, { rgba: [1, 2, 3, 255], width: 1, height: 1, options: { inversionAttempts: "attemptBoth" } });
   assert.deepEqual(result, { uri, format: "qr_code", decodedLocally: true, uploaded: false });
-  assert.throws(() => decodeWalletConnectQR({ bytes: Buffer.from([1]), mimeType: "image/png", createImage: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toBitmap: () => Buffer.alloc(4) }), decode: () => ({ data: "https://example.invalid" }) }), error => error.code === "INVALID_WALLETCONNECT_QR");
+  assert.throws(() => decodeWalletConnectQR({ bytes: pngHeader(), mimeType: "image/png", createImage: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toBitmap: () => Buffer.alloc(4) }), decode: () => ({ data: "https://example.invalid" }) }), error => error.code === "INVALID_WALLETCONNECT_QR");
 });
 
 test("WalletConnect session approval exposes only eip155:6423 and the approved account", async () => {
@@ -330,15 +274,15 @@ test("WalletConnect session approval exposes only eip155:6423 and the approved a
     walletKitFactory: async () => fake
   });
   await transport.start({ onSessionProposal: value => observed.push(value), onSessionRequest() {}, onSessionDelete() {}, onRequestExpire() {} });
-  handlers.get("session_proposal")({ id: 7, expiryTimestamp: 2000000000, params: { proposer: { metadata: { url: ORIGIN } }, requiredNamespaces: { eip155: { chains: ["eip155:6423"], methods: ["personal_sign"], events: ["accountsChanged"] } } } });
+  await handlers.get("session_proposal")({ id: 7, expiryTimestamp: 2000000000, params: { proposer: { metadata: { url: ORIGIN } }, requiredNamespaces: { eip155: { chains: ["eip155:6423"], methods: ["personal_sign"], events: ["accountsChanged"] } } } });
   assert.equal(transport.proposalOrigin("7"), ORIGIN);
   await transport.approveSession("7", "0x1234567890abcdef1234567890abcdef12345678");
   assert.deepEqual(approved.namespaces.eip155.chains, ["eip155:6423"]);
   assert.deepEqual(approved.namespaces.eip155.accounts, ["eip155:6423:0x1234567890abcdef1234567890abcdef12345678"]);
   assert.deepEqual(approved.namespaces.eip155.methods, ["personal_sign"]);
   assert.deepEqual(approved.namespaces.eip155.events, ["accountsChanged"]);
-  await transport.pair("wc:0123456789abcdef@2?relay-protocol=irn&symKey=0123456789abcdef");
-  assert.match(paired.uri, /^wc:/);
+  // Dedicated published pairing tests exercise full bounded proposal-driven pairing.
+  assert.equal(paired, null);
   assert.equal(observed.length, 1);
 });
 
@@ -363,11 +307,11 @@ test("WalletConnect drops expired or non-HTTPS proposals before approval UI and 
   const visible = [];
   await transport.start({ onSessionProposal: proposal => visible.push(proposal.id), onProposalInvalid: value => invalid.push(value) });
   const namespace = { requiredNamespaces: { eip155: { chains: ["eip155:6423"], methods: ["personal_sign"], events: ["accountsChanged"] } } };
-  handlers.get("session_proposal")({ id: 8, expiryTimestamp: 1999999999, params: { proposer: { metadata: { url: ORIGIN } }, ...namespace } });
-  handlers.get("session_proposal")({ id: 9, expiryTimestamp: 2000000100, params: { proposer: { metadata: { url: "http://insecure.example" } }, ...namespace } });
+  await handlers.get("session_proposal")({ id: 8, expiryTimestamp: 1999999999, params: { proposer: { metadata: { url: ORIGIN } }, ...namespace } });
+  await handlers.get("session_proposal")({ id: 9, expiryTimestamp: 2000000100, params: { proposer: { metadata: { url: "http://insecure.example" } }, ...namespace } });
   assert.deepEqual(visible, []);
   assert.deepEqual(invalid.map(value => value.code), ["EXPIRED_WALLETCONNECT_PROPOSAL", "INVALID_WALLETCONNECT_PEER"]);
-  handlers.get("session_proposal")({ id: 10, expiryTimestamp: 2000000100, params: { proposer: { metadata: { url: ORIGIN } }, ...namespace } });
+  await handlers.get("session_proposal")({ id: 10, expiryTimestamp: 2000000100, params: { proposer: { metadata: { url: ORIGIN } }, ...namespace } });
   assert.deepEqual(visible, [10]);
   const approving = transport.approveSession(10, "0x1234567890abcdef1234567890abcdef12345678");
   await assert.rejects(transport.approveSession(10, "0x1234567890abcdef1234567890abcdef12345678"), error => error.code === "WALLETCONNECT_PROPOSAL_ACTION_IN_PROGRESS");
@@ -384,9 +328,9 @@ test("WalletConnect restores exact sessions, emits standard events and disconnec
     peer: { metadata: { name: "First-party DApp", url: "https://card.ynxweb4.com/path" } },
     namespaces: { eip155: { accounts: ["eip155:6423:0x1234567890abcdef1234567890abcdef12345678"], methods: ["personal_sign", "eth_sendTransaction"], events: ["accountsChanged", "chainChanged"] } }
   };
-  const emitted = [], disconnected = [];
+  const emitted = [], disconnected = [], stored = new Map();
   const fake = {
-    core: { relayer: { connected: true } },
+    core: { relayer: { connected: true }, storage: { async getItem(key){return structuredClone(stored.get(key));}, async setItem(key,value){stored.set(key,structuredClone(value));} } },
     on(name, handler) { handlers.set(name, handler); },
     getActiveSessions() { return { [restoredSession.topic]: restoredSession }; },
     async emitSessionEvent(input) { emitted.push(input); },
@@ -399,11 +343,11 @@ test("WalletConnect restores exact sessions, emits standard events and disconnec
     walletKitFactory: async () => fake
   });
   await transport.start({ onSessionRestore: session => restored.push(session), onSessionDelete: event => deleted.push(event) });
-  assert.deepEqual(transport.status(), { configured: true, started: true, relayConnected: true, activeSessionCount: 1, code: null });
+  assert.deepEqual(transport.status(), { configured: true, started: true, relayConnected: true, pairing:false, pair:{phase:"idle",cleanup:"none"}, activeSessionCount: 1, code: null });
   assert.deepEqual(restored, [{ topic: "restored-session", origin: "https://card.ynxweb4.com", name: "First-party DApp", url: "https://card.ynxweb4.com/path", expiry: 2000000000 }]);
   assert.deepEqual(transport.sessions(), restored);
   const authorized = transport.authorizeRequest({ topic: restoredSession.topic, id: 41, params: { chainId: "eip155:6423", request: { method: "personal_sign", params: ["0x01", "0x1234567890abcdef1234567890abcdef12345678"] } } }, "0x1234567890abcdef1234567890abcdef12345678");
-  assert.deepEqual(authorized, { topic: restoredSession.topic, jsonRpcId: 41, origin: "https://card.ynxweb4.com", method: "personal_sign", params: ["0x01", "0x1234567890abcdef1234567890abcdef12345678"] });
+  assert.deepEqual(authorized, { topic: restoredSession.topic, jsonRpcId: 41, origin: "https://card.ynxweb4.com", method: "personal_sign", params: ["0x01", "0x1234567890abcdef1234567890abcdef12345678"], sessionBinding: JSON.stringify({namespaces:restoredSession.namespaces,peer:restoredSession.peer,expiry:restoredSession.expiry}) });
   assert.throws(() => transport.authorizeRequest({ topic: restoredSession.topic, id: 42, params: { chainId: "eip155:1", request: { method: "personal_sign", params: [] } } }), error => error.code === "UNSUPPORTED_WALLETCONNECT_CHAIN");
   assert.throws(() => transport.authorizeRequest({ topic: restoredSession.topic, id: 43, params: { chainId: "eip155:6423", request: { method: "eth_signTypedData_v4", params: [] } } }), error => error.code === "UNAUTHORIZED_WALLETCONNECT_METHOD");
   const account = "0x1234567890abcdef1234567890abcdef12345678";
@@ -419,10 +363,11 @@ test("WalletConnect restores exact sessions, emits standard events and disconnec
   assert.equal(disconnected[0].reason.code, 6000);
   await handlers.get("session_delete")({ topic: "restored-session" });
   assert.equal(deleted[0].origin, null);
+  const expiredStore=new Map();
   const expiredTransport = new WalletConnectTransport({
     projectId: "authorized-project-id",
     metadata: { name: "YNX Wallet", description: "YNX Testnet Wallet", url: "https://wallet.ynxweb4.com", icons: [] },
-    walletKitFactory: async () => fake,
+    walletKitFactory: async () => ({...fake,core:{...fake.core,storage:{async getItem(key){return structuredClone(expiredStore.get(key));},async setItem(key,value){expiredStore.set(key,structuredClone(value));}}}}),
     clock: () => 2000000001000
   });
   await assert.rejects(expiredTransport.start({}), error => error.code === "INVALID_WALLETCONNECT_SESSION");
@@ -503,15 +448,4 @@ test("a key switch after provider permission checks cannot sign the previously r
     await assert.rejects(authority.approve(pending.request.id), error => error.data.code === "ACCOUNT_CHANGED");
     assert.equal(sent, false);
   }
-});
-
-test('Paper workspace desktop approval shows simulated-only limits and returns only the exact new grant',async()=>{
-  const {authority,status}=await fixture(),now=new Date('2026-08-22T00:00:00Z'),device=createECDH('prime256v1');device.setPrivateKey(Buffer.alloc(32,0x42));
-  const request=createProductSessionRequest(PRODUCT_SESSION_REGISTRY,{productId:'quant',platform:'web',deviceId:'paper-authority-test',deviceKey:device.getPublicKey(null,'compressed').toString('base64url'),nonce:'nonce_abcdefghijklmnopqrstuvwxyz12',state:'state_abcdefghijklmnopqrstuvwxyz12',scopes:['quant:paper:workspace'],purpose:'Paper simulation only'},now);
-  await authority.approveOrigin(request.origin,status.account);
-  const pending=await authority.request({origin:request.origin,method:'ynx_requestProductSessionV2',params:[encodeRequestDeepLink(request)]});
-  assert.match(pending.request.review.warning,/Simulated Paper.*No real money, live trading, schedules or Testnet transactions/);
-  assert.deepEqual(pending.request.review.request.scopes,['quant:paper:workspace']);
-  const returned=(await authority.approve(pending.request.id)).result;
-  assert.deepEqual(parseProductSessionReturnURL(PRODUCT_SESSION_REGISTRY,request,returned.returnUrl,now).approval.scopes,['quant:paper:workspace']);
 });

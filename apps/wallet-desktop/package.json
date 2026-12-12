@@ -1,6 +1,6 @@
 {
   "name": "@ynx-chain/wallet-desktop",
-  "version": "0.6.17",
+  "version": "0.6.10",
   "description": "YNX Testnet Wallet for desktop",
   "homepage": "https://www.ynxweb4.com/wallet",
   "author": {
@@ -20,19 +20,26 @@
     "dist:linux-appimage": "electron-builder --linux AppImage --x64 --publish never",
     "dist:windows": "electron-builder --win nsis --x64 --publish never",
     "dist:mac": "node scripts/build-mac.mjs",
-    "dist:mac:arm64": "node scripts/build-mac.mjs arm64"
+    "dist:mac:arm64": "node scripts/build-mac.mjs arm64",
+    "build:original-auth-native": "node scripts/build-wallet-native-component.mjs",
+    "build:wallet-native-component": "node scripts/build-wallet-native-component.mjs component"
   },
   "dependencies": {
+    "@noble/curves": "1.8.0",
     "@reown/walletkit": "1.5.6",
     "@walletconnect/core": "2.23.10",
     "@walletconnect/utils": "2.23.10",
     "@ynx-chain/wallet-auth": "file:../../packages/wallet-auth",
     "ethers": "6.17.0",
     "jsqr": "1.4.0",
-    "qrcode": "1.5.4"
+    "qrcode": "1.5.4",
+    "bitcoinjs-lib": "7.0.1",
+    "tiny-secp256k1": "2.2.3",
+    "tronweb": "6.5.1",
+    "ecpair": "3.0.1"
   },
   "devDependencies": {
-    "electron": "42.8.0",
+    "electron": "42.10.0",
     "electron-builder": "26.15.3"
   },
   "overrides": {
@@ -43,21 +50,52 @@
   "build": {
     "appId": "com.ynxweb4.wallet.macos",
     "productName": "YNX Wallet",
+    "extraMetadata": {
+      "main": "code/apps/wallet-desktop/src/main.mjs"
+    },
+    "removePackageScripts": false,
+    "removePackageKeywords": false,
     "protocols": [
       {
         "name": "YNX Wallet Authorization",
         "schemes": [
           "ynxwallet"
         ]
+      },
+      {
+        "name": "YNX Pay Invoice",
+        "schemes": ["ynxpay"]
       }
     ],
-    "asar": true,
+    "asar": {
+      "smartUnpack": false
+    },
+    "asarUnpack": [
+      "native/original-auth-identity.node",
+      "native/original-auth-runtime-libs/{libssl.3.dylib,libcrypto.3.dylib,libuv.1.dylib,OPENSSL-LICENSE.txt,OPENSSL-AUTHORS.md,LIBUV-LICENSE.txt,LIBUV-LICENSE-extra.txt,LIBUV-LICENSE-docs.txt}"
+    ],
     "afterPack": "scripts/after-pack.mjs",
     "files": [
       "src/**",
+      "!src/preload.cjs",
+      "!src/features/cross-chain/cctp-action.mjs",
+      "!src/features/cross-chain/cctp-flow.mjs",
+      "!src/features/cross-chain/cctp-ui.mjs",
+      "!src/features/cross-chain/*.test.mjs",
+      "!src/features/cross-chain/*.patch",
+      "!src/features/cross-chain/*.md",
+      "!src/original-policy-supplier/operator-pq-identity.mjs",
+      "native/original-auth-identity.node",
+      "native/original-auth-runtime-libs/{libssl.3.dylib,libcrypto.3.dylib,libuv.1.dylib,OPENSSL-LICENSE.txt,OPENSSL-AUTHORS.md,LIBUV-LICENSE.txt,LIBUV-LICENSE-extra.txt,LIBUV-LICENSE-docs.txt}",
+      "native/original-auth-identity-build.json",
+      "native/original-auth-identity-r155-source-intake.json",
+      "native/YNXIdentityReceiver",
       "package.json",
       "node_modules/@ynx-chain/wallet-auth/**",
-      "node_modules/@noble/**"
+      "!node_modules/@ynx-chain/wallet-auth/native/tests/**",
+      "!node_modules/@ynx-chain/wallet-auth/native/test-pq-catalog-source-contract.mjs",
+      "node_modules/@noble/**",
+      "native/http-v5-normal-build-inputs.json"
     ],
     "linux": {
       "artifactName": "ynx-wallet-desktop-${version}-${arch}.${ext}",
@@ -82,6 +120,12 @@
       ]
     },
     "mac": {
+      "signIgnore": [
+        "/Contents/Resources/consensus-proof-verifier/darwin-arm64/ynx-consensus-proof-verify$"
+      ],
+      "extendInfo": {
+        "NSCameraUsageDescription": "Scan a YNX receiving QR code locally. Camera frames are not uploaded, and scanning never authorizes a payment."
+      },
       "artifactName": "ynx-wallet-macos-${version}-${arch}.${ext}",
       "target": [
         "dmg"
@@ -96,9 +140,9 @@
       "target": [
         "nsis"
       ],
-      "icon": "src/icon.png",
       "executableName": "YNX Wallet",
-      "requestedExecutionLevel": "asInvoker"
+      "requestedExecutionLevel": "asInvoker",
+      "verifyUpdateCodeSignature": false
     },
     "nsis": {
       "oneClick": true,

@@ -1,5 +1,5 @@
 import { JsonRpcProvider, Transaction, accessListify, getAddress, toQuantity } from "ethers";
-import { CANONICAL_RPC_URL } from "./rpc.mjs";
+import { CANONICAL_RPC_URL, readBoundedRpcJSON } from "./rpc.mjs";
 import { CanonicalAccountNetwork } from "./native-wallet-service.mjs";
 import { assertSameCapabilities, capabilityError, feeReview, validateTransactionCapabilities } from "./rpc-capabilities.mjs";
 import { rpcResponseError } from "./rpc-errors.mjs";
@@ -8,11 +8,11 @@ import { TransactionSubmissions } from "./transaction-submissions.mjs";
 export class CanonicalTransactionSender {
   #prepared = new WeakSet();
   #quotes = new WeakMap();
-  constructor({ rpcUrl = CANONICAL_RPC_URL, network, fetchImpl = globalThis.fetch, intentStore } = {}) {
+  constructor({ rpcUrl = CANONICAL_RPC_URL, network, fetchImpl = globalThis.fetch, intentStore, pqReadOriginal = null, pqReadTypedOriginal = null } = {}) {
     if (rpcUrl !== CANONICAL_RPC_URL) throw Object.assign(new Error("Only the frozen canonical RPC is accepted"), { code: "RPC_ENDPOINT_REJECTED" });
     this.provider = new CanonicalJsonRpcProvider(fetchImpl);
     this.network = network ?? new CanonicalAccountNetwork({ fetchImpl });
-    this.submissions = new TransactionSubmissions({ provider: this.provider, capabilities: () => this.#capabilities(), verifyChain: () => this.network.verifyChain(), intentStore });
+    this.submissions = new TransactionSubmissions({ provider: this.provider, capabilities: () => this.#capabilities(), verifyChain: () => this.network.verifyChain(), intentStore, pqReadOriginal, pqReadTypedOriginal });
   }
   async prepare(account, input) {
     try {
@@ -65,6 +65,7 @@ export class CanonicalTransactionSender {
     return feeReview(capabilities, transaction);
   }
   async send(wallet, transaction, guard) {
+    let reservation=null;
     try {
       guard?.assert();
       if (!transaction || !this.#prepared.has(transaction)) fail("UNREVIEWED_TRANSACTION", "Prepare and review a complete transaction before signing");
@@ -85,7 +86,12 @@ export class CanonicalTransactionSender {
       const fields = signingFields(transaction), expectedUnsigned = Transaction.from(fields).unsignedSerialized;
       // signTransaction never populates network fields; the exact reviewed bytes are broadcast directly.
       guard?.assert();
+      reservation=await this.submissions.reserveOriginal(transaction);
+      guard?.assert();
       const signed = await wallet.signTransaction(fields);
+      const original = Transaction.from(signed);
+      if(original.unsignedSerialized!==expectedUnsigned||original.from?.toLowerCase()!==transaction.from)fail("TRANSACTION_SNAPSHOT_MISMATCH","Signed transaction does not match the approved snapshot");
+      this.submissions.retainOriginal(signed,transaction,this.#quotes.get(transaction));
       guard?.assert();
       assertSameCapabilities(this.#quotes.get(transaction), await this.#capabilities());
       await this.network.verifyChain();
@@ -95,6 +101,7 @@ export class CanonicalTransactionSender {
       guard?.assert();
       return await this.submissions.submit(signed, transaction, this.#quotes.get(transaction), guard);
     } catch (error) {
+      if(reservation)this.submissions.originalFailed(transaction.from,error);
       throw normalizeFailure(error, "TRANSACTION_SUBMISSION_FAILED", "Canonical YNX Testnet transaction submission failed closed");
     }
   }
@@ -150,7 +157,9 @@ export class CanonicalJsonRpcProvider extends JsonRpcProvider {
     if (Array.isArray(payload)) throw new Error("Canonical RPC batching is not supported");
     const response = await this.fetchImpl(CANONICAL_RPC_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(15_000) });
     if (response.redirected || response.url && response.url !== CANONICAL_RPC_URL) throw capabilityError("RPC_INVALID_RESPONSE", "The RPC response origin changed.");
-    const result = await response.json();
+    let result;
+    try { result = await readBoundedRpcJSON(response); }
+    catch (cause) { throw Object.assign(capabilityError("RPC_INVALID_RESPONSE", "The network returned an invalid RPC response."), { cause }); }
     if (result?.jsonrpc !== "2.0" || result.id !== payload.id || (Object.hasOwn(result, "result") === Object.hasOwn(result, "error"))) throw capabilityError("RPC_INVALID_RESPONSE", "The network returned an invalid RPC response.");
     if (Object.hasOwn(result, "error") && (!result.error || typeof result.error !== "object" || Array.isArray(result.error) || !Number.isSafeInteger(result.error.code) || typeof result.error.message !== "string")) throw capabilityError("RPC_INVALID_RESPONSE", "The network returned an invalid RPC error.");
     if (!response.ok && !result.error) throw new Error("Canonical RPC is unavailable");

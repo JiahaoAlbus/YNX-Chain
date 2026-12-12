@@ -1,44 +1,251 @@
-import { walletReadiness } from "./wallet-readiness.mjs";
+import {createWalletConnectDeleteStatusUI} from './walletconnect-delete-status-ui.mjs';
+import {nativeAmountDraftIssue} from './native-amount-draft-ui.mjs';
+import {createDesktopAgentDelegationsRenderer} from './desktop-agent-delegations-renderer.mjs';
+import {createDesktopPQTransferSummary} from './desktop-pq-transfer-summary.mjs';
+import {mountNativePayProductUI} from './native-pay-product-ui.mjs';
+import {desktopNetworkDisplay} from './desktop-network-display.mjs';
+import {createDesktopTransactionHistoryUI} from './desktop-transaction-history-ui.mjs';
+import {createOriginalRecoveryUI} from './original-recovery-ui.mjs';
+import {createApprovedDesktopUI} from './approved-desktop-ui.mjs';
+let desktopUI=null;
+let transferReviewSummaryUI=null;
+let nativePayProductUI=null;
+let desktopHistoryUI=null;
+let originalRecoveryUI=null;
+let accountStatusObserved=false;
+import {bindDeviceFinalizationUI} from './wallet-device-finalization-ui.mjs';
 import { ApprovalReviewQueue } from "./approval-review-queue.mjs";
+import {createAITaskReviewQueueObserver} from './wallet-ai-task-review-queue.mjs';
+import {bindDeviceRegistrationUI} from './wallet-device-registration-ui.mjs';
 import { formatApprovalReview } from "./approval-review-display.mjs";
+import {appendPQBroadcastActions} from './wallet-pq-broadcast-ui.mjs';
+import {appendPQFinalityActions} from './wallet-pq-finality-ui.mjs';
+import {mountWalletIDEIdentityPanel} from './wallet-ide-identity-panel.mjs';
+import {mountWalletProjectControlPanel} from './wallet-project-control-panel.mjs';
 import { createPasswordVaultUI } from "./password-vault-ui.mjs";
 import { createReceiveCodeUI } from "./receive-code-ui.mjs";
+import { createReceiveReadQueue } from "./receive-read-queue.mjs";
 import { createPaymentRecipientUI } from "./payment-recipient-ui.mjs";
-import { createDesktopI18n, LOCALES, MESSAGES } from "./desktop-i18n.mjs";
-import { desktopErrorText } from "./desktop-error-text.mjs";
+import { createTransactionHistoryUI } from "./transaction-history-ui.mjs";
+import { projectTransactionResolution, projectPendingTransactions,projectPQOriginalObservation,projectPQEthereumNodeObservation } from "./transaction-resolution-display.mjs";
+import {createPQTransferReviewUI} from './wallet-pq-transfer-ui.mjs';
+const pqTransferReviewUI=createPQTransferReviewUI({api:window.ynxWallet,getKeyState:()=>keyState,getDraftRevision:()=>paymentDraftRevision});
+import {createPQTypedActionReviewUI} from './wallet-pq-typed-action-ui.mjs';
+const pqTypedActionReviewUI=createPQTypedActionReviewUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createPQMigrationReviewUI} from './wallet-pq-migration-ui.mjs';
+const pqMigrationReviewUI=createPQMigrationReviewUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createPQRevocationReviewUI} from './wallet-pq-revocation-ui.mjs';
+import {appendPQOriginalRecoveryActions} from './wallet-pq-original-recovery-ui.mjs';
+import {appendPQProgressActions} from './wallet-pq-progress-ui.mjs';
+const pqRevocationReviewUI=createPQRevocationReviewUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createPQKeyPreparationUI} from './wallet-pq-key-ui.mjs';
+import {createPQAccountInitialUI,appendPQAccountInitialReviewAction} from './wallet-pq-account-initial-ui.mjs';
+const pqKeyPreparationUI=createPQKeyPreparationUI({api:window.ynxWallet,getKeyState:()=>keyState});
+const pqAccountInitialUI=createPQAccountInitialUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createPQBackupUI} from './pq-backup-ui.mjs';
+const pqBackupUI=createPQBackupUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createRegisteredPQRestoreUI} from './wallet-pq-restore-ui.mjs';
+const pqRegisteredRestoreUI=createRegisteredPQRestoreUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {createSessionRecoveryUI} from './wallet-session-recovery-ui.mjs';
+const sessionRecoveryUI=createSessionRecoveryUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import { createReceiveShareUI } from "./receive-share-ui.mjs";
+import { createNativeContractUI } from "./native-contract-ui.mjs";
+import { createInvoiceReferenceUI } from "./wallet-invoice-reference-ui.mjs";
+import {mountDesktopPayUI} from "./wallet-pay-ui.mjs";
+import { setWalletCopy } from "./wallet-locale.mjs";
+import { createRecipientScanUI } from "./recipient-scan-ui.mjs";
+import {createRecipientCameraUI,captureRecipientFrame} from "./recipient-camera-ui.mjs";
+import {createQRFileInput} from "./qr-file-input.mjs";
+import {renderPermissionError} from "./permission-error-ui.mjs";
+import {ADDRESS_ONLY_CONNECTION_NOTICE} from './wallet-locale-permissions.mjs';
+import {createTransferAttemptUI} from "./transfer-attempt-ui.mjs";
+import {renderTransferPreparationError} from './transfer-preparation-error-ui.mjs';
+import {createMnemonicUI,createMnemonicImportUI} from './mnemonic-ui.mjs';
+import {createMultichainUI} from './multichain-ui.mjs';
+import {createFamilyUI} from './multichain-family-ui.mjs';
+let multichainUI;
+let cctpUI;
+let ideIdentityUI;
+let projectControlUI;
+let familyUI;
 
-let displayStorage;
-try { displayStorage = window.localStorage; } catch { /* Display preference is optional. */ }
-const i18n = createDesktopI18n({ systemLocale: navigator.language, storage: displayStorage, document });
-const t = (english, parameters) => i18n.t(english, parameters);
-const write = (node, english, parameters) => i18n.write(node, english, parameters);
-void window.ynxWallet.appInfo().then(info => {
-  if (typeof info?.version === "string" && /^\d+\.\d+\.\d+$/.test(info.version)) write(document.querySelector("#wallet-version"), "Version {version}", { version: info.version });
-}).catch(() => {});
-const languageSelect = document.querySelector("#display-language");
-for (const [code, label] of [["system", "System language"], ...LOCALES]) {
-  const option = document.createElement("option"); option.value = code; option.textContent = code === "system" ? t(label) : label;
-  languageSelect.append(option);
-}
-languageSelect.value = i18n.selection;
-languageSelect.addEventListener("change", () => i18n.setLocale(languageSelect.value));
+// Explicit product copy only; never pass an original request/value container.
+function copyUI(node,key,values={}){if(typeof setWalletCopy==="function")setWalletCopy(node,key,values);else node.textContent=key.replace(/\{([a-zA-Z][a-zA-Z0-9]*)\}/g,(match,name)=>Object.hasOwn(values,name)?String(values[name]):match)}
+function showAccountError(node,error){if(error?.code==="ACCOUNT_STATUS_TIMEOUT")copyUI(node,"Account status read timed out. Try again.");else if(error?.code==="ACCOUNT_STATUS_BUSY")copyUI(node,"Earlier account reads are still running. Try again after they finish.");else if(!renderPermissionError(node,error))node.textContent=`${error.code}: ${error.message}`}
 
+const receiveReadQueue=createReceiveReadQueue();
 const receiveCodeUI = createReceiveCodeUI({
+  readQueue:receiveReadQueue,
   canvas: document.querySelector("#receive-qr"),
   status: document.querySelector("#receive-qr-status"),
   requestCode: account => window.ynxWallet.receiveCode(account),
-  translate: t,
+  exportButton: document.querySelector("#download-receiving-png"),
+  getContext:()=>({open:document.querySelector("#receive-sheet").open,account:accountState?.ynxAccount,canonicalAccount:accountState?.account,keyRevision:keyState.revision}),
+  savePNG:(dataURL,fileName)=>{const anchor=document.createElement("a");anchor.href=dataURL;anchor.download=fileName;document.body.append(anchor);try{anchor.click()}finally{anchor.remove()}},
+});
+document.querySelector("#download-receiving-png")?.addEventListener("click",()=>receiveCodeUI.exportPNG());
+const transferAttemptUI=createTransferAttemptUI({node:document.querySelector("#transfer-attempt-status"),getAccount:()=>activeAccount,request:account=>window.ynxWallet.transferAttempts?.(account)});
+window.ynxWallet.onTransferAttempt?.(record=>transferAttemptUI.receive(record));
+let receivingClipboardWrites=Promise.resolve();
+function writeReceivingClipboard(value,isCurrent=()=>true){
+  const pending=receivingClipboardWrites.catch(()=>{}).then(async()=>{if(!isCurrent())return false;await navigator.clipboard.writeText(value);return true});
+  receivingClipboardWrites=pending;return pending;
+}
+const receiveShareUI=createReceiveShareUI({
+  readQueue:receiveReadQueue,
+  getContext:()=>({open:document.querySelector("#receive-sheet").open,account:accountState?.ynxAccount,canonicalAccount:accountState?.account,keyRevision:keyState.revision}),
+  requestCode:account=>window.ynxWallet.receiveCode(account),
+  writeClipboard:writeReceivingClipboard,
+  selectAddress:()=>document.querySelector("#receive-address").select(),
+  report:value=>{copyUI(document.querySelector("#receive-status"),value)},
 });
 
 let keyState = { locked: true, unlockAvailable: false, authenticating: false };
-let accountState = null, passwordUI, accountReadFailed = false;
-i18n.apply();
+let originalAdmissionState={phase:'not-supplied',available:false,busy:false,revision:-1,hasReview:false};
+let pendingOriginalAdmissionState=null,originalAdmissionRefreshTuple=null;
+const admissionSecurityTuple=state=>JSON.stringify([state.account,state.revision,state.locked,state.authenticating,state.unlockExpiresAt]);
+function renderOriginalAdmission(payload){
+  const state=payload?.ok===true?payload.value:payload;
+  if(!state||!Number.isSafeInteger(state.revision)||state.revision<originalAdmissionState.revision)return;
+  if(Number.isSafeInteger(state.securityRevision)&&Number.isSafeInteger(keyState.revision)&&(state.securityRevision!==keyState.revision||state.account!==keyState.account)){
+    if(state.securityRevision>keyState.revision&&(!pendingOriginalAdmissionState||state.revision>=pendingOriginalAdmissionState.revision))pendingOriginalAdmissionState=state;
+    return;
+  }
+  originalAdmissionState=state;
+  const facts=document.querySelector('#original-admission-facts');
+  facts.replaceChildren();facts.hidden=!state.review;
+  if(state.review)for(const [label,value] of [['Application / 应用',state.review.applicationId],['Service / 服务',state.review.service],['Gateway / 网关',state.review.gatewayOrigin],['Consumer build / 客户端版本',state.review.consumerManifestDigest],['Gateway build / 网关版本',state.review.gatewayManifestDigest],['Registry / 注册表',state.review.registryDigest],['Instance / 实例',state.review.instanceId],['Current reference / 当前引用',state.review.currentReference],['Deadline / 截止时间',new Date(state.review.expiresAtMs).toISOString()]]){
+    const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=String(value??'—');facts.append(dt,dd);
+  }
+  const copy={
+    'not-supplied':'原始凭据及受保护通道尚未供给 / Original admission and protected channel not supplied.',
+    review:'请审查 Developer 服务入口请求。不授权账户或项目 / Review Developer service entry only.',
+    acquiring:'正在核对原发布者 / Checking original custodian…',
+    launching:'正在打开本次批准的 Developer 实例 / Opening the approved Developer instance…',
+    publishing:'正在保存原接入结果 / Saving original admission result…',
+    delivering:'正在等待本次结果回执 / Waiting for this exact delivery acknowledgement…',
+    acknowledged:'本次交付已确认；不代表账户或工具已授权 / Delivery acknowledged, not account or tools permission.',
+    retired:'本次服务接入已到期或结束；原记录保留 / This service admission expired or ended; records retained.',
+    cancelled:'已取消；不会自动发布或重试 / Cancelled; no automatic publication or retry.',
+    unknown:'结果未知，请保留原记录；不会重新发布 / Outcome unknown; original records retained, no retry.',
+    failed:'连接操作失败；未宣称接通 / Connection operation failed; not connected.',
+  };
+  const progress={pending:'签名操作已进入，结果未确认 / Signing entered, outcome unconfirmed.',UNKNOWN:'结果未知，禁止自动重试 / Unknown; no automatic retry.',signed:'已签名，尚未交付 / Signed, not delivered.',entered:'已开始交付，尚未确认 / Delivery entered, unconfirmed.',acknowledged:'交付回执已确认 / Delivery acknowledged.'};
+  const recovery=state.recovery;
+  if(recovery?.state==='read'){
+    for(const [rows,limit] of [[recovery.records,32],[recovery.runtimeRecords,64]])if(Array.isArray(rows)&&rows.length<=limit)for(const row of rows){
+      const label=row.requestNonce?'服务接入记录 / Admission record':'运行结果记录 / Runtime record';
+      const phase=row.deliveryState??row.state;if(!Object.hasOwn(progress,phase))continue;
+      const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=progress[phase];facts.append(dt,dd);facts.hidden=false;
+    }
+  }
+  const suffix=recovery?.state==='read'?'':recovery?.state==='locked'?' 状态查询需解锁 / Unlock for protected status readback.':' 受保护的恢复查询尚不可用，不能确定是否有记录 / Protected recovery readback unavailable; record inventory is unknown.';
+  const missingSupply={
+    AUTH_IDENTITY_IDE_EXTERNAL_ORIGINALS_NOT_PROTECTED:'原生接口已具备，但合法授权原件尚未配置；未签名、未激活 / Native interface present; protected authorization originals are not configured. Nothing signed or activated.',
+    AUTH_IDENTITY_ORIGINAL_PROFILE_NOT_SUPPLIED:'尚未提供原授权配置；不会用临时配置代替 / Original authorization profile not supplied; no substitute profile will be used.',
+    ADMISSION_SUMMARY_NOT_SUPPLIED:'受保护记录查询不可用；不能判断是否已有操作 / Protected record readback unavailable; existing operation state is unknown.',
+    WALLET_SERVICE_ADMISSION_NOT_SUPPLIED:'服务授权来源尚未就绪；不会自动重试 / Original service authorization source unavailable; no automatic retry.',
+  };
+  const supplyMessage=Object.hasOwn(missingSupply,state.unavailableReason)?missingSupply[state.unavailableReason]:null;
+  document.querySelector('#original-admission-status').textContent=(state.phase==='unknown'?copy.unknown:state.preparing?'正在准备本次审查 / Preparing this review…':supplyMessage??copy[state.phase]??copy.failed)+suffix;
+  document.querySelector('#original-admission-review').disabled=(state.canPrepareReview===undefined?!state.available:!state.canPrepareReview)||state.busy||state.preparing||state.outcomeUnknown||state.cleanupIncomplete||recovery?.unresolved===true||keyState.locked;
+  const approve=document.querySelector('#original-admission-approve');approve.hidden=!state.hasReview;approve.disabled=state.busy||keyState.locked||state.phase!=='review';
+  document.querySelector('#original-admission-cancel').hidden=!state.hasReview&&!state.busy;
+}
+async function originalAdmissionAction(method,arg){
+  const selectedSecurity=admissionSecurityTuple(keyState);
+  try{const result=await window.ynxWallet[method](arg);if(selectedSecurity!==admissionSecurityTuple(keyState))return;if(result?.ok)renderOriginalAdmission(result);else if(originalAdmissionState.phase!=='unknown'){if(originalAdmissionState.unavailableReason)renderOriginalAdmission(originalAdmissionState);else document.querySelector('#original-admission-status').textContent='操作未完成；不会自动重试 / Operation incomplete; no automatic retry.';}}
+  catch{if(selectedSecurity===admissionSecurityTuple(keyState)&&originalAdmissionState.phase!=='unknown')document.querySelector('#original-admission-status').textContent='交付通道不可用 / Delivery channel unavailable.';}
+}
+function updateOriginalAdmissionSecurity(previous,state){
+  const tuple=admissionSecurityTuple(state);
+  if(tuple!==admissionSecurityTuple(previous)){
+    // Clear old facts synchronously even if the real cleanup remains pending.
+    renderOriginalAdmission({revision:originalAdmissionState.revision,securityRevision:state.revision,account:state.account,locked:state.locked,phase:'retired',available:false,hasReview:false,busy:false,canPrepareReview:false,recovery:{state:state.locked?'locked':'not-read',records:null,runtimeRecords:null,unresolved:null}});
+  }
+  const pending=pendingOriginalAdmissionState;
+  if(pending&&pending.securityRevision===state.revision&&pending.account===state.account){pendingOriginalAdmissionState=null;renderOriginalAdmission(pending);}
+  else if(pending&&pending.securityRevision<=state.revision)pendingOriginalAdmissionState=null;
+  if(tuple!==originalAdmissionRefreshTuple){
+    originalAdmissionRefreshTuple=tuple; // Reserve BEFORE requesting a notifying guarded read.
+    if(!state.locked&&!state.authenticating&&window.ynxWallet.originalAdmissionStatus)void originalAdmissionAction('originalAdmissionStatus');
+  }
+}
+document.querySelector('#original-admission-review').addEventListener('click',()=>originalAdmissionAction('originalAdmissionReview'));
+document.querySelector('#original-admission-approve').addEventListener('click',()=>originalAdmissionAction('originalAdmissionConfirm',originalAdmissionState.review?.id));
+document.querySelector('#original-admission-cancel').addEventListener('click',()=>originalAdmissionAction('originalAdmissionCancel'));
+window.ynxWallet.onOriginalAdmissionState?.(renderOriginalAdmission);
+let accountState = null, passwordUI;
+let accountViewRevision = 0;
+let securityViewRevision = 0;
+const invoiceSheet=document.querySelector("#invoice-sheet");
+const invoiceUI=createInvoiceReferenceUI({
+  getContext:()=>({open:invoiceSheet.open,account:accountState?.account,keyRevision:keyState.revision}),
+  request:reference=>window.ynxWallet.invoiceReference(reference),
+  requestQR:input=>window.ynxWallet.invoiceReferenceQR(input),
+  applyReference:id=>{document.querySelector("#invoice-reference").value=id;document.querySelector("#invoice-reference").focus()},
+  render:({busy,result,error,notice})=>{
+    document.querySelector("#check-invoice").disabled=busy;
+    copyUI(document.querySelector("#invoice-status"),notice??(busy?"Checking the invoice reference…":error??(result?"Service response received. This is not a trusted signed invoice or payment receipt.":"")));
+    const facts=document.querySelector("#invoice-facts");facts.replaceChildren();
+    if(!result)return;
+    const invoice=result.invoice;
+    for(const [label,value] of [["Invoice",invoice.id],["Selected account",nativeAccountLabel(result.account)],["Reported merchant",invoice.merchant],["Reported recipient",invoice.payoutAddress],["Reported amount",`${invoice.amount} YNXT`],["Expires",invoice.dueAt],["Service status",invoice.status],["Source",result.source]]){
+      const dt=document.createElement("dt"),dd=document.createElement("dd");copyUI(dt,label);dd.dir="ltr";dd.textContent=value;facts.append(dt,dd);
+    }
+  },
+});
+function clearInvoiceInput(){invoiceQR.invalidate();invoiceUI.clear()}
+document.querySelector("#open-invoice").addEventListener("click",()=>{if(!accountState?.account)return;clearInvoiceInput();invoiceSheet.showModal();document.querySelector("#invoice-reference").focus()});
+document.querySelector("#invoice-form").addEventListener("submit",event=>{event.preventDefault();void invoiceUI.check(document.querySelector("#invoice-reference").value)});
+document.querySelector("#invoice-reference").addEventListener("input",clearInvoiceInput);
+const invoiceQR=createQRFileInput({document,selector:"#invoice-qr",onClick:()=>invoiceUI.captureQRSelection(),onCancel:()=>invoiceUI.clear(),onChange:file=>{
+  void invoiceUI.importSelectedQR(async()=>{if(!file||!["image/png","image/jpeg","image/webp"].includes(file.type)||file.size<1||file.size>10*1024*1024)throw new Error("Invalid QR image");const bytes=await file.arrayBuffer();if(bytes.byteLength!==file.size)throw new Error("Changed QR image");return {mimeType:file.type,bytes}});
+}});
+invoiceSheet.addEventListener("close",clearInvoiceInput);invoiceSheet.addEventListener("cancel",clearInvoiceInput);
+const contractSheet = document.querySelector("#contract-sheet");
+const contractUI = createNativeContractUI({
+  getContext: () => ({open: contractSheet.open, account: accountState?.account ?? null, keyRevision: keyState.revision}),
+  request: input => window.ynxWallet.nativeContract(input),
+  render: ({busy, result, error}) => {
+    document.querySelector("#lookup-contract").disabled = busy;
+    document.querySelector("#read-contract").disabled = busy;
+    copyUI(document.querySelector("#contract-status"),busy ? "Reading from YNX Testnet…" : error ?? (result ? "Read-only response verified. No transaction was signed or submitted." : ""));
+    const facts = document.querySelector("#contract-facts"), methods = document.querySelector("#contract-methods"), output = document.querySelector("#contract-result");
+    facts.replaceChildren(); methods.replaceChildren(); output.textContent = ""; output.hidden = true;
+    if (!result) return;
+    const artifact = result.artifact ?? result.read.artifact;
+    const rows = [["Contract", artifact.name], ["Address", artifact.address], ["Runtime", artifact.runtimeMode], ["Source hash", artifact.sourceHash], ["Bytecode hash", artifact.deployedBytecodeHash]];
+    if (artifact.auditHash) rows.push(["Record audit hash", artifact.auditHash], ["Last updated height", String(artifact.lastUpdatedHeight)]);
+    if (result.read) rows.push(["As of", result.read.asOf], ["Endpoint", result.read.origin], ["Opcode steps", String(result.read.opcodeStepCount ?? "Not applicable")]);
+    for (const [label, value] of rows) { const dt = document.createElement("dt"), dd = document.createElement("dd"); copyUI(dt,label);dd.dir="ltr";if(label==="Opcode steps"&&result.read.opcodeStepCount==null)copyUI(dd,"Not applicable");else dd.textContent=value;facts.append(dt, dd); }
+    for (const method of result.methods ?? []) {
+      const button = document.createElement("button"); button.type = "button";
+      if(method.inputCount)copyUI(button,"{signature} — encoded arguments required",{signature:method.signature});else{button.textContent=method.signature;button.dir="ltr";}
+      button.addEventListener("click", () => { contractUI.clear(); document.querySelector("#contract-function").value = method.selector; document.querySelector("#contract-function").focus(); });
+      methods.append(button);
+    }
+    if (result.read) { output.hidden = false;copyUI(output,result.read.returnValue==null?"No known ABI decoder; encoded result: {encoded}\n{limitations}":"Result: {value}\nEncoded result: {encoded}\n{limitations}",{value:result.read.returnValue,encoded:result.read.encodedResult,limitations:(result.read.limitations??artifact.limitations??[]).join("\n")}); }
+  },
+});
+function contractInput(action) { return {mode: document.querySelector("#contract-mode").value, address: document.querySelector("#contract-address").value.trim(), action, ...(action === "read" ? {function: document.querySelector("#contract-function").value.trim()} : {})}; }
+document.querySelector("#open-contracts").addEventListener("click", () => { contractUI.clear(); contractSheet.showModal(); document.querySelector("#contract-address").focus(); });
+document.querySelector("#lookup-contract").addEventListener("click", () => void contractUI.run(contractInput("lookup")));
+document.querySelector("#contract-form").addEventListener("submit", event => { event.preventDefault(); void contractUI.run(contractInput("read")); });
+for (const id of ["contract-address", "contract-function", "contract-mode"]) {
+  document.getElementById(id).addEventListener("input", () => contractUI.clear());
+  document.getElementById(id).addEventListener("change", () => contractUI.clear());
+}
+for (const id of ["contract-address", "contract-mode"]) document.getElementById(id).addEventListener("change", () => { document.querySelector("#contract-function").value = ""; });
+contractSheet.addEventListener("close", () => contractUI.clear());
+contractSheet.addEventListener("cancel", () => contractUI.clear());
 let paymentDraftRevision = 0;
+let recipientCameraUI;
 const paymentRecipientUI = createPaymentRecipientUI({
   getContext: () => ({ open: document.querySelector("#send-sheet").open, account: accountState?.account, locked: keyState.locked, keyRevision: keyState.revision }),
   parse: input => window.ynxWallet.paymentRecipient(input),
   decode: input => window.ynxWallet.paymentQR(input),
-  onStart: () => { paymentDraftRevision++; },
+  onStart: () => { paymentDraftRevision++; recipientCameraUI?.stop(); },
   apply: address => {
     paymentDraftRevision++;
     document.querySelector("#transfer-to").value = address;
@@ -46,10 +253,30 @@ const paymentRecipientUI = createPaymentRecipientUI({
     transferReview = null;
     document.querySelector("#transfer-amount").focus();
   },
-  report: message => { document.querySelector("#recipient-status").textContent = message; },
-  translate: t,
+  report: message => { copyUI(document.querySelector("#recipient-status"),message); },
 });
-function invalidatePaymentInput() { paymentDraftRevision++; paymentRecipientUI.invalidate(); }
+const recipientScanContext=()=>({open:document.querySelector("#send-sheet").open,account:accountState?.account,locked:keyState.locked||keyState.authenticating,keyRevision:keyState.revision,draftRevision:paymentDraftRevision});
+const recipientVideo=document.querySelector("#recipient-camera-video"),recipientFrame=document.createElement("canvas");
+recipientCameraUI=createRecipientCameraUI({
+  getContext:()=>({...recipientScanContext(),focused:document.hasFocus()&&document.visibilityState==="visible"}),
+  begin:()=>window.ynxWallet.beginRecipientCamera(),end:id=>window.ynxWallet.endRecipientCamera(id),
+  openStream:()=>navigator.mediaDevices.getUserMedia({video:{width:{ideal:720},height:{ideal:720}},audio:false}),
+  attach:async stream=>{recipientVideo.srcObject=stream;recipientVideo.hidden=false;await recipientVideo.play();},
+  detach:()=>{recipientVideo.pause();recipientVideo.srcObject=null;recipientVideo.hidden=true;recipientFrame.width=recipientFrame.height=1;},
+  capture:()=>captureRecipientFrame(recipientVideo,recipientFrame),
+  decode:input=>window.ynxWallet.paymentQR(input),apply:address=>paymentRecipientUI.text(address),
+  report:value=>copyUI(document.querySelector("#recipient-status"),value),
+});
+// A new chooser/camera intent retires already-reading images and paste/decoder
+// replies, not only the native chooser node or the old camera stream. Preserve
+// visible input while advancing the draft fence used by transfer review.
+const recipientScanUI=createRecipientScanUI({document,getContext:recipientScanContext,image:file=>paymentRecipientUI.image(file),onChoose:()=>{paymentDraftRevision++;paymentRecipientUI.invalidate();recipientCameraUI.stop();},onInvalidate:()=>recipientCameraUI.stop()});
+document.querySelector("#start-recipient-camera").addEventListener("click",()=>{paymentDraftRevision++;paymentRecipientUI.invalidate();recipientScanUI.invalidate();void recipientCameraUI.start();});
+document.querySelector("#stop-recipient-camera").addEventListener("click",()=>{recipientCameraUI.stop();copyUI(document.querySelector("#recipient-status"),"Camera stopped.");});
+window.addEventListener("blur",()=>recipientCameraUI.stop());
+window.addEventListener("pagehide",()=>recipientCameraUI.stop());
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")recipientCameraUI.stop();});
+function invalidatePaymentInput() { paymentDraftRevision++; paymentRecipientUI.invalidate(); recipientScanUI.invalidate(); document.querySelector("#prepare-transfer").disabled=keyState.locked||keyState.authenticating; }
 // Public metadata was identity-checked by the main-process vault. Protocol keys remain EVM addresses.
 const nativeAccountLabel = account => accountState?.accounts?.find(item => item.account === account)?.ynxAccount ?? account;
 const network = document.querySelector("#network");
@@ -58,12 +285,14 @@ const chain = document.querySelector("#chain");
 const indicator = document.querySelector("#indicator");
 
 function render(status) {
-  indicator.className = `indicator ${status.available ? "ok" : "failed"}`;
-  write(network, status.available ? "YNX Testnet network available" : "YNX Testnet unavailable");
-  if (status.available) write(chain, status.chainId); else write(chain, "Unavailable");
-  write(detail, status.available
-    ? "The network is reachable. Connecting an app still requires account approval."
-    : "The network is unavailable. Your accounts and backups remain accessible. Try again to refresh balances or send.");
+  desktopUI?.updateNetwork(status);
+  const view=desktopNetworkDisplay(status,document.documentElement.lang.startsWith('zh'));
+  indicator.className = 'indicator '+(view.known?'ok':'failed');
+  network.textContent=view.label;
+  chain.textContent=view.id??'—';
+  detail.textContent = view.known
+    ? "Your wallet is connected. You review every app connection and transaction."
+    : "The network is unavailable or unrecognized. Your accounts and backups remain accessible. Try again to refresh balances or send.";
 }
 
 document.querySelector("#retry").addEventListener("click", async () => render(await window.ynxWallet.status()));
@@ -73,15 +302,23 @@ window.ynxWallet.status().then(render);
 const authorization = document.querySelector("#authorization");
 const authResult = document.querySelector("#auth-result");
 const approvalQueue = new ApprovalReviewQueue({ onChange: () => queueMicrotask(presentApproval) });
+const aiTaskReviewObserver=createAITaskReviewQueueObserver({readPending:()=>window.ynxWallet.aiTaskReviews(),getContext:()=>keyState,queue:approvalQueue});
+setInterval(()=>{void aiTaskReviewObserver.refresh();},2000);
 const authorizationChoices = new Map();
 let creatingAuthorizationAccount = false;
-setInterval(() => approvalQueue.sweep(), 1000);
+function clearLocalTransferExpiry(){const notice=document.querySelector('#local-transfer-expiry');if(notice){notice.hidden=true;notice.textContent='';}}
+function sweepApprovalQueue(){
+  const item=approvalQueue.current,show=!!item&&!approvalQueue.busy&&item.type==='provider'&&item.review?.origin==='ynx-wallet:local-pq'&&item.review?.method==='ynx_signPQNativeTransfer'&&item.review?.review?.account===activeAccount&&keyState.account===activeAccount&&!keyState.locked&&!keyState.authenticating&&document.querySelector('#provider-request').open&&item.expiresAt<=Date.now();
+  approvalQueue.sweep();
+  if(show&&!approvalQueue.current){const notice=document.querySelector('#local-transfer-expiry');if(notice){copyUI(notice,'Transfer review expired. Prepare a new review to continue.');notice.hidden=false;}}
+}
+setInterval(sweepApprovalQueue, 1000);
 window.ynxWallet.onAuthorizationRequest(review => {
   if (!approvalQueue.refreshAuthorization(review)) approvalQueue.enqueue("authorization", review);
 });
 window.ynxWallet.onAuthorizationError(result => {
   if (result.requestId && ["ACCOUNT_CHANGED", "SESSION_EXPIRED"].includes(result.code)) approvalQueue.remove("authorization", result.requestId);
-  write(document.querySelector("#connection-result"), authorizationErrorKey(result));
+  document.querySelector("#connection-result").textContent = authorizationErrorText(result);
 });
 
 async function act(action) {
@@ -89,37 +326,47 @@ async function act(action) {
   if (action === "reject" && creatingAuthorizationAccount) { await window.ynxWallet.lock(); return; }
   const item = approvalQueue.begin(approvalQueue.current.key);
   if (!item) { if (action === "reject") await window.ynxWallet.lock(); return; }
+  const account = activeAccount, view = accountViewRevision, security = accountSecurityIntent, revision = keyState.revision;
+  const current = () => approvalQueue.current === item && approvalQueue.busy && account === activeAccount && view === accountViewRevision && security === accountSecurityIntent && revision === keyState.revision && !keyState.locked && item.expiresAt > Date.now();
   let remove = false;
   try {
     const result = await window.ynxWallet.authorizationAction({ id: item.review.id, account: item.review.account, action });
+    if (!current()) return;
     authorization.dataset.resultCode = result.code ?? "UNKNOWN";
     authorization.dataset.callbackEmitted = String(result.callbackEmitted === true);
     authorization.dataset.authorityGranted = String(result.authorityGranted === true);
+    authorization.dataset.returnKind = result.returnKind??'unknown';
     authorization.dataset.productSessionCreated = String(result.productSessionCreated === true);
     authorization.dataset.requestId = result.requestId ?? item.review.id;
     if (result.callbackEmitted) {
       remove = true;
-      write(document.querySelector("#connection-result"), action === "approve" ? "Returning to {name}. The app will verify your sign-in." : "Connection to {name} declined.", { name: item.review.displayName });
+      document.querySelector("#connection-result").textContent = action === "approve" ? `Returning to ${item.review.displayName}. The app will verify your sign-in.` : `Connection to ${item.review.displayName} declined.`;
     } else {
-      write(authResult, authorizationErrorKey(result));
+      authResult.textContent = authorizationErrorText(result);
       const code = result.underlyingCode ?? result.code;
       if (code === "CANONICAL_CALLBACK_LAUNCH_FAILED" || result.code === "CANONICAL_CALLBACK_LAUNCH_FAILED") authorizationChoices.set(item.key, action);
       remove = ["ACCOUNT_CHANGED", "SESSION_EXPIRED", "NO_PENDING_AUTHORIZATION", "AUTHORIZATION_REVIEW_MISMATCH"].includes(code);
     }
-  } catch { write(authResult, "The response was interrupted. Try returning to the app again."); }
-  finally { if (remove) authorizationChoices.delete(item.key); approvalQueue.finish(item.key, { remove }); }
+  } catch { if(current())authResult.textContent = "The response was interrupted. Try returning to the app again."; }
+  finally { if (approvalQueue.current === item && approvalQueue.busy) { if (remove) authorizationChoices.delete(item.key); approvalQueue.finish(item.key, { remove }); } }
 }
 
-function authorizationErrorKey(result) {
-  if (result?.callbackOutcomeUnknown) return "The return link was handed to the system, but its outcome is unconfirmed. Check the app before requesting another sign-in.";
+function authorizationErrorText(result) {
+  if (result?.callbackOutcomeUnknown) return "The original return link may already have been delivered. Its outcome is unknown; it will not be automatically sent or signed again.";
+  if((result?.underlyingCode??result?.code)==='SESSION_REFERENCE_RETURN_REQUIRED'&&result?.sessionOriginal?.signed&&result.sessionOriginal.storageConfirmed&&result.sessionOriginal.cleanupComplete)return "Your original signed result is safely retained. The small-reference return service is required before it can be delivered. Unlocking again will not fix that service dependency; no new signature or return was sent.";
+  if(result?.sessionOriginal?.signed)return result.sessionOriginal.storageConfirmed&&result.sessionOriginal.cleanupComplete?"The original signed result is retained. Unlock Wallet to revalidate and recover that same result; do not create another signature.":"The original signing result is retained or its storage/cleanup is unresolved. No new signature will be created. Preserve this Wallet for read-only recovery.";
   const code = result?.underlyingCode ?? result?.code;
   return ({ ACCOUNT_CHANGED: "Your selected account changed. Connect again from the app.", ACCOUNT_NOT_CREATED: "Create or import an account before connecting.", SESSION_EXPIRED: "This request expired. Connect again from the app.", AUTHORIZATION_ACTION_IN_PROGRESS: "Your previous response is still being processed.", AUTHORIZATION_REVIEW_MISMATCH: "This request changed. Review a new connection from the app.", CANONICAL_CALLBACK_LAUNCH_FAILED: "The return link could not be opened. Retry to return to the app.", AUTHORIZATION_REQUEST_IN_PROGRESS: "Another connection is waiting for your review." })[code] ?? "This connection request could not be verified. Open the app and connect again.";
 }
+
 function presentApproval() {
+  desktopUI?.updatePending({overview:{...approvalQueue.summaryForAccount(keyState.account),revision:keyState.revision},count:approvalQueue.count,ai:approvalQueue.current?.review?.method==='ynx_approveAITaskActionV6'});
   const item = approvalQueue.current;
+  if(item)clearLocalTransferExpiry();
   const panels = { authorization, proposal: document.querySelector("#walletconnect-proposal"), provider: document.querySelector("#provider-request") };
   for (const [type, panel] of Object.entries(panels)) if (!item || type !== item.type) { if (panel.open) panel.close(); panel.hidden = true; }
-  if (!item || keyState.locked) return;
+  if (!item || keyState.locked) {transferReviewSummaryUI?.clear();return;}
+  if(item.type!=='provider')transferReviewSummaryUI?.clear();
   const { type, review } = item, panel = panels[type];
   const otherDialog = document.querySelector("dialog[open]");
   if (otherDialog && otherDialog !== panel) return;
@@ -131,57 +378,68 @@ function presentApproval() {
       authorization.dataset.resultCode = "AWAITING_APPROVAL";
       authorization.dataset.callbackEmitted = "false";
       authorization.dataset.authorityGranted = "false";
+      authorization.dataset.returnKind = 'none';
       authorization.dataset.productSessionCreated = "false";
       authorization.dataset.requestId = String(review.id);
     }
-    write(document.querySelector("#auth-product"), "Connect to {name}", { name: review.displayName });
+    document.querySelector("#auth-product").textContent = `Connect to ${review.displayName}`;
     document.querySelector("#auth-origin").textContent = review.origin;
-    document.querySelector("#auth-account").textContent = review.ynxAccount ?? review.account ?? t("Create or import an account first");
+    document.querySelector("#auth-account").textContent = review.ynxAccount ?? review.account ?? "Create or import an account first";
     document.querySelector("#auth-purpose").textContent = review.purpose ?? review.request.purpose;
     document.querySelector("#auth-scopes").textContent = review.scopes.map(scopeLabel).join(" · ");
-    write(document.querySelector("#auth-expiry"), "Valid until {time}", { time: i18n.formatTime(review.expiresAt) });
-    if (newlyShown) write(authResult, "Share this account with the app. Connecting does not send any assets.");
+    document.querySelector("#auth-expiry").textContent = review.request.serviceConsent
+      ? `Approve before ${review.expiresAt}. Service access until ${review.request.serviceConsent.expiresAt}. Only the listed permissions until this fixed deadline. Logout, revocation or account changes restrict access. No automatic signatures, transfers or deadline extension.`
+      : `Valid until ${new Date(review.expiresAt).toLocaleTimeString()}`;
+    if (newlyShown) authResult.textContent = "Share this account with the app. Connecting does not send any assets.";
     const choice = authorizationChoices.get(item.key);
     document.querySelector("#auth-create-account").hidden = Boolean(review.account);
     document.querySelector("#auth-create-account").disabled = creatingAuthorizationAccount || approvalQueue.busy;
     document.querySelector("#approve-auth").disabled = creatingAuthorizationAccount || approvalQueue.busy || !review.account || choice === "reject";
     document.querySelector("#reject-auth").disabled = !approvalQueue.busy && !creatingAuthorizationAccount && choice === "approve";
-    write(document.querySelector("#reject-auth"), approvalQueue.busy || creatingAuthorizationAccount ? "Cancel and lock Wallet" : "Reject request");
+    document.querySelector("#reject-auth").textContent = approvalQueue.busy || creatingAuthorizationAccount ? "Cancel and lock Wallet" : "Reject request";
   } else if (type === "proposal") {
-    write(document.querySelector("#proposal-name"), "Connect to {name}", { name: review.name });
-    document.querySelector("#proposal-origin").textContent = review.url ?? t("No verified app address was provided.");
-    document.querySelector("#proposal-account").textContent = nativeAccountLabel(review.account ?? activeAccount) ?? t("Create an account first");
-    document.querySelector("#proposal-permissions").textContent = (review.methods ?? review.permissions?.methods ?? []).map(methodLabel).join(" · ") || t("Share your account on YNX Testnet");
+    document.querySelector("#proposal-name").textContent = `Connect to ${review.name}`;
+    document.querySelector("#proposal-origin").textContent = review.url ?? "No verified app address was provided.";
+    document.querySelector("#proposal-account").textContent = nativeAccountLabel(review.account ?? activeAccount) ?? "Create an account first";
+    const proposalMethods=review.methods??review.permissions?.methods;
+    if(Array.isArray(proposalMethods)&&proposalMethods.length===0)copyUI(document.querySelector('#proposal-permissions'),ADDRESS_ONLY_CONNECTION_NOTICE);
+    else document.querySelector("#proposal-permissions").textContent = (Array.isArray(proposalMethods)?proposalMethods:[]).map(methodLabel).join(" · ") || "Share your account on YNX Testnet";
     for (const button of panel.querySelectorAll("button")) button.disabled = approvalQueue.busy && button.id !== "reject-proposal";
-    write(document.querySelector("#reject-proposal"), approvalQueue.busy ? "Cancel and lock Wallet" : "Reject connection");
+    document.querySelector("#reject-proposal").textContent = approvalQueue.busy ? "Cancel and lock Wallet" : "Reject connection";
     document.querySelector("#approve-proposal").disabled = approvalQueue.busy || !review.account;
   } else {
-    document.querySelector("#provider-title").textContent = t(review.review.title);
+    document.querySelector("#provider-title").textContent = review.review.title;
     document.querySelector("#provider-origin").textContent = review.origin;
     document.querySelector("#provider-detail").textContent = readableProviderReview(review);
+    const compact=transferReviewSummaryUI?.render(review)===true;
+    document.getElementById('provider-original-details').open=!compact;
     for (const button of panel.querySelectorAll("button")) button.disabled = approvalQueue.busy && button.id !== "reject-provider";
-    write(document.querySelector("#reject-provider"), approvalQueue.busy ? "Cancel and lock Wallet" : "Reject request");
+    document.querySelector("#reject-provider").textContent = approvalQueue.busy ? "Cancel and lock Wallet" : review.method==='ynx_viewPQEthereumValue'?"Close preview / 关闭预览":"Reject request";
+    document.querySelector("#approve-provider").hidden=review.method==='ynx_viewPQEthereumValue';
+    document.querySelector("#approve-provider").textContent=review.method==='ynx_signPQNativeTransfer'?"Sign and save only / 仅签名并保存":"Approve request";
   }
-  if (approvalQueue.count > 1) write(panel.querySelector(".queue-count"), "{count} more requests waiting", { count: i18n.formatNumber(approvalQueue.count - 1) });
-  else panel.querySelector(".queue-count").textContent = "";
+  panel.querySelector(".queue-count").textContent = approvalQueue.count > 1 ? `${approvalQueue.count - 1} more request${approvalQueue.count > 2 ? "s" : ""} waiting` : "";
   if (newlyShown) panel.showModal();
 }
-function scopeLabel(scope) { return ({ "creator:account": t("View your creator account"), "creator:publish": t("Publish your videos"), "creator:revenue": t("View creator revenue"), "video:account": t("View your account"), "video:library": t("Manage your library"), "video:playback": t("Play videos"), "account:read": t("View your account"), "profile:link": t("Link your profile") })[scope] ?? scope; }
-function methodLabel(method) { return ({ eth_requestAccounts: t("Share account"), personal_sign: t("Request message signatures"), eth_signTypedData_v4: t("Request structured signatures"), eth_sendTransaction: t("Request transactions") })[method] ?? method; }
-function readableProviderReview(request) { return formatApprovalReview(request.review, t); }
+function scopeLabel(scope) { return ({ "creator:account": "View your creator account", "creator:publish": "Publish your videos", "creator:revenue": "View creator revenue", "video:account": "View your account", "video:library": "Manage your library", "video:playback": "Play videos", "account:read": "View your account", "profile:link": "Link your profile" })[scope] ?? scope; }
+function methodLabel(method) { return ({ eth_requestAccounts: "Share account", personal_sign: "Request message signatures", eth_signTypedData_v4: "Request structured signatures", eth_sendTransaction: "Request transactions" })[method] ?? method; }
+function readableProviderReview(request) { return formatApprovalReview(request.review,document.documentElement.lang,request.method); }
 
 document.querySelector("#reject-auth").addEventListener("click", () => act("reject"));
 document.querySelector("#approve-auth").addEventListener("click", () => act("approve"));
 document.querySelector("#auth-create-account").addEventListener("click", async () => {
   if (creatingAuthorizationAccount || approvalQueue.busy || approvalQueue.current?.type !== "authorization" || approvalQueue.current.review.account) return;
+  if(typeof mnemonicUI!=="undefined"&&window.ynxWallet.prepareMnemonicAccount){authorization.close();mnemonicUI.openCreate();return}
   creatingAuthorizationAccount = true;
+  const operation=beginAccountOperation(document.querySelector("#auth-create-account"));
   presentApproval();
   try {
     const result = await window.ynxWallet.createAccount();
+    if(!accountOperationCurrent(operation))return;
     if (result.ok) renderAccount(result);
-    else write(authResult, "Your account could not be created. Try again or return to the app.");
-  } catch { write(authResult, "Your account could not be created. Try again or return to the app."); }
-  finally { creatingAuthorizationAccount = false; presentApproval(); }
+    else authResult.textContent = "Your account could not be created. Try again or return to the app.";
+  } catch { if(accountOperationCurrent(operation))authResult.textContent = "Your account could not be created. Try again or return to the app."; }
+  finally { finishAccountOperation(operation);creatingAuthorizationAccount = false; presentApproval(); }
 });
 
 const accountTitle = document.querySelector("#account-title");
@@ -191,75 +449,102 @@ const signingShort = document.querySelector("#signing-short");
 const createAccount = document.querySelector("#create-account");
 const addAccount = document.querySelector("#add-account");
 const accountList = document.querySelector("#account-list");
-const walletCopy = (english, chinese) => MESSAGES[english] ? t(english) : i18n.locale === "zh-CN" ? chinese : english;
-let initialWalletViewShown = false;
+const mnemonicUI=createMnemonicUI({document,api:window.ynxWallet,getState:()=>keyState,getAccount:()=>activeAccount,onAccount:renderAccount,
+  getView:()=>[accountViewRevision,accountOperationIntent].join(':'),onCommitFailure:result=>showAccountError(accountDetail,result.error)});
+const mnemonicImportUI=createMnemonicImportUI({document,getState:()=>keyState,getAccount:()=>activeAccount});
+const mnemonicBackupButton=document.createElement('button');mnemonicBackupButton.id='show-recovery-phrase';mnemonicBackupButton.type='button';copyUI(mnemonicBackupButton,'Show recovery phrase');
+document.querySelector('#backup-section').insertAdjacentElement('beforebegin',mnemonicBackupButton);
+mnemonicBackupButton.addEventListener('click',()=>mnemonicUI.openBackup());
 function renderAccount(payload) {
+  originalRecoveryUI?.invalidate();
+  if(typeof clearLocalTransferExpiry==='function')clearLocalTransferExpiry();
+  cctpUI?.invalidate();
+  accountStatusObserved=true;
+  const incomingStatus=payload?.ok===true?payload.value:payload;
+  // Preserve the user's selected representation only for the same unlocked
+  // owner. The old QR is always discarded and the new one revalidated.
+  const receiveSheet=document.querySelector("#receive-sheet");
+  const retainReceiveCompatibility=payload?.ok!==false&&incomingStatus?.initialized===true&&Boolean(activeAccount)&&incomingStatus.account===activeAccount&&incomingStatus.ynxAccount===accountState?.ynxAccount&&!keyState.locked&&!keyState.authenticating&&receiveSheet.open&&receiveSheet.dataset.receiveFormat==='evm';
+  const retainBalance=payload?.ok!==false&&incomingStatus?.initialized===true&&Boolean(activeAccount)&&incomingStatus.account===activeAccount&&accountState?.account===activeAccount&&!keyState.locked&&!keyState.authenticating;
+  if(retainBalance)retainAssetBalanceForRefresh();else clearAssetBalance();
+  clearTransactionResolution();
+  invalidateWalletConnectSessions();
+  accountViewRevision++;
+  clearInvoiceInput();
+  if(typeof mnemonicUI!=="undefined")mnemonicUI.invalidate();
+  if(typeof mnemonicImportUI!=="undefined")mnemonicImportUI.invalidate();
+  contractUI.clear();
   invalidatePaymentInput();
+  receiveShareUI.invalidate();
   if (payload?.ok === false) {
-    accountReadFailed = true;
     accountState = null;
-    activeAccount = null;
+    desktopUI?.render(null,keyState);
+    activeAccount = null; transactionHistoryUI.clear();
+    if(typeof transferAttemptUI!=="undefined")void transferAttemptUI.refresh();
     receiveCodeUI.clear();
     document.querySelector("#receive-address").value = "";
     document.querySelector("#receive-evm-address").value = "";
     document.querySelector("#copy-address").disabled = true;
-    document.querySelector("#assets").hidden = true;
-    document.querySelector("#backup-section").hidden = true;
-    accountList.replaceChildren();
-    createAccount.hidden = true;
-    createAccount.disabled = true;
-    addAccount.hidden = true;
-    for (const control of document.querySelectorAll("#import-form input,#import-form select,#import-form button")) control.disabled = true;
-    write(accountTitle, "Wallet status unavailable");
-    write(accountDetail, "Your existing recovery files have been retained. Reopen Wallet before continuing. Do not create or import an account while storage is unavailable.");
-    document.querySelector("#unlock-result").textContent = errorText(payload);
-    passwordUI?.render(); renderKeyDetail(); return;
+    document.querySelector("#copy-receiving-link").disabled = true;
+    document.querySelector("#assets").hidden=true;document.querySelector("#backup-section").hidden=true;
+    document.querySelector("#toolbar-account").textContent='—';accountShort.textContent='—';signingShort.textContent='—';
+    copyUI(accountTitle,'Account temporarily unavailable');accountList.replaceChildren();createAccount.hidden=true;addAccount.hidden=true;
+    if(typeof mnemonicBackupButton!=="undefined")mnemonicBackupButton.hidden=true;
+    const retry=document.querySelector('#retry-account-status');retry.hidden=false;retry.disabled=false;
+    setView('accounts');passwordUI?.render(); renderKeyDetail(); showAccountError(accountDetail,payload.error); return;
   }
+  const retryAccountStatus=document.querySelector('#retry-account-status');retryAccountStatus.hidden=true;retryAccountStatus.disabled=false;
   const status = payload?.ok === true ? payload.value : payload;
-  accountReadFailed = false;
+  if(pendingImportOperation&&!pendingImportOperation.commit&&accountViewRevision===pendingImportOperation.view+1&&keyState.locked&&!keyState.authenticating&&keyState.account===status?.account){
+    pendingImportOperation.commit={view:accountViewRevision,security:accountSecurityIntent,revision:keyState.revision,account:status.account};
+  }
   accountState = status;
-  createAccount.disabled = keyState.locked;
-  for (const control of document.querySelectorAll("#import-form input,#import-form select,#import-form button")) control.disabled = keyState.locked;
+  desktopUI?.render(accountState,keyState);
+  presentApproval();
   passwordUI?.render(); renderKeyDetail();
   const previousAccount = activeAccount;
   activeAccount = status?.account ?? null;
+  void originalRecoveryUI?.refresh();
+  multichainUI?.render();
+  if(typeof transferAttemptUI!=="undefined")void transferAttemptUI.refresh();
   if (previousAccount !== activeAccount) {
     document.querySelector("#transfer-to").value = "";
     document.querySelector("#transfer-amount").value = "";
     document.querySelector("#recipient-status").textContent = "";
   }
   if (previousAccount !== activeAccount) document.querySelector("#transaction-resolution-result").textContent = "";
+  if (previousAccount !== activeAccount) void transactionHistoryUI.refresh();
   void refreshTransactions();
   document.querySelector("#assets").hidden = !status?.initialized;
   document.querySelector("#backup-section").hidden = !status?.initialized;
-  if (!initialWalletViewShown) { initialWalletViewShown = true; if (!status?.initialized) setView("accounts"); }
-  else if (!previousAccount) setView("overview");
-  document.querySelector("#toolbar-account").textContent = activeAccount ? `${nativeAccountLabel(activeAccount).slice(0, 8)}…${nativeAccountLabel(activeAccount).slice(-6)}` : t("My accounts");
+  reconcileAccountView(status,previousAccount);
+  if(activeAccount)document.querySelector("#toolbar-account").textContent = `${nativeAccountLabel(activeAccount).slice(0, 8)}…${nativeAccountLabel(activeAccount).slice(-6)}`;
+  else copyUI(document.querySelector("#toolbar-account"),"My accounts");
   document.querySelector("#receive-address").value = status?.ynxAccount ?? "";
   document.querySelector("#receive-evm-address").value = activeAccount ?? "";
   document.querySelector("#receive-compatibility").open = false;
   document.querySelector("#receive-status").textContent = "";
   document.querySelector("#copy-address").disabled = !status?.ynxAccount;
+  document.querySelector("#copy-receiving-link").disabled = !status?.ynxAccount;
   receiveCodeUI.clear();
-  if (document.querySelector("#receive-sheet").open) void receiveCodeUI.refresh(status?.ynxAccount);
+  if (receiveSheet.open) void (retainReceiveCompatibility?receiveCodeUI.refreshCompatibility(status?.ynxAccount):receiveCodeUI.refresh(status?.ynxAccount));
   transferReview = null;
   document.querySelector("#transfer-review").hidden = true;
   document.querySelector("#transfer-review").close();
   if (status?.initialized) void refreshAssets();
   if (!status?.initialized) {
-    write(accountTitle, status?.passwordConfigured ? "Password protected · no account yet" : "Set up Wallet protection");
-    accountShort.textContent = walletCopy("Not created", "尚未创建");
-    signingShort.textContent = t("Locked");
+    copyUI(accountTitle,"No account created");
+    copyUI(accountShort,"Not created");
+    copyUI(signingShort,"Locked");
     createAccount.hidden = false;
     addAccount.hidden = true;
     accountList.replaceChildren();
-    write(accountDetail, status?.passwordConfigured ? "Your encrypted Wallet is saved. Unlock with your local password, then create or import an account." : "Set a local password to encrypt your Wallet before creating or importing an account.");
     return;
   }
-  write(accountTitle, "Your account");
+  copyUI(accountTitle,"Your account");
   accountDetail.textContent = status.ynxAccount;
   accountShort.textContent = `${status.ynxAccount.slice(0, 8)}…${status.ynxAccount.slice(-6)}`;
-  signingShort.textContent = t(keyState.locked ? "Locked" : "Approval required");
+  copyUI(signingShort,keyState.locked ? "Locked" : "Approval required");
   createAccount.hidden = true;
   addAccount.hidden = false;
   accountList.replaceChildren();
@@ -267,119 +552,338 @@ function renderAccount(payload) {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.account = item.account;
-    button.textContent = `${t(item.account === status.account ? "{address} · active" : "Switch to {address}", { address: item.ynxAccount })}${item.state === "recovery-required" ? t(" · restore from backup") : ""}`;
+    copyUI(button,item.account === status.account ? item.state === "recovery-required" ? "{account} · active · restore from backup" : "{account} · active" : item.state === "recovery-required" ? "Switch to {account} · restore from backup" : "Switch to {account}",{account:item.ynxAccount});
     button.disabled = keyState.locked || item.account === status.account;
     button.addEventListener("click", async () => {
-      button.disabled = true;
-      const result = await window.ynxWallet.selectAccount(item.account);
-      if (!result.ok) accountDetail.textContent = errorText(result);
-      else renderAccount(result);
+      if(keyState.locked||keyState.authenticating||item.account===activeAccount||accountSelectionPendingCurrent())return;
+      const operation = beginAccountOperation(button,"select");operation.target=item.account;
+      pendingAccountSelection=operation;renderAccountSelectionControls();
+      try {
+        const result = await window.ynxWallet.selectAccount(item.account);
+        if(!accountOperationCurrent(operation)&&!selectionFeedbackCurrent(operation,result))return;
+        if (!result.ok) showAccountError(accountDetail,result.error);
+        else renderAccount(result);
+      } catch {if(accountOperationCurrent(operation))copyUI(accountDetail,"Wallet did not finish. Reopen the current Wallet before continuing.");}
+      finally {
+        const owned=pendingAccountSelection===operation;if(owned)pendingAccountSelection=null;
+        finishAccountOperation(operation,item.account===activeAccount);
+        if(owned&&operation.view===accountViewRevision&&operation.account===activeAccount)renderAccountSelectionControls();
+      }
     });
     accountList.append(button);
   }
 }
+// Private renderer ownership only: never a key/signing authorization context.
+let accountSecurityIntent=0,pendingImportOperation=null,pendingAccountSelection=null,accountOperationIntent=0;
+const accountOperationOwners=new WeakMap();
+function beginAccountOperation(control,kind="account"){
+  const operation={control,view:accountViewRevision,security:accountSecurityIntent,revision:keyState.revision,kind,commit:null,account:activeAccount,intent:++accountOperationIntent};
+  accountOperationOwners.set(control,operation);if(kind==="import")pendingImportOperation=operation;return operation;
+}
+function accountOperationCurrent(operation){return accountOperationOwners.get(operation.control)===operation&&operation.view===accountViewRevision&&operation.security===accountSecurityIntent&&operation.revision===keyState.revision;}
+function accountSelectionPendingCurrent(){const operation=pendingAccountSelection;return !!operation&&accountOperationOwners.get(operation.control)===operation&&operation.intent===accountOperationIntent&&operation.view===accountViewRevision&&operation.account===activeAccount;}
+function renderAccountSelectionControls(){for(const button of accountList.children)button.disabled=keyState.locked||keyState.authenticating||button.dataset.account===activeAccount||accountSelectionPendingCurrent();}
+function selectionFeedbackCurrent(operation,result){
+  const checkpoint=result?.selectionView;
+  // Admit only this trusted Main receipt's exact own invalidation for ERROR
+  // display. Never rebase success, authority, account status or another action.
+  return result?.ok===false&&accountSelectionPendingCurrent()&&pendingAccountSelection===operation&&
+    operation.account===keyState.account&&!keyState.locked&&!keyState.authenticating&&
+    checkpoint?.account===operation.account&&checkpoint.target===operation.target&&
+    checkpoint.revision===operation.revision&&checkpoint.retiredRevision===operation.revision+1&&
+    keyState.revision===checkpoint.retiredRevision&&accountSecurityIntent===operation.security+1;
+}
+function importFeedbackCurrent(operation,result){
+  const checkpoint=result?.importView;
+  // Only the original Main cancellation may retire this exact failed import's
+  // public notice. This never revives secrets, success or an operation grant.
+  return result?.ok===false&&pendingImportOperation===operation&&
+    accountOperationOwners.get(operation.control)===operation&&operation.intent===accountOperationIntent&&
+    operation.view===accountViewRevision&&operation.account===activeAccount&&operation.account===keyState.account&&
+    !keyState.locked&&!keyState.authenticating&&checkpoint?.kind===operation.format&&
+    checkpoint.account===operation.account&&checkpoint.revision===operation.revision&&
+    checkpoint.retiredRevision===operation.revision+1&&keyState.revision===checkpoint.retiredRevision&&
+    accountSecurityIntent===operation.security+1;
+}
+function currentImportCommit(operation,result){
+  const commit=operation.commit;
+  return accountOperationOwners.get(operation.control)===operation&&commit&&result.ok&&result.value.account===commit.account&&activeAccount===commit.account&&keyState.account===commit.account&&keyState.locked&&!keyState.authenticating&&accountViewRevision===commit.view&&accountSecurityIntent===commit.security&&keyState.revision===commit.revision;
+}
+function finishAccountOperation(operation,selected=false){
+  if(accountOperationCurrent(operation))operation.control.disabled=keyState.locked||selected;
+  if(accountOperationOwners.get(operation.control)===operation)accountOperationOwners.delete(operation.control);
+  if(pendingImportOperation===operation)pendingImportOperation=null;
+}
 createAccount.addEventListener("click", async () => {
+  if(typeof mnemonicUI!=="undefined"&&window.ynxWallet.prepareMnemonicAccount){mnemonicUI.openCreate();return}
+  const operation = beginAccountOperation(createAccount);
   createAccount.disabled = true;
-  const result = await window.ynxWallet.createAccount();
-  createAccount.disabled = keyState.locked;
-  if (!result.ok) accountDetail.textContent = errorText(result);
-  else renderAccount(result);
+  try {
+    const result = await window.ynxWallet.createAccount();
+    if(!accountOperationCurrent(operation))return;
+    if (!result.ok) showAccountError(accountDetail,result.error);
+    else renderAccount(result);
+  } catch {if(accountOperationCurrent(operation))copyUI(accountDetail,"Wallet did not finish. Reopen the current Wallet before continuing.");}
+  finally {finishAccountOperation(operation);}
 });
 addAccount.addEventListener("click", async () => {
+  if(typeof mnemonicUI!=="undefined"&&window.ynxWallet.prepareMnemonicAccount){mnemonicUI.openCreate();return}
+  const operation = beginAccountOperation(addAccount);
   addAccount.disabled = true;
-  const result = await window.ynxWallet.addAccount();
-  addAccount.disabled = keyState.locked;
-  if (!result.ok) accountDetail.textContent = errorText(result);
-  else renderAccount(result);
+  try {
+    const result = await window.ynxWallet.addAccount();
+    if(!accountOperationCurrent(operation))return;
+    if (!result.ok) showAccountError(accountDetail,result.error);
+    else renderAccount(result);
+  } catch {if(accountOperationCurrent(operation))copyUI(accountDetail,"Wallet did not finish. Reopen the current Wallet before continuing.");}
+  finally {finishAccountOperation(operation);}
 });
 window.ynxWallet.onAccountStatus(renderAccount);
-window.ynxWallet.accountStatus().then(renderAccount);
+// An IPC timeout does not cancel the underlying request. Keep each physical
+// read in the set until it actually settles and cap outstanding reads.
+const accountStatusPhysicalReads=new Set(),ACCOUNT_STATUS_WAIT_MS=15000,ACCOUNT_STATUS_MAX_READS=2;
+function readAccountStatus(){
+ if(accountStatusPhysicalReads.size>=ACCOUNT_STATUS_MAX_READS)return Promise.reject(Object.assign(Error('Earlier account reads are still running. Try again after they finish.'),{code:'ACCOUNT_STATUS_BUSY'}));
+ let request;try{request=window.ynxWallet.accountStatus();}catch(error){return Promise.reject(error);}
+ const token={},physical=Promise.resolve(request);accountStatusPhysicalReads.add(token);physical.then(()=>accountStatusPhysicalReads.delete(token),()=>accountStatusPhysicalReads.delete(token));
+ let timer;const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Account status read timed out. Try again.'),{code:'ACCOUNT_STATUS_TIMEOUT'})),ACCOUNT_STATUS_WAIT_MS);timer?.unref?.();});
+ return Promise.race([physical,deadline]).finally(()=>clearTimeout(timer));
+}
+function accountStatusFailure(error){return {ok:false,error:{code:['ACCOUNT_STATUS_BUSY','ACCOUNT_STATUS_TIMEOUT'].includes(error?.code)?error.code:'ACCOUNT_STATUS_UNAVAILABLE',message:error?.code==='ACCOUNT_STATUS_BUSY'?'Earlier account reads are still running. Try again after they finish.':error?.code==='ACCOUNT_STATUS_TIMEOUT'?'Account status read timed out. Try again.':'Wallet account status is unavailable. Try again.'}};}
+// Read-only retry. A new account or security event retires this response.
+let accountStatusRetrySerial=0;
+document.querySelector('#retry-account-status').addEventListener('click',async()=>{
+ const button=document.querySelector('#retry-account-status');if(button.hidden||button.disabled)return;
+ const serial=++accountStatusRetrySerial,view=accountViewRevision,security=accountSecurityIntent,revision=keyState.revision;
+ const current=()=>serial===accountStatusRetrySerial&&view===accountViewRevision&&security===accountSecurityIntent&&revision===keyState.revision;
+ button.disabled=true;
+ try{const result=await readAccountStatus();if(current())renderAccount(result);}
+ catch(error){if(current())renderAccount(accountStatusFailure(error));}
+ finally{if(serial===accountStatusRetrySerial&&!button.hidden)button.disabled=false;}
+});
+const initialAccountView = accountViewRevision;
+readAccountStatus().then(result => {
+  if(initialAccountView === accountViewRevision)renderAccount(result);
+}).catch(error => {
+  if(initialAccountView === accountViewRevision)renderAccount(accountStatusFailure(error));
+});
 
 const walletConnectTitle = document.querySelector("#walletconnect-title");
 const walletConnectDetail = document.querySelector("#walletconnect-detail");
+const walletConnectDeleteRoot=document.createElement("section");walletConnectDeleteRoot.className="walletconnect-delete-status";walletConnectDeleteRoot.hidden=true;walletConnectDeleteRoot.setAttribute("aria-live","polite");walletConnectDetail.after(walletConnectDeleteRoot);
+const walletConnectDeleteUI=createWalletConnectDeleteStatusUI({document,root:walletConnectDeleteRoot,read:()=>window.ynxWallet.walletConnectDeleteStatus()});
+window.ynxWallet.onWalletConnectDeleteStatus(()=>void walletConnectDeleteUI.refresh());
+void walletConnectDeleteUI.refresh();
 const pairButton = document.querySelector("#walletconnect-pair");
 const walletConnectURI = document.querySelector("#walletconnect-uri");
-const walletConnectQR = document.querySelector("#walletconnect-qr");
+let walletConnectQR = document.querySelector("#walletconnect-qr");
 const walletConnectQRStatus = document.querySelector("#walletconnect-qr-status");
 const sessionsPanel = document.querySelector("#walletconnect-sessions");
-let lastWalletConnectStatus = null;
+let walletConnectSessionsRevision = 0;
+const walletConnectDisconnectOwners = new Map();
+let walletConnectDisconnectRevision = 0;
+let walletConnectInputRevision = 0;
+let walletConnectStatusRevision = 0;
+function walletConnectViewCurrent() {
+  const input = walletConnectInputRevision, account = activeAccount, view = accountViewRevision, security = accountSecurityIntent, revision = keyState.revision;
+  return () => input === walletConnectInputRevision && account === activeAccount && view === accountViewRevision && security === accountSecurityIntent && revision === keyState.revision;
+}
+const pairCancel = document.createElement("button");
+pairCancel.id = "walletconnect-cancel-pair"; pairCancel.type = "button";
+pairCancel.hidden = true; copyUI(pairCancel,"Cancel"); pairButton.after(pairCancel);
+pairCancel.addEventListener("click",async()=>{
+  if(pairCancel.disabled)return;
+  walletConnectInputRevision++;
+  const current = walletConnectViewCurrent();
+  pairCancel.disabled = true;
+  try { const result=await window.ynxWallet.walletConnectCancelPair(); if(current()&&!result.ok)walletConnectDetail.textContent=errorText(result); }
+  catch {if(current())copyUI(walletConnectDetail,"The pairing attempt did not finish. Request a fresh QR code before retrying.");}
+  finally { if(current()){const revision=++walletConnectStatusRevision;try{const status=await window.ynxWallet.walletConnectStatus();if(current()&&revision===walletConnectStatusRevision)renderWalletConnect(status);}catch{if(current()&&revision===walletConnectStatusRevision)copyUI(walletConnectDetail,"The pairing attempt did not finish. Request a fresh QR code before retrying.");}if(current()&&revision===walletConnectStatusRevision)pairCancel.disabled=false;} }
+});
 function renderWalletConnect(payload) {
-  lastWalletConnectStatus = payload;
   const status = payload?.ok === true ? payload.value : payload;
+  if(payload?.ok === false || !status || typeof status.configured !== "boolean" || typeof status.started !== "boolean" || typeof status.relayConnected !== "boolean") {
+    pairButton.disabled = true;
+    copyUI(walletConnectTitle,"WalletConnect status unavailable");
+    copyUI(walletConnectDetail,"WalletConnect status could not be confirmed. Reopen Connections to refresh; existing sessions may still be active.");
+    return;
+  }
+  const pairPhase = status?.pair?.phase;
+  const pairPending = status?.pairing === true || pairPhase === "submitted";
+  pairCancel.hidden = !pairPending;
   const startupFailed = status?.configured && status?.code && status.code !== "WALLETCONNECT_RELAY_CONNECTION_NOT_PROVED";
-  walletConnectTitle.textContent = startupFailed ? t("WalletConnect unavailable") : status?.relayConnected ? t("Ready to connect an app") : status?.started ? t("Paste a WalletConnect link") : status?.configured ? t("WalletConnect unavailable") : t("Cross-device connections are coming");
-  walletConnectDetail.textContent = status?.relayConnected && !startupFailed
-    ? t("{count} connected apps. You review every signature and transaction.", { count: i18n.formatNumber(status.activeSessionCount) })
-    : status?.started && !startupFailed ? t("Pair an app to check the connection service. No connection has been confirmed yet.") : status?.configured ? t("The connection service is unavailable. Your wallet and accounts remain accessible.") : t("WalletConnect is not enabled in this build. You can still connect directly from supported YNX apps.");
-  pairButton.disabled = !status?.started || startupFailed;
+  // A started SDK is not proof that its Relay connection is available.
+  if(startupFailed){
+    walletConnectTitle.textContent="WalletConnect unavailable";
+    walletConnectDetail.textContent="The connection service is unavailable. Your wallet and accounts remain accessible.";
+  }else if(status?.relayConnected){
+    walletConnectTitle.textContent="Ready to connect an app";
+    walletConnectDetail.textContent=`${status.activeSessionCount} connected app${status.activeSessionCount === 1 ? "" : "s"}. You review every signature and transaction.`;
+  }else if(status?.configured){
+    if(status.started)walletConnectTitle.textContent="Connecting to WalletConnect…";
+    else copyUI(walletConnectTitle,"WalletConnect not started");
+    copyUI(walletConnectDetail,"The Relay connection is not yet confirmed. Reopen Connections to check its status; existing sessions may still be active.");
+  }else{
+    walletConnectTitle.textContent="Cross-device connections are coming";
+    walletConnectDetail.textContent="WalletConnect is not enabled in this build. You can still connect directly from supported YNX apps.";
+  }
+  pairButton.disabled = !status?.started || status?.relayConnected !== true || startupFailed || pairPending;
+  if(!startupFailed && pairPhase === "pairing")copyUI(walletConnectDetail,"Connecting… You can cancel this pairing attempt.");
+  else if(!startupFailed && pairPhase === "submitted")copyUI(walletConnectDetail,"Pairing request submitted. Waiting for a connection proposal; you can cancel this attempt.");
+  else if(!startupFailed && pairPhase === "proposal-received")copyUI(walletConnectDetail,"Connection proposal received. Review before approving.");
+  else if(!startupFailed && ["canceled","timed-out","failed"].includes(pairPhase))copyUI(walletConnectDetail,pairPhase === "canceled" ? "Pairing canceled. Request a fresh QR code before retrying." : "The pairing attempt did not finish. Request a fresh QR code before retrying.");
+}
+function invalidateWalletConnectSessions() {
+  const revision = ++walletConnectSessionsRevision;
+  sessionsPanel.replaceChildren();
+  const retry = document.createElement("button");
+  retry.type = "button"; copyUI(retry,"Try refreshing");
+  retry.addEventListener("click",() => {if(revision===walletConnectSessionsRevision)return refreshWalletConnectSessions();});
+  sessionsPanel.append(retry);
+  invalidateWalletConnectInput();
 }
 async function refreshWalletConnectSessions() {
-  const response = await window.ynxWallet.walletConnectSessions();
-  const sessions = response?.ok ? response.value : [];
+  const revision = ++walletConnectSessionsRevision;
+  const account = activeAccount, view = accountViewRevision, security = accountSecurityIntent, keyRevision = keyState.revision;
+  const contextCurrent = () => account === activeAccount && view === accountViewRevision && security === accountSecurityIntent && keyRevision === keyState.revision;
+  const current = () => revision === walletConnectSessionsRevision && contextCurrent();
+  let sessions;
+  try {
+    const response = await window.ynxWallet.walletConnectSessions();
+    if (!current()) return;
+    if (response?.ok !== true || !Array.isArray(response.value) || response.value.length > 256) throw new Error("Session inventory unavailable");
+    sessions = response.value;
+    const topics = new Set();
+    for (const session of sessions) {
+      if (!session || typeof session.topic !== "string" || !/^[A-Za-z0-9_-]{3,256}$/.test(session.topic) || topics.has(session.topic) || typeof session.name !== "string" || session.name.length < 1 || session.name.length > 512 || typeof session.origin !== "string" || !/^https:\/\/[^\s/?#]+$/.test(session.origin) || !Number.isSafeInteger(session.expiry) || session.expiry <= Math.floor(Date.now()/1000)) throw new Error("Session inventory unavailable");
+      topics.add(session.topic);
+    }
+  } catch {
+    if (!current()) return;
+    sessionsPanel.replaceChildren();
+    const notice = document.createElement("p"), retry = document.createElement("button");
+    copyUI(notice,"Connected apps could not be read. This is not confirmation that no sessions exist.");
+    retry.type = "button"; copyUI(retry,"Try refreshing");
+    retry.addEventListener("click",() => {if(current())return refreshWalletConnectSessions();});
+    sessionsPanel.append(notice,retry);
+    return;
+  }
   sessionsPanel.replaceChildren();
   if (!sessions.length) {
     const empty = document.createElement("p");
-    empty.textContent = t("No active WalletConnect sessions.");
+    copyUI(empty,"No active WalletConnect sessions.");
     sessionsPanel.append(empty);
     return;
   }
   for (const session of sessions) {
-    const row = document.createElement("div");
+    const row = document.createElement("div");row.className="desktop-connected-session-row";
     const label = document.createElement("span");
     label.textContent = `${session.name} · ${session.origin}`;
+    const expiry = document.createElement("p"), expiryDate=new Date(session.expiry*1000);expiry.className="desktop-session-expiry";expiry.textContent="Expiry / 到期时间: "+(Number.isFinite(expiryDate.getTime())?expiryDate.toLocaleString(document.documentElement?.lang||undefined):"Unavailable / 暂不可用");
     const disconnect = document.createElement("button");
     disconnect.type = "button";
-    disconnect.textContent = t("Disconnect and revoke");
+    copyUI(disconnect,"Disconnect and revoke");
+    disconnect.disabled=walletConnectDisconnectOwners.get(session.topic)?.contextCurrent()===true;
+    let busy = false;
     disconnect.addEventListener("click", async () => {
+      if (!current() || busy) return;
+      if(walletConnectDisconnectOwners.get(session.topic)?.contextCurrent())return;
+      const actionRevision=++walletConnectDisconnectRevision;
+      const operation={contextCurrent};walletConnectDisconnectOwners.set(session.topic,operation);
+      const resultCurrent=()=>contextCurrent()&&actionRevision===walletConnectDisconnectRevision&&walletConnectDisconnectOwners.get(session.topic)===operation;
+      busy = true;
       disconnect.disabled = true;
-      const result = await window.ynxWallet.walletConnectDisconnect(session.topic);
-      walletConnectDetail.textContent = result.ok ? t("Session disconnected and local account permission revoked.") : errorText(result);
-      await refreshWalletConnectSessions();
+      try {
+        const result = await window.ynxWallet.walletConnectDisconnect(session.topic);
+        if (!resultCurrent()) return;
+        const complete = result?.ok === true && result.value?.topic === session.topic && result.value.disconnected === true && result.value.localPermissionRevoked === true;
+        copyUI(walletConnectDetail,complete ? "Session disconnected and local account permission revoked." : "Disconnect did not return complete confirmation. Refresh connected apps before deciding whether to retry.");
+      } catch {
+        if (resultCurrent()) copyUI(walletConnectDetail,"Disconnect did not return complete confirmation. Refresh connected apps before deciding whether to retry.");
+      } finally {
+        const owned=walletConnectDisconnectOwners.get(session.topic)===operation;
+        const refresh = owned&&contextCurrent();
+        if(owned)walletConnectDisconnectOwners.delete(session.topic);
+        busy = false; disconnect.disabled = false;
+        if (refresh) await refreshWalletConnectSessions();
+      }
     });
-    row.append(label, disconnect);
+    row.append(label, disconnect, expiry);
     sessionsPanel.append(row);
   }
 }
-window.ynxWallet.onWalletConnectStatus(renderWalletConnect);
+async function refreshWalletConnectConnectionView() {
+  const revision = ++walletConnectStatusRevision, current = walletConnectViewCurrent();
+  void refreshWalletConnectSessions();
+  try {
+    const status = await window.ynxWallet.walletConnectStatus();
+    if(current() && revision === walletConnectStatusRevision)renderWalletConnect(status);
+  } catch {
+    if(current() && revision === walletConnectStatusRevision)renderWalletConnect({ok:false});
+  }
+}
+window.ynxWallet.onWalletConnectStatus(payload=>{walletConnectStatusRevision++;renderWalletConnect(payload);});
 window.ynxWallet.onWalletConnectSessionChanged(event => {
+  void walletConnectDeleteUI.refresh();
+  invalidateWalletConnectSessions();
   if (event?.type === "account-switched") {
     for (const id of event.cancelledProposalIds ?? []) approvalQueue.remove("proposal", id);
-    document.querySelector("#connection-result").textContent = t("Your account changed. Connect again from the app to share the new account.");
+    document.querySelector("#connection-result").textContent = "Your account changed. Connect again from the app to share the new account.";
   }
   void refreshWalletConnectSessions();
 });
-window.ynxWallet.walletConnectStatus().then(payload => { renderWalletConnect(payload); return refreshWalletConnectSessions(); });
+void refreshWalletConnectConnectionView();
 pairButton.addEventListener("click", async () => {
+  if(pairButton.disabled)return;
+  walletConnectInputRevision++;
+  const current = walletConnectViewCurrent();
   const uri = walletConnectURI.value.trim();
-  if (!uri) {
-    walletConnectDetail.textContent = t("Paste a WalletConnect link");
-    walletConnectURI.focus();
-    return;
-  }
+  const initialStatusRevision = walletConnectStatusRevision;
   pairButton.disabled = true;
-  const result = await window.ynxWallet.walletConnectPair(uri);
-  if (!result.ok) walletConnectDetail.textContent = errorText(result);
-  else walletConnectDetail.textContent = t("Pairing request submitted. Waiting for a DApp proposal.");
-  const status = await window.ynxWallet.walletConnectStatus();
-  pairButton.disabled = !(status?.ok ? status.value.started : status?.started);
+  try {
+    const result = await window.ynxWallet.walletConnectPair(uri);
+    if(!current())return;
+    if (!result.ok && initialStatusRevision===walletConnectStatusRevision) walletConnectDetail.textContent = errorText(result);
+    else if(result.ok && initialStatusRevision===walletConnectStatusRevision)copyUI(walletConnectDetail,"Pairing request submitted. Waiting for a connection proposal; you can cancel this attempt.");
+  } catch { if(current() && initialStatusRevision===walletConnectStatusRevision)copyUI(walletConnectDetail,"The pairing attempt did not finish. Request a fresh QR code before retrying."); }
+  finally {if(current()){const revision=++walletConnectStatusRevision;try{const status=await window.ynxWallet.walletConnectStatus();if(current()&&revision===walletConnectStatusRevision)renderWalletConnect(status);}catch{if(current()&&revision===walletConnectStatusRevision){renderWalletConnect({ok:false});}}}}
 });
-walletConnectQR.addEventListener("change", async () => {
-  const file = walletConnectQR.files?.[0];
-  walletConnectQR.value = "";
+function invalidateWalletConnectInput() {
+  walletConnectInputRevision++;
+  walletConnectURI.value = ""; walletConnectQRStatus.textContent = "";
+  pairCancel.disabled = false;
+  const old = walletConnectQR, replacement = old.cloneNode(false);
+  old.value = ""; replacement.value = ""; old.replaceWith(replacement);
+  walletConnectQR = replacement; bindWalletConnectQR(replacement);
+}
+function bindWalletConnectQR(input) {
+let chooserCurrent = null, readRevision = 0;
+input.addEventListener("click",()=>{chooserCurrent=walletConnectViewCurrent();readRevision++;});
+input.addEventListener("change", async () => {
+  if(input!==walletConnectQR||chooserCurrent&&!chooserCurrent())return;
+  const viewCurrent = chooserCurrent ?? walletConnectViewCurrent(), read = ++readRevision;
+  const current = () => input === walletConnectQR && read === readRevision && viewCurrent();
+  const file = input.files?.[0];
+  input.value = "";
   if (!file) return;
   if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size < 1 || file.size > 10 * 1024 * 1024) {
-    walletConnectQRStatus.textContent = t("INVALID_QR_IMAGE: choose a PNG, JPEG or WebP image up to 10 MB.");
+    walletConnectQRStatus.textContent = "INVALID_QR_IMAGE: choose a PNG, JPEG or WebP image up to 10 MB.";
     return;
   }
   try {
-    const result = await window.ynxWallet.walletConnectDecodeQR({ mimeType: file.type, bytes: await file.arrayBuffer() });
-    if (!result.ok) { walletConnectQRStatus.textContent = errorText(result); return; }
+    const bytes = await file.arrayBuffer();
+    if(!current())return;
+    const result = await window.ynxWallet.walletConnectDecodeQR({ mimeType: file.type, bytes });
+    if(!current())return;
+    if (!result.ok) { walletConnectQRStatus.textContent = `${result.error.code}: ${result.error.message}`; return; }
     walletConnectURI.value = result.value.uri;
-    walletConnectQRStatus.textContent = t("WalletConnect v2 URI decoded locally. Review it, then pair the DApp.");
+    walletConnectQRStatus.textContent = "WalletConnect v2 URI decoded locally. Review it, then pair the DApp.";
   } catch {
-    walletConnectQRStatus.textContent = t("QR_DECODE_FAILED: no usable WalletConnect QR code was found.");
+    if(current())walletConnectQRStatus.textContent = "QR_DECODE_FAILED: no usable WalletConnect QR code was found.";
   }
 });
+}
+bindWalletConnectQR(walletConnectQR);
 
 const proposalPanel = document.querySelector("#walletconnect-proposal");
 window.ynxWallet.onWalletConnectProposal(proposal => {
@@ -389,35 +893,85 @@ async function proposalAction(action) {
   if (approvalQueue.current?.type !== "proposal") return;
   const item = approvalQueue.begin(approvalQueue.current.key);
   if (!item) { if (action === "reject") await window.ynxWallet.lock(); return; }
+  const account = activeAccount, view = accountViewRevision, security = accountSecurityIntent, revision = keyState.revision;
+  const current = () => approvalQueue.current === item && approvalQueue.busy && account === activeAccount && view === accountViewRevision && security === accountSecurityIntent && revision === keyState.revision && !keyState.locked && item.expiresAt > Date.now();
   let remove = false;
   try {
     const result = await window.ynxWallet.walletConnectProposalAction(item.review.id, action, item.review.account);
-    walletConnectDetail.textContent = result.ok ? (action === "approve" ? t("App connected to the selected account.") : t("Connection declined.")) : errorText(result);
+    if (!current()) return;
+    walletConnectDetail.textContent = result.ok ? (action === "approve" ? "App connected to the selected account." : "Connection declined.") : errorText(result);
     remove = result.ok || ["PROPOSAL_NOT_FOUND", "PROPOSAL_EXPIRED", "ACCOUNT_CHANGED"].includes(result.error?.code);
     if (result.ok) await refreshWalletConnectSessions();
-  } catch { walletConnectDetail.textContent = t("The app did not receive your response. Check the connection and try again."); }
-  finally { approvalQueue.finish(item.key, { remove }); }
+  } catch { if(current())walletConnectDetail.textContent = "The app did not receive your response. Check the connection and try again."; }
+  finally { if(approvalQueue.current === item && approvalQueue.busy)approvalQueue.finish(item.key, { remove }); }
 }
 document.querySelector("#reject-proposal").addEventListener("click", () => proposalAction("reject"));
 document.querySelector("#approve-proposal").addEventListener("click", () => proposalAction("approve"));
 
+let deviceCreationBusy=false,deviceCreationState={phase:'idle',effectEntryInvoked:false},deviceQueryBusy=false,deviceQuerySelection=null,deviceRegistrationUI=null,deviceFinalizationUI=null;
+function renderDeviceCreationStatus(state){
+ deviceCreationState=state??deviceCreationState;const d=deviceCreationState,latest=d.latestOutcome?.state;
+ const text=d.account&&d.account!==keyState.account?'请切回原账户查看这次设备操作。 / Select the original account to inspect this operation.':d.cleanupUnresolved?'操作尚未完全结束，原记录已保留；请勿重复创建。 / Original records retained; cleanup is unconfirmed; do not create again.':latest==='UNKNOWN'||d.phase==='original-outcome-unknown'?'操作结果待核对，原记录已保留，不会自动重试。 / Original outcome retained; verification is required before any new attempt.':latest==='REGISTERED_LOCAL_ASSOCIATION'?'设备登记记录已保存；账户签名和转账仍需单独批准。 / Device registration retained; account signatures and transfers need separate approval.':latest==='PENDING_REGISTRATION'?'设备密钥已准备；应用登记尚未完成，需要单独确认。 / Device keys prepared; app registration still requires separate approval.':d.phase==='review'&&!d.retired?'请核对确认窗口中的应用、账户和设备。 / Review the app, account and device in the confirmation.':d.phase==='cancelled-before-effect'?'已取消，本次未发起创建。 / Cancelled before creation.':d.effectEntryInvoked?'创建请求已进入，结果尚未确认，不会自动重试。 / Creation entered; outcome unconfirmed; no automatic retry.':d.phase==='failed-before-effect'?'尚未取得有效请求，请先从原应用发起设备连接。 / Original device request unavailable; start from the app.':'从原应用发起连接后，在这里核对设备请求。 / Start a connection from the original app to review its device request.';
+ document.querySelector('#app-device-status').textContent=text;
+ document.querySelector('#app-device-create').disabled=deviceCreationBusy||keyState.locked||!keyState.account||(d.effectEntryInvoked&&latest!=='REGISTERED_LOCAL_ASSOCIATION')||d.cleanupUnresolved===true;
+ document.querySelector('#app-device-cancel').hidden=!d.requestId||d.phase==='cancelled-before-effect'||latest==='REGISTERED_LOCAL_ASSOCIATION';document.querySelector('#app-device-cancel').disabled=deviceCreationBusy;
+ document.querySelector('#app-device-query').disabled=deviceQueryBusy||keyState.locked||!keyState.account;
+ if(deviceQuerySelection&&(keyState.locked||deviceQuerySelection.account!==keyState.account||deviceQuerySelection.revision!==keyState.revision))document.querySelector('#app-device-query-status').textContent='';
+ deviceRegistrationUI?.render();deviceFinalizationUI?.render();
+}
+async function refreshDeviceCreationStatus(){if(!window.ynxWallet.deviceCreateStatus)return;try{const result=await window.ynxWallet.deviceCreateStatus();if(result?.ok)renderDeviceCreationStatus(result.value);}catch{}}
+document.querySelector('#app-device-create').addEventListener('click',async()=>{
+ if(deviceCreationBusy)return;deviceCreationBusy=true;renderDeviceCreationStatus();try{const result=await window.ynxWallet.prepareDeviceCreate();if(!result?.ok)document.querySelector('#app-device-status').textContent=result?.error?.message??'设备请求不可用。 / Device request unavailable.';}catch{document.querySelector('#app-device-status').textContent='设备请求未完成，请核对原应用。 / Device request incomplete; check the original app.';}finally{deviceCreationBusy=false;void refreshDeviceCreationStatus();}
+});
+document.querySelector('#app-device-cancel').addEventListener('click',async()=>{if(deviceCreationBusy)return;deviceCreationBusy=true;try{const result=await window.ynxWallet.cancelDeviceCreate();if(result?.ok)renderDeviceCreationStatus(result.value);}finally{deviceCreationBusy=false;void refreshDeviceCreationStatus();}});
+document.querySelector('#app-device-query').addEventListener('click',async()=>{
+ if(deviceQueryBusy||keyState.locked)return;deviceQueryBusy=true;const selected={account:keyState.account,revision:keyState.revision};deviceQuerySelection=selected;renderDeviceCreationStatus();
+ const current=()=>!keyState.locked&&selected.account===keyState.account&&selected.revision===keyState.revision;
+ try{
+  const result=await window.ynxWallet.queryOriginalDevice();if(!current())return;
+  const state=result?.value?.outcome?.state;
+  document.querySelector('#app-device-query-status').textContent=!result?.ok?'无法完成设备查询，请核对原应用的连接请求。 / Device query unavailable; check the original app connection request.':result.value.cleanupUnresolved?'查询记录已保留，清理尚未确认。 / Original query retained; cleanup remains unconfirmed.':state==='ABSENT'?'未找到该应用设备的本地记录。 / No local record for this app device.':state==='PENDING_LOCAL_PUBLIC'?'找到待完成的本地设备记录；尚未取得登记授权。 / Pending local device record found; registration is not authorized.':state==='REGISTERED_LOCAL_PUBLIC'?'找到本地设备登记记录；连接与账户批准仍需独立确认。 / Local device registration record found; connection and account approval remain separate.':'原设备结果尚未确定；记录保留，不会自动重新创建或发送。 / Original device outcome is unknown; no automatic creation or submission.';
+ }catch{if(current())document.querySelector('#app-device-query-status').textContent='设备查询未完成，未发起创建或交易。 / Device query incomplete; no creation or transaction was started.';}
+ finally{deviceQueryBusy=false;renderDeviceCreationStatus();}
+});
+deviceRegistrationUI=bindDeviceRegistrationUI({root:document,api:window.ynxWallet,readContext:()=>keyState,readCreation:()=>deviceCreationState});
+void deviceRegistrationUI.refresh();
+deviceFinalizationUI=bindDeviceFinalizationUI({root:document,api:window.ynxWallet,readContext:()=>keyState});
+void deviceFinalizationUI.refresh();
+void refreshDeviceCreationStatus();
 const providerPanel = document.querySelector("#provider-request");
 window.ynxWallet.onProviderRequest(request => {
+  if(request.method==='ynx_signPQNativeTransfer'&&request.origin==='ynx-wallet:local-pq'){
+    const reject=()=>window.ynxWallet.providerAction(request.id,'reject');
+    if(!pqTransferReviewUI.offerPQTransfer(request,()=>approvalQueue.enqueue('provider',request),reject))void Promise.resolve().then(reject).catch(()=>{});
+    return;
+  }
+  if(request.method==='ynx_viewPQEthereumValue'&&!pqTransferReviewUI.acceptEthereumPreview()){
+    void window.ynxWallet.providerAction(request.id,'reject').catch(()=>{});
+    return;
+  }
   approvalQueue.enqueue("provider", request);
+  if(request.method==='ynx_createProductDevice')void refreshDeviceCreationStatus();
+  if(request.method==='ynx_registerProductDeviceV4')void deviceRegistrationUI.refresh();
 });
 window.ynxWallet.onProviderRequestExpired(event => {
+  const shown = approvalQueue.current?.type === "provider" && approvalQueue.current.review.id === event.id;
   approvalQueue.remove("provider", event.id);
-  walletConnectDetail.textContent = t("The app request expired. Request it again from the app.");
+  if(shown)walletConnectDetail.textContent = "The app request expired. Request it again from the app.";
 });
 async function providerAction(action) {
   if (approvalQueue.current?.type !== "provider") return;
   const item = approvalQueue.begin(approvalQueue.current.key);
   if (!item) { if (action === "reject") await window.ynxWallet.lock(); return; }
+  const account = activeAccount, view = accountViewRevision, security = accountSecurityIntent, revision = keyState.revision;
+  const current = () => approvalQueue.current === item && approvalQueue.busy && account === activeAccount && view === accountViewRevision && security === accountSecurityIntent && revision === keyState.revision && !keyState.locked && item.expiresAt > Date.now();
   try {
     const result = await window.ynxWallet.providerAction(item.review.id, action);
-    walletConnectDetail.textContent = result.ok ? (result.value?.responseDelivered === false ? t("Wallet locked before the response could be delivered. Check the app and any submitted transaction before trying again.") : result.value?.status === "success" ? t("Your response was delivered to the app.") : MESSAGES[result.value?.message] ? t(result.value.message) : t("Request declined.")) : errorText(result);
-  } catch { walletConnectDetail.textContent = t("The response was interrupted. Check the app before requesting another signature."); }
-  finally { approvalQueue.finish(item.key); void refreshTransactions(); }
+    if(!current())return;
+    void nativePayProductUI?.observeOriginalDecision(item.review,action,result);
+    walletConnectDetail.textContent = result.ok ? (result.value?.responseDelivered === false ? "Wallet locked before the response could be delivered. Check the app and any submitted transaction before trying again." : result.value?.status === "success" ? "Your response was delivered to the app." : result.value?.message ?? "Request declined.") : errorText(result);
+  } catch { if(current())walletConnectDetail.textContent = "The response was interrupted. Check the app before requesting another signature."; }
+  finally { if(approvalQueue.current === item && approvalQueue.busy)approvalQueue.finish(item.key); void refreshTransactions();void refreshDeviceCreationStatus();void deviceRegistrationUI.refresh(); }
 }
 document.querySelector("#reject-provider").addEventListener("click", () => providerAction("reject"));
 document.querySelector("#approve-provider").addEventListener("click", () => providerAction("approve"));
@@ -426,69 +980,302 @@ let activeAccount = null;
 let transferReview = null;
 let transferInFlight = false;
 let balanceRevision = 0;
-let lastBalance = null;
-function errorText(result) {
-  return desktopErrorText(result, t);
-}
+const errorText = result => result?.error?.outcomeUnknown ? `${result.error.message}${result.error.transactionHash ? ` Transaction hash: ${result.error.transactionHash}.` : ""}` : result?.error?.message ?? "The wallet is unavailable. Try again shortly.";
 let transactionRevision = 0;
+let transactionActionRevision = 0;
+desktopHistoryUI=createDesktopTransactionHistoryUI({document,getContext:()=>({account:activeAccount===keyState.account?activeAccount:null,revision:keyState.revision}),nativeAccountLabel,writeClipboard:writeReceivingClipboard,verifyRecipient:value=>window.ynxWallet.paymentRecipient(value)});
+const transactionHistoryUI = createTransactionHistoryUI({
+  getAccount: () => activeAccount,
+  request: cursor => window.ynxWallet.transactionHistory(cursor),
+  render: view => {desktopHistoryUI.render(view);desktopUI?.updateHistory(view,{account:activeAccount,revision:keyState.revision});},
+});
+const originalRecoveryRoot=document.querySelector('#original-transfer-recovery');
+if(originalRecoveryRoot)originalRecoveryUI=createOriginalRecoveryUI({document,root:originalRecoveryRoot,api:window.ynxWallet,getContext:()=>({account:activeAccount===keyState.account?activeAccount:null,revision:keyState.revision,view:accountViewRevision,locked:keyState.locked,authenticating:keyState.authenticating})});
+document.querySelector("#refresh-transaction-history").addEventListener("click", () => void transactionHistoryUI.refresh());
+document.querySelector("#older-transaction-history").addEventListener("click", () => void transactionHistoryUI.older());
+function clearTransactionResolution() {
+  ++transactionRevision; ++transactionActionRevision;
+  document.querySelector("#refresh-pending-transactions").disabled = true;
+  const oldList=document.querySelector("#pending-transactions");oldList.replaceChildren();
+  delete oldList.dataset.snapshotAccount;delete oldList.dataset.snapshotRevision;delete oldList.dataset.snapshotLocked;delete oldList.dataset.snapshotAuthenticating;delete oldList.dataset.snapshotTime;delete oldList.dataset.snapshotStale;delete oldList.dataset.readUnavailable;
+  document.querySelector("#transaction-resolution").hidden = true;
+  document.querySelector("#transaction-resolution-result").textContent = "";
+  document.querySelector("#transaction-journal-preservation").hidden = true;
+}
+// A UI deadline does not cancel the underlying IPC. Keep physical slots until
+// settlement so repeated refreshes and account switches cannot pile up reads.
+const pendingTransactionReads = new Set();
+// A UI deadline does not end an Electron IPC. Count the physical operation
+// across row refreshes and original query modes until it settles. Some typed
+// queries may retain an observation in the existing journal after timeout.
+const pendingPQOriginalReads = new Set();
+const pendingNativeOriginalChecks = new Set();
+const originalReadUnavailableErrors = new WeakSet();
+function originalReadUnavailable(message){const error=Error(message);originalReadUnavailableErrors.add(error);return error;}
+function readPQOriginalBounded(action) {
+  if(pendingPQOriginalReads.size>=2)return Promise.reject(originalReadUnavailable('Earlier original reads are still running'));
+  let value;try{value=action();}catch(error){return Promise.reject(error);}
+  const token={},physical=Promise.resolve(value);pendingPQOriginalReads.add(token);
+  physical.then(()=>pendingPQOriginalReads.delete(token),()=>pendingPQOriginalReads.delete(token));
+  let timer;const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(originalReadUnavailable('Original read timed out')),15000);timer?.unref?.();});
+  return Promise.race([physical,deadline]).finally(()=>clearTimeout(timer));
+}
+function checkNativeOriginalBounded(account,hash,action){
+  const key=account+':'+hash;
+  if(pendingNativeOriginalChecks.has(key))return Promise.reject(originalReadUnavailable('The original check is still running'));
+  return readPQOriginalBounded(()=>{
+    const physical=Promise.resolve(action());pendingNativeOriginalChecks.add(key);
+    physical.then(()=>pendingNativeOriginalChecks.delete(key),()=>pendingNativeOriginalChecks.delete(key));return physical;
+  });
+}
+function readPendingTransactionsBounded() {
+  if (pendingTransactionReads.size >= 2) return Promise.reject(Object.assign(Error('Earlier reads are still running'), { code: 'PENDING_READS_BUSY' }));
+  let result; try { result = window.ynxWallet.pendingTransactions(); } catch (error) { return Promise.reject(error); }
+  const token = {}, physical = Promise.resolve(result); pendingTransactionReads.add(token);
+  physical.then(() => pendingTransactionReads.delete(token), () => pendingTransactionReads.delete(token));
+  let timer; const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Pending read timed out')), 15000); timer?.unref?.(); });
+  return Promise.race([physical, deadline]).finally(() => clearTimeout(timer));
+}
 async function refreshTransactions() {
   if (!window.ynxWallet.pendingTransactions) return;
   const revision = ++transactionRevision, account = activeAccount;
   const panel = document.querySelector("#transaction-resolution"), list = document.querySelector("#pending-transactions");
+  if (!account) { clearTransactionResolution(); return; }
+  const security={revision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating};
+  const current = () => revision === transactionRevision && account === activeAccount;
+  const readCurrent=()=>current()&&security.revision===keyState.revision&&security.locked===keyState.locked&&security.authenticating===keyState.authenticating;
+  const sameSnapshot=()=>list.dataset.snapshotAccount===account&&list.dataset.snapshotRevision===String(security.revision)&&list.dataset.snapshotLocked===String(security.locked)&&list.dataset.snapshotAuthenticating===String(security.authenticating)&&Boolean(list.dataset.snapshotTime)&&list.children.length>0;
+  const retireButtons=()=>{for(const button of list.querySelectorAll('button'))button.disabled=true;};
+  const unavailable=(saturated=false)=>{list.dataset.readUnavailable='true';document.querySelector('#transaction-journal-preservation').hidden=false;panel.hidden=false;if(sameSnapshot()){retireButtons();list.dataset.snapshotStale='true';copyUI(document.querySelector('#transaction-resolution-result'),saturated?'Earlier reads are still running. Last read {time}; previous results are shown without actions. Try refresh after a read finishes. / 之前的读取仍在进行，上次读取 {time}；旧记录的操作已停用，请等读取结束后刷新。':'Transaction records unavailable. Last read {time}; previous results are shown without actions. / 无法读取交易记录，上次读取 {time}；以下为旧快照，操作已停用。',{time:new Date(Number(list.dataset.snapshotTime)).toLocaleTimeString()});}else{list.replaceChildren();copyUI(document.querySelector('#transaction-resolution-result'),saturated?'Earlier reads are still running. Try refresh after a read finishes; original transaction records remain unresolved. / 之前的读取仍在进行，请等读取结束后刷新；原交易记录仍待核对。':'The local transaction journal is unavailable. New transfers remain blocked.');}};
+  const refresh = document.querySelector("#refresh-pending-transactions");
+  refresh.disabled = true;if(sameSnapshot())retireButtons();
   try {
-    const result = await window.ynxWallet.pendingTransactions();
-    if (revision !== transactionRevision || account !== activeAccount) return;
-    list.replaceChildren(); panel.hidden = result.ok && result.value.length === 0 && !document.querySelector("#transaction-resolution-result").textContent;
-    if (!result.ok) { document.querySelector("#transaction-resolution-result").textContent = errorText(result); return; }
-    for (const record of result.value) {
+    let result;try{result=await readPendingTransactionsBounded();}catch(error){if(readCurrent())unavailable(error?.code==='PENDING_READS_BUSY');return;}
+    if (!readCurrent()) return;
+    const records=projectPendingTransactions(result,account);
+    if (!readCurrent()) return;
+    if(records===null){unavailable();return;}
+    const stale=list.dataset.snapshotStale==='true';list.replaceChildren();
+    if(stale||list.dataset.readUnavailable==='true'){document.querySelector('#transaction-resolution-result').textContent='';document.querySelector('#transaction-journal-preservation').hidden=true;delete list.dataset.snapshotStale;delete list.dataset.readUnavailable;}
+    panel.hidden = records.length === 0 && !document.querySelector("#transaction-resolution-result").textContent;
+    for (const record of records) {
       const row = document.createElement("div"), description = document.createElement("p");
-      description.textContent = t("{amount} YNXT to {address} · {hash}", { amount: i18n.formatDecimalString(record.amount), address: record.to, hash: record.hash }); row.append(description);
+      if(record.signingUnknown){
+        description.textContent="签名结果未知；保留原操作，不重新签名或发送。 / Signing outcome unknown. Preserve the original; no replacement signature or send.";
+        row.append(description);
+        if(record.unverifiedResultInMemory){const notice=document.createElement('p');notice.textContent='未验证的原返回数据仅保存在当前进程内，请保持钱包打开；这不代表签名成功或已保存。 / Unverified original output is held only in this process. Keep Wallet open; this does not establish a successful or saved signature.';row.append(notice);}
+        if(record.signingOperation){const facts=document.createElement('p');facts.textContent=`原审批操作 / Original review operation: ${record.signingOperation.operationId}\n类型 / Type: ${record.signingOperation.kind}\n此标识仅用于关联，不证明签名结果。 / This reference identifies the review only; it does not prove the signing outcome.`;facts.style.whiteSpace='pre-wrap';row.append(facts);}
+        if(record.signingIntent){
+          const intent=record.signingIntent;
+          const facts=document.createElement('p');
+          facts.textContent=`原操作 / Original operation: ${intent.operationId}\n收款地址 / Recipient: ${intent.recipient}\n金额（原子单位） / Amount (atoms): ${intent.amountAtoms}\n最高费用（原子单位） / Maximum fee (atoms): ${intent.feeAtoms}\nNonce: ${intent.nonce}\nNetwork: ${intent.networkId} · ${intent.nativeChainId}`;
+          facts.style.whiteSpace='pre-wrap';row.append(facts);
+        }
+        if(record.typedSigningIntent){
+          const intent=record.typedSigningIntent,facts=document.createElement('p');
+          facts.textContent=`原操作 / Original operation: ${intent.operationId}\n账户 / Account: ${intent.account}\n网络 / Network: ${intent.networkId} · ${intent.nativeChainId}\nNonce: ${intent.nonce}\n原意图摘要 / Intent digest: ${intent.intentDigest}`;
+          facts.style.whiteSpace='pre-wrap';row.append(facts);
+        }
+        list.append(row);continue;
+      }
+      if(record.kind==='pq-ethereum-value'){
+        description.textContent='PQ Ethereum Value 原件 / PQ Ethereum Value original · '+record.hash;row.append(description);
+        const notice=document.createElement('p');notice.textContent=record.status==='pq-save-unconfirmed'?'原签名结果已保留，保存尚未确认。保留原操作；不重签、不发送。 / Original signed result retained; storage unconfirmed. Preserve the original; no re-sign or send.':'原签名已保存在本地；节点结果尚未核对。原件保留，不重签或发送。 / Original signature saved locally; node outcome has not been checked. Original retained, no re-sign or send.';
+        row.append(notice);
+        if(record.ethereumIntent){const intent=record.ethereumIntent,facts=document.createElement('p');facts.textContent=`原操作 / Original operation: ${record.operationId}\n收款地址 / Recipient: ${intent.recipient}\n金额（账本原始整数） / Value (ledger integer): ${intent.value}\n最高费用（账本原始整数） / Maximum fee (ledger integer): ${intent.maximumFee}\nNonce: ${intent.nonce}\nNetwork: ${intent.networkId}`;facts.style.whiteSpace='pre-wrap';row.append(facts);}
+        if(record.status==='pq-signed-unsubmitted'){
+          const local=document.createElement('button');local.type='button';local.textContent='只读核对本地原件 / Check local original (read only)';local.disabled=keyState.locked||keyState.authenticating||typeof window.ynxWallet.pqTransactionStatus!=='function';let localBusy=false;
+          local.addEventListener('click',async()=>{
+            if(localBusy||!readCurrent()||keyState.locked||keyState.authenticating||typeof window.ynxWallet.pqTransactionStatus!=='function')return;
+            localBusy=true;local.disabled=true;const action=++transactionActionRevision,keyRevision=keyState.revision;
+            const live=()=>readCurrent()&&action===transactionActionRevision&&keyRevision===keyState.revision&&!keyState.locked&&!keyState.authenticating;
+            try{const response=await readPQOriginalBounded(()=>window.ynxWallet.pqTransactionStatus(record.hash));if(!live())return;const observed=projectPQOriginalObservation(response,{account,hash:record.hash,kind:record.kind});if(!live())return;
+              document.querySelector('#transaction-resolution-result').textContent=observed?.outcome==='original-retained-locally'?'已在本地找到同一原件；此项仅核对保留记录，未验签、未查询链上，不代表提交或确认。 / Same original retained locally. Custody check only; no signature verification, chain query, submission or confirmation claim.':'本地原件尚未核实；保留记录，不重签或重发。 / Local original unverified; retained without re-sign or resend.';
+            }catch{if(live())document.querySelector('#transaction-resolution-result').textContent='无法核对本地原件；记录保留，不重签或重发。 / Local original could not be checked; retained without re-sign or resend.';}
+            finally{localBusy=false;if(readCurrent()&&!keyState.locked&&!keyState.authenticating)local.disabled=false;}
+          });row.append(local);
+          const query=document.createElement('button');query.type='button';query.textContent='核对节点观察 / Check node observation';query.disabled=keyState.locked||keyState.authenticating||typeof window.ynxWallet.queryPQSubmission!=='function';let busy=false;
+          query.addEventListener('click',async()=>{
+            if(busy||!readCurrent()||keyState.locked||keyState.authenticating||typeof window.ynxWallet.queryPQSubmission!=='function')return;
+            busy=true;query.disabled=true;const action=++transactionActionRevision,keyRevision=keyState.revision;
+            const live=()=>readCurrent()&&action===transactionActionRevision&&keyRevision===keyState.revision&&!keyState.locked&&!keyState.authenticating;
+            try{const response=await readPQOriginalBounded(()=>window.ynxWallet.queryPQSubmission(record.hash));if(!live())return;const observed=projectPQEthereumNodeObservation(response,{account,hash:record.hash,operationId:record.operationId});if(!live())return;
+              document.querySelector('#transaction-resolution-result').textContent=observed?.observation==='unknown'?'节点暂不能确认原交易结果；这不证明未发送。原件保留，不重签或重发。 / Node outcome unknown; not proof that it was never sent. Original retained, no re-sign or resend.':observed?.observation==='committed-on-configured-rpc'?'配置的节点报告原交易已执行；尚未验证独立最终性。原件保留，不重签或重发。 / Configured node reports the original executed; independent finality is not verified. Original retained, no re-sign or resend.':'节点查询不可用；原件保留，不重签或重发。 / Node query unavailable; original retained, no re-sign or resend.';
+            }catch{if(live())document.querySelector('#transaction-resolution-result').textContent='无法核对节点观察；原件保留，不重签或重发。 / Node observation could not be checked; original retained, no re-sign or resend.';}
+            finally{busy=false;if(readCurrent()&&!keyState.locked&&!keyState.authenticating)query.disabled=false;}
+          });row.append(query);
+        }
+        appendPQOriginalRecoveryActions({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;},onRefresh:()=>{void refreshTransactions();}});list.append(row);continue;
+      }
+      if(['pq-transfer','pq-migration','pq-revocation','pq-typed-action','pq-account-initial'].includes(record.kind)){
+        const kind=record.kind==='pq-account-initial'?'PQ 新账户登记原件（未准入） / PQ initial registration original (not admitted)':record.kind==='pq-transfer'?'PQ 转账 / PQ transfer':record.kind==='pq-migration'?'PQ 账户迁移 / PQ account migration':record.kind==='pq-typed-action'?'PQ 原操作记录 / PQ original action':'PQ 终止授权 / Terminal PQ revocation';
+        description.textContent=kind+' · '+record.hash;row.append(description);
+        const notice=document.createElement('p');notice.textContent=({'pq-finalized-succeeded':'共识最终确认：交易执行成功；原交易与证据已归档，不授予 Native/Root 权限。 / Consensus-finalized: execution succeeded. Original and evidence archived; no Native/Root grant.','pq-finalized-rejected':'共识最终确认：链上执行拒绝；原交易与证据已归档，不是证明校验失败，也不授予重试。 / Consensus-finalized: rejected on-chain. Original and evidence archived; not a proof-verifier error or retry permission.','pq-finality-save-unknown':'已核验的终态尚未确认保存；保留原交易和同一结果，仅可接续本地保存，不重跑证明、重签或重发。 / Verified terminal result storage unconfirmed. Preserve the same result; local save only, no proof rerun, re-sign or resend.','pq-save-unconfirmed':'签名结果已保留，持久化保存尚未确认。请保持钱包运行；不会重新签名或发送。 / Signed result retained; durable saving is unconfirmed. Keep Wallet running; no replacement signature or send.','pq-signed-unsubmitted':'签名结果已本地保存，尚未提交。不代表链上确认、迁移或撤销成功，不允许直接重试。 / Signed result saved locally, not submitted. Not chain confirmation, migration or revocation success; no direct retry.','pq-submission-unknown':'已进入原提交流程，结果未知。保留同一原件，不视为未提交，不自动重新签名或重发。 / Original submission entered; outcome unknown. Original retained, not reset to unsubmitted; no re-sign or automatic send.','pq-inclusion-observed':'已观察到同一原件入块；不代表独立共识最终性。原件与历史保留，不重发。 / Inclusion of the same original observed, not independent consensus finality. Original and history retained; no resend.','pq-rejection-observed':'观察到原提交被拒绝；原件仍保留，不自动重签或重发。 / Original submission rejection observed; original retained without automatic re-sign or resend.'})[record.status];
+        row.append(notice);
+        appendPQOriginalRecoveryActions({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;},onRefresh:()=>{void refreshTransactions();}});
+        appendPQProgressActions({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;},onRefresh:()=>{void refreshTransactions();},runOriginalRead:action=>readPQOriginalBounded(action)});
+        if(typeof appendPQAccountInitialReviewAction!=='undefined')appendPQAccountInitialReviewAction({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;}});
+        if(record.kind!=='pq-typed-action'&&typeof appendPQBroadcastActions!=='undefined')appendPQBroadcastActions({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;},onRefresh:()=>{void refreshTransactions();},runOriginalQuery:readPQOriginalBounded});
+        if(record.kind==='pq-revocation'&&record.status==='pq-signed-unsubmitted'){
+          const unavailable=document.createElement('p');unavailable.textContent='当前可信节点的撤销原件查询格式尚未接通。保留本地原件；不表示已撤销，不重新签名或发送。 / Trusted revocation lookup is not yet supplied. Local original retained; no claim of revocation, no re-sign or send.';row.append(unavailable);
+        }
+        if(record.status==='pq-signed-unsubmitted'&&record.kind!=='pq-revocation'&&!(record.kind==='pq-typed-action'&&record.resultCaptureUnconfirmed===true)){
+          if(record.kind==='pq-typed-action'){const note=document.createElement('p');note.textContent='原状态观察可能保存到本地；不会重新签名或发送。 / An original status observation may be saved locally; no re-sign or send.';row.append(note);}
+          const check=document.createElement('button');check.type='button';check.textContent='只读核对原件 / Check original (read only)';check.disabled=keyState.locked||keyState.authenticating;let busy=false;
+          check.addEventListener('click',async()=>{
+            if(busy||!readCurrent()||keyState.locked||keyState.authenticating)return;busy=true;check.disabled=true;
+            const action=++transactionActionRevision,keyRevision=keyState.revision,live=()=>readCurrent()&&action===transactionActionRevision&&keyRevision===keyState.revision&&!keyState.locked&&!keyState.authenticating;
+            try{const response=await readPQOriginalBounded(()=>window.ynxWallet.pqTransactionStatus(record.hash));if(!live())return;const observed=projectPQOriginalObservation(response,{account,hash:record.hash,kind:record.kind});
+              if(!live())return;document.querySelector('#transaction-resolution-result').textContent=observed?({'original-retained-locally':'已在本地找到同一原件；此项仅核对保留记录，未验签、未查询链上，不代表提交或确认。 / Same original retained locally. Custody check only; no signature verification, chain query, submission or confirmation claim.','typed-commit-observed':'节点报告原交易已执行；独立最终性尚未核验，原件保留。 / Node reports execution; independent finality unverified, original retained.','typed-rejection-observed':'节点报告原交易执行失败；独立证明尚未核验，原件保留，不重签或重发。 / Node reports rejection; independent proof unverified, original retained without re-sign or send.','typed-outcome-unknown':'节点尚不能确认原交易结果；保留 UNKNOWN，不重签或重发。 / Node cannot confirm the original outcome; UNKNOWN retained, no re-sign or send.','original-verified-locally':'本地原操作、双签名及原始快照已核对；未查询链上状态，不代表已提交或最终确认。 / Original action, both signatures and original snapshots verified locally. No chain query, submission or finality claim.','pending-local-durable':'原件已存在于节点本地快照，尚未入块。原件保留，不重试。 / Pending in the local snapshot; original retained, no retry.','local-inclusion-durable':'原件已在节点本地快照中入块，不代表共识最终性；原件保留。 / Local durable inclusion, not consensus finality; original retained.','not-found-observed':'该节点当前未找到原件，不证明未发生；保留 UNKNOWN，不重签或重发。 / Not found at this producer; UNKNOWN retained, no replacement signature or send.','outcome-unknown':'原件结果仍未知；保留原件，不重签或重发。 / Outcome unknown; original retained, no replacement signature or send.'}[observed.outcome]):'可信原件查询未供给或被拒绝；记录保留，不自动重试。 / Trusted lookup unavailable or refused; original retained, no automatic retry.';
+            }catch{if(live())document.querySelector('#transaction-resolution-result').textContent='无法核实原件结果；记录保留，不重签或重发。 / Original outcome unverified; retained without re-signing or sending.';}
+            finally{busy=false;if(readCurrent()&&!keyState.locked&&!keyState.authenticating)check.disabled=false;}
+          });row.append(check);
+        }
+        if(typeof appendPQFinalityActions!=='undefined')appendPQFinalityActions({row,record,api:window.ynxWallet,getKeyState:()=>keyState,isCurrent:current,onResult:text=>{document.querySelector('#transaction-resolution-result').textContent=text;}});
+        list.append(row);continue;
+      }
+      copyUI(description,"{amount} YNXT to {to} · {hash}",{amount:record.amount,to:record.to,hash:record.hash}); row.append(description);
+      if(record.localRetention){
+        const warning=document.createElement("p");warning.textContent="Original signed transaction retained only in this running Wallet. Durable saving is unresolved; keep Wallet running. Do not resend or sign a replacement.";row.append(warning);
+        for(const cause of [record.localRetention.originalCause,record.localRetention.storageCause])if(cause){const detail=document.createElement("p");detail.textContent=cause.message;row.append(detail)}
+        const save=document.createElement("button");save.type="button";save.textContent="Save original locally / 本地保存原签名";save.disabled=keyState.locked;let saveBusy=false;
+        save.addEventListener("click",async()=>{
+          if(saveBusy||!current()||keyState.locked)return;
+          saveBusy=true;save.disabled=true;
+          const action=++transactionActionRevision,keyRevision=keyState.revision;
+          const live=()=>current()&&action===transactionActionRevision&&keyRevision===keyState.revision&&!keyState.locked;
+          try{
+            const response=await window.ynxWallet.saveTransactionOriginal(record.hash);if(!live())return;
+            const value=response?.value;
+            document.querySelector("#transaction-resolution-result").textContent=response?.ok===true&&value?.account===account&&value?.hash===record.hash&&value.savedLocally===true&&value.submitted===false&&value.confirmed===false?"Saved locally. This action did not send a transaction. / 已本地保存，此操作未发送交易。":errorText(response);
+          }catch{if(live())document.querySelector("#transaction-resolution-result").textContent="Saving could not be verified. Keep Wallet running and preserve the original. / 无法确认保存成功，请保持钱包运行。"}
+          finally{saveBusy=false;if(current())save.disabled=keyState.locked;if(live())void refreshTransactions()}
+        });row.append(save);
+        list.append(row);continue;
+      }
       for (const retry of [false, ...(record.canRetryExact ? [true] : [])]) {
         const button = document.createElement("button"); button.type = "button";
-        button.textContent = retry ? t("Retry identical signed transaction") : t("Check receipt");
+        copyUI(button,retry ? "Retry identical signed transaction" : "Check receipt");
         button.disabled = retry && keyState.locked;
         if (retry) button.dataset.retryTransaction = "true";
+        let actionBusy = false;
         button.addEventListener("click", async () => {
+          if (actionBusy || !current() || retry && keyState.locked) return;
+          actionBusy = true;
+          const action = ++transactionActionRevision, keyRevision = keyState.revision;
+          const actionCurrent = () => current() && action === transactionActionRevision && keyRevision === keyState.revision;
           button.disabled = true;
           try {
-            const response = await (retry ? window.ynxWallet.retryTransaction(record.hash) : window.ynxWallet.transactionStatus(record.hash));
-            if (account !== activeAccount) return;
-            document.querySelector("#transaction-resolution-result").textContent = !response.ok ? errorText(response) : response.value.confirmed ? t(response.value.successful ? "Transaction mined successfully in the node's completed local snapshot. Actual fee: {fee} YNXT. Consensus finality is not established by this proof." : "Transaction failed in the node's completed local snapshot. Actual fee: {fee} YNXT. Consensus finality is not established by this proof.", { fee: i18n.formatDecimalString(response.value.actualFee) }) : response.value.durabilityStatus === "pending_durable" ? t("The node saved this transaction, but it has not been mined. This account remains blocked from creating a new transfer.") : t("A complete durable mined receipt is still unavailable. This account remains blocked from creating a new transfer.");
-            if (response.ok && response.value.confirmed) void refreshAssets();
-          } catch { if (account === activeAccount) document.querySelector("#transaction-resolution-result").textContent = t("The transaction outcome could not be checked. Keep its hash and try checking again."); }
-          finally { void refreshTransactions(); }
+            const response = await (retry ? window.ynxWallet.retryTransaction(record.hash) : checkNativeOriginalBounded(account,record.hash,()=>window.ynxWallet.transactionStatus(record.hash)));
+            if (!actionCurrent()) return;
+            const outcome=projectTransactionResolution(response,{account,hash:record.hash,retry});
+            if (!actionCurrent()) return;
+            const resultNode=document.querySelector("#transaction-resolution-result");
+            if(outcome===null) resultNode.textContent=errorText(response);
+            else if(outcome.confirmed) copyUI(resultNode,outcome.successful ? "Transaction mined successfully in the node's completed local snapshot. Actual fee: {fee} YNXT. Consensus finality is not established by this proof." : "Transaction failed in the node's completed local snapshot. Actual fee: {fee} YNXT. Consensus finality is not established by this proof.",{fee:outcome.actualFee});
+            else if(outcome.status==='local-rejection-saved') resultNode.textContent='The original node rejection is saved locally. No transaction was resent; this is not consensus finality. / 原节点拒绝记录已本地保存；未重发交易，也不代表共识最终性。';
+            else copyUI(resultNode,outcome.durabilityStatus === "pending_durable" ? "The node saved this transaction, but it has not been mined. This account remains blocked from creating a new transfer." : "A complete durable mined receipt is still unavailable. This account remains blocked from creating a new transfer.");
+            if (outcome?.confirmed) void refreshAssets();
+          } catch(error) { if (actionCurrent()) {if(!retry&&originalReadUnavailableErrors.has(error))document.querySelector("#transaction-resolution-result").textContent='The original check may still be running and may save a local observation. Keep this original; wait for it to finish before checking again. / 原记录核对可能仍在运行并可能保存本地观察；请保留原件，等待完成后再核对。';else copyUI(document.querySelector("#transaction-resolution-result"),"The transaction outcome could not be checked. Keep its hash and try checking again.");} }
+          finally {
+            actionBusy = false;
+            if (current()) button.disabled = retry && keyState.locked;
+            if (actionCurrent()) { void refreshTransactions(); void transactionHistoryUI.refresh(); }
+          }
         });
         row.append(button);
       }
-      if (!record.canRetryExact) { const note = document.createElement("p"); note.textContent = t("This older journal has no original signed bytes. Check the saved hash; do not recreate the transaction."); row.append(note); }
+      const checkNote=document.createElement('p');checkNote.textContent='Checking may save the same original observation locally; it does not resend the transaction. / 核对可能保存同一原观察记录，不会重发交易。';row.append(checkNote);
+      if (!record.canRetryExact) { const note = document.createElement("p"); copyUI(note,"Retry is unavailable for this record. Check the saved hash; do not recreate or resend the transaction. / 此记录不允许直接重试。请核查已保存的交易哈希，不要重新签名或发送。"); row.append(note); }
       list.append(row);
     }
-  } catch { if (revision === transactionRevision) { panel.hidden = false; document.querySelector("#transaction-resolution-result").textContent = t("The local transaction journal is unavailable. New transfers remain blocked."); } }
+    list.dataset.snapshotAccount=account;list.dataset.snapshotRevision=String(security.revision);list.dataset.snapshotLocked=String(security.locked);list.dataset.snapshotAuthenticating=String(security.authenticating);list.dataset.snapshotTime=String(Date.now());
+  } catch { if (readCurrent()) { list.replaceChildren();delete list.dataset.snapshotAccount;delete list.dataset.snapshotTime;delete list.dataset.snapshotStale;list.dataset.readUnavailable='true';document.querySelector('#transaction-journal-preservation').hidden=false;panel.hidden = false; copyUI(document.querySelector("#transaction-resolution-result"),"The local transaction journal is unavailable. New transfers remain blocked."); } }
+  finally { if (readCurrent()) refresh.disabled = false; }
 }
-async function refreshAssets() {
-  const revision = ++balanceRevision;
+document.querySelector("#refresh-pending-transactions").addEventListener("click", () => {
+  if (!activeAccount || document.querySelector("#refresh-pending-transactions").disabled) return;
+  document.querySelector("#transaction-resolution-result").textContent = "";
+  return refreshTransactions();
+});
+function clearAssetBalance() {
+  ++balanceRevision;
+  lastBalanceCheckedAt = null;
   document.querySelector("#balance-value").textContent = "—";
   document.querySelector("#asset-balance").textContent = "—";
-  document.querySelector("#balance-status").textContent = t("Checking YNX Testnet…");
-  try {
-    const result = await window.ynxWallet.balance();
-    if (revision !== balanceRevision) return;
-    if (!result.ok) { document.querySelector("#balance-status").textContent = errorText(result); return; }
-    if (result.value.account !== activeAccount) return;
-    lastBalance = result.value;
-    document.querySelector("#balance-value").textContent = i18n.formatDecimalString(result.value.formatted);
-    document.querySelector("#asset-balance").textContent = `${i18n.formatDecimalString(result.value.formatted)} YNXT`;
-    document.querySelector("#balance-status").textContent = result.value.transferEnabled === false ? t("Legacy whole-YNXT balance verified. Ethereum transfers are not enabled on this network.") : t("YNX Testnet · Updated {time}", { time: i18n.formatTime(result.value.checkedAt) });
-  } catch { if (revision === balanceRevision) document.querySelector("#balance-status").textContent = t("Balance unavailable. Try refreshing."); }
+  document.querySelector("#balance-status").textContent = "";
 }
+function retainAssetBalanceForRefresh(){
+  if(!lastBalanceCheckedAt){clearAssetBalance();return;}
+  ++balanceRevision;
+  copyUI(document.querySelector("#balance-status"),"Update pending · Last updated {time}",{time:new Date(lastBalanceCheckedAt).toLocaleTimeString()});
+}
+let balanceFlight = null, lastBalanceCheckedAt = null;
+const balanceFlights = new Map(), balanceUnderlying = new Set();
+const BALANCE_WAIT_MS = 75000, BALANCE_MAX_UNDERLYING = 2;
+async function refreshAssets() {
+  const revision = balanceRevision, account = activeAccount;
+  if (!account) { balanceFlight = null; return; }
+  // Keep one outstanding read per account, even if the view switches away
+  // and back; another account never waits for this account’s request.
+  const existing = balanceFlights.get(account);
+  if (existing) {
+    existing.queued = true;
+    if(existing.timedOut){copyUI(document.querySelector("#balance-status"),lastBalanceCheckedAt?"Balance checks are still waiting for earlier requests. Showing the last observed balance from {time}.":"Balance checks are still waiting for earlier requests to finish. Try refreshing after they complete.",lastBalanceCheckedAt?{time:new Date(lastBalanceCheckedAt).toLocaleString()}:{});return existing.promise;}
+    balanceFlight = existing; return existing.promise;
+  }
+  const current = () => revision === balanceRevision && account === activeAccount;
+  if (balanceUnderlying.size >= BALANCE_MAX_UNDERLYING) {
+    balanceFlight = null;
+    copyUI(document.querySelector("#balance-status"),lastBalanceCheckedAt?"Balance checks are still waiting for earlier requests. Showing the last observed balance from {time}.":"Balance checks are still waiting for earlier requests to finish. Try refreshing after they complete.",lastBalanceCheckedAt?{time:new Date(lastBalanceCheckedAt).toLocaleString()}:{});
+    return;
+  }
+  if (!lastBalanceCheckedAt) copyUI(document.querySelector("#balance-status"),"Checking YNX Testnet…");
+  // Normalize a synchronous bridge throw into a rejected promise before
+  // assigning the flight. Otherwise finally can clear the slot before the
+  // assignment, leaving an already-completed flight stuck forever.
+  let request;
+  try { request = window.ynxWallet.balance(); } catch (error) { request = Promise.reject(error); }
+  const flight = {account, queued:false, timedOut:false, physicalSettled:false, promise:null};
+  balanceFlight = flight; balanceFlights.set(account,flight); balanceUnderlying.add(flight);
+  const underlying = Promise.resolve(request);
+  // A renderer deadline does not cancel IPC. Only actual settlement releases
+  // this slot; timed-out reads therefore cannot accumulate without bound.
+  const settlePhysical=()=>{flight.physicalSettled=true;balanceUnderlying.delete(flight);if(balanceFlights.get(account)===flight)balanceFlights.delete(account);if(flight.timedOut&&flight.queued&&activeAccount===account){flight.queued=false;void refreshAssets();}};
+  underlying.then(settlePhysical,settlePhysical);
+  let timer;
+  const deadline = new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(new Error("Balance check timed out"),{code:"BALANCE_VIEW_TIMEOUT"})),BALANCE_WAIT_MS);timer?.unref?.();});
+  flight.promise = (async () => { try {
+    const result = await Promise.race([underlying,deadline]);
+    if (!current()) return;
+    if (!result.ok) throw new Error("Balance unavailable");
+    const value=result.value;
+    if(value?.account!==account||typeof value.formatted!=="string"||value.formatted.length>80||!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,18})?$/.test(value.formatted)||typeof value.transferEnabled!=="boolean"||!["wei","whole-YNXT"].includes(value.unit)||value.unit==="whole-YNXT"&&(value.transferEnabled||value.formatted.includes("."))||typeof value.checkedAt!=="string"||!Number.isFinite(Date.parse(value.checkedAt))||![new Date(value.checkedAt).toISOString(),new Date(value.checkedAt).toISOString().replace(/\.000Z$/,"Z")].includes(value.checkedAt))throw new Error("Invalid balance projection");
+    document.querySelector("#balance-value").textContent = value.formatted;
+    document.querySelector("#asset-balance").textContent = `${value.formatted} YNXT`;
+    lastBalanceCheckedAt = value.checkedAt;
+    copyUI(document.querySelector("#balance-status"),value.transferEnabled===false?(value.unit==="whole-YNXT"?"Legacy whole-YNXT balance verified. Ethereum transfers are not enabled on this network.":"YNX Testnet · Updated {time}. Ethereum transfers are currently unavailable."):"YNX Testnet · Updated {time}",{time:new Date(value.checkedAt).toLocaleTimeString()});
+  } catch (error) { if(error?.code === "BALANCE_VIEW_TIMEOUT")flight.timedOut=true;if (current()) {
+    if(error?.code === "BALANCE_VIEW_TIMEOUT") copyUI(document.querySelector("#balance-status"),lastBalanceCheckedAt?"Balance check timed out. Showing the last observed balance from {time}; the earlier request may still be running.":"Balance check timed out. The earlier request may still be running.",lastBalanceCheckedAt?{time:new Date(lastBalanceCheckedAt).toLocaleString()}:{});
+    else if (lastBalanceCheckedAt) copyUI(document.querySelector("#balance-status"),"Update pending · Last updated {time}",{time:new Date(lastBalanceCheckedAt).toLocaleTimeString()});
+    else copyUI(document.querySelector("#balance-status"),"Balance unavailable. Try refreshing.");
+  }} finally {
+    clearTimeout(timer);
+    if (flight.physicalSettled && balanceFlights.get(account) === flight) balanceFlights.delete(account);
+    if (balanceFlight === flight) {
+      balanceFlight = null;
+      if (flight.queued && (!flight.timedOut || flight.physicalSettled) && activeAccount === account) {flight.queued=false;void refreshAssets();}
+    }
+  }})();
+  return flight.promise;
+}
+setInterval(() => { if (!balanceFlight && activeAccount) void refreshAssets(); }, 3000);
 document.querySelector("#refresh-balance").addEventListener("click", refreshAssets);
-document.querySelector("#copy-address").addEventListener("click", async () => {
-  const address = accountState?.ynxAccount, selected = activeAccount;
-  if (!address || !selected) return;
-  try { await navigator.clipboard.writeText(address); if (selected === activeAccount) document.querySelector("#receive-status").textContent = t("YNX address copied."); }
-  catch { document.querySelector("#receive-address").select(); document.querySelector("#receive-status").textContent = t("Select and copy the address above."); }
-});
+document.querySelector("#copy-receiving-link").addEventListener("click",()=>void receiveShareUI.copyLink());
+document.querySelector("#copy-address").addEventListener("click",()=>void receiveShareUI.copyAddress());
 document.querySelector("#import-kind").addEventListener("change", event => {
+  // The modal editor owns format changes and clears every secret field.
+  if(typeof mnemonicImportUI!=="undefined")return;
   const encrypted = event.target.value === "encrypted-json";
   document.querySelector("#import-value").hidden = encrypted;
   document.querySelector('label[for="import-value"]').hidden = encrypted;
@@ -500,114 +1287,165 @@ document.querySelector("#import-kind").addEventListener("change", event => {
 });
 document.querySelector("#import-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const revision = keyState.revision;
-  const button = event.target.querySelector("button"); button.disabled = true;
+  const editor=typeof mnemonicImportUI!=="undefined"?mnemonicImportUI:null;
+  const editorToken=editor?.beginSubmission();if(editor&&!editorToken)return;
+  const button = event.target.querySelector('button[type="submit"]'); button.disabled = true;
+  const operation=beginAccountOperation(button,"import");
   const output = document.querySelector("#import-result");
   const kind = document.querySelector("#import-kind").value;
-  let value = document.querySelector("#import-value").value;
+  operation.format=kind;
+  let value = editor?editor.value():document.querySelector("#import-value").value;
   let password = document.querySelector("#import-password").value;
+  const selectedFile=document.querySelector("#import-file").files?.[0];
   document.querySelector("#import-value").value = "";
   document.querySelector("#import-password").value = "";
-  output.textContent = t("Importing and protecting the account…");
+  editor?.clearSecrets();
+  copyUI(output,"Importing and protecting the account…");
+  if(editor)copyUI(document.querySelector('#import-editor-result'),"Importing and protecting the account…");
   try {
     if (kind === "encrypted-json") {
-      const file = document.querySelector("#import-file").files?.[0];
-      if (!file || file.size > 100_000) throw new Error(t("Choose an encrypted JSON backup smaller than 100 KB."));
+      const file = selectedFile;
+      if (!file || file.size > 100_000) throw new Error("Choose an encrypted JSON backup smaller than 100 KB.");
       value = await file.text();
     }
-    if (keyState.locked || keyState.revision !== revision) return;
+    if (keyState.locked || !accountOperationCurrent(operation) || editor&&!editor.accepts(editorToken)) return;
     const result = await window.ynxWallet.importAccount({ kind, value, password });
-    output.textContent = result.ok ? t("Account imported. Save a backup and keep it safe.") : errorText(result);
+    if(editor&&!editor.accepts(editorToken))return;
+    if(!accountOperationCurrent(operation)){
+      // The normal main-process commit publishes its account event before the
+      // IPC receipt. Acknowledge that exact current commit without rendering its
+      // older status a second time; intervening views/unlocks own their notice.
+      if(currentImportCommit(operation,result))copyUI(output,"Account imported. Save a backup and keep it safe.");
+      else if(importFeedbackCurrent(operation,result)){
+        if(!renderPermissionError(output,result.error))output.textContent=errorText(result);
+      }
+      return;
+    }
+    if(result.ok)copyUI(output,"Account imported. Save a backup and keep it safe.");else if(!renderPermissionError(output,result.error))output.textContent=errorText(result);
+    if(editor&&!result.ok)document.querySelector('#import-editor-result').textContent=output.textContent;
     if (result.ok) renderAccount(result);
-  } catch { output.textContent = t("Unable to import the account."); }
-  finally { value = null; password = null; if (keyState.revision === revision) document.querySelector("#import-file").value = ""; button.disabled = keyState.locked; }
+  } catch (error) { if(accountOperationCurrent(operation)&&(!editor||editor.accepts(editorToken))){copyUI(output,"Unable to import the account. Check the backup and try again.");if(editor)copyUI(document.querySelector('#import-editor-result'),"Unable to import the account. Check the backup and try again.");} }
+  finally { value = null; password = null; if(accountOperationCurrent(operation))document.querySelector("#import-file").value = "";finishAccountOperation(operation);editor?.finish(editorToken); }
 });
 document.querySelector("#backup-form").addEventListener("submit", async event => {
   event.preventDefault();
   const passwordField = document.querySelector("#backup-password"), confirmField = document.querySelector("#backup-confirm");
   const output = document.querySelector("#backup-result"), button = document.querySelector("#save-backup");
-  if (passwordField.value !== confirmField.value) { output.textContent = t("The backup passwords do not match."); return; }
+  const operation=beginAccountOperation(button,"backup"),current=()=>accountOperationCurrent(operation)&&!keyState.locked;
+  if (passwordField.value !== confirmField.value) { copyUI(output,"The backup passwords do not match."); finishAccountOperation(operation);return; }
   let password = passwordField.value; passwordField.value = ""; confirmField.value = ""; button.disabled = true;
-  output.textContent = t("Encrypting your backup…");
-  try { const result = await window.ynxWallet.saveBackup(password); output.textContent = result.ok ? (result.value.saved ? t("Encrypted backup saved. Keep its password separately.") : t("Backup was not saved.")) : errorText(result); }
-  catch { output.textContent = t("Unable to save the backup."); }
-  finally { password = null; button.disabled = keyState.locked; }
+  copyUI(output,"Encrypting your backup…");
+  try { const result = await window.ynxWallet.saveBackup(password); if(!current())return;if(result.ok)copyUI(output,result.value.saved ? "Encrypted backup saved. Keep its password separately." : "Backup was not saved.");else output.textContent=errorText(result); }
+  catch { if(current())copyUI(output,"Unable to save the backup."); }
+  finally { password = null; finishAccountOperation(operation); }
 });
 document.querySelector("#transfer-form").addEventListener("submit", async event => {
   event.preventDefault();
   if (keyState.locked || keyState.authenticating) return;
   invalidatePaymentInput();
   const button = document.querySelector("#prepare-transfer"), output = document.querySelector("#transfer-result");
-  const revision = keyState.revision;
+  const operation=beginAccountOperation(button,"transfer");operation.draft=paymentDraftRevision;
+  const revision = keyState.revision, account = activeAccount;
   const draftRevision = paymentDraftRevision, to = document.querySelector("#transfer-to").value.trim(), amount = document.querySelector("#transfer-amount").value.trim();
   const draftIsCurrent = () => draftRevision === paymentDraftRevision && document.querySelector("#send-sheet").open && to === document.querySelector("#transfer-to").value.trim() && amount === document.querySelector("#transfer-amount").value.trim();
+  const current = () => accountOperationCurrent(operation) && !keyState.locked && !keyState.authenticating && keyState.revision === revision && account === activeAccount && draftIsCurrent();
   button.disabled = true; transferReview = null; document.querySelector("#transfer-review").hidden = true;
-  output.textContent = t("Checking recipient, balance and network fee…");
+  copyUI(output,"Checking recipient, balance and network fee…");
   try {
-    const result = await window.ynxWallet.prepareTransfer({ to, amount });
-    if (keyState.locked || keyState.revision !== revision || !draftIsCurrent()) return;
-    if (!result.ok) { output.textContent = errorText(result); return; }
-    if (result.value.account !== activeAccount) { output.textContent = t("Account changed. Review again."); return; }
-    transferReview = result.value;
-    const summary = document.querySelector("#transfer-summary"); summary.replaceChildren();
-    for (const [label, value] of [[t("From"), transferReview.ynxFrom], [t("To"), transferReview.ynxTo], [t("Amount"), `${i18n.formatDecimalString(transferReview.amount)} YNXT`], ...(transferReview.actualFee ? [[t("Native transfer fee"), `${i18n.formatDecimalString(transferReview.actualFee)} YNXT`]] : []), [t("Maximum fee budget"), `${i18n.formatDecimalString(transferReview.maximumFee)} YNXT`], [t("Maximum total budget"), `${i18n.formatDecimalString(transferReview.total)} YNXT`], ...(transferReview.feeExplanation ? [[t("Fee and budget"), transferReview.feeExplanation]] : []), [t("Network"), "YNX Testnet · 6423"]]) {
-      const term = document.createElement("dt"), description = document.createElement("dd"); term.textContent = label; description.textContent = value; summary.append(term, description);
+    const amountIssue=nativeAmountDraftIssue(amount);
+    if(amountIssue){if(current())copyUI(output,amountIssue);return;}
+    let recipient = to;
+    if (!current()) return;
+    if (to.startsWith("ynx:")) {
+      // Reuse the normal public parser without replacing the entered draft or
+      // borrowing an amount/approval from the receiving link.
+      const parsed = await window.ynxWallet.paymentRecipient(to);
+      if (!current()) return;
+      if (parsed?.ok !== true || parsed.value?.chainId !== "ynx_6423-1" || parsed.value?.asset !== "YNXT" ||
+          !/^ynx1[023456789acdefghjklmnpqrstuvwxyz]+$/u.test(parsed.value?.ynxAccount ?? "")) {
+        copyUI(output,"Recipient unavailable. Use a YNX Testnet address, receiving link or its QR image.");
+        return;
+      }
+      recipient = parsed.value.ynxAccount;
     }
-    document.querySelector("#transfer-transaction").textContent = formatApprovalReview(transferReview.transaction ?? {}, t);
-    document.querySelector("#transfer-review").hidden = false;
+    if (!current()) return;
+    const result = await window.ynxWallet.prepareTransfer({ to: recipient, amount });
+    const value=result?.value,request=value?.request;
+    const original=result?.ok===true&&value?.protocol==='YNX-BATCH/v0.1'&&typeof value.requestId==='string'&&value.signed===false&&value.submitted===false&&value.account===account&&request?.id===value.requestId&&request?.method==='ynx_signPQNativeTransfer'&&request?.origin==='ynx-wallet:local-pq'&&request?.review?.account===account?request:null;
+    // This handler receives only its own Main-created review. A superseded
+    // draft must retire that exact review, never a different entry point.
+    const rejectOriginal=()=>{if(original)void Promise.resolve(window.ynxWallet.providerAction(original.id,'reject')).catch(()=>{});};
+    if (!current()) {rejectOriginal();return;}
+    if (!result.ok) { if(!renderTransferPreparationError(output,result.error))output.textContent = errorText(result); return; }
+    if (!original){
+      output.textContent='PQ review unavailable. Nothing signed or submitted. / PQ 审查不可用，未签名、未提交。';return;
+    }
+    if(!approvalQueue.enqueue('provider',original)){rejectOriginal();copyUI(output,'Unable to prepare the transfer. Check the network and try again.');return;}
+    // Main queued the original provider review. Never fall back to the old
+    // ECC sign-and-send dialog or combine signing with broadcast approval.
+    transferReview=null;
+    output.textContent='Review the dual-PQ signing request. Broadcast needs a separate approval. / 请核对双 PQ 签名请求；广播需另行批准。';
     document.querySelector("#send-sheet").close();
-    document.querySelector("#transfer-review").showModal();
-    output.textContent = t("Review the details below. Nothing has been signed or sent.");
-  } catch { if (draftIsCurrent()) output.textContent = t("Unable to prepare the transfer. Check the network and try again."); }
-  finally { button.disabled = keyState.locked; }
+    presentApproval();
+  } catch { if (current()) copyUI(output,"Unable to prepare the transfer. Check the network and try again."); }
+  finally { finishAccountOperation(operation); }
 });
 async function actOnTransfer(action) {
   if (action === "approve" && (keyState.locked || keyState.authenticating)) return;
   if (transferInFlight) { if (action === "reject") await window.ynxWallet.lock(); return; }
   if (!transferReview) return;
   transferInFlight = true;
+  const operation=beginAccountOperation(document.querySelector("#confirm-transfer"),"transfer");operation.draft=paymentDraftRevision;
   const revision = keyState.revision;
+  const account = activeAccount, draftRevision = paymentDraftRevision;
+  const current = () => accountOperationCurrent(operation) && !keyState.locked && revision === keyState.revision && account === activeAccount && draftRevision === paymentDraftRevision;
   const id = transferReview.id; transferReview = null;
   const output = document.querySelector("#transfer-result");
   document.querySelector("#confirm-transfer").disabled = true;
-  output.textContent = t(action === "approve" ? "Submitting the approved transfer…" : "Cancelling…");
+  copyUI(output,action === "approve" ? "Submitting the approved transfer…" : "Cancelling…");
   try {
     const result = await window.ynxWallet.transferAction(id, action);
-    output.textContent = result.ok ? (result.value.rejected ? t("Transfer cancelled. Nothing was signed or sent.") : t("Submitted: {hash}. Network confirmation is pending.", { hash: result.value.hash })) : errorText(result);
+    // Main retains signed originals/outcomes even after this view is gone.
+    // Its old receipt owns neither a new account nor a newly edited Send draft.
+    if(!current())return;
+    if(result.ok)copyUI(output,result.value.rejected ? "Transfer cancelled. Nothing was signed or sent." : "Submitted: {hash}. Network confirmation is pending.",{hash:result.value.hash});
+    else output.textContent = errorText(result);
     if (result.ok && !result.value.rejected) void refreshAssets();
-  } catch { output.textContent = t("The response was interrupted. Check the network before trying another transfer."); }
+  } catch { if(current())copyUI(output,"The response was interrupted. Check the network before trying another transfer."); }
   finally {
     transferInFlight = false;
     void refreshTransactions();
-    if (keyState.revision === revision) {
+    if (current()) {
       document.querySelector("#transfer-review").close(); document.querySelector("#transfer-review").hidden = true;
       document.querySelector("#confirm-transfer").disabled = keyState.locked;
-      if (!keyState.locked) document.querySelector("#send-sheet").showModal();
+      if (!document.querySelector("dialog[open]")) document.querySelector("#send-sheet").showModal();
     }
+    finishAccountOperation(operation);
   }
 }
 document.querySelector("#cancel-transfer").addEventListener("click", () => actOnTransfer("reject"));
 document.querySelector("#confirm-transfer").addEventListener("click", () => actOnTransfer("approve"));
 
+function reconcileAccountView(status,previousAccount){
+  if(!status?.initialized){if(document.querySelector('[data-panel="overview"]')?.hidden===false)setView('accounts');}
+  else if(!previousAccount&&document.querySelector('[data-panel="accounts"]')?.hidden===false)setView('overview');
+}
 function setView(name) {
-  if (!["overview", "connections", "accounts", "settings"].includes(name)) return;
+  if (!["overview","connections","accounts","history","security","agents","permissions","resolver","settings"].includes(name)) return;
   if (name === "overview" && !activeAccount) name = "accounts";
+  if (name === "connections"||name === "permissions") void refreshWalletConnectConnectionView();
+  if(name==="history")void transactionHistoryUI.refreshCoalesced();
   for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== name;
   for (const button of document.querySelectorAll("nav [data-view]")) {
     const active = button.dataset.view === name;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
-  document.querySelector("#page-title").textContent = t({ overview: "Overview", connections: "Connections", accounts: "Accounts & backup", settings: "Settings" }[name]);
+  copyUI(document.querySelector("#page-title"),{overview:"Assets",connections:"Connections",accounts:"Accounts & backup",history:"Transactions",security:"Security center",agents:"AI Agent",permissions:"Permissions",resolver:"Address Resolver",settings:"Settings"}[name]);
+  desktopUI?.viewChanged(name);
   window.scrollTo({ top: 0 });
 }
-for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => setView(button.dataset.view));
-document.querySelector("#prepare-wallet-connection")?.addEventListener("click", () => {
-  if (!walletReadiness(accountState,keyState,accountReadFailed).canPrepare) return;
-  setView("accounts");
-  if (keyState.locked) { const unlock = document.querySelector("#unlock-wallet"); if (!unlock.disabled) unlock.click(); }
-  else document.querySelector("#create-account").focus();
-});
+for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => {desktopUI?.enterWorkspace();setView(button.dataset.view);});
 for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => document.getElementById(button.dataset.close).close());
 for (const dialog of document.querySelectorAll("dialog")) dialog.addEventListener("close", () => queueMicrotask(presentApproval));
 document.querySelector("#open-send").addEventListener("click", () => {
@@ -616,6 +1454,9 @@ document.querySelector("#open-send").addEventListener("click", () => {
     if (keyState.unlockAvailable) document.querySelector("#unlock-wallet").click();
     return;
   }
+  if(typeof clearLocalTransferExpiry==='function')clearLocalTransferExpiry();
+  invalidatePaymentInput();
+  document.querySelector("#transfer-result").textContent="";
   document.querySelector("#send-sheet").showModal();
   document.querySelector("#transfer-to").focus();
 });
@@ -638,7 +1479,7 @@ document.querySelector("#open-receive").addEventListener("click", () => {
   document.querySelector("#copy-address").focus();
   void receiveCodeUI.refresh(accountState?.ynxAccount);
 });
-document.querySelector("#receive-sheet").addEventListener("close", () => receiveCodeUI.clear());
+document.querySelector("#receive-sheet").addEventListener("close", () => {receiveCodeUI.clear();receiveShareUI.invalidate()});
 document.querySelector("#transfer-review").addEventListener("cancel", event => { event.preventDefault(); void actOnTransfer("reject"); });
 authorization.addEventListener("cancel", event => { event.preventDefault(); void act("reject"); });
 proposalPanel.addEventListener("cancel", event => { event.preventDefault(); void proposalAction("reject"); });
@@ -650,60 +1491,145 @@ document.addEventListener("keydown", event => {
 });
 
 function renderKeyDetail() {
+  if(typeof mnemonicBackupButton!=="undefined"){mnemonicBackupButton.hidden=!accountState?.initialized;mnemonicBackupButton.disabled=keyState.locked||keyState.authenticating;}
   const detail = document.querySelector("#key-security-detail"), state = keyState;
-  const readiness = walletReadiness(accountState, state, accountReadFailed);
-  document.querySelector("#key-security-title").textContent = t(readiness.title);
-  const connectionReadiness = document.querySelector("#connection-readiness"), prepare = document.querySelector("#prepare-wallet-connection");
-  if (connectionReadiness) { connectionReadiness.hidden = readiness.state === "ready"; connectionReadiness.textContent = readiness.canPrepare ? t("Create or import an account before connecting.") : t(readiness.title); }
-  if (prepare) { prepare.hidden = !readiness.canPrepare; prepare.textContent = t(accountState?.passwordConfigured ? "My accounts" : "Set up Wallet protection"); }
+  // Display follows the same account/key status on both normal status reads and
+  // unlock/relock events; no account refresh, key operation or policy change.
+  if(accountState&&!accountState.initialized)copyUI(accountDetail,!accountState.passwordConfigured ? "Set a local password to encrypt your Wallet before creating or importing an account." : state.locked!==false ? "Unlock with your local password, then create or import an account." : "Wallet is unlocked. Create or import an account.");
+  const lockReason=document.querySelector("#wallet-lock-reason");
+  if(lockReason){lockReason.hidden=!state.locked||!Number.isSafeInteger(state.lockedAt);if(!lockReason.hidden)copyUI(lockReason,"Wallet locked: {reason} · {time}",{reason:state.lockReason,time:new Date(state.lockedAt).toLocaleTimeString()});else lockReason.textContent="";}
   const send = document.querySelector("#open-send");
-  send.textContent = t(state.authenticating ? "Unlocking…" : state.locked ? "Unlock to send" : "Send YNXT");
+  copyUI(send,state.authenticating ? "Unlocking…" : state.locked ? "Unlock to send" : "Send YNXT");
   send.disabled = !accountState?.initialized || state.authenticating || state.locked && !state.unlockAvailable;
-  detail.textContent = accountReadFailed ? walletCopy("Wallet storage cannot be read. Existing files are retained; reopen Wallet before continuing.", "无法读取钱包存储。现有文件已保留，请重新打开钱包后继续。") : !accountState ? walletCopy("Checking local Wallet protection…", "正在检查本地钱包保护…") : !accountState.passwordConfigured ? accountState.initialized ? walletCopy("Existing accounts use OS protection. Set a local password to explicitly migrate all accounts.", "现有账户使用系统保护。请设置本地密码并明确迁移全部账户。") : walletCopy("Set a local password to encrypt your Wallet before creating or importing accounts.", "请先设置本地密码加密钱包，再创建或导入账户。") : accountState.recoveryRequired ? walletCopy("This account needs its offline backup. Public accounts remain visible; their previous keys are not silently replaced.", "此账户需要离线备份才能恢复。公开账户仍可见，原有密钥不会被静默替换。") : state.locked ? walletCopy("Your local password encrypts this Wallet. Leaving the app, locking the screen or switching accounts cancels pending key operations.", "本地密码加密此钱包。离开应用、锁屏或切换账户会取消进行中的密钥操作。") : walletCopy("Review each request before approving. Wallet locks after two minutes or when it loses focus.", "批准前请逐项核对请求。钱包会在两分钟后或失去焦点时锁定。");
+  copyUI(detail,!accountState ? "Checking local Wallet protection…" : !accountState.passwordConfigured ? accountState.initialized ? "Existing accounts use OS protection. Set a local password to explicitly migrate all accounts." : "Set a local password to encrypt your Wallet before creating or importing accounts." : accountState.recoveryRequired ? "This account needs its offline backup. Public accounts remain visible; their previous keys are not silently replaced." : state.locked ? "Your local password encrypts this Wallet. Leaving the app, locking the screen or switching accounts cancels pending key operations." : "Review each request before approving. Wallet locks after two minutes or when it loses focus.");
 }
 function renderKeyState(state) {
+  if(Number.isSafeInteger(state?.revision)&&Number.isSafeInteger(keyState.revision)&&state.revision<keyState.revision)return;
+  const securityChanged=state.revision!==keyState.revision||state.locked!==keyState.locked||state.account!==keyState.account||state.authenticating!==keyState.authenticating;
+  if(securityChanged&&typeof clearLocalTransferExpiry==='function')clearLocalTransferExpiry();
+  if(securityChanged){transferReviewSummaryUI?.clear();aiTaskReviewObserver.invalidate();}
+  if(securityChanged){accountSecurityIntent++;invalidateWalletConnectSessions();}
+  securityViewRevision++;
+  const accountChanged = state.account !== keyState.account;
+  if (state.revision !== keyState.revision || state.locked !== keyState.locked) clearInvoiceInput();
+  if (state.revision !== keyState.revision || state.locked !== keyState.locked) contractUI.clear();
   if (state.revision !== keyState.revision || state.locked !== keyState.locked) invalidatePaymentInput();
   const invalidated = state.locked && (!keyState.locked || state.revision !== keyState.revision);
+  const previousKeyState=keyState;
   keyState = state;
+  if(securityChanged){originalRecoveryUI?.invalidate();if(!state.locked&&!state.authenticating)void originalRecoveryUI?.refresh();}
+  // A newly locked generation retires the previous balance snapshot and
+  // in-flight results; later public refreshes must obtain a fresh observation.
+  if(invalidated)clearAssetBalance();
+  if(accountStatusObserved)desktopUI?.render(accountState,keyState);
+  if(securityChanged){
+    void nativePayProductUI?.invalidate();desktopHistoryUI?.invalidate();
+    // Retire pending rows and in-flight reads from the old security session.
+    // Re-read only after both account views name the same original account.
+    clearTransactionResolution();
+    if(activeAccount && activeAccount===state.account)void refreshTransactions();
+    if(activeAccount)void transactionHistoryUI.refresh(true);
+  }
+  if(typeof pqTransferReviewUI!=='undefined')pqTransferReviewUI.render();
+  if(typeof pqTypedActionReviewUI!=='undefined'){if(securityChanged)pqTypedActionReviewUI.invalidate();else pqTypedActionReviewUI.render();}
+  if(typeof pqMigrationReviewUI!=='undefined')pqMigrationReviewUI.render();
+  if(typeof pqRevocationReviewUI!=='undefined'){if(securityChanged)pqRevocationReviewUI.invalidate();else pqRevocationReviewUI.render();}
+  if(typeof pqKeyPreparationUI!=='undefined'){if(securityChanged)pqKeyPreparationUI.invalidate();else pqKeyPreparationUI.render();}
+  if(typeof pqAccountInitialUI!=='undefined'){if(securityChanged)pqAccountInitialUI.invalidate();else pqAccountInitialUI.render();}
+  if(typeof pqBackupUI!=='undefined'){if(securityChanged)pqBackupUI.invalidate();else pqBackupUI.render();}
+  if(typeof pqRegisteredRestoreUI!=='undefined'){if(securityChanged)pqRegisteredRestoreUI.invalidate();else pqRegisteredRestoreUI.render();}
+  if(typeof sessionRecoveryUI!=='undefined')sessionRecoveryUI.render();
+  updateOriginalAdmissionSecurity(previousKeyState,state);
+  renderDeviceCreationStatus();void refreshDeviceCreationStatus();
+  if(securityChanged&&!keyState.locked)void deviceRegistrationUI?.refresh();
+  if(securityChanged)familyUI?.invalidate();
+  if(securityChanged&&typeof cctpUI!=='undefined')cctpUI?.invalidate();
+  if(securityChanged)ideIdentityUI?.invalidate();else ideIdentityUI?.render();
+  if(securityChanged)projectControlUI?.invalidate();else projectControlUI?.render();
+  multichainUI?.render();
+  if(typeof mnemonicUI!=="undefined")mnemonicUI.render();
   const title = document.querySelector("#key-security-title"), detail = document.querySelector("#key-security-detail"), unlock = document.querySelector("#unlock-wallet");
-  title.textContent = state.locked ? walletCopy("Wallet locked", "钱包已锁定") : walletCopy("Wallet unlocked", "钱包已解锁");
+  copyUI(title,state.locked ? "Wallet locked" : "Wallet unlocked");
   renderKeyDetail();
   unlock.hidden = !state.locked;
   unlock.disabled = !state.unlockAvailable || state.authenticating;
   document.querySelector("#lock-wallet").disabled = state.locked && !state.authenticating;
-  signingShort.textContent = t(state.locked ? "Locked" : "Approval required");
-  for (const element of document.querySelectorAll("#create-account,#add-account,#prepare-transfer,#paste-recipient,#confirm-transfer,#account-list button,#import-form input,#import-form select,#import-form button,#backup-form input,#backup-form button")) element.disabled = state.locked || !accountState || element.dataset.account === activeAccount;
+  copyUI(signingShort,state.locked ? "Locked" : "Approval required");
+  for (const element of document.querySelectorAll("#create-account,#add-account,#prepare-transfer,#paste-recipient,#confirm-transfer,#account-list button,#import-form input,#import-form select,#import-form button,#backup-form input,#backup-form button")) {const owner=accountOperationOwners.get(element);element.disabled = state.locked || element.dataset.account === activeAccount || !!(element.dataset.account&&accountSelectionPendingCurrent()) || !!(owner&&accountOperationCurrent(owner)&&(owner.kind!=="transfer"||owner.draft===paymentDraftRevision));}
+  if(typeof mnemonicImportUI!=="undefined")mnemonicImportUI.render();
   for (const button of document.querySelectorAll("[data-retry-transaction]")) button.disabled = state.locked;
   if (state.locked) {
     if (invalidated) {
       document.querySelector("#unlock-result").textContent = "";
-      approvalQueue.suspend(); transferReview = null; passwordUI?.cancel();
+      document.querySelector("#import-result").textContent = "";
+      document.querySelector("#backup-result").textContent = "";
+      if(accountChanged){approvalQueue.clear();authorizationChoices.clear();}
+      else approvalQueue.suspend();
+      transferReview = null; passwordUI?.cancel();
       for (const field of document.querySelectorAll('input[type="password"],input[type="file"]')) field.value = "";
       for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     }
   } else presentApproval();
   passwordUI?.render();
 }
-passwordUI = createPasswordVaultUI({ api: window.ynxWallet, getKeyState: () => keyState, getAccountStatus: () => accountState, renderAccount, translate: t, write, locale: () => i18n.locale });
+passwordUI = createPasswordVaultUI({ api: window.ynxWallet, getKeyState: () => keyState, getAccountStatus: () => accountState, renderAccount, readPublicAccountStatus:readAccountStatus });
 window.ynxWallet.onSecurityState?.(renderKeyState);
-if (window.ynxWallet.securityStatus) window.ynxWallet.securityStatus().then(renderKeyState);
+const initialSecurityView=securityViewRevision;
+if (window.ynxWallet.securityStatus) window.ynxWallet.securityStatus().then(state=>{
+  if(initialSecurityView===securityViewRevision)renderKeyState(state);
+}).catch(()=>{
+  if(initialSecurityView===securityViewRevision){renderKeyState(keyState);copyUI(document.querySelector("#key-security-detail"),"Wallet did not finish. Reopen the current Wallet before continuing.");}
+});
 else renderKeyState(keyState);
 document.querySelector("#lock-wallet").addEventListener("click", () => window.ynxWallet.lock());
-i18n.onChange(() => {
-  languageSelect.querySelector('option[value="system"]').textContent = t("System language");
-  document.querySelector("#page-title").textContent = t({ overview: "Overview", connections: "Connections", accounts: "Accounts & backup", settings: "Settings" }[document.querySelector("[data-panel]:not([hidden])")?.dataset.panel] ?? "Overview");
-  document.querySelector("#toolbar-account").textContent = activeAccount ? `${nativeAccountLabel(activeAccount).slice(0, 8)}…${nativeAccountLabel(activeAccount).slice(-6)}` : t("My accounts");
-  document.querySelector("#key-security-title").textContent = t(walletReadiness(accountState,keyState,accountReadFailed).title);
-  signingShort.textContent = t(keyState.locked ? "Locked" : "Approval required");
-  passwordUI.render();
-  renderKeyDetail();
-  receiveCodeUI.retranslate();
-  paymentRecipientUI.retranslate(document.querySelector("#recipient-status").textContent);
-  if (lastWalletConnectStatus) renderWalletConnect(lastWalletConnectStatus);
-  if (lastBalance?.account === activeAccount) {
-    document.querySelector("#balance-value").textContent = i18n.formatDecimalString(lastBalance.formatted);
-    document.querySelector("#asset-balance").textContent = `${i18n.formatDecimalString(lastBalance.formatted)} YNXT`;
-    document.querySelector("#balance-status").textContent = lastBalance.transferEnabled === false ? t("Legacy whole-YNXT balance verified. Ethereum transfers are not enabled on this network.") : t("YNX Testnet · Updated {time}", { time: i18n.formatTime(lastBalance.checkedAt) });
-  }
-  presentApproval();
+nativePayProductUI=mountNativePayProductUI({document,window,api:window.ynxWallet,getContext:()=>({account:keyState.account,keyRevision:keyState.revision,locked:keyState.locked||keyState.authenticating,focused:document.hasFocus()}),reviewPending:presentApproval});
+document.getElementById('open-native-pay').addEventListener('click',()=>void nativePayProductUI.open());
+mountDesktopPayUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.ynxAccount??null,keyRevision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating})});
+multichainUI=createMultichainUI({document,api:window.ynxWallet,writeClipboard:writeReceivingClipboard,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
+familyUI=createFamilyUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
+window.addEventListener('blur',()=>familyUI.invalidate());
+window.addEventListener('blur',()=>multichainUI.invalidate());
+let cctpOpen=null;
+if(window.ynxWallet.crossChain){
+  const {mountCctpUI}=await import('./features/cross-chain/cctp-ui.mjs');
+const cctpDialog=document.createElement('dialog'),cctpRoot=document.createElement('section'),cctpClose=document.createElement('button');cctpOpen=document.createElement('button');
+cctpDialog.setAttribute('aria-label','Cross-chain test transfer / 测试资产跨链');cctpClose.type='button';cctpClose.textContent='Close / 关闭';cctpOpen.type='button';cctpOpen.textContent='Cross-chain test transfer / 测试资产跨链';
+cctpDialog.append(cctpClose,cctpRoot);document.body.append(cctpDialog);document.querySelector('#open-multichain').parentElement.append(cctpOpen);
+cctpUI=mountCctpUI({root:cctpRoot,api:window.ynxWallet.crossChain,locale:document.documentElement.lang||'en'});
+cctpOpen.addEventListener('click', () => {
+  if (cctpDialog.open) return;
+  cctpDialog.showModal();
+  void cctpUI.open();
 });
+cctpClose.addEventListener('click', () => {
+  cctpUI.invalidate();
+  cctpDialog.close();
+});
+cctpDialog.addEventListener('cancel', () => cctpUI.invalidate());
+cctpDialog.addEventListener('close', () => {
+  if (!cctpDialog.open) cctpUI.invalidate();
+});
+window.addEventListener('blur',()=>cctpUI.invalidate());window.ynxWallet.onCrossChainContextChanged?.(()=>cctpUI.invalidate());
+}
+const ideIdentityDialog=document.createElement('dialog'),ideIdentityRoot=document.createElement('section'),ideIdentityClose=document.createElement('button'),ideIdentityOpen=document.createElement('button');
+ideIdentityDialog.setAttribute('aria-label','IDE 身份请求 / IDE identity request');ideIdentityClose.type='button';ideIdentityClose.textContent='关闭视图 / Close view';ideIdentityOpen.type='button';ideIdentityOpen.textContent='IDE 身份请求 / IDE identity request';
+ideIdentityDialog.append(ideIdentityClose,ideIdentityRoot);document.body.append(ideIdentityDialog);document.querySelector('#open-multichain').parentElement.append(ideIdentityOpen);
+ideIdentityUI=mountWalletIDEIdentityPanel({root:ideIdentityRoot,api:window.ynxWallet,getKeyState:()=>keyState});
+ideIdentityOpen.addEventListener('click',()=>ideIdentityDialog.showModal());ideIdentityClose.addEventListener('click',()=>ideIdentityDialog.close());
+ideIdentityDialog.addEventListener('close',()=>{ideIdentityUI.invalidate();void window.ynxWallet.retireIDEIdentityPeer().catch(()=>{});});
+window.addEventListener('blur',()=>ideIdentityUI.invalidate());
+const projectControlDialog=document.createElement('dialog'),projectControlRoot=document.createElement('section'),projectControlOpen=document.createElement('button'),projectControlClose=document.createElement('button');
+projectControlDialog.setAttribute('aria-label','项目控制请求 / Project control request');projectControlOpen.type='button';projectControlOpen.textContent='项目控制请求 / Project control request';projectControlClose.type='button';projectControlClose.textContent='关闭视图 / Close view';
+projectControlDialog.append(projectControlClose,projectControlRoot);document.body.append(projectControlDialog);document.querySelector('#open-multichain').parentElement.append(projectControlOpen);
+projectControlUI=mountWalletProjectControlPanel({root:projectControlRoot,api:window.ynxWallet,getKeyState:()=>keyState});
+projectControlOpen.addEventListener('click',()=>projectControlDialog.showModal());projectControlClose.addEventListener('click',()=>projectControlDialog.close());
+projectControlDialog.addEventListener('close',()=>{projectControlUI.invalidate();void window.ynxWallet.retireIDEProjectControl().catch(()=>{});});
+window.addEventListener('blur',()=>projectControlUI.invalidate());
+
+
+// Full approved desktop presentation consumes only existing public state and
+// delegates all protected actions to their original controls/controllers.
+transferReviewSummaryUI=createDesktopPQTransferSummary({root:document.getElementById('provider-transfer-summary'),document,getContext:()=>keyState});
+desktopUI=createApprovedDesktopUI({agentManagement:createDesktopAgentDelegationsRenderer(window.ynxWallet),document,api:window.ynxWallet,navigate:setView,unlock:()=>document.querySelector('#unlock-wallet').click(),openImport:()=>document.querySelector('#open-import').click(),openCrossChain:()=>{if(window.ynxWallet.crossChain)cctpOpen?.click();},openNetworks:()=>document.querySelector('#open-multichain').click(),reviewPending:presentApproval,writeClipboard:writeReceivingClipboard});
+presentApproval();
+if(accountStatusObserved)desktopUI.render(accountState,keyState);

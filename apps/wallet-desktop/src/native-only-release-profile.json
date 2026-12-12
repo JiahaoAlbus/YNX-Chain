@@ -1,0 +1,12 @@
+{
+  "version": "ynx-wallet-native-only-release-v1",
+  "sourceStatus": "candidate-not-packaged-or-installed",
+  "crossChainExecution": false,
+  "crossChainUserNavigation": false,
+  "originalHistory": "account-bound-stored-data-read-only",
+  "originalObservation": "account-bound-configured-rpc-read-only-not-independent-finality",
+  "unknownRetryAuthorized": false,
+  "missingHistoryIsProofOfAbsence": false,
+  "missingHistoryBlocksNetworkMutation": true,
+  "existingProfileFilesPreserved": true
+}

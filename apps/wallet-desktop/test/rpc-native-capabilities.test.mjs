@@ -11,6 +11,7 @@ import { parseFeeModel } from "../src/rpc-capabilities.mjs";
 import { FileTransactionIntentStore } from "../src/transaction-intent-store.mjs";
 import { DURABILITY_MODEL } from "../src/transaction-durability.mjs";
 import { PrivateFilePolicy } from "../src/platform-private-file.mjs";
+import { LEGACY_RPC_URL, CANONICAL_RPC_URL } from "../src/rpc.mjs";
 
 const W = 10n ** 18n, SECRET = "1".padStart(64, "0"), wallet = new Wallet(`0x${SECRET}`), account = wallet.address.toLowerCase(), recipient = `0x${"22".repeat(20)}`;
 const MODEL = Object.freeze({ version: "ynx-ethereum-native-v1", enabled: true, chainId: "0x1917", transactionType: "0x0", feeYNXT: "1", feeWei: toQuantity(W), gas: "0x61a8", gasPrice: "0x246139ca8000", decimals: 18, amountQuantumWei: toQuantity(W), scope: "whole-YNXT plain native transfers", fullEVM: false, eip1559: false, durability: DURABILITY_MODEL });
@@ -33,7 +34,7 @@ async function fixture(t, overrides = {}) {
       else if (state.broadcast === "reject") error = { code: -32003, message: "insufficient funds for value plus gas budget" };
       else result = state.hash;
     }
-    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.method === "eth_sendRawTransaction" && state.wrongId ? request.id + 1 : request.id, ...(error ? { error } : { result }) }), { status: request.method === "eth_sendRawTransaction" ? state.httpStatus ?? 200 : 200 });
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.method === "eth_sendRawTransaction" && state.wrongId ? request.id + 1 : request.id, ...(error ? { error } : { result }) })+((request.method === "eth_sendRawTransaction" && state.broadcast === "oversized") || request.method === state.oversizedMethod ? " ".repeat(1024*1024) : ""), { status: request.method === "eth_sendRawTransaction" ? state.httpStatus ?? 200 : 200 });
   };
   const store = new FileTransactionIntentStore({ filePath }), sender = new CanonicalTransactionSender({ fetchImpl, intentStore: store }); t.after(() => sender.provider.destroy());
   const life = new DesktopKeyLifecycle({ authorizer: { available: () => true, authenticate: async () => {}, method: "test-only" } }); life.setFocused(true); life.setAccount(account); await life.unlock();
@@ -53,6 +54,31 @@ test("nonzero legacy/wei balances use explicit fee-model units; missing or unkno
   f.state.missingModel = true; f.state.requests.length = 0;
   await assert.rejects(service.balance(), code("RPC_CAPABILITIES_UNKNOWN")); assert.equal(f.state.requests.some(r => r.method === "eth_getBalance"), false);
   for (const change of [{ version: "future-unknown" }, { decimals: 8 }, { enabled: "true" }, { fullEVM: true }, { feeWei: "0x1" }, { chainId: "0x1" }]) assert.throws(() => parseFeeModel({ ...MODEL, ...change }), code("RPC_CAPABILITIES_UNKNOWN"));
+});
+
+test("unrecognized BFT observation never silently becomes the legacy balance model", async t => {
+  // Chain 62ef9702fd5b2e65f061ec2c78190cdc97a1337e emits this shape
+  // without the legacy durability model. These values are synthetic DATA.
+  const { durability: _legacyDurability, ...feeModel } = MODEL;
+  const gatewayModel = { ...feeModel, ynxBFTObservation: {
+    version: "ynx-bft-original-native-observation-v1", source: "configured-abci-bootstrap",
+    nativeChainId: "6423", nativeGenesisHash: "11".repeat(32), cometChainId: "ynx_6423-1",
+    cometGenesisSHA256: "22".repeat(32), migrationStateHash: "33".repeat(32),
+    committedHeight: "2", committedAppHash: "44".repeat(32), policyEnableAt: "1",
+    accountAuthorizationRequired: true, independentFinality: false
+  } };
+  // Chain ed988af1e0bb69a57bef09f499deebc895cfc8b3 adds node-local
+  // persistence, which does not authorize an account or prove a transaction.
+  const persistence = { version: "YNX-APPLICATION-PERSISTENCE/v1", source: "ynx-abci", stateHeight: "2", stateAppHash: "44".repeat(32), storage: "block-journal-v2", persistence: true, persistenceError: "" };
+  const currentModel = observation => ({ ...gatewayModel, ynxBFTObservation: { ...gatewayModel.ynxBFTObservation, persistenceObservation: observation } });
+  for (const model of [gatewayModel, currentModel(persistence), currentModel({ ...persistence, persistence: false, persistenceError: "source_unavailable" }), { ...MODEL, ynxBFTObservation: { version: "future-bft", independentFinality: false } }]) {
+    const f = await fixture(t, { model });
+    const service = new NativeWalletService({ vault: { status: async () => ({ initialized: true, account }) }, network: f.sender.network });
+    await assert.rejects(service.balance(), code("RPC_CAPABILITIES_UNKNOWN"));
+    assert.equal(f.state.requests.some(r => r.method === "eth_getBalance"), false);
+    assert.equal(f.state.requests.some(r => r.method === "ynx_getDurabilityModel"), false);
+    assert.equal(f.state.signs, 0); assert.equal(f.state.raw.length, 0);
+  }
 });
 
 test("core native quote separates actual 1 YNXT fee from 1.2 maximum budget and enforces the 3-send-2 boundary", async t => {
@@ -81,31 +107,51 @@ test("capability rollout after review invalidates the snapshot before secret sig
   assert.equal(f.state.signs, 0); assert.equal((await f.store.snapshot()).length, 0);
 });
 
+test("oversized original submission response stays UNKNOWN and never resends", async t => {
+  const f=await fixture(t,{broadcast:"oversized"}),snapshot=await f.sender.prepare(account,input());
+  await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)),code("EXTERNAL_OUTCOME_UNKNOWN"));
+  assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);const before=await fs.readFile(f.filePath,"utf8");
+  const resumed=f.restart();await assert.rejects(resumed.prepare(account,input()),code("TRANSACTION_RESOLUTION_REQUIRED"));
+  const row=(await resumed.submissions.list(account))[0];assert.equal(row.hash,f.state.hash);assert.equal(row.canRetryExact,false);
+  assert.equal(await fs.readFile(f.filePath,"utf8"),before);assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);
+});
+
+test("oversized original receipt cannot clear UNKNOWN or trigger another submission", async t => {
+  const f=await fixture(t,{broadcast:"timeout"}),snapshot=await f.sender.prepare(account,input());
+  await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)),code("EXTERNAL_OUTCOME_UNKNOWN"));
+  const before=await fs.readFile(f.filePath,"utf8"),resumed=f.restart();f.state.oversizedMethod="eth_getTransactionReceipt";
+  await assert.rejects(resumed.submissions.check(f.state.hash,account));
+  assert.equal((await resumed.submissions.list(account))[0].canRetryExact,false);assert.equal(await fs.readFile(f.filePath,"utf8"),before);
+  assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);
+});
+
 test("durability uncertainty survives restart and only a matching actual-fee receipt clears the account block", async t => {
   const f = await fixture(t, { broadcast: "uncertain" }), snapshot = await f.sender.prepare(account, input());
   await assert.rejects(f.life.run(lease => f.sender.send(f.signer, snapshot, lease)), error => error.data?.code === "TRANSACTION_DURABILITY_UNCERTAIN" && error.data.rpcCode === -32002 && error.data.transactionHash === f.state.hash);
   assert.equal((await new PrivateFilePolicy().assertPrivate(f.filePath)).private, true);
   const persisted = await fs.readFile(f.filePath, "utf8"); assert.equal(JSON.parse(persisted).records[0].raw, f.state.raw[0]); assert.equal(persisted.includes(SECRET), false);
   const resumed = f.restart(); await assert.rejects(resumed.prepare(account, input()), code("TRANSACTION_RESOLUTION_REQUIRED"));
-  assert.equal((await resumed.submissions.check(f.state.hash, account)).confirmed, false);
-  assert.equal((await resumed.submissions.list(account))[0].canRetryExact, true);
+  const observed=await resumed.submissions.check(f.state.hash, account);assert.equal(observed.confirmed, false);assert.equal(observed.canRetryExact,false);
+  assert.equal((await resumed.submissions.list(account))[0].canRetryExact, false);assert.equal(await fs.readFile(f.filePath,"utf8"),persisted);assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);
   f.state.receipt = { ...f.receipt(), ynxFeeWei: "0x1" };
-  await assert.rejects(resumed.submissions.check(f.state.hash, account), code("RPC_RECEIPT_INVALID")); assert.equal((await f.store.snapshot()).length, 1);
+  await assert.rejects(resumed.submissions.check(f.state.hash, account), code("RPC_RECEIPT_INVALID")); assert.equal((await f.store.snapshot()).length, 1);assert.equal(await fs.readFile(f.filePath,"utf8"),persisted);
   f.state.receipt = f.receipt(); const confirmed = await resumed.submissions.check(f.state.hash, account);
-  assert.equal(confirmed.actualFee, "1.0"); assert.equal(confirmed.confirmed, true); assert.equal((await f.store.snapshot()).length, 0);
+  assert.equal(confirmed.actualFee, "1.0"); assert.equal(confirmed.confirmed, true); assert.equal((await f.store.snapshot()).length, 0);assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);
   f.state.nonce = "0x1"; assert.equal((await f.restart().prepare(account, input())).nonce, "0x1");
 });
 
-test("explicit retry reuses identical signed bytes; a later -32003 cannot erase the first unknown outcome", async t => {
+test("UNKNOWN original remains read-only across restart; neither a later rejection setting nor ACK permits another send", async t => {
   const f = await fixture(t, { broadcast: "timeout" }), snapshot = await f.sender.prepare(account, input());
   await assert.rejects(f.life.run(lease => f.sender.send(f.signer, snapshot, lease)), code("EXTERNAL_OUTCOME_UNKNOWN"));
-  const firstRaw = f.state.raw[0]; f.state.broadcast = "reject";
-  await assert.rejects(f.life.run(lease => f.sender.submissions.retry(f.state.hash, account, lease)), error => error.data?.outcomeUnknown === true && error.data.rpcCode === -32003);
-  assert.equal(f.state.raw[1], firstRaw); assert.equal(f.state.signs, 1); assert.equal((await f.store.snapshot())[0].attempts, 2);
-  await assert.rejects(f.restart().prepare(account, input()), code("TRANSACTION_RESOLUTION_REQUIRED"));
-  f.state.broadcast = "ack"; const result = await f.life.run(lease => f.sender.submissions.retry(f.state.hash, account, lease));
-  assert.equal(result.retriedExactBytes, true); assert.equal(f.state.raw[2], firstRaw); assert.equal(f.state.signs, 1);
-  assert.equal((await f.store.snapshot()).length, 1); // ACK alone does not clear it.
+  const firstRaw=f.state.raw[0],before=await fs.readFile(f.filePath,"utf8"),resumed=f.restart();
+  for(const mode of ["reject","ack"]){
+    f.state.broadcast=mode;const requestStart=f.state.requests.length;
+    await assert.rejects(f.life.run(lease=>resumed.submissions.retry(f.state.hash,account,lease)),code("EXACT_RETRY_UNAVAILABLE"));
+    const methods=f.state.requests.slice(requestStart).map(request=>request.method);
+    assert.ok(methods.includes("eth_getTransactionReceipt"));assert.ok(methods.includes("ynx_getTransactionDurability"));assert.equal(methods.includes("eth_sendRawTransaction"),false);
+    assert.deepEqual(f.state.raw,[firstRaw]);assert.equal(f.state.signs,1);assert.equal(await fs.readFile(f.filePath,"utf8"),before);assert.equal((await f.store.snapshot())[0].attempts,1);
+    await assert.rejects(resumed.prepare(account,input()),code("TRANSACTION_RESOLUTION_REQUIRED"));
+  }
 });
 
 test("first matching -32003 is durably audited as rejected; it does not poison the account forever", async t => {
@@ -113,6 +159,19 @@ test("first matching -32003 is durably audited as rejected; it does not poison t
   await assert.rejects(f.life.run(lease => f.sender.send(f.signer, snapshot, lease)), code("RPC_TRANSACTION_REJECTED"));
   const journal = JSON.parse(await fs.readFile(f.filePath, "utf8")); assert.equal(journal.records.length, 0); assert.equal(journal.rejections.length, 1); assert.equal(journal.rejections[0].intent.attempts, 1);
   assert.equal(journal.rejections[0].proof.rpcMethod, "eth_sendRawTransaction"); await f.restart().prepare(account, input());
+});
+
+test("historical legacy-RPC rejection stays readable only when proof and intent origins match", async t => {
+  const f = await fixture(t, { broadcast: "reject" }), snapshot = await f.sender.prepare(account, input());
+  await assert.rejects(f.life.run(lease => f.sender.send(f.signer, snapshot, lease)), code("RPC_TRANSACTION_REJECTED"));
+  const journal = JSON.parse(await fs.readFile(f.filePath, "utf8"));
+  journal.rejections[0].intent.origin = LEGACY_RPC_URL;
+  journal.rejections[0].proof.rpcOrigin = LEGACY_RPC_URL;
+  await fs.writeFile(f.filePath, `${JSON.stringify(journal)}\n`);
+  await f.restart().prepare(account, input());
+  journal.rejections[0].proof.rpcOrigin = "https://foreign.invalid";
+  await fs.writeFile(f.filePath, `${JSON.stringify(journal)}\n`);
+  await assert.rejects(f.restart().prepare(account, input()), code("TRANSACTION_JOURNAL_INVALID"));
 });
 
 test("journal admission failure prevents every broadcast and preserves an existing unrelated intent", async t => {
@@ -169,7 +228,14 @@ for (const stage of ["file-sync", "publication-barrier"]) test(`${stage} failure
   if (stage === "publication-barrier") { const replace = store.filePolicy.replace.bind(store.filePolicy); store.filePolicy.replace = async (...args) => { await replace(...args); throw new Error("fixture native publication ACK failure"); }; }
   const snapshot = await sender.prepare(account, input());
   await assert.rejects(f.life.run(lease => sender.send(f.signer, snapshot, lease)), code("TRANSACTION_JOURNAL_WRITE_FAILED")); assert.equal(f.state.raw.length, 0);
-  if (stage === "publication-barrier") await assert.rejects(f.restart().prepare(account, input()), code("TRANSACTION_RESOLUTION_REQUIRED"));
+  if (stage === "publication-barrier") {
+    // The acknowledgement can fail at the earlier pre-sign reservation.
+    // A cold reader must retain that exact UNKNOWN barrier, not pretend a
+    // complete signed transaction necessarily exists or grant another sign.
+    assert.deepEqual(await new FileTransactionIntentStore({filePath:f.filePath}).unresolvedPreparation(account),{account,kind:'native'});
+    await assert.rejects(f.restart().prepare(account, input()), code("TRANSACTION_SIGNING_RESULT_UNKNOWN"));
+    assert.equal(f.state.raw.length,0);
+  }
 });
 
 test("receipt cleanup write failure retains the exact unresolved account and permits a later read-only recovery", async t => {
@@ -230,4 +296,79 @@ test("native block projection error preserves all seven known public fields and 
     for (const [key, value] of Object.entries(data)) assert.equal(error.data[key], value);
     assert.equal("raw" in error.data, false); return error.data.rpcCode === -32004;
   });
+});
+test('PUBLIC original receipt arriving after account generation change retains same original for local recovery',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();
+ const entered=gate(),release=gate(),send=f.sender.provider.send.bind(f.sender.provider),generation=f.life.status().revision;let receiptReads=0;
+ f.sender.provider.send=async(method,params)=>{if(method==='eth_getTransactionReceipt'){receiptReads++;entered.resolve();await release.promise;}return send(method,params)};
+ const current=()=>{const state=f.life.status();if(state.account!==account||state.revision!==generation)throw Object.assign(Error('PUBLIC account changed'),{code:'PUBLIC_ACCOUNT_CHANGED'});};
+ const work=f.sender.submissions.check(f.state.hash,account,current);await entered.promise;assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_OPERATION_PENDING'));f.life.lock();release.resolve();await assert.rejects(work,{code:'PUBLIC_ACCOUNT_CHANGED'});
+ const rows=await f.store.snapshot();assert.equal(rows.length,1);assert.equal(rows[0].hash,f.state.hash);assert.equal(f.state.raw.length,1);assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));
+ const {runInNewContext}=await import('node:vm'),main=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),line=main.split('\n').find(v=>v.startsWith('const originalAdmissionExit=')),from=line.indexOf('assertCloseSafe:')+'assertCloseSafe:'.length,to=line.indexOf(',lock:',from),safe={assertSafeToClose(){}};
+ const closeContext={standalonePayNavigationSteps:undefined,agentDelegationsService:safe,nativePayProduct:undefined,originalProductContextBridge:safe,originalMainNamespaceStartup:safe,pqTransactionSubmission:undefined,walletAuthority:{transactionSender:f.sender},originalPayContextBridge:safe,pqFinalityCollection:undefined,originalPQHostCatalogReceiver:undefined,originalIDEIdentityPeerOwner:safe};runInNewContext('this.check=('+line.slice(from,to)+')',closeContext);assert.throws(()=>closeContext.check(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));
+ await f.life.unlock();const restored=f.life.status().revision,nextCurrent=()=>{const state=f.life.status();if(state.account!==account||state.revision!==restored)throw Error('PUBLIC wrong generation')};const result=await f.sender.submissions.check(f.state.hash,account,nextCurrent);assert.equal(result.confirmed,true);assert.equal(result.consensusFinality,false);assert.equal(receiptReads,1);assert.equal((await f.store.snapshot()).length,0);assert.equal((await f.store.resolutions()).length,1);assert.doesNotThrow(()=>f.sender.submissions.assertSafeToClose());await closeContext.check();
+});
+for(const variant of ['late-lock','lost-ack'])test(`PUBLIC original receipt ${variant} after publish keeps same evidence and never rereads`,async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();
+ let receiptReads=0,replaces=0;const send=f.sender.provider.send.bind(f.sender.provider);f.sender.provider.send=async(method,params)=>{if(method==='eth_getTransactionReceipt')receiptReads++;return send(method,params)};
+ const originalReplace=f.store.filePolicy.replace.bind(f.store.filePolicy),cause=Error('PUBLIC receipt ACK lost');f.store.filePolicy.replace=async(...args)=>{replaces++;await originalReplace(...args);if(variant==='late-lock')f.life.lock();else throw cause;};
+ const generation=f.life.status().revision,current=()=>{const status=f.life.status();if(status.account!==account||status.revision!==generation)throw Object.assign(Error('PUBLIC account changed'),{code:'PUBLIC_ACCOUNT_CHANGED'});};
+ let first;await assert.rejects(f.sender.submissions.check(f.state.hash,account,current),e=>{first=e;return variant==='late-lock'?e.code==='PUBLIC_ACCOUNT_CHANGED':e.data?.code==='TRANSACTION_JOURNAL_WRITE_FAILED'&&e.cause===cause;});
+ assert.equal((await f.store.snapshot()).length,0);assert.equal((await f.store.resolutions()).length,1);assert.throws(()=>f.sender.submissions.assertSafeToClose(),e=>e.data?.code==='TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'&&e.cause===first);f.store.filePolicy.replace=originalReplace;
+ if(variant==='late-lock')await f.life.unlock();const restored=f.life.status().revision,result=await f.sender.submissions.check(f.state.hash,account,()=>{if(f.life.status().revision!==restored)throw Error('PUBLIC changed')});
+ assert.equal(result.confirmed,true);assert.equal(result.consensusFinality,false);assert.equal(receiptReads,1);assert.equal(replaces,1);assert.equal(f.state.raw.length,1);assert.doesNotThrow(()=>f.sender.submissions.assertSafeToClose());
+});
+test('PUBLIC actual Main status handler binds original account generation through receipt recovery',async t=>{
+ const {runInNewContext}=await import('node:vm'),source=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),start=source.indexOf('handleWalletIPC("wallet:transaction-status"'),end=source.indexOf('handleWalletIPC("wallet:save-transaction-original"',start);assert.ok(start>=0&&end>start);
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();let reads=0;const entered=gate(),release=gate(),send=f.sender.provider.send.bind(f.sender.provider);
+ f.sender.provider.send=async(method,params)=>{if(method==='eth_getTransactionReceipt'){reads++;entered.resolve();await release.promise;}return send(method,params)};
+ const handlers=new Map(),context={handleWalletIPC:(name,fn)=>handlers.set(name,fn),safeIPC:fn=>fn(),keyAccess:f.life,walletAuthority:{accountStatus:async()=>({account}),transactionSender:f.sender}};runInNewContext(source.slice(start,end),context);
+ const handler=handlers.get('wallet:transaction-status'),pending=handler({},f.state.hash);await entered.promise;f.life.lock();release.resolve();await assert.rejects(pending,e=>e.data?.code==='ACCOUNT_CHANGED');assert.equal((await f.store.snapshot()).length,1);assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));
+ await f.life.unlock();const recovered=await handler({},f.state.hash);assert.equal(recovered.confirmed,true);assert.equal(recovered.consensusFinality,false);assert.equal(reads,1);assert.equal(f.state.raw.length,1);assert.doesNotThrow(()=>f.sender.submissions.assertSafeToClose());
+});
+test('PUBLIC Main history rejects a stale original journal read across account and lock generations',async t=>{
+ const {runInNewContext}=await import('node:vm'),source=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),start=source.indexOf('handleWalletIPC("wallet:transaction-history"'),end=source.indexOf('handleWalletIPC("wallet:transaction-status"',start);assert.ok(start>=0&&end>start);
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();await f.sender.submissions.check(f.state.hash,account);
+ const handlers=new Map(),context={handleWalletIPC:(name,fn)=>handlers.set(name,fn),safeIPC:fn=>fn(),keyAccess:f.life,walletAuthority:{accountStatus:async()=>({account:f.life.status().account}),transactionSender:f.sender}};runInNewContext(source.slice(start,end),context);const handler=handlers.get('wallet:transaction-history');
+ const before=await fs.readFile(f.filePath,'utf8'),original=f.store.resolutions.bind(f.store);
+ for(const change of ['account-roundtrip','lock-unlock','cancel-operations']){
+  const entered=gate(),release=gate();f.store.resolutions=async()=>{entered.resolve();await release.promise;return original()};const pending=handler({},null);await entered.promise;
+  if(change==='account-roundtrip'){f.life.setAccount(recipient);f.life.setAccount(account);await f.life.unlock();}else if(change==='lock-unlock'){f.life.lock();await f.life.unlock();}else f.life.cancelOperations();
+  release.resolve();await assert.rejects(pending,e=>e.data?.code==='ACCOUNT_CHANGED');
+ }
+ f.store.resolutions=original;const page=await handler({},null);assert.equal(page.records.length,1);assert.equal(page.records[0].hash,f.state.hash);assert.equal(page.records[0].consensusFinality,false);f.life.lock();assert.equal((await handler({},null)).records.length,1);assert.equal(await fs.readFile(f.filePath,'utf8'),before);assert.equal(f.state.raw.length,1);
+});
+test('PUBLIC network failure remains first cause if account changes before reply',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));const entered=gate(),release=gate(),cause=Error('PUBLIC network first'),send=f.sender.provider.send.bind(f.sender.provider),generation=f.life.status().revision;
+ f.sender.provider.send=async(method,params)=>{if(method==='eth_getTransactionReceipt'){entered.resolve();await release.promise;throw cause;}return send(method,params)};const current=()=>{if(f.life.status().revision!==generation)throw Error('PUBLIC later account change')};const pending=f.sender.submissions.check(f.state.hash,account,current);await entered.promise;f.life.lock();release.resolve();await assert.rejects(pending,e=>e===cause);assert.equal((await f.store.snapshot()).length,1);assert.equal(f.state.raw.length,1);assert.doesNotThrow(()=>f.sender.submissions.assertSafeToClose());
+});
+test('PUBLIC account switch cannot publish a late receipt to the wrong account',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();const entered=gate(),release=gate(),send=f.sender.provider.send.bind(f.sender.provider),generation=f.life.status().revision;let reads=0;
+ f.sender.provider.send=async(method,params)=>{if(method==='eth_getTransactionReceipt'){reads++;entered.resolve();await release.promise;}return send(method,params)};const current=()=>{const state=f.life.status();if(state.account!==account||state.revision!==generation)throw Object.assign(Error('PUBLIC changed account'),{code:'PUBLIC_ACCOUNT_CHANGED'});};const pending=f.sender.submissions.check(f.state.hash,account,current);await entered.promise;f.life.setAccount(recipient);release.resolve();await assert.rejects(pending,{code:'PUBLIC_ACCOUNT_CHANGED'});assert.equal((await f.store.snapshot())[0].account,account);assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));
+ f.life.setAccount(account);await f.life.unlock();const next=f.life.status().revision,result=await f.sender.submissions.check(f.state.hash,account,()=>{if(f.life.status().revision!==next||f.life.status().account!==account)throw Error('PUBLIC changed')});assert.equal(result.account,account);assert.equal(reads,1);assert.equal(f.state.raw.length,1);assert.equal((await f.store.resolutions())[0].intent.account,account);
+});
+test('PUBLIC cold original receipt after lost save ACK reopens same local history offline without sending',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();
+ const replace=f.store.filePolicy.replace.bind(f.store.filePolicy),cause=Error('PUBLIC result ACK lost');f.store.filePolicy.replace=async(...args)=>{await replace(...args);throw cause};await assert.rejects(f.sender.submissions.check(f.state.hash,account),e=>e.data?.code==='TRANSACTION_JOURNAL_WRITE_FAILED'&&e.cause===cause);assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));
+ f.store.filePolicy.replace=replace;const other=new Wallet('0x'+'2'.padStart(64,'0')),otherRaw=await other.signTransaction({type:0,chainId:6423,nonce:0,gasPrice:BigInt(MODEL.gasPrice),gasLimit:BigInt(MODEL.gas),to:recipient,value:W}),otherTx=Transaction.from(otherRaw);
+ await f.store.add({account:other.address.toLowerCase(),chainId:'0x1917',nonce:'0x0',hash:otherTx.hash,to:recipient,value:toQuantity(W),capabilities:parseFeeModel(MODEL),raw:otherRaw,origin:CANONICAL_RPC_URL});
+ const before=await fs.readFile(f.filePath,'utf8'),cold=f.restart();let calls=0;cold.provider.send=async()=>{calls++;throw Error('PUBLIC offline')};const result=await cold.submissions.check(f.state.hash,account);
+ assert.equal(result.confirmed,true);assert.equal(result.confirmationScope,'local-snapshot');assert.equal(result.consensusFinality,false);assert.equal(result.canRetryExact,false);assert.equal(result.hash,f.state.hash);assert.equal(calls,0);assert.equal(f.state.raw.length,1);assert.equal(f.state.signs,1);assert.equal(await fs.readFile(f.filePath,'utf8'),before);assert.equal((await f.store.snapshot())[0].hash,otherTx.hash);
+ f.sender.provider.send=async()=>{throw Error('PUBLIC offline')};const same=await f.sender.submissions.check(f.state.hash,account);assert.equal(same.hash,result.hash);assert.doesNotThrow(()=>f.sender.submissions.assertSafeToClose());assert.equal(await fs.readFile(f.filePath,'utf8'),before);
+});
+test('PUBLIC cold original receipt rejects tampered history and another account without network',async t=>{
+ for(const variant of ['receipt','intent','other-account']){
+  const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();await f.sender.submissions.check(f.state.hash,account);
+  if(variant!=='other-account'){const file=JSON.parse(await fs.readFile(f.filePath,'utf8'));if(variant==='receipt')file.resolutions[0].receipt.ynxFeeWei='0x1';else file.resolutions[0].intent.to='0x'+'33'.repeat(20);await fs.writeFile(f.filePath,JSON.stringify(file));}
+  const before=await fs.readFile(f.filePath,'utf8'),cold=f.restart();let requests=0;cold.provider.send=async()=>{requests++;throw Error('PUBLIC unexpected network')};await assert.rejects(cold.submissions.check(f.state.hash,variant==='other-account'?recipient:account));assert.equal(requests,0);assert.equal(await fs.readFile(f.filePath,'utf8'),before);assert.equal(f.state.raw.length,1);
+ }
+});
+test('PUBLIC original local receipt does not return after account changes during cold history read',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();await f.sender.submissions.check(f.state.hash,account);
+ const cold=f.restart(),entered=gate(),release=gate(),read=cold.submissions.intentStore.resolutions.bind(cold.submissions.intentStore),generation=f.life.status().revision;let requests=0;cold.provider.send=async()=>{requests++;throw Error('PUBLIC unexpected network')};cold.submissions.intentStore.resolutions=async()=>{entered.resolve();await release.promise;return read()};
+ const current=()=>{if(f.life.status().revision!==generation)throw Object.assign(Error('PUBLIC changed'),{code:'PUBLIC_ACCOUNT_CHANGED'})};const pending=cold.submissions.check(f.state.hash,account,current);await entered.promise;f.life.setAccount(recipient);release.resolve();await assert.rejects(pending,{code:'PUBLIC_ACCOUNT_CHANGED'});assert.equal(requests,0);assert.equal((await f.store.resolutions()).length,1);assert.equal(f.state.raw.length,1);
+});
+test('PUBLIC held original receipt cannot be released against a different saved checkpoint',async t=>{
+ const f=await fixture(t,{broadcast:'timeout'}),snapshot=await f.sender.prepare(account,input());await assert.rejects(f.life.run(lease=>f.sender.send(f.signer,snapshot,lease)));f.state.receipt=f.receipt();const replace=f.store.filePolicy.replace.bind(f.store.filePolicy);f.store.filePolicy.replace=async(...args)=>{await replace(...args);throw Error('PUBLIC lost ACK')};await assert.rejects(f.sender.submissions.check(f.state.hash,account));f.store.filePolicy.replace=replace;
+ const data=JSON.parse(await fs.readFile(f.filePath,'utf8'));data.resolutions[0].receipt.ynxDurability.snapshotIntegrity='0x'+'ee'.repeat(32);await fs.writeFile(f.filePath,JSON.stringify(data));const before=await fs.readFile(f.filePath,'utf8');let requests=0;f.sender.provider.send=async()=>{requests++;throw Error('PUBLIC unexpected network')};await assert.rejects(f.sender.submissions.check(f.state.hash,account),code('TRANSACTION_RECEIPT_ORIGINAL_CHANGED'));assert.throws(()=>f.sender.submissions.assertSafeToClose(),code('TRANSACTION_RECEIPT_SAVE_UNCONFIRMED'));assert.equal(requests,0);assert.equal(await fs.readFile(f.filePath,'utf8'),before);assert.equal(f.state.raw.length,1);
 });

@@ -1,10 +1,14 @@
 import { createHash, webcrypto } from "node:crypto";
 import { evmAddressFromYNX, walletIdentity, walletIdentityFromPublicKey } from "@ynx-chain/wallet-auth";
+import {mnemonicAccountFromEntropy,MNEMONIC_ACCOUNT_PATH} from './mnemonic-account.mjs';
+import {emptyOriginalWalletServiceRoleEnrollmentState,parseOriginalWalletServiceRoleEnrollmentState} from '../../../packages/wallet-auth/src/original-wallet-service-role-enrollment-state.js';
+import {emptyOriginalWalletServiceAdmissionPublicationState,parseOriginalWalletServiceAdmissionPublicationState,assertOriginalWalletServiceAdmissionPublicationRetention} from '../../../packages/wallet-auth/src/original-wallet-service-admission-publication-state.js';
+import {emptyOriginalWalletServiceRuntimePublicationState,parseOriginalWalletServiceRuntimePublicationState,assertOriginalWalletServiceRuntimePublicationRetention} from '../../../packages/wallet-auth/src/original-wallet-service-runtime-publication.js';
 
 export const PASSWORD_VAULT_CRYPTO_SUITE = "ynx-desktop-password-v1";
 export const PASSWORD_VAULT_KDF_ITERATIONS = 600_000;
 export const PASSWORD_VAULT_MAX_ACCOUNTS = 32;
-const MAX_BYTES = 65_536, encoder = new TextEncoder(), sessions = new WeakMap();
+const MAX_BYTES = 65_536, PQ_VAULT_MAX_BYTES=1_048_576, PQ_PAYLOAD_MAX_BYTES=16_384, encoder = new TextEncoder(), sessions = new WeakMap();
 const META_KEYS = ["account", "ynxAccount", "publicKey", "label", "createdAt", "state"];
 const VAULT_KEYS = ["schemaVersion", "cryptoSuite", "vaultId", "revision", "activeAccount", "accounts", "passwordWrap", "catalogCipher", "records"];
 const messages = {
@@ -20,6 +24,7 @@ const messages = {
   PASSWORD_VAULT_RECOVERY_REQUIRED: "Restore this account from its offline backup.",
   PASSWORD_VAULT_REVISION_INVALID: "The Wallet revision changed. Reload before continuing.",
   PASSWORD_VAULT_CRYPTO_FAILED: "Wallet encryption could not complete.",
+  MNEMONIC_NOT_AVAILABLE: "This account was created from a private key, not a recovery phrase. Keep its original offline backup.",
   WALLET_OPERATION_CANCELLED: "This Wallet operation was cancelled.",
 };
 function fail(code) { throw Object.assign(new Error(messages[code] ?? messages.PASSWORD_VAULT_INVALID), { code, data: { code } }); }
@@ -75,15 +80,39 @@ function revision(value) { if (!Number.isSafeInteger(value) || value < 1) fail("
 function validCatalog(accounts, activeAccount) {
   if (new Set(accounts.map(item => item.account)).size !== accounts.length || (accounts.length === 0 ? activeAccount !== null : !accounts.some(item => item.account === activeAccount))) fail("PASSWORD_VAULT_INVALID");
 }
+function pqBinding(value){
+  exact(value,['protocolVersion','suite','chainId','owner','pkA','pkB']);
+  if(value.protocolVersion!=='YNX-BATCH/v0.1'||value.suite!=='ML-DSA-87+SHA3-512/AND/SLH-DSA-SHA2-256f+SHA-512'||typeof value.chainId!=='string'||!/^[a-f0-9]{64}$/.test(value.chainId)||typeof value.owner!=='string'||! /^[\x20-\x7e]{1,128}$/.test(value.owner))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  decode(value.pkA,2592);decode(value.pkB,64);return {...value};
+}
+function pqRecords(value,accounts){
+  list(value);const seen=new Set();return value.map(record=>{
+    exact(record,['version','account','operationId','binding','bytes','cipher']);const meta=accounts.find(a=>a.account===record.account);
+    if(record.version!==1||!meta||meta.state!=='protected'||seen.has(record.account)||typeof record.operationId!=='string'||! /^[A-Za-z0-9_-]{1,128}$/.test(record.operationId)||!Number.isSafeInteger(record.bytes)||record.bytes<1||record.bytes>PQ_PAYLOAD_MAX_BYTES)fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+    seen.add(record.account);const binding=pqBinding(record.binding);if(binding.owner!==meta.account)fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+    return {version:1,account:record.account,operationId:record.operationId,binding,bytes:record.bytes,cipher:cipher(record.cipher,record.bytes)};
+  });
+}
+function pqReservations(value,accounts){
+  list(value);const seen=new Set();return value.map(record=>{
+    exact(record,['version','account','operationId','networkId','kind']);
+    if(record.version!==1||!accounts.some(a=>a.account===record.account&&a.state==='protected')||seen.has(record.account)||typeof record.operationId!=='string'||! /^[A-Za-z0-9_-]{1,128}$/.test(record.operationId)||typeof record.networkId!=='string'||! /^[a-f0-9]{64}$/.test(record.networkId)||!['generate','restore'].includes(record.kind))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+    seen.add(record.account);return {...record};
+  });
+}
 
 /** Public-only read: absent vault returns null; this performs no KDF/decryption. */
 export function parsePasswordVault(value) {
   if (value === undefined || value === null) return null;
   if (typeof value === "string") {
-    if (Buffer.byteLength(value) > MAX_BYTES) fail("PASSWORD_VAULT_INVALID");
+    if (Buffer.byteLength(value) > PQ_VAULT_MAX_BYTES) fail("PASSWORD_VAULT_INVALID");
     try { value = JSON.parse(value); } catch { fail("PASSWORD_VAULT_INVALID"); }
   }
-  exact(value, VAULT_KEYS);
+  const catalogBytes=Object.hasOwn(value,'originalAdmissionCatalogBytes')?value.originalAdmissionCatalogBytes:0;
+  const hasPQ=Object.hasOwn(value,'pqKeyRecords');
+  const hasPQReservations=Object.hasOwn(value,'pqPreparationReservations');
+  exact(value,[...VAULT_KEYS,...(catalogBytes===0?[]:['originalAdmissionCatalogBytes']),...(hasPQ?['pqKeyRecords']:[]),...(hasPQReservations?['pqPreparationReservations']:[])]);
+  if(!Number.isSafeInteger(catalogBytes)||catalogBytes<0||catalogBytes>MAX_BYTES||Object.hasOwn(value,'originalAdmissionCatalogBytes')&&catalogBytes<2)fail('PASSWORD_VAULT_INVALID');
   if (value.schemaVersion !== 3 || value.cryptoSuite !== PASSWORD_VAULT_CRYPTO_SUITE) fail("PASSWORD_VAULT_UNSUPPORTED_SUITE");
   if (typeof value.vaultId !== "string" || !/^[0-9a-f]{32}$/.test(value.vaultId)) fail("PASSWORD_VAULT_INVALID");
   revision(value.revision);
@@ -96,24 +125,37 @@ export function parsePasswordVault(value) {
   const protectedAccounts = accounts.filter(item => item.state === "protected");
   if (value.records.length !== protectedAccounts.length) fail("PASSWORD_VAULT_INVALID");
   const records = value.records.map((record, index) => {
-    exact(record, ["account", "cipher"]);
+    exact(record, Object.hasOwn(record??{},"mnemonic") ? ["account", "cipher", "mnemonic"] : ["account", "cipher"]);
     if (record.account !== protectedAccounts[index].account) fail("PASSWORD_VAULT_INVALID");
-    return { account: record.account, cipher: cipher(record.cipher, 32) };
+    let mnemonic;
+    if(Object.hasOwn(record,"mnemonic")){
+      exact(record.mnemonic,["version","path","wordlist","entropyBytes","cipher"]);
+      if(record.mnemonic.version!==1||record.mnemonic.path!==MNEMONIC_ACCOUNT_PATH||record.mnemonic.wordlist!=="en"||![16,20,24,28,32].includes(record.mnemonic.entropyBytes))fail("PASSWORD_VAULT_INVALID");
+      mnemonic={version:1,path:MNEMONIC_ACCOUNT_PATH,wordlist:"en",entropyBytes:record.mnemonic.entropyBytes,cipher:cipher(record.mnemonic.cipher,record.mnemonic.entropyBytes)};
+    }
+    return { account: record.account, cipher: cipher(record.cipher, 32),...(mnemonic?{mnemonic}:{}) };
   });
-  const catalogCipher = cipher(value.catalogCipher, 0), ivs = [catalogCipher.iv, ...records.map(record => record.cipher.iv)];
+  const pqKeyRecords=hasPQ?pqRecords(value.pqKeyRecords,accounts):null;
+  if(hasPQ&&pqKeyRecords.length===0)fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  const reservations=hasPQReservations?pqReservations(value.pqPreparationReservations,accounts):null;
+  if(hasPQReservations&&reservations.length===0)fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  for(const reservation of reservations??[]){const stored=pqKeyRecords?.find(r=>r.account===reservation.account);if(stored&&(stored.operationId!==reservation.operationId||stored.binding.chainId!==reservation.networkId))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');}
+  const catalogCipher = cipher(value.catalogCipher, catalogBytes), ivs = [catalogCipher.iv, ...records.flatMap(record => [record.cipher.iv,...(record.mnemonic?[record.mnemonic.cipher.iv]:[])]),...(pqKeyRecords??[]).map(r=>r.cipher.iv)];
   if (new Set(ivs).size !== ivs.length) fail("PASSWORD_VAULT_INVALID");
-  const result = { schemaVersion: 3, cryptoSuite: PASSWORD_VAULT_CRYPTO_SUITE, vaultId: value.vaultId, revision: value.revision, activeAccount: value.activeAccount, accounts, passwordWrap: { kdf: { name: kdf.name, hash: kdf.hash, iterations: kdf.iterations, salt: kdf.salt }, cipher: cipher(value.passwordWrap.cipher, 32) }, catalogCipher, records };
-  if (Buffer.byteLength(canonical(result)) > MAX_BYTES) fail("PASSWORD_VAULT_INVALID");
+  const result = { schemaVersion: 3, ...(catalogBytes?{originalAdmissionCatalogBytes:catalogBytes}:{}), cryptoSuite: PASSWORD_VAULT_CRYPTO_SUITE, vaultId: value.vaultId, revision: value.revision, activeAccount: value.activeAccount, accounts, passwordWrap: { kdf: { name: kdf.name, hash: kdf.hash, iterations: kdf.iterations, salt: kdf.salt }, cipher: cipher(value.passwordWrap.cipher, 32) }, catalogCipher, records };
+  if(hasPQ)result.pqKeyRecords=pqKeyRecords;
+  if(hasPQReservations)result.pqPreparationReservations=reservations;
+  if (Buffer.byteLength(canonical(result)) > (hasPQ?PQ_VAULT_MAX_BYTES:MAX_BYTES)) fail("PASSWORD_VAULT_INVALID");
   return freeze(result);
 }
 /** Recovery display only: authenticates no ciphertext and never grants a key handle. */
 export function readPasswordVaultPublicMetadata(value) {
   if (value === undefined || value === null) return null;
   if (typeof value === "string") {
-    if (Buffer.byteLength(value) > MAX_BYTES) fail("PASSWORD_VAULT_INVALID");
+    if (Buffer.byteLength(value) > PQ_VAULT_MAX_BYTES) fail("PASSWORD_VAULT_INVALID");
     try { value = JSON.parse(value); } catch { fail("PASSWORD_VAULT_INVALID"); }
   }
-  inputObject(value, VAULT_KEYS);
+  inputObject(value, [...VAULT_KEYS,'originalAdmissionCatalogBytes','pqKeyRecords','pqPreparationReservations']);
   if (value.schemaVersion !== 3) fail("PASSWORD_VAULT_UNSUPPORTED_SUITE");
   if (typeof value.vaultId !== "string" || !/^[0-9a-f]{32}$/.test(value.vaultId)) fail("PASSWORD_VAULT_INVALID");
   revision(value.revision); list(value.accounts);
@@ -153,6 +195,8 @@ async function wrapperKey(password, kdf, options) {
 }
 function wrapAAD(vault) { return { domain: "YNX_DESKTOP_PASSWORD_WRAP_V3", schemaVersion: 3, cryptoSuite: vault.cryptoSuite, vaultId: vault.vaultId, kdf: vault.passwordWrap.kdf }; }
 function recordAAD(vault, account) { return { domain: "YNX_DESKTOP_ACCOUNT_RECORD_V3", schemaVersion: 3, vaultId: vault.vaultId, account: account.account, ynxAccount: account.ynxAccount, publicKey: account.publicKey }; }
+function mnemonicAAD(vault,meta,record) {const {cipher,...format}=record;return {domain:"YNX_DESKTOP_MNEMONIC_RECORD_V1",vaultId:vault.vaultId,account:meta.account,publicKey:meta.publicKey,...format};}
+function pqAAD(vault,record){const {cipher,...metadata}=record;return {domain:'YNX_DESKTOP_DUAL_PQ_KEYS_V1',vaultId:vault.vaultId,...metadata};}
 function catalogAAD(vault) { const { catalogCipher, ...header } = vault; return { domain: "YNX_DESKTOP_ACCOUNT_CATALOG_V3", ...header }; }
 async function encrypt(key, bytes, aad, usedIVs, options, stage) {
   let iv;
@@ -175,14 +219,18 @@ function identity(secretHex) {
 function accountInputs(values, oldVault = null) {
   list(values);
   return values.map(input => {
-    inputObject(input, [...META_KEYS, "secretHex"]);
+    inputObject(input, [...META_KEYS, "secretHex", "mnemonicEntropyHex"]);
     for (const field of META_KEYS) if (Object.hasOwn(input, field) && input[field] === null) fail("PASSWORD_VAULT_INVALID");
     const old = oldVault?.accounts.find(item => item.account === input.account);
     const derived = input.secretHex === undefined ? null : identity(input.secretHex);
+    if(input.mnemonicEntropyHex!==undefined){
+      let mnemonic;try{mnemonic=mnemonicAccountFromEntropy(input.mnemonicEntropyHex)}catch{fail("PASSWORD_VAULT_IDENTITY_MISMATCH")}
+      if(!derived||mnemonic.secretHex!==input.secretHex)fail("PASSWORD_VAULT_IDENTITY_MISMATCH");
+    }
     for (const key of ["account", "ynxAccount", "publicKey"]) if (derived && input[key] !== undefined && input[key] !== derived[key]) fail("PASSWORD_VAULT_IDENTITY_MISMATCH");
     const meta = publicMetadata({ account: input.account ?? derived?.account ?? old?.account, ynxAccount: input.ynxAccount ?? derived?.ynxAccount ?? old?.ynxAccount, publicKey: input.publicKey ?? derived?.publicKey ?? old?.publicKey, label: input.label ?? old?.label ?? "", createdAt: input.createdAt ?? old?.createdAt ?? new Date().toISOString(), state: input.state ?? (derived ? "protected" : old?.state) });
     if (meta.state === "recovery-required" && (derived || old?.state === "protected") || meta.state === "protected" && !derived && old?.state !== "protected") fail("PASSWORD_VAULT_INVALID");
-    return { meta, secretHex: input.secretHex };
+    return { meta, secretHex: input.secretHex, mnemonicEntropyHex:input.mnemonicEntropyHex };
   });
 }
 function handle(vault, key) {
@@ -211,23 +259,76 @@ async function secretForRecord(vault, account, key, options) {
     checkpoint(options, "record-identity:after"); return secret;
   } finally { bytes.fill(0); }
 }
-async function verifyCatalog(vault, key, options) {
-  const plaintext = await decrypt(key, vault.catalogCipher, 0, catalogAAD(vault), options, "catalog-decrypt"); plaintext.fill(0);
+async function mnemonicForRecord(vault,account,key,options) {
+  const meta=vault.accounts.find(item=>item.account===account),record=vault.records.find(item=>item.account===account)?.mnemonic;
+  if(!meta||meta.state!=="protected")fail("PASSWORD_VAULT_RECOVERY_REQUIRED");
+  if(!record)fail("MNEMONIC_NOT_AVAILABLE");
+  const bytes=await decrypt(key,record.cipher,record.entropyBytes,mnemonicAAD(vault,meta,record),options,"mnemonic-decrypt");
+  try{
+    const result=mnemonicAccountFromEntropy(Buffer.from(bytes).toString("hex"),()=>checkpoint(options,"mnemonic-identity"));
+    if(["account","ynxAccount","publicKey"].some(field=>result[field]!==meta[field]))fail("PASSWORD_VAULT_IDENTITY_MISMATCH");
+    return result;
+  }finally{bytes.fill(0)}
 }
-async function assemble(vault, inputs, key, options, oldVault = null) {
-  const used = new Set(oldVault ? [oldVault.catalogCipher.iv, ...oldVault.records.map(item => item.cipher.iv)] : []), records = [];
-  for (const { meta, secretHex } of inputs) {
+function emptyOriginalCatalog(){return {version:1,serviceRoleState:emptyOriginalWalletServiceRoleEnrollmentState(),admissionPublicationState:emptyOriginalWalletServiceAdmissionPublicationState(),runtimePublicationState:emptyOriginalWalletServiceRuntimePublicationState()};}
+function parseOriginalCatalog(value){
+  exact(value,['version','serviceRoleState','admissionPublicationState','runtimePublicationState']);
+  if(value.version!==1)fail('PASSWORD_VAULT_INVALID');
+  return {version:1,serviceRoleState:parseOriginalWalletServiceRoleEnrollmentState(value.serviceRoleState),admissionPublicationState:parseOriginalWalletServiceAdmissionPublicationState(value.admissionPublicationState),runtimePublicationState:parseOriginalWalletServiceRuntimePublicationState(value.runtimePublicationState)};
+}
+function retainOriginalCatalog(previous,next){
+  const a=parseOriginalCatalog(previous),b=parseOriginalCatalog(next);
+  // Holder/root and historical enrollment decisions cannot be erased by a
+  // catalog rewrite. Signature/approval is still the original codec's job.
+  for(const key of ['holder','rootAnchor'])if(a.serviceRoleState[key]!==null&&canonical(a.serviceRoleState[key])!==canonical(b.serviceRoleState[key]))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+  for(const key of ['operations','history']){
+    const old=a.serviceRoleState[key],fresh=b.serviceRoleState[key];
+    if(fresh.length<old.length)fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+    for(let i=0;i<old.length;i++){
+      if(key==='history'){if(canonical(old[i])!==canonical(fresh[i]))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');}
+      else if(canonical(old[i].review)!==canonical(fresh[i].review)||old[i].state!==fresh[i].state&&!(old[i].state==='pending'&&fresh[i].state==='UNKNOWN'||old[i].state==='UNKNOWN'&&['approved','revoked'].includes(fresh[i].state)))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+    }
+  }
+  assertOriginalWalletServiceAdmissionPublicationRetention(a.admissionPublicationState,b.admissionPublicationState);
+  assertOriginalWalletServiceRuntimePublicationRetention(a.runtimePublicationState,b.runtimePublicationState);
+  return b;
+}
+async function verifyCatalog(vault, key, options) {
+  const plaintext = await decrypt(key, vault.catalogCipher, vault.originalAdmissionCatalogBytes??0, catalogAAD(vault), options, "catalog-decrypt");
+  try{
+    if(!Object.hasOwn(vault,'originalAdmissionCatalogBytes'))return emptyOriginalCatalog();
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(plaintext),state=parseOriginalCatalog(JSON.parse(text));
+    if(canonical(state)!==text)fail('PASSWORD_VAULT_INVALID');
+    checkpoint(options,'original-catalog:verified');return state;
+  }finally{plaintext.fill(0);}
+}
+async function assemble(vault, inputs, key, options, oldVault = null, originalCatalog = null) {
+  const used = new Set([...(oldVault?[oldVault.catalogCipher.iv,...oldVault.records.flatMap(item=>[item.cipher.iv,...(item.mnemonic?[item.mnemonic.cipher.iv]:[])])]:[]),...(vault.pqKeyRecords??[]).map(r=>r.cipher.iv)]), records = [];
+  for (const { meta, secretHex, mnemonicEntropyHex } of inputs) {
     checkpoint(options, "record-prepare:before");
     if (meta.state === "recovery-required") continue;
     if (secretHex === undefined) { records.push(oldVault.records.find(item => item.account === meta.account)); continue; }
     const bytes = Buffer.from(secretHex, "hex");
-    try { records.push({ account: meta.account, cipher: await encrypt(key, bytes, recordAAD(vault, meta), used, options, "record-encrypt") }); } finally { bytes.fill(0); }
+    try {
+      const record={account:meta.account,cipher:await encrypt(key,bytes,recordAAD(vault,meta),used,options,"record-encrypt")};
+      if(mnemonicEntropyHex!==undefined){
+        const entropy=Buffer.from(mnemonicEntropyHex,"hex"),format={version:1,path:MNEMONIC_ACCOUNT_PATH,wordlist:"en",entropyBytes:entropy.length};
+        try{record.mnemonic={...format,cipher:await encrypt(key,entropy,mnemonicAAD(vault,meta,format),used,options,"mnemonic-encrypt")}}finally{entropy.fill(0)}
+      }else if(oldVault?.records.find(item=>item.account===meta.account)?.mnemonic){record.mnemonic=oldVault.records.find(item=>item.account===meta.account).mnemonic;}
+      records.push(record);
+    } finally { bytes.fill(0); }
   }
   vault.records = records;
-  vault.catalogCipher = await encrypt(key, new Uint8Array(), catalogAAD(vault), used, options, "catalog-encrypt");
+  const catalogPlaintext=Object.hasOwn(vault,'originalAdmissionCatalogBytes')?encoder.encode(canonical(parseOriginalCatalog(originalCatalog))):new Uint8Array();
+  try{
+    if(catalogPlaintext.length>MAX_BYTES)fail('PASSWORD_VAULT_INVALID');
+    if(Object.hasOwn(vault,'originalAdmissionCatalogBytes'))vault.originalAdmissionCatalogBytes=catalogPlaintext.length;
+    vault.catalogCipher = await encrypt(key, catalogPlaintext, catalogAAD(vault), used, options, "catalog-encrypt");
+  }finally{catalogPlaintext.fill(0);}
   const parsed = requiredVault(vault); await verifyCatalog(parsed, key, options);
   if (parsed.accounts.find(item => item.account === parsed.activeAccount)?.state === "protected") await secretForRecord(parsed, parsed.activeAccount, key, options);
   for (const { meta, secretHex } of inputs) if (secretHex !== undefined && meta.account !== parsed.activeAccount) await secretForRecord(parsed, meta.account, key, options);
+  for(const record of parsed.records)if(record.mnemonic)await mnemonicForRecord(parsed,record.account,key,options);
   checkpoint(options, "candidate:ready"); return parsed;
 }
 
@@ -245,7 +346,7 @@ export async function createPasswordVault(input, options = {}) {
     let key; try { key = await cryptoStep(() => webcrypto.subtle.importKey("raw", verifiedDEK, "AES-GCM", false, ["encrypt", "decrypt"]), options, "dek-import"); } finally { verifiedDEK.fill(0); }
     const parsed = await assemble(vault, inputs, key, options);
     checkpoint(options, "create:ready"); return Object.freeze({ vault: parsed, session: handle(parsed, key) });
-  } finally { dek.fill(0); for (const item of inputs) item.secretHex = null; }
+  } finally { dek.fill(0); for (const item of inputs) {item.secretHex = null;item.mnemonicEntropyHex=null;} }
 }
 
 /** Verifies wrapper, complete catalog and active protected identity before returning an opaque key handle. */
@@ -265,10 +366,91 @@ export async function decryptPasswordVaultRecord(value, account, session, option
   const secret = await secretForRecord(vault, account, key, scoped);
   checkpoint(scoped, "read:ready"); return secret;
 }
+export async function decryptPasswordVaultMnemonic(value,account,session,options={}) {
+  checkpoint(options,"mnemonic-read:start");const vault=requiredVault(value),scoped=guardedSession(vault,session,options),key=sessionKey(vault,session);
+  await verifyCatalog(vault,key,scoped);
+  const result=await mnemonicForRecord(vault,account,key,scoped);
+  checkpoint(scoped,"mnemonic-read:ready");return {phrase:result.phrase,path:result.path,wordCount:result.wordCount};
+}
+
+/** Main-only local custody. The payload is the SDK's encrypted two-key backup
+ * and its independent recovery credential, wrapped by this SAME Vault DEK.
+ * No plaintext PKCS8 or new encryption/key derivation implementation here. */
+export async function preparePasswordVaultPQReservation(value,session,input,options={}){
+  exact(input,['account','operationId','networkId','kind']);checkpoint(options,'pq-reserve:start');
+  const old=requiredVault(value),key=sessionKey(old,session),scoped=guardedSession(old,session,options);
+  const record=pqReservations([{version:1,...input}],old.accounts)[0];
+  if(old.pqKeyRecords?.some(r=>r.account===input.account)||old.pqPreparationReservations?.some(r=>r.account===input.account))fail('PASSWORD_VAULT_PQ_ORIGINAL_EXISTS');
+  const originalCatalog=await verifyCatalog(old,key,scoped);
+  const next=await assemble({...old,revision:old.revision+1,pqPreparationReservations:[...(old.pqPreparationReservations??[]),record]},accountInputs(old.accounts,old),key,scoped,old,originalCatalog);
+  checkpoint(scoped,'pq-reserve:ready');return Object.freeze({vault:next,session:handle(next,key)});
+}
+export async function preparePasswordVaultPQRecord(value,session,input,options={}){
+  exact(input,['account','operationId','binding','wire','credential']);checkpoint(options,'pq-write:start');
+  const old=requiredVault(value),key=sessionKey(old,session),scoped=guardedSession(old,session,options),binding=pqBinding(input.binding);
+  const meta=old.accounts.find(a=>a.account===input.account);
+  if(!meta||meta.state!=='protected'||binding.owner!==meta.account||typeof input.operationId!=='string'||! /^[A-Za-z0-9_-]{1,128}$/.test(input.operationId))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  if(old.pqKeyRecords?.some(r=>r.account===input.account))fail('PASSWORD_VAULT_PQ_ORIGINAL_EXISTS');
+  const reserved=old.pqPreparationReservations?.find(r=>r.account===input.account);
+  if(reserved&&(reserved.operationId!==input.operationId||reserved.networkId!==binding.chainId))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  if(!(input.wire instanceof Uint8Array)||input.wire.buffer instanceof SharedArrayBuffer||input.wire.length===0||input.wire.length>PQ_PAYLOAD_MAX_BYTES)fail('PASSWORD_VAULT_INVALID');
+  decode(input.credential,32);
+  const copiedWire=new Uint8Array(input.wire),plaintext=encoder.encode(canonical({format:'YNX_DESKTOP_PQ_PAYLOAD_V1',wire:b64(copiedWire),credential:input.credential}));
+  let nextSession;
+  try{
+    if(plaintext.length>PQ_PAYLOAD_MAX_BYTES)fail('PASSWORD_VAULT_INVALID');
+    const originalCatalog=await verifyCatalog(old,key,scoped),record={version:1,account:input.account,operationId:input.operationId,binding,bytes:plaintext.length};
+    const used=new Set([old.catalogCipher.iv,...old.records.flatMap(r=>[r.cipher.iv,...(r.mnemonic?[r.mnemonic.cipher.iv]:[])]),...(old.pqKeyRecords??[]).map(r=>r.cipher.iv)]);
+    record.cipher=await encrypt(key,plaintext,pqAAD(old,record),used,scoped,'pq-record-encrypt');
+    const next=await assemble({...old,revision:old.revision+1,pqKeyRecords:[...(old.pqKeyRecords??[]),record]},accountInputs(old.accounts,old),key,scoped,old,originalCatalog);
+    nextSession=handle(next,key);
+    const checked=await decryptPasswordVaultPQRecord(next,input.account,nextSession,options);
+    try{if(checked.credential!==input.credential||!Buffer.from(checked.wire).equals(Buffer.from(copiedWire)))fail('PASSWORD_VAULT_TAMPERED');}finally{checked.wire.fill(0);checked.credential=null;}
+    checkpoint(scoped,'pq-write:ready');const result=Object.freeze({vault:next,session:nextSession});nextSession=null;return result;
+  }finally{copiedWire.fill(0);plaintext.fill(0);closePasswordVaultSession(nextSession);}
+}
+export async function decryptPasswordVaultPQRecord(value,account,session,options={}){
+  checkpoint(options,'pq-read:start');const vault=requiredVault(value),scoped=guardedSession(vault,session,options),key=sessionKey(vault,session);
+  await verifyCatalog(vault,key,scoped);const record=vault.pqKeyRecords?.find(r=>r.account===account);
+  if(!record)fail('PASSWORD_VAULT_PQ_ORIGINAL_REQUIRED');
+  const plaintext=await decrypt(key,record.cipher,record.bytes,pqAAD(vault,record),scoped,'pq-record-decrypt');
+  let wire;
+  try{
+    // Parser diagnostics can contain plaintext excerpts. Keep corrupt private
+    // payloads out of errors that may cross the normal IPC boundary.
+    let text,payload;
+    try{text=new TextDecoder('utf-8',{fatal:true}).decode(plaintext);payload=JSON.parse(text);}catch{fail('PASSWORD_VAULT_INVALID');}
+    exact(payload,['format','wire','credential']);
+    if(payload.format!=='YNX_DESKTOP_PQ_PAYLOAD_V1'||typeof payload.wire!=='string'||! /^[A-Za-z0-9_-]+$/.test(payload.wire))fail('PASSWORD_VAULT_INVALID');
+    decode(payload.credential,32);wire=Buffer.from(payload.wire,'base64url');
+    if(wire.length===0||wire.length>PQ_PAYLOAD_MAX_BYTES||b64(wire)!==payload.wire||canonical(payload)!==text)fail('PASSWORD_VAULT_INVALID');
+    checkpoint(scoped,'pq-read:ready');const output={binding:record.binding,operationId:record.operationId,wire,credential:payload.credential};wire=null;return output;
+  }finally{plaintext.fill(0);wire?.fill(0);}
+}
+
+/** Reopen ONLY the exact encrypted one-record PQ successor staged earlier by
+ * this Vault. No backup import or private-key operation occurs here. The old
+ * live session authenticates both catalogs; no closed-session key is retained. */
+export async function reopenPreparedPasswordVaultPQRecord(value,session,prepared,input,options={}){
+  exact(input,['account','operationId','binding']);checkpoint(options,'pq-resume:start');
+  const old=requiredVault(value),next=requiredVault(prepared),key=sessionKey(old,session),scoped=guardedSession(old,session,options),binding=pqBinding(input.binding);
+  if(next.vaultId!==old.vaultId||next.revision!==old.revision+1||next.activeAccount!==input.account||binding.owner!==input.account)fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  for(const name of new Set([...Object.keys(old),...Object.keys(next)])){
+    if(['revision','catalogCipher','pqKeyRecords'].includes(name))continue;
+    if(canonical(old[name]??null)!==canonical(next[name]??null))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+  }
+  const previous=old.pqKeyRecords??[],records=next.pqKeyRecords??[];
+  if(records.length!==previous.length+1||previous.some((r,i)=>canonical(r)!==canonical(records[i])))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+  const added=records.at(-1),reservation=old.pqPreparationReservations?.find(r=>r.account===input.account);
+  if(!reservation||reservation.kind!=='restore'||reservation.operationId!==input.operationId||reservation.networkId!==binding.chainId||added.account!==input.account||added.operationId!==input.operationId||canonical(added.binding)!==canonical(binding))fail('PASSWORD_VAULT_PQ_BINDING_INVALID');
+  const before=await verifyCatalog(old,key,scoped),after=await verifyCatalog(next,key,scoped);
+  if(canonical(before)!==canonical(after))fail('PASSWORD_VAULT_ORIGINAL_RETENTION');
+  checkpoint(scoped,'pq-resume:ready');return Object.freeze({vault:next,session:handle(next,key)});
+}
 
 /** Returns a staged next revision. Old session stays valid until the owner commits and closes it. */
 export async function rewritePasswordVault(value, changes, session, options = {}) {
-  inputObject(changes, ["accounts", "activeAccount", "revision"]); checkpoint(options, "rewrite:start");
+  inputObject(changes, ["accounts", "activeAccount", "revision",'originalAdmissionCatalog','approveOriginalAdmissionCatalogUpgrade']); checkpoint(options, "rewrite:start");
   const old = requiredVault(value), key = sessionKey(old, session), scoped = guardedSession(old, session, options);
   const nextRevision = revision(changes.revision === undefined ? old.revision + 1 : changes.revision);
   if (nextRevision !== old.revision + 1) fail("PASSWORD_VAULT_REVISION_INVALID");
@@ -277,8 +459,20 @@ export async function rewritePasswordVault(value, changes, session, options = {}
   const activeAccount = changes.activeAccount === undefined ? old.activeAccount ?? accounts[0]?.account ?? null : changes.activeAccount;
   validCatalog(accounts, activeAccount);
   try {
-    await verifyCatalog(old, key, scoped);
-    const next = await assemble({ ...old, revision: nextRevision, activeAccount, accounts }, inputs, key, scoped, old);
+    const retained=await verifyCatalog(old, key, scoped);
+    const changing=Object.hasOwn(changes,'originalAdmissionCatalog');
+    if(changing&&!Object.hasOwn(old,'originalAdmissionCatalogBytes')&&changes.approveOriginalAdmissionCatalogUpgrade!==true)fail('PASSWORD_VAULT_ORIGINAL_UPGRADE_REQUIRED');
+    if(!changing&&changes.approveOriginalAdmissionCatalogUpgrade!==undefined)fail('PASSWORD_VAULT_INVALID');
+    const originalCatalog=changing?retainOriginalCatalog(retained,changes.originalAdmissionCatalog):retained;
+    const namespace=changing?{originalAdmissionCatalogBytes:2}:{};
+    const next = await assemble({ ...old,...namespace, revision: nextRevision, activeAccount, accounts }, inputs, key, scoped, old,originalCatalog);
     checkpoint(scoped, "rewrite:ready"); return Object.freeze({ vault: next, session: handle(next, key) });
-  } finally { for (const item of inputs) item.secretHex = null; }
+  } finally { for (const item of inputs) {item.secretHex = null;item.mnemonicEntropyHex=null;} }
+}
+
+/** Same authenticated catalog only; readback is not ROLE or retry authority. */
+export async function decryptPasswordVaultOriginalAdmissionCatalog(value,session,options={}){
+  const vault=requiredVault(value),scoped=guardedSession(vault,session,options);
+  const state=await verifyCatalog(vault,sessionKey(vault,session),scoped);
+  checkpoint(scoped,'original-catalog:release');return state;
 }

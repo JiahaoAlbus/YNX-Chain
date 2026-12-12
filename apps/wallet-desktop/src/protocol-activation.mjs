@@ -1,9 +1,16 @@
 const MAX_PROTOCOL_URL_BYTES = 64 * 1024;
 
+// Invoice references are untrusted public identifiers, not payment approval.
+export function parsePayInvoiceActivation(value) {
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 128) return null;
+  return /^ynxpay:\/\/invoice\/(inv_[a-f0-9]{20})$/.exec(value)?.[1] ?? null;
+}
+
 export function extractYNXWalletProtocolUrl(argv) {
   if (!Array.isArray(argv)) return null;
   for (const value of argv) {
     if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > MAX_PROTOCOL_URL_BYTES) continue;
+    if (parsePayInvoiceActivation(value)) return value;
     try {
       const parsed = new URL(value);
       if (parsed.protocol === "ynxwallet:" && !parsed.username && !parsed.password) return value;

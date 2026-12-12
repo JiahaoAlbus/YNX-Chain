@@ -1,0 +1,55 @@
+{
+  "owner": "P06 original; P01 exact whole9 consumer projection",
+  "sourceCommit": "b5100217e7b1dbe51e44b7c122c898a1a8e1cdfa",
+  "handoff": "/Users/huangjiahao/Documents/Codex/Pay-original-nine-b510-20261121/HANDOFF.json",
+  "handoffBytes": 3836,
+  "handoffSha256": "85efa61c3833629c22781a56985939e5910fb98150aeff1844beb79fbbeefd20",
+  "productionModules": 9,
+  "files": [
+    {
+      "path": "archive-receipt.mjs",
+      "bytes": 6622,
+      "sha256": "d3e896682d1bb598905a08c7169f34d1bff42f227e9b8d695282b0df653b60f4"
+    },
+    {
+      "path": "cli.mjs",
+      "bytes": 4976,
+      "sha256": "9565ec97aff02da661dffeba155f9babdea1076d0184f01385c1b4af738acb8f"
+    },
+    {
+      "path": "pay-business-client.mjs",
+      "bytes": 32845,
+      "sha256": "261857dd70c38fda2ee4992521a8825961ab0a4026af5326b34c9435e2194dda"
+    },
+    {
+      "path": "merchant-invoice-approval.mjs",
+      "bytes": 26244,
+      "sha256": "3e327c734dc4d841939588a501362b44b01cf1d6d5ff90dee85e876defea210f"
+    },
+    {
+      "path": "invoice-product-intent.mjs",
+      "bytes": 9997,
+      "sha256": "e3c8fb1a9dc76f94e4794098ea5314a57bf6a92d00382b061ae33eb0589e9163"
+    },
+    {
+      "path": "notification-inbox.mjs",
+      "bytes": 6267,
+      "sha256": "f49d99f8079142f84c11836d1e0134df67c8a6d714685ab6dc1e2edb258546aa"
+    },
+    {
+      "path": "main-entry.mjs",
+      "bytes": 14180,
+      "sha256": "4b3d8d27f5ebf6f40fd320c59f12bfb486cd2a73d218f4c2c3f76ce73316823f"
+    },
+    {
+      "path": "desktop-entry.mjs",
+      "bytes": 3063,
+      "sha256": "b8d0287997d60ae4ff7f09e1231661e3bfb2b228f512de8af153e1dfeaf29d78"
+    },
+    {
+      "path": "product-source.mjs",
+      "bytes": 13275,
+      "sha256": "b99422b0d47476b466be4b6f4bac2a94958d54ef4bd13e60c2477b6d80ced964"
+    }
+  ]
+}

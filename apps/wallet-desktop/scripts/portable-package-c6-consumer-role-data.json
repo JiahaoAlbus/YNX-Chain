@@ -1,0 +1,1158 @@
+{
+  "kind": "YNX_PORTABLE_C6_MAIN_APPROVAL/v1",
+  "sourceCommit": "84c573ea4bddf1093d15b6d0b3d75baf09fac704",
+  "sourceTree": "8f625592be9ae643dc263964bd9db8c040d67462",
+  "mainFiles24": [
+    "apps/wallet-desktop/scripts/after-pack.mjs",
+    "apps/wallet-desktop/scripts/build-mac.mjs",
+    "apps/wallet-desktop/scripts/desktop-native49-c6-builder-config.mjs",
+    "apps/wallet-desktop/scripts/desktop-native49-c6-helper-original-attempt.json",
+    "apps/wallet-desktop/scripts/desktop-native49-c6-helper.mjs",
+    "apps/wallet-desktop/scripts/desktop-native49-c6-pack.mjs",
+    "apps/wallet-desktop/scripts/desktop-native49-c6-selection.json",
+    "apps/wallet-desktop/scripts/portable-runtime-pack.mjs",
+    "apps/wallet-desktop/scripts/release-provenance.mjs",
+    "apps/wallet-desktop/scripts/test/desktop-native49-c6-real-package.test.mjs",
+    "apps/wallet-desktop/src/approval-review-queue.mjs",
+    "apps/wallet-desktop/src/approved-desktop-ui.mjs",
+    "apps/wallet-desktop/src/desktop-approved-layout.css",
+    "apps/wallet-desktop/src/desktop-overview-activity-ui.mjs",
+    "apps/wallet-desktop/src/desktop-pq-transfer-summary.mjs",
+    "apps/wallet-desktop/src/index.html",
+    "apps/wallet-desktop/src/renderer.js",
+    "apps/wallet-desktop/test/approved-desktop-ui.test.mjs",
+    "apps/wallet-desktop/test/auth28-after-pack-helper.test.mjs",
+    "apps/wallet-desktop/test/desktop-native49-c6-build.test.mjs",
+    "apps/wallet-desktop/test/desktop-overview-activity-ui.test.mjs",
+    "apps/wallet-desktop/test/desktop-pq-transfer-summary.test.mjs",
+    "apps/wallet-desktop/test/session-approval-reentry.test.mjs",
+    "apps/wallet-desktop/test/session-reentry-mounted.test.mjs"
+  ],
+  "currentFiles": [
+    {
+      "relative": ".github/workflows/wallet-approved125a-helper-component.yml",
+      "bytes": 907,
+      "sha256": "595c7180a65ee7512e6f5f12ca388692a96a395c8290c89e6418d7d7c17321f0"
+    },
+    {
+      "relative": ".github/workflows/wallet-main-ui-pay.yml",
+      "bytes": 6337,
+      "sha256": "d909ceb6d48d2beaea04dbb79f46e875294b03930c672e78926194b5047dd982"
+    },
+    {
+      "relative": ".github/workflows/wallet-native49-c6-consumer.yml",
+      "bytes": 1012,
+      "sha256": "8807bfb083087c71e3e7621dc1890ce1a65c6ea3d685c8e7e723e87ca6d600ef"
+    },
+    {
+      "relative": "apps/wallet-desktop/package.json",
+      "bytes": 4661,
+      "sha256": "9915ebfb16106d83cfe3f8e6175ff4d8487ab8a62507d7d7039f05486a603140"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/after-pack.mjs",
+      "bytes": 7219,
+      "sha256": "1420ea6df2af05c65400fab004ce08e16434d3ff5d16730d9aa526e593a91dcc"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/approved125a-helper-component-data.json",
+      "bytes": 86425,
+      "sha256": "727745885d9e61e4f05405ec6e2bb8730750bec4a3b155cf287e33f8e0cbeac2"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/approved125a-helper-component.d.mts",
+      "bytes": 1382,
+      "sha256": "58360e21d9902a6c473bf0e39da41ffa329c4310e7065fdf6497ae905d016c1c"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/approved125a-helper-component.mjs",
+      "bytes": 6295,
+      "sha256": "f3618b99dc1502462fa7f37eaa85a4f8ac598a0e7ad7a62817ad18b3dad9fe8e"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/build-mac.mjs",
+      "bytes": 8159,
+      "sha256": "f2433659c6ebce74ffeae236203771f01bdb5537db6d2a02d368f37d872d4ada"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/canonical-native-portable-qa-profile.mjs",
+      "bytes": 47150,
+      "sha256": "be5fd7c72f84f67c5e043b47efe1ea93189302e09dbb3bc436f0fd1f9dd84ff7"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-c6-builder-config.mjs",
+      "bytes": 344,
+      "sha256": "268154bfab76fd8cdc93b64320979339ece3c63e44b2458c94b2f6a6922c136c"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-c6-helper-original-attempt.json",
+      "bytes": 84593,
+      "sha256": "771f843c1fd68c0a9278c6a74592f53dfe41a19ced4768756f3e78e8bc390bb1"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-c6-helper.mjs",
+      "bytes": 3649,
+      "sha256": "c9bc050036c6983943158910c2699e96976d00708888cd5ba2320afa33cf42c0"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-c6-pack.mjs",
+      "bytes": 7059,
+      "sha256": "94688a7561295e111837fc41ca65bc8a0ffe80636bce6481e6659aba71142b69"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-c6-selection.json",
+      "bytes": 4262,
+      "sha256": "23e64efd31e9acc6e4527c66c166765099588cb19df4adff8300a552c6b6aa95"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-native49-napi-selection.json",
+      "bytes": 4500,
+      "sha256": "89a87b99a4f47c281f291629e5c13d03325e2076f3ed2b832b9bd58eb0fe02c9"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-package-native-selection.mjs",
+      "bytes": 1653,
+      "sha256": "bf01d70b218c698c74cc838e1a86a3009719b16149423e9103bde82c69d96523"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-wallet-control-matched-builder-config.mjs",
+      "bytes": 347,
+      "sha256": "feb66c1052a7f78688e17e632037d3a300659fea39115b1d9238f54095450e20"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-wallet-control-matched-pack.mjs",
+      "bytes": 7651,
+      "sha256": "c6ce96d3fe98dde371bc664418df1cadb22b2570c64a0f0c6b7a32066a3d620a"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/desktop-wallet-control-matched-selection.json",
+      "bytes": 3480,
+      "sha256": "eb0e57f2d5ab1334cd01564f81e52a16a21169941fbe5ab3128d5adb62dacdb5"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/mac-native-component-selection.mjs",
+      "bytes": 1271,
+      "sha256": "e07142aa5ac3f3b2243c0e3318fa030c6b586823bfd28bc30b19f3bb8b65ed0d"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native-component-source-closure.mjs",
+      "bytes": 6804,
+      "sha256": "17e3ff8c412efa1152903347e5a7bfc2cf70382ba753f2b3cf77f95443bda5df"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-handoff.json",
+      "bytes": 60666,
+      "sha256": "adbc846e9293a11f862c2ce7efa2755369d47c28352c6e9fe8a374881e8971c4"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-normal-component.d.mts",
+      "bytes": 2176,
+      "sha256": "926d95f006715639def9fb6ad365064de2a97e6e44dc0bef99f07580f96b1c79"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-normal-component.data.json",
+      "bytes": 1129813,
+      "sha256": "d7b58737c31bb4493b7534040d754ea1919990ac9a9283e459be4b3395a526d3"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-normal-component.mjs",
+      "bytes": 7459,
+      "sha256": "cf988e401217f627b3dc77adac9d08923570556e8a13a0aa891da4536e69260c"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-plan.json",
+      "bytes": 238520,
+      "sha256": "22064fcedaeb26e8a4a3247b72293381cee619044a6c29324eb31b368a81a719"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-c6-record.json",
+      "bytes": 332515,
+      "sha256": "e7334a8ec417f200f3a92cc394930bc6c265bb06fe161288869d37bd11e72a52"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-napi-normal-component.d.mts",
+      "bytes": 2147,
+      "sha256": "338867b6c54b63cc87af3257106ae550963ccada11e9bc259130b5d967162d22"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-napi-normal-component.data.json",
+      "bytes": 6177289,
+      "sha256": "105cd19f0e178e7de1b498fbbfbed8f1c070d9193ba778023ce1e19e85c25a36"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-napi-normal-component.mjs",
+      "bytes": 10426,
+      "sha256": "7a27d7659b010f30c5460fb97750c4d58f7e7532e9212e555a868c79e33c90a0"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/native49-napi-plan.json",
+      "bytes": 72823,
+      "sha256": "0553a186d0a592edd79bb5dd1f9bc5a8feb8b297f047de3eb6525ea17d5b4bc3"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/normal-pay-compatible-source.mjs",
+      "bytes": 4444,
+      "sha256": "5e52fde9fdec681cda3e9ff0a40853969c28651eff7b56296d68e13ec10c3eb4"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/original-auth-single49-napi-import-policy.mjs",
+      "bytes": 5143,
+      "sha256": "de217b18036f766eb8abf528147e610aeb3a326efd102693bdffe69224627efb"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/portable-runtime-pack.mjs",
+      "bytes": 7508,
+      "sha256": "07931dbd7c4a4afd744f16e846aa2f382cf9d950b039cd7e9918b4ee165ab5ae"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/qa-physical-after-pack.mjs",
+      "bytes": 2202,
+      "sha256": "1da3ba15a97126b03319359a5ff3f05cc4b4449ccf8bcebc7e3c9be750726152"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/qa-profile-selection.mjs",
+      "bytes": 1402,
+      "sha256": "b1b1fc38f4b3a21b32c749856996d73ea71f20b479c328ca036c85af74be9cea"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/release-provenance.mjs",
+      "bytes": 65143,
+      "sha256": "17864308d19b7b5806e77dd32c84fd358e9c5b69ec30e10d547b0c68f53c65b9"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/sdk13-native-component.mjs",
+      "bytes": 14142,
+      "sha256": "e6d63febe3269987f5559e609f7b49997b90b1b36795f3d4ace5d864e078a2b0"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/approved125a-helper-component.test.mjs",
+      "bytes": 5730,
+      "sha256": "38c8b9e79db270dc4c8a1f5e8c5fc7fdbb1cd5385853a3f386bdc05074c36e8f"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/desktop-native49-c6-real-package.test.mjs",
+      "bytes": 9232,
+      "sha256": "04e9c4b7460d09f3b33c598bcb7cf75efb8db0233c908b80ea96424212c4ec8a"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/desktop-wallet-control-matched-pack-private.test.mjs",
+      "bytes": 5033,
+      "sha256": "2862fd48f288cf112b525848a4c9e693f4771cdcc9cc8527bfdb546f681a0e48"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/fixtures/approved125a-helper/original-inputs.tar.gz",
+      "bytes": 9109331,
+      "sha256": "6fd4a86f9ab4b678a472f8d153654ef7891abec76f89067fb6988ca2e0c12bdc"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/portable-package-consumer-role.test.mjs",
+      "bytes": 3459,
+      "sha256": "06e29082118d3cc5488090f5f9a19fcd8e7ff1dbd0c82b78090556c6b419555d"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/wallet-control-matched-normal-component-private.test.mjs",
+      "bytes": 2860,
+      "sha256": "d6b3ce4a7469549e6e66e755ee3e2921828c75097b0fec06bc42737fda2bd4ff"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/wallet-control-matched-normal-component-public.test.mjs",
+      "bytes": 1764,
+      "sha256": "fe653a13029d62439f173973ab6aeb3332833f8f2776e9e46d0fd61a2b108be8"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/wallet-control-matched-normal-component.d.mts",
+      "bytes": 2238,
+      "sha256": "d726e53708b1a068da8a605d764279394c9415d9a8fbb80305f01fb980e8490a"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/wallet-control-matched-normal-component.data.json",
+      "bytes": 6137,
+      "sha256": "750a14ac626cbf355b4b4fb19d4171799941d676054946a49d5ac16de8973871"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/wallet-control-matched-normal-component.mjs",
+      "bytes": 8829,
+      "sha256": "c8c2a10a322413c09073b845fd2724c92461f51f2d6fa5f8733ff5f6271a2d12"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/wallet-control-matched-normal-input.mjs",
+      "bytes": 2605,
+      "sha256": "0f305b115d1c65ebff0950e84baa193c3111e5f48eda1556375e799772b79d10"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/wallet-control-matched-normal-plan.json",
+      "bytes": 179908,
+      "sha256": "319773ce927a066fde8989ff3575216dfa21977634ee57dbb746d0f8616f7cf7"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/approval-review-display.mjs",
+      "bytes": 7477,
+      "sha256": "ab75b38b2d8c858a4bc403efc52eec937d2dc40f80646eed406be009154874e9"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/approval-review-queue.mjs",
+      "bytes": 3251,
+      "sha256": "2fe8e4054c32dce454cb1d2908a4c96a2d84e82dcd7a46ec7bf4146d800cb32a"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/approved-desktop-ui.mjs",
+      "bytes": 14197,
+      "sha256": "eabdbddc381b600110ba79f143f0594d902de0e53facc2b5fd74fd36d25bc1b5"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/approved-wallet-tokens.css",
+      "bytes": 1544,
+      "sha256": "5b59298eab402d2409ddad48ca40f29902b742c0988f1989e5bafed770915da4"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-agent-delegation-controller.mjs",
+      "bytes": 5303,
+      "sha256": "1c727555f8931854bb8ebf27deadd134014984e6bf25f89632d0ead5dbc1b1f5"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-agent-delegations-ipc.mjs",
+      "bytes": 4650,
+      "sha256": "42fcbb67748903a9520eacf3ff6e1796e8b059c74b630c0f1aaa60b57ba45186"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-agent-delegations-renderer.mjs",
+      "bytes": 1108,
+      "sha256": "1eea687e6ce8d673d2151d8541ae3c0eb1ea53a8c11316a43a6a03e7b2ab9335"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-agent-delegations-ui.mjs",
+      "bytes": 18558,
+      "sha256": "73531fceb09d72bbed455ffedd5e8c41e97189be17025c1f8b1404a2f90dd191"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-approved-layout.css",
+      "bytes": 18881,
+      "sha256": "6485af53c10f56baa5e97f129b59c51899460625cda46a776ffeb85507ffabf4"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-network-display.mjs",
+      "bytes": 632,
+      "sha256": "31a3e8977a9c393a39dff4fce9a9e0b236c817a7b4513b6816bea1b15184e59a"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-overview-activity-ui.mjs",
+      "bytes": 6292,
+      "sha256": "656e4496e34ccf5a27973406015b8745fb47b95e6063e0e7322d07e894eaa4ec"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-permission-store.mjs",
+      "bytes": 6207,
+      "sha256": "b9eb9f35e97c0537608efe61ef90447c6f90e69fba6e9537b35607983ec256ad"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-pq-transfer-summary.mjs",
+      "bytes": 4171,
+      "sha256": "eb7c535a77f06091dd3c4721c3741ea99ac495ae7cede067051a3ace6c39a435"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-receive-design.css",
+      "bytes": 7897,
+      "sha256": "08dbe9543c27c8a7cdf1071099270cb582c7126daf6bce41c585dff62e8e5746"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-receive-design.mjs",
+      "bytes": 4650,
+      "sha256": "8f349fa91b8afb02f2fe77aafae96456c95a0250d9214cf39f0089905dec47f0"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-transaction-history-ui.mjs",
+      "bytes": 6760,
+      "sha256": "a98a6469146a0f3025c1d7ee2cb122765aa272524e9312d862968857f70000bb"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/desktop-wallet-authority.mjs",
+      "bytes": 118490,
+      "sha256": "26a5722666bedcd99a633ae47b3c302d9e6236c834ba6fea1886cedc0f8e2cad"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/INTEGRATION.md",
+      "bytes": 27359,
+      "sha256": "40a9b8e052bc5da4b8f11b590b5f3377d14ac0898b275bb8caa99e066de57c17"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-action.mjs",
+      "bytes": 12665,
+      "sha256": "93e4a25bb3aac9009ba3af8384afd1933fab2341e7dbb4d0a9543bbd42f62b9f"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-action.test.mjs",
+      "bytes": 14411,
+      "sha256": "b277c1b421ffe0c62e4de31ec69429f4d8c6c3c0e44edf143b4aed757645809e"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-flow.mjs",
+      "bytes": 25691,
+      "sha256": "32dc797250db54345a86fbe4cb1cc5eadde9601d5c25311eb2a936ee8afc0012"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-flow.test.mjs",
+      "bytes": 41748,
+      "sha256": "33dc2c7de0809db9e2be274850f32b3339e4a7257563109ca1958ea632acd196"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-proof-refresh.test.mjs",
+      "bytes": 10055,
+      "sha256": "9e9511435ab473320bee5aeb5f118fe536eed20d6fde299bfe674f4d8406e49f"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-reader.mjs",
+      "bytes": 22672,
+      "sha256": "8f6e02ecdecd5d1c928b6fc737d0d1a2ffd61cbc6844f3903084bf84d03efec2"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-reader.test.mjs",
+      "bytes": 22541,
+      "sha256": "1153c040b294aa48297795804b831ff1e4e57c081d4f89235f89362314891942"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-reconcile-delta.test.mjs",
+      "bytes": 28451,
+      "sha256": "28c70e0675cb504a5189225a62a46ac5c2d4d848bcad219f82c44fcf225dd7a6"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-ui-wait.test.mjs",
+      "bytes": 31021,
+      "sha256": "7a5ae826ce1c8b2ddf6b5cc8fff1f5db4c5d5d6bcde249d844a8e9b0fcfbcf9c"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/cross-chain/cctp-ui.mjs",
+      "bytes": 23367,
+      "sha256": "74b93e9db1c26a0e0ee75c38879db424250c7b3d48ac6115e59bc7e6b42b0177"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/pq-transaction/migration-finality-protocol.test.mjs",
+      "bytes": 24119,
+      "sha256": "cc243f1ab4fec4bb139b323f4bedc2b11c8135d6faa89b0e0ca3d2818f021412"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/pq-transaction/node-transport.mjs",
+      "bytes": 15910,
+      "sha256": "b41eb230d70f4e26e22bfb7a661930d90f4a6a1ae792413f602535ff0380e8ed"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/features/pq-transaction/submission.test.mjs",
+      "bytes": 10896,
+      "sha256": "e39d60372e59658bc905b36341e8279431ad901cb956db73c406297b28aa3670"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/index.html",
+      "bytes": 54357,
+      "sha256": "ad3a3902c9ccac768f23ede1f315471804c7e29cfb0acff4104b9da661517c9a"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/main-standalone-pay-navigation.mjs",
+      "bytes": 5361,
+      "sha256": "73e87644a28b1eb7fa7097d6fc80c3ebda99b92ec97d307ca21c107fae36c0fd"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/main.mjs",
+      "bytes": 131505,
+      "sha256": "f5f8d1b37bbfc4a6c2bbbb8211520faadbdbf8c0551c433a4f8867bfa9b0c977"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/multichain-service.mjs",
+      "bytes": 20338,
+      "sha256": "744be6a16ae440dcff43cb8e3d0f1302918024662a1b6c1cadde3c5bfbe8532c"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-amount-draft-ui.mjs",
+      "bytes": 1056,
+      "sha256": "f4229819ec6ee347d11b3eeca1a020abe156238213166cb6ff2ba3ce7b742e59"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/SOURCE_RECEIPT.json",
+      "bytes": 1889,
+      "sha256": "0294131d8d2f984df5e72d4d791ad1935ec8061589906a6c42b11d850df075a5"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/archive-receipt.mjs",
+      "bytes": 5963,
+      "sha256": "062cac857abc0cdb6dcffa738996ff8fb3f80a88c388c2301bc2c26c2237bdc3"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/cli.mjs",
+      "bytes": 4976,
+      "sha256": "9565ec97aff02da661dffeba155f9babdea1076d0184f01385c1b4af738acb8f"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/invoice-product-intent.mjs",
+      "bytes": 9436,
+      "sha256": "22f231b705ccf58416c6df65d44a0714483e0e44b7a128f6ca9af071f060ed0b"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/main-entry.mjs",
+      "bytes": 13083,
+      "sha256": "6d3a79398626777553a1b7118b99566a451ddd598096dca87ea4a914a4b7f549"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/main-product-peer-pay.mjs",
+      "bytes": 10280,
+      "sha256": "e1435f007054ecdf87fd2b8305ff2ebbf327b5668bb934ece6dad57f703040a5"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/merchant-invoice-approval.mjs",
+      "bytes": 24728,
+      "sha256": "9b659b49b50715aedd3634afec791984c94824922d799a436d0d35192b929bea"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/pay-business-client.mjs",
+      "bytes": 30714,
+      "sha256": "ebc62b9bdabb50cbfe556b6624a766503e9f1d9fc67fb20f825733d70d56b1b9"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-client/product-source.mjs",
+      "bytes": 12785,
+      "sha256": "9e2dc62bad80ddf65148d8ee7fbd403a9f5e12a3740de08002c944fff96c1372"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/native-pay-product-ui.mjs",
+      "bytes": 24933,
+      "sha256": "d61b687607511f30248b9737e24d4cbccabad769d645b31621d64d17630d4971"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-device-create-controller.mjs",
+      "bytes": 10381,
+      "sha256": "f221f272bbc1745a2d1bfcb929506e6b3e00035e3144ebeb0570d602c3eb7744"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-device-registration-controller.mjs",
+      "bytes": 33022,
+      "sha256": "7b912a83fd02a01057626f6d8ecceb3981bf656eea9279f90f9095fd5e931c27"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-policy-supplier/operator-policy-original.mjs",
+      "bytes": 4556,
+      "sha256": "c231414b5479707181f0fed40c465ee2f11ab2d01d180149327c91c5e23b6333"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-policy-supplier/operator-query.mjs",
+      "bytes": 10241,
+      "sha256": "0ac182aa22b26463b46d8083ad4b28b4954f8ccaa56e6f90b26accbdf3236400"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-policy-supplier/product-native-context.mjs",
+      "bytes": 13363,
+      "sha256": "b505c379c8ab2d0ad258abe1436e1f184f2d987fa8d751d23ce71aeaa97e58c9"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-policy-supplier/transaction-diagnostic.mjs",
+      "bytes": 3916,
+      "sha256": "ed1f298fd8d66591e866bae201f4b9ea89eb77f5ebfd3968d042048ca5816b11"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/original-policy-supplier/transaction-resource.mjs",
+      "bytes": 9113,
+      "sha256": "6bce423e1378d8ccca5d73651f83f039bfe25aa9b720660c4b17426a3f28af0e"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/pq-backup-ui.mjs",
+      "bytes": 5893,
+      "sha256": "d554c7d0240a06ef3e7751887dd1cd03aecb0bc7b56450b6389e23c0719daf0b"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/preload.cjs",
+      "bytes": 15496,
+      "sha256": "f27f042710ce3b3f795412c16298ddaee24f01d65736c486c2bbbdf21c20b890"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/receive-address-resolver-ui.mjs",
+      "bytes": 8130,
+      "sha256": "1afabc6a1048aa2470691111b28e411bd9ea7cc53f4ac3586fb70511149633f8"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/receive-code-ui.mjs",
+      "bytes": 12271,
+      "sha256": "c75a4a5be910dc8db1e82d4e13884b2680890c9a4f5d3875601f37aeb533af2c"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/receive-code.mjs",
+      "bytes": 8165,
+      "sha256": "390d7e8c5a48a62b71283f2f69194acbb84f20f1a600cf4b99518d81812f7c80"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/receive-share-ui.mjs",
+      "bytes": 2914,
+      "sha256": "29190a0c80c00e34eab793861051133adfcb88f095d8c69b18a228b444fd9584"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/renderer.js",
+      "bytes": 125822,
+      "sha256": "168670642abfbfdb6d077da25deb660e5fce38631e2921fee8fab9bc3ee3f0ee"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/styles.css",
+      "bytes": 19825,
+      "sha256": "23b85d827e903d2d466da2e6e65ef1084ff1f37f90690b8ef18ac6c724d4fda0"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/transaction-intent-store.mjs",
+      "bytes": 130103,
+      "sha256": "f01f4667d2a8abde7493792d8036a555943f2b4dbde9567ec6fa9ff631c0ff45"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/transaction-policy-failure-record.mjs",
+      "bytes": 1508,
+      "sha256": "e81f833634c918ac394c57eed91374445e7e63420aa996f5dbc823f318234fdf"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/transaction-resolution-display.mjs",
+      "bytes": 12871,
+      "sha256": "01fab1000f1723511c6c88d2876ee815f7e1062a0ebf0def518a6679db6a2a11"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/transfer-preparation-error-ui.mjs",
+      "bytes": 1200,
+      "sha256": "c2fd98ee42c7a9f98615accbb154ad6bce78a872957d1e192017acffd2e1e872"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-ai-task-review-queue.mjs",
+      "bytes": 1619,
+      "sha256": "bda31a08a59453a52783648b94faab1cde8e9d2205820ff89516b7acf5fa1d08"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-appearance.mjs",
+      "bytes": 4591,
+      "sha256": "d1fc1546ccf127d15a43ff7182c830879b233d3f243031137f45d617d7dd78bb"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-cleanup-diagnostics.mjs",
+      "bytes": 1498,
+      "sha256": "55b5dd02dfdf8a67848e0eadd997a20cefa100324c048a65d387c5db87b1d05a"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-device-first-approval-data.mjs",
+      "bytes": 4993,
+      "sha256": "75b4e1e8754aedfe538caed956ff51e43989e67e126414cdf270afd7e66bb13e"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-device-registration-ui.mjs",
+      "bytes": 9891,
+      "sha256": "153220f47342fdd3e42ad7df658724c3366e37ae5ef17e311f67363743ff63d1"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-ide-identity-peer-kernel.mjs",
+      "bytes": 17628,
+      "sha256": "a02c173d1665337ace450152faa54b8da8318a3d73f61a3c3523575ed374cf15"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-ide-identity-peer-owner.mjs",
+      "bytes": 1607,
+      "sha256": "ee48ffe19ed8c7c7cd53f7b56673018a226322f778b589ce118e84d2e21a61b5"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-account-state.mjs",
+      "bytes": 13686,
+      "sha256": "69249d3e523ab75f1cf21f96772bed41406a2f20b972150a9f35499d2ff7a7c6"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-balance.mjs",
+      "bytes": 6917,
+      "sha256": "008c8a1bb1cc61a6dfddec724727cd73c84a12ed2c324a75fb73fecc3e68f421"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-history.mjs",
+      "bytes": 18749,
+      "sha256": "a17c1a1f7080dd261db350678b9b28493784c0f5e35450d0587676982b88bee6"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-invoice-reference.mjs",
+      "bytes": 21978,
+      "sha256": "a15f3d993399b88f4929aaa5d15d9b445e450f40bb277223a984f7ae27d8912c"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-sessions.mjs",
+      "bytes": 19646,
+      "sha256": "69b328469ae14f3826ff9c7b936469bc4e5ce09a43a6ace9d34c6d31ba9278b6"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale-transfer-errors.mjs",
+      "bytes": 18296,
+      "sha256": "95491419a52618e4c9d40153a22c1af97664a75f092e127f79984be8fd2345dd"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-locale.mjs",
+      "bytes": 37491,
+      "sha256": "c6ae59989a57ed265336d414a03c47e3974c90fc4437904a6cd5291e870839e9"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-native-pay-product-startup.mjs",
+      "bytes": 6345,
+      "sha256": "b3b3f14780f39acb799b889817ab8775b8c63ca1f4a5aeeeb8e3c54711b3517e"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-native-pay-product.mjs",
+      "bytes": 2482,
+      "sha256": "b2a29f8f48e9bf3d02a18948b2b0e193d24595c684a9c8e647cd8f80d7c57d45"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pay-ui.mjs",
+      "bytes": 22696,
+      "sha256": "ea51b70d65d28cce72b968eec74d57840a90d58aab8fd40a4f172718607c2240"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-account-initial-review.mjs",
+      "bytes": 4836,
+      "sha256": "34470fc4f9bf95cd3981e796db03f701f397c62dd066b7c39836459d703ba922"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-account-initial-ui.mjs",
+      "bytes": 5133,
+      "sha256": "1011c2c984c860c98102a5d093d9827ad6576b824025c42e7fbfdae982733a28"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-key-ui.mjs",
+      "bytes": 11256,
+      "sha256": "5eeb999585e86eb20a45da3c898ae335d810cc267fb35ad798566b8a1d926c23"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-migration-ui.mjs",
+      "bytes": 3345,
+      "sha256": "e7bf0b796981c1549eed0fb19a98be05b78dd6d8a7ab3ea241fdfdc05e5d6305"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-native-custody.mjs",
+      "bytes": 7963,
+      "sha256": "5c69a4c9b46c15753536058080e39ed3ae12d5914ac52e797c7ad30c099de5be"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-restore-ui.mjs",
+      "bytes": 7419,
+      "sha256": "4c2a314e94e082f918b2bc4f219f14edc3566b50a9580cdc86f870e76ee1c9b1"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-revocation-ui.mjs",
+      "bytes": 3176,
+      "sha256": "27da0563c72ac24a3b633cc50f3c87899a281dca8a50fe9bb8bb63943d1d0707"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-transfer-ui.mjs",
+      "bytes": 2868,
+      "sha256": "d73fc3bad0242713e8a5c0eca1d0f39216710da9c6e208a8b546934e3f8be45e"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/wallet-pq-typed-original.test.mjs",
+      "bytes": 61534,
+      "sha256": "38d5984571a654cba5f1349cbd4cc352ad1be0084a3fc97ef1c8b7e2760e634d"
+    },
+    {
+      "relative": "apps/wallet-desktop/src/walletconnect-transport.mjs",
+      "bytes": 39456,
+      "sha256": "ca09ba75c7e49e94947f6ed446e23ab294f39781488cd31f1eb5fa7a6cb381e9"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/approved-desktop-ui.test.mjs",
+      "bytes": 15040,
+      "sha256": "af375561581312e7bab5aace06526e19fa73d13eec0088caa9cd6b31905bbd15"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/asset-refresh-race.test.mjs",
+      "bytes": 12640,
+      "sha256": "67ac5adedc86aca20b3c765d798528815f6b71249083cb65d11a9f460312decb"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/auth28-after-pack-helper.test.mjs",
+      "bytes": 6536,
+      "sha256": "eb011e119b66f51256399a10225b787d3bd944f2b7d387b5d7a8adb37008ab15"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/cctp-journal-integration.test.mjs",
+      "bytes": 6055,
+      "sha256": "6935aca389d0744b38e0b76abe234fb2e21478da324437e4f08529a47f874583"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/cross-chain-dialog-reopen.test.mjs",
+      "bytes": 9808,
+      "sha256": "5386194952f6465eee2b0c3b680b96ea2cb8dd6c711f5b8ad01d2b0ebd3e9a01"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-agent-delegation-controller.test.mjs",
+      "bytes": 8981,
+      "sha256": "6f43a369f483b1ce17d02a5ddc603f519d19d53e9a3d0c00337a64b7ddff2f2d"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-agent-delegations-ipc.test.mjs",
+      "bytes": 11705,
+      "sha256": "03e1353688a45c4e219a94d09fce07816252cadea2c0765330cfc5dc42ba4306"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-agent-delegations-ui.test.mjs",
+      "bytes": 18981,
+      "sha256": "e2f937aafdcc32c968957b101b9576b1cefb9acb701f3e0f9995f051c8476a02"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-history-network.test.mjs",
+      "bytes": 10098,
+      "sha256": "aaaab27059533e92f33b6807151d5fe72fbf734842926a1605a5c8f5a141e002"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-native49-c6-build.test.mjs",
+      "bytes": 4996,
+      "sha256": "3a94d1def81feec8afa5322e9d9657ae430cb59b9a95cb0d61f8fc34e99007d7"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-overview-activity-ui.test.mjs",
+      "bytes": 8610,
+      "sha256": "f79c7e672fa00341d08e5563b88213288f0f62ed41d2ab0c26633a156739dd56"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-package-native-selection.test.mjs",
+      "bytes": 2426,
+      "sha256": "d1090382e3be29c00e15e3dbff41966a4fc117b8a31217d715d07a9dd0a0e0b7"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/desktop-pq-transfer-summary.test.mjs",
+      "bytes": 5705,
+      "sha256": "15f3ca908bc75e07961982d3137179995bc29111202128ea81319d25b6c71651"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/empty-account-guidance-mounted.test.mjs",
+      "bytes": 3145,
+      "sha256": "dff6e2730928f87c63de28bee9f69202fd3be71054c7ad15ca2ae13109182691"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/fixtures/approved-receive/index.html",
+      "bytes": 3821,
+      "sha256": "c0728468a9fe46fb7548a754c57912db767a61ed656b1f0cdd8e5491e481e479"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/fixtures/approved-receive/public-data.json",
+      "bytes": 18672,
+      "sha256": "108182a7b4ea95bf9d9c4a8d60865c0fc751dd77cd1ee51c71e8f6dffb4989ca"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/fixtures/chain-763-authorization-public.json",
+      "bytes": 75414,
+      "sha256": "1bea03140a033ecaecd8eb17eb588bc93d08967a16dc2cab548eb79485bc37f6"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/invoice-reference-locale.test.mjs",
+      "bytes": 3462,
+      "sha256": "4c4cb73f86580bb6e6baf07bf071aa0a244cc6d4ba387b262c0aa92b1720f67d"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/local-pq-file-permission-lease.test.mjs",
+      "bytes": 3078,
+      "sha256": "25483fe52e02714909523007743da09cb0de85fdf9fb31a6b0b13bcf149ff630"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/mac-wallet-control-matched-selection.test.mjs",
+      "bytes": 3660,
+      "sha256": "2f54b91ac2fe255915eab819539ffd6b3e773abcd9fa80dc4c5a1f980c6273da"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/main-product-peer-pay.test.mjs",
+      "bytes": 13206,
+      "sha256": "a5c8ece25ec8d28f26353ffe0f197e4a5f5f0b8436fe588e0348af1b90065a58"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/main-standalone-pay-navigation.test.mjs",
+      "bytes": 16103,
+      "sha256": "1522008683a755ab8626222e0470b3f1acd4594786be7b7bca57262f680b8f86"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/native-pay-broadcast-ui.test.mjs",
+      "bytes": 10993,
+      "sha256": "b4b354499dca6b81ac150609fe3624ccd2ee8369b8d0259e6da112bd6334a8b7"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/native-pay-normal-preload-chain.test.mjs",
+      "bytes": 8951,
+      "sha256": "42a57779b2ab9f8f58b592e8b98ac7fe1edcc60850c7ffbf11ee45944078c8d6"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/native-pay-product-ui.test.mjs",
+      "bytes": 26245,
+      "sha256": "22318ee01196e3c06b43a860a4b245922190de4c6419cbfcf7ab2aed4ba021ff"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/native-pay-result.test.mjs",
+      "bytes": 6911,
+      "sha256": "2012f7b0833206eec3871c500af7a5f8192672904c4ac63d5ccb6318d17ed4e2"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/native49-c6-normal-component.test.mjs",
+      "bytes": 2263,
+      "sha256": "36e1895a6d484595b6493aa25c8bb9d467e04e4a44389d5da597de2b06449967"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/normal-pay-finite-source.test.mjs",
+      "bytes": 914,
+      "sha256": "7146b28c3199e9860eb0d7ad1d2514ea7d75d090586f28a5ff42867cd2ac0ff7"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/operator-chain-763-interop.test.mjs",
+      "bytes": 6922,
+      "sha256": "7cf22deecad6034410e3e05d2e53fecf8204b728d53c5024d65e291234f05704"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/operator-deployment-identity.test.mjs",
+      "bytes": 4508,
+      "sha256": "45a033e6eae801ed87177d126cdcfc483dbc129bc9c726321898d396c206336e"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-admission-normal-entry.test.mjs",
+      "bytes": 38541,
+      "sha256": "d1717fa84b399f4d0fe96e70791edd1fb2a4dba80847e57d736912ed83bc5592"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-device-registration-controller.test.mjs",
+      "bytes": 55602,
+      "sha256": "91badc39a4c01458108779ec2fddeded157ef2e7a312657ee335d741dfe853d3"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-device-registration-ipc.test.mjs",
+      "bytes": 8312,
+      "sha256": "be9602161bc5a1baf09f31373806abae4906913dfa909a26f2e6b6c55d640e98"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-device-registration-public.fixture.mjs",
+      "bytes": 11213,
+      "sha256": "f03f51e5f38523161af306b9538b9aa68f32ba5d267dfd256a801271098099b2"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-policy-binding.test.mjs",
+      "bytes": 3966,
+      "sha256": "fecad3b0efcbd32d560ca978112a669586014f0c4a7233d8c60468ae706751fc"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/original-policy-raw-bytes.test.mjs",
+      "bytes": 2362,
+      "sha256": "e53908818603a06758986002148c03794da7f1fc5bf3f1cfbd619d115f3ebd59"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/password-wallet-pq.test.mjs",
+      "bytes": 142790,
+      "sha256": "978c53242070ffeb9feb5127c181232ac4b9ba30aaf1d12e06388a54fd4dae73"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/pq-pending-history-display.test.mjs",
+      "bytes": 4355,
+      "sha256": "0e9cf6b6bb289ea854c2ef33cbb3550f6b7366427d2225a9b92420ae1712eadc"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/pq-pending-security-state.test.mjs",
+      "bytes": 7049,
+      "sha256": "a575089e403d226be02b29468f96763cc52b1df5bf578663ada2c98c943e67f6"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/pq-private-review-integration.test.mjs",
+      "bytes": 15114,
+      "sha256": "bc9983e4b4adee359f14f6eb0305ffb3d531ca55cf6379b175dd77c6d041a878"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/pq-transfer-amount-ui.test.mjs",
+      "bytes": 2962,
+      "sha256": "1c3e0ad2138a0d9c6355a51be08d59b9fabe1e84c2799e0cf92df954319cdacb"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/product-native-context.test.mjs",
+      "bytes": 13036,
+      "sha256": "b76b654474ca64a023037c08adf00f3f5114b8c668e980fc25e4b3d7c152bbdc"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/product-native-main-composition.test.mjs",
+      "bytes": 3772,
+      "sha256": "968ad3c9cecfa8945ef824ab8604419f2dae275f90cc319fad0a80a2070834c8"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/published-pair-renderer.test.mjs",
+      "bytes": 16938,
+      "sha256": "6a66bdfad30f3db89c03905b8146fd5b51d72fb1f1cb02ebc0b95097de026d43"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/published-walletconnect-session-binding.test.mjs",
+      "bytes": 27409,
+      "sha256": "0220c7c0f17de918b6b74b3024c6a87e4b8f33adc45d3047f90a0a174acfeade"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/qa-profile-selection.test.mjs",
+      "bytes": 3377,
+      "sha256": "dcd3c0308688df7dea16aba178084ae0a40b4999a5a140f63d212f4e073510bb"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/receive-approved-design.test.mjs",
+      "bytes": 13503,
+      "sha256": "093a520a5a1fc118d36c91af9d5a40a35bc3c965041b99f72a4c4774a4c6d7ca"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/receive-main-ipc.test.mjs",
+      "bytes": 3599,
+      "sha256": "4a32f27817e7e8b29013edabe537ba9eedb895f8aa3130853771cbdac7cef36d"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/session-approval-reentry.test.mjs",
+      "bytes": 3395,
+      "sha256": "a70c48cf1f3eee2d795e1cb78b8d0fa8d8b38fd2c68c61b1eb5d8448a69df81d"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/session-qr-reentry.test.mjs",
+      "bytes": 9009,
+      "sha256": "16e917f42d6d15a7a920c4825891fdbc2b720060a26af508e46419aaef6c3ecb"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/session-reentry-mounted.test.mjs",
+      "bytes": 10857,
+      "sha256": "366c9b87c4b076019fcd730597cf89265502c73d4a2e2320536c9c2e534fc97e"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/transaction-policy-diagnostic.test.mjs",
+      "bytes": 2283,
+      "sha256": "d25a0c962a1533019f20427fcbb73276405e7cc304e3ac455cc6296796583683"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/transaction-policy-failure-record.test.mjs",
+      "bytes": 4119,
+      "sha256": "06f4d598af6199382df1628216128be73859a68bb621a42ceea8de0395ce8fba"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/transaction-resolution-mounted.test.mjs",
+      "bytes": 25479,
+      "sha256": "d2e5f3e6c5bd8beb1cfb04df373543c300083540944563eff3be526bd90f3894"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/transfer-preparation-error-ui.test.mjs",
+      "bytes": 15853,
+      "sha256": "7050eebf290b6391352c8bfff8702dd2c4efdd1e54316436e8ac313d52955a9e"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/transfer-view-owner.test.mjs",
+      "bytes": 16566,
+      "sha256": "6503f6b235d1aeaa8ae3359456ab9320031c7deb19c83be66546d180eed2a947"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-cleanup-diagnostics.test.mjs",
+      "bytes": 7599,
+      "sha256": "32dfc7caf310ba8093949612a1e2c5a256f1380e41c193da3a09ef16b3459a4f"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-device-first-account-approval.test.mjs",
+      "bytes": 15255,
+      "sha256": "5ed82b16a21d7b3be44226d6511c91f282a1af1a80fa472714faf0a8866e798f"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-ide-identity-peer-owner.test.mjs",
+      "bytes": 4475,
+      "sha256": "0de4df2a4e0888c97d0b2b83c5bb16b6213998154a15f40a204a36555c420d69"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-ide-identity-peer.test.mjs",
+      "bytes": 15858,
+      "sha256": "ba9673b5291e54f3e727c21905aacae5d4458cac0772ac3ad312a8eb384b9ee6"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-locale.test.mjs",
+      "bytes": 15708,
+      "sha256": "4949e42ae8f5123d67c9a7dbffd164db8b11d8a395fd5d8cf897b29dafe304d1"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-main-shutdown-sync-failure.test.mjs",
+      "bytes": 5101,
+      "sha256": "610c45eaed82829d7f7ca7b3f4b6c1ea03323ca57cf8c4220036d5827bdf1c38"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-native-pay-late-review-close.test.mjs",
+      "bytes": 7245,
+      "sha256": "32a861d278214c24c1e28685dd49487867f3f41c2f3716affb1091c5dee574b2"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-native-pay-original-order.test.mjs",
+      "bytes": 31644,
+      "sha256": "ef948581d4d8ac9116f900208a079a61d6e723b702373628941e812c01091cfa"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-native-pay-product-startup.test.mjs",
+      "bytes": 5531,
+      "sha256": "f5ad5b808210c41990747eaed8307dd7f976404bb8fa7803aecb7a567b97c66c"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-native-pay-product.test.mjs",
+      "bytes": 7989,
+      "sha256": "420d1094ce50d6865562e77ef37e8bb726a0538ef208c8462fb7748dd2bd07d7"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-pay-display-boundary.test.mjs",
+      "bytes": 19024,
+      "sha256": "57df6d6b5b5ac66de92cbdd99c812dbcad4b0008e565d9c18fa44f1ddcb34bd4"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-portable-runtime-pack.test.mjs",
+      "bytes": 15368,
+      "sha256": "ffe36c17174b8a20c0d7f343631bc4013ff040ede7a4cac8a1120c2eb7d9bc66"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-pq-account-initial-ui.test.mjs",
+      "bytes": 7156,
+      "sha256": "3e5e421edebc0c4dbfc3fc0ed97ecb10380b30e0c7918d72357631eb378f050c"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-pq-key-ui.test.mjs",
+      "bytes": 7387,
+      "sha256": "97ded1a031c9cd39b1d5048423736bba5dca2cb1e184b4d92a0b3bbc95788962"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/wallet-pq-native-custody.test.mjs",
+      "bytes": 8173,
+      "sha256": "d719e266657d7817ed561b8072b21d71ee61b3029ec9d094b83df0673082c840"
+    },
+    {
+      "relative": "scripts/ci/approved125a-helper-component.mjs",
+      "bytes": 382,
+      "sha256": "220d56ae30049814f5c32e9046b81e9ca51b8733b5ee8c8167527bdc34993466"
+    },
+    {
+      "relative": "scripts/ci/native49-c6-normal-component.mjs",
+      "bytes": 333,
+      "sha256": "b7a1d7cf0000e811709657c547d56f406ba97997f7fc177ac1c31062ed002027"
+    },
+    {
+      "relative": "scripts/ci/wallet-control-matched-normal-consumer.mjs",
+      "bytes": 439,
+      "sha256": "d8ece9dcc4cb9c4ce796c398ba281b828697e11925b4232d6ed679382f0fbda3"
+    }
+  ],
+  "compatibilitySources": [
+    "29fc0b0bc54e080d51d71dae8c1f809c67d86a29",
+    "75a449380f7a8df920335aa21586fcc809aa3bf5",
+    "34960d1ab47fe0093987ef5c72256859668fded1"
+  ],
+  "nodeSourceRoles": {
+    "reusedCPPSourceCommit": "3c9ead1f8a5920fb2428553dfed4e6943f882968",
+    "reusedCPPSourceTree": "fb0a18f131615e9cb1886ce1479f7b1fc1df879e",
+    "swiftBuilderCommit": "c6af5521c96433f44b5fa91597fb30415a47c1d6",
+    "swiftBuilderTree": "06e98e613f2f677d13bfefc99079bd05e40f8f31",
+    "relinkProducerCommit": "86d0d24c052843516c6cf79e2fe2ee859d43358a",
+    "relinkProducerTree": "13a2b6b5a29a7622658e423c95926990f58a66dd"
+  },
+  "helperSourceRoles": {
+    "compileSourceCommit": "2602137a3f0382acb52c7d82ac51383153bd9f44",
+    "recordProducerCommit": "9bf0726f96e66a4947a4a8d823b77b89bcc46ff9",
+    "legacyRecordSHA256": "125a0fd40168ca7a9842644bb24e70c669bf4596d9eb36e8c4f1daa62dc43485"
+  },
+  "sdkSelfPins": [
+    {
+      "relative": "apps/wallet-desktop/scripts/portable-package-consumer-role.mjs",
+      "bytes": 17644,
+      "sha256": "d9d891e95f93c5e4fcafac9e7df8dbf61be8a2cd73b3a43e337b196f304f3650"
+    },
+    {
+      "relative": "apps/wallet-desktop/scripts/test/native49-napi-record.test.mjs",
+      "bytes": 1498,
+      "sha256": "570f64c63d9fe3133df9f3efeb52928276f34fda8ac0e866583b4ff302ff1484"
+    },
+    {
+      "relative": "apps/wallet-desktop/test/fixtures/native49-napi/record.json",
+      "bytes": 123525,
+      "sha256": "e8597d465d4de0d4cd1b55e51de912b0791ce447c3b17665ebfd93a6c314e657"
+    },
+    {
+      "relative": ".github/workflows/wallet-native49-napi-component.yml",
+      "bytes": 994,
+      "sha256": "a101b506a72df4470f739dcc4b529ac5beae8a3e5105134d033650946990ccb8"
+    }
+  ]
+}

@@ -6,8 +6,9 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { Wallet } from "ethers";
+import { Wallet, formatEther } from "ethers";
 import { DesktopWalletVault } from "../src/desktop-wallet-vault.mjs";
+import { DesktopKeyLifecycle } from "../src/key-lifecycle.mjs";
 import { CanonicalAccountNetwork, NativeWalletService } from "../src/native-wallet-service.mjs";
 import { CanonicalJsonRpcProvider, CanonicalTransactionSender } from "../src/canonical-transaction-sender.mjs";
 
@@ -145,6 +146,83 @@ test("balance requests validate checksum input and send the canonical lowercase 
   network.capabilities = async () => fixtureEVMCapabilities;
   assert.equal(await network.balance(recipient), "0x0");
   assert.deepEqual(requests[1].params, [recipient.toLowerCase(), "latest"]);
+});
+
+for(const change of ["other-account","switch-away-and-back"])test(`balance read refuses ${change} while the original request is pending`,async()=>{
+ let resolve;const pending=new Promise(done=>resolve=done),a='0x'+'11'.repeat(20),b='0x'+'22'.repeat(20),state={account:a,revision:1};
+ const vault={status:async()=>({initialized:true,account:state.account}),authorization:{status:()=>({...state})}};
+ const network={balanceSnapshot:()=>pending},service=new NativeWalletService({vault,network,clock:()=>0});const read=service.balance();await new Promise(done=>setImmediate(done));
+ state.account=b;state.revision++;if(change==='switch-away-and-back'){state.account=a;state.revision++;}
+ resolve({raw:'0x0',unit:'wei',formatted:'0.0',capabilities:{enabled:true,fullEVM:true,version:'PUBLIC'}});
+ await assert.rejects(read,error=>error.data.code==='ACCOUNT_CHANGED');
+});
+
+test('real key lifecycle fences a balance after switching away and back',async()=>{
+ const a='0x'+'11'.repeat(20),b='0x'+'22'.repeat(20),authorization=new DesktopKeyLifecycle({authorizer:{available:()=>true,authenticate:async()=>{},inProcess:true},focused:()=>true,schedule:()=>null,unschedule(){}});authorization.setAccount(a);
+ let release;const response=new Promise(done=>release=done),vault={status:async()=>({initialized:true,account:authorization.status().account}),authorization};
+ const service=new NativeWalletService({vault,network:{balanceSnapshot:()=>response}}),read=service.balance();await new Promise(done=>setImmediate(done));authorization.setAccount(b);authorization.setAccount(a);
+ release({raw:'0x0',unit:'wei',formatted:'0.0',capabilities:{enabled:true,fullEVM:true,version:'PUBLIC'}});await assert.rejects(read,error=>error.data.code==='ACCOUNT_CHANGED');
+});
+test('current balance keeps exact amount and original account after verified readback',async()=>{
+ const account='0x'+'11'.repeat(20),state={account,revision:1},vault={status:async()=>({initialized:true,account}),authorization:{status:()=>({...state})}};
+ const service=new NativeWalletService({vault,network:{balanceSnapshot:async()=>({raw:'0xde0b6b3a7640000',unit:'wei',formatted:'1.0',capabilities:{enabled:true,fullEVM:true,version:'PUBLIC'}})},clock:()=>0});
+ const result=await service.balance();assert.equal(result.account,account);assert.equal(result.raw,'0xde0b6b3a7640000');assert.equal(result.formatted,'1.0');
+});
+test('balance rejects account revision change during final account readback',async()=>{
+ const a='0x'+'11'.repeat(20),state={account:a,revision:1};let count=0,release;const second=new Promise(done=>release=done);
+ const vault={status:()=>++count===1?Promise.resolve({initialized:true,account:a}):second,authorization:{status:()=>({...state})}};
+ const service=new NativeWalletService({vault,network:{balanceSnapshot:async()=>({raw:'0x0',unit:'wei',formatted:'0.0',capabilities:{enabled:true,fullEVM:true,version:'PUBLIC'}})}}),pending=service.balance();
+ await new Promise(done=>setImmediate(done));assert.equal(count,2);state.revision++;release({initialized:true,account:a});await assert.rejects(pending,error=>error.data.code==='ACCOUNT_CHANGED');
+});
+
+test("balance rejects quantities beyond uint256 before displaying or transferring", async () => {
+  const calls=[];const network=new CanonicalAccountNetwork({fetchImpl:async (_url,options)=>{const request=JSON.parse(options.body);calls.push(request.method);return new Response(JSON.stringify({jsonrpc:"2.0",id:request.id,result:request.method==="eth_chainId"?"0x1917":"0x1"+"0".repeat(64)}));}});
+  network.capabilities=async()=>fixtureEVMCapabilities;
+  await assert.rejects(network.balanceSnapshot(recipient),error=>error.data.code==="RPC_INVALID_BALANCE");
+  assert.deepEqual(calls,["eth_chainId","eth_getBalance"]);
+});
+
+test("maximum uint256 balance remains an exact string", async () => {
+  const value="0x"+"f".repeat(64),network=new CanonicalAccountNetwork({fetchImpl:async (_url,options)=>{const {id,method}=JSON.parse(options.body);return new Response(JSON.stringify({jsonrpc:"2.0",id,result:method==="eth_chainId"?"0x1917":value}));}});
+  network.capabilities=async()=>fixtureEVMCapabilities;const snapshot=await network.balanceSnapshot(recipient);
+  assert.equal(snapshot.raw,value);assert.equal(snapshot.formatted,formatEther(value));
+});
+
+test("account query rejection is not displayed as an absent zero balance", async () => {
+  // Chain e8554e993f1f53f8ffb876a572b69f864713a8c1 returns -32602
+  // for a rejected account query, and 0x0 only for its exact absence case.
+  // The capability stub is test-only; it does not admit a BFT source.
+  let rejectBalance = true;
+  const network = new CanonicalAccountNetwork({ fetchImpl: async (_url, options) => {
+    const { id, method } = JSON.parse(options.body);
+    const outcome = method === "eth_getBalance" && rejectBalance
+      ? { error: { code: -32602, message: "ABCI account query rejected with code 2" } }
+      : { result: method === "eth_chainId" ? "0x1917" : "0x0" };
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id, ...outcome }));
+  } });
+  network.capabilities = async () => fixtureEVMCapabilities;
+  await assert.rejects(network.balanceSnapshot(recipient), error => error.data?.rpcCode === -32602);
+  rejectBalance = false;
+  const zero = await network.balanceSnapshot(recipient);
+  assert.equal(zero.raw, "0x0");
+  assert.equal(zero.formatted, "0.0");
+});
+
+test("native RPC rejects oversized streamed balance without wedging subsequent reads", async () => {
+  let count=0;const network=new CanonicalAccountNetwork({fetchImpl:async (_url,options)=>{const {id,method}=JSON.parse(options.body);count++;const payload=JSON.stringify({jsonrpc:"2.0",id,result:method==="eth_chainId"?"0x1917":"0x0"});return new Response(payload+(count===2?" ".repeat(1024*1024):""));}});
+  network.capabilities=async()=>fixtureEVMCapabilities;
+  await assert.rejects(network.balanceSnapshot(recipient),error=>error.data.code==="RPC_INVALID_RESPONSE");
+  assert.equal((await network.balanceSnapshot(recipient)).raw,"0x0");assert.equal(count,5);
+});
+
+test("native RPC bounded stream preserves overflow even when cancellation never settles", async () => {
+  let cancels=0;const stream=new ReadableStream({pull(controller){controller.enqueue(new Uint8Array(1024*1024+1));},cancel(){cancels++;return new Promise(()=>{});}});
+  const network=new CanonicalAccountNetwork({fetchImpl:async()=>new Response(stream)});
+  await assert.rejects(network.verifyChain(),error=>error.data.code==="RPC_INVALID_RESPONSE");assert.equal(cancels,1);
+});
+test("native RPC accepts split UTF-8 and rejects malformed UTF-8", async () => {
+  let malformed=false;const network=new CanonicalAccountNetwork({fetchImpl:async (_url,options)=>{const {id}=JSON.parse(options.body);const bytes=Buffer.from(JSON.stringify({jsonrpc:"2.0",id,result:"测试"}));if(malformed){const i=bytes.indexOf(Buffer.from("测试"));bytes[i]=255;}const stream=new ReadableStream({start(c){for(const byte of bytes)c.enqueue(Uint8Array.of(byte));c.close();}});return new Response(stream);}});
+  assert.equal(await network.request("PUBLIC"),"测试");malformed=true;await assert.rejects(network.request("PUBLIC"),error=>error.data.code==="RPC_INVALID_RESPONSE");
 });
 
 test("parallel ethers reads remain individual requests through the selected host network", async () => {

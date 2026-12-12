@@ -1,0 +1,20 @@
+{
+  "fixtureOnly": true,
+  "contract": {
+    "compilerConfigHash": "500f922ce0b89e7618d36ffbcd3238458891baee59b17040527042ce47db0c93",
+    "deployedBytecodeHash": "bad6eaa7c1f17ed1e3073830127815b90b03ce1e0d15e113411f9ecdbb7d47a0",
+    "expectedStorageCommitment": "8a4a0b28cbbe6ea493cd8441c08e9839ebfe39c70a2eeeed5cfb13acb28dbd25",
+    "name": "SampleEVMWriteCounter",
+    "sourceHash": "961d42cf02384dad28e18137d58f2b46c93dbd3a80ca078a3d96726d6d86191b",
+    "target": "0xfbf8855a995a16094df1f0193573b13941935972"
+  },
+  "operatorPins": {
+    "nativeGenesisHash": "16366ff25bcc73c6bb95d12733be74d1ac885d3daf518ddd0e4bd4438cff243f",
+    "cometGenesisSHA256": "d0c86c67bed80534271bd9718cb123dd56792719117f1221d7dd4822449f41fb",
+    "migrationStateHash": "953b6b34e21d153edf139d9eb94b95c21b3fd08290b4b02eedbd81b4775d6409",
+    "nodeId": "f5e513a3c9156142710356093859f55f86a18728"
+  },
+  "sourceHeight": 2,
+  "testnetChainId": "ynx_6423-1",
+  "role": "four local disposable validator processes using original startup"
+}

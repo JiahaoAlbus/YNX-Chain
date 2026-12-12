@@ -4,6 +4,9 @@ import { parseDurabilityModel } from "./transaction-durability.mjs";
 export function capabilityError(code, message) { return Object.assign(new Error(message), { code: 4900, data: { code } }); }
 export function parseFeeModel(value) {
   const expected = { version: "ynx-ethereum-native-v1", chainId: "0x1917", transactionType: "0x0", feeYNXT: "1", feeWei: "0xde0b6b3a7640000", gas: "0x61a8", gasPrice: "0x246139ca8000", decimals: 18, amountQuantumWei: "0xde0b6b3a7640000", scope: "whole-YNXT plain native transfers", fullEVM: false, eip1559: false };
+  // A BFT observation is a distinct source contract. Do not discard its
+  // identity and treat it as the legacy model before that contract is fixed.
+  if (value && typeof value === "object" && Object.hasOwn(value, "ynxBFTObservation")) throw capabilityError("RPC_CAPABILITIES_UNKNOWN", "The network's BFT balance observation contract is not yet supported. No balance conversion or signing is available.");
   if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.enabled !== "boolean" || Object.entries(expected).some(([key, expectedValue]) => value[key] !== expectedValue)) {
     throw capabilityError("RPC_CAPABILITIES_UNKNOWN", "The network's amount units and transaction capabilities could not be verified. No balance conversion or signing is available.");
   }
@@ -39,5 +42,6 @@ export function validateTransactionCapabilities(transaction, model) {
 }
 export function feeReview(model, transaction) {
   const maximum = BigInt(transaction.gasLimit) * BigInt(transaction.gasPrice ?? transaction.maxFeePerGas);
-  return Object.freeze({ modelVersion: model.version, fullEVM: model.fullEVM, actualFee: model.fullEVM ? null : formatEther(model.feeWei), maximumFee: formatEther(maximum), feeExplanation: model.fullEVM ? "The maximum fee is a budget; the receipt determines the actual fee." : "The native transfer fee is 1 YNXT. The larger maximum budget reserves headroom and must be covered by your balance; it is not the actual fee." });
+  if (!model.fullEVM && maximum < BigInt(model.feeWei)) throw capabilityError("RPC_FIXED_FEE_MISMATCH", "The maximum fee budget cannot cover the fixed native transfer fee.");
+  return Object.freeze({ modelVersion: model.version, fullEVM: model.fullEVM, actualFee: model.fullEVM ? null : formatEther(model.feeWei), maximumFee: formatEther(maximum), feeExplanation: model.fullEVM ? "The maximum fee is a budget; the receipt determines the actual fee." : maximum === BigInt(model.feeWei) ? "The maximum fee budget equals the fixed native transfer fee. No extra fee headroom is reserved." : "The maximum fee budget includes headroom above the fixed native transfer fee. It must be covered by your balance; it is not the actual fee." });
 }

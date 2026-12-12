@@ -3,6 +3,9 @@ import { constants } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { PrivateFilePolicy } from "./platform-private-file.mjs";
+import {privateFileObservationKey} from "./private-file-observation.mjs";
+const observedVaultFiles=new Set();
+import {readBoundedPrivateFile,PrivateFileReadTooLarge,PRIVATE_FILE_MAX_BYTES} from "./bounded-private-file-read.mjs";
 
 export const vaultFileDigest = value => value === null ? null : createHash("sha256").update(value).digest("hex");
 const safeStage = value => typeof value === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(value) ? value : "unknown";
@@ -19,13 +22,14 @@ export function vaultStorageError(code = "PASSWORD_VAULT_STORAGE_FAILED", stage 
 
 /** V3 writes are durable before publication. This store never touches the transaction journal. */
 export class PasswordVaultFile {
-  constructor(filePath, { io = fs, platform = process.platform, filePolicy = new PrivateFilePolicy({ io, platform }) } = {}) { this.filePath = filePath; this.io = io; this.platform = platform; this.filePolicy = filePolicy; }
+  #observationKey;
+  constructor(filePath, { io = fs, platform = process.platform, filePolicy = new PrivateFilePolicy({ io, platform }) } = {}) { try{this.#observationKey=privateFileObservationKey(filePath)}catch{throw vaultStorageError("PASSWORD_VAULT_STORAGE_FAILED","profile-path")} this.filePath = filePath; this.io = io; this.platform = platform; this.filePolicy = filePolicy; }
   async exists(filePath) {
     try { await this.io.lstat(filePath); return true; }
     catch (error) { if (error?.code === "ENOENT") return false; throw vaultStorageError(); }
   }
   async read(filePath = this.filePath, { legacy = false } = {}) {
-    let handle;
+    let handle, failed = false;
     let stage = "read-probe";
     try {
       await this.filePolicy.available(filePath);
@@ -33,17 +37,23 @@ export class PasswordVaultFile {
       handle = await this.io.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       stage = "read-inspect";
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.size > 1_048_576) throw vaultStorageError("PASSWORD_VAULT_FILE_INVALID");
+      if (!stat.isFile() || stat.size > PRIVATE_FILE_MAX_BYTES) throw vaultStorageError("PASSWORD_VAULT_FILE_INVALID");
       if (!legacy) await this.filePolicy.assertPrivate(filePath, stat);
       stage = "read-content";
-      const text = await handle.readFile("utf8");
-      if (Buffer.byteLength(text) > 1_048_576) throw vaultStorageError("PASSWORD_VAULT_FILE_INVALID");
+      const text = await readBoundedPrivateFile(handle);
+      if (Buffer.byteLength(text) > PRIVATE_FILE_MAX_BYTES) throw vaultStorageError("PASSWORD_VAULT_FILE_INVALID");
+      if(filePath===this.filePath)observedVaultFiles.add(this.#observationKey);
       return Object.freeze({ text, digest: vaultFileDigest(text) });
     } catch (error) {
-      if (error?.code === "ENOENT") return null;
+      failed = true;
+      if (error instanceof PrivateFileReadTooLarge) throw vaultStorageError("PASSWORD_VAULT_FILE_INVALID");
+      if (error?.code === "ENOENT" && stage === "read-open" && !handle && (filePath!==this.filePath || !observedVaultFiles.has(this.#observationKey))) return null;
       if (error?.data?.code) throw error;
       throw vaultStorageError("PASSWORD_VAULT_STORAGE_FAILED", error?.storageStage ?? stage);
-    } finally { await handle?.close(); }
+    } finally {
+      try { await handle?.close(); }
+      catch { if (!failed) throw vaultStorageError("PASSWORD_VAULT_STORAGE_FAILED", "read-close"); }
+    }
   }
   async assertCurrent(expected, guard) {
     guard.assert(); const current = await this.read(); guard.assert();
@@ -52,7 +62,7 @@ export class PasswordVaultFile {
   async publish(vault, expected, guard, verify, beforeCommit) {
     const text = `${JSON.stringify(vault)}\n`;
     const temporary = `${this.filePath}.${randomUUID()}.tmp`;
-    let handle, renamed = false, stage = "publish-directory";
+    let handle, stage = "publish-directory";
     try {
       guard.assert(); await this.filePolicy.directory(path.dirname(this.filePath)); guard.assert();
       stage = "publish-create";
@@ -75,6 +85,8 @@ export class PasswordVaultFile {
       stage = "publish-replace";
       for (let attempt = 0; ; attempt++) {
         guard.assert();
+        // Once publication begins, a missing result is UNKNOWN in this process.
+        observedVaultFiles.add(this.#observationKey);
         try { await this.filePolicy.replace(temporary, this.filePath); break; }
         catch (error) {
           // ERROR_ACCESS_DENIED can be a short-lived Windows handle conflict.
@@ -86,7 +98,6 @@ export class PasswordVaultFile {
           await this.assertCurrent(expected, guard);
         }
       }
-      renamed = true;
       stage = "publish-final-readback";
       const stored = await this.read();
       if (stored?.text !== text) throw vaultStorageError("PASSWORD_VAULT_STORAGE_FAILED", stage);
@@ -96,7 +107,8 @@ export class PasswordVaultFile {
       throw vaultStorageError("PASSWORD_VAULT_STORAGE_FAILED", error?.storageStage ?? stage);
     } finally {
       await handle?.close().catch(() => {});
-      if (!renamed) await this.io.unlink(temporary).catch(() => {});
+      // Preserve an uncertain private staged file: a pathname may now refer
+      // to a different directory, and a prior identity check cannot make unlink safe.
     }
   }
   async preserve(snapshot, guard) {
@@ -126,7 +138,8 @@ export class PasswordVaultFile {
       guard.assert();
       return snapshot.digest;
     } catch (error) { if (error?.data?.code) throw error; throw vaultStorageError(); }
-    finally { await handle?.close().catch(() => {}); await this.io.unlink(temporary).catch(() => {}); }
+    // Preserve an uncertain private staged file; never unlink a rebound path.
+    finally { await handle?.close().catch(() => {}); }
   }
   async history() {
     const directory = path.join(path.dirname(this.filePath), "wallet-recovery-history");

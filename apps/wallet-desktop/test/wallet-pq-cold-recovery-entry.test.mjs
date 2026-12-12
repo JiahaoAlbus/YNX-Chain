@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import * as fs from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {gunzipSync} from 'node:zlib';
+import {runInNewContext} from 'node:vm';
+import {preparePQTransferTransport} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
+import {createPQOriginalRecord} from '../src/wallet-pq-intent-record.mjs';
+import {FileTransactionIntentStore} from '../src/transaction-intent-store.mjs';
+import {TransactionSubmissions} from '../src/transaction-submissions.mjs';
+
+test('PUBLIC saved original is read after cold reopen through actual preload and Main handlers',async t=>{
+ const fixture=JSON.parse(gunzipSync(readFileSync(new URL('./fixtures/pq-public-http-af1cbaf.json.gz',import.meta.url)),{maxOutputLength:8*1024*1024}));
+ const account=fixture.owner,wire=fixture.originals.find(row=>row.name==='transfer-lost-response').wire;
+ const original=createPQOriginalRecord({account,kind:'pq-transfer',operationId:'PUBLIC-cold-original',request:preparePQTransferTransport(Buffer.from(wire,'base64'))});
+ const directory=await fs.mkdtemp(path.join(tmpdir(),'ynx-pq-cold-entry-'));t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ const filePath=path.join(directory,'journal.json'),store=new FileTransactionIntentStore({filePath});
+ await store.reserveOriginal(account,'pq-transfer');store.captureOriginal(account,original,'pq-transfer');await store.saveOriginal(account,original.hash,()=>{});
+ const bytes=await fs.readFile(filePath),cold=new FileTransactionIntentStore({filePath}),submissions=new TransactionSubmissions({intentStore:cold});
+ const handlers=new Map();let api,selected=account,valid=true;
+ const guard={account,assert(){if(!valid)throw Error('PUBLIC_LOCKED');}};
+ const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8'),start=main.indexOf("handleWalletIPC('wallet:pq-original-save'"),end=main.indexOf("\nhandleWalletIPC('wallet:pq-progress-read'",start);
+ assert.ok(start>=0&&end>start);
+ runInNewContext(main.slice(start,end),{handleWalletIPC:(name,fn)=>handlers.set(name,fn),sensitiveIPC:fn=>fn(),keyAccess:{current:()=>guard},walletAuthority:{accountStatus:async()=>({account:selected}),transactionSender:{submissions}}});
+ runInNewContext(readFileSync(new URL('../src/preload.cjs',import.meta.url),'utf8'),{require:()=>({contextBridge:{exposeInMainWorld:(_name,value)=>{api=value}},ipcRenderer:{invoke:(name,...args)=>handlers.get(name)({},...args)}})});
+ const result=await api.reconcilePQOriginal(original.hash);assert.equal(result.account,account);assert.equal(result.hash,original.hash);assert.equal(result.savedLocally,true);assert.equal(result.submitted,false);assert.equal(result.confirmed,false);
+ await assert.rejects(api.reconcilePQOriginal('0x'+'00'.repeat(32)));selected='0x'+'22'.repeat(20);await assert.rejects(api.reconcilePQOriginal(original.hash));selected=account;valid=false;await assert.rejects(api.reconcilePQOriginal(original.hash));
+ assert.deepEqual(await fs.readFile(filePath),bytes);assert.deepEqual(await new FileTransactionIntentStore({filePath}).readPQOriginals(account,()=>{}),[original]);
+});
