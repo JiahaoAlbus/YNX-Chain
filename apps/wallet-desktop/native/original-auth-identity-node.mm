@@ -627,6 +627,18 @@ static napi_value Lifecycle(napi_env env,napi_callback_info info){void *p=nullpt
 #endif
 #include "original-product-device-v4-query-source.inc.mm"
 #endif
+#ifdef YNX_ORIGINAL_PRODUCT_DEVICE_V4_REGISTERED_FINALIZATION_STAGE
+#ifndef YNX_ORIGINAL_PRODUCT_DEVICE_V4_SOURCE_STAGE
+#error "registered finalization requires the original V4 Source intrinsics"
+#endif
+#include "original-device-registered-finalization-source.inc.mm"
+#endif
+#ifdef YNX_ORIGINAL_PRODUCT_DEVICE_V5_SOURCE_STAGE
+#ifndef YNX_ORIGINAL_PRODUCT_DEVICE_V4_SOURCE_STAGE
+#error "HTTP V5 requires the original V4 Source intrinsics"
+#endif
+#include "original-product-device-v5-source-stage.inc.mm"
+#endif
 #ifdef YNX_ORIGINAL_WALLET_NATIVE_PQ_CUSTODY
 #include "original-pq-transaction-binding.inc.mm"
 #endif
@@ -665,6 +677,12 @@ static napi_value Register(napi_env env,napi_value exports){
 #endif
 #ifdef YNX_ORIGINAL_PRODUCT_DEVICE_V4_QUERY_STAGE
  if(!RegisterOriginalProductDeviceV4QuerySourceStage(env,exports))return nullptr;
+#endif
+#ifdef YNX_ORIGINAL_PRODUCT_DEVICE_V4_REGISTERED_FINALIZATION_STAGE
+ if(!RegisterOriginalProductDeviceV4RegisteredFinalizationSourceStage(env,exports))return nullptr;
+#endif
+#ifdef YNX_ORIGINAL_PRODUCT_DEVICE_V5_SOURCE_STAGE
+ if(!RegisterOriginalProductDeviceV5SourceStage(env,exports))return nullptr;
 #endif
  if(!RegisterOriginalWalletMainNamespaceV1(env,exports)||!RegisterOriginalWalletPaySource(env,exports))return nullptr;
 #ifdef YNX_ORIGINAL_WALLET_NATIVE_PQ_CUSTODY
