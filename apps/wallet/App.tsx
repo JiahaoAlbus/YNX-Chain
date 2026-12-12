@@ -57,11 +57,11 @@ import { applicationActionCopy } from "./src/i18n/applicationActionCopy";
 import { cardApprovalCopy, cardApprovalLimitYNXT } from "./src/i18n/cardApprovalCopy";
 import { financeOrderApprovalCopy } from "./src/i18n/financeOrderApprovalCopy";
 import { WalletSessionInventoryClient, WalletSessionRevocationUnknown, type SessionInventoryItem, type WalletSessionInventory } from "./src/protocol/sessionInventory";
-import { BiometricProtectionRequired, prepareProtectedWallet, type BiometricProtectionReason } from "./src/security/biometricProtection";
+import { BiometricProtectionRequired, prepareProtectedWallet, readProtectionStatus, type BiometricProtectionStatus } from "./src/security/biometricProtection";
 import { createMobileMnemonic, type MnemonicAccountMaterial, type MnemonicWordCount } from "./src/security/mnemonicAccount";
 import { MnemonicAccountModal } from "./src/state/MnemonicAccountModal";
 import { setupCopy } from "./src/i18n/setupCopy";
-import { assertStrongBiometrics, authorizeLocalKeyUse } from "./src/security/localAuthorization";
+import { assertStrongBiometrics, authorizeLocalKeyUse, openAndroidBiometricSettings } from "./src/security/localAuthorization";
 import { createProductSessionKeyAccess } from "./src/security/productSessionKeyAccess";
 import { prepareNativeTransfer } from "./src/security/prepareNativeTransfer";
 import { PendingRemovalRetryController } from "./src/security/pendingRemovalRetry";
@@ -86,6 +86,14 @@ const WalletLocaleContext=createContext<WalletLocale>("en");
 const WalletRecoveryContext=createContext<()=>void>(()=>{});
 const WalletSignedPayIntegrationContext=createContext<WalletSignedPayIntegration|null>(null);
 const EMPTY_WALLET_ACCOUNTS:readonly WalletAccount[]=[];
+const protectionCopyKeys = {
+  "hardware-unavailable":["unsupportedTitle","unsupportedBody"],
+  "enrollment-required":["enrollTitle","enrollBody"],
+  "strong-enrollment-required":["weakTitle","weakBody"],
+  "temporarily-unavailable":["unavailableTitle","unavailableBody"],
+  checking:["checkingTitle","checkingBody"],
+  ready:["readyTitle","readyBody"],
+} as const satisfies Record<BiometricProtectionStatus,readonly [string,string]>;
 type SetupBinding=Readonly<{generation:number;account:string|null;deadline:number}>;
 type PendingAccountBackup=Readonly<{kind:"mnemonic";material:MnemonicAccountMaterial;label:string;binding:SetupBinding}>|Readonly<{kind:"private-key";secretHex:string;label:string}>;
 function assertSetupBinding(operations:WalletOperationLifecycle,binding:SetupBinding|null):asserts binding is SetupBinding{if(!binding)throw new Error("Wallet setup is no longer current");operations.assert(binding.generation,binding.account,false,binding.deadline);}
@@ -146,7 +154,7 @@ function WalletApp(){
   const [busy,setBusy]=useState(false);
   const [locale,setLocale]=useState<WalletLocale>("en");
   const [settings,setSettings]=useState(false);
-  const [protectionIntent,setProtectionIntent]=useState<{mode:"create"|"import"|"recover";wordCount?:MnemonicWordCount;reason:BiometricProtectionReason;error?:string}|null>(null);
+  const [protectionIntent,setProtectionIntent]=useState<{mode:"create"|"import"|"recover";wordCount?:MnemonicWordCount;reason:BiometricProtectionStatus;error?:string}|null>(null);
   const [privacyAttempt,setPrivacyAttempt]=useState(0);
   const [privacyState,setPrivacyState]=useState<{ready:boolean;error:string|null}>({ready:false,error:null});
   const selected=useMemo(()=>manifest?.accounts.find((item)=>item.account===manifest.selectedAccountId)??null,[manifest]);
@@ -207,7 +215,37 @@ function WalletApp(){
   useEffect(()=>{void load()},[load]);
   useEffect(()=>{if(offlineQA)return;if(!initialLinkRead.current){initialLinkRead.current=true;void Linking.getInitialURL().then((url)=>{if(url)handleLink(url)})}const sub=Linking.addEventListener("url",({url})=>handleLink(url));return()=>sub.remove()},[handleLink]);
   useEffect(()=>{if(!storageRestartRequired&&!loading&&manifest&&queuedLink.current){const url=queuedLink.current;queuedLink.current=null;handleLink(url)}},[storageRestartRequired,loading,manifest,handleLink]);
-  useEffect(()=>{operations.setAppState(AppState.currentState);let reloadOnActive=AppState.currentState==="background";const sub=AppState.addEventListener("change",(next)=>{operations.setAppState(next);if(next==="background"){if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));reloadOnActive=true;rootScope.cancel();dispatchLock({type:"lock",reason:"background"});cancelAuthorization();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false)}else if(next==="active"&&reloadOnActive){reloadOnActive=false;void loadHandler.current();void walletConnectRuntime.restore().catch(()=>{})}});return()=>{if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));operations.lock();rootScope.cancel();sub.remove()}},[cancelAuthorization,operations,rootScope]);
+  useEffect(()=>{
+    operations.setAppState(AppState.currentState);
+    let reloadOnActive=AppState.currentState==="background";
+    const sub=AppState.addEventListener("change",(next)=>{
+      operations.setAppState(next);
+      if(next==="background"){
+        if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));
+        reloadOnActive=true;rootScope.cancel();dispatchLock({type:"lock",reason:"background"});cancelAuthorization();
+        setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);
+      }else if(next==="active"&&reloadOnActive){
+        reloadOnActive=false;
+        setProtectionIntent(intent=>intent?{...intent,reason:"checking",error:undefined}:null);
+        void loadHandler.current();
+        // Offline QA has no INTERNET permission. Starting the relay here crashes
+        // the process in Android's DNS lookup before JS can handle a rejection.
+        if(!offlineQA)void walletConnectRuntime.restore().catch(()=>{});
+      }
+    });
+    return()=>{if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));operations.lock();rootScope.cancel();sub.remove()};
+  },[cancelAuthorization,operations,rootScope]);
+
+  // Recheck only availability after foreground storage reload. Never recreate a
+  // cancelled setup lease or generate recovery material on a Settings return.
+  useEffect(()=>{
+    if(protectionIntent?.reason!=="checking"||loading||!manifest||storageRestartRequired||AppState.currentState!=="active")return;
+    let current=true;
+    void readProtectionStatus(assertStrongBiometrics).then(reason=>{
+      if(current&&AppState.currentState==="active")setProtectionIntent(intent=>intent===protectionIntent?{...intent,reason}:intent);
+    });
+    return()=>{current=false};
+  },[protectionIntent,loading,manifest,storageRestartRequired]);
   useEffect(()=>{if(!pendingRecovery)return;const ticket=setupAttempt.current;const timer=setTimeout(()=>{if(ticket!==setupAttempt.current)return;rootScope.cancel();operations.invalidate();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);setNotice("Recovery display expired. Generate a new account if it was not saved.")},RECOVERY_DISPLAY_MS);return()=>clearTimeout(timer)},[pendingRecovery,operations,rootScope]);
   useEffect(()=>{void AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);void AccessibilityInfo.isHighTextContrastEnabled().then(setHighContrast);const sub=AccessibilityInfo.addEventListener("reduceMotionChanged",setReducedMotion);return()=>sub.remove()},[]);
   useEffect(()=>{let active=true;setPrivacyState({ready:false,error:null});void preventScreenCaptureAsync("wallet-runtime").then(()=>{if(active)setPrivacyState({ready:true,error:null})}).catch((caught)=>{if(active){operations.lock();dispatchLock({type:"lock",reason:"user"});setPrivacyState({ready:false,error:`Wallet privacy protection failed: ${message(caught)}`})}});return()=>{active=false;void allowScreenCaptureAsync("wallet-runtime")}},[privacyAttempt,operations]);
@@ -240,15 +278,15 @@ function WalletApp(){
   };
   const create=()=>beginSetup("create");
   const openProtectionSettings=async()=>{
-    if(!protectionIntent)return;
+    if(!protectionIntent||busy||AppState.currentState!=="active")return;
     const intent=protectionIntent;
     try{
-      if(Platform.OS==="android"){
-        try{await Linking.sendIntent("android.settings.BIOMETRIC_ENROLL",[{key:"android.provider.extra.BIOMETRIC_AUTHENTICATORS_ALLOWED",value:15}])}
-        catch{await Linking.sendIntent("android.settings.SECURITY_SETTINGS")}
-      }else await Linking.openSettings();
+      if(Platform.OS==="android")await openAndroidBiometricSettings();
+      else await Linking.openSettings();
     }catch{setProtectionIntent(current=>current===intent?{...current,error:setupCopy(locale,"settingsUnavailable")}:current)}
   };
+  const protectionCopy=protectionCopyKeys[protectionIntent?.reason??"checking"];
+  const canEnroll=protectionIntent?.reason==="enrollment-required"||protectionIntent?.reason==="strong-enrollment-required";
   const saved=(next:WalletManifest)=>{setError(null);updateManifest(next);operations.lock();setSetup("closed");setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setBusy(false);dispatchLock({type:"lock",reason:"user"});setNotice("Account saved. Unlock with system biometrics to continue.")};
   const restoreLegacy=async()=>{let lease:WalletOperationLease|undefined;setBusy(true);setError(null);try{lease=rootScope.begin({requireUnlocked:false});await lease.step(()=>authorizeLocalKeyUse("account-import"));const result=await lease.step(()=>repository.migrateLegacyIdentity(lease!.assert));if(result.migrated)saved(result.manifest);else setNotice("No previous Wallet identity is stored on this device.")}catch(caught){if(!lease||lease.ownsScope())await recoverAfterMutation(localizeError(locale,caught))}finally{if(!lease||lease.ownsScope())setBusy(false);lease?.finish()}};
   const recoverAfterMutation=async(text:string)=>{lock();if(await load()&&!platformStorageHealth.requiresRestart)setError(text)};
@@ -306,11 +344,11 @@ function WalletApp(){
     <RecoveryRequiredNotice error={authorizationError}/>
     {!manifest?.accounts.length?<EmptyWallet locale={locale} create={()=>void create()} importAccount={()=>void beginSetup("import")} recover={()=>void beginSetup("recover")} restoreLegacy={()=>void restoreLegacy()} busy={busy}/>:lockState.locked?<Locked locale={locale} account={selected!} busy={busy} unlock={()=>void unlock()} recovery={()=>void beginSetup("recover")}/>:<Dashboard key={selected!.account} locale={locale} manifest={manifest} selected={selected!} select={(account)=>void select(account)} add={()=>void beginSetup("import")} create={()=>void create()} lock={lock} onManifest={updateManifest} onMutationError={(text)=>void recoverAfterMutation(text)}/>}
     <Modal visible={protectionIntent!==null} transparent animationType={MODAL_ANIMATION} onRequestClose={()=>{rootScope.cancel();setProtectionIntent(null);setBusy(false)}}><Sheet title={setupCopy(locale,"protectTitle")} close={()=>{rootScope.cancel();setProtectionIntent(null);setBusy(false)}}>
-      <InfoCard title={setupCopy(locale,protectionIntent?.reason==="hardware-unavailable"?"unsupportedTitle":"enrollTitle")} body={setupCopy(locale,protectionIntent?.reason==="hardware-unavailable"?"unsupportedBody":"enrollBody")}/>
+      <InfoCard title={setupCopy(locale,protectionCopy[0])} body={setupCopy(locale,protectionCopy[1])}/>
       <Text style={styles.sheetText}>{setupCopy(locale,"preserved")}</Text>
       {protectionIntent?.error?<Text accessibilityRole="alert" style={styles.error}>{protectionIntent.error}</Text>:null}
-      {protectionIntent?.reason!=="hardware-unavailable"?<SecondaryButton label={setupCopy(locale,"settings")} disabled={busy} onPress={()=>void openProtectionSettings()}/>:null}
-      <Button label={setupCopy(locale,"continue")} disabled={busy} onPress={()=>{if(protectionIntent)void beginSetup(protectionIntent.mode,protectionIntent.wordCount)}}/>
+      {canEnroll?<SecondaryButton label={setupCopy(locale,"settings")} disabled={busy} onPress={()=>void openProtectionSettings()}/>:null}
+      <Button label={setupCopy(locale,"continue")} disabled={busy||protectionIntent?.reason==="checking"} onPress={()=>{if(protectionIntent)void beginSetup(protectionIntent.mode,protectionIntent.wordCount)}}/>
       <SecondaryButton label={translate(locale,"close")} disabled={busy} onPress={()=>{rootScope.cancel();setProtectionIntent(null)}}/>
     </Sheet></Modal>
     <SetupModal mode={setup} setupRevision={setupAttempt.current} isSetupCurrent={revision=>revision===setupAttempt.current} binding={setupBinding} createMnemonic={count=>void beginSetup("create",count)} accounts={manifest?.accounts??EMPTY_WALLET_ACCOUNTS} pending={pendingRecovery} close={()=>{setSetup("closed");setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setBusy(false)}} saved={saved} busy={busy} setBusy={setBusy} setError={(value)=>{if(value)void recoverAfterMutation(value)}}/>

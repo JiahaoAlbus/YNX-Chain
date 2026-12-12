@@ -191,6 +191,8 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // Use the same manager version already pulled in by expo-local-authentication.
+    implementation("androidx.biometric:biometric:1.2.0-alpha04")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";

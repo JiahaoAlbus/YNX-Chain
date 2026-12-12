@@ -1,5 +1,6 @@
 import * as LocalAuthentication from "expo-local-authentication";
-import { checkBiometricProtection } from "./biometricProtection";
+import { NativeModules, Platform } from "react-native";
+import { checkBiometricProtection, type AndroidBiometricAvailability } from "./biometricProtection";
 
 export type AuthorizationPurpose = "unlock" | "wallet-authorization" | "transaction-sign" | "transaction-retry" | "recovery-view" | "account-import" | "account-delete" | "pending-removal-retry" | "wallet-reset" | "wallet-sessions-view" | "wallet-session-revoke";
 
@@ -17,8 +18,17 @@ const prompts: Record<AuthorizationPurpose, string> = {
   "wallet-session-revoke": "Revoke this reviewed app session",
 };
 
+interface AndroidBiometricSettings {
+  readAvailability():Promise<AndroidBiometricAvailability>;
+  openEnrollment():Promise<void>;
+}
+function androidSettings():AndroidBiometricSettings { return NativeModules.YNXWalletBiometricSettings; }
+export async function openAndroidBiometricSettings():Promise<void> {
+  await androidSettings().openEnrollment();
+}
+
 export async function assertStrongBiometrics(assertCurrent: () => void = () => {}): Promise<void> {
-  await checkBiometricProtection(LocalAuthentication, assertCurrent);
+  await checkBiometricProtection(LocalAuthentication, assertCurrent, Platform.OS==="android" ? ()=>androidSettings().readAvailability() : undefined);
 }
 
 export async function authorizeLocalKeyUse(purpose: AuthorizationPurpose): Promise<void> {
