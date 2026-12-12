@@ -13,14 +13,15 @@ namespace {
 using Clock=std::chrono::steady_clock;
 struct Ticket {
  const std::thread::id actor=std::this_thread::get_id();
- uint64_t binding=0;size_t count=0;Clock::time_point deadline;
+ uint64_t binding=0,generation=0;size_t count=0;Clock::time_point deadline;
  bool retired=false,responded=false,uiClosed=false;uint32_t index=0;int32_t result=pending;
  std::condition_variable changed;
 };
 std::mutex mutex;std::map<uint64_t,std::shared_ptr<Ticket>>tickets;
+uint64_t generation=1;
 uint64_t currentBinding=0,lastBinding=0,nextTicket=1;bool runtimeRetired=true;
 std::shared_ptr<Ticket>get(uint64_t id){auto it=tickets.find(id);return it==tickets.end()?nullptr:it->second;}
-bool active(const Ticket&t){return !runtimeRetired&&currentBinding==t.binding&&!t.retired&&Clock::now()<t.deadline;}
+bool active(const Ticket&t){return !runtimeRetired&&currentBinding==t.binding&&t.generation==generation&&!t.retired&&Clock::now()<t.deadline;}
 bool lowerHex(const std::string&s,size_t n){return s.size()==n&&s.find_first_not_of("0123456789abcdef")==std::string::npos;}
 bool operation(const std::string&s){return !s.empty()&&s.size()<=128&&s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")==std::string::npos;}
 void cancel(Ticket&t,int32_t reason){t.retired=true;if(!t.responded){t.responded=true;t.result=reason;}t.changed.notify_all();}
@@ -42,7 +43,7 @@ int32_t open(uint64_t binding,const std::vector<AccountChoice>&choices,uint32_t 
    labels.push_back(c.account+"\nNetwork: "+c.network+"\nOriginal operation: "+c.originalOperation);
   }
   auto t=std::make_shared<Ticket>();t->binding=binding;t->count=choices.size();t->deadline=Clock::now()+std::chrono::milliseconds(timeout);uint64_t id;
-  {std::lock_guard<std::mutex>lock(mutex);if(!binding||binding!=currentBinding||runtimeRetired)return unavailable;if(tickets.size()>=32||nextTicket==uint64_t(std::numeric_limits<int64_t>::max()))return capacity;id=nextTicket++;tickets.emplace(id,t);*out=id;}
+  {std::lock_guard<std::mutex>lock(mutex);if(!binding||binding!=currentBinding||runtimeRetired)return unavailable;if(tickets.size()>=32||nextTicket==uint64_t(std::numeric_limits<int64_t>::max()))return capacity;t->generation=generation;id=nextTicket++;tickets.emplace(id,t);*out=id;}
   const auto rc=platformShow(id,labels);
   if(rc){std::lock_guard<std::mutex>lock(mutex);cancel(*t,rc);t->uiClosed=true;} // platform contract: no work posted
   return rc;
@@ -56,11 +57,44 @@ int32_t wait(uint64_t id,uint32_t*out)noexcept{
   if(!t->responded)return pending;if(t->result)return t->result;if(t->index>=t->count)return invalid;*out=t->index;return 0;
  }catch(...){return unavailable;}
 }
+SelectionEpoch snapshot()noexcept{
+ try{std::lock_guard<std::mutex>guard(mutex);if(!runtimeRetired&&currentBinding)return {currentBinding,generation};}catch(...){}
+ return {};
+}
+bool current(SelectionEpoch epoch)noexcept{
+ const auto now=snapshot();
+ return epoch.runtime&&epoch.runtime==now.runtime&&epoch.generation==now.generation;
+}
+void invalidateSelections()noexcept{
+ try{
+  std::array<uint64_t,32>dismiss{};size_t count=0;
+  {std::lock_guard<std::mutex>guard(mutex);
+   if(generation==UINT64_MAX)runtimeRetired=true;else ++generation;
+   for(auto&[id,t]:tickets){cancel(*t,cancelled);if(!t->uiClosed)dismiss[count++]=id;}}
+  for(size_t i=0;i<count;++i)platformDismiss(dismiss[i]);
+ }catch(...){}
+}
+int32_t takeDismissed(uint64_t id,SelectionEpoch& epoch,uint32_t*out)noexcept{
+ if(!out)return invalid;
+ try{
+  std::unique_lock<std::mutex>guard(mutex);
+  auto t=get(id);if(!t)return invalid;
+  if(t->actor!=std::this_thread::get_id())return wrongThread;
+  if(t->binding!=epoch.runtime||t->generation!=epoch.generation)return cancelled;
+  while(active(*t)&&!t->uiClosed&&!(t->responded&&t->result))t->changed.wait_until(guard,t->deadline);
+  if(!active(*t))return Clock::now()>=t->deadline?expired:cancelled;
+  if(!t->responded||t->result)return t->result?t->result:cancelled;
+  if(!t->uiClosed||t->index>=t->count||generation==UINT64_MAX)return invalid;
+  t->retired=true;epoch.generation=++generation;*out=t->index;
+  for(auto&[unused,other]:tickets){(void)unused;other->changed.notify_all();}
+  return 0;
+ }catch(...){return unavailable;}
+}
 int32_t close(uint64_t id)noexcept{
  try{bool done=false;{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return invalid;if(t->actor!=std::this_thread::get_id())return wrongThread;cancel(*t,cancelled);done=t->uiClosed;}if(!done)platformDismiss(id);return done?0:pending;}catch(...){return unavailable;}
 }
 int32_t releaseClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return invalid;if(t->actor!=std::this_thread::get_id())return wrongThread;if(!t->retired||!t->uiClosed)return pending;tickets.erase(id);return 0;}catch(...){return unavailable;}}
 bool presentationCurrent(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);return t&&active(*t)&&!t->uiClosed&&!t->responded;}catch(...){return false;}}
 bool selected(uint64_t id,uint32_t index,int32_t result)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t||!active(*t)||t->responded||t->uiClosed||(!result&&index>=t->count))return false;t->responded=true;t->index=index;t->result=result;t->changed.notify_all();return true;}catch(...){return false;}}
-void presentationClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return;t->uiClosed=true;if(!t->responded){t->responded=true;t->result=cancelled;}t->changed.notify_all();}catch(...){}}
+void presentationClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return;t->uiClosed=true;t->changed.notify_all();if(!t->responded){t->responded=true;t->result=cancelled;}t->changed.notify_all();}catch(...){}}
 }

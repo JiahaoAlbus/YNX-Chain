@@ -15,6 +15,13 @@ void retireRuntime(uint64_t)noexcept;
 bool releaseRuntime(uint64_t)noexcept;
 int32_t open(uint64_t,const std::vector<AccountChoice>&,uint32_t timeoutMS,uint64_t*outTicket)noexcept;
 int32_t wait(uint64_t,uint32_t*outIndex)noexcept; // dedicated worker only
+// A snapshot is a revocation fence, never admission. Successful selection
+// binds a fresh generation only after the actual UI dismissal was witnessed.
+struct SelectionEpoch {uint64_t runtime=0,generation=0;};
+SelectionEpoch snapshot()noexcept;
+bool current(SelectionEpoch)noexcept;
+int32_t takeDismissed(uint64_t,SelectionEpoch&,uint32_t*)noexcept;
+void invalidateSelections()noexcept;
 int32_t close(uint64_t)noexcept;
 int32_t releaseClosed(uint64_t)noexcept;
 /* Platform main-thread callbacks; late/foreign/stale tokens are rejected. */

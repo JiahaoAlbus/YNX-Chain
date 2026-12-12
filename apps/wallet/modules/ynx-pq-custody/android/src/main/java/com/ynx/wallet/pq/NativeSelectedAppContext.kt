@@ -15,6 +15,12 @@ internal object NativeSelectedAppContext {
         application = actual
     }
 
+    @JvmStatic fun originalApplicationId(): String? {
+        val actual = application ?: return null
+        if (actual.isDeviceProtectedStorage) return null
+        return actual.packageName
+    }
+
     @JvmStatic fun originalApplicationDirectory(): String? {
         val actual = application ?: return null
         if (actual.isDeviceProtectedStorage) return null

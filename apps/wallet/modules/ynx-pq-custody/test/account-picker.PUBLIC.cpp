@@ -44,5 +44,24 @@ int main(){
  control("bounded UI debt cannot be hidden by opening replacement",[]{Fixture f;std::vector<uint64_t>ids;for(int i=0;i<32;++i)ids.push_back(f.openOne());uint64_t extra=0;assert(open(f.binding,{choice},1000,&extra)==capacity&&!extra);retireRuntime(f.binding);assert(!releaseRuntime(f.binding));for(auto id:ids)f.dispose(id);});
  control("released ticket callbacks cannot target a later picker",[]{Fixture f;auto old=f.openOne();f.dispose(old);auto current=f.openOne();assert(current!=old&&!selected(old,0,0));presentationClosed(old);assert(presentationCurrent(current));uint32_t row=99;assert(wait(old,&row)==invalid&&close(old)==invalid&&releaseClosed(old)==invalid);f.dispose(current);});
  control("closed old runtime cannot release or cancel new runtime",[]{const auto old=sequence-1;Fixture f;retireRuntime(old);assert(!releaseRuntime(old)&&!bindRuntime(old));auto id=f.openOne();assert(presentationCurrent(id));f.dispose(id);});
- std::cout<<"16 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
+ control("dismissal and epoch required before a row is adopted",[]{
+  Fixture f;auto original=snapshot(),epoch=original;auto id=f.openOne();
+  assert(current(original)&&selected(id,0,0));
+  std::thread ui([id]{presentationClosed(id);});
+  uint32_t row=99;assert(!takeDismissed(id,epoch,&row)&&row==0);ui.join();
+  assert(!current(original)&&current(epoch));assert(takeDismissed(id,epoch,&row)==cancelled);
+  assert(!close(id)&&!releaseClosed(id));invalidateSelections();assert(!current(epoch));
+ });
+ control("revocation between row selection and dismissal suppresses delivery",[]{
+  Fixture f;auto epoch=snapshot();auto id=f.openOne();assert(selected(id,0,0));invalidateSelections();
+  uint32_t row=98;assert(takeDismissed(id,epoch,&row)==cancelled&&row==98&&!current(epoch));f.dispose(id);
+ });
+ control("prior epoch or foreign actor cannot consume a later choice",[]{
+  Fixture f;auto old=snapshot();invalidateSelections();auto now=snapshot();auto id=f.openOne();
+  assert(selected(id,0,0));presentationClosed(id);
+  uint32_t row=97;assert(takeDismissed(id,old,&row)==cancelled&&row==97);
+  std::thread other([&]{assert(takeDismissed(id,now,&row)==wrongThread);});other.join();
+  assert(takeDismissed(id,now,&row)==0&&row==0);assert(!close(id)&&!releaseClosed(id));
+ });
+ std::cout<<"19 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
 }

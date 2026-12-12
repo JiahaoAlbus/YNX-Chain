@@ -15,6 +15,9 @@ struct ApplicationDirectoryIdentity {
  * Android Context.getDataDir / iOS NSHomeDirectory, not a host-path substitute.
  * This is physical ownership only; it never supplies registered account trust.
  */
+#if defined(__ANDROID__)
+int32_t androidApplicationId(std::string&)noexcept;
+#endif
 int32_t platformApplicationDirectory(std::string&)noexcept;
 class NativeApplicationDirectory final {
  const std::thread::id actor_=std::this_thread::get_id();

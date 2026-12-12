@@ -34,6 +34,7 @@ int32_t platformShow(uint64_t token,const std::vector<std::string>&rows)noexcept
 }catch(...){if(entered){selected(token,0,unavailable);platformDismiss(token);return 0;}return unavailable;}}
 void platformDismiss(uint64_t token)noexcept{try{std::lock_guard<std::mutex>lock(bindMutex);Env s;if(!s.e||!api)return;s.e->CallStaticVoidMethod(api,dismissMethod,jlong(token));s.clear();}catch(...){}}
 }
+extern "C" JNIEXPORT void JNICALL Java_com_ynx_wallet_pq_NativeSelectedAccountUI_nativeInvalidateSelections(JNIEnv*,jobject){ynx::mobilepq::picker::invalidateSelections();}
 extern "C" JNIEXPORT jboolean JNICALL Java_com_ynx_wallet_pq_NativeSelectedAccountUI_nativeCurrent(JNIEnv*,jobject,jlong t){return t>0&&ynx::mobilepq::picker::presentationCurrent(uint64_t(t))?JNI_TRUE:JNI_FALSE;}
 extern "C" JNIEXPORT jboolean JNICALL Java_com_ynx_wallet_pq_NativeSelectedAccountUI_nativeSelected(JNIEnv*,jobject,jlong t,jint i,jint r){return t>0&&ynx::mobilepq::picker::selected(uint64_t(t),uint32_t(i),r)?JNI_TRUE:JNI_FALSE;}
 extern "C" JNIEXPORT void JNICALL Java_com_ynx_wallet_pq_NativeSelectedAccountUI_nativeClosed(JNIEnv*,jobject,jlong t){if(t>0)ynx::mobilepq::picker::presentationClosed(uint64_t(t));}

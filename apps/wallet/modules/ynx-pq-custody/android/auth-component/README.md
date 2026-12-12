@@ -62,3 +62,38 @@ Go 1.26.11 does not offer c-archive for android/arm64. The experimental
 c-shared library has a stable SONAME and 16 KiB-aligned segments. This
 component check cannot supply YNX_AUTH_MOBILE_ARCHIVE or change the
 installation policy. The Android observer APK is a separate read-only build.
+
+## Android Native registered selection
+
+The component build now compiles AndroidSelectedOriginal.cpp in the same
+private include graph as final-r1. The original Auth build must include that
+file in its combined archive, with the staged Auth include directory first.
+The release build still takes only the qualified archive. Do not supply the
+relocatable diagnostic object as the release archive.
+
+The registration path selects mode 2 without taking a review, touching the
+journal or requiring a protected credential slot. Original queries take mode
+3 with all three directories. The Android provisioning layout for this
+consumer is a direct child of the protected app directory named
+`ynx-pq-<role>-<device>-<inode>` in unsigned decimal. Role 1 holds original
+Source files, 2 the journal and 3 the registered slot. The issuer must
+commission these physical identities in the original reviewed release row.
+These names are lookup hints only. Existing installations are never scanned,
+created, renamed or migrated by this reader. The current build has no such
+reviewed rows or on-device provisioning evidence.
+
+The Native owner checks actual package and UID/GID, holds the original
+directory/file identities and bytes, verifies the registered roles and
+Source18 statements, expires on either clock, and rechecks the same inventory
+across the actual system picker. Backgrounding, runtime loss, or a subsequent
+completed selection invalidate the prior epoch. The UI selection conveys no
+permission. Only inventory phase 1 and original query phase 5 can pass here.
+
+The strict link still requires the real
+`ynx_mobile_pq_selected_original_claim_review_v1` from the Android approval
+owner. That owner must consume the same independently authorized original
+scope, operation and review once, retain its revocation/lifetime witness in
+the actual selection, and implement matching phase checks for signing,
+separate submission, restore and signed-original inspection. A matching digest
+or a picker result does not supply that witness. The missing authenticated
+dispatch and V2 transaction integration remain separate from selection.

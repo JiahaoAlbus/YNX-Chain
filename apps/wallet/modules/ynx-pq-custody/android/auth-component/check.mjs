@@ -68,12 +68,20 @@ if(ndkBin){
   run(tool('aarch64-linux-android24-clang++'),[...options,'-fPIC','-c',file,'-o',obj]);
   objects.push(obj);
  };
+ // Android selection needs final-r1's private verified Source and row types.
+ sources.push(join(here,'AndroidSelectedOriginal.cpp'));
  for(const file of sources)build(file,authInc);
  for(const file of files)build(resolve(mod,'android',file),[...inc,...headers]);
  const combined=join(output,'uncommissioned-arm64.o');
  run(tool('ld.lld'),['-r',...objects,'-o',combined]);
  const symbols=execFileSync(tool('llvm-nm'),['-uC',combined],{encoding:'utf8'});
  writeFileSync(join(output,'unresolved.txt'),symbols,{flag:'wx'});
+ const definitions=execFileSync(tool('llvm-nm'),['-C','-g','--defined-only',join(output,'AndroidSelectedOriginal.cpp.o')],{encoding:'utf8',maxBuffer:8*1024*1024}).split('\n');
+ for(const name of ['ynx_mobile_pq_registered_account_acquire_v1',
+  ...['acquire','current','read','retire','close','release_closed'].map(op=>'ynx_mobile_pq_selected_original_'+op+'_v1'),
+  'ynx::mobilepq::directories::selectedDirectoryInventory(YNXMobilePQSelectedOriginal*)']){
+  assert.equal(definitions.filter(line=>line.endsWith(' T '+name)).length,1,'one strong implementation required for '+name);
+ }
  const remaining=symbols.split('\n').filter(line=>/ynx/i.test(line));
  console.log('arm64 Android24 Wallet + Auth component objects',files.length,sources.length);
  console.log('Outstanding project symbols (no archive, install or identity claim)',remaining.length);

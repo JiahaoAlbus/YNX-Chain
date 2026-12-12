@@ -1,5 +1,10 @@
 #pragma once
+#ifdef __ANDROID__
+// The combined Auth compilation puts its byte-identical pinned copy first.
+#include <MobileSelectedOriginalPrivate.h>
+#else
 #include "MobileSelectedOriginalPrivate.h"
+#endif
 #include <array>
 #include <memory>
 #include <string>

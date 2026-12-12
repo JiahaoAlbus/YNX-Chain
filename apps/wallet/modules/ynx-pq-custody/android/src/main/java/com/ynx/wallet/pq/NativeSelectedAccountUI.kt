@@ -73,8 +73,13 @@ internal object NativeSelectedAccountUI : LifecycleEventListener {
     }
 
     override fun onHostResume() = Unit
-    override fun onHostPause() { main.post { for (token in dialogs.keys.toList()) { nativeSelected(token, -1, 9803); dismissOriginal(token) } } }
+    override fun onHostPause() {
+        // Revoke held selections before posting any UI cleanup. A delayed
+        // dismissal cannot carry the old selection through a resume.
+        nativeInvalidateSelections()
+        main.post { for (token in dialogs.keys.toList()) { nativeSelected(token, -1, 9803); dismissOriginal(token) } } }
     override fun onHostDestroy() = onHostPause()
+    private external fun nativeInvalidateSelections()
     private external fun nativeCurrent(token: Long): Boolean
     private external fun nativeSelected(token: Long, index: Int, result: Int): Boolean
     private external fun nativeClosed(token: Long)

@@ -3,7 +3,7 @@
 #include <mutex>
 namespace ynx::mobilepq::directories {
 namespace {
-JavaVM*machine=nullptr;jclass contextClass=nullptr;jmethodID directoryMethod=nullptr;
+JavaVM*machine=nullptr;jclass contextClass=nullptr;jmethodID directoryMethod=nullptr,applicationMethod=nullptr;
 std::mutex contextMutex;
 struct Environment {
  JNIEnv*env=nullptr;bool attached=false;
@@ -23,18 +23,21 @@ bool bindAndroidApplicationDirectory(JNIEnv*env)noexcept{
   if(!local){env->ExceptionClear();return false;}
   auto method=env->GetStaticMethodID(local,"originalApplicationDirectory","()Ljava/lang/String;");
   if(!method||env->ExceptionCheck()){env->ExceptionClear();env->DeleteLocalRef(local);return false;}
+  auto package=env->GetStaticMethodID(local,"originalApplicationId","()Ljava/lang/String;");
+  if(!package||env->ExceptionCheck()){env->ExceptionClear();env->DeleteLocalRef(local);return false;}
+  applicationMethod=package;
   auto held=static_cast<jclass>(env->NewGlobalRef(local));env->DeleteLocalRef(local);
   if(!held||env->ExceptionCheck()){env->ExceptionClear();if(held)env->DeleteGlobalRef(held);return false;}
   machine=vm;directoryMethod=method;contextClass=held;return true;
  }catch(...){return false;}
 }
-int32_t platformApplicationDirectory(std::string&out)noexcept{
+static int32_t readApplication(std::string&out,bool identity)noexcept{
  try{
   // Process Application is immutable; no second provider/context is selected.
   std::lock_guard<std::mutex>lock(contextMutex);
-  if(!contextClass||!machine||!directoryMethod)return notSupplied;
+  if(!contextClass||!machine||!directoryMethod||!applicationMethod)return notSupplied;
   Environment scope;if(!scope.env)return io;
-  auto value=static_cast<jstring>(scope.env->CallStaticObjectMethod(contextClass,directoryMethod));
+  auto value=static_cast<jstring>(scope.env->CallStaticObjectMethod(contextClass,identity?applicationMethod:directoryMethod));
   if(scope.clear()||!value){if(value)scope.env->DeleteLocalRef(value);return notSupplied;}
   auto chars=scope.env->GetStringUTFChars(value,nullptr);
   const bool failed=scope.clear();
@@ -45,4 +48,6 @@ int32_t platformApplicationDirectory(std::string&out)noexcept{
   scope.env->ReleaseStringUTFChars(value,chars);scope.env->DeleteLocalRef(value);return scope.clear()?io:0;
  }catch(...){return io;}
 }
+int32_t platformApplicationDirectory(std::string&out)noexcept{return readApplication(out,false);}
+int32_t androidApplicationId(std::string&out)noexcept{return readApplication(out,true);}
 }
