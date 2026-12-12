@@ -65,7 +65,10 @@ test('PUBLIC after-pack validation refuses execution files and mismatched releas
  const originalJson=entries.indexOf('/src/features/cross-chain/cctp-original-json.mjs');entries.splice(originalJson,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/);entries.splice(originalJson,0,'/src/features/cross-chain/cctp-original-json.mjs');
  for(const dependency of ['/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/original-network-fields.mjs','/src/original-journal-validation.mjs','/src/legacy-records-ui.mjs','/src/native-payment-recipient.mjs','/src/native-receive-code.mjs','/src/local-transfer-draft.mjs','/src/native-receive-code-ui.mjs','/src/native-recipient-camera-ui.mjs','/src/native-recipient-scan-ui.mjs','/src/native-payment-recipient-ui.mjs','/src/evm-original-read.mjs']){const index=entries.indexOf(dependency);entries.splice(index,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/,dependency);entries.splice(index,0,dependency)}
  entries.push('/src/features/cross-chain/cctp-flow.mjs');assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
- for(const extra of ['/src/multichain-family-tron-submit.mjs','/node_modules/bitcoinjs-lib/index.js','/src/multichain-ui.mjs']){
+ for(const extra of [
+  '/src/features/pq-transaction/fixtures/test.json.gz','/src/features/pq-transaction/example.fixture.mjs',
+  '/src/features/pq-transaction/example.test-body.mjs','/src/features/pq-transaction/example.test-runner.mjs',
+  '/src/multichain-family-tron-submit.mjs','/node_modules/bitcoinjs-lib/index.js','/src/multichain-ui.mjs']){
   entries.push(extra);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
  }
  entries.push('/src/preload.cjs');assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
