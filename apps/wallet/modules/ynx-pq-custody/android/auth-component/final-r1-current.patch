@@ -1,6 +1,10 @@
 --- a/MobileCapturePrivate.hpp
 +++ b/MobileCapturePrivate.hpp
-@@ -64,2 +64,9 @@
+@@ -2,2 +2,3 @@
+ #include "ProtectedMobilePQ.h"
++#include "AndroidOriginalV2.h"
+ #include "MobileRegisteredSlot.h"
+@@ -64,2 +65,10 @@
   virtual bool closed() const noexcept=0;
 + // Private final-r1 successor. Rebuild every Auth TU together. This never
 + // renews approval or admits another sign/submit, even with a valid Member.
@@ -8,6 +12,7 @@
 + // A real transport must be bound to this same producer. Capability alone
 + // never substitutes for the existing independent BROADCAST approval.
 + virtual int32_t reviewOriginalSubmit(const Bytes& retained)=0;
++ virtual int32_t transactionContext(uint32_t mode,uint32_t flags,ynx::mobilepq::original::Context&)=0;
 + virtual bool hasAuthenticatedDispatch()const noexcept=0;
  };
 --- a/MobileQualifiedOriginal.hpp
@@ -30,7 +35,11 @@
 - SourceOriginals evidence_;SourceMetadata metadata_;Originals originals_;std::string journalSlot_;
 + SourceOriginals evidence_;SourceMetadata metadata_;Originals originals_;std::string journalSlot_;Bytes reviewedSubmitMember_;
   std::shared_ptr<OriginalJournal>journal_;store::RegisteredOriginal registered_;store::Receipt restoreReceipt_;
-@@ -92,3 +94,9 @@
+@@ -88,2 +90,3 @@
+   uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(auto e=journal_->readOS43Outcome(os))return fail(e);if((mode_!=3&&(flags||os.available))||(mode_==3&&!flags&&!os.available))return fail(unknown);
++  if(mode_==1&&!ynx::mobilepq::original::supportedID(originals_.originalOperationID))return fail(binding);
+   if(mode_!=3){auto scope=asBytes(metadata_.scopeOriginal);if(auto e=ynx_mobile_pq_selected_original_claim_review_v1(selected_,{scope.data(),scope.size()},{originals_.review.data(),originals_.review.size()}))return fail(e);reviewClaimed_=true;}
+@@ -92,3 +95,9 @@
   const Originals&originals()const noexcept override{return originals_;}
 - int32_t current(uint32_t phase)override{if(actor_!=std::this_thread::get_id())return wrongThread;if(retired_||closeSelected_||!row_||!held_||(!journal_&&!registrationOnly_)||!selected_||phase<1||phase>5)return capture::closed;
 + int32_t current(uint32_t phase)override{return checkCurrent(phase,nullptr);}
@@ -41,15 +50,46 @@
 +  if((phase==YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)!=(retained!=nullptr))return fail(binding);
 +  if(retained&&(mode_!=1||!reviewClaimed_||!signSelected_||submitSelected_))return fail(binding);
    if(registrationOnly_){if(phase!=1)return fail(binding);if(!activeClock())return fail(capture::closed);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);if(held_->current()||!directoryLoans_[0]||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}if(held_->current()||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);return activeClock()?0:fail(capture::closed);}
-@@ -96,3 +104,5 @@
+@@ -96,3 +105,5 @@
    if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,phase))return fail(e);if(held_->current()||directories())return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}
 -  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&flags!=3&&!(flags==7&&submitSelected_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
 +  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);
 +  if(retained&&!signedJournalMatches(mode_,reviewClaimed_,signSelected_,submitSelected_,flags,member,*retained))return fail(unknown);
 +  if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&!submissionJournalMatches(flags,submitSelected_,member,reviewedSubmitMember_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
    if(mode_==2&&flags!=24){if(auto e=emptySlot())return fail(e);}else if(mode_!=3){if(auto e=terminalSlot())return fail(e);}if(held_->current()||directories())return fail(binding);
-@@ -114,2 +124,14 @@
+@@ -114,2 +125,45 @@
   std::shared_ptr<OriginalJournal>originalOSJournal()const noexcept override{return journal_;}
++ int32_t transactionContext(uint32_t mode,uint32_t flags,ynx::mobilepq::original::Context& out)override{try{
++  if(mode!=mode_||registrationOnly_||!row_||!journal_||journalFD_<0||
++     !journal_->matchesOperation(originals_.originalOperationID))return fail(binding);
++  if(mode==1){
++   if(!reviewClaimed_||!signSelected_||submitSelected_||flags!=1)return fail(binding);
++  }else if(mode!=3||(flags!=1&&flags!=3&&flags!=7))return fail(binding);
++  if(auto e=current(mode==1?2:5))return e;
++  uint32_t stored=0;
++  if(auto e=journal_->read(stored,out.outerMember))return fail(e);
++  if(stored!=flags||((flags&2)!=0)==out.outerMember.empty())return fail(unknown);
++  const auto& op=originals_.originalOperationID;
++  const auto& ctx=metadata_.context;
++  const auto& record=metadata_.subjectRegistration;
++  if(!ynx::mobilepq::original::supportedID(op)||op!=metadata_.operationID||
++     originals_.keyVersion!=asBytes(ctx.at("keyVersion").text())||
++     originals_.executionHeight!=asBytes(ctx.at("executionHeight").text())||
++     !row_->journalDevice||!row_->journalInode||row_->journalDevice!=journalIdentity_.device||
++     row_->journalInode!=journalIdentity_.inode)return fail(binding);
++  out.fd=journalFD_;out.device=row_->journalDevice;out.inode=row_->journalInode;
++  out.operation={reinterpret_cast<const uint8_t*>(op.data()),op.size()};
++  out.chain=originals_.chainID;
++  out.network=data::unhex(ctx.at("networkId").text(),32);
++  out.owner=asBytes(ctx.at("account").text());
++  out.pkA=data::unhex(record.at("pkA").text(),2592);
++  out.pkB=data::unhex(record.at("pkB").text(),64);
++  auto borrow=[](const Bytes& b)->YNXMobilePQSpan{return {b.data(),b.size()};};
++  out.review=borrow(originals_.review);out.message=borrow(originals_.message);
++  out.policy=borrow(originals_.policy);out.version=borrow(originals_.keyVersion);
++  out.height=borrow(originals_.executionHeight);
++  return 0;
++ }catch(...){return fail(binding);}}
 + int32_t reviewOriginalSubmit(const Bytes&retained)override{
 +  if(!hasAuthenticatedDispatch())return notSupplied;
 +  if(!reviewedSubmitMember_.empty())return fail(duplicate);
@@ -70,6 +110,11 @@
 +#include "SignedOriginalFence.hpp"
 +#include "AndroidOriginalSubmit.h"
  #include <algorithm>
+@@ -21,3 +23,3 @@
+  std::atomic<bool> cancellationRequested{false},closedForCancellation{false};
+- bool signAttempt=false,submitAttempt=false,dispatchAttempt=false,restoreAttempt=false,queryAttempt=false;
++ bool v2Selected=false,signAttempt=false,submitAttempt=false,dispatchAttempt=false,restoreAttempt=false,queryAttempt=false;
+  bool signAckDebt=false,ioDebt=false,restoreDebt=false,queryDebt=false,loanDebt=false;
 @@ -59,3 +61,3 @@
   if(auto e=actor(p))return e;
 - if(phase<1||phase>5)return fail(p,invalid);
@@ -88,7 +133,22 @@
 +   (phase==4&&(p->flags&16))?p->source->restoredCurrent():p->source->current(phase);
 + if(!e&&phase!=YNX_MOBILE_PQ_CURRENT_QUERY&&p->cancellationRequested.load(std::memory_order_acquire))e=closed;
   if(e){p->retired=true;p->source->retire();}
-@@ -157,2 +167,10 @@
+@@ -73,2 +83,14 @@
+ int32_t readOriginalOS(YNXMobilePQCapture*p,YNXMobilePQOSOutcome&out){auto*j=p->journal.get();if(!j){out={1,sizeof(out),0,0,0,0,0,0,0};return 0;}if(!j->matchesOperation(p->original.originalOperationID))return binding;return j->readOS43Outcome(out);}
++}
++int32_t ynx::mobilepq::original::transactionOriginal(YNXMobilePQCapture*raw,uint64_t owner,Context& out){
++ auto*p=get(raw);if(auto e=actor(p))return e;
++ if(!p->source||!originalJournal(p)||p->source->originalOSJournal()!=p->journal)return fail(p,binding);
++ if(owner){
++  if(p->mode!=1||!p->signAttempt||!p->signAckDebt||p->signOwner!=owner||
++     p->flags!=1||p->outcomeCached||p->v2Selected)return fail(p,binding);
++  p->v2Selected=true;
++  if(auto e=ynx_auth_pq_native_assert_binding_v1(owner,p->original.binding.data(),p->original.binding.size()))return fail(p,e);
++ }else if(p->mode!=3||!(p->flags&1))return fail(p,binding);
++ if(auto e=p->source->transactionContext(p->mode,p->flags,out))return fail(p,e);
++ return live(p,owner?YNX_MOBILE_PQ_CURRENT_SIGN:YNX_MOBILE_PQ_CURRENT_QUERY);
+ }
+@@ -157,2 +179,10 @@
  extern "C" int32_t ynx_auth_mobile_pq_retain_signed_v1(YNXMobilePQCapture*p,const uint8_t*b,size_t n){p=get(p);if(auto e=actor(p))return e;if(!b||!n||n>98304||p->actuallyClosed||!p->signAttempt)return invalid;Bytes bytes(b,b+n);if(p->member.empty()){if(auto e=ynx_auth_mobile_pq_retain_original_sign_outcome_v1(p,p->signOwner))return e;}if(p->member!=bytes)return fail(p,binding);if(p->flags&2)return 0;if(!(p->flags&1))return fail(p,unknown);auto e=transition(p,p->flags|2);if(!e)p->signAckDebt=false;return e;}
 +extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*p){
 + p=get(p);if(auto e=actor(p))return e;

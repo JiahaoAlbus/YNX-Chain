@@ -1,6 +1,7 @@
 #include "CustodySession.h"
 #if defined(__ANDROID__)
 #include "AndroidOriginalSubmit.h"
+#include "AndroidOriginalV2.h"
 #endif
 #include "SignedOriginalCurrent.h"
 #include "CustodyABI.h"
@@ -148,7 +149,11 @@ bool CustodySession::signOnce(){
  // The durable claim may have outlived the review. Keep SIGN_ENTERED
  // even if revoked here; close still owes the original no-entry outcome.
  if(!current(YNX_MOBILE_PQ_CURRENT_SIGN))return false;
+#if defined(__ANDROID__)
+ code=original::signOriginalV2(capture_,owner_);
+#else
  code=ynx_auth_pq_native_transaction_once_v1(owner_,inputs_.message.bytes,inputs_.message.length,inputs_.policy.bytes,inputs_.policy.length,inputs_.native_chain_id,inputs_.key_version.bytes,inputs_.key_version.length,inputs_.execution_height.bytes,inputs_.execution_height.length);
+#endif
  // Preserve public result even when the call or late current check fails.
  const bool copied=captureMember();const auto saved=retainOutcome();
  if(code)fail(code);if(saved)fail(saved);projection();
@@ -187,7 +192,8 @@ bool CustodySession::submitSignedOnce(){
 bool CustodySession::queryOriginal(){
  if(!thread())return fail(WrongThread);
  if(busy_)return fail(Invalid);Busy busy(busy_);
- if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected;
+ if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected||
+  (mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&!outcome_.submitEntered&&outcome_.memberRetained);
  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
  if(!osProjection())return false;
  const bool heldSignUnknown=signAdmissionAttempted_&&outcome_.state=="signing-unknown";
@@ -195,6 +201,25 @@ bool CustodySession::queryOriginal(){
  if(!outcome_.submitEntered&&!heldSignUnknown&&!heldRestoreUnknown&&!outcome_.osOutcome.available&&
     !(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&(outcome_.signEntered||outcome_.restoreEntered)))return fail(NotEntered);
  outcome_.queryEntered=true;
+#if defined(__ANDROID__)
+ if(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.signEntered){
+  // Read-only recovery never opens the credential or promotes a QUERY to
+  // transaction mode. Preserve a legacy retained submission response even
+  // when this operation predates Core V2.
+  std::vector<uint8_t> member;
+  auto result=original::readOriginalV2(capture_,member);
+  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
+  if(!result&&!member.empty()){
+   outcome_.member=std::move(member);
+   outcome_.primitiveStatus=0;outcome_.primitiveCleanup=2;
+   outcome_.memberRetained=true;outcome_.storageConfirmed=true;
+   if(!outcome_.submitEntered){
+    outcome_.state="signed-unsubmitted";
+    return true;
+   }
+  }else if(!outcome_.submitEntered)return fail(result?result:Unconfirmed);
+ }
+#endif
  auto code=ynx_auth_mobile_pq_query_original_v1(capture_);
  const bool copied=copyPublic(2,outcome_.query,outcome_.querySelected);
  projection();

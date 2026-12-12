@@ -1,6 +1,6 @@
 #include "NativePQCustody.h"
 #include "NativeBackupFormat.h"
-#include "tx_batch.h"
+#include "OriginalWireV2.h"
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -23,8 +23,6 @@ std::mutex ownersLock;std::map<uint64_t,std::shared_ptr<Owner>> owners;uint64_t 
 std::shared_ptr<Owner> owned(uint64_t id){std::lock_guard<std::mutex>l(ownersLock);auto it=owners.find(id);if(!id||it==owners.end())throw Failure(6);auto result=it->second;result->sameThread();return result;}
 bool overlap(const void*a,size_t n,const void*b,size_t m){auto x=reinterpret_cast<uintptr_t>(a),y=reinterpret_cast<uintptr_t>(b);if(n>UINTPTR_MAX-x||m>UINTPTR_MAX-y)return true;return n&&m&&x<y+m&&y<x+n;}
 bool aligned(const void*p,size_t n){return p&&reinterpret_cast<uintptr_t>(p)%n==0;}
-void decimal(const uint8_t*p,size_t n){if(!p||!n||n>20||p[0]=='0')throw Failure(3);uint64_t v=0;for(size_t i=0;i<n;++i){if(p[i]<'0'||p[i]>'9'||v>(UINT64_MAX-(p[i]-'0'))/10)throw Failure(3);v=v*10+p[i]-'0';}if(!v)throw Failure(3);}
-YNXTransactionBytesV1 span(const std::vector<uint8_t>&b){return{b.data(),b.size()};}
 template<class F>int32_t boundary(F call){try{return call();}catch(const Failure&e){return e.code;}catch(...){return 1;}}
 }
 extern "C" int32_t ynx_auth_pq_native_open_v1(const uint8_t*w,size_t wn,const uint8_t*c,size_t cn,const uint8_t*b,size_t bn,uint32_t purpose,uint64_t*out){return boundary([&]()->int32_t{
@@ -40,21 +38,56 @@ extern "C" int32_t ynx_auth_pq_native_closed_witness_v1(uint64_t id,uint32_t*out
 extern "C" int32_t ynx_auth_pq_native_close_v1(uint64_t id){return boundary([&]{return owned(id)->close();});}
 extern "C" int32_t ynx_auth_pq_native_release_closed_v1(uint64_t id){return boundary([&]{auto o=owned(id);if(!o->closed||(o->primitiveEntered&&o->cleanup!=1&&o->cleanup!=2))return 6;std::lock_guard<std::mutex>l(ownersLock);auto it=owners.find(id);if(it==owners.end()||it->second!=o)return 6;owners.erase(it);return 0;});}
 extern "C" uint32_t ynx_auth_pq_native_capabilities_v1(){return 1;}
-extern "C" int32_t ynx_auth_pq_native_transaction_once_v1(uint64_t id,const uint8_t*m,size_t mn,const uint8_t*p,size_t pn,uint64_t chain,const uint8_t*v,size_t vn,const uint8_t*h,size_t hn){return boundary([&]()->int32_t{
- auto o=owned(id);o->current();if(o->selected)return 8;if(!m||!mn||mn>8192||!p||!pn||pn>8388608||!chain)return 2;decimal(v,vn);decimal(h,hn);o->selected=true;
+namespace ynx::mobilepq::original {
+int32_t signOriginalV2(YNXMobilePQCapture* capture,uint64_t id){return boundary([&]()->int32_t{
+ auto o=owned(id);o->current();if(o->selected)return 8;
  try{
-  o->member.resize(98304);auto&b=o->backup.binding;YNXTransactionBatchRequestV1 request{};
-  request.abi_version=1;request.struct_size=sizeof(request);request.message_original={m,mn};request.policy_original={p,pn};
-  request.expected={span(b.network),span(b.owner),chain,{v,vn},{h,hn},span(b.pkA),span(b.pkB)};
-  request.pkcs8_a={o->backup.keys.bytes.data(),54};request.pkcs8_b={o->backup.keys.bytes.data()+54,150};request.pk_a=span(b.pkA);request.pk_b=span(b.pkB);
-  o->primitiveEntered=true;
-  const auto rc=YNXTransactionBatchSignV1(&request,o->member.data(),o->member.size(),&o->length,&o->cleanup);
-  o->status=rc;wipe(o->backup.keys.bytes.data(),o->backup.keys.bytes.size());
-  if(rc||o->cleanup!=2||!o->length||o->length>o->member.size())throw Failure(100+std::max(0,std::min(rc,10)));
+  // Reserve output first. The outer journal's SIGN_ENTERED is already durable.
+  o->member.resize(YNX_TRANSACTION_BATCH_MEMBER_CAPACITY_V1);
+  Context held;
+  if(auto rc=transactionOriginal(capture,id,held))throw Failure(rc);
+  const auto& b=o->backup.binding;
+  auto& secret=o->backup.keys.bytes;
+  if(secret.size()!=204||held.network!=b.network||held.owner!=b.owner||
+     held.pkA!=b.pkA||held.pkB!=b.pkB||!held.outerMember.empty())throw Failure(4);
+  auto req=requestFor(held);
+  YNXTransactionKeyBorrowV2 borrow{sizeof(YNXTransactionKeyBorrowV2),
+    {secret.data(),54},{secret.data()+54,150},wire(b.pkA),wire(b.pkB)};
+  YNXTransactionOutcomeV2 result{0,YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2,0};
+  o->current();
+  o->selected=true;o->primitiveEntered=true;
+  const auto rc=YNXTransactionBatchSignOnceV2(&req,&borrow,o->member.data(),o->member.size(),&result);
+  wipe(secret.data(),secret.size());
+  // A lost persistence ACK can carry original_status=0 but returns UNKNOWN.
+  // Never cache it as a successful Member or select a second primitive.
+  o->cleanup=result.original_cleanup;
+  o->status=freshStatus(rc,result);
+  if(o->status)throw Failure(100+std::max(0,std::min(o->status,11)));
+  o->length=result.member_length;
   o->current();return 0;
  }catch(const Failure&e){wipe(o->backup.keys.bytes.data(),o->backup.keys.bytes.size());if(!o->first)o->first=e.code;throw;}
  catch(...){wipe(o->backup.keys.bytes.data(),o->backup.keys.bytes.size());if(!o->first)o->first=1;throw;}
 });}
+
+int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member){return boundary([&]()->int32_t{
+ if(!member.empty())return 1;
+ Buffer data(YNX_TRANSACTION_BATCH_MEMBER_CAPACITY_V1);
+ Context held;
+ if(auto rc=transactionOriginal(capture,0,held))return rc;
+ auto req=requestFor(held);
+ YNXTransactionOutcomeV2 result{0,YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2,0};
+ const auto rc=YNXTransactionBatchReadOriginalV2(&req,data.data(),data.size(),&result);
+ if(!observed(rc,result,data,held.outerMember))return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
+ // Re-read the outer journal after the Core lookup. A changed stage, Member
+ // or revoked Source invalidates the observation. No journal writes here.
+ Context after;
+ if(auto e=transactionOriginal(capture,0,after))return e;
+ if(held.fd!=after.fd||held.device!=after.device||held.inode!=after.inode||
+    held.outerMember!=after.outerMember)return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
+ member=std::move(data);
+ return 0;
+});}
+}
 extern "C" int32_t ynx_auth_pq_native_copy_outcome_v1(uint64_t id,uint8_t*out,size_t capacity,size_t*length,int32_t*status,uint32_t*cleanup,uint32_t*selected){return boundary([&]{
  if(capacity>98304||!aligned(length,alignof(size_t))||!aligned(status,4)||!aligned(cleanup,4)||!aligned(selected,4)||((out==nullptr)!=(capacity==0)))return 1;
  const void*ptrs[]={length,status,cleanup,selected,out};size_t sizes[]={sizeof(size_t),4,4,4,capacity};

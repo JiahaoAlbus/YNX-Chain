@@ -83,6 +83,10 @@ if(ndkBin){
   assert.equal(definitions.filter(line=>line.endsWith(' T '+name)).length,1,'one strong implementation required for '+name);
  }
  const remaining=symbols.split('\n').filter(line=>/ynx/i.test(line));
+ for(const name of ['YNXTransactionBatchSignOnceV2','YNXTransactionBatchReadOriginalV2']){
+  assert.equal(remaining.filter(line=>line.endsWith(' U '+name)).length,1,name);
+ }
+ assert(!remaining.some(line=>line.includes('YNXTransactionBatchSignV1')));
  console.log('arm64 Android24 Wallet + Auth component objects',files.length,sources.length);
  console.log('Outstanding project symbols (no archive, install or identity claim)',remaining.length);
  console.log(remaining.join('\n'));

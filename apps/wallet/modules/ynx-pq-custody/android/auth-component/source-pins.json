@@ -29,12 +29,14 @@
     "native/MobileSelectedOriginalPrivate.h": "f3066002598f5f2ace4f32677fde07bff6aded1cabdf1800e506785e36ab3327",
     "native/CustodyABI.h": "6d5011d46eaee1e83d25a71a5e65ad605212e441ad28f5e647d930aff665fe63",
     "android/src/main/cpp/auth-ordinary/NativePQCustody.h": "eba22148997ef01ecd867c22ee98f9e5ad80f1d6df95579081f1266463375fd9",
-    "android/src/main/cpp/auth-ordinary/tx_batch.h": "8c963d7fd62b6ed64b7e08d1bbf8ffb99b8b747cb95e868b192afbdfe9d66a62"
+    "android/src/main/cpp/auth-ordinary/tx_batch.h": "8c963d7fd62b6ed64b7e08d1bbf8ffb99b8b747cb95e868b192afbdfe9d66a62",
+    "android/src/main/cpp/auth-ordinary/tx_original.h": "1ef456cf1dd0148962c0ebac32e4f5fc5b37be538ff1d5875770fd38757c259b",
+    "native/AndroidOriginalV2.h": "3126bf23d8f3b8925c7773078bc4ea72ac57eb047a15fea2cd9a5dbdba00442e"
   },
   "patched": {
-    "MobileCapturePrivate.hpp": "2a040cf72b9c6eb37e6028412cbd45d9e49e01286d4575834e31cb5527023c0c",
-    "MobileQualifiedOriginal.cpp": "5a027adad9c455f644c3f9730b9e5f5074c7bd35a032a6a13c84762e3a3109c6",
-    "MobileRegisteredCapture.cpp": "1f5aa3ed12e7935b84efed1c4ab41cd058bf348c9ffb7ba4217b1ffded76e8e4",
+    "MobileCapturePrivate.hpp": "f760af0f8e44a91e6004768eaa1f6d9e1bfa035d5410ede2d09b57a5eea4ac85",
+    "MobileQualifiedOriginal.cpp": "5f3245bf323d50cb9d946799a3f3f920dab182a57adf638654c7a57af3f334ce",
+    "MobileRegisteredCapture.cpp": "cf071fcede6fb8389646ebb4b2eba410d32b0d75f5b06636ac2c6e75c2e032f3",
     "MobileQualifiedOriginal.hpp": "9f283e0429b11e1f7db753b38e8b7624fb820934e00183feda9c96b997f4cc0b"
   }
 }

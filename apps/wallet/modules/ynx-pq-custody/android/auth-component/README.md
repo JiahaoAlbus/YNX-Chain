@@ -23,7 +23,7 @@ from app profiles. The PUBLIC driver must never be linked in an app.
 ## Contract for the original Auth and Native producers
 
 * Rebuild the Auth source cohort together. The private QualifiedOriginal
-  interface gains two methods. Do not mix old and new objects. Preserve
+  interface adds operation-specific controls. Do not mix old and new objects. Preserve
   `ProtectedMobilePQ.h` and add both private include paths (`native` and
   `android/auth-component`) when building the staged Auth sources.
 * Phase 6 on current_v1 only rechecks the already acknowledged Member of the
@@ -123,9 +123,27 @@ or persisting a submit attempt. Neither abort nor UNKNOWN permits signing
 again.
 
 The current uncommissioned build has no accepted issuer row, hardware
-attestation, authenticated dispatch or device approval result. The existing
-ordinary transaction bridge still selects SignV1. Availability of a V2
-runtime symbol alone does not connect SignOnceV2 or ReadOriginalV2.
+attestation, authenticated dispatch or device approval result.
+
+## Android original transaction ABI
+
+The Android ordinary custody actor uses only SignOnceV2. The original header
+is pinned from Core commit 760a30fcb. The approved transaction is selected
+once after Auth has recorded SIGN_ENTERED. The actual role 2 directory FD,
+its independently registered device and inode, the unmodified operation ID
+(never the hashed journal leaf), review, message, policy, registered pair,
+chain, owner, key version and execution height all come from that capture.
+The release owner must retain exclusive control of this stable directory
+across restarts, with no replacement, rollback, V1 signer or other writers.
+
+A newly authenticated original-query capture can use ReadOriginalV2 without
+a private key. Only an observed successful original with complete cleanup
+and matching retained outer Member, when present, is recoverable. A signed
+result alone cannot upgrade a submission or enable another effect. The
+original retained submission response remains independently readable.
+No sign retry, directory creation or journal repair occurs during the V2
+lookup. Missing results, including a crash after signing but before Core
+stores the Member, remain UNKNOWN. No power-loss recovery claim is made.
 No component test or diagnostic link is an install or approval witness.
 
 The component check exercises the public v2 transfer wire, real temporary

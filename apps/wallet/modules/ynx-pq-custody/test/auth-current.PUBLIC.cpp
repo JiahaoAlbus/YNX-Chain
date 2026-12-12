@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "AndroidTransferReview.hpp"
+#include "../android/src/main/cpp/auth-ordinary/OriginalWireV2.h"
 #include <string>
 
 // Produced with @ynx/batch-v01-candidate encodeFields/u32, commit
@@ -43,6 +44,48 @@ static void checkReviewWire(){
  std::cout<<"PASS Android native v2 public transfer review and strict amount, nonce, network checks\n";
 }
 
+// DATA-only ABI control. No credentials and no call to any signing primitive.
+static void checkOriginalWire(int fd,const struct stat& st,const std::string& operation){
+ using namespace ynx::mobilepq::original;
+ assert(supportedID(operation)&&supportedID(std::string(128,'_')));
+ assert(!supportedID("")&&!supportedID(std::string(129,'a'))&&!supportedID("old:ID"));
+ assert(!supportedID(std::string("ab\0x",4)));
+ Context held;
+ held.fd=fd;held.device=st.st_dev;held.inode=st.st_ino;held.chain=6423;
+ held.operation={reinterpret_cast<const uint8_t*>(operation.data()),operation.size()};
+ const uint8_t review[]={37,0,225},message[]={33,2},policy[]={7},version[]={'2'},height[]={'4'};
+ held.review={review,3};held.message={message,2};held.policy={policy,1};
+ held.version={version,1};held.height={height,1};
+ held.network.resize(32);held.owner.resize(42);held.pkA.resize(2592);held.pkB.resize(64);
+ const auto req=requestFor(held);
+ assert(req.abi_version==2&&req.struct_size==sizeof(req)&&req.profile_fd==fd);
+ assert(req.profile_device==st.st_dev&&req.profile_inode==st.st_ino);
+ assert(req.operation_id.bytes==held.operation.bytes&&req.operation_id.length==operation.size());
+ assert(req.review_original.bytes==review&&req.review_original.length==3);
+ assert(req.message_original.bytes==message&&req.policy_original.bytes==policy);
+ assert(req.expected.key_version.bytes==version&&req.expected.execution_height.bytes==height);
+ assert(req.expected.native_chain_id==6423&&req.expected.owner.bytes==held.owner.data());
+ assert(req.expected.network_id.bytes==held.network.data());
+ assert(req.expected.pk_a.bytes==held.pkA.data()&&req.expected.pk_b.bytes==held.pkB.data());
+ auto data=[](){Buffer b(98304);b[0]=7;b[1]=9;return b;};
+ const YNXTransactionOutcomeV2 completeData{2,0,2};
+ const Buffer retained{7,9};
+ for(int rc:{0,11,12}){
+  auto got=data();
+  assert((freshStatus(rc,completeData)==0)==(rc==0));
+  assert(observed(rc,completeData,got,retained)==(rc==12));
+ }
+ auto missingOuter=data();
+ assert(observed(12,completeData,missingOuter,{})&&missingOuter==retained);
+ auto conflict=data();
+ assert(!observed(12,completeData,conflict,Buffer{7,8}));
+ for(const auto bad:{YNXTransactionOutcomeV2{0,0,2},{2,11,2},{2,0,0},{2,0,1},{2,0,3},{98305,0,2}}){
+  auto got=data();
+  assert(freshStatus(0,bad)!=0&&!observed(12,bad,got,retained));
+ }
+ std::cout<<"PASS Android V2 original request and result discriminators (PUBLIC DATA only)\n";
+}
+
 int main(int argc,char**argv) {
  checkReviewWire();
  assert(argc==2);
@@ -50,6 +93,7 @@ int main(int argc,char**argv) {
  struct stat st{};assert(!fstat(fd,&st)&&(st.st_mode&0777)==0700);
  ynx::auth::mobile::storage_only::DirectoryIdentity dir{st.st_dev,st.st_ino,st.st_uid,st.st_gid};
  const std::string slot(64,'a'), operation="PUBLIC-only";
+ checkOriginalWire(fd,st,operation);
  auto openOriginal=[&]{return std::make_shared<OriginalJournal>(fd,dir,slot,operation);};
  YNXMobilePQCapture p;
  p.mode=1;p.journal=openOriginal();p.original.originalOperationID=operation;
