@@ -1,0 +1,89 @@
+//go:build (linux || darwin) && ynx_public_trace_testsupport
+
+package consensus
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/signal"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Original Core actual-App child, used only by the original P09 parent test.
+// The independent test image pins are PUBLIC fixture inputs, never a normal
+// qualified Source/profile producer. Production entry has no such argv API.
+func TestFreshScopeOriginalCoreChild(t *testing.T) {
+	if os.Getenv("YNX_FRESH_SCOPE_CORE_CHILD") != "1" {
+		t.Skip("PUBLIC original Core child only")
+	}
+	args := os.Args[len(os.Args)-3:]
+	profile := pqOriginalSourceProfile{images: [3]string{args[0], args[1], args[2]}}
+	process, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	captured, err := captureOriginalFreshBrokerLaunch(process, process, profile)
+	if captured != nil {
+		defer captured.original.closeUnused()
+	}
+	if err != nil {
+		t.Fatal("actual v4 original capture", err)
+	}
+	broker, err := newOriginalFreshScopeBroker(process, captured)
+	if err != nil {
+		t.Fatal("actual purpose-closed original broker", err)
+	}
+	f := committedAccountFixture(t, "atomic-json", 10)
+	sameNode, sameApp := f.node, f.app
+	if err = broker.bindOriginalHost(sameNode, sameApp); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile("PUBLIC_CORE_HOST_READY", []byte("actual original H10 Node/App stable host, not proof Ready"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("PUBLIC_ACTUAL_CORE_STABLE_HOST_READY")
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-process.Done():
+			// Source seal -> actual Node owner OnStop -> bounded local Join. A real
+			// process loss is NOT a successful remote SDK/Source drain receipt.
+			broker.seal(process.Err())
+			f.closeNode()
+			cleanup, done := context.WithTimeout(context.WithoutCancel(process), 3*time.Second)
+			_ = broker.Close(cleanup)
+			done()
+			return
+		case <-ticker.C:
+			broker.mu.Lock()
+			highest, active := broker.highest, broker.active
+			rows := make([]map[string]any, 0, len(broker.records))
+			for id, r := range broker.records {
+				if r.scope != nil && r.scope.original != nil {
+					r.scope.original.mu.Lock()
+					w := r.scope.original.wire
+					r.scope.original.mu.Unlock()
+					if w != nil && w.app != sameApp {
+						broker.mu.Unlock()
+						t.Fatal("scope attached to another App")
+					}
+				}
+				sourceID, instanceID := "", ""
+				if r.source != nil {
+					sourceID, instanceID = r.source.selection.sourceID, r.source.selection.instanceID
+				}
+				rows = append(rows, map[string]any{"scope": id, "status": r.status, "sourceId": sourceID, "instanceId": instanceID})
+			}
+			broker.mu.Unlock()
+			if f.node != sameNode || f.app != sameApp || sameNode.IsRunning() {
+				t.Fatal("broker rebuilt/started/stopped actual Node/App")
+			}
+			raw, _ := json.Marshal(map[string]any{"highest": highest, "active": active, "records": rows, "queryCount": publicFreshFaultQueryCount(), "sameNodeApp": true, "nodeStarted": false, "authority": false, "sdkReport": "actual original Core SDK97 handler; H10/H11 absent remains NotReady"})
+			if err = os.WriteFile("PUBLIC_CORE_SCOPES.json", raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

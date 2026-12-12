@@ -1,0 +1,68 @@
+//go:build (linux || darwin) && ynx_public_trace_testsupport
+
+package consensus
+
+import (
+	"net"
+	"os"
+	"sync"
+	"time"
+)
+
+var publicFreshFault struct {
+	sync.Mutex
+	calls map[uint64]uint32
+}
+
+func publicFreshFaultQueryCount() uint32 {
+	publicFreshFault.Lock()
+	defer publicFreshFault.Unlock()
+	n := publicFreshFault.calls[1]
+	if n > 0 {
+		return n - 1
+	}
+	return 0
+}
+
+// TEST-ONLY overlay changes the receiver's RESULT call to this wrapper. The
+// production broker has no callback, environment selector or fault injection.
+// Bytes come from the actual product encoder, not a second protocol codec.
+func writePUBLICFreshFaultResult(c *net.UnixConn, generation, scope uint64, status uint32, failure sourceParentFailure, reason uint32) error {
+	publicFreshFault.Lock()
+	if publicFreshFault.calls == nil {
+		publicFreshFault.calls = make(map[uint64]uint32)
+	}
+	n := publicFreshFault.calls[scope]
+	publicFreshFault.calls[scope] = n + 1
+	publicFreshFault.Unlock()
+	mode := os.Getenv("YNX_FRESH_SCOPE_TEST_MODE")
+	if scope != 1 || n != 0 || (mode != "fresh-ack-loss" && mode != "fresh-ack-late" && mode != "fresh-ack-partial") {
+		return writePQFreshResult(c, generation, scope, status, failure, reason)
+	}
+	frame, err := encodePQFreshResult(generation, scope, status, failure, reason)
+	if err != nil {
+		return err
+	}
+	if mode == "fresh-ack-loss" {
+		return nil
+	} // entire first OFFER RESULT suppressed, QUERY still actual product
+	if mode == "fresh-ack-partial" {
+		if err = writePQAccountWire(c, frame[:17]); err != nil {
+			return err
+		}
+	}
+	until := time.Now().Add(10 * time.Second)
+	for {
+		if _, e := os.Stat("release-fresh-query"); e == nil {
+			break
+		}
+		if !time.Now().Before(until) {
+			return errFreshScopeBroker
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if mode == "fresh-ack-partial" {
+		return writePQAccountWire(c, frame[17:])
+	}
+	return writePQAccountWire(c, frame) // original late RESULT; potential QUERY reply remains sealed
+}

@@ -1,0 +1,27 @@
+// PUBLIC process/transport check. No factories, signing or live node launch.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..');
+const own=process.env.YNX_PUBLIC_STOP_IDLE_EVIDENCE;
+const dir=own||fs.mkdtempSync(path.join(process.env.TMPDIR||'/private/tmp','PUBLIC-stop-idle-'));
+fs.mkdirSync(dir,{recursive:true});
+const auth=process.env.YNX_NETWORK_AUTH_RECEIPT_SOURCE_DIR||'/Volumes/西部数据/YNX-large-work/auth-owned-r258/mobile-registered-custody-source-successor/qualified-original-successor/registered-receipt-successor/native-directory-matching-r2/final-r2/source';
+const header=fs.readFileSync(path.join(auth,'MobileLedgerProofBackendPrivate.hpp'));
+if(createHash('sha256').update(header).digest('hex')!=='e2f28038827ea7738e248ab42cdd2bbc3a724709f251f2f4e9efe0b6676270ce')throw Error('original header mismatch');
+const binary=path.join(dir,'PUBLIC-stop-idle');
+const args=['-std=c++17','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-deprecated-declarations','-fsanitize=address,undefined','-fno-omit-frame-pointer','-pthread','-DYNX_NETWORK_FRESH_SCOPE_BROKER','-I'+auth,'-I'+path.join(root,'apps/network/qa'),...['fresh_stop_idle_test.cpp','account_proof_channel_private.cpp','account_source_acquisition_private.cpp','fresh_scope_broker_private.cpp'].map(n=>path.join(root,'apps/network/qa',n)),'-lproc','-o',binary];
+const build=spawnSync('/usr/bin/clang++',args,{cwd:root,encoding:'utf8',timeout:45000});
+fs.writeFileSync(path.join(dir,'COMPILE.json'),JSON.stringify({args,code:build.status,signal:build.signal,error:build.error?.message,stdout:build.stdout,stderr:build.stderr},null,2)+'\n');
+if(build.status!==0)throw Error('PUBLIC idle compile failed: '+build.stderr);
+const pin=createHash('sha256').update(fs.readFileSync(binary)).digest('hex');
+const selector=process.env.YNX_PUBLIC_STOP_IDLE_SELECTOR||'^TestFreshStopIdleEventWait$';
+const goArgs=['test','-mod=readonly','-race','-count=1','-timeout=30s','-json','./apps/network/internal/current4transport','-run',selector];
+const output=fs.openSync(path.join(dir,'go-test.jsonl'),'w'),errors=fs.openSync(path.join(dir,'go-test.stderr'),'w');
+const r=spawnSync(process.env.YNX_PUBLIC_STOP_IDLE_GO||'go',goArgs,{cwd:root,env:{...process.env,GOTOOLCHAIN:'local',GOMAXPROCS:'2',GOWORK:'off',YNX_PUBLIC_STOP_IDLE_FIXTURE:fs.realpathSync(binary),YNX_PUBLIC_STOP_IDLE_PIN:pin},stdio:['ignore',output,errors],timeout:80000});fs.closeSync(output);fs.closeSync(errors);
+const result={at:new Date().toISOString(),goArgs,code:r.status,signal:r.signal,error:r.error?.message,fixtureSHA256:pin,dir,PUBLIC_TEST:true,RootAdmission:false,SourceAdmission:false};
+fs.writeFileSync(path.join(dir,'RESULT.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
+if(r.status!==0)process.exitCode=1;
+if(!own&&r.status===0)fs.rmSync(dir,{recursive:true,force:true});

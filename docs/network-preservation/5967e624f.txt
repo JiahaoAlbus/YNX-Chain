@@ -1,0 +1,10 @@
+Network source preservation snapshot, unfinished WIP
+Original revision: 5967e624fe2b467a84a3f122c8df396df2c722ca
+Public base: abea0a4be441cf63d26e66bef2f4d8c6c9b1d93e
+Includes tracked text source and tests under apps/network, cmd/ynx-network-helper and network workflow.
+Excluded binary resources (git blob IDs in original repository; not in this snapshot):
+  apps/network/wasmworker/fnv1a32.wasm 3f4ca26f736576a1b306775772167497217a0b33
+  apps/network/wasmworker/histogram.wasm bf843897921877b567b9f2c63cd513ae85c76843
+  apps/network/web/app-icon.png 019b681632d2b0a84211459f1907bfcee1b0e883
+  apps/network/web/brand.png 9857f146c2c53077e208dc063715b5d236e24346
+No claim of deployability, signed release, working production integration or completeness of untracked overlays.

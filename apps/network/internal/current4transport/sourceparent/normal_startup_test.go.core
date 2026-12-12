@@ -1,0 +1,66 @@
+//go:build (linux || darwin) && ynx_public_trace_testsupport
+
+package consensus
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/cometbft/cometbft/libs/log"
+)
+
+// A single new ordinary startup composition control. No Node.Start, new keys,
+// Source admission, stdin expected-pin echo or SDK business fixture is used.
+func TestPQOriginalSourceNormalStartupPUBLIC(t *testing.T) {
+	f := committedAccountFixture(t, "atomic-json", 10)
+	app := publicObserverAccountColdApp(t, f) // real original cold App, no Node bound
+	f.app = app
+	process, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sourceBootstrapOnce.Lock()
+	beforeCapture := sourceBootstrapOnce.entered
+	sourceBootstrapOnce.Unlock()
+	n, startup, err := NewPQObserverNodeWithOriginalSourceStartup(process, f.config, app, f.key, log.NewNopLogger())
+	if err != nil || n == nil || startup == nil {
+		t.Fatal("normal once constructor without supplied Source profile", err)
+	}
+	f.node = n // original fixture owner remains the only Node teardown owner
+	if n.IsRunning() || n.PrivValidator() != nil || startup.host == nil || startup.host.node != n || startup.host.app != app {
+		t.Fatal("normal startup did not bind its actual Node/App once")
+	}
+	<-startup.Ready()
+	if !errors.Is(startup.SourceFailure(), ErrPQOriginalSourceProfileNotSupplied) {
+		t.Fatal("missing independent image profile did not fail Source closed", startup.SourceFailure())
+	}
+	sourceBootstrapOnce.Lock()
+	afterCapture := sourceBootstrapOnce.entered
+	sourceBootstrapOnce.Unlock()
+	if beforeCapture != afterCapture {
+		t.Fatal("missing independent profile read/adopted untrusted stdin")
+	}
+	if startup.original != nil || startup.source != nil || startup.scope != nil || !startup.LocalComplete() {
+		t.Fatal("missing profile created Source scope/worker/custody")
+	}
+	if _, _, again := NewPQObserverNodeWithOriginalSourceStartup(process, f.config, app, f.key, log.NewNopLogger()); again == nil {
+		t.Fatal("same already-bound App constructed a second Node")
+	}
+	if err = startup.host.sameOriginal(); err != nil {
+		t.Fatal("optional profile failure retired real stable host", err)
+	}
+	cancel()
+	startup.Close()
+	startup.Close()
+	if err = startup.Join(context.Background()); !errors.Is(err, ErrPQOriginalSourceProfileNotSupplied) {
+		t.Fatal("normal cleanup lost Source first cause", err)
+	}
+	if !startup.LocalComplete() || startup.host.sameOriginal() != nil || n.IsRunning() || f.node != n || f.app != app {
+		t.Fatal("Source shutdown altered normal observer lifecycle")
+	}
+	// Actual process cancellation before construction is a process error, not a
+	// new synthetic Source deadline or a reason to touch an Application.
+	if other, partial, e := NewPQObserverNodeWithOriginalSourceStartup(process, nil, nil, nil, log.NewNopLogger()); other != nil || partial != nil || !errors.Is(e, context.Canceled) {
+		t.Fatal("canceled process proceeded into construction", e)
+	}
+	t.Log("PUBLIC normal startup constructed/bound actual Node/App once; missing profile Source-only UNSUPPLIED, no stdin capture, no Node.Start/Stop or second App, genuine Source/Root not claimed")
+}

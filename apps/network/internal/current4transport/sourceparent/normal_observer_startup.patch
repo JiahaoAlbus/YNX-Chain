@@ -1,0 +1,152 @@
+--- a/cmd/ynx-comet/observer.go
++++ b/cmd/ynx-comet/observer.go
+@@ -11,6 +11,7 @@
+ 	"path/filepath"
+ 	"strings"
+ 	"syscall"
++	"time"
+ 
+ 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
+ 	cfg "github.com/cometbft/cometbft/config"
+@@ -180,40 +181,45 @@
+ }
+ 
+ // Caller holds only the application writer lease; no HRS or signer is opened.
+-func constructObserverNode(conf *cfg.Config, logger log.Logger, o observerOptions) (_ *node.Node, _ io.Closer, result error) {
++func constructObserverNode(conf *cfg.Config, logger log.Logger, o observerOptions) (*node.Node, io.Closer, error) {
++	n, custody, _, err := constructObserverNodeWithProcess(nil, conf, logger, o)
++	return n, custody, err
++}
++
++func constructObserverNodeWithProcess(process context.Context, conf *cfg.Config, logger log.Logger, o observerOptions) (_ *node.Node, _ io.Closer, _ *consensus.PQObserverSourceStartup, result error) {
+ 	if err := o.validate(); err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	if logger == nil {
+-		return nil, nil, errors.New("observer logger required")
++		return nil, nil, nil, errors.New("observer logger required")
+ 	}
+ 	if err := validateObserverConfig(conf, o); err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	migration, err := readInitializationMigration(o.application.migration, 1<<30, nil)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	raw, err := readInitializationInput(conf.GenesisFile(), 64<<20)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	bootstrap, err := consensus.NewConsensusBootstrap(raw, o.application.operatorFiles(conf).Pins, migration)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	engine, err := readInspectionSchedule(o.application.schedule, o.application.scheduleHash)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	// An observer start consumes an already initialized own ledger. It must not
+ 	// turn an absent destination into a new migration or repair another node.
+ 	if err = existingPrivateFile(o.application.state); err != nil {
+-		return nil, nil, fmt.Errorf("existing observer application state required: %w", err)
++		return nil, nil, nil, fmt.Errorf("existing observer application state required: %w", err)
+ 	}
+ 	key, err := consensus.LoadPQExistingNodeKey(conf.NodeKeyFile())
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+ 	custody := &observerCustody{p2p: key.PrivKey.Bytes()}
+ 	defer func() {
+@@ -223,19 +229,33 @@
+ 	}()
+ 	app, err := newOperatorApplication(migration, o.application.state, bootstrap, engine, o.application)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, nil, err
+ 	}
+-	n, err := consensus.NewPQObserverNode(conf, app, key, logger)
++	var n *node.Node
++	var sourceStartup *consensus.PQObserverSourceStartup
++	if process == nil {
++		// Retained internal constructor for existing no-Source callers/tests.
++		n, err = consensus.NewPQObserverNode(conf, app, key, logger)
++	} else {
++		n, sourceStartup, err = consensus.NewPQObserverNodeWithOriginalSourceStartup(process, conf, app, key, logger)
++	}
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, sourceStartup, err
+ 	}
+-	return n, custody, nil
++	return n, custody, sourceStartup, nil
+ }
+ 
+ func runObserverNode(parent context.Context, o observerOptions, logger log.Logger) (result error) {
+ 	if parent == nil {
+ 		return errors.New("observer requires its original process context")
+ 	}
++	// Real process cancellation exists BEFORE config/lease/App/Node construction.
++	// It is not a replacement Source deadline or a Source authority constructor.
++	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	if err := ctx.Err(); err != nil {
++		return err
++	}
+ 	conf, err := loadObserverConfig(o)
+ 	if err != nil {
+ 		return err
+@@ -245,24 +265,44 @@
+ 		return err
+ 	}
+ 	defer func() { result = errors.Join(result, lease.Close()) }()
+-	n, custody, err := constructObserverNode(conf, logger, o)
++	n, custody, sourceStartup, err := constructObserverNodeWithProcess(ctx, conf, logger, o)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer func() { result = errors.Join(result, custody.Close()) }()
+-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+-	defer stop()
++	sourceSealed := false
++	sealSource := func() {
++		if sourceSealed {
++			return
++		}
++		sourceSealed = true
++		sourceStartup.Close() // negative Scope seal ONLY; no Node process cancel
++	}
++	defer func() {
++		sealSource()
++		// Only local cleanup after the true Node owner has stopped/OnStopped.
++		// This context never enters a Source or extends its original deadline.
++		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
++		defer cleanupCancel()
++		if err := sourceStartup.Join(cleanupCtx); err != nil {
++			logger.Error("original optional Source unavailable or cleanup UNKNOWN", "err", err)
++		}
++	}()
+ 	if err = ctx.Err(); err != nil {
++		sealSource()
+ 		n.OnStop()
+ 		return err
+ 	}
+ 	if err = n.Start(); err != nil {
++		sealSource()
+ 		n.OnStop()
+ 		return err
+ 	}
++	// No Source acquire, proof Ready, or min-height wait precedes Node.Start.
+ 	select {
+ 	case <-ctx.Done():
+ 	case <-n.Quit():
+ 	}
++	sealSource()
+ 	return stopPQNodeWithObservations(n, nil, nil)
+ }

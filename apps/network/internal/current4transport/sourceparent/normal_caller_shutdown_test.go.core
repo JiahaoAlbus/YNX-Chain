@@ -1,0 +1,58 @@
+//go:build (linux || darwin) && ynx_public_trace_testsupport
+
+package consensus
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// New actual cold-App Node-owner failure/shutdown control, not the old Source
+// cancellation test. PUBLIC sealed Source fixture is not Native admission.
+func TestPQNormalCallerSealNodeStopThenBoundedJoinPUBLIC(t *testing.T) {
+	f := committedAccountFixture(t, "atomic-json", 10)
+	process, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startup := newOriginalObserverSourceStartup(process, f.node, f.app, pqOriginalSourceProfile{}, ErrPQOriginalSourceProfileNotSupplied)
+	source := publicSealedSourceClock(t, process, sourceParentSelection{generation: 51, deadlineMs: uint64(time.Now().Add(20 * time.Second).UnixMilli())})
+	w, conn := accountWireAttach(t, f, f.expected.Owner, source)
+	opened, _ := accountWireExchange(t, conn, pqAccountWireOpen, 1, [32]byte{})
+	if opened.failure {
+		t.Fatal("real cold-App reader could not OPEN")
+	}
+	// Test-only hookup to the real wire's physical debt, never a fake completed
+	// Join. This is the actual same SDK worker that the Node owner must close.
+	startup.mu.Lock()
+	startup.source = source
+	startup.done = w.done
+	startup.mu.Unlock()
+	startup.Close() // only seal optional Scope first
+	early, cancelEarly := context.WithCancel(context.Background())
+	cancelEarly()
+	if e := startup.Join(early); !errors.Is(e, context.Canceled) {
+		t.Fatal("pre-Node-stop Join did not retain actual pending wire", e)
+	}
+	if process.Err() != nil || !source.cleanupOnly() {
+		t.Fatal("optional seal canceled real process or destroyed SDK cleanup")
+	}
+	// Node.Start failure follows this same actual OnStop path. No wait for the
+	// SDK worker may precede it; the original Node owns this physical teardown.
+	f.closeNode()
+	cleanup, cancelCleanup := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCleanup()
+	if e := startup.Join(cleanup); errors.Is(e, context.DeadlineExceeded) {
+		t.Fatal("original Node cleanup failed to release actual SDK worker", e)
+	}
+	if !startup.LocalComplete() || !accountWireHandler(t, w).IsClosed() {
+		t.Fatal("Node teardown was called after/without actual debt release")
+	}
+	_ = conn.Close()
+	// The real process guard was not canceled or weakened by this local-order
+	// repair; explicit normal Node.OnStop is separate from Source retirement.
+	if process.Err() != nil {
+		t.Fatal("local Node owner cleanup synthesized process cancel")
+	}
+	t.Log("actual original cold App + SDK worker: optional seal -> true Node.OnStop -> bounded cleanup Join, no Node.Start, SDKClosed/SourceRelease not inferred from local shutdown")
+}

@@ -1,0 +1,38 @@
+--- a/internal/consensus/pq_source_parent_bootstrap.go
++++ b/internal/consensus/pq_source_parent_bootstrap.go
+@@ -135,6 +135,12 @@
+ // Every port is checked against independently expected actual processes before
+ // adoption. The tuple arrives LATER from the real Native Source-only producer.
+ func captureOriginalSourceLaunch(process context.Context, profile pqOriginalSourceProfile) (*pqOriginalSourceLaunch, error) {
++	return captureOriginalSourceLaunchWithReadContext(process, process, profile)
++}
++
++// Only initial optional capture reads use readCtx. Independently observed
++// processes and subsequent Source lifetime always use the real process.
++func captureOriginalSourceLaunchWithReadContext(process, readCtx context.Context, profile pqOriginalSourceProfile) (*pqOriginalSourceLaunch, error) {
+ 	sourceBootstrapOnce.Lock()
+ 	if sourceBootstrapOnce.entered {
+ 		sourceBootstrapOnce.Unlock()
+@@ -142,7 +148,7 @@
+ 	}
+ 	sourceBootstrapOnce.entered = true
+ 	sourceBootstrapOnce.Unlock()
+-	if process == nil {
++	if process == nil || readCtx == nil {
+ 		return nil, errSourceParent
+ 	}
+ 	for _, s := range profile.images {
+@@ -155,9 +161,12 @@
+ 	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+ 		return nil, errSourceParent
+ 	}
+-	stopInput := context.AfterFunc(process, func() { _ = os.Stdin.Close() })
++	stopInput := context.AfterFunc(readCtx, func() { _ = os.Stdin.Close() })
+ 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 13329))
+ 	stopInput()
++	if readCtx.Err() != nil {
++		return nil, readCtx.Err()
++	}
+ 	if process.Err() != nil {
+ 		return nil, process.Err()
+ 	}

@@ -1,0 +1,23 @@
+--- a/internal/consensus/pq_committed_account_wire.go
++++ b/internal/consensus/pq_committed_account_wire.go
+@@ -150,8 +150,8 @@
+ }
+ 
+ func (w *pqCommittedAccountWire) serve() {
+-	callbackDone := make(chan struct{})
+-	stop := context.AfterFunc(w.ctx, func() { defer close(callbackDone); _ = w.conn.Close() })
++	// Source context cancels productive work; the same SDK97 channel keeps cleanup.
++	// Only the explicit transport owner closes conn and drains this worker.
+ 	defer func() {
+ 		if recover() != nil {
+ 			w.record(errors.New("original account proof wire worker failed"))
+@@ -164,9 +164,6 @@
+ 				w.record(errors.New("original account handler physical close incomplete"))
+ 			}
+ 		}
+-		if !stop() {
+-			<-callbackDone
+-		}
+ 		w.complete() // only now may Source remove this actual child
+ 	}()
+ 	for {
