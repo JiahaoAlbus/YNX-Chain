@@ -1,0 +1,113 @@
+package com.ynxweb4.wallet
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
+
+// Public scratch records only. This never initializes a token, provisioned
+// registry, signing service or PrivateKey. It cannot issue a challenge.
+private fun refused(action: () -> Unit) { check(runCatching(action).isFailure) }
+private fun ref(name: String) = fingerprint(name.toByteArray())
+private fun binding(id: String, request: String = id, nonce: String = id) =
+    OriginalLedger.Binding(ref(id), ref("request-$request"), ref("nonce-$nonce"), "PUBLIC $id".toByteArray())
+private fun child(directory: Path, stage: String): Process = ProcessBuilder(
+    Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx48m", "-cp",
+    System.getProperty("java.class.path"), "com.ynxweb4.wallet.CheckOriginalLedgerKt",
+    directory.toString(), stage
+).inheritIO().start()
+private fun Process.done(): Int {
+    check(waitFor(20, TimeUnit.SECONDS))
+    return exitValue()
+}
+private fun testId(path: Path) = FileIdentity.checkPath(path, true, "rwx------")
+private fun reopen(path: Path) = OriginalLedger(path, testId(path))
+private fun partial(path: Path, name: String, bytes: ByteArray) {
+    val file = Files.createFile(path.resolve(name), PosixFilePermissions.asFileAttribute(
+        PosixFilePermissions.fromString("rw-------")))
+    Files.write(file, bytes)
+}
+
+fun main(args: Array<String>) {
+    val marker = "LEDGER CONTROL ONLY".toByteArray()
+    if (args.isNotEmpty()) {
+        val directory = Path.of(args[0])
+        require(directory.fileName.toString().startsWith("ynx-original-ledger-"))
+        require(directory.parent == Path.of(System.getProperty("java.io.tmpdir")))
+        val ledger = reopen(directory)
+        val stage = args[1]
+        val key = binding(stage)
+        if (stage == "race") {
+            if (runCatching { ledger.claim(key) }.isFailure) Runtime.getRuntime().halt(72)
+            ledger.checkClaim(key)
+            Runtime.getRuntime().halt(71)
+        }
+        ledger.claim(key)
+        when (stage) {
+            "claim" -> Unit
+            "partial" -> partial(directory, "result-" + key.operation, marker)
+            "retained" -> ledger.retain(key, marker)
+            else -> error("stage")
+        }
+        Runtime.getRuntime().halt(73)
+    }
+
+    val directory = Files.createTempDirectory("ynx-original-ledger-", PosixFilePermissions.asFileAttribute(
+        PosixFilePermissions.fromString("rwx------")))
+    try {
+        val live = System.currentTimeMillis() / 1000L
+        IssueWindow(live-5, live+120).checkLive()
+        refused { IssueWindow(live-5,live).checkLive() }
+        refused { IssueWindow(live+120,live+130).checkLive() }
+        refused { originalHash("0".repeat(64)) }
+        refused { originalHash("../anything") }
+        refused { asciiLines("line\r\n".toByteArray(),1) }
+        refused { decimal("01") }
+        println("PASS approval time boundaries, IDs and canonical records")
+
+        val processes = List(2) { child(directory,"race") }
+        check(processes.map { it.done() }.sorted() == listOf(71,72))
+        val one = reopen(directory)
+        one.checkClaim(binding("race"))
+        refused { one.claim(binding("race","changed","changed")) }
+        refused { one.claim(binding("other",request="race")) }
+        refused { one.claim(binding("third",nonce="race")) }
+        refused { one.claim(binding("other")) } // partial claim remains
+        println("PASS two JVM contenders, changed input, reused request and reused reservation")
+
+        for (stage in listOf("claim","partial","retained")) {
+            check(child(directory,stage).done() == 73)
+            val key = binding(stage)
+            val cold = reopen(directory)
+            refused { cold.claim(key) }
+            val files = directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) }
+            if (stage == "retained") {
+                check(cold.original(key).contentEquals(marker))
+                refused { cold.retain(key,"replacement".toByteArray()) }
+            } else refused { cold.original(key) }
+            check(files == directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) })
+        }
+        println("PASS child exits after claim, partial result and full retention. Reopened lookup unchanged")
+
+        val kept = binding("retained")
+        val result = directory.resolve("result-" + kept.operation)
+        Files.write(result,"changed".toByteArray())
+        refused { one.original(kept) }
+        refused { one.claim(kept) }
+        refused { OriginalLedger(directory,testId(directory).copy(inode=0)).archive(kept.operation) }
+        val torn = binding("torn")
+        partial(directory,"claim-" + torn.operation,byteArrayOf())
+        refused { one.archive(torn.operation) }
+        refused { one.claim(torn) }
+        val link = binding("link")
+        Files.createSymbolicLink(directory.resolve("claim-" + link.operation),result)
+        refused { one.archive(link.operation) }
+        refused { one.claim(link) }
+        val alias = binding("alias")
+        Files.createLink(directory.resolve("claim-" + alias.operation),result)
+        refused { one.archive(alias.operation) }
+        println("PASS altered, truncated, symlinked, hardlinked and wrong-directory records refused")
+    } finally {
+        directory.toFile().deleteRecursively()
+    }
+}
