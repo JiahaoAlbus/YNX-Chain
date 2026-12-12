@@ -19,6 +19,7 @@ class SerialCustodyWorker final {
   std::shared_ptr<CustodySession> prepare(const std::string&,uint32_t);
 #if defined(__ANDROID__)
   std::shared_ptr<CustodySession> prepareSelectedOriginalQuery();
+  std::shared_ptr<CustodySession> prepareSelectedTransfer(const android_selection::TransferIntent&);
 #endif
   bool closeAll(); // on worker; false retains debt and prevents shutdown
   bool shutdown(); // outside worker, synchronous drain; never called from JSI

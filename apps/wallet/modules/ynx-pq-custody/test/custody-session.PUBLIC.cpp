@@ -84,7 +84,28 @@ extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t mode,YNXMobil
  if(f.retainPartial){*out=new YNXMobilePQCapture;f.liveCaptures++;}
  return f.capture;
 }
+int32_t ynx::mobilepq::android_selection::captureTransfer(const TransferIntent& request,YNXMobilePQCapture**out){
+ assert(request.valid()&&out&&!*out);++f.picks;
+ *out=new YNXMobilePQCapture;f.liveCaptures++;
+ return 8102; // not supplied, no successful approval in this test
+}
 int main(){
+ control("Android mode 1 requires all displayed fields and retains failed picker",[]{
+  android_selection::TransferIntent intent{"0x"+std::string(40,'1'),"0x"+std::string(40,'2'),"1","1","6423"};
+  CustodySession old(1),bad(1),other(3);
+  assert(!old.prepare("PUBLIC")&&!other.prepareSelectedTransfer(intent));
+  intent.fee="3";assert(!bad.prepareSelectedTransfer(intent));
+  assert(!f.captures&&!f.picks&&old.close()&&other.close()&&bad.close());
+  intent.fee="1";
+  SerialCustodyWorker worker;std::promise<void> done;auto end=done.get_future();
+  worker.enqueue([&]{
+   auto x=worker.prepareSelectedTransfer(intent);
+   assert(x->copyProjection().firstCause.code==8102&&f.liveCaptures==1);
+   assert(!x->signOnce()&&!x->submitSignedOnce()&&x->close());
+   done.set_value();
+  });end.get();assert(worker.shutdown());
+  assert(f.picks==1&&!f.captures&&!f.borrows&&!f.signs&&!f.dispatches);
+ });
  control("missing registration keeps original failure without reference fallback",[]{
   f.capture=81;CustodySession x(3);assert(!x.prepareSelectedOriginalQuery());
   assert(!x.prepare("PUBLIC")&&!x.queryOriginal()&&x.copyProjection().firstCause.code==81);

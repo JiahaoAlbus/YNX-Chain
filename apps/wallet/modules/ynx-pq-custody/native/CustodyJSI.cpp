@@ -128,12 +128,36 @@ bool install(jsi::Runtime& rt,std::shared_ptr<facebook::react::CallInvoker> invo
   if(count!=2||!args[0].isString()||!args[1].isString())throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
   auto reference=args[0].asString(rt).utf8(rt),mode=args[1].asString(rt).utf8(rt);
   if(reference.empty()||reference.size()>128||(mode!="transaction"&&mode!="registered-restore"&&mode!="original-query"))throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+#if defined(__ANDROID__)
+  if(mode=="transaction")throw jsi::JSError(rt,"PQ_TRANSFER_CONSTRAINTS_REQUIRED");
+#endif
   return promise(rt,owner,[owner,reference,mode]{
    auto session=owner->worker->prepare(reference,mode=="transaction"?1:mode=="registered-restore"?2:3);
    return [owner,session](jsi::Runtime& rt)->jsi::Value{return jsi::Object::createFromHostObject(rt,std::make_shared<Held>(owner,session));};
   });
  }));
 #if defined(__ANDROID__)
+ api.setProperty(rt,"reviewedTransferNetwork",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"reviewedTransferNetwork"),0,
+ [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t count)->jsi::Value{
+  if(count)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+  if(!owner->alive.load()||!owner->ready.load())return jsi::Value::null();
+  auto network=android_selection::reviewedTransferNetwork();
+  if(network.empty()||!owner->alive.load())return jsi::Value::null();
+  return jsi::String::createFromUtf8(rt,"0x"+network);
+ }));
+ api.setProperty(rt,"prepareSelectedTransfer",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"prepareSelectedTransfer"),5,
+ [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value* args,size_t count)->jsi::Value{
+  if(!owner->alive.load()||!owner->ready.load())throw jsi::JSError(rt,"PQ_RUNTIME_CLOSED");
+  if(count!=5)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+  for(size_t i=0;i<count;++i)if(!args[i].isString())throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+  android_selection::TransferIntent intent{args[0].asString(rt).utf8(rt),args[1].asString(rt).utf8(rt),
+    args[2].asString(rt).utf8(rt),args[3].asString(rt).utf8(rt),args[4].asString(rt).utf8(rt)};
+  if(!intent.valid())throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+  return promise(rt,owner,[owner,intent]{
+   auto session=owner->worker->prepareSelectedTransfer(intent);
+   return [owner,session](jsi::Runtime& rt)->jsi::Value{return jsi::Object::createFromHostObject(rt,std::make_shared<Held>(owner,session));};
+  });
+ }));
  api.setProperty(rt,"prepareSelectedOriginalQuery",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"prepareSelectedOriginalQuery"),0,
  [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t count)->jsi::Value{
   if(count)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");

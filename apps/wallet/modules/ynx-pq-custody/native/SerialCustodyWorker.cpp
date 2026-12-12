@@ -46,6 +46,11 @@ std::shared_ptr<CustodySession> SerialCustodyWorker::prepare(const std::string& 
  owner->prepare(reference);return owner;
 }
 #if defined(__ANDROID__)
+std::shared_ptr<CustodySession> SerialCustodyWorker::prepareSelectedTransfer(const android_selection::TransferIntent& intent){
+ auto owner=adopt(YNX_MOBILE_PQ_TRANSACTION);
+ owner->prepareSelectedTransfer(intent);
+ return owner;
+}
 std::shared_ptr<CustodySession> SerialCustodyWorker::prepareSelectedOriginalQuery(){
  auto owner=adopt(YNX_MOBILE_PQ_ORIGINAL_QUERY);
  // Preserve a failed/partial capture on this worker for the same close path.

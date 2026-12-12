@@ -31,6 +31,43 @@ static void checkReviewWire(){
  assert(t.to==recipient&&t.from==owner&&t.chain==6423&&t.nonce==UINT64_MAX);
  assert(t.summary()=="From "+owner+"\nTo "+recipient+
    "\nAmount 9007199254740993 YNXT\nFee 3 YNXT\nTotal 9007199254740996 YNXT\nNonce 18446744073709551615\nYNX chain 6423\nNetwork "+chain);
+ // This wire has fee 3. Only its fee field is changed to the current 1 YNXT.
+ using ynx::mobilepq::android_selection::TransferIntent;
+ using ynx::mobilepq::review::matches;
+ using ynx::mobilepq::review::reviewedNetwork;
+ const TransferIntent displayed{owner,recipient,"9007199254740993","1","6423"};
+ assert(!matches(t,displayed,chain));
+ auto current=wire;current[current.size()-17]=1;
+ const auto parsed=transfer(current,chain,owner,"6423");
+ assert(matches(parsed,displayed,chain)&&!matches(parsed,displayed,std::string(64,'b')));
+ auto altered=displayed;altered.from[5]='6';assert(!matches(parsed,altered,chain));
+ altered=displayed;altered.to[5]='6';assert(!matches(parsed,altered,chain));
+ altered=displayed;altered.chainId="6424";assert(!matches(parsed,altered,chain));
+ altered=displayed;altered.fee="2";assert(!matches(parsed,altered,chain));
+ altered=displayed;altered.amount="9007199254740992";assert(!matches(parsed,altered,chain));
+ for(const auto& amount:{"0","01","+1","1.0","1e3","9223372036854775807","18446744073709551616"}){
+  altered=displayed;altered.amount=amount;assert(!altered.valid());
+ }
+ altered=displayed;altered.amount="9223372036854775806";assert(altered.valid());
+ altered=displayed;altered.to[5]='A';assert(!altered.valid());
+ altered=displayed;altered.to=altered.from;assert(!altered.valid());
+ using Row=ynx::auth::mobile::qualified::ReviewedMobileRelease;
+ std::vector<Row> rows;
+ const std::string app="com.example.wallet";
+ assert(reviewedNetwork(rows,app).empty());
+ Row row;row.policy.platform="android";row.policy.applicationId=app;
+ row.policy.spki=std::string(64,'1');row.reference="public1";row.mode=1;
+ row.transactionGateway={"test.example",std::string(64,'2'),chain,"6423"};
+ rows.push_back(row);
+ assert(reviewedNetwork(rows,app)==chain&&reviewedNetwork(rows,"com.other.app").empty());
+ rows.push_back(row);assert(reviewedNetwork(rows,app).empty());
+ rows.back().reference="public2";assert(reviewedNetwork(rows,app)==chain);
+ rows.back().transactionGateway.networkID=std::string(64,'3');assert(reviewedNetwork(rows,app).empty());
+ rows.back().mode=3;assert(reviewedNetwork(rows,app)==chain);
+ rows.front().transactionGateway.nativeChainID="6424";assert(reviewedNetwork(rows,app).empty());
+ rows.front().transactionGateway.nativeChainID="6423";
+ rows.front().transactionGateway.spkiSHA256=row.policy.spki;assert(reviewedNetwork(rows,app).empty());
+ std::cout<<"PASS Android independent reviewed network and exact five public transfer constraints\n";
  auto rejects=[](const Bytes& b,const std::string& n,const std::string& a,const std::string& id){
   try{(void)transfer(b,n,a,id);return false;}catch(const std::invalid_argument&){return true;}
  };

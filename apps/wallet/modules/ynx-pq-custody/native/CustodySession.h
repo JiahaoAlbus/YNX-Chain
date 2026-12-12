@@ -1,5 +1,8 @@
 #pragma once
 #include "ProtectedMobilePQ.h"
+#if defined(__ANDROID__)
+#include "AndroidTransferIntent.h"
+#endif
 #include <cstdint>
 #include <thread>
 #include <string>
@@ -30,6 +33,7 @@ class CustodySession final {
   bool prepare(const std::string& reference);
 #if defined(__ANDROID__)
   bool prepareSelectedOriginalQuery();
+  bool prepareSelectedTransfer(const android_selection::TransferIntent&);
 #endif
   bool signOnce();
   bool submitSignedOnce();

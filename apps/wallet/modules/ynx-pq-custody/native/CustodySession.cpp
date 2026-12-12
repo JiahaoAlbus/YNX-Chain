@@ -81,6 +81,12 @@ bool CustodySession::beginPrepare(){
  return true;
 }
 #if defined(__ANDROID__)
+bool CustodySession::prepareSelectedTransfer(const android_selection::TransferIntent& intent){
+ if(!beginPrepare())return false;
+ Busy busy(busy_);
+ if(mode_!=YNX_MOBILE_PQ_TRANSACTION||!intent.valid())return fail(Invalid);
+ return finishPrepare(android_selection::captureTransfer(intent,&capture_));
+}
 bool CustodySession::prepareSelectedOriginalQuery(){
  if(!beginPrepare())return false;
  Busy busy(busy_);
@@ -91,6 +97,10 @@ bool CustodySession::prepareSelectedOriginalQuery(){
 bool CustodySession::prepare(const std::string& reference){
  if(!beginPrepare())return false;
  Busy busy(busy_);
+#if defined(__ANDROID__)
+ // A reference cannot substitute for review of the five displayed fields.
+ if(mode_==YNX_MOBILE_PQ_TRANSACTION)return fail(Mode);
+#endif
  if((mode_!=YNX_MOBILE_PQ_TRANSACTION&&mode_!=YNX_MOBILE_PQ_REGISTERED_RESTORE&&mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY)||reference.empty()||reference.size()>128||
   !std::all_of(reference.begin(),reference.end(),[](unsigned char c){return c>=33&&c<=126;}))return fail(Invalid);
  return finishPrepare(ynx_auth_mobile_pq_capture_v1(reinterpret_cast<const uint8_t*>(reference.data()),reference.size(),mode_,&capture_));

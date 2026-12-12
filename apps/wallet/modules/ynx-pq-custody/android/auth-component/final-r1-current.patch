@@ -22,11 +22,16 @@
  };
 --- a/MobileQualifiedOriginal.hpp
 +++ b/MobileQualifiedOriginal.hpp
-@@ -2,2 +2,3 @@
+@@ -2,2 +2,4 @@
  #include "MobileCapturePrivate.hpp"
 +#include "AndroidGateway.h"
++#include "AndroidTransferIntent.h"
  #include "MobileHeldOriginals.hpp"
-@@ -19,2 +20,8 @@
+@@ -7,2 +9,3 @@
+ Acquisition acquireSelectedCompiledOriginal(uint32_t mode);
++Acquisition acquireSelectedTransfer(const ynx::mobilepq::android_selection::TransferIntent&);
+ }
+@@ -19,2 +22,8 @@
   std::array<uint8_t,32>itemID{};
 + // Independent, attested Android Protected Confirmation key. Never copied
 + // from the supplied Source artifacts or a device's local certificate.
@@ -156,6 +161,25 @@
 +  return ynx::mobilepq::gateway::send(parent,row_->transactionGateway,reviewedSubmitMember_,response,selected);
 + }
   int32_t query(Bytes&response,bool&selected)override{selected=false;if(auto e=current(5))return e;auto rc=journal_->readOriginalResponse(response,selected);if(rc)return rc;if(!selected)return notSupplied;return current(5);} // Same original retained ACK only; no transport/replay fallback.
+@@ -132,3 +219,11 @@
+ };
+-Acquisition acquire(uint32_t mode,const std::string*reference,bool registrationOnly=false){Acquisition out;try{auto owner=std::make_shared<Original>(mode);out.owner=owner;if(mode<1||mode>3){out.error=invalid;return out;}const auto&rows=reviewedMobileReleases();if(rows.empty()){out.error=notSupplied;return out;}int rc=registrationOnly?ynx_mobile_pq_registered_account_acquire_v1(owner->selectionSlot()):ynx_mobile_pq_selected_original_acquire_v1(mode,owner->selectionSlot());auto selected=owner->selection();if(rc||!selected){out.error=rc?rc:notSupplied;return out;}YNXMobilePQSelectedOriginalDATA view{};view.version=1;view.size=sizeof(view);rc=ynx_mobile_pq_selected_original_read_v1(selected,&view);if(rc){out.error=rc;return out;}std::string ref;try{ref=text(view.reference);}catch(...){out.error=binding;return out;}if(reference&&ref!=*reference){out.error=binding;return out;}const ReviewedMobileRelease*row=nullptr;for(const auto&r:rows)if(r.reference==ref&&r.mode==mode){if(row){out.error=duplicate;return out;}row=&r;}out.error=row?owner->initialize(*row,selected,registrationOnly):notSupplied;return out;}catch(...){out.error=unknown;return out;}}
++Acquisition acquire(uint32_t mode,const std::string*reference,bool registrationOnly=false,
++                    const ynx::mobilepq::android_selection::TransferIntent* intent=nullptr){
++ if(intent&&(mode!=1||reference||registrationOnly||!intent->valid()))return {{},invalid};
++ if(mode==1&&!intent)return {{},invalid};
++ Acquisition out;try{auto owner=std::make_shared<Original>(mode);out.owner=owner;if(mode<1||mode>3){out.error=invalid;return out;}const auto&rows=reviewedMobileReleases();if(rows.empty()){out.error=notSupplied;return out;}
++ int rc=intent?ynx::mobilepq::android_selection::selectTransfer(*intent,owner->selectionSlot()):
++   registrationOnly?ynx_mobile_pq_registered_account_acquire_v1(owner->selectionSlot()):
++   ynx_mobile_pq_selected_original_acquire_v1(mode,owner->selectionSlot());
++ auto selected=owner->selection();if(rc||!selected){out.error=rc?rc:notSupplied;return out;}YNXMobilePQSelectedOriginalDATA view{};view.version=1;view.size=sizeof(view);rc=ynx_mobile_pq_selected_original_read_v1(selected,&view);if(rc){out.error=rc;return out;}std::string ref;try{ref=text(view.reference);}catch(...){out.error=binding;return out;}if(reference&&ref!=*reference){out.error=binding;return out;}const ReviewedMobileRelease*row=nullptr;for(const auto&r:rows)if(r.reference==ref&&r.mode==mode){if(row){out.error=duplicate;return out;}row=&r;}out.error=row?owner->initialize(*row,selected,registrationOnly):notSupplied;return out;}catch(...){out.error=unknown;return out;}}
+ }
+@@ -138,2 +233,5 @@
+ Acquisition acquireSelectedCompiledOriginal(uint32_t mode){return qualified::acquire(mode,nullptr);}
++Acquisition acquireSelectedTransfer(const ynx::mobilepq::android_selection::TransferIntent& intent){
++ return qualified::acquire(YNX_MOBILE_PQ_TRANSACTION,nullptr,false,&intent);
++}
+ }
 --- a/MobileRegisteredCapture.cpp
 +++ b/MobileRegisteredCapture.cpp
 @@ -6,2 +6,4 @@
@@ -201,7 +225,14 @@
 + if(auto e=p->source->transactionContext(p->mode,p->flags,out))return fail(p,e);
 + return live(p,owner?YNX_MOBILE_PQ_CURRENT_SIGN:YNX_MOBILE_PQ_CURRENT_QUERY);
  }
-@@ -157,4 +179,12 @@
+@@ -93,2 +115,6 @@
+  return captureAcquiredOriginal(acquireCompiledOriginal(std::string(reinterpret_cast<const char*>(r),n),m),m,out);
++}
++int32_t ynx::mobilepq::android_selection::captureTransfer(const TransferIntent& intent,YNXMobilePQCapture**out){
++ if(!out||*out||!intent.valid())return invalid;
++ return captureAcquiredOriginal(acquireSelectedTransfer(intent),YNX_MOBILE_PQ_TRANSACTION,out);
+ }
+@@ -157,4 +183,12 @@
  extern "C" int32_t ynx_auth_mobile_pq_retain_signed_v1(YNXMobilePQCapture*p,const uint8_t*b,size_t n){p=get(p);if(auto e=actor(p))return e;if(!b||!n||n>98304||p->actuallyClosed||!p->signAttempt)return invalid;Bytes bytes(b,b+n);if(p->member.empty()){if(auto e=ynx_auth_mobile_pq_retain_original_sign_outcome_v1(p,p->signOwner))return e;}if(p->member!=bytes)return fail(p,binding);if(p->flags&2)return 0;if(!(p->flags&1))return fail(p,unknown);auto e=transition(p,p->flags|2);if(!e)p->signAckDebt=false;return e;}
 +extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*p){
 + p=get(p);if(auto e=actor(p))return e;
@@ -215,7 +246,7 @@
 -extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
 +extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(p,response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
  extern "C" int32_t ynx_auth_mobile_pq_query_original_v1(YNXMobilePQCapture*p){
-@@ -176,3 +206,3 @@
+@@ -176,3 +210,3 @@
  extern "C" int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*p,uint32_t kind,uint8_t*out,size_t cap,size_t*n,uint32_t*selected){p=get(p);if(auto e=actor(p))return e;if(!n||!selected||kind>2||cap>2097152)return invalid;const Bytes*b=kind==0?&p->original.review:kind==1?&p->response:&p->query;bool has=kind==0|| (kind==1?p->responseSelected:p->querySelected);*n=has?b->size():0;*selected=has;if(*n>cap||(*n&&!out))return bounds;if(*n)std::memcpy(out,b->data(),*n);return 0;}
 -extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;*out=p->original.projection;return 0;}
 +extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;if(!p->source)return closed;*out=p->source->originals().projection;return 0;}

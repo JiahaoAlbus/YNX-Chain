@@ -103,6 +103,7 @@ struct Owner {
  const std::thread::id actor=std::this_thread::get_id();
  const bool registration;
  const uint32_t mode;
+ const TransferIntent expected;
  std::atomic<bool> retired{false};
  picker::SelectionEpoch epoch=picker::snapshot();
  std::unique_ptr<d::NativeApplicationDirectory> app;
@@ -115,7 +116,8 @@ struct Owner {
  std::string summary;
  int32_t first=0;
  bool closed=false;
- Owner(bool r,uint32_t m):registration(r),mode(m){}
+ Owner(bool r,uint32_t m,const TransferIntent* request):registration(r),mode(m),
+  expected(request?*request:TransferIntent{}){}
  int32_t fail(int32_t rc){if(!first)first=rc;retired.store(true);return first;}
  int32_t appCurrent(){
   if(retired.load()||!picker::current(epoch)||!app)return d::closed;
@@ -202,6 +204,10 @@ struct Owner {
   // 760a30fcb consensus.SignedTransactionFeeYNXT. No alternate fee
   // schedule is admitted until the release cohort itself is updated.
   if(transfer.fee!=1)return fail(d::invalid);
+  // The verified original, not the displayed draft, supplies the prompt.
+  // Recheck the independent network before any protected UI is invoked.
+  if(!review::matches(transfer,expected,reviewedTransferNetwork())||
+     !gateway::available())return fail(d::changed);
   summary=transfer.summary();
   return confirm(approval,"Sign transfer only. Do not send.","");
  }
@@ -281,12 +287,17 @@ std::shared_ptr<Owner> get(YNXMobilePQSelectedOriginal*t){
 int32_t actor(const std::shared_ptr<Owner>&o){
  return !o?d::invalid:o->actor!=std::this_thread::get_id()?d::wrongThread:0;
 }
-int32_t acquire(uint32_t mode,bool registration,YNXMobilePQSelectedOriginal**out)noexcept{
+int32_t acquire(uint32_t mode,bool registration,YNXMobilePQSelectedOriginal**out,
+                const TransferIntent* intent=nullptr)noexcept{
  if(!out||*out||mode<1||mode>3)return d::invalid;
  std::shared_ptr<Owner>owner;
  try{
   if(q::reviewedMobileReleases().empty())return d::notSupplied;
-  owner=std::make_shared<Owner>(registration,mode);
+  if(mode==YNX_MOBILE_PQ_TRANSACTION){
+   if(registration||!intent||!intent->valid())return d::invalid;
+   if(reviewedTransferNetwork().empty())return d::notSupplied;
+  }else if(intent)return d::invalid;
+  owner=std::make_shared<Owner>(registration,mode,intent);
   {
    std::lock_guard<std::mutex>guard(mutex);
    if(owners.size()>=64||nextToken==UINTPTR_MAX)return d::bounds;
@@ -297,6 +308,18 @@ int32_t acquire(uint32_t mode,bool registration,YNXMobilePQSelectedOriginal**out
   return 0;
  }catch(...){return owner?owner->fail(d::changed):d::io;}
 }
+}
+}
+namespace ynx::mobilepq::android_selection {
+std::string reviewedTransferNetwork()noexcept{
+ try{
+  std::string application;
+  if(d::androidApplicationId(application))return {};
+  return review::reviewedNetwork(q::reviewedMobileReleases(),application);
+ }catch(...){return {};}
+}
+int32_t selectTransfer(const TransferIntent& intent,YNXMobilePQSelectedOriginal** out)noexcept{
+ return acquire(YNX_MOBILE_PQ_TRANSACTION,false,out,&intent);
 }
 }
 using namespace ynx::mobilepq::android_selection;

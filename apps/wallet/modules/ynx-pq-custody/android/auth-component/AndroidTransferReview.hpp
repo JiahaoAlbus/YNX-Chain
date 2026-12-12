@@ -1,4 +1,7 @@
 #pragma once
+#include "AndroidTransferIntent.h"
+#include "AndroidGateway.h"
+#include <set>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -16,6 +19,30 @@ struct Transfer {
     "\nYNX chain "+std::to_string(chain)+"\nNetwork "+network;
  }
 };
+// A public policy hint only. This never authorizes a transaction, selects
+// an account or exposes the reviewed row, endpoint or key to JavaScript.
+template<class Rows>
+std::string reviewedNetwork(const Rows& rows,const std::string& application){
+ if(application.empty())return {};
+ std::string network;
+ std::set<std::string> references;
+ for(const auto& row:rows){
+  if(row.mode!=YNX_MOBILE_PQ_TRANSACTION||row.policy.platform!="android"||
+     row.policy.applicationId!=application)continue;
+  const auto& d=row.transactionGateway;
+  if(row.reference.empty()||!references.insert(row.reference).second||references.size()>20||
+     d.spkiSHA256==row.policy.spki||!gateway::eligible(d,d.networkID,"6423")||
+     (!network.empty()&&network!=d.networkID))return {};
+  network=d.networkID;
+ }
+ return network;
+}
+inline bool matches(const Transfer& t,const android_selection::TransferIntent& intent,
+                    const std::string& reviewed){
+ return intent.valid()&&!reviewed.empty()&&t.network==reviewed&&t.from==intent.from&&
+    t.to==intent.to&&std::to_string(t.amount)==intent.amount&&
+    std::to_string(t.fee)==intent.fee&&std::to_string(t.chain)==intent.chainId;
+}
 inline Transfer transfer(const std::vector<uint8_t>& b,const std::string& network,
                          const std::string& account,const std::string& chain){
  auto require=[](bool ok){if(!ok)throw std::invalid_argument("MOBILE_TRANSFER_REVIEW_INVALID");};
