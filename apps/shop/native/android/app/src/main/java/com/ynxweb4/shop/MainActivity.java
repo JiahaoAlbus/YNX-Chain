@@ -194,10 +194,10 @@ public final class MainActivity extends Activity {
         }
         if(recoveryRequired)content.addView(text(getString(R.string.cart_checkout_unconfirmed),14,false));
         if(cart.length()==0){content.addView(text(getString(R.string.cart_empty),15,false));return;}
-        long total=0;boolean completeTotal=true;for(int i=0;i<cart.length();i++){
-            JSONObject item=cart.optJSONObject(i);if(item==null){completeTotal=false;continue;}
-            try{JSONObject p=findProduct(item.getString("ProductID")),variant=findVariant(p,item.getString("VariantID"));long price=variant.getLong("PriceYNXT"),count=item.getLong("Quantity");if(price<=0||count<1||count>20)throw new SecurityException("Invalid cart amount");long line=Math.multiplyExact(price,count);total=Math.addExact(total,line);content.addView(text(p.getString("Title")+" × "+count+" · "+formatYNXT(line),15,false));}
-            catch(Exception error){completeTotal=false;content.addView(text(getString(R.string.unavailable),14,false));}
+        final JSONArray shownCart;try{shownCart=new JSONArray(cart.toString());}catch(Exception invalid){status.setText(getString(R.string.security_error));return;}
+        final String shownCartText=loadedCartText,shownKey=loadedCartKey;final long cartView=viewRevision;List<TextView> priceLines=new ArrayList<>();
+        for(int i=0;i<shownCart.length();i++){
+            JSONObject item=shownCart.optJSONObject(i);TextView priceLine=text(getString(R.string.unavailable),15,false);priceLines.add(priceLine);content.addView(priceLine);if(item==null)continue;
             String productID=item.optString("ProductID"),variantID=item.optString("VariantID");
             final int shownQuantity=item.optInt("Quantity");final String shownCartKey=loadedCartKey;final long shownView=viewRevision;
             LinearLayout quantity=row();Button less=button("−"),more=button("+");TextView count=text(getString(R.string.cart_quantity)+" "+shownQuantity,15,true);
@@ -207,11 +207,28 @@ public final class MainActivity extends Activity {
             quantity.addView(less);quantity.addView(count);quantity.addView(more);content.addView(quantity);
             Button remove=action(getString(R.string.cart_remove),()->removeCart(productID,variantID));remove.setEnabled(!recoveryRequired);content.addView(remove);
         }
-        content.addView(text(completeTotal?formatYNXT(total):getString(R.string.unavailable),24,true));
+        TextView totalLine=text(getString(R.string.unavailable),24,true);content.addView(totalLine);
         recipient=input(getString(R.string.recipient));address=input(getString(R.string.address));city=input(getString(R.string.city));country=input(getString(R.string.country));
         for(EditText field:List.of(recipient,address,city,country))content.addView(field);
         TextView unavailable=text(getString(R.string.tax_unavailable)+" · "+getString(R.string.logistics_unavailable),13,false);unavailable.setTextColor(Color.DKGRAY);content.addView(unavailable);
-        Button checkout=primary(getString(R.string.checkout));checkout.setEnabled(!recoveryRequired&&completeTotal);checkout.setOnClickListener(v->checkout());content.addView(checkout);
+        Button checkout=primary(getString(R.string.checkout));checkout.setOnClickListener(v->checkout());content.addView(checkout);
+        CartPricing.Result initial=applyCartPricing(shownCart,products,priceLines,totalLine,checkout,recoveryRequired);
+        if(!initial.complete){
+            api.request("GET","/products",null,()->cartView==viewRevision&&shownKey.equals(loadedCartKey),(value,error)->{
+                if(cartView!=viewRevision||!shownKey.equals(loadedCartKey))return;
+                try{synchronized(secure){requireCartPresentation(shownKey,cartView);if(!shownCartText.equals(secure.get(shownKey)))return;}}
+                catch(Exception changed){return;}
+                if(error!=null){status.setText(isOnline()?message(error):getString(R.string.offline));return;}
+                JSONArray refreshed=value.optJSONArray("products");if(refreshed==null){status.setText(getString(R.string.security_error));return;}
+                products=refreshed;applyCartPricing(shownCart,products,priceLines,totalLine,checkout,recoveryRequired);status.setText("");
+            });
+        }
+    }
+
+    private CartPricing.Result applyCartPricing(JSONArray shownCart,JSONArray catalog,List<TextView> lines,TextView total,Button checkout,boolean recoveryRequired){
+        CartPricing.Result priced=CartPricing.calculate(shownCart,catalog);
+        for(int i=0;i<lines.size();i++){CartPricing.Line line=i<priced.lines.size()?priced.lines.get(i):null;lines.get(i).setText(line==null?getString(R.string.unavailable):line.title+" × "+line.quantity+" · "+formatYNXT(line.amount));}
+        total.setText(priced.complete?formatYNXT(priced.total):getString(R.string.unavailable));checkout.setEnabled(!recoveryRequired&&priced.complete);return priced;
     }
 
     private void confirmGuestCartImport(){
