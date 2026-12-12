@@ -14,7 +14,8 @@ const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousInde
 if(previous){
   assert.ok(bundle&&previous!==bundle);
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+    'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5':'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
 const profiles=homes.map(home=>{
@@ -209,7 +210,7 @@ async function exercise(mode){
           await click('#runtime-readiness > summary');
           const state=await page.evaluate(async()=> (await window.ynxWallet.runtimeReadiness()).value);
           assert.equal(state.firstError,'AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED');
-          assert.equal(state.identityLoaded,false);assert.equal(state.imagePresent,false);
+          assert.equal(state.identityLoaded,false);assert.equal(state.imagePresent,process.env.YNX_QA_REQUIRE_NATIVE==='1');
           assert.equal(state.mode,lab?'local-read':'offline');
           if(process.env.YNX_QA_REQUIRE_MANIFEST==='1')assert.equal(state.manifestPresent,true);
           await page.waitForFunction(()=>document.getElementById('runtime-readiness-facts').textContent.includes('AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED'));
@@ -252,6 +253,10 @@ async function exercise(mode){
     checkQaLinks(resources);
     const sdk=path.join(resources,'packages/wallet-auth');
     checkQaSdkBytes(sdk);
+    if(process.env.YNX_QA_REQUIRE_NATIVE==='1'){
+      const {verifyInstalledDevNative}=await import('./install-dev-native-component.mjs');
+      console.log('Installed Native inventory',verifyInstalledDevNative(path.join(resources,'apps/wallet-desktop/native')));
+    }
     if(process.env.YNX_QA_REQUIRE_MANIFEST==='1'){
       const {verifyInstalledAuthClosure}=await import('./install-wallet-auth-closure.mjs');
       console.log('Installed Auth runtime',verifyInstalledAuthClosure(sdk));

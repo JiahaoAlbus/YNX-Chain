@@ -9,6 +9,7 @@ import {
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {installDevNativeComponent} from './install-dev-native-component.mjs';
 import {installWalletAuthClosure} from './install-wallet-auth-closure.mjs';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from './release-provenance.mjs';
 
@@ -150,7 +151,7 @@ export function verifyQaScope(runtime){
   }
 }
 
-function build(destination,archive,authInputs){
+function build(destination,archive,authInputs,nativeInputs){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -188,6 +189,7 @@ function build(destination,archive,authInputs){
     installPeers(sdk,scratch,lock);
     ci(runtime);
     if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
+    if(nativeInputs)console.log('Verified development component',installDevNativeComponent(nativeInputs,path.join(runtime,'native')));
     for(const root of [runtime,sdk]){
       for(const dep of ['bitcoinjs-lib','tiny-secp256k1','ecpair','tronweb'])
         if(existsSync(path.join(root,'node_modules',dep)))throw Error('Unexpected non-YNX dependency: '+dep);
@@ -209,7 +211,7 @@ function build(destination,archive,authInputs){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>${nativeInputs?3:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu
@@ -230,9 +232,9 @@ if(import.meta.main){
   if(process.platform!=='darwin'||process.arch!=='arm64'||!process.argv[2])throw Error('Expected macOS arm64 and a new output directory');
   const args=process.argv.slice(3);
   const archive=args[0]&&!args[0].startsWith('--')?args.shift():electronArchive();
-  if(args.length&&(args.length!==2||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory>');
+  if(args.length&&((args.length!==2&&!(args.length===4&&args[2]==='--verified-native'&&path.isAbsolute(args[3])))||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory> [--verified-native <absolute cohort directory>]');
   // Resolve the existing output parent once, before creating anything.
   // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
   const output=path.resolve(process.argv[2]);
-  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1]);
+  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3]);
 }
