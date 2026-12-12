@@ -1,0 +1,131 @@
+{
+  "checked_at_beijing": "2026-12-12T13:33:44+08:00",
+  "remote": "https://github.com/JiahaoAlbus/YNX-Chain.git",
+  "command": [
+    "git",
+    "ls-remote",
+    "--heads",
+    "https://github.com/JiahaoAlbus/YNX-Chain.git",
+    "refs/heads/codex/*20261212*",
+    "refs/heads/codex/perf-ready-cadence-491",
+    "refs/heads/codex/perf-client-dependency-security-20261128",
+    "refs/heads/codex/shop-shared-connect-state-20260821",
+    "refs/heads/codex/finance-exchange-xmldom-owner-20260912"
+  ],
+  "exit_code": 0,
+  "refs": [
+    {
+      "sha": "dd19da358e43cf1f2ff6c6ab44290b1617dd744e",
+      "ref": "refs/heads/codex/ai-ios-overlay-preservation-20261212"
+    },
+    {
+      "sha": "0a8ff0cc8774ab64397871c10cacce4d9c4f7eda",
+      "ref": "refs/heads/codex/ai-preservation-20261212"
+    },
+    {
+      "sha": "ff027e90821964a6099e06f9c244d1587a53400f",
+      "ref": "refs/heads/codex/ai-service-candidates-preservation-20261212"
+    },
+    {
+      "sha": "308abba0eb42ef52e496c93847bab8e61e5cb94d",
+      "ref": "refs/heads/codex/cctp-bounded-preservation-20261212"
+    },
+    {
+      "sha": "a4751a6c895f0716f9447bf7ceb6271428810123",
+      "ref": "refs/heads/codex/cctp-source-preservation-20261212"
+    },
+    {
+      "sha": "a42794e0a671fef52c672382d7dd24c00c13253b",
+      "ref": "refs/heads/codex/chain-closeout-cleanup-wip-20261212"
+    },
+    {
+      "sha": "d4ef032b65806d29296f3073eede82805e17a06b",
+      "ref": "refs/heads/codex/chain-fixture-ports-wip-20261212"
+    },
+    {
+      "sha": "45b33dc14aae6ba78ca839e9a80117c37ed6b59b",
+      "ref": "refs/heads/codex/chain-stopped-account-wip-20261212"
+    },
+    {
+      "sha": "1fe0ffa18629f42815bcc2f74b83eaf4d2f668c2",
+      "ref": "refs/heads/codex/cloud-wip-preservation-20261212"
+    },
+    {
+      "sha": "adde1d656524e6e761e96335b87dedc1859b48c9",
+      "ref": "refs/heads/codex/finance-exchange-xmldom-owner-20260912"
+    },
+    {
+      "sha": "15b2a261a911f040ebc3a6c7e8e30cf1c9838bd2",
+      "ref": "refs/heads/codex/ide-p03-preservation-20261212"
+    },
+    {
+      "sha": "7300f6afaa7a9fbf9ce85510f7cc48c6b9d91add",
+      "ref": "refs/heads/codex/network-preserve-5967-20261212"
+    },
+    {
+      "sha": "40410b48b989f2eacddfe68c8dcfd5743dffc83b",
+      "ref": "refs/heads/codex/network-preserve-a934-20261212"
+    },
+    {
+      "sha": "ffa9b36754f6b9c0e7f2a251ec1637684f3ada42",
+      "ref": "refs/heads/codex/p05-browser-public-closeout-20261212"
+    },
+    {
+      "sha": "667c9a1122fc2b178343c44fda688c8ebc9c8aef",
+      "ref": "refs/heads/codex/p05-search-closeout-20261212"
+    },
+    {
+      "sha": "33f629e0bde414eb2c808089df773447c84c6cbb",
+      "ref": "refs/heads/codex/perf-client-dependency-security-20261128"
+    },
+    {
+      "sha": "2863cd8f451cb5d3f4a5b6616a7fffeab83ea5bc",
+      "ref": "refs/heads/codex/perf-ready-cadence-491"
+    },
+    {
+      "sha": "dce4f7daeeac29f27bafc8b24ed5d9bda353e0a4",
+      "ref": "refs/heads/codex/root-source-preservation-20261212"
+    },
+    {
+      "sha": "5495b27b2b0159d1b63f9f662e6ee2bffb38d667",
+      "ref": "refs/heads/codex/shop-shared-connect-state-20260821"
+    },
+    {
+      "sha": "ab02eca860b338c9b3cb879e6ac803ace25a0352",
+      "ref": "refs/heads/codex/social-client-wip-20261212"
+    },
+    {
+      "sha": "9e7cd0099318bfe1f89da0ee7d6a288212c7246c",
+      "ref": "refs/heads/codex/social-main-preservation-20261212"
+    },
+    {
+      "sha": "d146ea9edb38c7369705ab343c588255522969a1",
+      "ref": "refs/heads/codex/social-native-wip-20261212"
+    },
+    {
+      "sha": "75f3d1506b063aead8ef3e47b034a30ee57e1c5a",
+      "ref": "refs/heads/codex/v5-link-wip-20261212"
+    },
+    {
+      "sha": "e500d692b0b73081012f1e9096839d5b019d3ee4",
+      "ref": "refs/heads/codex/wallet-desktop-source-preservation-20261212"
+    },
+    {
+      "sha": "3ccbb275d93b2032abb4d72d57569a56f852706e",
+      "ref": "refs/heads/codex/wallet-pay-isolated-tests-preservation-20261212"
+    },
+    {
+      "sha": "1a3fc53d2d9b80b3e5e40561fdbbae93cac4955a",
+      "ref": "refs/heads/codex/wallet-pay-preservation-20261212"
+    },
+    {
+      "sha": "edf1889eb2a099e5f2a2601fd0dd829ecd664c78",
+      "ref": "refs/heads/codex/wallet-preservation-20261212-7bbb209b"
+    },
+    {
+      "sha": "0dfa83b0d2887ec79aa12780a9af3d0153895f14",
+      "ref": "refs/heads/codex/wip-sdk-wallet-source-20261212-01a1fdfc"
+    }
+  ],
+  "scope": "Named preservation branches and named original owner branches, not all repository branches or all local historical scratch."
+}
