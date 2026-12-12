@@ -1106,6 +1106,20 @@ test('Go build refuses a pre-existing output for its operation without dispatch 
   assert.equal((await f.workflow.test()).exitCode,0);assert.deepEqual(f.executions,['test']);assert.equal(await readFile(output,'utf8'),'existing user content');
  }finally{await f.close();}
 });
+test('Go must not run a replacement after its final output identity check',async()=>{
+ const f=await requestFixture();try {
+  const fs=await import('node:fs/promises'),{spawnSync}=await import('node:child_process');let checks=0;const ran=[];
+  const root=f.environment.YNX_LOCAL_WORKSPACE,source=join(root,'fixture.c'),original=join(root,'fixture-original'),replacement=join(root,'fixture-replacement');await writeFile(source,'int main(void){return 0;}');execFileSync('/usr/bin/clang',[source,'-o',original]);await writeFile(source,'int main(void){return 13;}');execFileSync('/usr/bin/clang',[source,'-o',replacement]);
+  f.hooks.afterOutputStat=async output=>{if(++checks===2){await rename(output,output+'-original');await fs.copyFile(replacement,output);await chmod(output,0o700);}};
+  f.hooks.execute=async(task,execution,listeners)=>{
+   if(task.definition.stage==='build'){const output=task.execution.args[task.execution.args.indexOf('-o')+1];await fs.copyFile(original,output);await chmod(output,0o700);}
+   else {const child=spawnSync(task.execution.command,[],{encoding:'utf8'});ran.push(child.status);}
+   setImmediate(()=>{for(const fn of listeners)fn({execution,exitCode:task.definition.stage==='run'?ran.at(-1):0});});return execution;
+  };
+  let failure;try{await f.workflow.run();}catch(error){failure=error;}assert.deepEqual(ran,[],'a replacement executable must never be launched');assert.ok(failure,'an unverifiable launch must report a failure');
+ }finally{await f.close();}
+});
+
 test('Go refuses output replaced between its file check and executable open',async()=>{
  const f=await requestFixture();try {
   let replacement,original;f.hooks.afterOutputStat=async output=>{if(replacement)return;replacement=output;original=output+'-original';await rename(output,original);await writeFile(output,Buffer.from('cffaedfe','hex'));await chmod(output,0o700);};

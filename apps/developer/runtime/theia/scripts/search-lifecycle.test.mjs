@@ -25,6 +25,13 @@ function fixture(proto,file){
  });
  return {widget,requests,callbacks,cancelled,updates,releaseFirst:()=>releaseFirst()};
 }
+test('the original search service retains an early result for its returned search id',async()=>{
+ const serviceSource=await readFile(require.resolve('@theia/search-in-workspace/lib/browser/search-in-workspace-service'),'utf8'),start=serviceSource.indexOf('let SearchInWorkspaceService');
+ const methods=serviceSource.slice(serviceSource.indexOf('    onResult(searchId, result) {',start),serviceSource.indexOf('    async searchWithCallback',start)).trim(),Service=vm.runInNewContext(`(class {${methods}})`,{setTimeout});
+ const received=[],server={async search(){service.onResult(7,{fileUri:'file:///project/a.txt',matches:[{line:1,character:1,length:3}]});return 7;}};
+ const service=Object.assign(new Service(),{pendingSearches:new Map(),pendingOnDones:new Map(),lastKnownSearchId:-1,logger:{debug(){}},workspaceService:{opened:true,roots:Promise.resolve([])},searchServer:server});
+ const id=await service.search('abc',{onResult:(_id,result)=>received.push(result),onDone(){}},{});assert.equal(id,7);assert.equal(received.length,1);assert.equal(received[0].fileUri,'file:///project/a.txt');
+});
 test('editing an unsearchable dirty document removes stale hits and warns the user',()=>{
  const start=source.indexOf('    searchActiveEditor(activeEditor, searchTerm, searchOptions) {');
  const end=source.indexOf('    searchInOpenEditors(',start);

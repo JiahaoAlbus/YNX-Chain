@@ -151,7 +151,7 @@ async function lifecycle(fn) {
     };
     const module = { exports: {} }, filename = require.resolve('./ts-current-file.cjs');
     vm.runInNewContext(await fs.readFile(filename, 'utf8'), { module, process, __dirname: path.dirname(filename), require: id => id === 'node:fs/promises'
-      ? { ...fs, rm: (...args) => faults.rm ? faults.rm(...args) : fs.rm(...args), access: async name => { if(name.includes('/runtime/typescript/'))return;await fs.access(name);await faults.afterAccess?.(name); } }
+      ? { ...fs, rm: (...args) => faults.rm ? faults.rm(...args) : fs.rm(...args), realpath: async name => { const result=await fs.realpath(name);await faults.afterRealpath?.(name);return result; }, access: async name => { if(name.includes('/runtime/typescript/'))return;await fs.access(name);await faults.afterAccess?.(name); } }
       : id === './guards.cjs' ? { ...require(id), assertWorkspacePath: async (...args) => {
         const result = await require(id).assertWorkspacePath(...args);
         faults.afterAdmission?.(...args);
@@ -247,6 +247,19 @@ test('failed compilation cannot remove a replacement output directory', () => li
  await fs.rename(output,original);await fs.mkdir(output);await fs.writeFile(path.join(output,'user-data'),'retain');
  f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,error=>/compilation failed/.test(error.message)&&/output.*changed/i.test(error.cleanupError?.message));
  assert.equal(await fs.readFile(path.join(output,'user-data'),'utf8'),'retain');await fs.access(original);
+}));
+test('output replacement after cleanup identity check never deletes the replacement', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),output=task.task.execution.args[3],original=output+'-original';let raced=0;
+ f.faults.afterRealpath=async target=>{if(target!==output||raced)return;raced++;execFileSync(process.execPath,['-e',"const f=require('fs'),p=require('path');f.renameSync(process.argv[1],process.argv[2]);f.mkdirSync(process.argv[1]);f.writeFileSync(p.join(process.argv[1],'user-data'),'retain')",target,original]);};
+ f.handlers.process({execution:task,exitCode:1});await assert.rejects(running,/compilation failed/);
+ assert.equal(raced,1);assert.equal(await fs.readFile(path.join(output,'user-data'),'utf8'),'retain');await fs.access(original);
+}));
+test('successful debug retirement never deletes an output replacement after identity check', () => lifecycle(async f => {
+ const running=f.runner.start(),task=await f.waitTask(),[root,file,output]=task.task.execution.args.slice(1),original=output+'-original';compile(ts,root,file,output);
+ f.handlers.process({execution:task,exitCode:0});assert.equal(await running,true);let raced=false,finish;const removed=new Promise(resolve=>finish=resolve);
+ f.faults.afterRealpath=async target=>{if(target!==output||raced)return;raced=true;execFileSync(process.execPath,['-e',"const f=require('fs'),p=require('path');f.renameSync(process.argv[1],process.argv[2]);f.mkdirSync(process.argv[1]);f.writeFileSync(p.join(process.argv[1],'user-data'),'retain')",target,original]);};
+ f.faults.rm=async(...args)=>{try{return await fs.rm(...args);}finally{finish();}};f.handlers.debugEnd(f.debugSessions[0]);
+ await Promise.race([removed,new Promise(resolve=>setTimeout(resolve,300))]);assert.equal(raced,true);assert.equal(await fs.readFile(path.join(output,'user-data'),'utf8'),'retain');await fs.access(original);
 }));
 test('the original compile task carries observed output and source identities', () => lifecycle(async f => {
  const running=f.runner.start(),task=await f.waitTask(),args=task.task.execution.args,output=args[3],identity=await fs.lstat(output,{bigint:true}),source=await fs.lstat(args[2],{bigint:true});

@@ -33,6 +33,19 @@ function createTsCurrentFile(api, context, environment = process.env) {
         try { stat = await fs.lstat(job.output, { bigint: true }); resolved = await fs.realpath(job.output); }
         catch (error) { throw Error('Original TypeScript output changed or is unavailable. Existing data was retained.', { cause: error }); }
         if (!stat.isDirectory() || stat.isSymbolicLink() || resolved !== job.output || stat.dev !== job.outputIdentity.dev || stat.ino !== job.outputIdentity.ino) throw Error('Original TypeScript output changed. Existing data was retained.');
+        // A successful launch does not bind this pathname to the checked
+        // directory either. Retain it until an identity-bound owner exists.
+        if (job.confirmedSuccessfulLaunch) {
+          try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript output was retained for review: ${job.output}`)).catch(() => {}); } catch {}
+          return;
+        }
+        // A failed or uncertain launch has no safe pathname-based cleanup:
+        // another process can replace the directory after this check. Keep the
+        // original evidence until an identity-bound cleanup owner is available.
+        if (!job.confirmedSuccessfulLaunch) {
+          try { Promise.resolve(api.window.showWarningMessage?.(`TypeScript output was retained for review: ${job.output}`)).catch(() => {}); } catch {}
+          return;
+        }
         await fs.rm(job.output, { recursive: true, force: true });
       })();
       job.cleanup.catch(error => { job.cleanupError = error; failedCleanup.set(job.token, job); });
@@ -451,6 +464,7 @@ function createTsCurrentFile(api, context, environment = process.env) {
         if (job.session) await stop(job);
         throw Error('TypeScript run was cancelled.');
       }
+      job.confirmedSuccessfulLaunch = true;
       return true;
     } catch (error) {
       failure = error?.code === 'ENOENT'
