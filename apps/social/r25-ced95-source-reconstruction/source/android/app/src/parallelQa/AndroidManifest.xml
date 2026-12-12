@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <application android:label="@string/parallel_qa_app_name" tools:replace="android:label">
+    <!-- QA route proposal only. Empty QA pins fail closed until independent approval. -->
+    <activity android:name="com.ynx.social.matrix.VeilSocialLoginCallbackActivity" tools:node="remove"/>
+    <!-- Replace only this variant's entry: no legacy scheme can steal old-app
+         links. All normal product UI remains behind the same launcher. -->
+    <activity android:name="com.ynx.social.MainActivity" tools:node="replace"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|assetsPaths"
+      android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
+      android:theme="@style/Theme.App.SplashScreen" android:exported="true" android:screenOrientation="portrait">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  <activity android:name="com.ynx.social.matrix.VeilSocialQaLoginCallbackActivity"
+    android:exported="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
+    <intent-filter android:autoVerify="true">
+      <action android:name="android.intent.action.VIEW"/>
+      <category android:name="android.intent.category.DEFAULT"/>
+      <category android:name="android.intent.category.BROWSABLE"/>
+      <data android:scheme="https" android:host="social.ynxweb4.com" android:path="/sso/veilqa/callback"/>
+    </intent-filter>
+  </activity>
+</application>
+
+</manifest>

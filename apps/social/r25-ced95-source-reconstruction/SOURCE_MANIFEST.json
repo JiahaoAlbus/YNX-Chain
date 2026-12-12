@@ -1,0 +1,3435 @@
+{
+  "state": "SOURCE_ONLY_NOT_BUILDABLE",
+  "sourceSelectionSha256": "a83aa388f6be9c95878c8bbb39ba72d1d3f33dd552c6bdf376b669940a013cf5",
+  "frontendPinsSha256": "9e61bdea771ca381f14fd73f40e27c92588f0874099127f4f94ed57205a38e1f",
+  "included": [
+    {
+      "path": "App.tsx",
+      "sha256": "843165ee018bb63c02f66c5159f2281fd7daf374ca6943413eb1415ddec34952",
+      "bytes": 162490
+    },
+    {
+      "path": "android/.gitignore",
+      "sha256": "ed2e83b6a71e3b048dc2681be0bdf534a5ec81d4eded17012e78a6b252422465",
+      "bytes": 183
+    },
+    {
+      "path": "android/app/build.gradle",
+      "sha256": "9959b7215b37dff2aec0a133779f04c275fd3c5f9db85815da4e8babfb99d4e1",
+      "bytes": 17470
+    },
+    {
+      "path": "android/app/proguard-rules.pro",
+      "sha256": "8bd4d7b69a1d78e8322b459b5e8d48234adce7481df04da34c0140d52ffb367a",
+      "bytes": 562
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilEnrollmentPolicyCheck.java",
+      "sha256": "a7966bc18648e10c5498e641d4ac3d6c1c57170b26e106bad75e9a9ac8f81b54",
+      "bytes": 2464
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilInstalledCoreCheck.java",
+      "sha256": "451d35b2c92433bb33a46a56b361775a390e45583c2c2816d333db3aaf0d6dc9",
+      "bytes": 7482
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilNativeBridgeInstalledCheck.java",
+      "sha256": "674ca43c3e347d55843b673f0e174e26b7173b8243267c06c03d78c2621e2676",
+      "bytes": 31635
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilNativeBridgeLifecycleInstalledCheck.java",
+      "sha256": "ad6a6ed3e645f8714b2185425cdbbf4c25810ffb03d30f07e0841ce1bd327a8c",
+      "bytes": 46958
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilNativeFrozenVerifierInstalledCheck.java",
+      "sha256": "ce4d78251b18f1de82ac7fb06bdfa247bd14d2bab6a49239d0e3b8779b88bae3",
+      "bytes": 15836
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilNativeSqlSnapshotInstalledCheck.java",
+      "sha256": "aa02a6ebb43f8b1e02159d3d34bcece2f7776ee392f24678f0305d6dd77c2830",
+      "bytes": 12494
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPqAndroidInstalledCheck.java",
+      "sha256": "9f5b6c50d90be94722d9be96e1663c5a927ac9557eeac1ad510204877b744533",
+      "bytes": 5261
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPqIdentityCandidate.java",
+      "sha256": "1781a077703e324e2a88ab7de5fbd80f498aeafa66719edb9b4e1dc234349244",
+      "bytes": 16183
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPqIdentityTypedCheck.java",
+      "sha256": "099d6927eb531f423c4ea045171bff055718d4153998c45bd377e250cf19a36e",
+      "bytes": 10046
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPqInstalledInstrumentation.java",
+      "sha256": "0715d4886955c5212a4a99b611bae8721ce5c3bffae378d307913425d1a3190f",
+      "bytes": 17822
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPqQaObservation.java",
+      "sha256": "f515d02eb96b31ff6ea67835b46924e2b75eb0dd24f371d0d97ae175afc8cde4",
+      "bytes": 382
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/matrix/VeilPublicWrapProcessInstalledCheck.java",
+      "sha256": "d00e9d35cb158b4d31b5d3c65514f9b9fa6ef1dbffa3deb489bd1a50a53050cc",
+      "bytes": 7820
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/pqauth/internal/EnginePlatformWrap.java",
+      "sha256": "f3498134fddde40aedb2e1616ee07c04577b330a32005fc3906c01d703ec5c5a",
+      "bytes": 8318
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/pqauth/internal/PublicWrapNonSecretProbe.java",
+      "sha256": "5f2535b95f5d28b9b50b09a724a9af9ac0bd20c7bc0d4f5854bea4bf958573d2",
+      "bytes": 10192
+    },
+    {
+      "path": "android/app/src/androidTest/java/com/ynx/social/pqauth/internal/WrapRecord.java",
+      "sha256": "800b20d5d18ce42a4896cfccba6e5514bafa3fc6b18a3cf6fa0a83c0e286ea62",
+      "bytes": 3969
+    },
+    {
+      "path": "android/app/src/debug/AndroidManifest.xml",
+      "sha256": "fb1795032c764d975376e1612ab7022058eca2268a45efbe731a47a5d3ac0f60",
+      "bytes": 374
+    },
+    {
+      "path": "android/app/src/debugOptimized/AndroidManifest.xml",
+      "sha256": "fb1795032c764d975376e1612ab7022058eca2268a45efbe731a47a5d3ac0f60",
+      "bytes": 374
+    },
+    {
+      "path": "android/app/src/m1Qa/AndroidManifest.xml",
+      "sha256": "a81eba123044450cb2e32cca8aa249feef9eb879a8098d087c375cc2817a230a",
+      "bytes": 1770
+    },
+    {
+      "path": "android/app/src/m1Qa/res/values/social-login.xml",
+      "sha256": "88a29d3b1f5018e74c8982c1da8a553c138f7d9a3bad756b7b2b852a136edee2",
+      "bytes": 248
+    },
+    {
+      "path": "android/app/src/main/AndroidManifest.xml",
+      "sha256": "852d968e06b017146b94aed6ef7ca1dc57dac77ba5761d906f9dde85c5a09488",
+      "bytes": 3775
+    },
+    {
+      "path": "android/app/src/main/java/com/ynx/social/MainActivity.kt",
+      "sha256": "35bae68b7be86744276df12c3f321deededa71ef90a6a65f02d2a70cdbb8d9e3",
+      "bytes": 2184
+    },
+    {
+      "path": "android/app/src/main/java/com/ynx/social/MainApplication.kt",
+      "sha256": "f496a7c6b2787a3ecbceee227fc519f980ebd27a6ae9df37f5fbb028d36ad2eb",
+      "bytes": 1653
+    },
+    {
+      "path": "android/app/src/main/res/drawable/ic_launcher_background.xml",
+      "sha256": "51fca95679d075ddbe2b9fe7ad2efb5ef545c5770a9ad6cafe8bf610c18c67be",
+      "bytes": 245
+    },
+    {
+      "path": "android/app/src/main/res/drawable/rn_edit_text_material.xml",
+      "sha256": "738e3aaad53180caba1419a6d5db8465a0742662fe59a4bbaf05f1061cbc3390",
+      "bytes": 1917
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      "sha256": "03d70962a0beea2bb6ab1a838b015d90da6c33adb045ff85f7b198aca70df08d",
+      "bytes": 257
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+      "sha256": "03d70962a0beea2bb6ab1a838b015d90da6c33adb045ff85f7b198aca70df08d",
+      "bytes": 257
+    },
+    {
+      "path": "android/app/src/main/res/values/colors.xml",
+      "sha256": "5d02bec5d173b71206e336e929f81cc28df4699fd12686008b393629612047ec",
+      "bytes": 172
+    },
+    {
+      "path": "android/app/src/main/res/values/social_login.xml",
+      "sha256": "7b6fc523b5916556e2065ad89d91e5adbd2aee6bedfc4010d20782a1957603db",
+      "bytes": 436
+    },
+    {
+      "path": "android/app/src/main/res/values/strings.xml",
+      "sha256": "13238468673e40e6ae057a14c81474037603e9f995b35d0dfaf0f2b5774782a8",
+      "bytes": 70
+    },
+    {
+      "path": "android/app/src/main/res/values/styles.xml",
+      "sha256": "e40414258372e05336fde31cd6a59ba286f0735dcc548fec42180b59af12b0f0",
+      "bytes": 592
+    },
+    {
+      "path": "android/app/src/main/res/xml/veil_platform_network_security.xml",
+      "sha256": "a81434f9139f3780412c358d1cc782fe25339182d3dc141b35413f23d2b29f6a",
+      "bytes": 27206
+    },
+    {
+      "path": "android/app/src/parallelQa/AndroidManifest.xml",
+      "sha256": "4a7f30a81dde146927dad5b206d12550f5e3f66ccc3a7d13aefe1041c4c5864a",
+      "bytes": 1748
+    },
+    {
+      "path": "android/app/src/parallelQa/res/values/social-login.xml",
+      "sha256": "43891641ad0e3a0966b626dd84cff2bc801d926f38f527b04811f9bcfc32fc9a",
+      "bytes": 170
+    },
+    {
+      "path": "android/app/ynx-frozen-frontend-current.gradle",
+      "sha256": "0d6756fc5e1fd53f4c59ceb2f765fbe4abb00f15692c6488d525a8749b809ccc",
+      "bytes": 8149
+    },
+    {
+      "path": "android/app/ynx-frozen-frontend-r92.gradle",
+      "sha256": "61fc1139f1245c43ca65daaf2d2e05a6c416b6181041413c5852a956260feaa0",
+      "bytes": 5814
+    },
+    {
+      "path": "android/build.gradle",
+      "sha256": "a6baf08228f3d4b7cddec55f537b702917bda7515df53b6c8ffff152d136a225",
+      "bytes": 801
+    },
+    {
+      "path": "android/gradle/wrapper/gradle-wrapper.properties",
+      "sha256": "a180163249c7252412ddaee1c7adcf59f6494b1183136f690fbd9a3b8aaed00e",
+      "bytes": 252
+    },
+    {
+      "path": "android/gradle.properties",
+      "sha256": "d02b52da10bf3abb24279fd102df47694b8130a6b7fe6110cc47a9476ac8673c",
+      "bytes": 2567
+    },
+    {
+      "path": "android/gradlew",
+      "sha256": "fb68debc1b1acf8ec55dc0d5e5495e1dedd0bd6b61f304bee61613eeb2bd9b92",
+      "bytes": 8618
+    },
+    {
+      "path": "android/gradlew.bat",
+      "sha256": "753400fb02ea31346d7f89b0b1de6659850fc008d68cdb49e1c783fe70013dd6",
+      "bytes": 2995
+    },
+    {
+      "path": "android/settings.gradle",
+      "sha256": "09085c55e4014fd3cc7baaf65c669b0294cf0b9c2d87ac5f014cd29dee03ddd3",
+      "bytes": 1261
+    },
+    {
+      "path": "app.config.js",
+      "sha256": "468a4a08b502b7af4ed72c9435632b0fd9ae2ed3b3762ac383fc5e5914d51a38",
+      "bytes": 1751
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilAppIsolation.java",
+      "sha256": "f0d5729cb10a84e5049fbf40d3ac77b3862bcc315007459093b7b84c575ee25c",
+      "bytes": 2471
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilApplicationContext.java",
+      "sha256": "c751ffb51b030107276ef1b3880a2ba74a4a7019c94adfd6e31808a6c4ac93f9",
+      "bytes": 1377
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilAttachmentNative.java",
+      "sha256": "5c6d8351141e3c6e10b7b8a7cf9a6f2ad104ba506da3cc90fa6e6d8a2fe85287",
+      "bytes": 2436
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilAttachmentOutbox.java",
+      "sha256": "24293dd435f17cd444d48f17d0e037fa13f1bbfc249fad24aba5264154464c52",
+      "bytes": 5722
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilAuthenticatedEnvelope.java",
+      "sha256": "aa14b08f371d1b4ebf6267ee1cb9aa6abf5c482cdb0b99a949ce04129643561d",
+      "bytes": 9462
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilAuthorizedDeviceFanout.java",
+      "sha256": "e899944114318e464012efb0495b54916eb398b917e6704bf3df9ed52c85e2b8",
+      "bytes": 21071
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilBackupNative.java",
+      "sha256": "94b43458d3b78433784fe0b2bc4fe04dfa3bbd5173ce0d205400027ce81c0f4d",
+      "bytes": 3417
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilBoundedCipherRead.java",
+      "sha256": "bfd000215775f3904929d35befa734b869725cc6306555ace72dc01b6422b63b",
+      "bytes": 2150
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilContextAuthority.java",
+      "sha256": "8a5950e04746410430d944d82a21a6eab1734f1a61a25a6ef0cbb48560690c92",
+      "bytes": 2955
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilContextEncoding.java",
+      "sha256": "45b9e310a0ed4880c4bfa6a20c5da5185d17cb026fef84d5110692d9e92bb5a3",
+      "bytes": 1136
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilInitialRegistrationProposalData.java",
+      "sha256": "c7a93b7756ae1a4435f9186e03728f5eb0a14b882626bb6024c2df3a6c1c5685",
+      "bytes": 2964
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilLocalGenesisInput.java",
+      "sha256": "96fbfe47d6b9dea3e2e0859115e445d7520392ebbb1b3c182c9bb9d90ceca4ef",
+      "bytes": 8447
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilLocalGenesisJournalBinding.java",
+      "sha256": "e867b7d5c4f368b7e3caa5b185d06ff063e75839cbd02e28a0515776c26f74f7",
+      "bytes": 3427
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilLocalRecoveryInput.java",
+      "sha256": "329916b6eb55c62bd760f553187641f73044af762c3285ba1c3c8cc604cafa48",
+      "bytes": 3548
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilMatrixAttachmentRead.java",
+      "sha256": "3f982dd3ce022f2d3bb1244e86526e780c039020ac6abf377c5a73f5f6538ce9",
+      "bytes": 1758
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilMatrixAttachmentTransport.java",
+      "sha256": "097b29b400e652f6d2c47b23af9a7a126b544cc5836fca40cabb395819ebcd48",
+      "bytes": 9609
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilMatrixContextBinding.java",
+      "sha256": "60f01d7dec7e79423e0cf2f4348d212bd5a5a50214d500b87e3c0380cb20517e",
+      "bytes": 3790
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilMatrixJournal.java",
+      "sha256": "2fff610a231dae440f34c58f0cdefba4043470e309b8d038322509b20f064b60",
+      "bytes": 13607
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilOwnKeyColdRecoveryLease.java",
+      "sha256": "f44ed98f0ab1cd52b9d135101603dbede48b24aa9a312fef7e8d11f0aab40b5c",
+      "bytes": 31312
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilOwnKeyLocalStoreCallbacks.java",
+      "sha256": "89308f7151f464f015564951f67cdb5b00b0e9e069e72df352237eebe9577711",
+      "bytes": 2715
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilOwnKeyLocalStoreContext.java",
+      "sha256": "782be564d6107795ef1f099d35ce50a2970ab8e404ced04780630812101de015",
+      "bytes": 20888
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilOwnKeyPrivateCommand.java",
+      "sha256": "615a14ed14075e5462923c2558112708d52a2e58034b2bb8eb90bbca54bdb622",
+      "bytes": 36327
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilSignalAddress.java",
+      "sha256": "281096ff38e89ec881e55ccd9294188ecc55065b179cc226f85ffbab4aee986b",
+      "bytes": 1013
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilSignalInbox.java",
+      "sha256": "dc7214f582502978374a6126a881f34703e126f46d6a19bbb8476ae7e676a47d",
+      "bytes": 11104
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilSignalOutbox.java",
+      "sha256": "3077dedff43157094a14986fe7f1d5b8731840f45c861aa4532ea0f30ae4ae92",
+      "bytes": 7541
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilSignalProtocolStore.java",
+      "sha256": "f8f87a3290b8d8e5dd1206c132c066a93d39dd23db1329dea5bd5c959ad40c7d",
+      "bytes": 13291
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/matrix/VeilSignalRecordSnapshot.java",
+      "sha256": "7e590a852fd86d943e308c8d6647a5ccff68ae60914b0303000782e302b83385",
+      "bytes": 10722
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilAndroidKeyStoreIdentity.java",
+      "sha256": "87ce7cb12834a9b8321e9dd51cd8e9af2333cbe50f40e53b7c40b6910f5076bd",
+      "bytes": 3593
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilAndroidProtectedSigningOriginal.java",
+      "sha256": "b141565a33185733654d8d584a57662ee154efb52f70f987c6c17b6f691c1b53",
+      "bytes": 8006
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilCoreStorageBinding.java",
+      "sha256": "2e10a70d26b64c3e4d1d1fd7c38dedbe45c35b323f9233638c1dd6c91de6f03c",
+      "bytes": 3927
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilInitialPreKeyBinding.java",
+      "sha256": "6640a9d73d26581665215c35e14ca6dc1554561d628864a8d43d88044feedd49",
+      "bytes": 2457
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilOwnKeyBootstrapPolicy.java",
+      "sha256": "e815bf34a49f38a831e8a8048f9817443b6e5de8257a6a4213a93ce4d6e70d34",
+      "bytes": 2339
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/pqauth/internal/VeilOwnKeyPlatformProtector.java",
+      "sha256": "87693bb90c95f523829cd209b6d05d56c3a94f7537f88c7f737c50bf460411e1",
+      "bytes": 37163
+    },
+    {
+      "path": "crypto-engine/java/com/ynx/social/veil/VeilMessageFrame.java",
+      "sha256": "48d72272986f886ee5bb5e5a8fc1daafc65817f69c9834f5647b480b6143d2bc",
+      "bytes": 4065
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilCheckpointCommit.kt",
+      "sha256": "7a31f6f663b787224771765b3e61779d97304d434b93330c0b59cb1b2be9063b",
+      "bytes": 14596
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilCheckpointSqlite.kt",
+      "sha256": "fa122a8160f5f58e59c24ccd55d769e93412894e4445aa4d59283c195c19ece7",
+      "bytes": 26278
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilMatrixBoundedDownload.kt",
+      "sha256": "25e89688342116591b680d056f6ed7beafa73a43ed391a73dfe2f5d69103ac6a",
+      "bytes": 2222
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilMatrixOriginalEvent.kt",
+      "sha256": "ccb858563608563129b8a63ddc9e6e180a129ae934a9eaf33adcb250346ef80b",
+      "bytes": 4363
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilMatrixPipeline.kt",
+      "sha256": "c89de4e0748d07c1f4a0b2bb463c0d93808694ea378c0d7ebafbea6a7ea0abcb",
+      "bytes": 22501
+    },
+    {
+      "path": "crypto-engine/kotlin/com/ynx/social/matrix/VeilMatrixSdkCalls.kt",
+      "sha256": "2723ce358295f93398059017a7468634913390cfd8ed952d59bd6e5dd4f1c6cc",
+      "bytes": 2679
+    },
+    {
+      "path": "index.ts",
+      "sha256": "88d1a57c369c606fe35298db3932249aebf06b4c9635d3d98581517964dc92f6",
+      "bytes": 192
+    },
+    {
+      "path": "metro.config.js",
+      "sha256": "dfa7fb6a50f5f101292054a67a0d905f43e483279736fc3c36a11a59747154c0",
+      "bytes": 1599
+    },
+    {
+      "path": "modules/native-matrix/.gitignore",
+      "sha256": "bda1eb91ae5cbb95e2934a8ff38199fa7faf624b2b91ba3462e7ce54da2e839c",
+      "bytes": 46
+    },
+    {
+      "path": "modules/native-matrix/IMPLEMENTATION.md",
+      "sha256": "605d1212cf6a73649f0c49271a2f85e03917bb1bae55ff2bad198231d0e9955a",
+      "bytes": 7833
+    },
+    {
+      "path": "modules/native-matrix/RECEIVED-MEDIA.md",
+      "sha256": "ede25c01dd913799b3a377c19c89ffc7eddaffd2b8344c2973126678e8b2aa7c",
+      "bytes": 4148
+    },
+    {
+      "path": "modules/native-matrix/android/account-channel-proguard.pro",
+      "sha256": "7d2ebf513d3c2e0e07a8346e20037a5a8e8f23bc69ca053d75b3bcee7a582d2f",
+      "bytes": 2290
+    },
+    {
+      "path": "modules/native-matrix/android/build.gradle",
+      "sha256": "008f1c4fdcec980b39c50e244e36f2972bd79b7d72bd35d361f71c0707794157",
+      "bytes": 4197
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/AndroidManifest.xml",
+      "sha256": "59b8e8c50314854398c77a438ec398ac30c3c7446adc99aeb21e7df486132f36",
+      "bytes": 398
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/aidl/com/ynxweb4/wallet/deviceapproval/DeviceApprovalResultV1.aidl",
+      "sha256": "f4eca98f5ba180cd4b3e86fa1f6f9cb594a26a42de8278af0cc22c132ebd8294",
+      "bytes": 619
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/aidl/com/ynxweb4/wallet/deviceapproval/IDeviceApprovalV1.aidl",
+      "sha256": "dc8c40a725827351a6c8f06145c91f165c13a42d7ea074a3b21c4ae905a07cb3",
+      "bytes": 1166
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/ImagePreviewBounds.kt",
+      "sha256": "0d6f632eb70eda9e14e34af7f1d125fede3a685b4137861447537513d1d5405e",
+      "bytes": 926
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/ImagePreviewBudget.kt",
+      "sha256": "dde84c055ab86ad72cb751dc281cba9675edc8e5043669203aae0828efeb0f01",
+      "bytes": 5251
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/MatrixMediaDescriptor.kt",
+      "sha256": "a9da4a26a0e6abfe10ffea6fd863fd540c705b3daf10ed835954761d999b6c0f",
+      "bytes": 1877
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/MatrixReceivedMedia.kt",
+      "sha256": "6b9d9a8586b3ec036b4bcc751007e7f7b3f683e3323f182eb0a227266a8a17e3",
+      "bytes": 6078
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/MatrixVault.kt",
+      "sha256": "8449c94d94715a11471ad983735d3fa51d154e4b11464de9cd82099df68263fd",
+      "bytes": 9360
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAcceptedDeviceOriginalStore.kt",
+      "sha256": "47ae46aa9c59a29cfc006f02bfa49649c2c5c1c3a88a26c64e978cc3cd5db9e8",
+      "bytes": 10189
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAccountBindingHttpModule.kt",
+      "sha256": "e8499e0db4c37bf25c6d417bca60d57213b80e566560b7922b2a463e6d65cd40",
+      "bytes": 1350
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAccountBindingHttpTransport.java",
+      "sha256": "d7b76d6c1ea517f6219ea8a86559cdfe9331ee51f77b663fd3256e302d2dfd41",
+      "bytes": 17828
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAttachmentPickerOriginals.kt",
+      "sha256": "0e52c3eae8038d277817a1ade37b30ab8515ff9e74b0d3f8bf92b83ab538790a",
+      "bytes": 7114
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAttachmentSelectionLifecycle.kt",
+      "sha256": "52b5996022c0552c111989a6089ed829f6c1bfe431c0a21c640fa73351fa496f",
+      "bytes": 5293
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAttachmentUi.kt",
+      "sha256": "f5f01175b2305bf51e8a4b305fc1988313e2172ab67c6e5de4f51d55297d08dc",
+      "bytes": 11437
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAttachmentUiLifetime.kt",
+      "sha256": "1ff6e6f977f03f1589994ae8fb1a15f76b46049f9bfa877956ff6edc0f60dece",
+      "bytes": 1091
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilAuthenticatedAttachmentProvider.kt",
+      "sha256": "ba34e7eeeec373bd25ce405a8f88ed371dfe6ea899ea53b84e3e1b91c3c3449c",
+      "bytes": 6456
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilCryptoEngineModule.kt",
+      "sha256": "c9e4afadab92996a57af2bef2ae1f4af6d39dbf83484dabae5dffd803910c2c1",
+      "bytes": 47390
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilCryptoEngineOwner.kt",
+      "sha256": "dd7ce96b6cd58cd81f4c9585c6349736f10d7688f664955aa93c80fdcaaf742c",
+      "bytes": 84698
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceEnrollmentCoordinator.kt",
+      "sha256": "46a861ae2e6ebb62512647b53d605723a5b06f634bd1259f1e7dd0ca9f3b0db4",
+      "bytes": 18792
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceEnrollmentPendingStore.kt",
+      "sha256": "335091409c10e2c15f8162a93c85de8885d886cb23cc73575caafdb237139eb7",
+      "bytes": 30984
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceNetworkModule.kt",
+      "sha256": "1d251cf54c7c028402aeb678e86e436c04f0b8fc5cbe58ac4e9ae33fff7b34e1",
+      "bytes": 1557
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceProvisioningConfirmation.kt",
+      "sha256": "52bfd74f6835fcbc33756a7507f4abf5990498c297cf25a44072fad11a5767cd",
+      "bytes": 21481
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceProvisioningNativeBridge.kt",
+      "sha256": "c6259a9a096cd4bd4fcda6bac15eb8c56f746c9115f60b0cc599e566ec51b1f7",
+      "bytes": 2321
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceProvisioningNativeCoordinator.kt",
+      "sha256": "488b6b36bdb803cc5f51d427f51524c8e20f9b3619f1b4e8cc634455503ea578",
+      "bytes": 14584
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceRevocationConfirmation.kt",
+      "sha256": "4a899cba8075ddaafe583a38d0ce03da9f438f780d2dba871ebaf719e3f43ac5",
+      "bytes": 16321
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilDeviceRevocationResult.kt",
+      "sha256": "d13bbbbcf442f74e98105a82dcd6f4e834e9bb3a6e1e9640b993b1e534a3fa07",
+      "bytes": 8607
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilFirstDeviceChallengeWire.kt",
+      "sha256": "1196036148282510989be13a92e69d1b680bfda73b9082293a3af6f600411c48",
+      "bytes": 6281
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilFirstDeviceEnrollmentWire.kt",
+      "sha256": "a8b78e53828fe583244a141618eab67d78099d6f199fc098c4a665f34f1134a9",
+      "bytes": 16438
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilFirstDeviceSourceWire.kt",
+      "sha256": "58af5bafec35261e3ea47b4b312a37675f9694824d264c1ea8f0190d7e3c9685",
+      "bytes": 2789
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilFirstDeviceStorageWire.kt",
+      "sha256": "4ec05ec1c87da50e13c21f2453386d9a744eff394ea1371b3641136dfe2a0cab",
+      "bytes": 2519
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilInitialPrekeyHttp.kt",
+      "sha256": "d22c00e45933a087daae94621b7997a607b064eafdea336668f0b239458599ae",
+      "bytes": 52882
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilLocalDeviceAuthentication.kt",
+      "sha256": "e69e4d1d05185da0e216ecefc5297db5719f20aede19c25096dfb8145ec4f68c",
+      "bytes": 6040
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilLocalDeviceRouting.kt",
+      "sha256": "31c48356925f45804d4f11b913f6e32ff4b90b31cdf2aa0afe6345be77148bd2",
+      "bytes": 2342
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilLocalGenesisProducer.kt",
+      "sha256": "2fd9fed4e51482154523632cf222d4e713f7c0378f3dee30ee98d9873b2cc5d3",
+      "bytes": 9423
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilLoginFailureDiagnostic.kt",
+      "sha256": "71fae346b48b697d2fb28c8e129ae57d978bdd5eb073596844ff743ad326d2b8",
+      "bytes": 1827
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilLoginOriginalJournal.kt",
+      "sha256": "294c60bcb7ababa004a2cf4c694a420d79bb7084b0c6d1ad164d5f61b4a2ab30",
+      "bytes": 10333
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilMatrixCiphertextHttpTransport.kt",
+      "sha256": "7a9fdf2ac1a5f1ab61c112f4ef1eaac3b6a52ac1213dc628c459918c90c7f238",
+      "bytes": 61515
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeAccountChannel.kt",
+      "sha256": "2dfd86909b1e611293c65b824af010db79d68c2b3d6c00fba7f230654347ee5c",
+      "bytes": 11163
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeAuthority.kt",
+      "sha256": "30c6dad624c7d33e316e98a52becd57b22ab7a677bc942f7387006c2d97be32d",
+      "bytes": 9065
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeColdProductBridge.kt",
+      "sha256": "4a6e70244594964732de20a870f3085fd60da05e4e2a709fcace129e3a4224a5",
+      "bytes": 1273
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeEnrollment.kt",
+      "sha256": "da9538c96d5f660b455bbbc143ea3edc3da0f58a283f4b88ed77362e644996ae",
+      "bytes": 4965
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeMatrixSource.kt",
+      "sha256": "18b40885e7ed916d8407566a342419b2d1bc8bf893c1381d58594e4edc6563fb",
+      "bytes": 59878
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeMatrixSourceJni.kt",
+      "sha256": "de48d4c8d0bae980a02045d0223d685b0e212b19e721b1de84ab00c592c3ce51",
+      "bytes": 9443
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeMessageBusiness.kt",
+      "sha256": "ef17124f4ead5fd28a3edbdd00f999eb3f658cb456951d956db0ae63165987d0",
+      "bytes": 175702
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeMessageOutput.kt",
+      "sha256": "dbbaa99b5c5fc43ae371ca35dc904eb4214a7a73183807be21e6df575d1b2f06",
+      "bytes": 3773
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativePrekeyProofJni.kt",
+      "sha256": "9ecbbb5136b2b63657dc9ddb09b277c17d3d8511e50a8cc13de343609941036b",
+      "bytes": 1239
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativePrekeyRequestJni.kt",
+      "sha256": "e73af6a6a1d22159c4dc2ee32dae05816f98aeb55d670e427634a3bcd1e9dc29",
+      "bytes": 3853
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeProducerAuthority.kt",
+      "sha256": "e84136c0a8531d452477720c75f5cebd95928ab6c02f81e9f315cb0080577983",
+      "bytes": 4592
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeProductPorts.kt",
+      "sha256": "2cfac6234e0599bfca3c8298eebd5fcb34a9d65d5a16b8b3e82592107e9ee960",
+      "bytes": 35848
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeRecordCursor.kt",
+      "sha256": "f0980d2d3e58bd4f555a96bb4676d4aa400ad1a30fbd8f5d165b78994fa8aa9b",
+      "bytes": 1552
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeSqlSnapshot.kt",
+      "sha256": "7f00739fb48358d4b0024f74f5b60c35a9f51b6ccb595922f4c17436255c0f97",
+      "bytes": 17293
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilNativeStore.kt",
+      "sha256": "17a4cb3ac8d791416ea2a4b2eab89aca2ac214ec1cedc1d7ee2d3d7477e63a99",
+      "bytes": 24135
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilOwnDirectoryUi.kt",
+      "sha256": "c5b20fac3c618223329b70f99dc10911d4d5ace81a88e04c528fd4397d47b073",
+      "bytes": 3439
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilRecordTransaction.kt",
+      "sha256": "57b4baefb57bec77281cb21c914d9b6a2acd7abf005e5e5c67d1a7114e413634",
+      "bytes": 395
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilReturnLinkDiagnostic.kt",
+      "sha256": "d931086bffd5914737b82abc38054de6e9f63fe79cdef6222025feffe7e19f92",
+      "bytes": 2073
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSelectedCanonicalCheckpoint.kt",
+      "sha256": "caf5947b883f6e255cb90d9443e274e83f02dae54f0acf0bceb506f557d638c5",
+      "bytes": 4917
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSignedDeviceGrantVerifier.kt",
+      "sha256": "c3ecc6bde27aaa61736f2d8d3a6ad29f49c86206d590718e8bd085a6d0cd8302",
+      "bytes": 7819
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialLoginBrowserPort.kt",
+      "sha256": "8f2ccc5fa96975da7feb6b53b83af68164ea730efaf445d7158527e3ffeb20bd",
+      "bytes": 11800
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialLoginCallbackActivity.kt",
+      "sha256": "420b5472e6660364deb3e10ab7cd710fe85905e4290a39e502b6d8ac58f5e303",
+      "bytes": 833
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialLoginClient.kt",
+      "sha256": "38ac7f9be411d01ebab074914aa053c51da39b8b65381f118352cf90e623300c",
+      "bytes": 57955
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialLoginCoordinator.kt",
+      "sha256": "1e2adffab0d274d3a01054ede95b92402330a348814c545165837c58a1058777",
+      "bytes": 43335
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialLoginProfile.kt",
+      "sha256": "54bd5516dc668b04f52ad50adec8427056a2c4971d37a10151d1a857c5e111f3",
+      "bytes": 1981
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialMessagingCoordinator.kt",
+      "sha256": "fa8df174504180cb58dcf078e3a6d2c48ea751cd6644059ce496676a3464035b",
+      "bytes": 18292
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialQaLoginCallbackActivity.kt",
+      "sha256": "62a438db928339865245da3b495402ba8ec44960c0d297984c1ad4ef45ffdb46",
+      "bytes": 835
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialQaLoopbackTls.kt",
+      "sha256": "017348759bf9e2677940900d1c38d9ea3e98e248234fceb7ec5816a2ae6d242e",
+      "bytes": 3865
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSourceAttachmentContent.kt",
+      "sha256": "cfdc72442121353cf88fc846ddb072b18f92850ff4fe0195cffdb22b82755f04",
+      "bytes": 7207
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSourceAttachmentCrypto.kt",
+      "sha256": "f650650296fd7a7695fe1140b9a26a6849b5b4c08aaf05bc9a1c2367329170a4",
+      "bytes": 1603
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSourceAttachmentStore.kt",
+      "sha256": "1802a5e7f719314d035acc8c45004cd34acdac949497cd3c38adc237fee4444e",
+      "bytes": 16962
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilTransactionResult.kt",
+      "sha256": "5abddc18d46ba55d5f8d7a9a447ec6af7bced9c787c06ab3e46127af139f5b9c",
+      "bytes": 666
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilWalletDeviceApprovalClient.kt",
+      "sha256": "cb7ab6bb8ec1275811b912c9286918445a64e2685c1826c1220d72850f9fa330",
+      "bytes": 9975
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilWriteBudget.kt",
+      "sha256": "e7312ed3a6178663e8ffa260b2ac2aa9f6088b983c85bf0fac8b541f50bb29a7",
+      "bytes": 833
+    },
+    {
+      "path": "modules/native-matrix/android/src/main/java/com/ynx/social/veil/VeilNativeProductControllerBridge.java",
+      "sha256": "279ec80dae8e4f83d803144e1e658cfa01178568d5a60affe46588c969eb9ac1",
+      "bytes": 3961
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/ActualAuthenticationProjectionFixture.kt",
+      "sha256": "adcb81f748ec8db70f66dcbc1598df5a9f3a5c0816a8c7ca7d63d739968f0ebc",
+      "bytes": 2225
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/ImagePreviewBudgetTest.kt",
+      "sha256": "6a8e079d383564cf9f15796ce764102b30fe78542af5a909e5e9b4e238004bfe",
+      "bytes": 1961
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/PublicReadOnlyControl.kt",
+      "sha256": "a962dc1ba8e4b204d88585568fc488a10c5f80ba180643525d41b69351242212",
+      "bytes": 3394
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/PublicSourceProbe.kt",
+      "sha256": "cad48cdcd8af4af9f0bc91aca639cebb5eb74fab0ec5606489cf2385504715c6",
+      "bytes": 4913
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilAcceptedDeviceOriginalProjectionTest.kt",
+      "sha256": "02009cccaaa3c0e1d9e2208d1591887fa74cc2ef0c24b817f059f2a6d61c9c55",
+      "bytes": 2500
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilAcceptedDeviceOriginalStoreTest.kt",
+      "sha256": "012272d0152d3095992b8342d54aaeadb49f81e6db91c71a8d49a6d12be07cb8",
+      "bytes": 10407
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilActiveFinalizationTest.kt",
+      "sha256": "1331be477049d04e279a7ea2528413893e314d3a63954b52f2850704affc2af4",
+      "bytes": 16767
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilActiveHistoricalReviewTest.kt",
+      "sha256": "7aa4e515b5ea5b4d58e50839522edeafeacbaad02be7932ab94636ae17699f9a",
+      "bytes": 3748
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilAttachmentPickerOriginalsTest.kt",
+      "sha256": "60cec326015ff1a1ad2235c8c6ef537de9635d9e8e0a0d8ec9c3675ec1fb6184",
+      "bytes": 17580
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilAttachmentSelectionLifecycleTest.kt",
+      "sha256": "c96739ac45065b5751ec5477baba502d84f5dcde1b677fb40108bc154af8ff4b",
+      "bytes": 13502
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilAttachmentUiLifetimeTest.kt",
+      "sha256": "3db8eeb551d8211e56ade74e2ebc2c263725043eb42a1d4860ff1d1af472583f",
+      "bytes": 2561
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilColdSavedOriginalReadTest.kt",
+      "sha256": "5b04d675b0e3199e273d8626c08f1fea34278e218238722bde5a027b4f55847c",
+      "bytes": 973
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilColdSourceCurrentRequestTest.java",
+      "sha256": "8d5ddddc3506947d542b8be8a4d030693478728a2b89bc18372a8212d6875fd3",
+      "bytes": 4033
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilColdSourceRefreshPhaseTest.java",
+      "sha256": "0988339cb6f5192fafd25294a4cb5ff253de4075686cfbdc67a8d7803b96a4ea",
+      "bytes": 1328
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilCourierEnrollmentWireTest.kt",
+      "sha256": "641234b7ddb02adcb704db24ae21295814d5a6f1eea2d1037528d54fb9d9da20",
+      "bytes": 4029
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilCourierWorkerCustodyTest.kt",
+      "sha256": "183ed3d21699bccb5ed1c63e11e12ff8d227340be9bcc82f301db97bd3fed1c1",
+      "bytes": 4246
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilDeviceRevocationResultTest.kt",
+      "sha256": "e10a49c767cbfbe8fa4df5de13c524a007c8fc99007e44d0834351fab8265d5b",
+      "bytes": 7851
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilFirstDeviceOriginalRecordsTest.kt",
+      "sha256": "6d21082c2707a69f13b063aa450ebf3073bfc7417bead974c951c1db7cf4c350",
+      "bytes": 3015
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilFirstDeviceStorageWireTest.kt",
+      "sha256": "0aa964b2f92098adfb61bbda68430e9675a8557507acc201cfc3dcb747ee1d87",
+      "bytes": 4565
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilHistoricalEventReadTest.kt",
+      "sha256": "94b924bc9a8da1fba6ece20c7672facf2018226a8702d8e1247472e2b8737b46",
+      "bytes": 12184
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilHistoricalReadTest.kt",
+      "sha256": "fed8acdd8898b27c1d1eeb749d1a6cedd228c15d5c3899b17a310b886f8862c3",
+      "bytes": 4524
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilInitialControlOutputTest.kt",
+      "sha256": "f91cf32802d65cbef7d6ed91b40eba5283fc22f0896204b0fb766a52bb29a675",
+      "bytes": 3892
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilInitialPrekeyHttpContractTest.kt",
+      "sha256": "93d3014c9946d1d1d140f1954b0d1245ae2dfb9cb25cb73365dc4de21e147b1b",
+      "bytes": 14449
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilInitialPrekeyProfileTest.kt",
+      "sha256": "0cec6d454c47d6736c42adac06d1641f14cc456e9a9a581f49d9f3e9838b1e21",
+      "bytes": 6809
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilInitialSourceRequestTest.kt",
+      "sha256": "e359f01b81dff49d777b966a990b1b92482acc6f9e8e050ff2cfe71a89402317",
+      "bytes": 2774
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilLocalDeviceRoutingTest.kt",
+      "sha256": "30eadd9081a3eb36d7e242b9f08e5bc51c6864910393484589fd4f54949e32f1",
+      "bytes": 6076
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilLocalUnreadTest.kt",
+      "sha256": "67d4ef7e70a57e2c524f381c1d08854d97b2ffe9e6f2d674ad1fad9de55c05fd",
+      "bytes": 31294
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilLoginOriginalObservationTest.kt",
+      "sha256": "5c417fbf84319dcafa2201b623e6548f89569d8ee611908dbe9aa6378616d902",
+      "bytes": 2755
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilMatrixAttachmentHttpTransportTest.kt",
+      "sha256": "0656316949642efb381c0503c39c2165531d03bf493fd41dc5ee70d57387c965",
+      "bytes": 25574
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilMatrixCiphertextHttpTransportTest.kt",
+      "sha256": "2f650b6e3873283176d27f8e3da9218ced007d9e1a9402383ca978ec715e8788",
+      "bytes": 53542
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativeFirstDeviceSignatureBindingTest.kt",
+      "sha256": "c1f21b759b04ddfd9b2a27a77b96b17be9ddfe175b9e93a505efb0ec404f45cd",
+      "bytes": 12401
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativeMatrixSourceTest.kt",
+      "sha256": "664ac27544a0005843a2fca0c028711c8e9570a81aa16d322fbe5df19d4d8267",
+      "bytes": 44672
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativeMessageBusinessTest.kt",
+      "sha256": "78b6519491a6d000388daa3775bfca490c34820eca49152f538d6382906ab265",
+      "bytes": 158901
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativeMessageOutputBindingTest.kt",
+      "sha256": "bab47189ac0de9365a5345261b4bf83bd6e25bdd65006c8ba05cf52ffe858a57",
+      "bytes": 6111
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativePrekeyReadPacketTest.kt",
+      "sha256": "a1c7b45ce873bb468a05ac63c80d3ee991e078c4d7c43701d493e49297cf5549",
+      "bytes": 5069
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNativeProductPortsObservationTest.kt",
+      "sha256": "bf4859587963267c3fa7d9d821be191cbe71a9c1e44f9392184b8d4498166028",
+      "bytes": 5614
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNormalContactProjectionTest.kt",
+      "sha256": "45f10a84b7bbd5665f7400f65235670058333778d67cbcef4b1c4373ea3c4a15",
+      "bytes": 10307
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilNormalProtectedDraftTest.kt",
+      "sha256": "78cb82eb0f4d02604b93243c3ab3d67789dcdfc8d6f9860d0e3b7ba697d4b866",
+      "bytes": 4417
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilOriginalEnrollmentReadbackTest.kt",
+      "sha256": "aac491158741307d727d31496c7592a2ca2dad29ef9991ed239bd8e06e79b7e2",
+      "bytes": 3852
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilPersistedOriginalReviewTest.kt",
+      "sha256": "8aa2765da77f0fc13313346b29ddc345061d89db4017c6f88de0e01b28c867dc",
+      "bytes": 35780
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilPreparedLocalIntentResumeTest.kt",
+      "sha256": "09a3c20d29895b708b3b6f6165c4ffc634036de8faa56621abfd8196f1fee335",
+      "bytes": 11561
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilPreparedMessageAdvanceTest.kt",
+      "sha256": "3b8d833a321eab9a6acbe1db6ad6a6cee43d4b61f033580eb8ad4cd09262758c",
+      "bytes": 4247
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilProtectedConversationDraftTest.kt",
+      "sha256": "474c8b65677c6df70212c13254411c68827f7f1adeaf641710c002ade8df0391",
+      "bytes": 18786
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilQaApiOriginTest.kt",
+      "sha256": "161272d31cebcd52f466caba362995d3d34a1bbf25dd9688c3ac846070df921c",
+      "bytes": 10269
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilRuntimeCoreCleanupTest.kt",
+      "sha256": "3ba5ca69ba582ac85b68aa508cde6018710f44d4cc7867b357644a74821e382a",
+      "bytes": 4957
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilRuntimeCoreHttpTest.kt",
+      "sha256": "5a81fb436bba226e0992cdba827774b67359dd36a04656b83db8eb2e175047b5",
+      "bytes": 21754
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSocialLoginClientSourcePhaseTest.kt",
+      "sha256": "a2d2fc8e80e12d5eb1e013447fc520209c0a203b333cb15ec1988396b79634ab",
+      "bytes": 37341
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSocialMessagingCoordinatorTest.kt",
+      "sha256": "d93c59383580535e8d8a5640241f531f1649df7134cb6d812c283df6d582d856",
+      "bytes": 18394
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSocialQaLoopbackTlsTest.kt",
+      "sha256": "0a04ab5418a0a9c4908075d7dc66f3b1a544c4046b0a09cafcbe85f0ee5417ec",
+      "bytes": 3095
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSourceAttachmentContentTest.kt",
+      "sha256": "baf8e7acb3141e4993f07a55f3fd84f996aac5d47c3043569553d83ecfc3448f",
+      "bytes": 5614
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSourceAttachmentCryptoTest.kt",
+      "sha256": "ef59ce0cac2bd3b8507813c9d330235d9b6d3937c51df883191eee45da55acd2",
+      "bytes": 6863
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSourceAttachmentStoreTest.kt",
+      "sha256": "763825b327a0b85cdfc3f06236559bf2cbaafb57b3684fecfc976c87000c58c9",
+      "bytes": 19697
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSourceCleanupInventoryTest.kt",
+      "sha256": "4d52e8e512f6012a2ca9f56e0cc804bda2648a10a6fafe1df5f9db718fe3ef07",
+      "bytes": 6519
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilSourceCleanupPreexistingApiTest.kt",
+      "sha256": "e0dc91a3e4fc05b4be8400b14ff2d55249cd9d46e3f993660f4318654e7206ab",
+      "bytes": 1874
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/java/com/ynx/social/matrix/VeilWalletDeviceApprovalClientTest.kt",
+      "sha256": "cf3c29b1fadf54a0c4b95960b4ed8170ade4bd2b1c1f5381e40294f896f45ba9",
+      "bytes": 3240
+    },
+    {
+      "path": "modules/native-matrix/android/src/test/native/veil_public_source_fixture.c",
+      "sha256": "54b8e9ed9c82bba94b8760b620aac56beb86a08e50865f9b828e4f087547330b",
+      "bytes": 22802
+    },
+    {
+      "path": "modules/native-matrix/android/veil-host-controls.gradle",
+      "sha256": "a86f7f6188aa09e88df2ca8d76cc6e6929a0289a936ca22ca8786747d3abb76b",
+      "bytes": 4284
+    },
+    {
+      "path": "modules/native-matrix/android/veil-kernel.gradle",
+      "sha256": "eb1c87cdcd20a2d7b61941e16b72071d42655629fd3efe216cb8106fd618c280",
+      "bytes": 18451
+    },
+    {
+      "path": "modules/native-matrix/android/veil-native-jni-surface.gradle",
+      "sha256": "1222f208b4bf6af537f5e77c70c0bb61833a5d1d2689352db2e54cff282bad17",
+      "bytes": 17187
+    },
+    {
+      "path": "modules/native-matrix/android/veil-native-product-jni.pro",
+      "sha256": "dcd238ce83b9b643ff5a9c0b73b0faa5569966c154285df9ed6461a7d2816802",
+      "bytes": 1365
+    },
+    {
+      "path": "modules/native-matrix/expo-module.config.json",
+      "sha256": "6b8bb030a3cb831b0820eab65bf7288559dc0f8e1773711d552ab4efc016b7d0",
+      "bytes": 363
+    },
+    {
+      "path": "modules/native-matrix/ios/ImagePreviewBounds.swift",
+      "sha256": "ccbca115f1c7f9563a9d18dc5f78c9b4fc68f0dc347604a762f1655fc383daa7",
+      "bytes": 2080
+    },
+    {
+      "path": "modules/native-matrix/ios/MatrixReceivedMedia.swift",
+      "sha256": "32403d1236cc933a82433c143b4f43316c9e4bbafd72e27a3fc331e9520f4d33",
+      "bytes": 6117
+    },
+    {
+      "path": "modules/native-matrix/ios/MatrixRustSDK.podspec",
+      "sha256": "032a6350a272203e559abff57acfcaea2ddab41eaf33dfb1356bf0b6346ed6b1",
+      "bytes": 1489
+    },
+    {
+      "path": "modules/native-matrix/ios/MatrixVault.swift",
+      "sha256": "f77062851f61e481541ae620a5c18974523dc4735a16e5d6426c9fc138ae5349",
+      "bytes": 10237
+    },
+    {
+      "path": "modules/native-matrix/ios/SDK-INTEGRATION.md",
+      "sha256": "038f0fab37aa794cc7b91b61a4b1ad1abc9a92cd6c9a1c14e0030775bcb0294f",
+      "bytes": 2044
+    },
+    {
+      "path": "modules/native-matrix/ios/YNXSocialMatrix.podspec",
+      "sha256": "d11157d81a306afd278f2b09b519a6f2bd20cf24d75f6af8355e2ba7f5ce1515",
+      "bytes": 741
+    },
+    {
+      "path": "modules/native-matrix/ios/YNXSocialMatrixModule.swift",
+      "sha256": "446d07468004bff1a0474a52e31afb52ccd0a2097d13193c59bb665ba3fb4c4f",
+      "bytes": 26966
+    },
+    {
+      "path": "modules/native-matrix/package.json",
+      "sha256": "1f401d23c4dc6fd3f4177edbd64cb7df9b6db2f65225ee95646c133ff9756d8f",
+      "bytes": 175
+    },
+    {
+      "path": "package.json",
+      "sha256": "04efea60f710adbf60fc564bbe4f2d927de79860a663ce57d6bee5eba11ccdee",
+      "bytes": 2230
+    },
+    {
+      "path": "plugins/with-native-matrix.js",
+      "sha256": "f17cb8a18f04f22fc20087c1568f4316c429dd0ca23af328ba38b9b6f1aa5132",
+      "bytes": 632
+    },
+    {
+      "path": "scripts/accepted-device-cold/ColdOriginalProcessControl.kt",
+      "sha256": "ebf203b7964b0207ddb99d8ac7a76e720f584850a59b7136876252ea89057377",
+      "bytes": 2469
+    },
+    {
+      "path": "scripts/accepted-device-cold/run-controls.py",
+      "sha256": "97d1c326d40c513d99f4d51ed49d6c6b8d59e345b8fd39a0d763008a3377d092",
+      "bytes": 5566
+    },
+    {
+      "path": "scripts/attachment-name-control/Crypto.kt",
+      "sha256": "3255cb9914a5126549277b618ad2581f62ef314d7b04d375c7e53d6a385cb462",
+      "bytes": 381
+    },
+    {
+      "path": "scripts/attachment-name-control/NameControl.kt",
+      "sha256": "85de9f907cb07c048d05d06e4fdcd7dc09a967711917010fdfb6962484e4c0ad",
+      "bytes": 1601
+    },
+    {
+      "path": "scripts/attachment-name-control/content.kt",
+      "sha256": "151be7cb1fcdd4910a348b99b7373d77eb3a9f4e937b7c1b1cd863982054364c",
+      "bytes": 2091
+    },
+    {
+      "path": "scripts/attachment-name-control/json.kt",
+      "sha256": "dbab2c74cccc24dc2645343a943f2e8c7598028b542d654680ab033a2558210e",
+      "bytes": 117
+    },
+    {
+      "path": "scripts/attachment-name-control/run-controls.py",
+      "sha256": "45609c3bbc4b8b04462a9d45e08cd8451633b485a02f098f60efee20b5fcbdc5",
+      "bytes": 3819
+    },
+    {
+      "path": "scripts/attachment-ui-control/Control.kt",
+      "sha256": "fa9c7df213a6d92079f4e9010373061a3faafd0867118d473cb3a48cfdd29fda",
+      "bytes": 3906
+    },
+    {
+      "path": "scripts/attachment-ui-control/activity.kt",
+      "sha256": "82155286023272e2851038dfac0f3d692e17a8ba101fada29c06ae81fb3a6898",
+      "bytes": 467
+    },
+    {
+      "path": "scripts/attachment-ui-control/content.kt",
+      "sha256": "d03d86b532f933b97da7e65f924444e9b7b48b06286c793c4be4522eccbf05c0",
+      "bytes": 1751
+    },
+    {
+      "path": "scripts/attachment-ui-control/crypto.kt",
+      "sha256": "124468a5fe9da41f1a0a639d6b880dbc5e17bce03633c91111ebb411a0eb3689",
+      "bytes": 95
+    },
+    {
+      "path": "scripts/attachment-ui-control/database.kt",
+      "sha256": "3c66b911555a9b98c2f6880f28431219bfb51624b2165c56bf79d1ac96cce744",
+      "bytes": 482
+    },
+    {
+      "path": "scripts/attachment-ui-control/net.kt",
+      "sha256": "59d0d551d6cf62bda97895f19947ff9a5e9346ce27295112ad95ef1186f984e1",
+      "bytes": 362
+    },
+    {
+      "path": "scripts/attachment-ui-control/os.kt",
+      "sha256": "9f7280a228043214d7124f3b4d504e5237141cc27010a4bf4ebd16443ef4aa5f",
+      "bytes": 1210
+    },
+    {
+      "path": "scripts/attachment-ui-control/provider.kt",
+      "sha256": "3ab5d376be5d9b1f86c47d1fde21c839c2d7e28884cc5fa8d971d4b7edf5c234",
+      "bytes": 104
+    },
+    {
+      "path": "scripts/attachment-ui-control/run-controls.py",
+      "sha256": "049fc66aa91654a541c68d1b60e5152561aa3dbfee1e8eeee139ea4ef6e40a05",
+      "bytes": 3614
+    },
+    {
+      "path": "scripts/attachment-ui-control/storage.kt",
+      "sha256": "d18673d9884a990a60e2f4b331b03ae2470591baee18817c2b9e0fd103469e5b",
+      "bytes": 198
+    },
+    {
+      "path": "scripts/attachment-ui-control/system.kt",
+      "sha256": "eee6581b019f6b48fe1777d8035e9eb4cc437530d1d44e03d74c4c7179c51387",
+      "bytes": 118
+    },
+    {
+      "path": "scripts/attachment-zero-read-control/ZeroControl.kt",
+      "sha256": "2299824e33e508b51ec800c325a9b71f69c0a6c64f2f35b61d8aeb2ff806ecd3",
+      "bytes": 2232
+    },
+    {
+      "path": "scripts/attachment-zero-read-control/content.kt",
+      "sha256": "d4f467db16df45192ec5b298100754df8846c937aedd2659c5e9f0572020fe08",
+      "bytes": 1790
+    },
+    {
+      "path": "scripts/attachment-zero-read-control/run-controls.py",
+      "sha256": "01664840761c26e97566c1e0f8b6eb4a57c4fea0febc63df094f247aebee09d3",
+      "bytes": 3814
+    },
+    {
+      "path": "scripts/check-social-projects.cjs",
+      "sha256": "803f2e3186ddaa4d3253e2d3b6b26eb5363e2576fdc94a690333cafdffa45cf5",
+      "bytes": 6823
+    },
+    {
+      "path": "scripts/reply-draft-read-control/run-controls.py",
+      "sha256": "03fe94d78757428e55179aec3f2d4fb0979ee51ba90ff0112f6d77fc5d64811b",
+      "bytes": 5013
+    },
+    {
+      "path": "src/BrandRoot.tsx",
+      "sha256": "9e75174810ba6edb5ee9062661a49feb03b8047eff5c97b9dc732f994ac7668c",
+      "bytes": 1408
+    },
+    {
+      "path": "src/ChatAppearanceSettings.tsx",
+      "sha256": "e65a4aef71d5ed3c9d4ddd16501a2ee04bfdd459f37d3abaa1d1ecae6d59ab7e",
+      "bytes": 15560
+    },
+    {
+      "path": "src/GuestWorkspace.tsx",
+      "sha256": "b966b97f21efd543c2506c5f7841a854b7a744b07806ea45d1ce482930552f1b",
+      "bytes": 8498
+    },
+    {
+      "path": "src/NativeMatrixMediaViewer.tsx",
+      "sha256": "3d96b4efd7904aed728eb4851d392737734e4b813d82a6e1b9cb982aac454896",
+      "bytes": 6718
+    },
+    {
+      "path": "src/NativeMatrixReceivedAttachment.tsx",
+      "sha256": "1f3658dcc21b182a8154c43a343acfe292c7d5cd13b323296f6d17842ecbb178",
+      "bytes": 4882
+    },
+    {
+      "path": "src/NativeMatrixWorkspace.tsx",
+      "sha256": "a7ad12e1408d1c2760427c2df5f7b8080780ca05308bd487d44c9fb941ee9403",
+      "bytes": 14175
+    },
+    {
+      "path": "src/NativeSessionPanel.tsx",
+      "sha256": "7bb1b39b7916334ab1e150079f2a7d8461bcd6f134ade0923d6ec793934ffa00",
+      "bytes": 4177
+    },
+    {
+      "path": "src/SocialAppearance.tsx",
+      "sha256": "dc3de8169c967a88c5ed62b85745745a07af7b926de2a1ecece6bfdce0222e8a",
+      "bytes": 3052
+    },
+    {
+      "path": "src/VeilSocialApp.tsx",
+      "sha256": "9ff373f59d43e97961d1cd557a664da6b5c848ceceb7b490aebff51b254a3781",
+      "bytes": 238980
+    },
+    {
+      "path": "src/accountDeletionAuthorization.test.ts",
+      "sha256": "53b6cf7199d9b296e704fb1771a281656cb6fc87da659f01ec5e8591633b7ed8",
+      "bytes": 2131
+    },
+    {
+      "path": "src/accountIntentIndex.test.ts",
+      "sha256": "c90f86b63511090d8120ba0d533a4fe42dfd871657f7542cc8fa73cbed71040c",
+      "bytes": 2672
+    },
+    {
+      "path": "src/accountIntentIndex.ts",
+      "sha256": "eda1c7a88995812f36ea2fa209bdfbf783353064a72258558d5390d8c6426768",
+      "bytes": 7656
+    },
+    {
+      "path": "src/accountOutboxCleanup.test.ts",
+      "sha256": "880bf2929f155f231cbc81c6325922046955f3ec5b3821949057b0b014207423",
+      "bytes": 1290
+    },
+    {
+      "path": "src/aiPolicy.test.ts",
+      "sha256": "ee3cd36f9ce4f641b4797a41507c14b3d03548117b9377fa3f89917c0da23d8d",
+      "bytes": 552
+    },
+    {
+      "path": "src/aiPolicy.ts",
+      "sha256": "855b6e5ac57d2a5562f8b32eda6f74070ccdef84e400bdcaac7047ab2033d814",
+      "bytes": 854
+    },
+    {
+      "path": "src/api.test.ts",
+      "sha256": "d1b9efe4a5b1d6e9763604fbeebffb52f690bd5ed33cce211b2d9e3bd1f645c9",
+      "bytes": 4846
+    },
+    {
+      "path": "src/api.ts",
+      "sha256": "a55516f5e13b989c00bc2b39afd3d228750c0ef6334eb1dac9c994694ad5bff9",
+      "bytes": 19799
+    },
+    {
+      "path": "src/audienceClient.test.ts",
+      "sha256": "ffe0bea1dac9f36345dc3a70ec3bf2dfcb6f571e8204bfddd72ed96cac36e486",
+      "bytes": 3220
+    },
+    {
+      "path": "src/branding.test.ts",
+      "sha256": "8e6986c55a6eb026f64528f9642650f273b4e18165c2b6bc8c3dd9a4626cf494",
+      "bytes": 4436
+    },
+    {
+      "path": "src/chatAppearance.test.ts",
+      "sha256": "df80df3cd7aacd82d7e6dfc3804af4573abff3637cf065cdf70baeded7ea40f2",
+      "bytes": 5603
+    },
+    {
+      "path": "src/chatAppearance.ts",
+      "sha256": "97b2c69c3c78c15f53b95477f42ddb8a3fadf1c69f42a7c6721adfed89e41078",
+      "bytes": 6690
+    },
+    {
+      "path": "src/chatAppearanceBindings.test.ts",
+      "sha256": "b2a4cf1c4766e3b5bdde3e164328aeafdc1be931629e3e9dd834e82205eabac0",
+      "bytes": 3771
+    },
+    {
+      "path": "src/chatAppearanceBindings.ts",
+      "sha256": "39189ba3eec5ea0ecb315591b2634c925764813aca158c45b190f914a23f7686",
+      "bytes": 1348
+    },
+    {
+      "path": "src/chatAppearanceJournal.test.ts",
+      "sha256": "b86201c77e4a5109bebccfc2d9082d770fdb5d3c93d88acfb5c34c50db4d91be",
+      "bytes": 7899
+    },
+    {
+      "path": "src/chatAppearanceJournal.ts",
+      "sha256": "6fdadca8f21d65dd7f987354a0f666a4c8adafd440a16310b4142986de49a4bb",
+      "bytes": 3768
+    },
+    {
+      "path": "src/chatCrypto.test.ts",
+      "sha256": "bb7483d8a38da3a749f0a90857f4e8d8fa3bb8be14229c967e15dba896f9d286",
+      "bytes": 4692
+    },
+    {
+      "path": "src/chatCrypto.ts",
+      "sha256": "3056c99ab49c3c45351095e395baec2dadf3f5399f5be56868e9b65a272c791d",
+      "bytes": 11547
+    },
+    {
+      "path": "src/cloudAttachments.test.ts",
+      "sha256": "94961f813760dccca850a9367c842a4d60f3dd5dac9edc975b6a0b216337e73e",
+      "bytes": 4235
+    },
+    {
+      "path": "src/cloudAttachments.ts",
+      "sha256": "0f45a16003a31235562eccbf1f3c7bf4dfed15946571bfaefacf7bbfd44c6d08",
+      "bytes": 5866
+    },
+    {
+      "path": "src/cloudUploadCapture.test.ts",
+      "sha256": "f26249b8beea50d7b03c25d6e64bcb21c50dfafb3f9fbb6c0635ce7e4e3d84a5",
+      "bytes": 3943
+    },
+    {
+      "path": "src/confirmedAccountDeletion.test.ts",
+      "sha256": "dc40aaa34b11b1db5def1313fee51f669b9dec676f87502e8a3b6238a9155995",
+      "bytes": 5534
+    },
+    {
+      "path": "src/contactActionGuard.test.ts",
+      "sha256": "29d3ff6e62cf566c107b1d890a97ba5305e8ba12abeff858eb80ac9ffea23213",
+      "bytes": 1680
+    },
+    {
+      "path": "src/contactActionGuard.ts",
+      "sha256": "bb7533470cfe2c59ad9f95555ac5bc47e4c1f289eb1ac408d1208ef274bdfa7f",
+      "bytes": 905
+    },
+    {
+      "path": "src/contactCamera.test.ts",
+      "sha256": "501a91007e5635b79f973aeaa32a6818ed9e3975aeee0894e03b92d5939c1e97",
+      "bytes": 3848
+    },
+    {
+      "path": "src/contactOperation.test.ts",
+      "sha256": "49393a50ecd2f6ab5bfad2203ba0975958ca160342e245cdfda9a2b478d2331f",
+      "bytes": 2163
+    },
+    {
+      "path": "src/contactOperation.ts",
+      "sha256": "787450d8bc43c9bb22352bffe109b47243ce41caf667bc88315e2e5b99d923e8",
+      "bytes": 1248
+    },
+    {
+      "path": "src/contactPreview.test.ts",
+      "sha256": "d020a6d69ad2ee80689174536eb980902f5d0be0db42cf476d5bcaf6e7f7eaf3",
+      "bytes": 4114
+    },
+    {
+      "path": "src/contactProofCancellation.test.ts",
+      "sha256": "ba854785abadd6ddc1c54399c09fefff0f42e565b2ea0b68489a60098c5a0df5",
+      "bytes": 4215
+    },
+    {
+      "path": "src/contactRequestCancellation.test.ts",
+      "sha256": "021cefe8c43c37779526a72f7150663a5c380029a02bdc89fb5bb3520835e582",
+      "bytes": 2439
+    },
+    {
+      "path": "src/contactRequestFlow.test.ts",
+      "sha256": "bb614a3f264c64e822e9d7da3c873a89bfa1f67b5a633b63c36e6347c9678c92",
+      "bytes": 6268
+    },
+    {
+      "path": "src/contactRequestFlow.ts",
+      "sha256": "b5c2e68879b56a0aa2879d17e30b26a702931a240a7f479f52b611d513cceaf8",
+      "bytes": 6085
+    },
+    {
+      "path": "src/contactRetry.test.ts",
+      "sha256": "28bf4904b6c54a35b5f45f07915c45b3edd38bcd251917ed00cb6b6b073bbe76",
+      "bytes": 2298
+    },
+    {
+      "path": "src/currentMomentReport.test.ts",
+      "sha256": "80ba1a21fb55062aeba83334d97b2f57766c5caebf86b53adba90017aa7e6a3f",
+      "bytes": 1811
+    },
+    {
+      "path": "src/currentMomentReport.ts",
+      "sha256": "7696743a38e473d3ea83d0de9636c66cc33e1c5eba7d85d6b4ac9bec59f4a7f1",
+      "bytes": 733
+    },
+    {
+      "path": "src/durableNativeMomentActions.test.ts",
+      "sha256": "325a2986588e23ee683877cbfdba21a0f3ebdcb946f8a0dc5381cb8ce0da9786",
+      "bytes": 3196
+    },
+    {
+      "path": "src/durableNativeMomentActions.ts",
+      "sha256": "a2bb56ede93090879ba0ed28d3238c610b71d3047ed1241eebe1e05d9bf53dba",
+      "bytes": 4494
+    },
+    {
+      "path": "src/durableOutbox.test.ts",
+      "sha256": "673fa1849f5a3359d2cc89ae2495562d8c3c7c9ca97c747c4add79f646df3cc8",
+      "bytes": 2198
+    },
+    {
+      "path": "src/durableOutbox.ts",
+      "sha256": "70a85f97fc834472b5e830bcf0e522b14214731927986a774da274b0aad5cd2c",
+      "bytes": 4126
+    },
+    {
+      "path": "src/guestRecoveryNotice.test.ts",
+      "sha256": "e2e2eac23c1bd7f11bb117a031bcb56a0c2406a2973f76a812353ab48cf94125",
+      "bytes": 912
+    },
+    {
+      "path": "src/guestRecoveryNotice.ts",
+      "sha256": "bf50939bc5de95111611df9793edc33a222c1d71572190c4d7cddce8a986695b",
+      "bytes": 369
+    },
+    {
+      "path": "src/i18n.test.ts",
+      "sha256": "aabe3da0ab951b107f492a5b27d9252deceed0546a9c0542b2e63c5af1680315",
+      "bytes": 2111
+    },
+    {
+      "path": "src/i18n.tsx",
+      "sha256": "b412a7c7b5cac81cdd50cbc2894b03d3931e4cc356dc83b7ebc36b3932b9f172",
+      "bytes": 33882
+    },
+    {
+      "path": "src/i18nProvider.lifecycle.test.cjs",
+      "sha256": "82585d728c5cf7302546c3cba4dad1f718e3d622ff5de6272c4851e10bea353b",
+      "bytes": 3967
+    },
+    {
+      "path": "src/i18nProvider.tsx",
+      "sha256": "b2fb95eb72ca48233a908451adbe45de83b0b3647dc40ae00708302a58178610",
+      "bytes": 2553
+    },
+    {
+      "path": "src/independent-late-save-qa.mjs",
+      "sha256": "cba3f7839815262bfe9f38f4edd18a563b3b3d4b1c331a8706d53041781e5f2e",
+      "bytes": 4828
+    },
+    {
+      "path": "src/independent-ui-review-epoch.mjs",
+      "sha256": "442bfa3e23aaa3003c1d80e3be783491699c2a10d29bb41efde5a63b7a564844",
+      "bytes": 5770
+    },
+    {
+      "path": "src/independentDeleteReceiptSchemaReview.test.ts",
+      "sha256": "0c64d876da8ed6bc2d5c21ad24d5bd64410c6cd70f45db8fda6609c86336e179",
+      "bytes": 1470
+    },
+    {
+      "path": "src/independentRestrictedAttachments.test.ts",
+      "sha256": "ee1e7625a2e7cdebc94509f69c8006a38b961c4bab74dade0df996001dab75d2",
+      "bytes": 4492
+    },
+    {
+      "path": "src/invitationIntent.test.ts",
+      "sha256": "79abaf8cb62e2b88ebd11fa856432efd6faf599762208fa333880b6bcca39189",
+      "bytes": 1975
+    },
+    {
+      "path": "src/invitationIntent.ts",
+      "sha256": "8deda31b512da8b17e098cd3b7c170b20f29e7eee9fbf71718de77d55a6b0443",
+      "bytes": 5808
+    },
+    {
+      "path": "src/localClassifierSubscriptionCleanup.test.ts",
+      "sha256": "34bd46c513e6fed9fc232e1d7804195be419496ddf04d1518737e41b1273563b",
+      "bytes": 1254
+    },
+    {
+      "path": "src/localClassifierWorker.test.ts",
+      "sha256": "a701bd03b3369ddb2621d5dbb7e5670af8e167de8ac305b90377584bd9b5adbc",
+      "bytes": 10578
+    },
+    {
+      "path": "src/localClassifierWorker.ts",
+      "sha256": "2f28c4a725977e4e942668f4466824a143c2af9fdfc7fd6574762f49e70b18db",
+      "bytes": 7513
+    },
+    {
+      "path": "src/localContentDisplay.test.ts",
+      "sha256": "261927c21d0b15dca46dd033c1acb638f0675651d00fd4ee8e3254d9234bbc59",
+      "bytes": 7137
+    },
+    {
+      "path": "src/localContentDisplay.ts",
+      "sha256": "28a49f677f8e5693ab2ecde4efc13f6cb7f50d846c7cc4408b59c5a07a442f3d",
+      "bytes": 9058
+    },
+    {
+      "path": "src/localContentDisplayResult.test.ts",
+      "sha256": "cb827360286f5e578b5ef93ea158b2011e17b9153f9fbf902c2d2a68598b4ec2",
+      "bytes": 2518
+    },
+    {
+      "path": "src/localDeletionRecovery.test.ts",
+      "sha256": "aa73a53a277e25e12d3364a16500093da5a82e24581132d9686586d9c60a9908",
+      "bytes": 3987
+    },
+    {
+      "path": "src/localModelArtifact.test.ts",
+      "sha256": "39c992fb9147d6fb943d54abac4a516db0bdbd06e3688e6613dc0f1be5735764",
+      "bytes": 4734
+    },
+    {
+      "path": "src/localModelArtifact.ts",
+      "sha256": "feadefab04b2dea6938ced89f4d591e2752d46b7612e6b12aec60282001be33d",
+      "bytes": 6681
+    },
+    {
+      "path": "src/localModelBundle.test.ts",
+      "sha256": "997aaec19bf57a62d062534eb0fa46ec5f551fcc9b458e67e97f8d2f10ca4a3a",
+      "bytes": 8161
+    },
+    {
+      "path": "src/localModelBundle.ts",
+      "sha256": "92685360b72d63b807f343553a0df74fe2424d3cd65c4d2f473dcf2eae0bd6e8",
+      "bytes": 9742
+    },
+    {
+      "path": "src/localRecoveryPanelLifecycle.test.cjs",
+      "sha256": "06b42f54d86f6cdb78387ed994d899223be8ea95282ca665ed11fdaaf602c533",
+      "bytes": 5448
+    },
+    {
+      "path": "src/mainAppEntry.test.ts",
+      "sha256": "9a6d1faa3df6daaddff2da26a11daa3a5cac99f2cb02f6dfbb76d6b2eb4317a3",
+      "bytes": 3506
+    },
+    {
+      "path": "src/messageOutbox.test.ts",
+      "sha256": "b58347be03b2bb9f350a3d1d33d3be156ae0abfb8199f329dab64ad2d1480e9a",
+      "bytes": 1978
+    },
+    {
+      "path": "src/messageOutbox.ts",
+      "sha256": "32da38e151e2be7b05b4a9130bc972d98e04026c0d4fed6aba4d388eca75108c",
+      "bytes": 4015
+    },
+    {
+      "path": "src/messageRecipientPreflight.test.ts",
+      "sha256": "4f1373667474c17de59bfb7ae7e06195f0ae6607aa563368d1ce364e153ccd10",
+      "bytes": 2645
+    },
+    {
+      "path": "src/messageSync.test.ts",
+      "sha256": "98cb5ea93cdcdd87411c5289b71f739ef41f1dec48459f76558f5f8e784ed2eb",
+      "bytes": 1286
+    },
+    {
+      "path": "src/nativeChatDeviceStore.test.ts",
+      "sha256": "74aed3c97e35b36f8a5c2137f1fb98f808300f144e9c0e80f2b39ff3866d3175",
+      "bytes": 6894
+    },
+    {
+      "path": "src/nativeChatDeviceStore.ts",
+      "sha256": "db359d5a869ede247d914447d341da24479dd226e45050bc713c0a5ce9887fc6",
+      "bytes": 4062
+    },
+    {
+      "path": "src/nativeContactIntent.test.ts",
+      "sha256": "95ab5941cded2bf05967f2f1da8d490057f12660cbbf3d6855b00456bc7af873",
+      "bytes": 3858
+    },
+    {
+      "path": "src/nativeContactIntent.ts",
+      "sha256": "0ccb0c986aa7e11d0aab3ebfd747c9e95c341792115e65bf3bd8032addb7c1b6",
+      "bytes": 4210
+    },
+    {
+      "path": "src/nativeContactIntentCapture.test.ts",
+      "sha256": "d88b89790c046b861011f66cc37c231b120b5add6b87ca752e84bf9989b88ff6",
+      "bytes": 2805
+    },
+    {
+      "path": "src/nativeDiscoveryIntent.test.ts",
+      "sha256": "f4d2d9a5193970a39e133f6f056bea59d91f6dd0fab448bd370653145c53026f",
+      "bytes": 3534
+    },
+    {
+      "path": "src/nativeDiscoveryIntent.ts",
+      "sha256": "9be62a1ef16d3a29f41918089912bb87f7e162db63cb05ec787576f7072c162d",
+      "bytes": 3026
+    },
+    {
+      "path": "src/nativeMatrix.test.ts",
+      "sha256": "7e11ca23a7162dc8a2bfe2d74e1d61b80762aa71b808783b41deeb552262fc4e",
+      "bytes": 19637
+    },
+    {
+      "path": "src/nativeMatrix.ts",
+      "sha256": "aac4b329032d20cada3e7f7cc2d95f40a4e9a6e79df3b30202b5eea2cce50ef0",
+      "bytes": 21362
+    },
+    {
+      "path": "src/nativeMatrixInstalled.ts",
+      "sha256": "907c8952c0ef63fc4b105b48e5ae0e5455808f33c2fa995bed8f7843c37c4a02",
+      "bytes": 388
+    },
+    {
+      "path": "src/nativeMatrixMedia.test.ts",
+      "sha256": "493b89cb2423fd4d79d4e458f97b0d3888c901ae1673328e37f3ba857f3663b7",
+      "bytes": 3930
+    },
+    {
+      "path": "src/nativeMatrixMedia.ts",
+      "sha256": "34d6e607a331b7d20abb430d19a19bc7badf578a1e6478675bd23df923cc31d5",
+      "bytes": 3725
+    },
+    {
+      "path": "src/nativeMatrixMediaCleanup.test.ts",
+      "sha256": "41519df37910af6a592095cfd7ecd223bb4dc116a9285454b7c3057b25d6a006",
+      "bytes": 2552
+    },
+    {
+      "path": "src/nativeMatrixMediaLifecycle.test.ts",
+      "sha256": "1b82c41de548b2d4f3ec42604fad5ec84a1edaeeab7817c37cc80ae327711681",
+      "bytes": 3650
+    },
+    {
+      "path": "src/nativeMatrixPickerCaller.test.cjs",
+      "sha256": "de7da18bbe89ff205e418c71cf87ee971d627ce1c6232e55870c1873d12ab221",
+      "bytes": 5143
+    },
+    {
+      "path": "src/nativeMatrixReceivedMedia.test.ts",
+      "sha256": "bce32cf293e3f97af375a09f07c3276918bf2bbe5374c83b046922f715789c63",
+      "bytes": 6101
+    },
+    {
+      "path": "src/nativeMatrixRecovery.test.ts",
+      "sha256": "16573615fdb795a2ce1667c1d4e4f09f8ca1c4d148b70ac40b0738f0b0e3fd72",
+      "bytes": 4250
+    },
+    {
+      "path": "src/nativeMatrixRecovery.ts",
+      "sha256": "04270859389abfab5337375afd4031f46c417d374250a43821a688df76457d29",
+      "bytes": 2073
+    },
+    {
+      "path": "src/nativeMediaDecodeFailure.test.ts",
+      "sha256": "aa3b7d053390f5e13efd854c777fb97e1f4e382f09c13682cc32f3d2accc7e9d",
+      "bytes": 2816
+    },
+    {
+      "path": "src/nativeMediaPresentation.test.ts",
+      "sha256": "a30e595cc1dd6ea4975d147e874f0a3b3c2cfc7e6081100f6665ad5281505a98",
+      "bytes": 2629
+    },
+    {
+      "path": "src/nativeMediaPresentation.ts",
+      "sha256": "a5bb30c48dbad02f8079886d94f88bb5d3ebcc22b5eba570f1c60d77058169a1",
+      "bytes": 1661
+    },
+    {
+      "path": "src/nativeMomentActions.test.ts",
+      "sha256": "c45ab708569a9289793ab4c7323949caa9c82d693c7e5ca1c764fe1e46b536f8",
+      "bytes": 3388
+    },
+    {
+      "path": "src/nativeMomentActions.ts",
+      "sha256": "0b8ce54536687380436a66605d0708bad8c15e07a9d535808fffa52570a1291f",
+      "bytes": 2815
+    },
+    {
+      "path": "src/nativeMomentIntent.test.ts",
+      "sha256": "ba4507dbd937e8a9768b4cc9ce8debeac484ad8d6dcd8a44f65e9b3a1da92301",
+      "bytes": 9959
+    },
+    {
+      "path": "src/nativeMomentIntent.ts",
+      "sha256": "b05e56620b00fdc52260536c9eca0874ddae27e420e3dea5a7a3b1765b867934",
+      "bytes": 7555
+    },
+    {
+      "path": "src/nativeMomentIntentCapture.test.ts",
+      "sha256": "1a94ea08c267582605dd52a3d257000c64c3f50a8181d3f0565c1c720f506b03",
+      "bytes": 4671
+    },
+    {
+      "path": "src/nativeMomentReportIntents.test.ts",
+      "sha256": "1f6917a3edee7121d167659893a2195f3d1bb0e09816f3d0d5aed015c8b884cc",
+      "bytes": 3258
+    },
+    {
+      "path": "src/nativeMomentReportIntents.ts",
+      "sha256": "9461c3c7fda7289df263e2e0f2bfd45b96aa57ffbe3c79195637004a9ddd68e1",
+      "bytes": 5896
+    },
+    {
+      "path": "src/nativeMomentReportReview.test.ts",
+      "sha256": "e726cb0c21cc04f25f721b404fa1fe0b4e539a157bde8fc29b0623c7303f7b41",
+      "bytes": 2437
+    },
+    {
+      "path": "src/nativeSessionController.test.ts",
+      "sha256": "f7d5155292216db27e7003eb24726d2d69776ca4aa2f57ed4968c4c1103c13aa",
+      "bytes": 4209
+    },
+    {
+      "path": "src/nativeSessionController.ts",
+      "sha256": "0ce8e162c076ac7c5812249107ae3bb4d9955f72054bc87e6b05724a005e955e",
+      "bytes": 5594
+    },
+    {
+      "path": "src/nativeSessionRuntime.ts",
+      "sha256": "7aa8c114201f92d5292c1ccd2368978eacade1f5ffffda1f0259619f31d202cc",
+      "bytes": 5230
+    },
+    {
+      "path": "src/ownDirectoryPanelLifecycle.test.cjs",
+      "sha256": "60846392fc56903d541c1fb81d16ae36b2e0154466c28738f5a3ae2a6635bc2c",
+      "bytes": 15257
+    },
+    {
+      "path": "src/privacySettings.test.ts",
+      "sha256": "03877c535f187b005c89d326fa4765f3b89d8c47b143111e1a97cec584ec9efb",
+      "bytes": 966
+    },
+    {
+      "path": "src/privacySettings.ts",
+      "sha256": "042c613c94799703a06aa76331e5a69afbc1f44338cee82a3ff631f6a4c9a800",
+      "bytes": 1165
+    },
+    {
+      "path": "src/receivedAttachmentCleanup.test.ts",
+      "sha256": "fdf5de54c451b3d58f1a92a2db0c70756921c510dd2e8ab988babc3898ed61ed",
+      "bytes": 4819
+    },
+    {
+      "path": "src/receivedAttachmentCleanup.ts",
+      "sha256": "670e7b3b5d96114169f8ce641cd7f5f62a768ba2aa25c2d7383e4b92e1317120",
+      "bytes": 2488
+    },
+    {
+      "path": "src/receivedAttachmentState.test.ts",
+      "sha256": "b39814365b41a5e5e59d0229973c013435bb21de7baa46b5d6e9cfc408a87a47",
+      "bytes": 1840
+    },
+    {
+      "path": "src/receivedAttachmentState.ts",
+      "sha256": "1dd0c8e6536e57fb1dc9bc27f94dc33c2b6f9fc55713f3622f8e8270d7e5e850",
+      "bytes": 1104
+    },
+    {
+      "path": "src/restrictedAttachments.test.ts",
+      "sha256": "bfa27ac61070f208a187cd6f6edf2e72a34bf55d62819bbcbca04405c13f49e8",
+      "bytes": 4105
+    },
+    {
+      "path": "src/restrictedMoments.test.ts",
+      "sha256": "e5cf4c2975d03cb9e77adc20b8fbb90863d86f849eb886dc40b15344042e06eb",
+      "bytes": 9139
+    },
+    {
+      "path": "src/restrictedMomentsIntegration.test.ts",
+      "sha256": "826d65181a762b075d5379b2637fda9f5ae0e827ef905dbcf909c1a268a96481",
+      "bytes": 11926
+    },
+    {
+      "path": "src/scopedSessionBridge.test.ts",
+      "sha256": "3a837a1cccfe0d46b4dcf2e32db1cd193e1ac4efe76e5cfda567c15051177017",
+      "bytes": 4626
+    },
+    {
+      "path": "src/scopedSessionBridge.ts",
+      "sha256": "144ab82688fb65ea49ebfebdcda438def746472e4626aec556235d5bd46f30a1",
+      "bytes": 3512
+    },
+    {
+      "path": "src/socialPresentation.test.ts",
+      "sha256": "631f79e1da189dd8fe3d1771664ab87cd55f22e2e295d9fccb8bf7f810e5d9cd",
+      "bytes": 1219
+    },
+    {
+      "path": "src/socialPresentation.ts",
+      "sha256": "d12f4086e2e43df117b0c265013b36165d29adb788ea6cc0a1cbaee9b7642529",
+      "bytes": 687
+    },
+    {
+      "path": "src/veil-product/AccountLoginPanel.test.ts",
+      "sha256": "6768d611c1e894880443bf7d64231d5bb0f2f20a2cf2ca746cbfec51bfe451ae",
+      "bytes": 10331
+    },
+    {
+      "path": "src/veil-product/AccountLoginPanel.tsx",
+      "sha256": "541fe0df1efadc93a7a47d3d2bcb20201285174c841e50eca3c07e8c2839eaaf",
+      "bytes": 11690
+    },
+    {
+      "path": "src/veil-product/DeviceNetworkPanel.tsx",
+      "sha256": "25346a82aa3fb372328eb1101b8316710afcd7d6252c32fe08b96d525d8e62ed",
+      "bytes": 2870
+    },
+    {
+      "path": "src/veil-product/FirstDeviceChallengePanel.tsx",
+      "sha256": "b62ace80b15542bbaeba764bc7c1cb5cc0a99cf0a4422de1e19e8505d3e41576",
+      "bytes": 4189
+    },
+    {
+      "path": "src/veil-product/FirstDeviceEnrollmentPanel.tsx",
+      "sha256": "de61000a75414959725b815c34b17845209bfaa3421c2eb1444526d8ed47efba",
+      "bytes": 3715
+    },
+    {
+      "path": "src/veil-product/LocalRecoveryPanel.tsx",
+      "sha256": "88b6400fb78e713a433cb533b2a91b0db5b52ee3cb4fc6d354ff971fbeee7da7",
+      "bytes": 6267
+    },
+    {
+      "path": "src/veil-product/OwnDirectoryPanel.tsx",
+      "sha256": "432eb686f5e143a8a60fd6d2d80949124ef044e507e431c6069f4a8839d60bcd",
+      "bytes": 6496
+    },
+    {
+      "path": "src/veil-product/OwnerLifecyclePanel.tsx",
+      "sha256": "15d8e5543cc0c22487fc9258a61b6a9f85f138d4c808d1324758a684ccc6ee55",
+      "bytes": 6957
+    },
+    {
+      "path": "src/veil-product/accountAccessPresentation.test.ts",
+      "sha256": "a8539c5cfab151bbcd697645f62875c3ab06b7e978228fc008b9c7653f03db9f",
+      "bytes": 7542
+    },
+    {
+      "path": "src/veil-product/accountBinding.test.ts",
+      "sha256": "2a9a04145245857921e5d550c8767145ce0588cc361a63f55ea40d6eff39ddd6",
+      "bytes": 2789
+    },
+    {
+      "path": "src/veil-product/accountBinding.ts",
+      "sha256": "2fcd1fab954821d9de15882f2f7c3116bed641e40c8a175a27d347355e21ef7a",
+      "bytes": 4004
+    },
+    {
+      "path": "src/veil-product/accountEntry.test.ts",
+      "sha256": "4bb661b37f97fde7c84435ccf40fff5a05b100eaa92711c23b91041cf67bcbcd",
+      "bytes": 2356
+    },
+    {
+      "path": "src/veil-product/accountEntry.ts",
+      "sha256": "d5f9fb91f84a7e0f56517c1d1be0098931a631007194032a9459eb56754a1395",
+      "bytes": 1755
+    },
+    {
+      "path": "src/veil-product/accountLogin.test.ts",
+      "sha256": "337004fad2baa04e58a1f0b1571abb707bf94825b4c96510912943305700e2d4",
+      "bytes": 10774
+    },
+    {
+      "path": "src/veil-product/accountLogin.ts",
+      "sha256": "6fed8f8eb8c86c4341f76319f94fbee65ad7ce97a09f775eb6f1da786b4f2a66",
+      "bytes": 13709
+    },
+    {
+      "path": "src/veil-product/accountLoginModule.ts",
+      "sha256": "b686d2e049778fb4998cd67bdfab75bd48bc2ce6bbd7ae49242acb75e1184ed7",
+      "bytes": 1245
+    },
+    {
+      "path": "src/veil-product/accountLoginOriginal.test.ts",
+      "sha256": "8406d06607e1d73f094a019569a1c5b32d1fe7460d068831e99a765b1dd17196",
+      "bytes": 9277
+    },
+    {
+      "path": "src/veil-product/appearancePreferences.test.ts",
+      "sha256": "298332307e34e29a8b658a3ff6b9dd0f0395accdd2bdabce622edb4441a39f8f",
+      "bytes": 5801
+    },
+    {
+      "path": "src/veil-product/appearancePreferences.ts",
+      "sha256": "56a39c65bb1ca5d1b903591c591fe2910b635ec6b65780f9c35e2c970dbbf73b",
+      "bytes": 3288
+    },
+    {
+      "path": "src/veil-product/appearanceUnknownRoot.test.ts",
+      "sha256": "331a31b30bc67d3fc4bbdace20d9e3429b686e41fee9845caa7425e5e2a82a8e",
+      "bytes": 15784
+    },
+    {
+      "path": "src/veil-product/attachmentCleanup.test.ts",
+      "sha256": "074481cc07e08ca87575303e236975ea9acbb4cbd7d61eac1d3994959bb30862",
+      "bytes": 909
+    },
+    {
+      "path": "src/veil-product/attachmentPreviewControls.test.ts",
+      "sha256": "09a6686a01c8692052c72c29a032df9eb8047e957504d4c34e108d36c777d182",
+      "bytes": 30104
+    },
+    {
+      "path": "src/veil-product/bindingContentTypeDelta.test.ts",
+      "sha256": "94e5598e05d62f1f6eb9707d451beefb80b26c2482b5b209567e5c40b17e1db7",
+      "bytes": 3188
+    },
+    {
+      "path": "src/veil-product/bindingFetchProvider.ts",
+      "sha256": "569bb6d903b157df773a46fce11efd7ff8e3a18e9aeecafceffa06f5a0634902",
+      "bytes": 1033
+    },
+    {
+      "path": "src/veil-product/bindingFinallyInterleave.test.ts",
+      "sha256": "1d2507f02cfb6ed904d1a2a7e972ce4caaf83f1ec45ad97d2431e2ec7dc98499",
+      "bytes": 3466
+    },
+    {
+      "path": "src/veil-product/bindingLateCompletion.test.ts",
+      "sha256": "9211cf96a8ef82a22ad44c3823055a63c009a9ddbd4cb1881e0b91861599a8b2",
+      "bytes": 3246
+    },
+    {
+      "path": "src/veil-product/bindingNativeAdapter.test.ts",
+      "sha256": "0eca17a48f0724bd08c1b71d59547cb698a2edeff2b8ae72d49a3a1bdc06e631",
+      "bytes": 8536
+    },
+    {
+      "path": "src/veil-product/bindingNativeAdapter.ts",
+      "sha256": "1046ffca189928022e6b480ee63fe32f2f5d084c90b113e182b01da6b9bb392c",
+      "bytes": 7595
+    },
+    {
+      "path": "src/veil-product/bindingNativeModule.ts",
+      "sha256": "77bd59fd2ebfaca6b1c6dea404c75d9e8c037ab543ea0cfb797b84da326328c1",
+      "bytes": 706
+    },
+    {
+      "path": "src/veil-product/bindingQualificationDiagnostic.test.ts",
+      "sha256": "2b0aafcf3dfee34f47e8cf71120d0b7c360eec3268853b7bdef14fdb8ef3b83e",
+      "bytes": 713
+    },
+    {
+      "path": "src/veil-product/bindingRequestLifecycle.test.ts",
+      "sha256": "b49709f9145f815d5abfdd7ee7e62d779d1fbb2a47cdb0ed3180d30487ece1f5",
+      "bytes": 2968
+    },
+    {
+      "path": "src/veil-product/bindingRequestLifecycle.ts",
+      "sha256": "8f6403319bb6ff69ef1000a1c5b9289ec8ef5d6fb6b0872cb9e02acecad95e6d",
+      "bytes": 2504
+    },
+    {
+      "path": "src/veil-product/bindingResidualRepair.test.ts",
+      "sha256": "c3750b0c11f61886cae0e6fa4790975edd14eca4e3491ebcc181126a64bb6960",
+      "bytes": 5817
+    },
+    {
+      "path": "src/veil-product/bindingTransport.test.ts",
+      "sha256": "86ef45e048ebde488c07b49d418169e4bae30d2b9bb31de34d6358e1eda43616",
+      "bytes": 6840
+    },
+    {
+      "path": "src/veil-product/bindingTransport.ts",
+      "sha256": "5e0c8fd907c9a7c2c3ef4708b4b8d63ae8b117d0c13c1f58a230a9aa8dacd694",
+      "bytes": 5961
+    },
+    {
+      "path": "src/veil-product/conversationDrafts.test.ts",
+      "sha256": "407565ff693592898b8aaed45724b36ada8e76a5b8ac7decc038b9a8bd334d37",
+      "bytes": 115846
+    },
+    {
+      "path": "src/veil-product/conversationDrafts.ts",
+      "sha256": "80131bebcb9a34036d1f69fac894a439f11ba5329af325d4a5ec0afe10ec2260",
+      "bytes": 3929
+    },
+    {
+      "path": "src/veil-product/copy.ts",
+      "sha256": "91ec2a71a8e1962d723db9121e86ce9380a36277e2b745b89b15655c5a631f7e",
+      "bytes": 52494
+    },
+    {
+      "path": "src/veil-product/desktop/DesktopChats.ts",
+      "sha256": "ac659786619827836cafa8c58ed465def92ef9aac39b7805d2192ad18560cda8",
+      "bytes": 338
+    },
+    {
+      "path": "src/veil-product/desktop/DesktopContact.ts",
+      "sha256": "7ad9fd9404235b8166fc1f5cdd8b70d0e6487ab26999e3ad7f1a07162c94ed70",
+      "bytes": 408
+    },
+    {
+      "path": "src/veil-product/desktop/DesktopMoments.ts",
+      "sha256": "33ea54537b0ae2aa6216b95378059106966dfdebd714cd5a74338bb826d4d15c",
+      "bytes": 283
+    },
+    {
+      "path": "src/veil-product/desktop/DesktopShell.tsx",
+      "sha256": "229fc56ac9ab185935cbc68625db5c5e9eb167fd033042207cbae09717deea61",
+      "bytes": 2769
+    },
+    {
+      "path": "src/veil-product/desktop/DesktopWelcome.tsx",
+      "sha256": "5b49b64a23c1de2a8da14b8a0b90e838621ece9a5b2b0deb13e7db5da63837ed",
+      "bytes": 845
+    },
+    {
+      "path": "src/veil-product/deviceNetwork.test.ts",
+      "sha256": "d0b5686de756dd14e62205b16af2b3f09eb3ea1c306b5f60981ede2302a024fc",
+      "bytes": 2075
+    },
+    {
+      "path": "src/veil-product/deviceNetwork.ts",
+      "sha256": "af463ee747edd6205f0251e3b07cd197e5e588029199c77a436890386e73aeb2",
+      "bytes": 1001
+    },
+    {
+      "path": "src/veil-product/deviceNetworkPanel.test.cjs",
+      "sha256": "d3f9161c7dbc90b58ff54459172a0638603d4512173df481d969258b94dfcff1",
+      "bytes": 2413
+    },
+    {
+      "path": "src/veil-product/earlierHistoryNavigation.test.ts",
+      "sha256": "d4429921dfaef0c138d60dafabacb79f03d9b1c28419fc0562c1fcfdf4c15748",
+      "bytes": 19187
+    },
+    {
+      "path": "src/veil-product/emptyRecovery.test.ts",
+      "sha256": "a06c163298d5f4ee4c0e0764653d253d48041c79709d5bc33d5ac684de5000f6",
+      "bytes": 5224
+    },
+    {
+      "path": "src/veil-product/entryColdRecoveryRouting.test.ts",
+      "sha256": "cde8849b9cd0899de28049e8794fe1d961d0f9a860f1c1044f167cfd43851b6d",
+      "bytes": 4028
+    },
+    {
+      "path": "src/veil-product/entryPresentation.test.ts",
+      "sha256": "37ce14235a5c178c30d15c9be4783fadde4d0e3237d0c55f3a3c40b5b4abf66c",
+      "bytes": 4848
+    },
+    {
+      "path": "src/veil-product/entryPresentation.ts",
+      "sha256": "96551e2ba76eb01f02186928a1dbcfd7c096a0d7d7adca845355818e8130ff19",
+      "bytes": 1324
+    },
+    {
+      "path": "src/veil-product/existingChatFlowControl.test.ts",
+      "sha256": "4ef5735447887fc950ccc34c7d2f53d1f9b0ef0a5713f8f372d85f9ca7558216",
+      "bytes": 17930
+    },
+    {
+      "path": "src/veil-product/firstDeviceChallenge.test.ts",
+      "sha256": "201cbea0eee7ad51444540017fef2790e4699dd77ff68490a2f1fdf21da15d3e",
+      "bytes": 12239
+    },
+    {
+      "path": "src/veil-product/firstDeviceChallenge.ts",
+      "sha256": "9ebc666f8df72c2d522fad009afb613ae8b0e163e373891eb6e5694b7f4644a0",
+      "bytes": 11120
+    },
+    {
+      "path": "src/veil-product/firstDeviceChallengeBridge.ts",
+      "sha256": "c2d664edc4fbb2dff447e2dfa847673d61ea716844ee14bea74312e3d8b3563d",
+      "bytes": 2173
+    },
+    {
+      "path": "src/veil-product/firstDeviceChallengeLoader.test.ts",
+      "sha256": "77024d6970da1b0e6f3ac1e03d70463c060650c6145173a941d83e9f17eb2640",
+      "bytes": 2154
+    },
+    {
+      "path": "src/veil-product/firstDeviceChallengeModule.ts",
+      "sha256": "3d968366e0d8792c3d62cb1a0650c3b137ebc62024cd5c26cfdf4e7292379968",
+      "bytes": 403
+    },
+    {
+      "path": "src/veil-product/firstDeviceEnrollment.test.ts",
+      "sha256": "b4c31f0f83944e148da04d21a949833e949ff7368bc8068ded16e3de089e866f",
+      "bytes": 5848
+    },
+    {
+      "path": "src/veil-product/firstDeviceEnrollment.ts",
+      "sha256": "bb9aa72ea10a5074c2736634c25c2aabc1fd7ea8e232cb8bff962604eab203fd",
+      "bytes": 8933
+    },
+    {
+      "path": "src/veil-product/firstDeviceEnrollmentLoader.test.ts",
+      "sha256": "e1bbd914c5fe7d50202390fcc2b928001bb99c4ae780975b1db003c795c54512",
+      "bytes": 3458
+    },
+    {
+      "path": "src/veil-product/firstDeviceEnrollmentModule.ts",
+      "sha256": "4fbfff4d78185a7624f49dcd39d2b68e080d204ac5f256c737fe84bc65defff3",
+      "bytes": 1247
+    },
+    {
+      "path": "src/veil-product/firstDeviceEnrollmentOwnership.test.ts",
+      "sha256": "807c7fcae3940a8890734bda82619173507f635746224d148cf14d0debf7634d",
+      "bytes": 3702
+    },
+    {
+      "path": "src/veil-product/firstDeviceEntryCompletion.test.ts",
+      "sha256": "f1461f23675d3c3ffec20b8a66d0db9a3078723d5376400016f5f2eeff74dfff",
+      "bytes": 11497
+    },
+    {
+      "path": "src/veil-product/firstDeviceSourceCurrent.test.ts",
+      "sha256": "5d97702ea332184112b9521f913d022d40aeedc22ba30edfaa6dcc8c15f607ef",
+      "bytes": 2763
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_HISTORY_PAGE_FIRST.json",
+      "sha256": "898064772ac880d57f0c87c1fcf225265239140e70d46df1e2afc7a0f34a6e0d",
+      "bytes": 30214
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_HISTORY_PAGE_LAST.json",
+      "sha256": "407dd3367e06d482631aefebf97c6489a18639df740bffda68e734e9e15b8795",
+      "bytes": 12901
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_HISTORY_SEARCH.json",
+      "sha256": "e956c1a3892e943748abe1ec9840b94d44ddba02988afb1c12f0564ec3216d14",
+      "bytes": 496
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_HISTORY_WINDOW.json",
+      "sha256": "a6ae5c5bdf2daddb0eceaf05e34ac9a5031e20e070440e7f1dc6c836aa04f792",
+      "bytes": 2185
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_HISTORY_WINDOW_V2.json",
+      "sha256": "f3e4899073a92e5fc7207033b603b0dcc3982d8d391f04ba99d0beff1ce88d89",
+      "bytes": 1374
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_NULLABLE_SNAPSHOT.json",
+      "sha256": "dedbb4df14eaedcbcbb32223521fbe93a330311833877b37fd259f17f500bef6",
+      "bytes": 1151
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_NULLABLE_SNAPSHOT_V2.json",
+      "sha256": "bbc4ffcbb872e7fd9badc962516e9abf38fd125075cc237566d9b4f1edbac8f8",
+      "bytes": 913
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_UNREAD_PROJECTION.json",
+      "sha256": "b3cfca5ade0b2cf0e0c1dc51185d8bff5ca1482f3aafdb3a7e84e6c283edc13c",
+      "bytes": 1668
+    },
+    {
+      "path": "src/veil-product/fixtures/kotlin-history/PUBLIC_UNREAD_PROJECTION_V2.json",
+      "sha256": "0e252fd8e0a289db3c59997d86daeb4676bd2f9a0e66525ee438499692a9edb6",
+      "bytes": 810
+    },
+    {
+      "path": "src/veil-product/keyboardLayout.test.ts",
+      "sha256": "7a000818081ffc41cc89fee5cb15a101972fb561003bb5f81e29371e261c8798",
+      "bytes": 2681
+    },
+    {
+      "path": "src/veil-product/loadedSearchOriginalNavigation.test.ts",
+      "sha256": "e49ca4f17b22ac9d4e7e6b79ffb834ac5a36e36387f3e7f91b3d21bd3747e621",
+      "bytes": 17442
+    },
+    {
+      "path": "src/veil-product/localAuthLoader.test.ts",
+      "sha256": "525c75570308d6c87f76dd0156e693d7ac690a451c85d1973d759d8769eac42a",
+      "bytes": 3424
+    },
+    {
+      "path": "src/veil-product/localAuthentication.test.ts",
+      "sha256": "c0164e47ba6b143f6f3db2f21213568779b9b28db6b7bc3ac1b9bcd61e9e059e",
+      "bytes": 9467
+    },
+    {
+      "path": "src/veil-product/localAuthenticationReadback.test.ts",
+      "sha256": "1285b5c92b088744164cd86134562e0ff017b69b211032aebeaee0e3efd44d32",
+      "bytes": 6753
+    },
+    {
+      "path": "src/veil-product/localDeviceSetup.test.ts",
+      "sha256": "de160f906ed4d680ae39ff5d5f524ababd2519513abe21ca772d12fb986b72b6",
+      "bytes": 4433
+    },
+    {
+      "path": "src/veil-product/localDeviceSetup.ts",
+      "sha256": "cef8ce9d46b741cc853c37b1d16ccb8b05947325df49d1fd3136fdb9b6c172dc",
+      "bytes": 11092
+    },
+    {
+      "path": "src/veil-product/localDeviceSetupModule.ts",
+      "sha256": "00bc5a350501efe010007934a136ce0f192fcfc6ba5acf8d6c58050087677afe",
+      "bytes": 1337
+    },
+    {
+      "path": "src/veil-product/localOwner.test.ts",
+      "sha256": "edaf7abeb3734544c338de26e7b28d0cbdd0f172e58b25239ac5db265dae5bf3",
+      "bytes": 6278
+    },
+    {
+      "path": "src/veil-product/localOwner.ts",
+      "sha256": "cd2254565290b569f47f52cc45a56ab5bcbe31f5f66aeef9d09888f8a06b9d7d",
+      "bytes": 7664
+    },
+    {
+      "path": "src/veil-product/localOwnerModule.ts",
+      "sha256": "c123e47d405b6e6727edf05517b491f1ea78b483b383579c5f6be5a2465069c7",
+      "bytes": 723
+    },
+    {
+      "path": "src/veil-product/localRecovery.test.ts",
+      "sha256": "d321df3e1871a6714e180ffb16569d6a4a4b9a0a10e81d52e54ade40173c817e",
+      "bytes": 7990
+    },
+    {
+      "path": "src/veil-product/localRecovery.ts",
+      "sha256": "a7f85ebd8d778582501f9f271a9d7a21056be4ad1de4793a0f5c179d89ba98b4",
+      "bytes": 5333
+    },
+    {
+      "path": "src/veil-product/localRecoveryModule.ts",
+      "sha256": "ae3ea663fb4d193bba79b280c31012257f90807f2260fa3a6f80ac529472b4e0",
+      "bytes": 660
+    },
+    {
+      "path": "src/veil-product/localePreferences.test.ts",
+      "sha256": "047ec479a2b3225bb8c0aafa172cca6a1c9295ea5ad55d460c7d3e399a2f98bd",
+      "bytes": 5551
+    },
+    {
+      "path": "src/veil-product/localePreferences.ts",
+      "sha256": "8e4a04d5c839021865b737629e3330b996eeb384d3671dec56f2753ad4afb764",
+      "bytes": 1764
+    },
+    {
+      "path": "src/veil-product/localeUnknownRoot.test.ts",
+      "sha256": "40677e267dca1f023902a8a334f49c3f5c23719f72db10fed718994cbea5f4f5",
+      "bytes": 16225
+    },
+    {
+      "path": "src/veil-product/loginFailureDiagnostic.test.ts",
+      "sha256": "8df13199d8ebf6eadfc6cd4738b52038f8f536aef5909587dbaacc5121200b08",
+      "bytes": 4676
+    },
+    {
+      "path": "src/veil-product/loginFailureDiagnostic.ts",
+      "sha256": "31861cd54a4161c7a39b2ac98042fc3cbaddc9cbc33efe397514554b4a0b3d28",
+      "bytes": 2442
+    },
+    {
+      "path": "src/veil-product/messageScalarInput.test.ts",
+      "sha256": "40cc19b4526e0c5c0ef414477dd62e23e09c59e0440f62cb2d9e84ae96011c30",
+      "bytes": 2318
+    },
+    {
+      "path": "src/veil-product/messageSelectable.test.ts",
+      "sha256": "c23a0ebfe230516f89ec36126aaa49829c03e8eba1cd109075328ab7242ee6cd",
+      "bytes": 16727
+    },
+    {
+      "path": "src/veil-product/nativeConsumer.ts",
+      "sha256": "c77ba9018e605d8016904d858c6d31e0e080867807e5946a34e16ad0f52d53ef",
+      "bytes": 7352
+    },
+    {
+      "path": "src/veil-product/nativeConsumerLoader.test.ts",
+      "sha256": "4789dffba290a869e7ea7a2cfdc5c9be509f58e641dec7c86b7c940d6fcee864",
+      "bytes": 6340
+    },
+    {
+      "path": "src/veil-product/nativeProductPorts.test.ts",
+      "sha256": "f460a334c405ec090d9be144d3c0cbf3fbbd0eec51de6af9fbedb9a0282d4f3c",
+      "bytes": 23558
+    },
+    {
+      "path": "src/veil-product/nativeProductPorts.ts",
+      "sha256": "2235d0c2013cc3d4bb64e41424f2bb98aaa67132ebb1e79d749317286b967481",
+      "bytes": 16686
+    },
+    {
+      "path": "src/veil-product/nativeProductPortsModule.ts",
+      "sha256": "16a453643767be7acaf0d4bd753292c8c18ff1c19c11f62275740bd3e1f8140c",
+      "bytes": 1234
+    },
+    {
+      "path": "src/veil-product/networkEntry.test.ts",
+      "sha256": "6a91e4b8b0ebb5959da59a96e548ce072115833b0c120b4586f322f91ff82557",
+      "bytes": 17886
+    },
+    {
+      "path": "src/veil-product/normalProtectedDraftLifecycle.test.ts",
+      "sha256": "0996f408399145431b38c2eb44caed2511a1bedcd8641de409fd875bcbfcc056",
+      "bytes": 152017
+    },
+    {
+      "path": "src/veil-product/originalBusinessReceipt.test.ts",
+      "sha256": "368dcdda9ed6da65b77f0876b349482a82c36c76036f4b8dd042ff274e61d7ff",
+      "bytes": 4667
+    },
+    {
+      "path": "src/veil-product/originalQueuedInvalidation.test.ts",
+      "sha256": "b23051f49c10f99a4ab8b61ab843a09b16fb1d0fa574865d4c5728756d4f1a12",
+      "bytes": 2321
+    },
+    {
+      "path": "src/veil-product/ownDirectory.ts",
+      "sha256": "dff672551b2ebbe1b0c417f61cc5cc1c26bfacf6864cf0c5de16c9e4787a3492",
+      "bytes": 6696
+    },
+    {
+      "path": "src/veil-product/ownDirectoryModule.ts",
+      "sha256": "fb8e59f264ce5f6de328ddafbf5d34a4e6d762e113d3b45705b4027b5b817b2d",
+      "bytes": 507
+    },
+    {
+      "path": "src/veil-product/ownerCloseStaleRoot.test.ts",
+      "sha256": "38d8b310e8c2ad14ab32e9f4fba07848440c8e677ff7b84df72f783519e44225",
+      "bytes": 18873
+    },
+    {
+      "path": "src/veil-product/ownerLifecycle.test.ts",
+      "sha256": "dda5e9121c3cad81ed974745c674bebe5cc245723210cf2089a183a59a722ae1",
+      "bytes": 6082
+    },
+    {
+      "path": "src/veil-product/ownerLifecycle.ts",
+      "sha256": "2877ceea77d92f579531c8a3dc86076e34d8fd0a6b0b917b042709d850409134",
+      "bytes": 4733
+    },
+    {
+      "path": "src/veil-product/ownerLifecycleModule.ts",
+      "sha256": "a9fc3f74f460f098a7d8ce0104e7409c1bedcbf176416c12c7f4894470a0212f",
+      "bytes": 658
+    },
+    {
+      "path": "src/veil-product/ownerLifecyclePanelCleanup.test.cjs",
+      "sha256": "c91562a24f14b8fab9aa90df246e6765dcce82c414f2d2761ea50a3febb1728a",
+      "bytes": 2694
+    },
+    {
+      "path": "src/veil-product/ownerLifecycleRefusal.test.ts",
+      "sha256": "5c11f5fb783fe31f90bb19cbcce0a19591b970e1868e276c86124ef5af2d765c",
+      "bytes": 779
+    },
+    {
+      "path": "src/veil-product/ownerObservationDeadline.test.ts",
+      "sha256": "42942ee453dd36275e346e05a94ff487c4d2d51b76837ffd78b3cf01fdb50180",
+      "bytes": 4013
+    },
+    {
+      "path": "src/veil-product/peerDeviceRegistration.test.ts",
+      "sha256": "3d69e7d58cc4184564574319a284d058b5158fd5098601e0e870c9281cf88e01",
+      "bytes": 11534
+    },
+    {
+      "path": "src/veil-product/peerDeviceRegistration.ts",
+      "sha256": "ef65f7b988a4cc2c51f6bfafa59bc3a495ca5130fd2b1e6b5d7349020995b41d",
+      "bytes": 6241
+    },
+    {
+      "path": "src/veil-product/productAbortedStatus.test.ts",
+      "sha256": "c74b1c5d48664da25b6b6d2228471d790dbc1f9477e6b8433644b224375ebdf9",
+      "bytes": 3721
+    },
+    {
+      "path": "src/veil-product/productBoundary.ts",
+      "sha256": "4f50146a260b929087861beb83d7dd94bf5c5e58950ba09ca558ff44e6c109fa",
+      "bytes": 24762
+    },
+    {
+      "path": "src/veil-product/productContactRoute.test.ts",
+      "sha256": "018d77a7d661d1e780ffe800bdaf7792f399cfef9b9f3de7d6f6c29c0a45a749",
+      "bytes": 3367
+    },
+    {
+      "path": "src/veil-product/productController.ts",
+      "sha256": "15fc1920a5f98bdbada77230edaded9dce87594513ac700074975bd84e92b7a4",
+      "bytes": 18428
+    },
+    {
+      "path": "src/veil-product/productControllerObserverLifecycle.test.ts",
+      "sha256": "5080814b1b201cce6c4098f355a8ac3223d5d0cd4ab0596d086e30691b59dba6",
+      "bytes": 5869
+    },
+    {
+      "path": "src/veil-product/productEntry.test.ts",
+      "sha256": "18ff452a52e477dc9a0f5de2e24d51e2821634923eff1c2004757f712061390e",
+      "bytes": 10815
+    },
+    {
+      "path": "src/veil-product/productHistoryBoundary.test.ts",
+      "sha256": "0e67d92157328bae65a6e2c9c4edbe236bf1cece9139cf020b4e962191c58cc8",
+      "bytes": 9630
+    },
+    {
+      "path": "src/veil-product/productHistoryKotlinInterop.test.ts",
+      "sha256": "03042bf290b86e3b4ec039ee8951c089bc382ec1dd9cde2372c5ee3292a18d0a",
+      "bytes": 2770
+    },
+    {
+      "path": "src/veil-product/productLocalUnread.test.ts",
+      "sha256": "cf0a20aa9101c12cd2a2eb9d3276def6ddfecdc2fec1a549115d8af248b24dc4",
+      "bytes": 3303
+    },
+    {
+      "path": "src/veil-product/productModel.ts",
+      "sha256": "6cc0c7cdf8be53df3bcc90eedbfd001b7c68081557dded3b1a8cd19e28f0f1a8",
+      "bytes": 14772
+    },
+    {
+      "path": "src/veil-product/productPendingCapacity.test.ts",
+      "sha256": "3705e439bac3b5feb34e86d5c48026c7341a1a7cc2cc2f0dd9701569380c1a60",
+      "bytes": 8178
+    },
+    {
+      "path": "src/veil-product/productRecoveryBoundary.test.ts",
+      "sha256": "b6c639b8d0038232473cd5b7dc3c1fe39412f647976c41f750522fe7a49b9e90",
+      "bytes": 14877
+    },
+    {
+      "path": "src/veil-product/r4ReviewRepair.test.ts",
+      "sha256": "76ce458aa325b91b28b85a5a4e16341a14fb2ced2dfa0f03a0ec4bfdc2966f98",
+      "bytes": 6787
+    },
+    {
+      "path": "src/veil-product/recoveryHomeRetainedOriginal.test.ts",
+      "sha256": "455cf1a052e2c1ef67b254ff1a4fe52b9213931f7c39d33decc0644a8824219f",
+      "bytes": 6023
+    },
+    {
+      "path": "src/veil-product/registrationOriginalUiWindow.test.ts",
+      "sha256": "e5853a45bbf6096cefb69a9fd17a7a825a48e2aa0ee960fd2956755ca5088b2e",
+      "bytes": 5819
+    },
+    {
+      "path": "src/veil-product/replyAccessibility.test.ts",
+      "sha256": "9bf6066f789d91cf902517483f645216634816318d2d129483de1c15f0a372ab",
+      "bytes": 16692
+    },
+    {
+      "path": "src/veil-product/replyDraftRecoveryControl.test.ts",
+      "sha256": "f6181d14d9e0a6098707f189e6b6b9fd0d983713870f219198471f9137833cc2",
+      "bytes": 16880
+    },
+    {
+      "path": "src/veil-product/replyDraftWindowControl.test.ts",
+      "sha256": "7eaaeeae20003d061c1821b196fc461ff36ab6d2207b5fe727a34760e7d03c56",
+      "bytes": 17653
+    },
+    {
+      "path": "src/veil-product/replySearchFocus.test.ts",
+      "sha256": "c29ec1681ab9944e0789e93d4bd8b28977fed6d625ff0ff56eb3ff29d32cc95e",
+      "bytes": 13498
+    },
+    {
+      "path": "src/veil-product/restoredViewCallbackEpoch.test.ts",
+      "sha256": "27303e96855acf9406c372cfefb85140456ba20b31c5cad169e2ef93313e28cf",
+      "bytes": 12887
+    },
+    {
+      "path": "src/veil-product/returnLinkDiagnostic.test.ts",
+      "sha256": "e026f594c3eda9f7f0cb5cad86ce00d8ff2e553d2ca5a18401edaba61e1b3d3f",
+      "bytes": 3237
+    },
+    {
+      "path": "src/veil-product/returnLinkDiagnostic.ts",
+      "sha256": "81f4a6c8377e7454190092f1ae8a82d024ca571b0a0c686dfedd75b73679b9bc",
+      "bytes": 2071
+    },
+    {
+      "path": "src/veil-product/rootFeedback.ts",
+      "sha256": "5863f9b8ec423570d8c3b816d423bda5fb3cd73d83339daa9baa7ab78c674fbe",
+      "bytes": 670
+    },
+    {
+      "path": "src/veil-product/searchRootCase.test.ts",
+      "sha256": "d14b99e4f8049a62ca86b154cfc20d64d658974762632d805bcbc033d18e9908",
+      "bytes": 21486
+    },
+    {
+      "path": "src/veil-product/staleContentFollow.test.ts",
+      "sha256": "8e4f8024c14424626eaee5a82d47a8f84e6c62c8bc14a6a9a889d83c285aec2d",
+      "bytes": 16301
+    },
+    {
+      "path": "src/veil-product/staleViewDraftRecovery.test.ts",
+      "sha256": "40e67ff14f0df911649f2f34d8512bf5ed05e213ccea90250df9bdc66b3b2728",
+      "bytes": 13798
+    },
+    {
+      "path": "src/veil-product/syncObservationRoot.test.ts",
+      "sha256": "fb6d6952d05dac0c83a1a2ba27fc08385dcbb0de9f1cfb9ebd4b3572f5ff3aa9",
+      "bytes": 23568
+    },
+    {
+      "path": "src/veil-product/theme.ts",
+      "sha256": "5fab4f977ab7db270bc7edf93e6dc1c7062f1dfe3bfaa4a7cace339ce5b3381f",
+      "bytes": 15206
+    },
+    {
+      "path": "src/veil-product/unavailableFeatures.ts",
+      "sha256": "566d54d730dc6b489d41aaf57f43df4c24d10e05b9330f55e7adafec8a9e129a",
+      "bytes": 6249
+    },
+    {
+      "path": "src/veil-product/unreadGeometry.test.ts",
+      "sha256": "2b0f8a2b01a024a42398513921257f99b96f84b0c18fac6effc9725275851001",
+      "bytes": 17720
+    },
+    {
+      "path": "src/veil-product/useProductTheme.ts",
+      "sha256": "1a3dce29e3fdf59d0fd20ee94f4328cb4935a70b40c227a4be576e5a2871a8e8",
+      "bytes": 1505
+    },
+    {
+      "path": "src/veilCryptoPolicy.test.ts",
+      "sha256": "f2003b1b88a4a502d4317cda3e59866dcfdead5ee4f9b6a31aee3c11f4c644b2",
+      "bytes": 5708
+    },
+    {
+      "path": "src/veilCryptoPolicy.ts",
+      "sha256": "3695bc7aa12152aeb3f2de975ad04b1dbaa49dbd87c62bebc34b745124c1893a",
+      "bytes": 5552
+    },
+    {
+      "path": "src/veilMatrixTransport.test.ts",
+      "sha256": "d6e95517c6ff9dd428938930b6fdfe07506565a18faee3d2705cfbbf8f1f89a1",
+      "bytes": 6352
+    },
+    {
+      "path": "src/veilMatrixTransport.ts",
+      "sha256": "781706f4b315e5eb1f388cd5cd1950bd3ad3786cada83332a1f2847cef5ad063",
+      "bytes": 7413
+    },
+    {
+      "path": "src/vendor/native-sdk-manifest.json",
+      "sha256": "efa8b4b81792d84f9b5eea2ac736ee8963ca5f6778984646d6fe9c3342febe42",
+      "bytes": 16576
+    },
+    {
+      "path": "src/vendor/package.json",
+      "sha256": "a90fc33418afa2b9cbf4768524b021135b965ecdf993457505bfae3ac44a8428",
+      "bytes": 33
+    },
+    {
+      "path": "src/vendor/product-session-native.d.mts",
+      "sha256": "e747335bc7db47d79474deaa7a7285bf1688359763351705379d49efcddc6d75",
+      "bytes": 34
+    },
+    {
+      "path": "src/vendor/product-session-native.mjs",
+      "sha256": "ceba7019856fa365afbc06533f76fce26e4dfc12658117dc7cbdd1b5b214e4b7",
+      "bytes": 877346
+    },
+    {
+      "path": "src/vendor/product-session-registry.json",
+      "sha256": "359e6a26abc914251bf197df220348538bbd9b46dc4d253fcd80532528f118f2",
+      "bytes": 10361
+    },
+    {
+      "path": "src/vendor/types/application-action-launcher.d.ts",
+      "sha256": "a4608d0fc89a61adfaee5b1116778854caaa3af68f3e29e7757e58c949d156bd",
+      "bytes": 1387
+    },
+    {
+      "path": "src/vendor/types/index.d.ts",
+      "sha256": "25635a1c27cd4c382888196156cb8dd5677c065698b8b5fa5403d321228b4e47",
+      "bytes": 103600
+    },
+    {
+      "path": "src/walletAuth.test.ts",
+      "sha256": "cf9056efe8e5504d6cb05416767b315360b6c7f8767821d2e6b9e2b8924a8ca2",
+      "bytes": 4794
+    },
+    {
+      "path": "src/walletAuth.ts",
+      "sha256": "3475ec18bcaf7692797e366c6782cc175756b3aceb8b130d30e41857d7d6ed88",
+      "bytes": 15072
+    },
+    {
+      "path": "src/xmldomDependency.test.ts",
+      "sha256": "6cf663b4088e87292c9fc97889038ae7465adfb42e49cb3a7d51863a0aa55822",
+      "bytes": 1485
+    },
+    {
+      "path": "tsconfig.android-check.json",
+      "sha256": "5cb247fc4b7617861fd396a0ee38485e8c91a125f04cb245d150206873a9f02b",
+      "bytes": 661
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "903185200408b80772ed1c39374c62d9ee06bd01d5fbc14c9f04de2bcf0cec00",
+      "bytes": 476
+    },
+    {
+      "path": "vendor/expo-secure-store/.eslintrc.js",
+      "sha256": "fe55757d154f21bc2d929a503441b247d05191782a2e0c63349fc41560367fab",
+      "bytes": 103
+    },
+    {
+      "path": "vendor/expo-secure-store/CHANGELOG.md",
+      "sha256": "65794d0fcaa8dbc8f759f20fa9b48ae6ccd7dbaae787a825ef73420624202383",
+      "bytes": 14057
+    },
+    {
+      "path": "vendor/expo-secure-store/LICENSE",
+      "sha256": "fb3ca4a837f5779e83cef89b78253a8949cfb9429c340309f62d0465ec6610b4",
+      "bytes": 1106
+    },
+    {
+      "path": "vendor/expo-secure-store/README.md",
+      "sha256": "11ef293fc1d1c4a6dbcddc589f10bcd66f38f7f4cec508b6f60b3c73ea572e6e",
+      "bytes": 1406
+    },
+    {
+      "path": "vendor/expo-secure-store/android/build.gradle",
+      "sha256": "1e5ce47a71399b2e3c687d36dbcf9aebfb00ca9728c53c9ff1e286c5dd29dab1",
+      "bytes": 310
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/AndroidManifest.xml",
+      "sha256": "21058c692532098e42afc39cf09de946c38229ec414bb7ac32f4fc90ba9a5f45",
+      "bytes": 23
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/AuthenticationHelper.kt",
+      "sha256": "3ebc460eb92fa44482fd1005060d769dca82d688fb155de3d6beff0d6fb1872c",
+      "bytes": 3450
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/AuthenticationPrompt.kt",
+      "sha256": "0425efd9bd2ad238f1c89a8406f9aac126d3baa4b8433b238467646412c16466",
+      "bytes": 2576
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/SecureStoreExceptions.kt",
+      "sha256": "6785374b9d5264c06e526f9a35a873f89ff08e92f6c56a41b28b7716180f2903",
+      "bytes": 1462
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/SecureStoreModule.kt",
+      "sha256": "b39c81e4c7ccca2b60014f4ff91e409e5d3d024c6db94593363318a9c1a21ebd",
+      "bytes": 17536
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/SecureStoreOptions.kt",
+      "sha256": "e41625fc30a92f5f36e0c5c8e2e10c0a81d710f59813f5482dbb64ba9a5a1fdf",
+      "bytes": 482
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/encryptors/AESEncryptor.kt",
+      "sha256": "d3a86de25c64935e84b6999101556b0e9f8bc6c90ce7600c421125b3e18aa3f4",
+      "bytes": 6498
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/encryptors/HybridAESEncryptor.kt",
+      "sha256": "5ca6ffc4e0ea52a0609df7be3036278b26ee8d44a23606f3db40494b9799345d",
+      "bytes": 4854
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/java/expo/modules/securestore/encryptors/KeyBasedEncryptor.kt",
+      "sha256": "120aa7b6fbefeb8248120f8e702891ef4fb72b7baa2381b3ea22342e1565f6e9",
+      "bytes": 1208
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/res/xml/secure_store_backup_rules.xml",
+      "sha256": "3dc0b1559e85fc6831d08264fe61e2e5846300da443324beb8224d24f00cb416",
+      "bytes": 240
+    },
+    {
+      "path": "vendor/expo-secure-store/android/src/main/res/xml/secure_store_data_extraction_rules.xml",
+      "sha256": "b190be6de4f64e123f3835725955d21aaf310f0cb46dfaa837fe3ed18535e9ad",
+      "bytes": 423
+    },
+    {
+      "path": "vendor/expo-secure-store/app.plugin.js",
+      "sha256": "1a5ab64e60c758ae7df0b46d9f7f695c97cd2ce7b254ff5b118e48a5cd912138",
+      "bytes": 60
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.d.ts",
+      "sha256": "6425bbafe2903a5c6407bdd41516aeed22603718a862e343e119839ec25fccc9",
+      "bytes": 99
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.js",
+      "sha256": "b4ab62c98f26491ceac6151b58deb32d2cab04d97e5ac9a3010dca60a0cfea0c",
+      "bytes": 155
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.web.d.ts",
+      "sha256": "496da2a95b53c880f29d956f68ca8c30fad87ff404654519a7ce03fa8446d02e",
+      "bytes": 102
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.web.js",
+      "sha256": "83dc27daa80ff44bd96d6b05dddcbbef6842fea99993513fa89863b39b1b0141",
+      "bytes": 66
+    },
+    {
+      "path": "vendor/expo-secure-store/build/SecureStore.d.ts",
+      "sha256": "b4ef512188dfb9655725fd8c098de73de6ae1debeb5402bbf57842e031aaf3cc",
+      "bytes": 8336
+    },
+    {
+      "path": "vendor/expo-secure-store/build/SecureStore.js",
+      "sha256": "df0e95397b7d7e1bb664d5bbbbdc3efd625c346d3a9171cadfea9dfaa09a0761",
+      "bytes": 6803
+    },
+    {
+      "path": "vendor/expo-secure-store/expo-module.config.json",
+      "sha256": "cb321ec08aa602cee86ec1bdc8f2a9316dae249c3f1ecea382ba1348319be603",
+      "bytes": 213
+    },
+    {
+      "path": "vendor/expo-secure-store/ios/ExpoSecureStore.podspec",
+      "sha256": "e52caabb236489f0e2cfe8014272d30cb9ba0fac1ab97b53487c5fd4b84763ea",
+      "bytes": 773
+    },
+    {
+      "path": "vendor/expo-secure-store/ios/SecureStoreAccessible.swift",
+      "sha256": "297a7c7b31c2d4273c406506e1c0be7dcd20ef8ecc2d64fdba9314c31046c0e8",
+      "bytes": 295
+    },
+    {
+      "path": "vendor/expo-secure-store/ios/SecureStoreExceptions.swift",
+      "sha256": "295b2a356f4a81257cbfef71b947fae49bdcf99dfe9b9385552279de66ee7e37",
+      "bytes": 2042
+    },
+    {
+      "path": "vendor/expo-secure-store/ios/SecureStoreModule.swift",
+      "sha256": "971774ffbd6f3351c28bd7487184e74ae12edca1c20d9e52709d4b154746c741",
+      "bytes": 8024
+    },
+    {
+      "path": "vendor/expo-secure-store/ios/SecureStoreOptions.swift",
+      "sha256": "e129ad027fcdbdfdb3c5d0420a26a62def8da60e48801994c67a76da15865135",
+      "bytes": 312
+    },
+    {
+      "path": "vendor/expo-secure-store/package.json",
+      "sha256": "b0e229328f8389175825cd43dfdfe2aae482d9dce6dbca6bee480fdcdb7b81ec",
+      "bytes": 1167
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/build/index.d.ts",
+      "sha256": "03b77299241cd03a12f8278b9f61fb976d24b43a1cc8447c35d1b9453467c05b",
+      "bytes": 133
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/build/index.js",
+      "sha256": "0c407259e5c2179500ef8dc28fbf362a838e2d21451297148982a20459dedfe4",
+      "bytes": 141
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/build/withSecureStore.d.ts",
+      "sha256": "40d27a6ef678bfd842777b50e32c90d898c9d5fb736a6013981785e2b9dff1bf",
+      "bytes": 583
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/build/withSecureStore.js",
+      "sha256": "e64e02fcfe8f32a9b525088bfb6e02c5aa0c58abdb0ca1e4a3edf3261e400d93",
+      "bytes": 2275
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/index.d.ts",
+      "sha256": "4f1577365cc095fec3b9283ae10873c8807dcead476330b8ae817d59b2fa2e94",
+      "bytes": 35
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/index.js",
+      "sha256": "b6275f41c7508ff9f8eb4514da9638f193b771b6971d748b12ee50c3d038ceed",
+      "bytes": 37
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/jest.config.js",
+      "sha256": "8624c03b70e20a400a6b23335e45d21db7a5be71948f9071a292b4daa82b507a",
+      "bytes": 68
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/src/index.ts",
+      "sha256": "9fa47bd5cd664a1237df7324fbf0d17b95ff43984f552147728a2200d395b9ec",
+      "bytes": 134
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/src/withSecureStore.ts",
+      "sha256": "8fbd57943410d2e21ab914f2f4661bcbc2486850d63533feb80cc8adb3806c2d",
+      "bytes": 2571
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/tsconfig.json",
+      "sha256": "3141c61d3c0a723e5f6574d6561c166c041aa8b3f43ed22085f2ccd1100b01b8",
+      "bytes": 229
+    },
+    {
+      "path": "vendor/expo-secure-store/plugin/tsconfig.tsbuildinfo",
+      "sha256": "af98250f40ebfdccc76684d8673f9d045a683d61e676689a39ff5d55ec1d038b",
+      "bytes": 72
+    },
+    {
+      "path": "vendor/expo-secure-store/spm.config.json",
+      "sha256": "2676be35fbca84d5c28d527aa6b9125ea5482340656f4a4af7e05a91fa6acb2f",
+      "bytes": 815
+    },
+    {
+      "path": "vendor/expo-secure-store/src/ExpoSecureStore.ts",
+      "sha256": "3f22f3f286f87b6b404034f062e786d100c4d1700a4a618b4beb863c0d1b5e30",
+      "bytes": 112
+    },
+    {
+      "path": "vendor/expo-secure-store/src/ExpoSecureStore.web.ts",
+      "sha256": "450f0af4f4c1ecc4c7180f2e364c8a59bfed69dd350fb6b47bce8641c2a37786",
+      "bytes": 19
+    },
+    {
+      "path": "vendor/expo-secure-store/src/SecureStore.ts",
+      "sha256": "f587cd76cc1ed16e31373e45f2450b4e4d3c43f321f172b48ae803c4f0eeb545",
+      "bytes": 10073
+    },
+    {
+      "path": "vendor/expo-secure-store/tsconfig.json",
+      "sha256": "c47e79bd86e360fc929d8bef85e0c111e005c324ff450109e8a821aa64096992",
+      "bytes": 263
+    }
+  ],
+  "external": [
+    {
+      "path": "android/app/src/main/res/drawable-hdpi/splashscreen_logo.png",
+      "sha256": "721c895579cb08ec4c9a0fe7dadafe9a97c33ef758d3578ad5e8b540de59f974",
+      "bytes": 20754,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/drawable-mdpi/splashscreen_logo.png",
+      "sha256": "f84b9b17a4a1c7d7dd840cd272c07a6c3fd66d5a9826b64bb53facb6f176bc24",
+      "bytes": 12863,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/drawable-xhdpi/splashscreen_logo.png",
+      "sha256": "e1c5250e339add5ed7849cb0859d052edb9781abb91db049e68ae3a4059247d7",
+      "bytes": 29081,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/drawable-xxhdpi/splashscreen_logo.png",
+      "sha256": "23d97ccb41a821ee345b2c5bb0c9bdab730a751a9227925acbf0af021dc38a9b",
+      "bytes": 47123,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/drawable-xxxhdpi/splashscreen_logo.png",
+      "sha256": "be9fac5c4cda48c41dce592288c486524bba3e4ca7fa00c0a04a46928154b5bf",
+      "bytes": 66529,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-hdpi/ic_launcher.webp",
+      "sha256": "cb363e8fb466e17f0bdf6b837416a616b61c17aecc543b5726ccfaa1cd641316",
+      "bytes": 1514,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.webp",
+      "sha256": "981e24d8590c5499837404001773f85d2fc4c4f4d9d4fe600f8d26d0341d6602",
+      "bytes": 3436,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-hdpi/ic_launcher_round.webp",
+      "sha256": "281382fbbb713989162f5e3cdbcfc6a734c19204c84b6a6586fbfdbcf71507fd",
+      "bytes": 2112,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-mdpi/ic_launcher.webp",
+      "sha256": "cd2b60a27718afeade930b44b2b4bb5768913b06bb7a3a17a7f4b9786d98c428",
+      "bytes": 792,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.webp",
+      "sha256": "3648e7d300c380fa6265d5c390abe664346fcfd614dd33e65ce6a6de196c3342",
+      "bytes": 1834,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-mdpi/ic_launcher_round.webp",
+      "sha256": "33789af4969997d56700d1c45c3bd73c4dc38391fbefa29bfaf50197b0200509",
+      "bytes": 1234,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xhdpi/ic_launcher.webp",
+      "sha256": "8884abadc7887d07428a8a0cf85e1245e3d9ac00cee4d9ea09e90c158e759a70",
+      "bytes": 2256,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.webp",
+      "sha256": "17a36dab98755a8c738df4949bd40302b2540bb9531f09951191cdcc208f153d",
+      "bytes": 5184,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.webp",
+      "sha256": "0fa4c8fca5dae044ec589abccaed58f1fd26a2917e72eb6bce573e2a16f1a8ed",
+      "bytes": 3054,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxhdpi/ic_launcher.webp",
+      "sha256": "8e992ab25fe962c73fb2d414cd2aae5f0cc40db3cc25652fae14e94f9993be22",
+      "bytes": 3866,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.webp",
+      "sha256": "89adc5c073bd48a088b47300918c7b8e8d110a117585e2f4497e11000b034d0a",
+      "bytes": 9264,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp",
+      "sha256": "685bf3d894306baf89c4a71515a0e88073ed8dd481cb1fcce5da8bf87c8411d9",
+      "bytes": 5188,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+      "sha256": "c77f0943588bcdbdb68fc7fef380416f1b54860dd0441e6da951c164ce0cc670",
+      "bytes": 5966,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.webp",
+      "sha256": "be6c1472240efdffcdf5f56ac99df7261fc3a337da1d6eff3114686e4798bc1f",
+      "bytes": 14004,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp",
+      "sha256": "b0992ab280c6e48143255646d5108185e1400ec212816d51ad1d099581dcf74d",
+      "bytes": 7706,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "android/gradle/wrapper/gradle-wrapper.jar",
+      "sha256": "b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13",
+      "bytes": 46175,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/adaptive-icon.png",
+      "sha256": "53d1169336936838b7c7c1bd3af7c2204ad35da2be62ce302fef530e6e525016",
+      "bytes": 82395,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-hdpi/ic_launcher.webp",
+      "sha256": "cb363e8fb466e17f0bdf6b837416a616b61c17aecc543b5726ccfaa1cd641316",
+      "bytes": 1514,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-hdpi/ic_launcher_foreground.webp",
+      "sha256": "981e24d8590c5499837404001773f85d2fc4c4f4d9d4fe600f8d26d0341d6602",
+      "bytes": 3436,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-hdpi/ic_launcher_round.webp",
+      "sha256": "281382fbbb713989162f5e3cdbcfc6a734c19204c84b6a6586fbfdbcf71507fd",
+      "bytes": 2112,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-mdpi/ic_launcher.webp",
+      "sha256": "cd2b60a27718afeade930b44b2b4bb5768913b06bb7a3a17a7f4b9786d98c428",
+      "bytes": 792,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-mdpi/ic_launcher_foreground.webp",
+      "sha256": "3648e7d300c380fa6265d5c390abe664346fcfd614dd33e65ce6a6de196c3342",
+      "bytes": 1834,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-mdpi/ic_launcher_round.webp",
+      "sha256": "33789af4969997d56700d1c45c3bd73c4dc38391fbefa29bfaf50197b0200509",
+      "bytes": 1234,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xhdpi/ic_launcher.webp",
+      "sha256": "8884abadc7887d07428a8a0cf85e1245e3d9ac00cee4d9ea09e90c158e759a70",
+      "bytes": 2256,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xhdpi/ic_launcher_foreground.webp",
+      "sha256": "17a36dab98755a8c738df4949bd40302b2540bb9531f09951191cdcc208f153d",
+      "bytes": 5184,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xhdpi/ic_launcher_round.webp",
+      "sha256": "0fa4c8fca5dae044ec589abccaed58f1fd26a2917e72eb6bce573e2a16f1a8ed",
+      "bytes": 3054,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxhdpi/ic_launcher.webp",
+      "sha256": "8e992ab25fe962c73fb2d414cd2aae5f0cc40db3cc25652fae14e94f9993be22",
+      "bytes": 3866,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxhdpi/ic_launcher_foreground.webp",
+      "sha256": "89adc5c073bd48a088b47300918c7b8e8d110a117585e2f4497e11000b034d0a",
+      "bytes": 9264,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxhdpi/ic_launcher_round.webp",
+      "sha256": "685bf3d894306baf89c4a71515a0e88073ed8dd481cb1fcce5da8bf87c8411d9",
+      "bytes": 5188,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxxhdpi/ic_launcher.webp",
+      "sha256": "c77f0943588bcdbdb68fc7fef380416f1b54860dd0441e6da951c164ce0cc670",
+      "bytes": 5966,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxxhdpi/ic_launcher_foreground.webp",
+      "sha256": "be6c1472240efdffcdf5f56ac99df7261fc3a337da1d6eff3114686e4798bc1f",
+      "bytes": 14004,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/android-res/mipmap-xxxhdpi/ic_launcher_round.webp",
+      "sha256": "b0992ab280c6e48143255646d5108185e1400ec212816d51ad1d099581dcf74d",
+      "bytes": 7706,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/ynx-adaptive-foreground-1024.png",
+      "sha256": "53d1169336936838b7c7c1bd3af7c2204ad35da2be62ce302fef530e6e525016",
+      "bytes": 82395,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/ynx-apple-touch-icon-180.png",
+      "sha256": "71dca222979329c1641b7570f60becf6bcc37a718169e776883414610f96bfe4",
+      "bytes": 7125,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/ynx-favicon-32.png",
+      "sha256": "04526c671f6001217d5a7f324ef66091a99f96fae7420f82f0e3fc0dba419c6c",
+      "bytes": 891,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/ynx-favicon-48.png",
+      "sha256": "2cae1fdfc6add5c5d39b456fbc0e0b460df0e92488278f59ab2d0fa788d704e1",
+      "bytes": 1536,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/branding/ynx-icon-1024.png",
+      "sha256": "f6cc5b0e093ae49024ed0e47d572f01d5236e7f2f376b34e7c220fbc78a19454",
+      "bytes": 92889,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/icon.png",
+      "sha256": "f6cc5b0e093ae49024ed0e47d572f01d5236e7f2f376b34e7c220fbc78a19454",
+      "bytes": 92889,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/splash.png",
+      "sha256": "b00d32ede03aaa012dabb13ee5c4a7a0a9ed32742d1da79255674d2db9bb5ca8",
+      "bytes": 46434,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "assets/ynx-original-logo.png",
+      "sha256": "df071f540f21d54e92286fd709df5293187c269058850820adb11e7c5087c12d",
+      "bytes": 104171,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.d.ts.map",
+      "sha256": "97e1e309ad3fb7b9ff78713bde3a4f837bf04e3968ee664d2bed7d7d860c6286",
+      "bytes": 136,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.js.map",
+      "sha256": "9ba1cddfea2be05fa7a90bc4fd2fdcd52448e1c775b6458a0437de60d085f323",
+      "bytes": 341,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.web.d.ts.map",
+      "sha256": "a65c07214cce084413f2e789ef42275d9302b2be14a458637ef80f0f68e95c2a",
+      "bytes": 144,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/ExpoSecureStore.web.js.map",
+      "sha256": "e7b30542a3391aa51ddd370be5c3baf41f3ef7f165b7a52d5e7fb4d5f3e3ae97",
+      "bytes": 191,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/SecureStore.d.ts.map",
+      "sha256": "77552fffb7556b08c17e6a0a1aec4764423d9d0803c0631b95ea886caf35e091",
+      "bytes": 1477,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/build/SecureStore.js.map",
+      "sha256": "d2145da66046443057d87915ce58b7dfaed99f1a7a3169af2bb6055593ed566a",
+      "bytes": 12668,
+      "reason": "binary or generated material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar",
+      "sha256": "109047993cf873f3e663d70b239953be8c0fc109731da08d221c65725d6439b3",
+      "bytes": 13512,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.md5",
+      "sha256": "367ea113bb0f8b8aad333266b8f8b837f34c1c1ffc02770a72caf749ba09d3be",
+      "bytes": 32,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha1",
+      "sha256": "2f790c301c12f7c1c3994fda57442f49d37c210db625ade7135bdca160d3c1cb",
+      "bytes": 40,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha256",
+      "sha256": "1c267721446b96e9c698268fd7581f64397833d65da6a4d3ad0f17b82d6be44b",
+      "bytes": 64,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha512",
+      "sha256": "9c407adf047954acef8e2a3a4b32e934c0f14de3d81df85f445d668594a950c9",
+      "bytes": 128,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar",
+      "sha256": "4eaf173cec03f8f99c98711b5fba13aa4f8e4e8b27a6327e7b24130c5c8d3f93",
+      "bytes": 81433,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.md5",
+      "sha256": "a50b42e22a2f9c8511a2d54bb4dc14385efc0a9e94161aabe187a585f6d6e302",
+      "bytes": 32,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha1",
+      "sha256": "91a741fd0232247e405daf67940739b3cacee251d78bfde281a59e2d7c797b3f",
+      "bytes": 40,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha256",
+      "sha256": "8cc3f33ccc162fad93b2158e7338586e97075b194e80ca7ebc5b6ca65fddc87d",
+      "bytes": 64,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha512",
+      "sha256": "2079f46ec7d9ad97eaf7081e6e941def5287c581ca2cee237a16e2928a7fd07a",
+      "bytes": 128,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module",
+      "sha256": "63af61f130a4d5178f6c7398fab2ec3198c0cb5295cec689caa6c0bd6b939c8e",
+      "bytes": 3475,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.md5",
+      "sha256": "38cfa90e70610dcb9791e25f07d46d64cccc42121e7fa0669dd4eba02075ffd2",
+      "bytes": 32,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha1",
+      "sha256": "2b245884e240cff578085225a8759228347a0cb2f251caa10a8b07fa0bb2fbb6",
+      "bytes": 40,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha256",
+      "sha256": "c4f17cd170c50e1679d7bac240fc3257311c09322bccfa2f16dafe75b631271f",
+      "bytes": 64,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha512",
+      "sha256": "6d1e84d775060733a675d49c48b8792999e940e66f37ce349b524c4eb5ad6a3e",
+      "bytes": 128,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom",
+      "sha256": "a4f866c55e536e91c8cb06d1c09041d7e86f833e9cedebd68460a10bbc150daa",
+      "bytes": 2404,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.md5",
+      "sha256": "d6d169e58b09672c8314716064149ed471eefb7255240129061ee8ce1ec36eaf",
+      "bytes": 32,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha1",
+      "sha256": "a221d1b27163a98cee7deb950310a6a93b8298ffe347060fe972ee4386dbb7e3",
+      "bytes": 40,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha256",
+      "sha256": "58fec844591c362967304b7e57069c979e5346d18f9a01c300eb361cef085631",
+      "bytes": 64,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha512",
+      "sha256": "c750fd091ba9f1561c8bb4ecd896aa0e8494831b55b27fcc1da3b05ef32978a3",
+      "bytes": 128,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml",
+      "sha256": "83b1336209ed3cf0202caf376710da92861343eac35bab75da8c7d4570b0f279",
+      "bytes": 351,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.md5",
+      "sha256": "3cb6f7928679e308c032fb9cfb38372b8d59a92c80a7061c2eab66d6081bc9bf",
+      "bytes": 32,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha1",
+      "sha256": "2ea0b81c4d1914aa1c758aa44a65be8f20895fd66db91362609d21131c7d5f4d",
+      "bytes": 40,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha256",
+      "sha256": "087f55c2b6d34ad582a04cb29aed09e89f45553a8e4245113c096b75982571ca",
+      "bytes": 64,
+      "reason": "generated local Maven material"
+    },
+    {
+      "path": "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha512",
+      "sha256": "d542f69a8d005ef1f8d728f3c0deacd6f835e57cda36591dbc4c773c4c947a06",
+      "bytes": 128,
+      "reason": "generated local Maven material"
+    }
+  ],
+  "overlays": [
+    {
+      "path": "modules/native-matrix/android/veil-kernel.gradle",
+      "before": "9f2b8674edee0ca36853043a3ae13711197d8aa7f941154ba7f9f604bd918737",
+      "after": "eb1c87cdcd20a2d7b61941e16b72071d42655629fd3efe216cb8106fd618c280"
+    },
+    {
+      "path": "modules/native-matrix/android/veil-native-jni-surface.gradle",
+      "before": "da91fa0476fc207ae8536937491f4788064ef1ac92ed353f211ef72c9ea4d7d8",
+      "after": "1222f208b4bf6af537f5e77c70c0bb61833a5d1d2689352db2e54cff282bad17"
+    },
+    {
+      "path": "android/app/build.gradle",
+      "before": "7b524ca19938be8251dd2c3f59b096abd4759322da3107c2b9519759a3107cdf",
+      "after": "9959b7215b37dff2aec0a133779f04c275fd3c5f9db85815da4e8babfb99d4e1"
+    },
+    {
+      "path": "android/app/ynx-frozen-frontend-current.gradle",
+      "before": "945b21ebbf4d854c679144283557a5f8450e8a7f55a13923cc3837d54b98b06e",
+      "after": "0d6756fc5e1fd53f4c59ceb2f765fbe4abb00f15692c6488d525a8749b809ccc"
+    }
+  ],
+  "carrierOriginalSha256": "031f44d323db0be14bbf1fa3c1c372a178f99bd9fd0444f299f22eaae35d2ca1",
+  "sodiumSha256": "af6a0f740c9cce1a6c510d84f591c0dbe8dad7754a9ec7d0db654178a7f0ffb5",
+  "note": "No dependency tree, binary assets, carrier, SDK, signing keys, generated outputs or cache included."
+}

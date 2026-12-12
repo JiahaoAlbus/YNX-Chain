@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Release owner must supply the independently approved APK signing
+         identity and publish the matching verified domain association.
+         Never infer this list from the installed APK or trust the shared
+         Android Debug certificate on the public production domain. -->
+    <string-array name="ynx_social_login_signer_sha256" translatable="false" />
+</resources>

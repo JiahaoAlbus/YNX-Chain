@@ -1,0 +1,2 @@
+package android.app
+class Activity { var isFinishing=false; var picks=0; fun startActivityForResult(i:android.content.Intent,r:Int){picks++}; var lastIntent:android.content.Intent?=null; var entered:java.util.concurrent.CountDownLatch?=null; var proceed:java.util.concurrent.CountDownLatch?=null; fun startActivity(i:android.content.Intent){lastIntent=i;entered?.countDown();proceed?.await()}; companion object { const val RESULT_CANCELED=0; const val RESULT_OK=1 } }

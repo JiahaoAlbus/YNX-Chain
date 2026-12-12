@@ -1,0 +1,369 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+// Explicit normal-product candidate; building never grants installation approval.
+def normalProductQa = (findProperty('ynxVeilNormalProductQa') ?: 'false').toBoolean()
+if (normalProductQa && !(findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+    throw new GradleException('ynxVeilNormalProductQa requires ynxVeilKernel=true')
+}
+
+// The pinned libsignal client targets Java 21. Keep the inherited build
+// unchanged unless the owned full-kernel packaging path is selected.
+if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+    repositories {
+        maven {
+            url = uri('https://storage.googleapis.com/build-artifacts.signal.org/libraries/maven')
+            content { includeGroup 'org.signal' }
+        }
+    }
+    extensions.getByName('kotlin').jvmToolchain(24)
+    androidComponents.finalizeDsl { application ->
+        application.compileOptions.coreLibraryDesugaringEnabled = true
+        application.compileOptions.sourceCompatibility = JavaVersion.VERSION_21
+        application.compileOptions.targetCompatibility = JavaVersion.VERSION_21
+    }
+    tasks.configureEach {
+        if (name.matches('compile.*Kotlin')) {
+            kotlinOptions.jvmTarget = '21'
+        }
+    }
+    def spqrQaSources = layout.buildDirectory.dir('generated/veilSpqrAndroidTest')
+    def stageSpqrQa = tasks.register('stageVeilSpqrAndroidTest', Copy) {
+        from(file('../../scripts/veil-libsignal-qa/VeilSpqrRuntimeCheck.java'))
+        from(file('../../scripts/veil-libsignal-qa/VeilAuthorizedDeviceFanoutCheck.java'))
+        into(spqrQaSources)
+    }
+    android.sourceSets.androidTest.java.srcDir(spqrQaSources)
+    tasks.configureEach {
+        if (name == 'compileDebugAndroidTestJavaWithJavac' || name == 'compileDebugAndroidTestKotlin') {
+            dependsOn(stageSpqrQa)
+        }
+    }
+}
+
+def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
+
+/**
+ * This is the configuration block to customize your React Native Android app.
+ * By default you don't need to apply any configuration, just uncomment the lines you need.
+ */
+react {
+    if (normalProductQa) {
+        // A real installed candidate must not depend on a developer Metro server.
+        debuggableVariants = []
+    }
+    entryFile = file(["node", "-e", "require('expo/scripts/resolveAppEntry')", projectRoot, "android", "absolute"].execute(null, rootDir).text.trim())
+    reactNativeDir = new File(["node", "--print", "require.resolve('react-native/package.json')"].execute(null, rootDir).text.trim()).getParentFile().getAbsoluteFile()
+    hermesCommand = new File(["node", "--print", "require.resolve('hermes-compiler/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim()).getParentFile().getAbsolutePath() + "/hermesc/%OS-BIN%/hermesc"
+    codegenDir = new File(["node", "--print", "require.resolve('@react-native/codegen/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim()).getParentFile().getAbsoluteFile()
+
+    enableBundleCompression = (findProperty('android.enableBundleCompression') ?: false).toBoolean()
+    // Use Expo CLI to bundle the app, this ensures the Metro config
+    // works correctly with Expo projects.
+    cliFile = new File(["node", "--print", "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })"].execute(null, rootDir).text.trim())
+    bundleCommand = "export:embed"
+
+    /* Folders */
+     //   The root of your project, i.e. where "package.json" lives. Default is '../..'
+    // root = file("../../")
+    //   The folder where the react-native NPM package is. Default is ../../node_modules/react-native
+    // reactNativeDir = file("../../node_modules/react-native")
+    //   The folder where the react-native Codegen package is. Default is ../../node_modules/@react-native/codegen
+    // codegenDir = file("../../node_modules/@react-native/codegen")
+
+    /* Variants */
+    //   The list of variants to that are debuggable. For those we're going to
+    //   skip the bundling of the JS bundle and the assets. By default is just 'debug'.
+    //   If you add flavors like lite, prod, etc. you'll have to list your debuggableVariants.
+    // debuggableVariants = ["liteDebug", "prodDebug"]
+
+    /* Bundling */
+    //   A list containing the node command and its flags. Default is just 'node'.
+    // nodeExecutableAndArgs = ["node"]
+
+    //
+    //   The path to the CLI configuration file. Default is empty.
+    // bundleConfig = file(../rn-cli.config.js)
+    //
+    //   The name of the generated asset file containing your JS bundle
+    // bundleAssetName = "MyApplication.android.bundle"
+    //
+    //   The entry file for bundle generation. Default is 'index.android.js' or 'index.js'
+    // entryFile = file("../js/MyApplication.android.js")
+    //
+    //   A list of extra flags to pass to the 'bundle' commands.
+    //   See https://github.com/react-native-community/cli/blob/main/docs/commands.md#bundle
+    // extraPackagerArgs = []
+
+    /* Hermes Commands */
+    //   The hermes compiler command to run. By default it is 'hermesc'
+    // hermesCommand = "$rootDir/my-custom-hermesc/bin/hermesc"
+    //
+    //   The list of flags to pass to the Hermes compiler. By default is "-O", "-output-source-map"
+    // hermesFlags = ["-O", "-output-source-map"]
+
+    /* Autolinking */
+    autolinkLibrariesWithApp()
+}
+
+/**
+ * Set this to true in release builds to optimize the app using [R8](https://developer.android.com/topic/performance/app-optimization/enable-app-optimization).
+ */
+def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
+
+/**
+ * The preferred build flavor of JavaScriptCore (JSC)
+ *
+ * For example, to use the international variant, you can use:
+ * `def jscFlavor = 'org.webkit:android-jsc-intl:+'`
+ *
+ * The international variant includes ICU i18n library and necessary data
+ * allowing to use e.g. `Date.toLocaleString` and `String.localeCompare` that
+ * give correct results when using with locales other than en-US. Note that
+ * this variant is about 6MiB larger per architecture than default.
+ */
+def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+// Release identity is supplied explicitly by the Social release owner. Never
+// infer trust from the installed APK or fall back to the shared debug signer.
+def socialReleaseIdentity = [
+    store: System.getenv('YNX_SOCIAL_RELEASE_STORE_FILE'),
+    storePassword: System.getenv('YNX_SOCIAL_RELEASE_STORE_PASSWORD'),
+    alias: System.getenv('YNX_SOCIAL_RELEASE_KEY_ALIAS'),
+    keyPassword: System.getenv('YNX_SOCIAL_RELEASE_KEY_PASSWORD'),
+    fingerprint: System.getenv('YNX_SOCIAL_RELEASE_CERT_SHA256')
+]
+def releaseIdentityResources = layout.buildDirectory.dir('generated/socialReleaseIdentity/res')
+def generateSocialLoginReleaseIdentity = tasks.register('generateSocialLoginReleaseIdentity') {
+    // Always recheck actual signer against the independently configured pin.
+    // Credentials are not task inputs, outputs, source files or log messages.
+    outputs.upToDateWhen { false }
+    outputs.dir(releaseIdentityResources)
+    doLast {
+        if (socialReleaseIdentity.values().any { it == null || it.isEmpty() }) {
+            throw new GradleException('SOCIAL_RELEASE_IDENTITY_REQUIRED')
+        }
+        def expected = socialReleaseIdentity.fingerprint
+        if (!(expected ==~ /[0-9a-fA-F]{64}/)) {
+            throw new GradleException('SOCIAL_RELEASE_FINGERPRINT_INVALID')
+        }
+        def store = file(socialReleaseIdentity.store)
+        if (!store.isFile() || store.canonicalFile == new File(System.getProperty('user.home'), '.android/debug.keystore').canonicalFile) {
+            throw new GradleException('SOCIAL_RELEASE_STORE_REFUSED')
+        }
+        char[] password = socialReleaseIdentity.storePassword.toCharArray()
+        def certificate
+        try {
+            def keyStore = java.security.KeyStore.getInstance(store, password)
+            if (!keyStore.isKeyEntry(socialReleaseIdentity.alias)) {
+                throw new GradleException('SOCIAL_RELEASE_SIGNING_ALIAS_REQUIRED')
+            }
+            certificate = keyStore.getCertificate(socialReleaseIdentity.alias)
+        } catch (Exception ignored) {
+            throw new GradleException('SOCIAL_RELEASE_CERTIFICATE_UNAVAILABLE')
+        } finally { java.util.Arrays.fill(password, (char) 0) }
+        if (!(certificate instanceof java.security.cert.X509Certificate)) {
+            throw new GradleException('SOCIAL_RELEASE_CERTIFICATE_UNAVAILABLE')
+        }
+        certificate.checkValidity()
+        def actual = java.security.MessageDigest.getInstance('SHA-256').digest(certificate.encoded).encodeHex().toString()
+        if (!actual.equalsIgnoreCase(expected) ||
+            certificate.subjectX500Principal.name.contains('CN=Android Debug') ||
+            actual == 'd4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e') {
+            throw new GradleException('SOCIAL_RELEASE_SIGNER_MISMATCH_OR_DEBUG')
+        }
+        def values = new File(releaseIdentityResources.get().asFile, 'values')
+        values.mkdirs()
+        new File(values, 'social_login.xml').setText(
+            '<?xml version="1.0" encoding="utf-8"?><resources><string-array name="ynx_social_login_signer_sha256" translatable="false"><item>' + actual + '</item></string-array></resources>', 'UTF-8')
+    }
+}
+tasks.configureEach {
+    if (name == 'preReleaseBuild') dependsOn(generateSocialLoginReleaseIdentity)
+}
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace 'com.ynx.social'
+    sourceSets.release.res.srcDir(releaseIdentityResources)
+    defaultConfig {
+        applicationId 'com.ynx.social'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 13
+        versionName "1.0.12"
+        buildConfigField "boolean", "YNX_VEIL_NORMAL_PRODUCT_QA", normalProductQa.toString()
+
+        if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+            testInstrumentationRunner ((findProperty('ynxVeilPqIdentityQa') ?: 'false').toBoolean()
+                ? 'com.ynx.social.matrix.VeilPqInstalledInstrumentation'
+                : 'com.ynx.social.matrix.VeilInstalledCoreCheck')
+        }
+
+        buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+    }
+    signingConfigs {
+        release {
+            if (socialReleaseIdentity.values().every { it != null && !it.isEmpty() }) {
+                storeFile file(socialReleaseIdentity.store)
+                storePassword socialReleaseIdentity.storePassword
+                keyAlias socialReleaseIdentity.alias
+                keyPassword socialReleaseIdentity.keyPassword
+            }
+        }
+        debug {
+            // Debug evidence uses the developer machine's standard Android
+            // debug key. No signing store or production credential is kept in
+            // the Social repository.
+            storeFile new File(System.getProperty('user.home'), '.android/debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug {
+            if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean() && !normalProductQa) {
+                // Isolated QA identity: never replace an existing signed app
+                // or erase its user data to test an unactivated core candidate.
+                applicationIdSuffix '.veilqa'
+            }
+            signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig signingConfigs.release
+            def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
+            shrinkResources enableShrinkResources.toBoolean()
+            minifyEnabled enableMinifyInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
+            def enablePngCrunchInRelease = findProperty('android.enablePngCrunchInReleaseBuilds') ?: 'true'
+            crunchPngs enablePngCrunchInRelease.toBoolean()
+        }
+m1Qa {
+    initWith debug
+    applicationIdSuffix '.m1qa'
+    versionNameSuffix '-INCOMPLETE-QA-P02R25'
+    matchingFallbacks = ['debug']
+    signingConfig signingConfigs.debug
+    resValue 'string', 'm1_qa_app_name', 'YNX Social M1 QA'
+}
+parallelQa {
+
+            // Same normal product, distinct Android UID/data/Keystore namespace.
+            // Never an update to com.ynx.social; never a release identity.
+            initWith debug
+            applicationIdSuffix '.veilqa'
+            versionNameSuffix '-INCOMPLETE-QA'
+            matchingFallbacks = ['debug']
+            signingConfig signingConfigs.debug
+            resValue 'string', 'parallel_qa_app_name', 'YNX Social QA (Incomplete)'
+        }
+    }
+    packagingOptions {
+        resources {
+            if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+                // Desktop resources from the pinned client JAR are not Android JNI.
+                excludes += [
+                    'libsignal_jni_aarch64.dylib',
+                    'libsignal_jni_amd64.dylib',
+                    'libsignal_jni_testing_aarch64.dylib',
+                    'libsignal_jni_testing_amd64.dylib',
+                    'signal_jni_amd64.dll',
+                    'signal_jni_testing_amd64.dll'
+                ]
+            }
+        }
+        jniLibs {
+            if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+                excludes += ['**/libsignal_jni_testing.so']
+                // Core is a verified c-shared artifact. Preserve the exact ELF in the APK.
+                keepDebugSymbols += ['**/libynx_artifact_release.so']
+            }
+            def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'
+            // The normal CODE-image owner requires the installer-extracted
+            // canonical regular JNI file; direct base.apk!/lib mappings cannot
+            // satisfy its physical image contract. This sets packaging only.
+            useLegacyPackaging (normalProductQa || enableLegacyPackaging.toBoolean())
+        }
+    }
+    androidResources {
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+}
+
+tasks.configureEach {
+    if (name == 'preParallelQaBuild' || name == 'preM1QaBuild') {
+        doFirst {
+            if (!normalProductQa || !(findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+                throw new GradleException('SOCIAL_PARALLEL_QA_REQUIRES_NORMAL_KERNEL_PRODUCT')
+            }
+        }
+    }
+}
+
+// Apply static values from `gradle.properties` to the `android.packagingOptions`
+// Accepts values in comma delimited lists, example:
+// android.packagingOptions.pickFirsts=/LICENSE,**/picasa.ini
+["pickFirsts", "excludes", "merges", "doNotStrip"].each { prop ->
+    // Split option: 'foo,bar' -> ['foo', 'bar']
+    def options = (findProperty("android.packagingOptions.$prop") ?: "").split(",");
+    // Trim all elements in place.
+    for (i in 0..<options.size()) options[i] = options[i].trim();
+    // `[] - ""` is essentially `[""].filter(Boolean)` removing all empty strings.
+    options -= ""
+
+    if (options.length > 0) {
+        println "android.packagingOptions.$prop += $options ($options.length)"
+        // Ex: android.packagingOptions.pickFirsts += '**/SCCS/**'
+        options.each {
+            android.packagingOptions[prop] += it
+        }
+    }
+}
+
+dependencies {
+    if ((findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+        // Exact dependency used by the pinned upstream Android carrier.
+        coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:1.1.6'
+        androidTestImplementation('org.signal:libsignal-client:0.104.0') {
+            version { strictly '0.104.0' }
+        }
+        androidTestImplementation project(':ynx-social-native-matrix')
+    }
+    // The version of react-native is set by the React Native Gradle Plugin
+    implementation("com.facebook.react:react-android")
+
+    def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
+    def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";
+    def isWebpAnimatedEnabled = (findProperty('expo.webp.animated') ?: "") == "true";
+
+    if (isGifEnabled) {
+        // For animated gif support
+        implementation("com.facebook.fresco:animated-gif:${expoLibs.versions.fresco.get()}")
+    }
+
+    if (isWebpEnabled) {
+        // For webp support
+        implementation("com.facebook.fresco:webpsupport:${expoLibs.versions.fresco.get()}")
+        if (isWebpAnimatedEnabled) {
+            // Animated webp support
+            implementation("com.facebook.fresco:animated-webp:${expoLibs.versions.fresco.get()}")
+        }
+    }
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+}
+
+// Frozen same-product frontend; normal security and native carrier gates remain.
+if (normalProductQa) {
+    apply from: file('ynx-frozen-frontend-current.gradle')
+}

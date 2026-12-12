@@ -1,0 +1,4 @@
+<resources>
+  <!-- No observed/debug certificate is self-approved as a browser registration. -->
+  <string-array name="ynx_social_qa_login_signer_sha256" />
+</resources>
