@@ -8,16 +8,17 @@ import type {AccountEntryCase} from './accountEntry';
 
 // Real panel handlers and real retained-attempt gate. Only rendering and native
 // public results are controlled here; this does not supply runtime authority.
-function panel(options: {original?: unknown; holdRead?: boolean} = {}) {
+function panel(options: {original?: unknown; holdRead?: boolean; initialStatus?: string; holdProgress?: boolean; diagnostic?: () => Promise<unknown>} = {}) {
   const calls: string[] = [];
   let reads = 0, finishRead: ((value: unknown) => void) | null = null;
   const absent = {version: 1, scope: 'PROCESS', originalState: 'ABSENT', originalCase: null, status: 'UNAVAILABLE', deviceAuthorization: 'REQUIRED'};
   let original: unknown = options.original ?? absent;
   const gate = new AccountLoginGate(async () => ({
-    beginAccountLogin: async intent => {calls.push(`begin:${intent}`); return {status: 'AWAIT_CALLBACK', deviceAuthorization: 'REQUIRED'};},
+    beginAccountLogin: async intent => {calls.push(`begin:${intent}`); return {status: options.initialStatus ?? 'AWAIT_CALLBACK', deviceAuthorization: 'REQUIRED'};},
     observeAccountLogin: async () => {calls.push('observe'); return {status: 'AWAIT_CALLBACK', deviceAuthorization: 'REQUIRED'};},
     cancelAccountLogin: async () => {calls.push('cancel'); return {status: 'CANCELLED', deviceAuthorization: 'REQUIRED'};},
-    readAccountLoginOriginal: async () => {reads++; return options.holdRead ? new Promise(resolve => {finishRead = resolve;}) : original;},
+    readAccountLoginFailureDiagnostic: options.diagnostic,
+    readAccountLoginOriginal: async () => {reads++; return options.holdRead || (options.holdProgress && reads > 1) ? new Promise(resolve => {finishRead = resolve;}) : original;},
   }));
   const slots: any[] = [], effects: Array<() => void> = [];
   const listeners = new Set<(state: string) => void>();
@@ -47,8 +48,11 @@ function panel(options: {original?: unknown; holdRead?: boolean} = {}) {
   const compiled = ts.transpileModule(readFileSync(new URL('./AccountLoginPanel.tsx', import.meta.url), 'utf8'),
     {compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true, target: ts.ScriptTarget.ES2022}}).outputText;
   const module = {exports: {} as any};
-  new Function('require', 'module', 'exports', compiled)(imports, module, module.exports);
-  let props = {intent: 'newIdentityFirstDevice' as AccountEntryCase, locale: 'en', disabled: false};
+  const timers = new Set<() => void>();
+  const schedule = (fn: () => void) => {timers.add(fn); return fn;};
+  new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', compiled)(
+    imports, module, module.exports, schedule, (fn: () => void) => timers.delete(fn));
+  let props = {intent: 'newIdentityFirstDevice' as AccountEntryCase, locale: 'en', disabled: false, controlsVisible: true};
   const render = (next: Partial<typeof props> = {}) => {props = {...props, ...next}; cursor = 0; tree = module.exports.AccountLoginPanel(props); for (const effect of effects.splice(0)) effect();};
   const all = (root = tree): any[] => Array.isArray(root) ? root.flatMap(child => all(child ?? null)) : !root || typeof root !== 'object' ? [] : [root, ...all(root.props?.children ?? [])];
   const control = (label: string) => {const found = all().find(node => node.props?.accessibilityLabel === label); assert.ok(found, label); return found;};
@@ -57,6 +61,12 @@ function panel(options: {original?: unknown; holdRead?: boolean} = {}) {
   return {calls, gate, render, control, tick,
     all,
     reads: () => reads,
+    timerCount: () => timers.size,
+    advance: async () => {
+      const current = [...timers]; timers.clear();
+      for (const fire of current) fire();
+      await tick();
+    },
     original: (value: unknown) => {original = value;},
     finishRead: (value: unknown) => {assert.ok(finishRead); finishRead(value);},
     background: () => {appState.currentState = 'background';},
@@ -164,4 +174,101 @@ test('actual process-local absence enables one explicit begin without a false un
   assert.equal(ui.all().some(node => node.type === 'Text' && node.props.children.includes('Secure sign-in is not available in this build.')), false);
   ui.control('Create account').props.onPress(); await ui.tick();
   assert.deepEqual(ui.calls, ['begin:A']);
+});
+
+
+const retainedProgress = (status: string, originalCase = 'A') => ({
+  version: 1, scope: 'NATIVE_STORAGE', originalState: 'RETAINED', originalCase,
+  status, deviceAuthorization: 'REQUIRED',
+});
+async function startPending(holdProgress = false) {
+  const ui = panel({initialStatus: 'OBSERVATION_PENDING', holdProgress});
+  await ui.tick();
+  ui.control('Create account').props.onPress(); await ui.tick();
+  assert.equal(ui.gate.getSnapshot().status, 'OBSERVATION_PENDING');
+  assert.deepEqual(ui.calls, ['begin:A']);
+  return ui;
+}
+
+test('foreground login presents the completed local result without another sign-in or HTTP observation', async () => {
+  for (const terminal of ['REVIEW_REQUIRED', 'ACCOUNT_OBSERVED', 'AWAIT_CALLBACK', 'VERIFIED_CALLBACK_REQUIRED']) {
+    const ui = await startPending();
+    ui.original(retainedProgress('OBSERVATION_PENDING')); await ui.advance();
+    ui.original(retainedProgress(terminal)); await ui.advance();
+    assert.equal(ui.gate.getSnapshot().status, terminal);
+    assert.equal(ui.gate.getSnapshot().intent, 'newIdentityFirstDevice');
+    assert.equal(ui.reads(), 3);
+    assert.equal(ui.timerCount(), 0);
+    assert.deepEqual(ui.calls, ['begin:A']);
+  }
+});
+
+test('a hidden, disabled, background, changed or unmounted panel cannot accept a late local result', async () => {
+  for (const boundary of ['hidden', 'disabled', 'background', 'changed', 'unmounted']) {
+    const ui = await startPending(true);
+    await ui.advance();
+    assert.equal(ui.reads(), 2);
+    if (boundary === 'hidden') ui.render({controlsVisible: false});
+    if (boundary === 'disabled') ui.render({disabled: true});
+    if (boundary === 'background') ui.background();
+    if (boundary === 'changed') ui.render({intent: 'existingIdentityAddDevice'});
+    if (boundary === 'unmounted') ui.unmount();
+    ui.finishRead(retainedProgress('ACCOUNT_OBSERVED')); await ui.advance();
+    assert.equal(ui.gate.getSnapshot().status, 'OBSERVATION_PENDING');
+    assert.equal(ui.timerCount(), 0);
+    assert.deepEqual(ui.calls, ['begin:A']);
+  }
+});
+
+test('a local read cannot replace a cancellation or a different original', async () => {
+  const ui = await startPending(true);
+  await ui.advance();
+  ui.control('Cancel sign-in').props.onPress(); await ui.tick();
+  ui.finishRead(retainedProgress('ACCOUNT_OBSERVED')); await ui.tick();
+  assert.equal(ui.gate.getSnapshot().status, 'CANCELLED');
+  assert.deepEqual(ui.calls, ['begin:A', 'cancel']);
+  for (const other of [retainedProgress('ACCOUNT_OBSERVED', 'B'), {...retainedProgress('ACCOUNT_OBSERVED'), deviceAuthorization: 'GRANTED'}, null]) {
+    const another = await startPending();
+    another.original(other); await another.advance();
+    assert.equal(another.gate.getSnapshot().status, 'OBSERVATION_PENDING');
+    assert.equal(another.timerCount(), 0);
+    assert.equal(another.reads(), 2);
+    assert.deepEqual(another.calls, ['begin:A']);
+  }
+});
+
+test('slow local progress reads do not overlap or keep polling indefinitely', async () => {
+  const ui = await startPending();
+  ui.original(retainedProgress('OBSERVATION_PENDING'));
+  for (let i = 0; i < 50; i++) await ui.advance();
+  assert.ok(ui.reads() > 1 && ui.reads() <= 31);
+  assert.equal(ui.timerCount(), 0);
+  assert.deepEqual(ui.calls, ['begin:A']);
+  const slow = await startPending(true);
+  for (let i = 0; i < 4; i++) await slow.advance();
+  assert.equal(slow.reads(), 2);
+  assert.equal(slow.timerCount(), 0);
+  slow.finishRead(retainedProgress('REVIEW_REQUIRED')); await slow.tick();
+  assert.equal(slow.gate.getSnapshot().status, 'REVIEW_REQUIRED');
+});
+
+
+test('startup TLS refusal is shown only for known pre-submission failure and a late diagnostic cannot lose progress', async () => {
+  for (const remoteOutcomeUnknown of [false, true]) {
+    let resolve!: (value: unknown) => void;
+    const first = new Promise<unknown>(done => { resolve = done; });
+    const ui = panel({initialStatus: 'OBSERVATION_PENDING', holdProgress: true, diagnostic: () => first});
+    await ui.tick();
+    ui.control('Create account').props.onPress(); await ui.tick();
+    await ui.advance();
+    resolve({state: 'CLIENT_REFUSED', operation: 'START', reason: 'TLS_FAILED', httpStatus: 0,
+      remoteOutcomeUnknown, exception: 'NONE'});
+    await ui.tick();
+    ui.finishRead(retainedProgress('REVIEW_REQUIRED')); await ui.tick();
+    assert.equal(ui.gate.getSnapshot().status, 'REVIEW_REQUIRED');
+    const visible = ui.all().filter(item => item.type === 'Text').flatMap(item => item.props.children);
+    assert.equal(visible.some(text => String(text).includes('secure connection')), !remoteOutcomeUnknown);
+    assert.equal(visible.some(text => String(text).includes('needs review')), remoteOutcomeUnknown);
+    assert.deepEqual(ui.calls, ['begin:A']);
+  }
 });

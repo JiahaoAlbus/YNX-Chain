@@ -11,6 +11,7 @@ const copy = {
     checkSaved: 'Check saved sign-in', checkingSaved: 'Checking for a sign-in you can continue…',
     savedUnavailable: 'The saved sign-in could not be checked. Check again before starting another sign-in.',
     ready: 'Choose an account option to sign in.',
+    secureConnection: 'A secure connection to the sign-in service could not be established. Sign-in did not start.',
     original: 'Original sign-in', retained: 'This flow stays with its original case, including after cancellation or a return here. Switching requires a separate supported recovery flow.',
     UNAVAILABLE: 'Secure sign-in is not available in this build.',
     VERIFIED_CALLBACK_REQUIRED: 'The secure return link is not ready for this installation. Sign-in has not started.',
@@ -29,6 +30,7 @@ const copy = {
     checkSaved: '检查登录记录', checkingSaved: '正在检查是否有可继续的登录…',
     savedUnavailable: '暂时无法检查原登录记录。请先重新检查，再继续登录。',
     ready: '请选择账户入口继续登录。',
+    secureConnection: '无法与登录服务建立安全连接，尚未发起登录。',
     original: '原登录流程', retained: '此流程始终归属原入口，取消或返回此页面也不会切换。更换入口需另有受支持的恢复流程。',
     UNAVAILABLE: '当前构建的安全登录暂不可用。',
     VERIFIED_CALLBACK_REQUIRED: '此安装版本的安全返回链接尚未就绪，尚未发起登录。',
@@ -48,6 +50,7 @@ const copy = {
     checkSaved: '檢查登入記錄', checkingSaved: '正在檢查是否有可繼續的登入…',
     savedUnavailable: '暫時無法檢查原登入記錄。請先重新檢查，再繼續登入。',
     ready: '請選擇帳戶入口繼續登入。',
+    secureConnection: '無法與登入服務建立安全連線，尚未發起登入。',
     original: '原登入流程', retained: '此流程始終歸屬原入口，取消或返回此頁面也不會切換。更換入口需另有受支持的恢復流程。',
     UNAVAILABLE: '當前構建的安全登入暫不可用。',
     VERIFIED_CALLBACK_REQUIRED: '此安裝版本的安全返回連結尚未就緒，尚未發起登入。',
@@ -96,10 +99,37 @@ export function AccountLoginPanel({intent, locale, disabled, controlsVisible = t
     });
     return () => { mounted.current = false; subscription.remove(); }; // Gate owns attempt/feedback beyond this panel.
   }, []);
+  useEffect(() => {
+    if (!controlsVisible || disabled || attempt.pending || attempt.intent !== intent ||
+        attempt.originalState !== 'RETAINED' || attempt.status !== 'OBSERVATION_PENDING') return;
+    let stopped = false;
+    let remaining = 30;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const visible = () => !stopped && mounted.current && AppState.currentState === 'active' &&
+      presentation.current.intent === intent && !presentation.current.disabled;
+    const stop = () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') stop();
+    });
+    const read = async () => {
+      if (!visible()) return;
+      const pending = await accountLoginGate.readPendingProgress(intent, visible);
+      if (pending && visible() && --remaining > 0) timer = setTimeout(read, 1000);
+    };
+    timer = setTimeout(read, 300);
+    return () => { stop(); subscription.remove(); };
+  }, [attempt.intent, attempt.originalState, attempt.status, attempt.pending, intent, controlsVisible, disabled]);
   // The observer stays mounted across local navigation; hidden controls cannot
   // execute a retained callback or start a new login. Recovery remains read-only.
   if (!controlsVisible) return null;
   const text = copy[locale];
+  const failure = attempt.failureDiagnostic;
+  const startConnectionFailed = attempt.status === 'REVIEW_REQUIRED' &&
+    failure?.state === 'CLIENT_REFUSED' && failure.operation === 'START' &&
+    failure.reason === 'TLS_FAILED' && failure.httpStatus === 0 && !failure.remoteOutcomeUnknown;
   const unavailable = disabled || attempt.pending;
   const hasOriginal = attempt.intent !== null;
   const resumeDisabled = unavailable || attempt.intent !== intent || attempt.originalState !== 'RETAINED' || attempt.status === 'CANCELLED' || attempt.status === 'CLOSED';
@@ -117,7 +147,7 @@ export function AccountLoginPanel({intent, locale, disabled, controlsVisible = t
     {hasOriginal && <View style={styles.supportLinks}>{(['observe', 'cancel'] as const).map(operation => <Pressable key={operation} accessibilityRole="button" accessibilityLabel={text[operation]} disabled={unavailable} accessibilityState={{disabled: unavailable}}
       onPress={() => run(operation)} style={styles.linkButton}><Text style={styles.linkText}>{text[operation]}</Text></Pressable>)}</View>}
     {attempt.intent === null && attempt.originalState === 'UNAVAILABLE' && <Pressable accessibilityRole="button" accessibilityLabel={text.checkSaved} disabled={disabled || attempt.pending} accessibilityState={{disabled: disabled || attempt.pending}} onPress={() => run('recover')} style={[styles.button, (disabled || attempt.pending) && styles.buttonDisabled]}><Text style={styles.buttonText}>{text.checkSaved}</Text></Pressable>}
-    {attempt.intent !== null && attempt.status && <Text accessibilityLiveRegion="polite" style={styles.text}>{text[attempt.status]}</Text>}
+    {attempt.intent !== null && attempt.status && <Text accessibilityLiveRegion="polite" style={styles.text}>{startConnectionFailed ? text.secureConnection : text[attempt.status]}</Text>}
     {(attempt.diagnostic || attempt.failureDiagnostic) && <>
       <Pressable accessibilityRole="button" onPress={() => setDetails(value => !value)}><Text style={styles.text}>{productCopy(locale, 'diagnostics')}</Text></Pressable>
       {details && <>
