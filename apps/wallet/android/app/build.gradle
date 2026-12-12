@@ -231,6 +231,35 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("secure"
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
 }
 
+// Never strip or substitute the pinned arm64 c-shared Core. Keep the
+// qualified combined archive path independent of the split runtime check.
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (!(variant.buildType in ["debug", "release"])) return
+    variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
+    def runtime = project.findProperty("ynxAuthMobileCoreRuntime")
+    if (!runtime) return
+    def apkDir = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE)
+    def suffix = variant.name.capitalize()
+    def ndk = android.ndkDirectory.absolutePath
+    def tools = new File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}").absolutePath
+    def kind = variant.buildType
+    def checkRuntime = tasks.register("check${suffix}CustodyRuntimeApks", Exec) {
+        workingDir projectRoot
+        inputs.dir(apkDir)
+        inputs.file(runtime)
+        inputs.file(new File(projectRoot, "scripts/check-custody-runtime-apk.mjs"))
+        // No output marker. Always inspect the actual APK bytes, including
+        // cached package outputs, before an assemble or install can succeed.
+        doFirst {
+            commandLine "node", "scripts/check-custody-runtime-apk.mjs",
+                apkDir.get().asFile.absolutePath, runtime, ndk, tools, kind
+        }
+    }
+    tasks.matching { it.name == "package${suffix}" }.configureEach { finalizedBy checkRuntime }
+    tasks.matching { it.name == "assemble${suffix}" || it.name == "install${suffix}" }
+        .configureEach { dependsOn checkRuntime }
+}
+
 // No fallback to a previous lab, device settings, remote discovery or the
 // production archive. Check the external originals every time we assemble.
 def prepareDirectLedger = tasks.register("prepareDirectLedger", Exec) {
