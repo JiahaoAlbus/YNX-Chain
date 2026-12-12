@@ -162,6 +162,10 @@ struct Owner {
   };
   add("YNX-ANDROID-PROTECTED-REVIEW/v1");add(src.scopeOriginal);
   add(row.policy.rootDigest);add(row.policy.enrollmentDigest);add(row.androidApprovalSpkiSHA256);
+  if(&child==&submission){
+   add("YNX-PQ-GATEWAY-POST/v1");add(row.transactionGateway.host);
+   add(row.transactionGateway.spkiSHA256);add("/transactions/pq/broadcast");
+  }
   add(std::to_string(epoch.runtime));add(std::to_string(epoch.generation));add(prompt);
   auto rc=child.confirm(prompt,row.androidApprovalSpkiSHA256,q::originalSHA256(input),
     std::max<uint32_t>(2,row.minimumProtection),std::min<uint32_t>(row.uiTimeoutMS,uint32_t(remaining)));
@@ -194,15 +198,20 @@ struct Owner {
   }
   q::Bytes wire;
   if(!read("message",wire))return fail(d::changed);
-  summary=review::transfer(wire,network,account,chain).summary();
+  const auto transfer=review::transfer(wire,network,account,chain);
+  // 760a30fcb consensus.SignedTransactionFeeYNXT. No alternate fee
+  // schedule is admitted until the release cohort itself is updated.
+  if(transfer.fee!=1)return fail(d::invalid);
+  summary=transfer.summary();
   return confirm(approval,"Sign transfer only. Do not send.","");
  }
  int32_t claimSubmit(YNXMobileSelectedPublicSpan member){
   if(auto rc=check(6))return rc;
-  if(submitAttempt||!member.bytes||!member.length||member.length>98304)return fail(d::invalid);
+  if(submitAttempt||!member.bytes||!member.length||member.length>gateway::MaxMember)return fail(d::invalid);
   submitAttempt=true;
   const auto digest=q::originalSHA256(q::Bytes(member.bytes,member.bytes+member.length));
-  if(auto rc=confirm(submission,"Send signed transfer","\nSigned member SHA256 "+digest))return rc;
+  const auto& gateway=selected->row.transactionGateway;
+  if(auto rc=confirm(submission,"Send signed transfer","\nSigned member SHA256 "+digest+"\nGateway "+gateway.host))return rc;
   return check(3);
  }
  int32_t initialize(YNXMobilePQSelectedOriginal*token){

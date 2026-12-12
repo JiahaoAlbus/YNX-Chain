@@ -8,6 +8,7 @@
 #include "AndroidAccountPickerBind.h"
 #include "AndroidReviewBind.h"
 #include "auth-ordinary/AndroidOrdinaryBind.h"
+namespace ynx::mobilepq::gateway { bool bindAndroid(JNIEnv*)noexcept; }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_ynx_wallet_pq_YNXPQCustodyModule_nativeInstall(JNIEnv* env,jobject,jlong runtime,jobject invoker,jlongArray adopted){
  uint64_t binding=0;bool installed=false;
@@ -19,6 +20,7 @@ Java_com_ynx_wallet_pq_YNXPQCustodyModule_nativeInstall(JNIEnv* env,jobject,jlon
   if(!ynx::mobilepq::directories::bindAndroidApplicationDirectory(env))return JNI_FALSE;
   if(!ynx::mobilepq::picker::bindAndroid(env))return JNI_FALSE;
   if(!ynx::mobilepq::review::bindAndroid(env))return JNI_FALSE;
+  if(!ynx::mobilepq::gateway::bindAndroid(env))return JNI_FALSE;
 #else
   (void)env;
 #endif

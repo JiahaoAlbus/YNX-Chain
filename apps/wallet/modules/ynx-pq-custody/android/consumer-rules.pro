@@ -6,3 +6,4 @@
 -keep class com.ynx.wallet.pq.NativeSelectedAccountUI { *; }
 -keepclassmembers class com.ynx.wallet.pq.YNXPQCustodyModule { native <methods>; }
 -keep class com.ynx.wallet.pq.NativeSelectedApproval { *; }
+-keep class com.ynx.wallet.pq.NativeGatewayTransport { *; }

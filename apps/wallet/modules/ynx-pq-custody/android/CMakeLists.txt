@@ -23,7 +23,7 @@ if(YNX_AUTH_MOBILE_CORE_RUNTIME)
    IMPORTED_SONAME "libynx_artifact_release.so")
  target_link_libraries(ynx_auth_mobile INTERFACE ynx_mobile_original_core)
 endif()
-add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.cpp src/main/cpp/SelectedAppDirectoryAndroid.cpp src/main/cpp/NativeAccountPickerAndroid.cpp src/main/cpp/AndroidReview.cpp
+add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.cpp src/main/cpp/SelectedAppDirectoryAndroid.cpp src/main/cpp/NativeAccountPickerAndroid.cpp src/main/cpp/AndroidReview.cpp src/main/cpp/AndroidGateway.cpp
  src/main/cpp/auth-ordinary/NativeBackupFormat.cpp
  src/main/cpp/auth-ordinary/NativeOrdinary.cpp
  src/main/cpp/auth-ordinary/AndroidOrdinaryCrypto.cpp

@@ -35,9 +35,10 @@ from app profiles. The PUBLIC driver must never be linked in an app.
   check observes cancellation, expiry and runtime loss through its return.
   It does not promise atomic revocation inside the underlying primitive or
   recovery of bytes lost before durable storage.
-* The concrete final-r1 producer lacks authenticated dispatch. It declines
-  broadcast preflight before submission admission. Original reads remain
-  subject to existing Source and journal checks.
+* The original final-r1 release source has no transaction endpoint. The
+  Android successor requires independently reviewed chain Gateway data in
+  the same row. Missing configuration stops broadcast before submission
+  admission. Original reads remain subject to Source and journal checks.
 * No reviewed release rows, trusted device selection, Source18/transaction
   runtime, application identity or live transport are installed here.
   `unresolved.txt` lists outstanding symbols including platform dependencies.
@@ -215,3 +216,31 @@ Source18 commissioning, live revocation checks and authenticated transmission
 must be established before any transaction can be approved and sent. Archive
 creation and APK inspection do not provide those capabilities or qualify an
 installation for public release.
+
+
+## Transaction delivery in the Android successor
+
+For a transaction row the issuer must separately commission
+`transactionGateway` with a canonical lowercase DNS host, lowercase leaf
+SPKI SHA-256 hex, network ID and native chain ID matching the signed Source.
+The transport uses HTTPS on port 443, Android TLS chain and hostname checks,
+and the exact leaf pin. Neither the identity service, emulator certificate,
+observer URL nor an application argument supplies a transaction destination.
+
+The N1 transfer path follows Core 760a30fcb. The protected review checks
+the fixed fee of 1 YNXT. The separate submission prompt binds the signed
+Member digest, gateway, pin and POST path. Only the original capture with
+the same signed Member and durable submit-entered record may proceed.
+The worker rechecks current before connection, after TLS before headers
+and before handing over the body once. The private transport sends the
+original bytes (at most 64 KiB) as application/octet-stream to
+`/transactions/pq/broadcast`. Redirects and automatic retries are disabled.
+A network interruption after transmission may leave the request accepted.
+
+The native hash is 0x followed by SHA-256 of the signed wire. It is a lookup
+key. A correlated Gateway reply remains an observation with no independent
+finality. The retained 71-byte local observation contains a format tag,
+HTTP code, correlation flag, Member digest and response digest. No raw HTTP
+error or response body is returned to the UI. Loss of acknowledgement, no
+reply, or a mismatch stays UNKNOWN. Query never POSTs. Reading a stored
+observation does not fetch fresh consensus evidence.

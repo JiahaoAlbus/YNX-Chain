@@ -86,7 +86,24 @@ static void checkOriginalWire(int fd,const struct stat& st,const std::string& op
  std::cout<<"PASS Android V2 original request and result discriminators (PUBLIC DATA only)\n";
 }
 
+static void checkGatewayData(){
+ using ynx::mobilepq::gateway::Destination;
+ using ynx::mobilepq::gateway::eligible;
+ const std::string network(64,'5');
+ Destination d{"chain.test",std::string(64,'f'),network,"6423"};
+ assert(eligible(d,network,"6423"));
+ assert(!eligible(d,std::string(64,'6'),"6423")&&!eligible(d,network,"6424"));
+ for(auto host:{"","wallet-auth.ynxweb4.com","chain.test/","a.test?p","a.test:443",
+                "a.test@b.test","127.0.0.1","a..test","a.-test","*.test","xn.test."}){
+  auto wrong=d;wrong.host=host;assert(!eligible(wrong,network,"6423"));
+ }
+ d.spkiSHA256=std::string(64,'0');assert(!eligible(d,network,"6423"));
+ d.spkiSHA256="";assert(!eligible(d,network,"6423"));
+ std::cout<<"PASS independent transaction gateway DATA boundaries only\n";
+}
+
 int main(int argc,char**argv) {
+ checkGatewayData();
  checkReviewWire();
  assert(argc==2);
  int fd=open(argv[1],O_RDONLY|O_DIRECTORY|O_NOFOLLOW);assert(fd>=0);
@@ -147,6 +164,16 @@ int main(int argc,char**argv) {
  assert(p.journal->transition(0,1,{})==binding); // cannot replay SIGN
  assert(!p.journal->transition(3,7,p.member));
  assert(!matches()); // no signed-only phase after submit admission
+ // No HTTP authority here. Verify the fixed observation survives a cold
+ // journal reopen and cannot be swapped for different bytes or resubmitted.
+ Bytes observation(71,0);observation[0]=0x59;
+ assert(!p.journal->retainResponse(1,observation));
+ assert(!p.journal->close());p.journal=openOriginal();
+ Bytes retained;bool present=false;
+ assert(!p.journal->readOriginalResponse(retained,present)&&present&&retained==observation);
+ observation.back()^=1;
+ assert(p.journal->retainResponse(1,observation)!=0);
+ assert(p.journal->transition(3,7,p.member)!=0);
  assert(!p.journal->close());assert(!close(fd));
  std::cout<<"PASS final-r1 original journal and retained Member fences (PUBLIC DATA only)\n";
 }

@@ -4,6 +4,11 @@
  #include "ProtectedMobilePQ.h"
 +#include "AndroidOriginalV2.h"
  #include "MobileRegisteredSlot.h"
+@@ -56,3 +57,3 @@
+  virtual std::shared_ptr<OriginalJournal> originalOSJournal()const noexcept{return {};}
+- virtual int32_t dispatch(Bytes& response,bool& selected)=0;
++ virtual int32_t dispatch(YNXMobilePQCapture* parent,Bytes& response,bool& selected)=0;
+  virtual int32_t query(Bytes& response,bool& selected)=0;
 @@ -64,2 +65,10 @@
   virtual bool closed() const noexcept=0;
 + // Private final-r1 successor. Rebuild every Auth TU together. This never
@@ -17,11 +22,18 @@
  };
 --- a/MobileQualifiedOriginal.hpp
 +++ b/MobileQualifiedOriginal.hpp
-@@ -19,2 +19,5 @@
+@@ -2,2 +2,3 @@
+ #include "MobileCapturePrivate.hpp"
++#include "AndroidGateway.h"
+ #include "MobileHeldOriginals.hpp"
+@@ -19,2 +20,8 @@
   std::array<uint8_t,32>itemID{};
 + // Independent, attested Android Protected Confirmation key. Never copied
 + // from the supplied Source artifacts or a device's local certificate.
 + std::string androidApprovalSpkiSHA256;
++ // Separate from the Source18 gateway and its pin. Only an approved row
++ // may identify the chain Gateway, chain ID, network and leaf public key.
++ ynx::mobilepq::gateway::Destination transactionGateway;
  };
 --- a/MobileQualifiedOriginal.cpp
 +++ b/MobileQualifiedOriginal.cpp
@@ -33,13 +45,14 @@
 @@ -36,3 +38,3 @@
   std::shared_ptr<physical::HeldOriginals>held_,journalDirectory_,slotDirectory_;
 - SourceOriginals evidence_;SourceMetadata metadata_;Originals originals_;std::string journalSlot_;
-+ SourceOriginals evidence_;SourceMetadata metadata_;Originals originals_;std::string journalSlot_;Bytes reviewedSubmitMember_;
++ SourceOriginals evidence_;SourceMetadata metadata_;Originals originals_;std::string journalSlot_;Bytes reviewedSubmitMember_;bool dispatchSelected_=false;
   std::shared_ptr<OriginalJournal>journal_;store::RegisteredOriginal registered_;store::Receipt restoreReceipt_;
-@@ -88,2 +90,3 @@
+@@ -88,2 +90,4 @@
    uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(auto e=journal_->readOS43Outcome(os))return fail(e);if((mode_!=3&&(flags||os.available))||(mode_==3&&!flags&&!os.available))return fail(unknown);
++  if(mode_==3&&(flags&2)){if(auto e=retainHash(member))return e;}
 +  if(mode_==1&&!ynx::mobilepq::original::supportedID(originals_.originalOperationID))return fail(binding);
    if(mode_!=3){auto scope=asBytes(metadata_.scopeOriginal);if(auto e=ynx_mobile_pq_selected_original_claim_review_v1(selected_,{scope.data(),scope.size()},{originals_.review.data(),originals_.review.size()}))return fail(e);reviewClaimed_=true;}
-@@ -92,3 +95,9 @@
+@@ -92,3 +96,9 @@
   const Originals&originals()const noexcept override{return originals_;}
 - int32_t current(uint32_t phase)override{if(actor_!=std::this_thread::get_id())return wrongThread;if(retired_||closeSelected_||!row_||!held_||(!journal_&&!registrationOnly_)||!selected_||phase<1||phase>5)return capture::closed;
 + int32_t current(uint32_t phase)override{return checkCurrent(phase,nullptr);}
@@ -50,15 +63,35 @@
 +  if((phase==YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)!=(retained!=nullptr))return fail(binding);
 +  if(retained&&(mode_!=1||!reviewClaimed_||!signSelected_||submitSelected_))return fail(binding);
    if(registrationOnly_){if(phase!=1)return fail(binding);if(!activeClock())return fail(capture::closed);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);if(held_->current()||!directoryLoans_[0]||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}if(held_->current()||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);return activeClock()?0:fail(capture::closed);}
-@@ -96,3 +105,5 @@
+@@ -96,3 +106,5 @@
    if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,phase))return fail(e);if(held_->current()||directories())return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}
 -  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&flags!=3&&!(flags==7&&submitSelected_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
 +  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);
 +  if(retained&&!signedJournalMatches(mode_,reviewClaimed_,signSelected_,submitSelected_,flags,member,*retained))return fail(unknown);
 +  if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&!submissionJournalMatches(flags,submitSelected_,member,reviewedSubmitMember_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
    if(mode_==2&&flags!=24){if(auto e=emptySlot())return fail(e);}else if(mode_!=3){if(auto e=terminalSlot())return fail(e);}if(held_->current()||directories())return fail(binding);
-@@ -114,2 +125,45 @@
+@@ -105,4 +117,17 @@
+  int32_t release43()noexcept override{return 0;}
++
++ // The chain native hash is the SHA256 of the exact signed Member. It is
++ // a lookup key only. It proves neither release nor acceptance/finality.
++ int32_t retainHash(const Bytes& member){
++  try{
++   if(member.empty()||member.size()>98304)return fail(bounds);
++   auto hash=data::unhex(originalSHA256(member),32);
++   auto& p=originals_.projection;
++   if(p.transaction_hash_present&&memcmp(p.transaction_hash,hash.data(),32))return fail(binding);
++   memcpy(p.transaction_hash,hash.data(),32);p.transaction_hash_present=1;
++   return 0;
++  }catch(...){return fail(unknown);}
++ }
+  int32_t readFlags(uint32_t&f)override{Bytes member;return journal_?journal_->read(f,member):notSupplied;}
+- int32_t transition(uint32_t before,uint32_t next,const Bytes&member)override{if(!journal_)return notSupplied;if(next==1||next==7||next==8){if(auto e=current(next==1?2:next==7?3:4))return e;}if(next==8)restoreSelected_=true;if(next==1)signSelected_=true;if(next==7)submitSelected_=true;return journal_->transition(before,next,member);}
++ int32_t transition(uint32_t before,uint32_t next,const Bytes&member)override{if(!journal_)return notSupplied;if(next==1||next==7||next==8){if(auto e=current(next==1?2:next==7?3:4))return e;}if(next==8)restoreSelected_=true;if(next==1)signSelected_=true;if(next==7)submitSelected_=true;if(auto e=journal_->transition(before,next,member))return e;return next==3?retainHash(member):0;}
+  int32_t retainSignFailure(int32_t s,uint32_t c,uint32_t selected,uint32_t witness)override{return journal_?journal_->retainSignFailure(s,c,selected,witness):notSupplied;}
+@@ -114,3 +139,65 @@
   std::shared_ptr<OriginalJournal>originalOSJournal()const noexcept override{return journal_;}
+- int32_t dispatch(Bytes&,bool&selected)override{selected=false;return notSupplied;} // Exact authenticated mobile original transport producer not supplied; no retry/fetch fallback.
 + int32_t transactionContext(uint32_t mode,uint32_t flags,ynx::mobilepq::original::Context& out)override{try{
 +  if(mode!=mode_||registrationOnly_||!row_||!journal_||journalFD_<0||
 +     !journal_->matchesOperation(originals_.originalOperationID))return fail(binding);
@@ -92,6 +125,7 @@
 + }catch(...){return fail(binding);}}
 + int32_t reviewOriginalSubmit(const Bytes&retained)override{
 +  if(!hasAuthenticatedDispatch())return notSupplied;
++  if(retained.empty()||retained.size()>ynx::mobilepq::gateway::MaxMember)return fail(bounds);
 +  if(!reviewedSubmitMember_.empty())return fail(duplicate);
 +  Bytes candidate;try{candidate=retained;}catch(...){return fail(unknown);}
 +  if(auto rc=currentSignedOriginal(retained))return rc;
@@ -101,8 +135,27 @@
 +  reviewedSubmitMember_=std::move(candidate);
 +  return 0;
 + }
-+ bool hasAuthenticatedDispatch()const noexcept override{return false;}
-  int32_t dispatch(Bytes&,bool&selected)override{selected=false;return notSupplied;} // Exact authenticated mobile original transport producer not supplied; no retry/fetch fallback.
++ bool hasAuthenticatedDispatch()const noexcept override{
++  try{
++   if(mode_!=1||!row_||!ynx::mobilepq::gateway::available())return false;
++   const auto&d=row_->transactionGateway;
++   const auto&ctx=metadata_.context;
++   return d.spkiSHA256!=row_->policy.spki&&ynx::mobilepq::gateway::eligible(
++      d,ctx.at("networkId").text(),ctx.at("nativeChainID").text());
++  }catch(...){return false;}
++ }
++ int32_t dispatch(YNXMobilePQCapture* parent,Bytes& response,bool& selected)override{
++  selected=false;
++  if(!parent||dispatchSelected_||!submitSelected_||!hasAuthenticatedDispatch())return notSupplied;
++  dispatchSelected_=true;
++  if(auto rc=current(3))return rc;
++  if(reviewedSubmitMember_.empty()||reviewedSubmitMember_.size()>ynx::mobilepq::gateway::MaxMember)
++   return fail(bounds);
++  // The parent owns the full actor cancellation/current fence. Phase 3
++  // rechecks exact bytes in the signed + submit-entered original journal.
++  return ynx::mobilepq::gateway::send(parent,row_->transactionGateway,reviewedSubmitMember_,response,selected);
++ }
+  int32_t query(Bytes&response,bool&selected)override{selected=false;if(auto e=current(5))return e;auto rc=journal_->readOriginalResponse(response,selected);if(rc)return rc;if(!selected)return notSupplied;return current(5);} // Same original retained ACK only; no transport/replay fallback.
 --- a/MobileRegisteredCapture.cpp
 +++ b/MobileRegisteredCapture.cpp
 @@ -6,2 +6,4 @@
@@ -148,7 +201,7 @@
 + if(auto e=p->source->transactionContext(p->mode,p->flags,out))return fail(p,e);
 + return live(p,owner?YNX_MOBILE_PQ_CURRENT_SIGN:YNX_MOBILE_PQ_CURRENT_QUERY);
  }
-@@ -157,2 +179,10 @@
+@@ -157,4 +179,12 @@
  extern "C" int32_t ynx_auth_mobile_pq_retain_signed_v1(YNXMobilePQCapture*p,const uint8_t*b,size_t n){p=get(p);if(auto e=actor(p))return e;if(!b||!n||n>98304||p->actuallyClosed||!p->signAttempt)return invalid;Bytes bytes(b,b+n);if(p->member.empty()){if(auto e=ynx_auth_mobile_pq_retain_original_sign_outcome_v1(p,p->signOwner))return e;}if(p->member!=bytes)return fail(p,binding);if(p->flags&2)return 0;if(!(p->flags&1))return fail(p,unknown);auto e=transition(p,p->flags|2);if(!e)p->signAckDebt=false;return e;}
 +extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*p){
 + p=get(p);if(auto e=actor(p))return e;
@@ -159,3 +212,11 @@
 + return live(p,YNX_MOBILE_PQ_CURRENT_BROADCAST);
 +}
  extern "C" int32_t ynx_auth_mobile_pq_begin_submit_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(p->submitAttempt||p->flags!=3||p->member.empty())return fail(p,duplicate);p->submitAttempt=true;p->ioDebt=true;return transition(p,7);}
+-extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
++extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(p,response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
+ extern "C" int32_t ynx_auth_mobile_pq_query_original_v1(YNXMobilePQCapture*p){
+@@ -176,3 +206,3 @@
+ extern "C" int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*p,uint32_t kind,uint8_t*out,size_t cap,size_t*n,uint32_t*selected){p=get(p);if(auto e=actor(p))return e;if(!n||!selected||kind>2||cap>2097152)return invalid;const Bytes*b=kind==0?&p->original.review:kind==1?&p->response:&p->query;bool has=kind==0|| (kind==1?p->responseSelected:p->querySelected);*n=has?b->size():0;*selected=has;if(*n>cap||(*n&&!out))return bounds;if(*n)std::memcpy(out,b->data(),*n);return 0;}
+-extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;*out=p->original.projection;return 0;}
++extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;if(!p->source)return closed;*out=p->source->originals().projection;return 0;}
+ extern "C" int32_t ynx_auth_mobile_pq_retire_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=actor(p))return e;p->retired=true;if(p->source)p->source->retire();return 0;}
