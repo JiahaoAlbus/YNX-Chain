@@ -59,6 +59,8 @@ signatures.append('private func rejectsStoppedCallback(')
 signatures += ['private func canOperateTabs()', 'private func stoppableWebView()', '@objc private func stopLoading()']
 if 'private func loadingPageView()' in text:
     signatures.append('private func loadingPageView()')
+if 'private func stoppableState(' in text:
+    signatures.append('private func stoppableState(')
 methods = [block(signature) for signature in signatures]
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 extension = ('import AppKit\nimport WebKit\nextension ActualSessionController {\n'

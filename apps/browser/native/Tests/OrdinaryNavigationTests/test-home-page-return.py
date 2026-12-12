@@ -70,10 +70,13 @@ if 'private func loadingPageView()' in text:
     signatures.append('private func loadingPageView()')
 if 'private func clearNextAddressSearch()' in text:
     signatures.append('private func clearNextAddressSearch()')
+if 'private func stoppableState(' in text:
+    signatures.append('private func stoppableState(')
 methods = [block(signature) for signature in signatures]
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 forward_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('forwardButton?.isEnabled ='))
-address_line = next(line.strip() for line in block('private func refreshChrome()').splitlines() if line.strip().startswith('address.displayLocation('))
+chrome = block('private func refreshChrome()')
+address_block = chrome[chrome.index('guard let id = activeID'):chrome.index(back_line)].strip()
 factory = block('private func makeWebView(configuration:')
 observers = factory[factory.index('documentURLObservers['):factory.index('return view')]
 extension = ('import AppKit\nimport WebKit\nextension ActualSessionController {\n'
@@ -83,7 +86,7 @@ extension = ('import AppKit\nimport WebKit\nextension ActualSessionController {\
              + 'func activateFixture(_ id: UUID) { activate(id) }\n'
              + 'func observeFixtureDocument(_ view: WKWebView) {\n' + observers + '\n}\n'
              + 'func dispatchFixture(_ name: String) {\n let button = name == "back" ? backButton! : name == "forward" ? forwardButton! : NSButton()\n button.target = self\n switch name {\n case "home": button.action = #selector(showHomeAction)\n case "search": button.action = #selector(showSearchAction)\n case "back": button.action = #selector(goBack)\n case "reload": button.action = #selector(reload)\n case "newtab": button.action = #selector(newTabAction)\n default: button.action = #selector(goForward)\n }\n button.performClick(nil)\n }\n'
-             + 'func refreshChrome() { guard let id = activeID, let tab = tabs.first(where: { $0.id == id }) else { return }\n' + back_line + '\n' + forward_line + '\n' + address_line + '\n}\n}\n')
+             + 'func refreshChrome() {\n' + address_block + '\n' + back_line + '\n' + forward_line + '\n}\n}\n')
 out = args.output.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
 (out / 'tmp').mkdir(mode=0o700)
@@ -222,7 +225,7 @@ text = source.read_text()
 drift = any(block(signature) != method for signature, method in zip(signatures, methods))
 new_factory = block('private func makeWebView(configuration:')
 new_observers = new_factory[new_factory.index('documentURLObservers['):new_factory.index('return view')]
-drift = drift or observers != new_observers or any(line not in text for line in [address_line, back_line, forward_line])
+drift = drift or observers != new_observers or any(line not in text for line in [address_block, back_line, forward_line])
 failures = []
 if not observed or code != 0:
     failures.append('Actual AppKit/WK probe failed; see preserved stdout/stderr')

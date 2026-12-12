@@ -56,6 +56,7 @@ typealias TabRecord = BrowserSessionTab
 // navigation, profile persistence and download-conversion methods are production code.
 @MainActor final class ActualSessionController: NSObject {
     var pendingPageResponses: [UUID: (url: URL, status: Int)] = [:]
+    var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
     var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
     var documentLoadingObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]

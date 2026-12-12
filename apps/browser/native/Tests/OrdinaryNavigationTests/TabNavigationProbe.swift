@@ -19,6 +19,14 @@ import WebKit
 
 @MainActor final class ActualTabController: NSObject, NSMenuItemValidation, NSTextFieldDelegate {
     let searchProvider = try! BrowserSearchProvider(name: "Test Search", template: "https://search.example/?q={query}")
+    var lastTabStrip: [PresentedTab] = []
+    var nextAddressSearch: (tab: UUID, provider: BrowserSearchProvider)?
+    let effectiveLocalPort: UInt16? = nil
+    func refreshSearchPresentation() {}
+    // This fixture exercises Standard address editing without a one-shot or Tor selection.
+    func validTorOnion(_ input: String) -> Bool { preconditionFailure("Unexpected Tor address") }
+    func offerTorForOnion(_ input: String) { preconditionFailure("Unexpected Tor window") }
+    func submitAddressText(_ input: String) { preconditionFailure("Unexpected one-shot engine") }
     var addressFeedback: (previous: String, hint: String)?
     var submissions: [String] = []
     @objc func addressSubmitted(_ sender: NSTextField) { submissions.append(sender.stringValue) }
@@ -28,6 +36,7 @@ import WebKit
     @objc func reopenClosedTab() {}
 
     var pendingPageResponses: [UUID: (url: URL, status: Int)] = [:]
+    var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
     var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
     var documentLoadingObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -184,7 +193,9 @@ import WebKit
         try check(driver.finishes == countsBefore, "no-reload-for-tab-switch")
         c.scroll.contentView.scroll(to: .zero)
         c.scroll.reflectScrolledClipView(c.scroll.contentView)
+        let unchangedPills = c.tabStrip.arrangedSubviews.map(ObjectIdentifier.init)
         c.refreshChrome()
+        try check(c.tabStrip.arrangedSubviews.map(ObjectIdentifier.init) == unchangedPills, "unchanged-tab-buttons-retained")
         try check(c.scroll.contentView.bounds.minX == 0, "background-refresh-kept-user-scroll")
         c.activateFixture(ids[9])
         try check(visibleActive(c), "explicit-activation-reveals")

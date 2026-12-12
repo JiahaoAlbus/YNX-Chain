@@ -63,7 +63,7 @@ def main():
     source = args.controller or native/'Sources/YNXBrowserNative/main.swift'
     core = args.session or native/'Sources/YNXBrowserCore/BrowserSession.swift'
     raw = source.read_bytes(); text = raw.decode(); coreRaw = core.read_bytes()
-    signatures = ['private func restoreTabs()', 'private func renderActivePage()', 'private func persistTabs()', 'private func openOrdinarySessionWindows()',
+    signatures = ['private func restoreTabs()', 'private func activate(', 'private func renderActivePage()', 'private func persistTabs()', 'private func openOrdinarySessionWindows()',
                   'private func navigateTab(', 'func webView(_ webView: WKWebView, decidePolicyFor navigationAction:',
                   'func webView(_ webView: WKWebView, didCommit navigation:', 'func webView(_ webView: WKWebView, didFinish navigation:']
     signatures.append('private func rejectsStoppedCallback(')
@@ -71,7 +71,10 @@ def main():
         signatures.append('private func recoverableFailureView(')
     methods = [block(text, signature) for signature in signatures]
     generated = 'import AppKit\nimport WebKit\nextension ActualSessionController {\n'+'\n'.join(methods)+'''
-        func restoreFixture() { restoreTabs() }
+        func restoreFixture() {
+            restoreTabs()
+            if let id = activeID ?? tabs.last?.id { activate(id) }
+        }
         func persistFixture() { persistTabs() }
         func navigateFixture(_ url: URL) { navigateTab(url) }
         func renderFixture() { renderActivePage() }

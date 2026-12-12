@@ -48,7 +48,23 @@ PROBE = r'''
             ("malformed", version + "PROXY DONE extra\n" + method, true)
         ] { checks[label] = rejects { _ = try parse(text, upstream: upstream) } }
         let directory = URL(fileURLWithPath: "/test")
-        var bridge = ArtiProcessAdapter.BridgeConfiguration(lines: ["obfs4 offline-fixture"],
+        let identity = String(repeating: "aB", count: 20)
+        func bridgeLine(_ endpoint: String, _ fingerprint: String) -> String {
+            "obfs4 \(endpoint) \(fingerprint) cert=synthetic iat-mode=0"
+        }
+        let ipv4 = "192.0.2.1:443", ipv6 = "[2001:db8::1]:8443"
+        let canonical = bridgeLine(ipv4, "$" + identity)
+        let peer4 = TorBridgeEntryPeer(address: "192.0.2.1", port: 443)
+        let peer6 = TorBridgeEntryPeer(address: "2001:db8::1", port: 8443)
+        checks["arti-rsa-fingerprint-spellings-share-protected-peer"] =
+            (try? TorBridgeEntryPeer.parse([canonical, bridgeLine(ipv4, identity), bridgeLine(ipv6, "$" + identity)])) == [peer4, peer6]
+        let invalidIdentities = ["$", "$$" + identity, "$" + identity.dropLast(), "$" + identity + "0", "$g" + identity.dropFirst()]
+        checks["malformed-prefixed-rsa-fingerprints-refused"] = invalidIdentities.allSatisfy { invalid in
+            rejects { _ = try TorBridgeEntryPeer.parse([bridgeLine(ipv4, invalid)]) }
+        }
+        checks["canonical-identity-does-not-enable-hostname-egress"] =
+            rejects { _ = try TorBridgeEntryPeer.parse([bridgeLine("bridge.invalid:443", "$" + identity)]) }
+        var bridge = ArtiProcessAdapter.BridgeConfiguration(lines: [canonical],
             transport: directory.appendingPathComponent("lyrebird"),
             transportSHA256: "7c0ac55caec0d0977477cbe3fcba4ea35867d84876af7d61c7f7373b1f2f3e1d")
         func config() throws -> String {
@@ -61,6 +77,7 @@ PROBE = r'''
         checks["reserved-pt-refused"] = rejects { _ = try config() }
         bridge.externalProxyPort = 20304
         let text = try config()
+        checks["arti-receives-original-bridge-identity"] = text.contains(canonical)
         let required = ["[address_filter]", "allow_onion_addrs = true", "allow_local_addrs = false",
                         "allow_resolving_local_addrs = false", "dns_listen = []",
                         "socks_listen = [\"127.0.0.1:19150\"]", "proxy_addr = \"127.0.0.1:20304\""]

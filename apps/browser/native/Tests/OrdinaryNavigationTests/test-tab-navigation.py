@@ -40,6 +40,8 @@ signatures = [
     'private func closeTab(', 'private func retireWindowWebContent()',
     '@objc private func closeTabAction()', 'func controlTextDidChange(', 'func controlTextDidEndEditing(',
     'func control(_ control: NSControl, textView:', 'private func showAddressFeedback(',
+    'private func resolveOrdinaryInput(', 'private func clearNextAddressSearch()',
+    'private var addressSearchProvider:',
 ]
 if 'private func closeTabFromControls(' in text:
     signatures.append('private func closeTabFromControls(')
@@ -61,7 +63,8 @@ wrappers += ('func closeTabMenuFixture() -> NSMenu {\n let fileMenu = NSMenu()\n
 out = args.output.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
 (out / 'tmp').mkdir(mode=0o700)
-(out / 'Actual.swift').write_text('import AppKit\nimport WebKit\n' + block('final class TabButton:') + '\n' + block('final class TabCloseButton:') + '\nextension ActualTabController {\n' + '\n'.join(methods) + '\n' + wrappers + '\n}\n')
+presentation = block('private struct PresentedTab:').removeprefix('private ')
+(out / 'Actual.swift').write_text('import AppKit\nimport WebKit\n' + presentation + '\n' + block('final class TabButton:') + '\n' + block('final class TabCloseButton:') + '\nextension ActualTabController {\n' + '\n'.join(methods) + '\n' + wrappers + '\n}\n')
 (out / 'controller.swift').write_bytes(raw)
 (out / 'driver.py').write_bytes(Path(__file__).read_bytes())
 sources = {

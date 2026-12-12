@@ -52,6 +52,7 @@ def main():
              'private func rejectsStoppedCallback(', 'private func canOperateTabs()',
              'private func stoppableWebView()', '@objc private func stopLoading()', 'private func loadingPageView()']
     if 'private func finishNavigationWithoutDocument(' in text: names.append('private func finishNavigationWithoutDocument(')
+    if 'private func stoppableState(' in text: names.append('private func stoppableState(')
     methods = '\n'.join(block(text, name) for name in names)
     back = next(x.strip() for x in text.splitlines() if x.strip().startswith('backButton?.isEnabled ='))
     (out/'Actual.swift').write_text('import AppKit\nimport WebKit\nextension ActualSessionController {\n'+methods+

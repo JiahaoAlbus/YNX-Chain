@@ -37,16 +37,21 @@ public struct NymDirectoryGatewayEndpoint: Sendable {
     public let addresses: [String]
 
     public init?(node: [String: Any], descriptions: [[String: Any]]) {
+        guard let id = node["node_id"] as? UInt32 else { return nil }
+        let matches = descriptions.filter { $0["node_id"] as? UInt32 == id }
+        guard matches.count == 1 else { return nil }
+        self.init(node: node, joinedRow: matches[0])
+    }
+
+    fileprivate init?(node: [String: Any], joinedRow: [String: Any]) {
         guard node["role"] as? String == "EntryGateway",
               let roles = node["supported_roles"] as? [String: Bool], roles["entry"] == true,
-              let id = node["node_id"] as? UInt32, let identity = node["ed25519_identity_pubkey"] as? String,
+              let id = node["node_id"] as? UInt32, joinedRow["node_id"] as? UInt32 == id,
+              let identity = node["ed25519_identity_pubkey"] as? String,
               let entry = node["entry"] as? [String: Any], let host = entry["hostname"] as? String,
-              host.range(of: "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", options: .regularExpression) != nil,
               let port = Self.publishedWSSPort(entry["wss_port"]),
-              let addresses = node["ip_addresses"] as? [String], !addresses.isEmpty, addresses.count <= 16,
-              addresses.allSatisfy(Self.numeric) else { return nil }
-        let matches = descriptions.filter { $0["node_id"] as? UInt32 == id }
-        guard matches.count == 1, let description = matches[0]["description"] as? [String: Any],
+              let addresses = node["ip_addresses"] as? [String], Self.acceptsReviewedPeers(host: host, addresses: addresses),
+              let description = joinedRow["description"] as? [String: Any],
               let information = description["host_information"] as? [String: Any],
               let keys = information["keys"] as? [String: Any], keys["ed25519"] as? String == identity,
               information["hostname"] as? String == host,
@@ -54,6 +59,15 @@ public struct NymDirectoryGatewayEndpoint: Sendable {
               let sockets = description["mixnet_websockets"] as? [String: Any],
               Self.publishedWSSPort(sockets["wss_port"]) == port else { return nil }
         self.host = host; self.port = port; self.addresses = addresses
+    }
+
+    /// Match the bundled reviewed_policy.rs limits before ranking or emitting a
+    /// policy. The directory's full address set belongs to the gateway identity.
+    public static func acceptsReviewedPeers(host: String, addresses: [String]) -> Bool {
+        host.utf8.count <= 253 && (1...8).contains(addresses.count)
+            && host.range(of: #"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z"#,
+                          options: .regularExpression) != nil
+            && Set(addresses).count == addresses.count && addresses.allSatisfy(Self.numeric)
     }
     fileprivate static func publishedWSSPort(_ value: Any?) -> UInt16? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -146,18 +160,15 @@ public enum NymActiveDirectorySelector {
                   let identity = node["ed25519_identity_pubkey"] as? String,
                   let nodeID = node["node_id"] as? UInt32,
                   let scoreText = node["performance"] as? String, let score = Double(scoreText), score.isFinite, (0...1).contains(score),
-                  let roles = node["supported_roles"] as? [String: Bool] else { continue }
+                  let roles = node["supported_roles"] as? [String: Bool],
+                  let joinedRow = describedBindings.rows[nodeID],
+                  describedBindings.byID[nodeID] == identity else { continue }
             if role == "EntryGateway", roles["entry"] == true,
-               NymDirectoryGatewayEndpoint(node: node, descriptions: descriptions) != nil {
+               NymDirectoryGatewayEndpoint(node: node, joinedRow: joinedRow) != nil {
                 entryCandidates.append((identity, score, nodeID))
             }
             guard role == "ExitGateway", roles["exit_nr"] == true else { continue }
-            let matches = descriptions.filter { row in
-                guard row["node_id"] as? UInt32 == nodeID, let description = row["description"] as? [String: Any],
-                      let host = description["host_information"] as? [String: Any], let keys = host["keys"] as? [String: Any] else { return false }
-                return keys["ed25519"] as? String == identity
-            }
-            guard matches.count == 1, let description = matches[0]["description"] as? [String: Any],
+            guard let description = joinedRow["description"] as? [String: Any],
                   let requester = description["network_requester"] as? [String: Any], let address = requester["address"] as? String,
                   address.range(of: "^[1-9A-HJ-NP-Za-km-z]{32,44}\\.[1-9A-HJ-NP-Za-km-z]{32,44}@[1-9A-HJ-NP-Za-km-z]{32,44}$", options: .regularExpression) != nil,
                   address.split(separator: "@").last.map(String.init) == identity else { continue }

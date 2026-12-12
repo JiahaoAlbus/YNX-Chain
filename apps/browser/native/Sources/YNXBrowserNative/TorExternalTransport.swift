@@ -284,8 +284,12 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
         for line in lines {
             guard line.utf8.count <= 4096, line.unicodeScalars.allSatisfy({ (32...126).contains($0.value) }) else { throw TorTransportFailure.invalidBridgePeer }
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard fields.count >= 4, fields[0] == "obfs4", fields[2].count == 40,
-                  fields[2].allSatisfy({ $0.isHexDigit }) else { throw TorTransportFailure.invalidBridgePeer }
+            guard fields.count >= 4, fields[0] == "obfs4" else { throw TorTransportFailure.invalidBridgePeer }
+            let identity = fields[2]
+            let fingerprint = identity.hasPrefix("$") ? identity.dropFirst() : identity
+            guard fingerprint.count == 40, fingerprint.allSatisfy({ $0.isHexDigit }) else {
+                throw TorTransportFailure.invalidBridgePeer
+            }
             let endpoint = String(fields[1]), host: String, portText: String
             if endpoint.hasPrefix("["), let end = endpoint.firstIndex(of: "]"), endpoint.index(after: end) < endpoint.endIndex, endpoint[endpoint.index(after: end)] == ":" {
                 host = String(endpoint[endpoint.index(after: endpoint.startIndex)..<end]); portText = String(endpoint[endpoint.index(end, offsetBy: 2)...])

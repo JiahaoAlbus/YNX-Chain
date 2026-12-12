@@ -72,12 +72,17 @@ final class LibraryDocumentView: NSView {
     private var homeTabIDs = Set<UUID>()
     // Native Home/Search is a temporary surface over this tab, not a new web visit.
     private var homeOverlayTabIDs = Set<UUID>()
+    #if YNX_STANDARD_TIMING
+    private let navigationMetrics = StandardNavigationMetrics()
+    private var submittedAt: DispatchTime?
+    #endif
     private var pendingTargets: [UUID: URL] = [:]
     private var retryableGETTargets: [UUID: URL] = [:]
     private var failedTargets: [UUID: String] = [:]
     // A provisional failure has not replaced this committed document. Keep only
     // an in-memory binding so explicit Back can reveal it without replaying a form.
     private var failedProvisionalDocuments: [UUID: (navigation: ObjectIdentifier, url: URL)] = [:]
+    private var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     private var activeNavigationIDs: [UUID: ObjectIdentifier] = [:]
     private var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
     private var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
@@ -781,7 +786,9 @@ final class LibraryDocumentView: NSView {
                 if (self.coordinator ?? self).sessionPersistence.allowsRecording {
                     BrowserLocalProfile.refreshLatestVisitTitle(self.tabs[i], defaults: self.defaults)
                 }
-                self.persistTabs(); self.refreshChrome(); self.refreshLibrary(); self.updateHomeData()
+                self.persistTabs(); self.refreshChrome()
+                if self.showingLibrary { self.refreshLibrary() }
+                if self.homeOverlayTabIDs.contains(id), self.activeID == id { self.updateHomeData() }
             }
         }
         documentLoadingObservers[ObjectIdentifier(view)] = view.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
@@ -853,8 +860,22 @@ final class LibraryDocumentView: NSView {
             security.stringValue = tab.isPrivate ? "Private · local records are not saved · direct IP is not hidden" : "\(providerDisplayName) search · Standard direct connection"
             return
         }
+        // Session restoration keeps background GETs as metadata until their first selection.
+        // Publish the view before load, so re-entrant presentation cannot send a second request.
+        if webViews[id] == nil, !homeTabIDs.contains(id), tab.allowsAutomaticRestore == true,
+           !tab.isPrivate, let url = URL(string: tab.url), BrowserOmnibox.isNavigable(url),
+           !BrowserOmnibox.requiresLocalSearchConfirmation(url) {
+            let view = makeWebView(isPrivate: false)
+            webViews[id] = view
+            pendingTargets[id] = url
+            let restored = view.load(URLRequest(url: url))
+            pendingStarts[id] = restored.map { ($0, url) }
+            activeNavigationIDs[id] = restored.map(ObjectIdentifier.init)
+        }
         let unavailableRestoration = !homeTabIDs.contains(id) && webViews[id] == nil && tab.allowsAutomaticRestore != true
-        if homeTabIDs.contains(id) || pendingTargets[id] != nil || failedTargets[id] != nil || unavailableRestoration {
+        // Provisional navigation owns the tab's loading indicator, never the page host.
+        // WebKit keeps the existing document visible until its replacement is committed.
+        if homeTabIDs.contains(id) || failedTargets[id] != nil || unavailableRestoration {
             updateHomeData(); attachToPageHost(homeView); selectSidebar("home")
             if unavailableRestoration {
                 if let url = URL(string: tab.url), BrowserOmnibox.requiresLocalSearchConfirmation(url) {
@@ -864,14 +885,12 @@ final class LibraryDocumentView: NSView {
                 }
             } else if let failure = failedTargets[id] {
                 homeView.updateNavigationFeedback(title: "Unable to connect", detail: failure, isLoading: false)
-            } else if let pending = pendingTargets[id] {
-                homeView.updateNavigationFeedback(title: "Connecting to " + (pending.host ?? "page"), detail: "", isLoading: true)
             } else { homeView.clearNavigationFeedback() }
         } else if let view = webViews[id] { attachToPageHost(view); selectSidebar("") }
         if unavailableRestoration { security.stringValue = "Saved page · automatic restoration unavailable · no request sent" }
         else if let failure = failedTargets[id] { security.stringValue = failure }
         else if tab.isPrivate { security.stringValue = "Private · local records are not saved · direct IP is not hidden" }
-        else if let pending = pendingTargets[id] { security.stringValue = "Connecting to \(pending.host ?? "page")…" }
+        else if let pending = pendingTargets[id] { security.stringValue = "Loading \(pending.host ?? "page")…" }
         else if !homeTabIDs.contains(id), let view = webViews[id], let url = view.url {
             security.stringValue = view.isLoading ? "Loading \(url.host ?? "page")…" : connectionDescription(for: id, url: url)
         } else { security.stringValue = "\(providerDisplayName) search · Standard direct connection" }
@@ -879,20 +898,39 @@ final class LibraryDocumentView: NSView {
     private func refreshChrome() {
         refreshSearchPresentation()
         guard let id = activeID, let tab = tabs.first(where: { $0.id == id }) else { return }
-        address.displayLocation(showingLibrary || homeOverlayTabIDs.contains(id) ? "" : pendingTargets[id]?.absoluteString ?? (homeTabIDs.contains(id) ? "" : tab.url), for: id)
+        // Never display the incoming site's URL as the identity of the outgoing document.
+        let loaded = failedTargets[id] == nil && pendingTargets[id] != nil
+            ? webViews[id]?.backForwardList.currentItem?.url.absoluteString : nil
+        let location = loaded ?? pendingTargets[id]?.absoluteString ?? (homeTabIDs.contains(id) ? "" : tab.url)
+        address.displayLocation(showingLibrary || homeOverlayTabIDs.contains(id) ? "" : location, for: id)
         backButton?.isEnabled = showingLibrary || homeOverlayTabIDs.contains(id) || recoverableFailureView(for: id) != nil || provisionalReturnView(for: id) != nil || webViews[id]?.canGoBack == true
         forwardButton?.isEnabled = !showingLibrary && webViews[id]?.canGoForward == true
         updateLoadingControl()
         refreshTabStrip()
     }
 
+    private struct PresentedTab: Equatable {
+        let id: UUID
+        let title: String
+        let selected: Bool
+        let isPrivate: Bool
+    }
+    private var lastTabStrip: [PresentedTab] = []
     private func refreshTabStrip() {
         guard let id = activeID else { return }
+        let presentation = tabs.map { item in
+            let title = pendingTargets[item.id].map {
+                (failedTargets[item.id] == nil ? "Loading · " : "Connection failed · ") + ($0.host ?? "page")
+            } ?? item.title
+            return PresentedTab(id: item.id, title: title, selected: item.id == id, isPrivate: item.isPrivate)
+        }
+        guard presentation != lastTabStrip else { return }
+        lastTabStrip = presentation
         let clip = tabStrip.enclosingScrollView?.contentView
         let origin = clip?.bounds.origin ?? .zero
         for view in tabStrip.arrangedSubviews { tabStrip.removeArrangedSubview(view); view.removeFromSuperview() }
-        for item in tabs {
-            let title = pendingTargets[item.id].map { (failedTargets[item.id] == nil ? "Connecting · " : "Connection failed · ") + ($0.host ?? "page") } ?? item.title
+        for item in presentation {
+            let title = item.title
             let value = TabButton(title: (item.isPrivate ? "Private · " : "") + String(title.prefix(28)), target: self, action: #selector(selectTab(_:)))
             value.tabID = item.id; value.isBordered = false; value.alignment = .left; value.font = .systemFont(ofSize: 12, weight: .medium); value.contentTintColor = BrowserChromeTheme.text
             value.setAccessibilityLabel("\(item.isPrivate ? "Private " : "")tab \(title)")
@@ -954,11 +992,8 @@ final class LibraryDocumentView: NSView {
             if BrowserOmnibox.requiresLocalSearchConfirmation(url) { tab.allowsAutomaticRestore = false }
             // The URL alone cannot replay a POST (or an unknown legacy request).
             // Retain the tab and allow deliberate address submission, without a load.
-            guard tab.allowsAutomaticRestore == true else {
-                documentGenerations[tab.id] = 0; tabs.append(tab); continue
-            }
-            let view = makeWebView(isPrivate: false)
-            webViews[tab.id] = view; documentGenerations[tab.id] = 0; pendingTargets[tab.id] = url; tabs.append(tab); view.load(URLRequest(url: url))
+            documentGenerations[tab.id] = 0
+            tabs.append(tab)
         }
         activeID = BrowserLocalProfile.restoredActiveTabID(in: tabs, defaults: defaults)
         sessionPersistence.selectActiveTab(activeID, in: tabs)
@@ -983,6 +1018,10 @@ final class LibraryDocumentView: NSView {
         if activeID == id { renderActivePage(); refreshChrome() }
     }
     @discardableResult private func navigate(_ input: String, provider: BrowserSearchProvider? = nil) -> Bool {
+        #if YNX_STANDARD_TIMING
+        submittedAt = .now()
+        defer { submittedAt = nil }
+        #endif
         guard window.isKeyWindow, activeID != nil else { return false }
         if BrowserOmnibox.isOnionInput(input) {
             offerTorForOnion(input)
@@ -1001,6 +1040,17 @@ final class LibraryDocumentView: NSView {
                       original == activeID, port == pendingLocalPort, target.url.port == Int(port),
                       BrowserOmnibox.requiresLocalSearchConfirmation(target.url) else { return false }
                 localSearchPort = port
+            }
+            // Coalesce only a repeated, still-provisional explicit GET. Do not intercept
+            // WebKit's form navigation, reload, back/forward or the error page's Retry.
+            if let id = activeID, pendingTargets[id] == target.url, retryableGETTargets[id] == target.url,
+               failedTargets[id] == nil, !showingLibrary, !homeOverlayTabIDs.contains(id),
+               let view = webViews[id], view.isLoading,
+               let expected = activeNavigationIDs[id],
+               navigationStates[id].map({ !$0.committed && !$0.stopped && expected == ObjectIdentifier($0.navigation) }) ?? true {
+                address.displayLocation(view.backForwardList.currentItem?.url.absoluteString ?? target.url.absoluteString,
+                                        for: id, replacingDraft: true)
+                return true
             }
             beginOrdinarySessionActivity(); navigateTab(target.url)
             return true
@@ -1032,16 +1082,39 @@ final class LibraryDocumentView: NSView {
             failedTargets.removeValue(forKey: id)
             failedProvisionalDocuments.removeValue(forKey: id)
         }
+        // A replacement GET may be dispatched before WebKit starts its predecessor.
+        // Late starts or cancellations for that predecessor no longer own this tab.
+        if let old = pendingStarts.removeValue(forKey: id) {
+            let retired = stoppedNavigations[id] ?? NSHashTable<WKNavigation>.weakObjects()
+            retired.add(old.navigation)
+            stoppedNavigations[id] = retired
+        }
         navigationStates.removeValue(forKey: id)
         let view = webViews[id] ?? makeWebView(isPrivate: tabs[i].isPrivate)
+        #if YNX_STANDARD_TIMING
+        if let submittedAt {
+            navigationMetrics.submitted(in: view, url: target, isPrivate: isPrivateWindow || tabs[i].isPrivate, at: submittedAt)
+        } else {
+            navigationMetrics.invalidate(in: view)
+        }
+        #endif
         if !keepsDisplayedDocument(tabs[i], for: target) { pendingTargets[id] = target }
         retryableGETTargets[id] = target
         webViews[id] = view; homeTabIDs.remove(id); failedTargets.removeValue(forKey: id); showingLibrary = false
-        address.displayLocation(target.absoluteString, for: id, replacingDraft: true)
-        renderActivePage(); refreshChrome()
+        // Dispatch before laying out the tab strip or refreshing the sidebar.
         // A redirect from the previous request can arrive before the new didStart.
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.willLoad(in: view, url: target)
+        #endif
         let requestedNavigation = view.load(URLRequest(url: target))
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didLoad(in: view, navigation: requestedNavigation)
+        #endif
         activeNavigationIDs[id] = requestedNavigation.map(ObjectIdentifier.init)
+        if pendingTargets[id] != nil { pendingStarts[id] = requestedNavigation.map { ($0, target) } }
+        address.displayLocation(view.backForwardList.currentItem?.url.absoluteString ?? target.absoluteString,
+                                for: id, replacingDraft: true)
+        renderActivePage(); refreshChrome()
     }
     @objc private func submitAddress() {
         submitAddressText(address.stringValue)
@@ -1069,7 +1142,10 @@ final class LibraryDocumentView: NSView {
     private func retireWindowWebContent() {
         pageFinder.dismiss()
         closedTabs.removeAll()
-        navigationStates.removeAll(); stoppedNavigations.removeAll(); documentLoadingObservers.removeAll()
+        #if YNX_STANDARD_TIMING
+        for view in webViews.values { navigationMetrics.invalidate(in: view) }
+        #endif
+        pendingStarts.removeAll(); navigationStates.removeAll(); stoppedNavigations.removeAll(); documentLoadingObservers.removeAll()
         launchFrameGuard?.invalidate(); launchFrameGuard = nil
         documentURLObservers.removeAll(); documentTitleObservers.removeAll(); observedDocumentURLs.removeAll()
         for view in webViews.values {
@@ -1280,7 +1356,10 @@ final class LibraryDocumentView: NSView {
         searchEngineButton.toolTip = engineLabel
         address.placeholderAttributedString = NSAttributedString(string: label, attributes: [.foregroundColor: BrowserChromeTheme.muted])
         address.setAccessibilityLabel("Address or \(name) search query")
-        for view in homeViews.values { view.updateSearchProvider(name: providerDisplayName, host: searchDestination) }
+        // Hidden Home views are refreshed by renderActivePage when selected.
+        if let id = activeID, let home = homeViews[id], home.superview === pageHost {
+            home.updateSearchProvider(name: providerDisplayName, host: searchDestination)
+        }
     }
     @objc private func useLightTheme() { setAppearance("light") }
     @objc private func useDarkTheme() { setAppearance("dark") }
@@ -1495,11 +1574,17 @@ final class LibraryDocumentView: NSView {
               tab.url == retained.url.absoluteString else { return nil }
         return view
     }
+    private func stoppableState(for id: UUID) -> (navigation: WKNavigation, committed: Bool, stopped: Bool)? {
+        if let state = navigationStates[id] { return state }
+        guard let start = pendingStarts[id]?.navigation, pendingTargets[id] != nil,
+              stoppedNavigations[id]?.contains(start) != true else { return nil }
+        return (start, false, false)
+    }
     private func provisionalReturnView(for id: UUID) -> WKWebView? {
         guard pendingTargets[id] != nil,
               let tab = tabs.first(where: { $0.id == id }), !tab.crashed,
               let view = webViews[id], view.isLoading,
-              let state = navigationStates[id], !state.committed, !state.stopped,
+              let state = stoppableState(for: id), !state.committed, !state.stopped,
               activeNavigationIDs[id] == ObjectIdentifier(state.navigation),
               let current = view.backForwardList.currentItem?.url,
               BrowserOmnibox.isNavigable(current), tab.url == current.absoluteString else { return nil }
@@ -1557,7 +1642,7 @@ final class LibraryDocumentView: NSView {
     private func rejectsStoppedCallback(_ navigation: WKNavigation?, tabID: UUID) -> Bool {
         if let navigation { return stoppedNavigations[tabID]?.contains(navigation) == true }
         // A nil callback has no identity and cannot terminate a known in-flight generation.
-        return navigationStates[tabID] != nil
+        return navigationStates[tabID] != nil || pendingStarts[tabID] != nil
     }
 
     private func loadingPageView() -> WKWebView? {
@@ -1568,7 +1653,7 @@ final class LibraryDocumentView: NSView {
 
     private func stoppableWebView() -> WKWebView? {
         guard canOperateTabs(), let id = activeID, let view = loadingPageView(),
-              let state = navigationStates[id], !state.stopped,
+              let state = stoppableState(for: id), !state.stopped,
               activeNavigationIDs[id] == ObjectIdentifier(state.navigation) else { return nil }
         return view
     }
@@ -1588,13 +1673,16 @@ final class LibraryDocumentView: NSView {
 
     @objc private func stopLoading() {
         guard let view = stoppableWebView(), let id = activeID,
-              let i = index(for: view), var state = navigationStates[id] else { return }
+              let i = index(for: view), var state = stoppableState(for: id) else { return }
         // Bind the stop to this actual navigation before WebKit can deliver cancellation.
         state.stopped = true
         navigationStates[id] = state
         let stopped = stoppedNavigations[id] ?? NSHashTable<WKNavigation>.weakObjects()
         stopped.add(state.navigation)
         stoppedNavigations[id] = stopped
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.invalidate(in: view)
+        #endif
         view.stopLoading()
         pendingPageResponses.removeValue(forKey: id)
         pendingTargets.removeValue(forKey: id)
@@ -1756,6 +1844,7 @@ final class LibraryDocumentView: NSView {
         recordClosedTab(id, at: index)
         retryableGETTargets.removeValue(forKey: id)
         navigationStates.removeValue(forKey: id)
+        pendingStarts.removeValue(forKey: id)
         stoppedNavigations.removeValue(forKey: id)
         failedProvisionalDocuments.removeValue(forKey: id)
         homeOverlayTabIDs.remove(id)
@@ -1765,6 +1854,9 @@ final class LibraryDocumentView: NSView {
         pageSelections.invalidate(tabID: id); documentGenerations.removeValue(forKey: id); pendingTargets.removeValue(forKey: id); failedTargets.removeValue(forKey: id); activeNavigationIDs.removeValue(forKey: id); downloadNavigationIDs.removeValue(forKey: id); homeTabIDs.remove(id)
         if let view = webViews[id] {
             pageFinder.dismissIfSearching(in: view)
+            #if YNX_STANDARD_TIMING
+            navigationMetrics.invalidate(in: view)
+            #endif
             documentLoadingObservers.removeValue(forKey: ObjectIdentifier(view))
             documentURLObservers.removeValue(forKey: ObjectIdentifier(view))
             documentTitleObservers.removeValue(forKey: ObjectIdentifier(view))
@@ -2090,8 +2182,19 @@ final class LibraryDocumentView: NSView {
             if navigationAction.targetFrame?.isMainFrame == true { markDownloadNavigation(webView) }
             decisionHandler(.download); return
         }
+        var presentNavigation = false
         if navigationAction.targetFrame?.isMainFrame == true, let i = index(for: webView) {
             let id = tabs[i].id; pageSelections.invalidate(tabID: id)
+            // A toolbar click can pump the run loop while the request is still
+            // waiting for policy. Do not let this callback resurrect a stopped GET.
+            if let start = pendingStarts[id], start.url == url, method == "GET", !hasBody,
+               navigationAction.navigationType == .other,
+               activeNavigationIDs[id] == ObjectIdentifier(start.navigation),
+               stoppedNavigations[id]?.contains(start.navigation) == true {
+                pendingStarts.removeValue(forKey: id)
+                decisionHandler(.cancel)
+                return
+            }
             // A failed form submission cannot be retried by inventing a GET for its URL.
             retryableGETTargets[id] = method == "GET" && !hasBody ? url : nil
             // An in-page anchor can receive a policy callback without a subsequent commit or finish.
@@ -2099,15 +2202,25 @@ final class LibraryDocumentView: NSView {
             let canKeepPage = navigationAction.request.httpMethod == "GET" && navigationAction.navigationType != .reload
                 && keepsDisplayedDocument(tabs[i], for: url)
             if !canKeepPage {
-                navigationStates.removeValue(forKey: id)
+                // A typed load already owns its pending target. The policy callback for
+                // that same load must not clear Stop or rebuild the main window again.
+                let alreadyPresented = pendingTargets[id] == url && failedTargets[id] == nil
+                    && !homeTabIDs.contains(id) && navigationAction.navigationType == .other
+                if !alreadyPresented { navigationStates.removeValue(forKey: id) }
                 pendingTargets[id] = url; failedTargets.removeValue(forKey: id); homeTabIDs.remove(id)
-                if activeID == id { renderActivePage(); refreshChrome() }
+                presentNavigation = activeID == id && !alreadyPresented
             }
         }
         if navigationAction.navigationType != .other { beginOrdinarySessionActivity() }
         decisionHandler(.allow)
+        if presentNavigation { renderActivePage(); refreshChrome() }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        #if YNX_STANDARD_TIMING
+        if navigationResponse.isForMainFrame, let index = index(for: webView) {
+            navigationMetrics.didReceive(in: webView, navigation: navigationStates[tabs[index].id]?.navigation, response: navigationResponse)
+        }
+        #endif
         // A 204 completes the request without replacing its source document.
         // Retire only the pending main navigation: WebKit's ensuing 102 policy
         // interruption is not a transport failure and must not hide that document.
@@ -2153,7 +2266,24 @@ final class LibraryDocumentView: NSView {
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard let i = index(for: webView) else { return }
-        if let navigation, stoppedNavigations[tabs[i].id]?.contains(navigation) == true { return }
+        let tabID = tabs[i].id
+        if let navigation, stoppedNavigations[tabID]?.contains(navigation) == true {
+            // stopLoading can run before WebKit has applied its policy decision.
+            // Only repeat the cancellation for that exact, still-current load.
+            if pendingStarts[tabID]?.navigation === navigation, activeNavigationIDs[tabID] == ObjectIdentifier(navigation) {
+                pendingStarts.removeValue(forKey: tabID)
+                webView.stopLoading()
+                pendingTargets.removeValue(forKey: tabID)
+                retryableGETTargets.removeValue(forKey: tabID)
+                if activeID == tabID { renderActivePage(); refreshChrome() }
+            }
+            return
+        }
+        if navigation == nil && pendingStarts[tabID] != nil { return }
+        pendingStarts.removeValue(forKey: tabID)
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didStart(in: webView, navigation: navigation)
+        #endif
         pageFinder.dismissIfSearching(in: webView)
         let id = tabs[i].id
         failedProvisionalDocuments.removeValue(forKey: id)
@@ -2173,6 +2303,9 @@ final class LibraryDocumentView: NSView {
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         guard let navigation, let i = index(for: webView) else { return }
         let id = tabs[i].id
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didRedirect(in: webView, navigation: navigation, url: webView.url)
+        #endif
         // A redirect gets another action-policy decision but no new didStart. WebKit
         // supplies the original navigation here, so Stop can cancel that exact load.
         guard activeNavigationIDs[id] == ObjectIdentifier(navigation),
@@ -2186,6 +2319,9 @@ final class LibraryDocumentView: NSView {
         let id = tabs[i].id
         if rejectsStoppedCallback(navigation, tabID: id) { return }
         if let navigation, let expected = activeNavigationIDs[id], expected != ObjectIdentifier(navigation) { return }
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didCommit(in: webView, navigation: navigation)
+        #endif
         // Keep the displayed document's status until WebKit replaces that document.
         pageResponses[id] = pendingPageResponses.removeValue(forKey: id)
         if let navigation, navigationStates[id]?.navigation === navigation {
@@ -2197,6 +2333,9 @@ final class LibraryDocumentView: NSView {
         tabs[i].allowsAutomaticRestore = retryableGETTargets[id] == url
         tabs[i].url = url.absoluteString; pendingTargets.removeValue(forKey: id); failedTargets.removeValue(forKey: id); homeTabIDs.remove(id)
         if activeID == id { renderActivePage(); refreshChrome() }
+    #if YNX_STANDARD_TIMING
+        if activeID == id, webView.superview === pageHost { navigationMetrics.didShow(in: webView) }
+    #endif
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard !closedWindow, !terminatingApp, navigationAction.targetFrame == nil,
@@ -2239,6 +2378,9 @@ final class LibraryDocumentView: NSView {
         let id = tabs[i].id
         if rejectsStoppedCallback(navigation, tabID: id) { return }
         if let navigation, let expected = activeNavigationIDs[id], expected != ObjectIdentifier(navigation) { return }
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didFinish(in: webView, navigation: navigation)
+        #endif
         navigationStates.removeValue(forKey: id)
         failedProvisionalDocuments.removeValue(forKey: id)
         pendingTargets.removeValue(forKey: id); failedTargets.removeValue(forKey: id); homeTabIDs.remove(id)
@@ -2246,7 +2388,8 @@ final class LibraryDocumentView: NSView {
         let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         tabs[i].title = title.isEmpty ? (webView.url?.host ?? "Untitled") : title; tabs[i].crashed = false
         if (coordinator ?? self).sessionPersistence.allowsRecording { BrowserLocalProfile.recordVisit(tabs[i], defaults: defaults) }
-        persistTabs(); refreshChrome(); refreshLibrary(); updateHomeData()
+        persistTabs(); refreshChrome()
+        if showingLibrary { refreshLibrary() }
         if activeID == id { renderActivePage() }
         if activeID == id, !showingLibrary, !homeOverlayTabIDs.contains(id) {
             security.stringValue = tabs[i].isPrivate ? "Private · no YNX history, recovery, permission persistence or AI context" : webView.url.map { connectionDescription(for: id, url: $0) } ?? "Connection status unavailable"
@@ -2266,6 +2409,10 @@ final class LibraryDocumentView: NSView {
         let id = tabs[i].id
         if rejectsStoppedCallback(navigation, tabID: id) { return }
         if let navigation, let expected = activeNavigationIDs[id], expected != ObjectIdentifier(navigation) { return }
+        #if YNX_STANDARD_TIMING
+        navigationMetrics.didFail(in: webView, navigation: navigation, error: error)
+        #endif
+        if let navigation, pendingStarts[id]?.navigation === navigation { pendingStarts.removeValue(forKey: id) }
         let failure = error as NSError
         pendingPageResponses.removeValue(forKey: id)
         // Only a conversion already acknowledged by this exact navigation can consume this

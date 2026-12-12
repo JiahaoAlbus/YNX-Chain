@@ -191,8 +191,7 @@ struct NymReviewedNetworkPolicy: Codable {
               endpoints.allSatisfy({ endpoint in
                   ["directoryHTTPS", "chainRPC", "gatewayWSS"].contains(endpoint.purpose) &&
                   endpoint.scheme == (endpoint.purpose == "gatewayWSS" ? "wss" : "https") &&
-                  endpoint.port > 0 && endpoint.host.range(of: "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", options: .regularExpression) != nil &&
-                  !endpoint.addresses.isEmpty && endpoint.addresses.count <= 16 && endpoint.addresses.allSatisfy(NymNumericBootstrapPlan.numeric)
+                  endpoint.port > 0 && NymDirectoryGatewayEndpoint.acceptsReviewedPeers(host: endpoint.host, addresses: endpoint.addresses)
               }) else { throw NymProtectedFailure.invalidNumericPlan }
         if stage == "directory-bootstrap" {
             guard expiresAt - issuedAt <= 120, directoryEpoch == nil, directorySHA256 == nil, entryIdentity == nil,

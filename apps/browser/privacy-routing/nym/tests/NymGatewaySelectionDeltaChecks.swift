@@ -32,13 +32,28 @@ enum NymGatewaySelectionDeltaChecks {
         for scenario in ["complete", "missing-description", "missing-wss", "null-wss", "missing-host", "invalid-host",
                          "boolean-wss", "inactive-role", "empty-eligible", "host-conflict", "port-conflict",
                          "ip-conflict", "identity-conflict", "duplicate-identity", "duplicate-description", "stale-epoch",
-                         "epoch-start-boundary", "before-epoch-start", "near-epoch-end"] {
+                         "epoch-start-boundary", "before-epoch-start", "near-epoch-end",
+                         "eight-peers", "nine-peers", "repeated-peer", "253-byte-host", "254-byte-host"] {
             var nodes = [basic(1, high, "EntryGateway", "0.99"), basic(2, low, "EntryGateway", "0.8"),
                          basic(3, exit, "ExitGateway", "0.7")]
             var descriptions = [described(1, high), described(2, low), described(3, exit)]
             var detail = descriptions[0]["description"] as! [String: Any]
             var information = detail["host_information"] as! [String: Any]
             var sockets = detail["mixnet_websockets"] as! [String: Any]
+            let peers = (1...8).map { "1.1.1." + String($0) }
+            let maxHost = Array(repeating: String(repeating: "a", count: 63), count: 3).joined(separator: ".")
+                + "." + String(repeating: "b", count: 61)
+            if ["eight-peers", "nine-peers", "repeated-peer"].contains(scenario) {
+                let candidate = scenario == "nine-peers" ? peers + ["1.1.1.9"]
+                    : scenario == "repeated-peer" ? ["1.1.1.1", "1.1.1.1"] : peers
+                nodes[0]["ip_addresses"] = candidate
+                information["ip_address"] = candidate
+            }
+            if ["253-byte-host", "254-byte-host"].contains(scenario) {
+                let name = scenario == "253-byte-host" ? maxHost : maxHost + "b"
+                nodes[0]["entry"] = ["hostname": name, "wss_port": 443]
+                information["hostname"] = name
+            }
             if scenario == "missing-wss" || scenario == "empty-eligible" { sockets.removeValue(forKey: "wss_port") }
             if scenario == "null-wss" { sockets["wss_port"] = NSNull() }
             if scenario == "missing-host" { information.removeValue(forKey: "hostname") }
@@ -91,11 +106,12 @@ enum NymGatewaySelectionDeltaChecks {
                 try check(observedError == "invalidConfiguration", "known-conflict-not-refused-" + scenario)
             } else {
                 guard let selection else { throw NSError(domain: "selection-failed-" + scenario + "-" + (observedError ?? "unknown"), code: checks) }
-                try check(selection.entryIdentity == (["complete", "epoch-start-boundary"].contains(scenario) ? high : low), "wrong-entry-" + scenario)
+                let selectsHigh = ["complete", "epoch-start-boundary", "eight-peers", "253-byte-host"].contains(scenario)
+                try check(selection.entryIdentity == (selectsHigh ? high : low), "wrong-entry-" + scenario)
                 let endpoints = try ActualNativeEndpoints().runtimeEndpoints(
                     latest: .init(basic: basicData, described: describedData), selection: selection)
-                try check(endpoints.last?.host == host && endpoints.last?.port == 443
-                    && endpoints.last?.addresses == ["1.1.1.1"], "prepare-execute-disagree-" + scenario)
+                try check(endpoints.last?.host == (scenario == "253-byte-host" ? maxHost : host) && endpoints.last?.port == 443
+                    && endpoints.last?.addresses == (scenario == "eight-peers" ? peers : ["1.1.1.1"]), "prepare-execute-disagree-" + scenario)
                 let hash = SHA256.hash(data: basicData).map { String(format: "%02x", $0) }.joined()
                 try check(selection.basicSHA256 == hash, "whole-basic-snapshot-mutated-" + scenario)
             }

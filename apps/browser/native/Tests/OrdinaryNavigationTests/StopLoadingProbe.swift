@@ -82,6 +82,7 @@ typealias TabRecord = BrowserSessionTab
   let providerDisplayName = "DuckDuckGo"
   var tabs: [TabRecord] = []
   var activeID: UUID?
+  var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
   var webViews: [UUID: WKWebView] = [:]
   var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
   var failedTargets: [UUID: String] = [:]
@@ -443,9 +444,73 @@ typealias TabRecord = BrowserSessionTab
         }
         return rows
     }
+    static func earlyCancellation(base: URL) async throws {
+        let suite = "com.ynx.browser.early-stop." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let c = ActualStopController(defaults: defaults)
+        defer { c.retire() }
+        let id = UUID()
+        c.tabs = [.init(id: id, url: BrowserLocalProfile.homeURL, title: "New Tab", isPrivate: false)]
+        c.activeID = id
+        c.homeTabIDs.insert(id)
+        var source = base.appendingPathComponent("early-source")
+        c.navigateFixture(source)
+        let view = c.webViews[id]!
+        try await wait("early-source") { c.driver.finishes == 1 && !view.isLoading }
+        let release = URLSession(configuration: .ephemeral)
+        defer { release.invalidateAndCancel() }
+        for action in ["stop", "back"] {
+            _ = try await script("document.getElementById('draft').value = 'retained-early'", in: view)
+            c.navigateFixture(base.appendingPathComponent("early-pending-" + action))
+            // Stay on the same main-actor turn, before WebKit can deliver didStart.
+            guard let old = c.pendingStarts[id]?.navigation else { throw NSError(domain: "MissingEarlyTarget", code: 1) }
+            try check(c.navigationStates[id] == nil && view.isLoading, "early-window-" + action)
+            if action == "stop" { c.clickReloadStopFixture() } else { c.dispatchFixture("back") }
+            try check(c.stoppedNavigations[id]?.contains(old) == true, "early-stop-bound-to-load-" + action)
+            try check(c.pendingTargets[id] == nil && c.failedTargets[id] == nil, "early-cleared-target-" + action)
+            try check(c.tabs[0].url == source.absoluteString, "early-source-url-" + action)
+            try check(c.address.stringValue == source.absoluteString, "early-source-address-" + action)
+            try check(c.pageHost.subviews.first === view, "early-return-kept-source-" + action)
+
+            let successor = base.appendingPathComponent("early-next-" + action)
+            c.navigateFixture(successor)
+            guard let next = c.pendingStarts[id]?.navigation, next !== old else {
+                throw NSError(domain: "MissingEarlySuccessor", code: 1)
+            }
+            // Deliver late callbacks with the real WKNavigation returned by the earlier load.
+            c.webView(view, didStartProvisionalNavigation: old)
+            c.webView(view, didFailProvisionalNavigation: old, withError: URLError(.cancelled))
+            c.webView(view, didFinish: old)
+            try check(c.pendingStarts[id]?.navigation === next && c.activeNavigationIDs[id] == ObjectIdentifier(next) &&
+                      c.pendingTargets[id] == successor && c.failedTargets[id] == nil &&
+                      c.navigationStates[id] == nil, "late-start-cannot-replace-new-load-" + action)
+            try await wait("early-successor-start-" + action) {
+                c.navigationStates[id]?.navigation === next && c.pendingStarts[id] == nil
+            }
+            let draft = try await script("document.getElementById('draft').value", in: view) as? String
+            try check(draft == "retained-early" && c.pageHost.subviews.first === view &&
+                      c.address.stringValue == source.absoluteString, "early-retained-document-" + action)
+            let (_, response) = try await release.data(from: base.appendingPathComponent("early-release-" + action))
+            try check((response as? HTTPURLResponse)?.statusCode == 204, "released-successor-" + action)
+            try await wait("early-successor-finish-" + action) {
+                !view.isLoading && c.tabs[0].url == successor.absoluteString && c.pendingTargets[id] == nil
+            }
+            let title = try await script("document.title", in: view) as? String
+            try check(title == "Owned " + successor.path && c.failedTargets[id] == nil,
+                      "early-successor-document-" + action)
+            source = successor
+        }
+    }
+
     static func run() async throws {
         let base = URL(string: CommandLine.arguments[1])!
         guard base.host == "127.0.0.1", base.scheme == "http" else { throw CocoaError(.fileReadInvalidFileName) }
+        try await earlyCancellation(base: base)
+        if CommandLine.arguments.contains("--early-start-only") {
+            print("RESULT {\"status\":\"PASS\",\"earlyStopAndBack\":true}")
+            return
+        }
         let redirectRows = try await redirectContinuity(base: base)
         let redirectPass = redirectRows.allSatisfy { row in
             (row["checks"] as! [String: Bool]).values.allSatisfy { $0 }
@@ -478,6 +543,11 @@ typealias TabRecord = BrowserSessionTab
         c.navigateFixture(base.appendingPathComponent("slow"))
         try await wait("provisional") { view.isLoading && c.navigationStates[id]?.committed == false }
         let stopped = c.navigationStates[id]!.navigation
+        let visibleDraft = try await script("document.getElementById('draft').value", in: view) as? String
+        try check(c.pageHost.subviews.first === view && visibleDraft == "retained-form" &&
+                  c.pendingTargets[id]?.path == "/slow" &&
+                  c.address.stringValue == base.appendingPathComponent("form").absoluteString,
+                  "pending-load-keeps-original-document-and-address")
         c.dispatchFixture("search")
         try check(c.homeView.superview === c.pageHost && c.homeOverlayTabIDs.contains(id), "search-overlay-visible")
         let stopItem = NSMenuItem(title: "", action: NSSelectorFromString("stopLoading"), keyEquivalent: ".")
@@ -551,11 +621,10 @@ typealias TabRecord = BrowserSessionTab
         c.activeID = id
         c.navigateFixture(base.appendingPathComponent("narrow"))
         try check(view.isLoading && c.navigationStates[id] == nil, "real-loading-before-did-start")
+        guard let narrow = c.pendingStarts[id]?.navigation else { throw NSError(domain: "MissingNarrowTarget", code: 1) }
         c.clickReloadStopFixture()
-        try await wait("narrow-start") { c.navigationStates[id] != nil }
-        c.stopFixture()
-        c.clickReloadStopFixture()
-        try await wait("narrow-stopped") { !view.isLoading }
+        try check(c.stoppedNavigations[id]?.contains(narrow) == true, "narrow-first-click-stops-exact-navigation")
+        try await wait("narrow-stopped") { !view.isLoading && c.pendingTargets[id] == nil }
         c.navigateFixture(base.appendingPathComponent("close-slow"))
         try await wait("close-start") { view.isLoading && c.navigationStates[id] != nil }
         c.activeID = fresh

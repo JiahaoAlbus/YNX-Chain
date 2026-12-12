@@ -93,10 +93,13 @@ if 'private func clearNextAddressSearch()' in text:
     signatures.append('private func clearNextAddressSearch()')
 if 'private func resolveOrdinaryInput(' in text:
     signatures += ['private func resolveOrdinaryInput(', 'private var effectiveLocalPort:', 'private var pendingLocalPort:']
+if 'private func stoppableState(' in text:
+    signatures.append('private func stoppableState(')
 methods = [block(signature) for signature in signatures]
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 forward_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('forwardButton?.isEnabled ='))
-address_line = next(line.strip() for line in block('private func refreshChrome()').splitlines() if line.strip().startswith('address.displayLocation('))
+chrome = block('private func refreshChrome()')
+address_block = chrome[chrome.index('guard let id = activeID'):chrome.index(back_line)].strip()
 factory = block('private func makeWebView(configuration:')
 observers = factory[factory.index('documentURLObservers['):factory.index('return view')]
 reopen_line = next(line.strip() for line in block('private func buildMenu()').splitlines() if 'withTitle: "Reopen Closed Tab"' in line)
@@ -168,10 +171,9 @@ func commandStopFixture() -> Bool {{
 }}
 func refreshChrome() {{
     updateLoadingControl()
-    guard let id = activeID, let tab = tabs.first(where: {{ $0.id == id }}) else {{ return }}
+    {address_block}
     {back_line}
     {forward_line}
-    {address_line}
 }}
 }}
 ''')
@@ -301,7 +303,7 @@ text = source.read_text()
 drift = any(block(signature) != method for signature, method in zip(signatures, methods))
 new_factory = block('private func makeWebView(configuration:')
 new_observers = new_factory[new_factory.index('documentURLObservers['):new_factory.index('return view')]
-drift = drift or observers != new_observers or any(line not in text for line in [address_line, back_line, forward_line, site_info_line])
+drift = drift or observers != new_observers or any(line not in text for line in [address_block, back_line, forward_line, site_info_line])
 failures = []
 if code != 0 or len(observed) != len(phases) or not all(item.get('status') == 'PASS' for item in observed):
     failures.append('Actual native bookmark cold-process flow incomplete; see retained stdout/stderr')

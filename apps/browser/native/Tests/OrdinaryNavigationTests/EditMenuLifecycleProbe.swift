@@ -22,6 +22,7 @@ import WebKit
     @objc func reopenClosedTab() {}
 
     var pendingPageResponses: [UUID: (url: URL, status: Int)] = [:]
+    var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
     var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
     var documentLoadingObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -61,6 +62,7 @@ import WebKit
     func index(for view: WKWebView) -> Int? { tabs.firstIndex { webViews[$0.id] === view } }
     func persistTabs() {}
     func refreshChrome() {}
+    func clearNextAddressSearch() {} // The Edit menu fixture has no search-engine controls.
     func renderActivePage() {}
     func openHomeTab(isPrivate: Bool, beginsSession: Bool = true) { activeID = nil }
     func activate(_ id: UUID) { activeID = id }

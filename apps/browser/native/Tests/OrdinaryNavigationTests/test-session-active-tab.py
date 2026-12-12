@@ -91,6 +91,7 @@ def main():
     observed = []
     failure = None
     requests = []
+    phase_requests = {}
 
     def run(name, argv, env, limit):
         started = time.monotonic()
@@ -138,7 +139,9 @@ def main():
                     base = 'http://127.0.0.1:' + str(server.server_port)
                     for phase in ['write-quit', 'read-quit', 'write-close', 'read-close', 'boundaries']:
                         previous = len(observed)
+                        first_request = len(requests)
                         code = run(phase, [str(alias / 'probe'), phase, suite, base], env, 35)
+                        phase_requests[phase] = requests[first_request:]
                         if code or len(observed) != previous + 1:
                             failure = 'Actual lifecycle phase failed: ' + phase
                             break
@@ -147,7 +150,9 @@ def main():
                     server.shutdown()
                     thread.join()
                     server.server_close()
-    if not failure and (len(observed) != 5 or sorted(requests) != sorted(['/A', '/B', '/C'] * 4)):
+    expected_requests = {'write-quit': ['/C', '/B'], 'read-quit': ['/B'],
+                         'write-close': ['/C', '/A'], 'read-close': ['/A'], 'boundaries': []}
+    if not failure and (len(observed) != len(expected_requests) or phase_requests != expected_requests):
         failure = 'Unexpected cold-restore HTTP requests or incomplete phase results'
     drift = (source.read_bytes() != raw or session.read_bytes() != core)
     receipt = dict(status='FAIL' if failure or drift else 'PASS', firstCause=failure,
@@ -157,7 +162,7 @@ def main():
                                   for name in ['driver.py', probe.name, 'Actual.swift', 'Omnibox.swift']},
                    productionMethodSHA256={s: hashlib.sha256(m.encode()).hexdigest()
                                            for s, m in zip(signatures, methods)},
-                   processes=processes, observed=observed, actualWKHTTPRequests=requests,
+                   processes=processes, observed=observed, actualWKHTTPRequests=requests, requestsByPhase=phase_requests,
                    scope='Production select/save/close/quit/restore; unordered AppKit windows with explicit key-window fixture gates; real nonpersistent WK HTTP restores and isolated cold UserDefaults suite',
                    installedApp='NOT_RUN', visibleGUI=False, publicNetwork=False)
     (out / 'RESULT.json').write_text(json.dumps(receipt, indent=2) + '\n')

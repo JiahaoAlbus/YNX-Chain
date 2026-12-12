@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--early-start-only', action='store_true', help='Run the pre-didStart Stop/Back regression only')
 args = parser.parse_args()
 source = NATIVE / 'Sources/YNXBrowserNative/main.swift'
 raw = source.read_bytes()
@@ -77,12 +78,15 @@ if redirect_signature in text:
     signatures.append(redirect_signature)
 if 'private func clearNextAddressSearch()' in text:
     signatures.append('private func clearNextAddressSearch()')
+if 'private func stoppableState(' in text:
+    signatures.append('private func stoppableState(')
 methods = [block(signature) for signature in signatures]
 redirect_forward = ('webView(view, didReceiveServerRedirectForProvisionalNavigation: navigation)'
                     if redirect_signature in text else '')
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 forward_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('forwardButton?.isEnabled ='))
-address_line = next(line.strip() for line in block('private func refreshChrome()').splitlines() if line.strip().startswith('address.displayLocation('))
+chrome = block('private func refreshChrome()')
+address_block = chrome[chrome.index('guard let id = activeID'):chrome.index(back_line)].strip()
 factory = block('private func makeWebView(configuration:')
 observers = factory[factory.index('documentURLObservers['):factory.index('return view')]
 stop_line = next(line.strip() for line in block('private func buildMenu()').splitlines() if 'withTitle: "Stop Loading"' in line)
@@ -116,10 +120,9 @@ func commandStopFixture() -> Bool {{
 }}
 func refreshChrome() {{
     updateLoadingControl()
-    guard let id = activeID, let tab = tabs.first(where: {{ $0.id == id }}) else {{ return }}
+    {address_block}
     {back_line}
     {forward_line}
-    {address_line}
 }}
 }}
 ''')
@@ -142,6 +145,11 @@ for name in ['Omnibox.swift', 'BrowserSession.swift', 'BrowserDownloadDecision.s
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ('/early-release-stop', '/early-release-back'):
+            self.server.early_release[self.path.rsplit('-', 1)[1]].set()
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path == '/_release':
             self.server.release.set()
             self.send_response(204)
@@ -156,6 +164,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         self.server.requests.append({'method': 'GET', 'path': self.path})
+        if self.path in ('/early-next-stop', '/early-next-back'):
+            self.server.early_release[self.path.rsplit('-', 1)[1]].wait(8)
         if self.path.startswith('/redirect-start-'):
             self.send_response(int(self.path.split('-')[2]))
             self.send_header('Location', self.path.replace('/redirect-start-', '/redirect-wait-', 1))
@@ -251,10 +261,11 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
             server.requests = requests
             server.post_counts = {}
             server.release = threading.Event()
+            server.early_release = {k: threading.Event() for k in ('stop', 'back')}
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                code, stdout = run('probe', [str(alias / 'probe'), 'http://127.0.0.1:' + str(server.server_port), str(alias / 'files'), '--expect-fixed'], env)
+                code, stdout = run('probe', [str(alias / 'probe'), 'http://127.0.0.1:' + str(server.server_port), str(alias / 'files'), '--expect-fixed'] + (['--early-start-only'] if args.early_start_only else []), env)
                 for line in stdout.decode().splitlines():
                     if line.startswith('REDIRECT_STOP '):
                         redirect_rows = json.loads(line[14:])
@@ -264,6 +275,7 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
                         observed = json.loads(line[7:])
             finally:
                 server.release.set()
+                for event in server.early_release.values(): event.set()
                 server.shutdown()
                 thread.join()
                 server.server_close()
@@ -271,13 +283,23 @@ text = source.read_text()
 drift = any(block(signature) != method for signature, method in zip(signatures, methods))
 new_factory = block('private func makeWebView(configuration:')
 new_observers = new_factory[new_factory.index('documentURLObservers['):new_factory.index('return view')]
-drift = drift or observers != new_observers or any(line not in text for line in [address_line, back_line, forward_line])
+drift = drift or observers != new_observers or any(line not in text for line in [address_block, back_line, forward_line])
 failures = []
 if not observed or observed.get('status') != 'PASS' or code != 0:
     failures.append('Actual Stop/WebKit probe failed; see retained stderr')
 if sum(row['path'] == '/narrow' for row in requests) > 1:
     failures.append('Toolbar sent another request while loading lacked a didStart identity')
-if sum(row['method'] == 'POST' for row in requests) != 1:
+early_paths = [row['path'] for row in requests if row['path'].startswith('/early-')]
+cancellable_paths = ('/early-pending-stop', '/early-pending-back')
+if [path for path in early_paths if path not in cancellable_paths] != [
+        '/early-source', '/early-next-stop', '/early-next-back']:
+    failures.append('Expected the original form and each committed successor exactly once')
+if any(early_paths.count(path) > 1 for path in cancellable_paths):
+    failures.append('A cancelled pre-start target was requested more than once')
+if args.early_start_only and (not observed or observed.get('earlyStopAndBack') is not True or
+                              any(row['method'] != 'GET' or row['path'] not in early_paths for row in requests)):
+    failures.append('Unexpected early-only result or HTTP request')
+if not args.early_start_only and sum(row['method'] == 'POST' for row in requests) != 1:
     failures.append('Expected exactly one user-submitted POST, with no Stop replay')
 if any(row['method'] == 'GET' and row['path'] == '/slow-post' for row in requests):
     failures.append('POST converted into GET')

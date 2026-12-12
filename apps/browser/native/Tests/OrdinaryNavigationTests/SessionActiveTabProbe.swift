@@ -8,6 +8,14 @@ typealias TabRecord = BrowserSessionTab
     override var isKeyWindow: Bool { keyGate }
 }
 
+@MainActor final class SessionPage: WKWebView {
+    private(set) var loadCount = 0
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        loadCount += 1
+        return super.load(request)
+    }
+}
+
 @MainActor final class SessionSelections {
     func removeAll() {}
     func invalidate(tabID: UUID) {}
@@ -40,6 +48,7 @@ typealias TabRecord = BrowserSessionTab
     var sessionPersistence = BrowserSessionPersistenceSelection()
     var tabs: [TabRecord] = []
     var activeID: UUID?
+    var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     var webViews: [UUID: WKWebView] = [:]
     var homeViews: [UUID: NSView] = [:]
     var homeTabIDs = Set<UUID>(), homeOverlayTabIDs = Set<UUID>()
@@ -59,7 +68,7 @@ typealias TabRecord = BrowserSessionTab
     var closedWindow = false, terminatingApp = false, showingLibrary = false
     var launchCompleted = false
     let minimumWindowSize = NSSize(width: 100, height: 100)
-    var finished = 0
+    var finished = Set<UUID>()
 
     init(defaults: UserDefaults, privateMode: Bool = false) {
         self.defaults = defaults
@@ -69,14 +78,14 @@ typealias TabRecord = BrowserSessionTab
     func makeWebView(isPrivate: Bool) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+        let view = SessionPage(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
         view.navigationDelegate = self
         return view
     }
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         guard let id = webViews.first(where: { $0.value === view })?.key else { return }
         pendingTargets.removeValue(forKey: id)
-        finished += 1
+        finished.insert(id)
         if activeID == id { renderFixture() }
     }
     func attachToPageHost(_ view: NSView) {
@@ -90,6 +99,8 @@ typealias TabRecord = BrowserSessionTab
     func enforceUsableWindowFrame() {}
     func refreshChrome() {}
     func revealActiveTab() {}
+    var nextAddressSearch: BrowserSearchProvider?
+    func clearNextAddressSearch() { nextAddressSearch = nil }
     func recordClosedTab(_ id: UUID, at index: Int) {}
     func closeOwnedDownloads() {}
     func beginOrdinarySessionActivity() {
@@ -111,9 +122,9 @@ typealias TabRecord = BrowserSessionTab
         guard value else { throw NSError(domain: "SessionActiveTab." + label, code: 1) }
         checks += 1
     }
-    static func wait(_ controller: ActiveSessionController) async throws {
+    static func wait(_ controller: ActiveSessionController, for id: UUID) async throws {
         for _ in 0..<300 {
-            if controller.finished == 3 { return }
+            if controller.finished.contains(id) { return }
             try await Task.sleep(for: .milliseconds(20))
         }
         throw NSError(domain: "SessionActiveTab.WKRestoreTimeout", code: 1)
@@ -145,18 +156,39 @@ typealias TabRecord = BrowserSessionTab
         }
         if phase.hasPrefix("write-") {
             defaults.removePersistentDomain(forName: suite)
-            BrowserLocalProfile.persistTabs(records(base: base), defaults: defaults)
+            let saved = records(base: base)
+            BrowserLocalProfile.persistTabs(saved, activeTabID: saved[2].id, defaults: defaults)
         }
         var selection: [String: Any] = [:]
         if phase != "boundaries" {
             let controller = ActiveSessionController(defaults: defaults)
             controller.startupFixture()
-            try await wait(controller)
             try check(controller.tabs.map(\.title) == ["A", "B", "C", "POST"], "order-unchanged")
             try check(controller.webViews[controller.tabs[3].id] == nil, "post-not-replayed")
             let index = phase.hasSuffix("quit") ? 1 : 0
+            let coldID = controller.tabs[phase.hasPrefix("write-") ? 2 : index].id
+            try check(controller.activeID == coldID && Set(controller.webViews.keys) == [coldID],
+                      "cold-start-created-only-selected-page")
+            try await wait(controller, for: coldID)
+            try check(controller.finished == [coldID] && (controller.webViews[coldID] as? SessionPage)?.loadCount == 1,
+                      "cold-start-loaded-only-selected-document")
             if phase.hasPrefix("write-") {
-                controller.activateFixture(controller.tabs[index].id)
+                let target = controller.tabs[index].id
+                controller.activateFixture(target)
+                guard let firstView = controller.webViews[target] as? SessionPage else {
+                    throw NSError(domain: "SessionActiveTab.MissingActivatedPage", code: 1)
+                }
+                controller.activateFixture(target)
+                try await wait(controller, for: target)
+                let text = try await firstView.evaluateJavaScript("document.getElementById('page').textContent") as? String
+                try check(text == "/" + controller.tabs[index].title && controller.finished == [coldID, target],
+                          "first-selection-loaded-background-document")
+                controller.activateFixture(coldID)
+                controller.activateFixture(target)
+                try check(firstView === controller.webViews[target] && firstView.loadCount == 1 &&
+                          (controller.webViews[coldID] as? SessionPage)?.loadCount == 1 &&
+                          Set(controller.webViews.keys) == [coldID, target],
+                          "repeat-selection-reuses-each-document")
                 try check(controller.activeID == controller.tabs[index].id, "explicit-selection")
                 if phase == "write-close" {
                     controller.windowWillClose(Notification(name: NSWindow.willCloseNotification))
@@ -173,14 +205,14 @@ typealias TabRecord = BrowserSessionTab
                          "selectedTitle": controller.tabs[index].title,
                          "persistedSelectedID": defaults.string(forKey: "activeTabID") ?? "ABSENT"]
         } else {
-            try boundaries(defaults)
+            try boundaries(defaults, base: base)
         }
         defaults.synchronize()
         let result: [String: Any] = ["status": "PASS", "phase": phase, "checks": checks,
                                    "selection": selection]
         print("RESULT " + String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
     }
-    static func boundaries(_ defaults: UserDefaults) throws {
+    static func boundaries(_ defaults: UserDefaults, base: URL) throws {
         let a = home("one"), b = home("two"), c = home("three")
         BrowserLocalProfile.persistTabs([a, b, c], defaults: defaults)
         try check(storedSelection(defaults) == c.id, "legacy-array-fallback")
@@ -259,6 +291,18 @@ typealias TabRecord = BrowserSessionTab
         root.beginOrdinarySessionActivity()
         root.activateFixture(b.id)
         try check(storedSelection(defaults) == b.id, "explicit-new-ordinary-activity-resumes")
+
+        // A stored loopback search is a fresh consent boundary even when an older
+        // profile marked its previous GET safe to restore.
+        let local = TabRecord(id: UUID(), url: base.absoluteString + "/?q=owned", title: "Local search",
+                              isPrivate: false, allowsAutomaticRestore: true)
+        BrowserLocalProfile.persistTabs([a, local], activeTabID: a.id, defaults: defaults)
+        let localWindow = ActiveSessionController(defaults: defaults)
+        localWindow.startupFixture()
+        localWindow.activateFixture(local.id)
+        try check(localWindow.webViews.isEmpty && localWindow.tabs.last?.allowsAutomaticRestore == false &&
+                  localWindow.pageHost.subviews.first === localWindow.homeView,
+                  "selecting-saved-local-query-still-requires-consent")
 
         // A selected form/legacy tab is a native saved-page placeholder. Persisting
         // selection must neither reinterpret it as a safe GET nor issue any request.

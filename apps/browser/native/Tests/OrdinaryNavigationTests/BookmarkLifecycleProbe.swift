@@ -110,6 +110,7 @@ typealias TabRecord = BrowserSessionTab
   func refreshDownloadsList() { preconditionFailure("Downloads are outside this fixture") }
   var tabs: [TabRecord] = []
   var activeID: UUID?
+  var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
   var webViews: [UUID: WKWebView] = [:]
   var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
   var failedTargets: [UUID: String] = [:]

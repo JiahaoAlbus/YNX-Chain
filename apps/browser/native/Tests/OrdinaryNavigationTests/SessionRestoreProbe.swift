@@ -18,6 +18,7 @@ typealias TabRecord = BrowserSessionTab
 // persistence, restoration and explicit address navigation are production code.
 @MainActor final class ActualSessionController: NSObject {
     var pendingPageResponses: [UUID: (url: URL, status: Int)] = [:]
+    var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
     var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
     var pageResponses: [UUID: (url: URL, status: Int)] = [:]
     var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
@@ -64,6 +65,8 @@ typealias TabRecord = BrowserSessionTab
     func attachToPageHost(_ view: NSView) { displayedView = view }
     func selectSidebar(_ value: String) {}
     func refreshChrome() {}
+    func revealActiveTab() {}
+    func clearNextAddressSearch() {}
     func refreshLibrary() {}
     func updateHomeData() {}
     func markDownloadNavigation(_ view: WKWebView) { preconditionFailure("Unexpected download") }
@@ -134,8 +137,8 @@ typealias TabRecord = BrowserSessionTab
         try await controller.webViews[controller.tabs[0].id]!.evaluateJavaScript("document.title") as! String
     }
     static func reopened(_ defaults: UserDefaults) -> ActualSessionController {
-        let result = ActualSessionController(defaults: defaults); result.restoreFixture(); result.activeID = result.tabs.first?.id
-        result.renderFixture()
+        let result = ActualSessionController(defaults: defaults)
+        result.restoreFixture()
         return result
     }
     static func main() async throws {

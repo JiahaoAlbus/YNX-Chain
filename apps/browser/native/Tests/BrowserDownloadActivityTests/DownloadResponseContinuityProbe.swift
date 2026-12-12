@@ -27,6 +27,7 @@ struct BrowserDownloadContext {
   var pendingTargets: [UUID: URL] = [:], failedTargets: [UUID: String] = [:],
     retryableGETTargets: [UUID: URL] = [:]
   var failedProvisionalDocuments: [UUID: (navigation: ObjectIdentifier, url: URL)] = [:]
+  var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
   var activeNavigationIDs: [UUID: ObjectIdentifier] = [:],
     downloadNavigationIDs: [UUID: ObjectIdentifier] = [:]
   var documentGenerations: [UUID: UInt64] = [:],

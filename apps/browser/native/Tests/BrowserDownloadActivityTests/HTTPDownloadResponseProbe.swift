@@ -20,6 +20,7 @@ import YNXBrowserCore
     var pendingPageResponses: [UUID: (url: URL, status: Int)] = [:]
   var navigationStates: [UUID: (navigation: WKNavigation, committed: Bool, stopped: Bool)] = [:]
   var stoppedNavigations: [UUID: NSHashTable<WKNavigation>] = [:]
+  var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
   var activeNavigationIDs: [UUID: ObjectIdentifier] = [:],
     downloadNavigationIDs: [UUID: ObjectIdentifier] = [:]
   var documentGenerations: [UUID: UInt64] = [:]
