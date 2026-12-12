@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/JiahaoAlbus/YNX-Chain/internal/consensus"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxauth"
@@ -156,5 +160,61 @@ func TestReadPQWholeAccountBindsGenesisOwnerAndHeight(t *testing.T) {
 				t.Fatalf("wrong committed observation: %+v %v", observation, err)
 			}
 		})
+	}
+}
+
+func TestReadPQWholeAccountCLIReportsUnknownWithInvalidRPC(t *testing.T) {
+	binary := wholeAttemptTestBinary(t)
+	wire := signedWholeFixture(t, ynxauth.TransactionPurpose)
+	directory := t.TempDir()
+	wirePath := filepath.Join(directory, "public-fixture.wire")
+	if err := os.WriteFile(wirePath, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := consensus.EncodePQTransaction(consensus.PQWholeType, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const invalidRPC = "comet.invalid/rpc"
+	const rpcError = "-rpc must be an HTTP or HTTPS Comet URL without credentials or a fragment"
+	for _, tc := range []struct {
+		name, path, errorText string
+		wantReceipt           bool
+	}{
+		{"available-original", wirePath, rpcError, true},
+		{"unavailable-original", filepath.Join(directory, "missing.wire"), "stat signed Whole", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, binary, "read-pq-whole-account", "-wire", tc.path, "-rpc", invalidRPC)
+			command.Env = []string{}
+			var diagnostics bytes.Buffer
+			command.Stderr = &diagnostics
+			stdout, err := command.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(diagnostics.String(), rpcError+"\n") ||
+				!strings.Contains(diagnostics.String(), tc.errorText) {
+				t.Fatalf("expected original refusal and exit 1: stdout=%s stderr=%q error=%v", stdout, diagnostics.String(), err)
+			}
+			if !tc.wantReceipt {
+				if len(stdout) != 0 {
+					t.Fatalf("reported an identity without the original: %s", stdout)
+				}
+				return
+			}
+			want := pqWholeAccountObservation{
+				Schema: "ynx-consensus-pq-whole-account/v1", Status: "unknown",
+				Owner: "0x0000000000000000000000000000000000000001", Error: rpcError,
+				BatchHash: consensus.SignedTransactionHash(wire), ABCITransactionHash: consensus.SignedTransactionHash(payload),
+			}
+			var got pqWholeAccountObservation
+			if err := json.Unmarshal(stdout, &got); err != nil || got != want {
+				t.Fatalf("missing original-bound UNKNOWN receipt: stdout=%q stderr=%q decode=%v", stdout, diagnostics.String(), err)
+			}
+		})
+	}
+	if saved, err := os.ReadFile(wirePath); err != nil || !bytes.Equal(saved, wire) {
+		t.Fatalf("read changed the signed fixture: %v", err)
 	}
 }

@@ -61,25 +61,27 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 	if *path == "" || *rpc == "" || flags.NArg() != 0 {
 		return errors.New("read-pq-whole-account requires -wire and -rpc with no positional arguments")
 	}
-	endpoint, err := parseWholeRPCURL(*rpc)
-	if err != nil {
-		return err
-	}
+	endpoint, endpointErr := parseWholeRPCURL(*rpc)
 	wire, whole, err := readSignedPQWhole(*path)
 	if err != nil {
-		return err
+		return errors.Join(endpointErr, err)
 	}
 	owner, err := accountaddress.Normalize(whole.Certificate.Owner)
 	if err != nil {
-		return fmt.Errorf("decode signed Whole owner: %w", err)
+		return errors.Join(endpointErr, fmt.Errorf("decode signed Whole owner: %w", err))
 	}
 	payload, err := consensus.EncodePQTransaction(consensus.PQWholeType, wire)
 	if err != nil {
-		return err
+		return errors.Join(endpointErr, err)
 	}
 	observation := pqWholeAccountObservation{
 		Schema: "ynx-consensus-pq-whole-account/v1", Status: "unknown", Owner: owner,
 		BatchHash: consensus.SignedTransactionHash(wire), ABCITransactionHash: consensus.SignedTransactionHash(payload),
+	}
+	encoder := json.NewEncoder(output)
+	if endpointErr != nil {
+		observation.Error = endpointErr.Error()
+		return errors.Join(endpointErr, encoder.Encode(observation))
 	}
 	snapshot, err := observeWholeOwnerAccount(endpoint, owner, hex.EncodeToString(whole.Certificate.ChainID))
 	if err != nil {
@@ -89,10 +91,10 @@ func runReadPQWholeAccount(args []string, output, diagnostics io.Writer) error {
 			observation.Status, observation.Absence = "absent", absence
 		}
 		observation.Error = err.Error()
-		return errors.Join(json.NewEncoder(output).Encode(observation), err)
+		return errors.Join(encoder.Encode(observation), err)
 	}
 	observation.Status, observation.Account = "observed", snapshot
-	return json.NewEncoder(output).Encode(observation)
+	return encoder.Encode(observation)
 }
 
 func parseWholeRPCURL(raw string) (*url.URL, error) {
