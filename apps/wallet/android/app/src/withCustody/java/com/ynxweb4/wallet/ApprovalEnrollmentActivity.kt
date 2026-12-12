@@ -1,17 +1,13 @@
 package com.ynxweb4.wallet
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.security.ConfirmationPrompt
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
-import android.system.Os
-import android.system.OsConstants
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -22,33 +18,22 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.common.LifecycleState
-import java.io.File
-import java.io.FileOutputStream
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
-import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
-
-private const val ALIAS = "ynx.wallet.pq.device-approval.v1"
-private fun request(ctx: Context): DeviceChallenge {
-    check(ctx.packageName == "com.ynxweb4.wallet")
-    check(ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
-    return ctx.assets.open(DeviceChallenge.ASSET).use { DeviceChallenge.read(it) }
-}
 
 // JS may only open a foreground native screen, never set the challenge, read
 // certificates, issue an approval or invoke key generation.
 internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
     override fun getName() = "YNXApprovalSetup"
     override fun getConstants(): MutableMap<String, Any> =
-        mutableMapOf("available" to runCatching { request(ctx) }.isSuccess)
+        mutableMapOf("available" to runCatching { EnrollmentStore.open(ctx) }.isSuccess)
     @ReactMethod fun open(promise: Promise) {
         ctx.runOnUiQueueThread {
             try {
-                request(ctx)
+                EnrollmentStore.open(ctx)
                 val host = checkNotNull(ctx.currentActivity)
                 check(ctx.lifecycleState == LifecycleState.RESUMED && host.hasWindowFocus() && !host.isFinishing)
                 host.startActivity(Intent(host, ApprovalEnrollmentActivity::class.java))
@@ -60,17 +45,22 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
     }
 }
 
-private fun now() = System.currentTimeMillis() / 1000L
-private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
-private fun fingerprint(bytes: ByteArray) = digest(bytes).joinToString("") { "%02x".format(it) }
+private const val SAVE_CHAIN = 401
+private const val SAVE_REQUEST = 402
+private const val IMPORT_CHALLENGE = 403
 
 class ApprovalEnrollmentActivity : Activity() {
+    private lateinit var store: EnrollmentStore
     private lateinit var message: TextView
     private lateinit var action: Button
+    private lateinit var alternate: Button
     private var proof: ByteArray? = null
-    private var active = false
+    private var revision = 0L
+    @Volatile private var epoch = 0L
+    @Volatile private var active = false
+
     override fun onResume() { super.onResume(); active = true }
-    override fun onPause() { active = false; super.onPause() }
+    override fun onPause() { active = false; epoch++; super.onPause() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,76 +69,145 @@ class ApprovalEnrollmentActivity : Activity() {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 100, 48, 64) }
         message = TextView(this).apply { textSize = 18f }
         action = Button(this).apply { filterTouchesWhenObscured = true }
+        alternate = Button(this).apply { filterTouchesWhenObscured = true }
         page.addView(message)
         page.addView(action)
+        page.addView(alternate)
         page.addView(Button(this).apply { text = "关闭 / Close"; setOnClickListener { finish() } })
         setContentView(ScrollView(this).apply { addView(page) })
-        val ticket = runCatching { request(this) }.getOrNull()
-        if (ticket == null || Build.VERSION.SDK_INT < 28 ||
+        val source = runCatching { EnrollmentStore.open(this) }.getOrNull()
+        if (source == null || Build.VERSION.SDK_INT < 28 ||
             !runCatching { ConfirmationPrompt.isSupported(this) }.getOrDefault(false)) {
-            message.text = "此设备或版本不支持受保护的交易确认。\nProtected confirmation unavailable."
-            action.isEnabled = false
+            show("此设备或版本不支持受保护的交易确认。\nProtected confirmation unavailable.")
             return
         }
-        message.text = "请与签发方核对请求摘要。仅首次创建硬件审批密钥，已有密钥只读取证明。此操作不会批准付款或完成登记。\nCheck the request with the issuer. Prepare the device key once or read its existing proof. No payment or registration.\n\n" + fingerprint(ticket.value)
-        action.text = "准备设备证明 / Prepare proof"
-        action.setOnClickListener {
-            if (!active || !hasWindowFocus()) return@setOnClickListener
-            action.isEnabled = false
-            Thread {
-                val result = runCatching { prepare(ticket) }.getOrNull()
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (result == null) {
-                        message.text = "未取得证明。请核对设备、请求有效期和原登记记录。请勿删除或替换密钥。\nProof unavailable. Check the device, deadline and original registration. Do not replace keys."
-                    } else {
-                        proof = result.second
-                        message.text = "原审批公钥摘要。证书包含设备信息，仅交独立签发方核验，尚未授予权限。\nApproval key fingerprint. Certificates contain device information. Share only with the issuer for verification. No authority granted.\n\n" + result.first
-                        action.text = "保存公开证明 / Save certificate chain"
-                        action.isEnabled = true
-                        action.setOnClickListener {
-                            if (active && hasWindowFocus()) runCatching {
-                                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                    type = "application/x-pem-file"
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    putExtra(Intent.EXTRA_TITLE, "YNX-device-attestation.pem")
-                                }, 401)
-                            }.onFailure { message.text = "无法打开文件选择器 / File picker unavailable" }
-                        }
-                    }
-                }
-            }.start()
+        store = source
+        inspect()
+    }
+
+    private fun show(text: String) {
+        message.text = text
+        for (button in listOf(action, alternate)) {
+            button.visibility = android.view.View.GONE
+            button.setOnClickListener(null)
         }
+    }
+
+    private fun button(view: Button, title: String, click: () -> Unit) {
+        view.text = title
+        view.visibility = android.view.View.VISIBLE
+        view.setOnClickListener {
+            if (!active || !hasWindowFocus() || isFinishing) return@setOnClickListener
+            action.visibility = android.view.View.GONE
+            alternate.visibility = android.view.View.GONE
+            click()
+        }
+    }
+
+    private fun <T> runTask(reason: String, task: () -> T, done: (T) -> Unit) {
+        val current = ++revision
+        show("请稍候 / Please wait")
+        Thread {
+            val result = runCatching(task)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || current != revision) return@runOnUiThread
+                result.fold(done, { show(reason) })
+            }
+        }.start()
+    }
+
+    private val conflict = "无法核对原请求、密钥或证明。请联系原签发方，切勿删除、重置密钥或重复登记。\nOriginal request, key or proof unavailable. Contact the issuer. Do not reset keys or enroll again."
+
+    private fun inspect() {
+        runTask(conflict, { store.selection() }) { original ->
+            if (original != null) review(original.ticket, null, original.existing)
+            else {
+                show("设备登记 · 第一步\n将本机请求交给独立签发方，取得签名挑战后在此导入。请求包含随机安装标识和版本信息，不含账户或私钥。仅交给已核实的签发方。\nSave this installation request for your issuer, then import their signed challenge. Share only with your issuer.\n\n签发公钥摘要 / Issuer fingerprint\n" + checkNotNull(store.issuer).keyHash)
+                button(action, "保存设备请求 / Save request") { choose(SAVE_REQUEST) }
+                button(alternate, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE) }
+            }
+        }
+    }
+
+    private fun review(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean) {
+        val description = if (existing) {
+            "仅查看原设备证明，不会生成新密钥。\nRead original evidence without replacing the device key."
+        } else {
+            "请与签发方核对挑战摘要，再首次创建硬件审批密钥。此操作不会批准付款或完成登记。\nConfirm the challenge fingerprint with your issuer before creating the hardware key. No payment or registration."
+        }
+        val protection = if (ticket.level == 3) "StrongBox" else "TEE / StrongBox"
+        show("$description\n\n$protection\n挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value) +
+            "\n\n有效期至 / Expires\n" + java.time.Instant.ofEpochSecond(ticket.expires))
+        if (!existing && !ticket.live(now())) {
+            message.append("\n\n请求未生效或已过期 / Request not active or expired")
+            return
+        }
+        button(action, if (existing) "查看原证明 / Read proof" else "准备设备证明 / Prepare proof") {
+            val startEpoch = epoch
+            runTask(conflict, { prepare(ticket, envelope, existing) { active && epoch == startEpoch } }) { result ->
+                proof = result.second
+                show("原审批公钥摘要。证书包含设备信息，仅交独立签发方核验，尚未授予权限。\nApproval key fingerprint. Certificates contain device information. Share only with the issuer. No authority granted.\n\n" + result.first)
+                button(action, "保存公开证明 / Save certificate chain") { choose(SAVE_CHAIN) }
+            }
+        }
+    }
+
+    private fun choose(code: Int) {
+        val importing = code == IMPORT_CHALLENGE
+        runCatching {
+            startActivityForResult(Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
+                type = when (code) {
+                    SAVE_CHAIN -> "application/x-pem-file"
+                    SAVE_REQUEST -> "text/plain"
+                    else -> "*/*"
+                }
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                if (!importing) putExtra(Intent.EXTRA_TITLE,
+                    if (code == SAVE_CHAIN) "YNX-device-attestation.pem" else "YNX-device-request.txt")
+            }, code)
+        }.onFailure { show("无法打开文件选择器 / File picker unavailable") }
     }
 
     @Deprecated("Android activity result")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != 401 || result != RESULT_OK) return
-        val bytes = proof ?: return
-        val target = data?.data?.takeIf { it.scheme == "content" } ?: return
-        action.isEnabled = false
-        Thread {
-            val saved = runCatching {
-                checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(bytes) }
-                checkNotNull(contentResolver.openInputStream(target)).use { input ->
-                    check(bytes.all { input.read() == (it.toInt() and 255) } && input.read() == -1)
-                }
-            }.isSuccess
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    message.text = if (saved) "证书已保存，等待独立核验 / Saved. Verification still required."
-                        else "未能核实文件，请检查保存位置 / Could not verify file"
-                    action.isEnabled = !saved
-                }
+        if (!::store.isInitialized || code !in SAVE_CHAIN..IMPORT_CHALLENGE) return
+        revision++
+        if (result != RESULT_OK) { inspect(); return }
+        val target = data?.data?.takeIf {
+            it.scheme == "content" && !it.authority.isNullOrBlank() &&
+                it.authority != packageName && !it.authority!!.startsWith("$packageName.")
+        } ?: return show("请选择本地文档 / Select a local document")
+        if (code == IMPORT_CHALLENGE) {
+            runTask("挑战无效。请核对原设备请求、签发方签名和有效期。\nInvalid challenge. Check the original request, issuer signature and deadline.", {
+                val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }
+                store.preview(bytes) to bytes
+            }) { review(it.first, it.second, false) }
+            return
+        }
+        runTask("未能核实文件，请检查保存位置 / Could not verify file", {
+            val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else store.exportRequest()
+            checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(bytes) }
+            checkNotNull(contentResolver.openInputStream(target)).use {
+                check(bytes.contentEquals(it.bounded(bytes.size)))
             }
-        }.start()
+            fingerprint(bytes)
+        }) { hash ->
+            if (code == SAVE_CHAIN) show("证书已保存，等待独立核验 / Saved. Verification still required.")
+            else {
+                show("请求已保存。请向签发方核对请求摘要，取得签名挑战后导入。\nRequest saved. Verify the fingerprint with the issuer before importing the signed challenge.\n\n$hash")
+                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE) }
+            }
+        }
     }
 
-    private fun prepare(ticket: DeviceChallenge): Pair<String, ByteArray> {
-        check(Build.VERSION.SDK_INT >= 28)
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!ks.containsAlias(ALIAS)) {
+    private fun prepare(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean,
+                        foreground: () -> Boolean): Pair<String, ByteArray> {
+        check(Build.VERSION.SDK_INT >= 28 && foreground())
+        val ks = keyStore()
+        if (!existing) {
+            check(!ks.containsAlias(ALIAS))
             check(ticket.live(now()))
             val builder = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
@@ -161,16 +220,13 @@ class ApprovalEnrollmentActivity : Activity() {
             }
             val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
             generator.initialize(builder.build())
-            // All writers use this one alias. Never retry even if the process
-            // exits between key creation and obtaining the certificate chain.
-            val claim = File(noBackupFilesDir, ALIAS + ".claim")
-            check(claim.createNewFile())
-            FileOutputStream(claim).use { it.write(digest(ticket.value)); it.fd.sync() }
-            val dir = Os.open(noBackupFilesDir.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW, 0)
-            try { check(OsConstants.S_ISDIR(Os.fstat(dir).st_mode)); Os.fsync(dir) } finally { Os.close(dir) }
-            check(!ks.containsAlias(ALIAS) && ticket.live(now()))
+            store.reserveGeneration(ticket, envelope, foreground)
+            check(!ks.containsAlias(ALIAS) && ticket.live(now()) && foreground())
             generator.generateKeyPair()
         }
+        val original = checkNotNull(store.selection())
+        check(original.existing && original.ticket.level == ticket.level &&
+              original.ticket.value.contentEquals(ticket.value))
         val key = ks.getKey(ALIAS, null) as PrivateKey
         val info = KeyFactory.getInstance("EC", "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
         check(info.origin == KeyProperties.ORIGIN_GENERATED && info.keystoreAlias == ALIAS)
@@ -186,7 +242,9 @@ class ApprovalEnrollmentActivity : Activity() {
         }
         check(level >= ticket.level)
         val chain = checkNotNull(ks.getCertificateChain(ALIAS)).map { it as X509Certificate }
-        check(chain.size in 2..12 && chain[0].getExtensionValue("1.3.6.1.4.1.11129.2.1.17") != null)
+        check(chain.size in 2..12)
+        val extension = checkNotNull(chain.first().getExtensionValue("1.3.6.1.4.1.11129.2.1.17"))
+        check(matchesAttestation(extension, ticket))
         for (i in 0 until chain.lastIndex) chain[i].verify(chain[i + 1].publicKey)
         val pem = chain.joinToString("") { cert ->
             val base64 = android.util.Base64.encodeToString(cert.encoded, android.util.Base64.NO_WRAP)

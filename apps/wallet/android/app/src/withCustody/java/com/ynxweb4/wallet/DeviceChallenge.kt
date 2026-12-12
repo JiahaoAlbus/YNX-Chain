@@ -4,7 +4,7 @@ import java.io.InputStream
 
 // One externally issued challenge in a dedicated signed commissioning APK.
 // This never creates a reviewed identity, an approval pin or an authorization.
-internal class DeviceChallenge private constructor(val value: ByteArray, val level: Int,
+internal class DeviceChallenge internal constructor(val value: ByteArray, val level: Int,
     val issued: Long, val expires: Long) {
     fun live(now: Long) = now in issued until expires
 
