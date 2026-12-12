@@ -1,0 +1,310 @@
+--- a/test/original-wallet-runtime-observer-daemon-lifecycle.test.mjs
++++ b/test/original-wallet-runtime-observer-daemon-lifecycle.test.mjs
+@@ -1,2 +1,4 @@
++import {assembleDaemon,dispatchOriginalProductPairSessionV4Daemon} from './public-daemon-assembly.mjs';
++import {types} from 'node:util';
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -13,5 +15,5 @@
+ const daemonText=read('../scripts/ynx-wallet-gatewayd.mjs');
+ const admissionText=read('../src/gateway-admission.js');
+-const clean=text=>text.replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
++const clean=text=>text.replace(/^import\{[^}\n]+\}from'[^'\n]+';$/mg,'').replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
+ function composeOriginalPrivateAcquisition(context){
+  // Real module inventory and cleanup contract in an isolated lexical closure.
+@@ -73,5 +75,5 @@
+ // close bodies share one VM. Only qualified source/FS/crypto/server primitives
+ // are PUBLIC stand-ins. No real service listener, protection file or key.
+-function r6DaemonFixture({selected=false,failedAcquisition=false,cleanupFail=false,firstCause=Error('PUBLIC_ACQUIRE'),cleanupCause=undefined,httpFail=false,httpCause=false}={}){
++async function r6DaemonFixture({selected=false,failedAcquisition=false,cleanupFail=false,firstCause=Error('PUBLIC_ACQUIRE'),cleanupCause=undefined,httpFail=false,httpCause=false}={}){
+  const context={URL,Buffer,Date,HTTPServer:Server,NetServer:class{get listening(){return true;}address(){return {address:'127.0.0.1',port:1};}},EventEmitter,
+   types:{isProxy:()=>false},process:{getuid:()=>1,on(){},exit(){}},constants:{O_RDONLY:1,O_NOFOLLOW:2,O_DIRECTORY:4},isAbsolute:p=>p.startsWith('/'),dirname:p=>p==='/PUBLIC/root'?'/PUBLIC':'/',normalize:p=>p,
+@@ -94,18 +96,26 @@
+  vm.runInContext('this.originalWalletRuntimeObserverSelection='+ (selected?'({instanceSource:{rootPath:"/PUBLIC/root",rootDigest:"'+ 'a'.repeat(64)+'",instancePath:"/PUBLIC/instance",instanceDigest:"'+ 'a'.repeat(64)+'",gatewayManifestPath:"/PUBLIC/manifest",gatewayManifestDigest:"'+ 'a'.repeat(64)+'",registryPath:"/PUBLIC/registry",registryFileDigest:"'+ 'a'.repeat(64)+'"},roleBinding:{keyId:"PUBLIC",roleDigest:"'+ 'a'.repeat(64)+'",registryDigest:"'+ 'a'.repeat(64)+'"}})':'null')+';',context);
+  vm.runInContext(clean(launcherText),context);
+- const server=new EventEmitter(),signals=new Map(),events=[],exit=[];let listeningCallback,stopCount=0;
+- const originalListener=(_request,response)=>{response.writeHead(200,{});response.end('PUBLIC_BUSINESS');};server.on('request',originalListener);server.listening=false;
++ // Keep the launcher's private lifetime check in the SAME realm as this
++ // observer, so failure means unconfigured/retired, not a foreign WeakMap.
++ const launch=read('../scripts/original-wallet-private-service-launcher.mjs');
++ vm.runInContext('this.privateLaunch=(()=>{const createRequire=()=>()=>{throw Error("PUBLIC_NATIVE_FORBIDDEN");};'+clean(launch)+
++   '\nreturn {openOriginalWalletPrivateServiceAfterListen,beginOriginalWalletPrivateServiceAcquisition,closeOriginalWalletPrivateServiceAcquisition,originalWalletPrivateServiceAcquisitionStatus};})();',context);
++ const f=hostFixture();
++ const server=f.server,signals=new Map(),events=[],exit=[];
++ Object.defineProperty(server,'listening',{value:false,writable:true});let listeningCallback,stopCount=0;
++
+  server.listen=(_port,_address,fn)=>{listeningCallback=fn;};server.close=fn=>{stopCount++;server.listening=false;if(httpFail)throw httpCause;fn();};
+- Object.assign(context,{host:{handler:()=>()=>{}},productHost:{handler:()=>()=>{},createOriginalWalletServiceRuntimeDaemonServer:()=>server,captureOriginalWalletServiceRuntimeSource:()=>({PUBLIC:true})},central:null,admission:{},productSessionStateVersion:'2',emitEvent:event=>events.push(event),port:1,address:'127.0.0.1',build:null,remoteDeployed:false,
++ Object.assign(context,{host:{handler:()=>()=>{}},productHost:f.host,bindOriginalHostReturnPublisher:f.context.bindPublisher,central:null,admission:{},productSessionStateVersion:'2',emitEvent:event=>events.push(event),port:1,address:'127.0.0.1',build:null,remoteDeployed:false,
+   process:{getuid:()=>1,on:(name,fn)=>signals.set(name,fn),exit:code=>exit.push(code)},setTimeout,clearTimeout});
++ if(context.productHost===f.host)f.host.createOriginalWalletServiceRuntimeDaemonServer=()=>f.server;
+  const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);
+- composeOriginalPrivateAcquisition(context);vm.runInContext(daemonText.slice(start,end)+'\nthis.life=originalRuntimeLifetime;',context);
++ composeOriginalPrivateAcquisition(context);await assembleDaemon(daemonText.slice(start,end)+'\nthis.life=originalRuntimeLifetime;',context);
+  return {context,server,events,exit,closes,fds,listen(){server.listening=true;listeningCallback();},signal(){signals.get('SIGTERM')();signals.get('SIGINT')();},stopCount:()=>stopCount,async settled(){await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));}};
+ }
+ test('R6 PUBLIC integrated listen failure with no observer emits bounded failed start and nonzero',async()=>{
+- const f=r6DaemonFixture();f.server.emit('error',Error('PUBLIC_SECRET_MUST_NOT_LOG'));await f.settled();assert.equal(f.context.process.exitCode,1);assert.deepEqual(f.exit,[1]);assert.equal(f.stopCount(),1);assert.equal(f.events.some(e=>e.event==='startup_failed'),true);assert.equal(JSON.stringify(f.events).includes('PUBLIC_SECRET'),false);
++ const f=await r6DaemonFixture();f.server.emit('error',Error('PUBLIC_SECRET_MUST_NOT_LOG'));await f.settled();assert.equal(f.context.process.exitCode,1);assert.deepEqual(f.exit,[1]);assert.equal(f.stopCount(),1);assert.equal(f.events.some(e=>e.event==='startup_failed'),true);assert.equal(JSON.stringify(f.events).includes('PUBLIC_SECRET'),false);
+ });
+ test('R6 PUBLIC integrated failed-before-return holds same acquisition debt; HTTP stops despite undefined cleanup failure',async()=>{
+- const f=r6DaemonFixture({selected:true,failedAcquisition:true,cleanupFail:true,firstCause:false,cleanupCause:undefined});f.listen();assert.equal(f.fds.length,2);assert.equal(f.closes.length,2);
++ const f=await r6DaemonFixture({selected:true,failedAcquisition:true,cleanupFail:true,firstCause:false,cleanupCause:undefined});f.listen();assert.equal(f.fds.length,2);assert.equal(f.closes.length,2);
+  f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.context.life.status().cleanupFailurePresent,true);assert.equal(f.context.process.exitCode,1);assert.equal(f.exit.length,0);
+  const res=response();f.server.emit('request',request('/health'),res);assert.equal(res.status,503);const originalCloses=f.closes.length;f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.closes.length,originalCloses);
+@@ -113,12 +123,22 @@
+ });
+ test('R6 PUBLIC integrated failed acquisition with completed cleanup remains failure not false resource debt',async()=>{
+- const f=r6DaemonFixture({selected:true,failedAcquisition:true,firstCause:null});f.listen();assert.equal(f.context.life.status().firstCausePresent,true);assert.equal(f.closes.length,2);f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.context.life.status().cleanupFailurePresent,false);assert.deepEqual(f.exit,[0]);
++ const f=await r6DaemonFixture({selected:true,failedAcquisition:true,firstCause:null});f.listen();assert.equal(f.context.life.status().firstCausePresent,true);assert.equal(f.closes.length,2);f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.context.life.status().cleanupFailurePresent,false);
++ // A failed private v2 startup exits nonzero even after complete cleanup.
++ assert.deepEqual(f.exit,[1]);assert.equal(f.context.process.exitCode,1);
++ assert.equal(f.events.some(e=>e.event==='original_runtime_observer_unavailable'&&e.code==='ORIGINAL_RUNTIME_NOT_CONFIGURED'),true);
++ assert.equal(f.events.some(e=>e.event==='original_private_service_unavailable'&&e.code==='ORIGINAL_RUNTIME_RETIRED'),true);
++ const shutdown=f.events.filter(e=>e.event==='shutdown_incomplete');
++ assert.equal(shutdown.length,1);
++ assert.equal(shutdown[0].startupFailurePresent,true);
++ assert.equal(shutdown[0].observerCleanupFailurePresent,false);
++ assert.equal(shutdown[0].httpStopFailurePresent,false);
++ assert.equal(shutdown[0].privateTerminalUnknown,false);
+ });
+ test('R6 PUBLIC integrated returned observer failure and secondary HTTP failure retain independent once outcomes',async()=>{
+- const f=r6DaemonFixture({selected:true,cleanupFail:true,cleanupCause:false,httpFail:true,httpCause:undefined});f.listen();f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.context.life.status().cleanupFailurePresent,true);assert.equal(f.exit.length,0);assert.equal(f.context.process.exitCode,1);assert.equal(f.events.some(e=>e.httpStopFailurePresent&&e.observerCleanupFailurePresent),true);f.signal();await f.settled();assert.equal(f.stopCount(),1);
++ const f=await r6DaemonFixture({selected:true,cleanupFail:true,cleanupCause:false,httpFail:true,httpCause:undefined});f.listen();f.signal();await f.settled();assert.equal(f.stopCount(),1);assert.equal(f.context.life.status().cleanupFailurePresent,true);assert.equal(f.exit.length,0);assert.equal(f.context.process.exitCode,1);assert.equal(f.events.some(e=>e.httpStopFailurePresent&&e.observerCleanupFailurePresent),true);f.signal();await f.settled();assert.equal(f.stopCount(),1);
+ });
+ function hostFixture({overrideHandler=false}={}){
+  let tampered=false;const events=[];
+- const context={URL,Buffer,Date,createServer,dirname:()=>'/PUBLIC',isAbsolute:()=>true,WalletAuthError:class extends Error{constructor(code,message){super(message);this.code=code;}},
++ const context={URL,Buffer,Date,createServer,types,dispatchOriginalProductPairSessionV4Daemon,dirname:()=>'/PUBLIC',isAbsolute:()=>true,WalletAuthError:class extends Error{constructor(code,message){super(message);this.code=code;}},
+   canonicalJSON:JSON.stringify,exactFields:()=>{},parseProductSessionRegistry:v=>v,createHash:()=>({update(){return this;},digest(){return 'PUBLIC_DIGEST';}}),
+   PUBLIC_STATE:()=>({snapshot:{PUBLIC:true},identity:{dev:1,ino:1,size:1,digest:tampered?'changed':'same'}}),
+@@ -134,4 +154,7 @@
+  const server=host.createOriginalWalletServiceRuntimeDaemonServer({legacyHost:new context.Legacy(),central:new context.Central(),admission,emitEvent:event=>events.push(event)});
+  const source=host.captureOriginalWalletServiceRuntimeSource();
++ // Import the publisher in the same realm and retain the original branded Host.
++ const publisher=read('../native/policy-revocation-source-r35-20261018/source/service-publisher.mjs');
++ vm.runInContext('this.bindPublisher=(()=>{'+clean(publisher)+'\nreturn bindOriginalHostReturnPublisher;})();',context);
+  return {context,host,server,source,admission,events,tamper(){tampered=true;}};
+ }
+@@ -140,5 +163,5 @@
+ test('R4 PUBLIC actual Host owns exact admission-wrapper Server, legacy/central routes and throttle',async()=>{
+  const f=hostFixture(),view=f.context.capture(f.source);assert.equal(view.server,f.server);assert.equal(f.server.listenerCount('request'),1);assert.equal(f.server.listeners('request')[0],view.handler);
+- for(const [url,body] of [['/health','PUBLIC_LEGACY'],['/PUBLIC/central','PUBLIC_CENTRAL']]){const res=response();f.server.emit('request',request(url),res);await Promise.resolve();assert.equal(res.status,200);assert.equal(res.body,body);}
++ for(const [url,body] of [['/health','PUBLIC_LEGACY'],['/PUBLIC/central','PUBLIC_CENTRAL']]){const res=response(),finished=EventEmitter.once(res,'finish',{signal:AbortSignal.timeout(1000)});f.server.emit('request',request(url),res);await finished;assert.equal(res.status,200);assert.equal(res.body,body);}
+  const held=f.admission.enter('127.0.0.1'),res=response();f.server.emit('request',request('/health'),res);assert.equal(res.status,503);held.release();
+  assert.throws(()=>f.host.createOriginalWalletServiceRuntimeDaemonServer({}),/already exists/);
+@@ -193,6 +216,7 @@
+  f.server.listen=(_port,_address,callback)=>{listen=callback;};f.server.close=callback=>{events.push('server-close');callback();};
+  const life={afterListen(){events.push('after-listen');},retire(){events.push('retire');},join(){joined++;events.push('join');return Promise.resolve();},close(){closed++;events.push('close');return Promise.resolve();}};
+- const context={host:new f.context.Legacy(),productHost:{handler:()=>()=>{},createOriginalWalletServiceRuntimeDaemonServer:()=>f.server},central:null,admission:f.admission,productSessionStateVersion:'2',createOriginalWalletRuntimeObserverLifetime:()=>life,emitEvent:()=>{},port:1,address:'127.0.0.1',build:null,remoteDeployed:false,process:{on:(name,fn)=>signals.set(name,fn),exit:()=>{exit++;}},URL,Promise,Date};
+- const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);vm.runInContext(daemonText.slice(start,end),context);assert.equal(events.length,0);listen();assert.equal(events[0],'after-listen');signals.get('SIGTERM')();signals.get('SIGINT')();await new Promise(resolve=>setImmediate(resolve));assert.equal(joined,1);assert.equal(closed,1);assert.equal(exit,1);
++ const context={host:new f.context.Legacy(),productHost:f.host,bindOriginalHostReturnPublisher:f.context.bindPublisher,central:null,admission:f.admission,productSessionStateVersion:'2',createOriginalWalletRuntimeObserverLifetime:()=>life,emitEvent:()=>{},port:1,address:'127.0.0.1',build:null,remoteDeployed:false,process:{on:(name,fn)=>signals.set(name,fn),exit:()=>{exit++;}},URL,Promise,Date};
++ if(context.productHost===f.host)f.host.createOriginalWalletServiceRuntimeDaemonServer=()=>f.server;
++ const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);await assembleDaemon(daemonText.slice(start,end),context);assert.equal(events.length,0);listen();assert.equal(events[0],'after-listen');signals.get('SIGTERM')();signals.get('SIGINT')();await new Promise(resolve=>setImmediate(resolve));assert.equal(joined,1);assert.equal(closed,1);assert.equal(exit,1);
+  assert.equal(events.filter(e=>e==='server-close').length,1);assert(events.indexOf('retire')<events.indexOf('server-close'));assert(events.indexOf('join')<events.indexOf('close'));
+ });
+@@ -208,6 +232,7 @@
+  f.server.listen=(_port,_address,callback)=>{listen=callback;};f.server.close=callback=>{stops++;httpDone=callback;};
+  const life={afterListen(){},retire(){},join(){return joining;},close(){disposed++;return Promise.resolve();}};
+- const context={host:new f.context.Legacy(),productHost:{handler:()=>()=>{},createOriginalWalletServiceRuntimeDaemonServer:()=>f.server},central:null,admission:f.admission,productSessionStateVersion:'2',createOriginalWalletRuntimeObserverLifetime:()=>life,emitEvent(){},port:1,address:'127.0.0.1',build:null,remoteDeployed:false,process:{on:(name,callback)=>signals.set(name,callback),exit(){exits++;}},URL,Promise,Date};
+- const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);vm.runInContext(daemonText.slice(start,end),context);listen();signals.get('SIGTERM')();signals.get('SIGINT')();await new Promise(resolve=>setImmediate(resolve));
++ const context={host:new f.context.Legacy(),productHost:f.host,bindOriginalHostReturnPublisher:f.context.bindPublisher,central:null,admission:f.admission,productSessionStateVersion:'2',createOriginalWalletRuntimeObserverLifetime:()=>life,emitEvent(){},port:1,address:'127.0.0.1',build:null,remoteDeployed:false,process:{on:(name,callback)=>signals.set(name,callback),exit(){exits++;}},URL,Promise,Date};
++ if(context.productHost===f.host)f.host.createOriginalWalletServiceRuntimeDaemonServer=()=>f.server;
++ const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);await assembleDaemon(daemonText.slice(start,end),context);listen();signals.get('SIGTERM')();signals.get('SIGINT')();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(stops,1);assert.equal(disposed,0);assert.equal(exits,0);
+  releaseJoin();await new Promise(resolve=>setImmediate(resolve));assert.equal(disposed,1);assert.equal(exits,0);
+@@ -219,6 +244,7 @@
+   createServer:listener=>{const server=createServer(listener);server.listen=(_port,_address,fn)=>{listen=fn;};return server;},
+   createOriginalWalletRuntimeObserverLifetime:()=>lifetimeFixture({selected:false}).lifetime,forwardedClient:f.context.forwardedClient,canonicalJSON:JSON.stringify,emitEvent:()=>{},port:1,address:'127.0.0.1',build:null,remoteDeployed:false,process:{on(){},exit(){}},URL,Promise,Date};
+- const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);vm.runInContext(daemonText.slice(start,end)+'\nthis.server=server;',context);listen();
+- const res=response();context.server.emit('request',request('/v2/product-sessions/challenge'),res);await Promise.resolve();assert.equal(res.status,200);assert.equal(res.body,'PUBLIC_V3');assert.equal(product,1);
++ if(context.productHost===f.host)f.host.createOriginalWalletServiceRuntimeDaemonServer=()=>f.server;
++ const start=daemonText.indexOf('const legacyHandler='),end=daemonText.indexOf('\nfunction integer(',start);vm.createContext(context);composeOriginalPrivateAcquisition(context);await assembleDaemon(daemonText.slice(start,end)+'\nthis.server=server;',context);listen();
++ const res=response(),finished=EventEmitter.once(res,'finish',{signal:AbortSignal.timeout(1000)});context.server.emit('request',request('/v2/product-sessions/challenge'),res);await finished;assert.equal(res.status,200);assert.equal(res.body,'PUBLIC_V3');assert.equal(product,1);
+  const held=f.admission.enter('127.0.0.1'),blocked=response();context.server.emit('request',request('/v2/product-sessions/challenge'),blocked);assert.equal(blocked.status,503);assert.equal(product,1);held.release();
+ });
+--- a/test/original-wallet-service-private-dispatch.test.mjs
++++ b/test/original-wallet-service-private-dispatch.test.mjs
+@@ -1,2 +1,3 @@
++import {assembleDaemon} from './public-daemon-assembly.mjs';
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -29,5 +30,5 @@
+ });
+ const read=p=>readFileSync(new URL(p,import.meta.url),'utf8');
+-const clean=s=>s.replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
++const clean=s=>s.replace(/^import\{[^}\n]+\}from'[^'\n]+';$/mg,'').replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
+ function fixture({late=false,persistFail=false,clock=1000,floor=0,cleanupFail=false,unselected=false,localTerminal=false,prepareFail=false,oversizeResponse=false}={}){
+  const events=[],writes=new Map(),fds=new Map();let next=1,live=true,kernelCalls=0,closed=0;
+@@ -144,5 +145,5 @@
+ // R9 controls execute the frozen parent bodies before repair. All Native,
+ // filesystem and kernel dependencies remain explicit PUBLIC lexical stand-ins.
+-function daemonFixture(f,{emitClose=false,privateJoin=null}={}){
++async function daemonFixture(f,{emitClose=false,privateJoin=null}={}){
+  const server=new EventEmitter(),signals=new Map();let onListen,stops=0,exits=0,runtimeCloses=0;
+  server.on('request',()=>{});server.listening=true;
+@@ -154,5 +155,5 @@
+  f.context.process={on:(signal,callback)=>signals.set(signal,callback),exit(){exits++;}};
+  const text=read('../scripts/ynx-wallet-gatewayd.mjs'),start=text.indexOf('const originalRuntimeLifetime='),end=text.indexOf('\nfunction integer(',start);
+- vm.runInContext(text.slice(start,end).replace('const originalPrivateServiceBorrow=null;','const originalPrivateServiceBorrow=PUBLIC_BORROW;')+'\nthis.selectedPrivate=()=>originalPrivateDispatch;',f.context);
++ await assembleDaemon(text.slice(start,end)+'\nthis.selectedPrivate=()=>originalPrivateDispatch;',f.context);
+  return {listen:()=>onListen(),stop:()=>signals.get('SIGTERM')(),stops:()=>stops,exits:()=>exits,runtimeCloses:()=>runtimeCloses};
+ }
+@@ -173,5 +174,5 @@
+   if(kind==='rejected')f.context.PUBLIC_NATIVE.close=()=>{throw undefined;};
+   if(kind==='pending')f.context.PUBLIC_NATIVE.close=()=>new Promise(resolve=>{release=resolve;});
+-  const d=daemonFixture(f);d.listen();assert.equal(f.context.selectedPrivate(),null);d.stop();await tick();
++  const d=await daemonFixture(f);d.listen();assert.equal(f.context.selectedPrivate(),null);d.stop();await tick();
+   assert.equal(d.stops(),1);
+   if(kind==='confirmed'){assert.equal(d.exits(),1);assert.equal(f.context.process.exitCode,1);}
+@@ -186,5 +187,5 @@
+ });
+ test('R9 PUBLIC F3 Server close event waits private drain while HTTP stop remains once',async()=>{
+- let release;const joined=new Promise(resolve=>{release=resolve;}),f=fixture({unselected:true}),d=daemonFixture(f,{emitClose:true,privateJoin:joined});
++ let release;const joined=new Promise(resolve=>{release=resolve;}),f=fixture({unselected:true}),d=await daemonFixture(f,{emitClose:true,privateJoin:joined});
+  d.listen();d.stop();await tick();assert.equal(d.stops(),1);assert.equal(d.runtimeCloses(),0);
+  release();await tick();assert.equal(d.runtimeCloses(),1);assert.equal(d.exits(),1);d.stop();await tick();assert.equal(d.stops(),1);
+@@ -199,5 +200,5 @@
+ });
+ test('R9 PUBLIC fulfilled response ACK settles only its happy row and external close does not stop HTTP twice',async()=>{
+- const f=fixture({unselected:true}),d=daemonFixture(f);d.listen();const selected=f.context.selectedPrivate();await selected.dispatch(f.packet());
++ const f=fixture({unselected:true}),d=await daemonFixture(f);d.listen();const selected=f.context.selectedPrivate();await selected.dispatch(f.packet());
+  selected.acknowledge('beginYNX','effect','req_PUBLIC_REQUEST_001','a'.repeat(64));assert.equal(selected.status().unknown,false);
+  f.context.server.listening=false;f.context.server.emit('close');await tick();assert.equal(d.stops(),0);assert.equal(d.runtimeCloses(),1);assert.equal(f.closed(),1);assert.equal(d.exits(),1);
+@@ -231,5 +232,5 @@
+  f.context.process={pid:1,getuid:()=>1,on:(signal,callback)=>signals.set(signal,callback),exit(){exits++;}};
+  const text=read('../scripts/ynx-wallet-gatewayd.mjs'),start=text.indexOf('const originalRuntimeLifetime='),end=text.indexOf('\nfunction integer(',start);
+- vm.runInContext(text.slice(start,end).replace('const originalPrivateServiceBorrow=null;','const originalPrivateServiceBorrow=PUBLIC_BORROW;')+'\nthis.selectedPrivate=()=>originalPrivateDispatch;',f.context);
++ await assembleDaemon(text.slice(start,end)+'\nthis.selectedPrivate=()=>originalPrivateDispatch;',f.context);
+  onListen();const selected=f.context.selectedPrivate();assert(selected);await selected.dispatch(f.packet());assert.equal(f.kernelCalls(),1);signals.get('SIGTERM')();signals.get('SIGINT')();await new Promise(resolve=>setImmediate(resolve));assert.equal(stops,1);assert.equal(f.closed(),1);assert.equal(f.context.process.exitCode,1);assert.equal(exits,0);assert.equal(f.events.some(event=>event.privateTerminalUnknown===true),true);
+ });
+--- a/test/r14-private-dispatch-intake.test.mjs
++++ b/test/r14-private-dispatch-intake.test.mjs
+@@ -8,5 +8,5 @@
+ // New R14 caller integration cases only; prior frozen suites are not duplicated here.
+ const read=p=>readFileSync(new URL(p,import.meta.url),'utf8');
+-const clean=s=>s.replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
++const clean=s=>s.replace(/^import\{[^}\n]+\}from'[^'\n]+';$/mg,'').replace(/^import .*;$/mg,'').replace(/^import \{[\s\S]*?\} from .*;$/mg,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify('file:///PUBLIC/original-module.js'));
+ function fixture({late=false,persistFail=false,clock=1000,floor=0,cleanupFail=false,unselected=false}={}){
+  const events=[],writes=new Map(),fds=new Map();let next=1,live=true,kernelCalls=0,closed=0;
+@@ -25,8 +25,22 @@
+   ProductSessionGatewayHttpHandler:class{constructor(_r,_t,s){this.s=JSON.parse(JSON.stringify(s));}snapshot(){return this.s;}handle(input){kernelCalls++;events.push(input.path);this.s.revision=1;return {status:200,headers:{},body:JSON.stringify({ok:true,requestId:input.requestId})};}revalidate(session){if(session.account!=='PUBLIC_ACCOUNT')throw Error('PUBLIC_SESSION_MISMATCH');return session;}},
+  };
+- context.OriginalHostTerminalJournal=class {open(){events.push('PUBLIC_JOURNAL_BOUND');}reserve(){return Object.freeze({PUBLIC_NOT_AUTHORITY:true});}commit(){}assertTerminal(){events.push('PUBLIC_HOST_TERMINAL');if(context.PUBLIC_TERMINAL_FAIL)throw context.PUBLIC_TERMINAL_CAUSE;}retire(){events.push('PUBLIC_JOURNAL_RETIRE');}join(){events.push('PUBLIC_JOURNAL_JOIN');}close(){events.push('PUBLIC_JOURNAL_CLOSE');}};
++ context.OriginalHostTerminalJournal=class {open(){events.push('PUBLIC_JOURNAL_BOUND');}
++  reserve(){assert.equal(this.claim,undefined);return this.claim=Object.freeze({PUBLIC_NOT_AUTHORITY:true});}
++  prepare(claim,response,digest){
++    assert.equal(claim,this.claim);assert.equal(this.prepared,undefined);
++    this.prepared={raw:JSON.stringify(response),digest};
++  }
++  commit(claim,response,digest){
++    assert.equal(claim,this.claim);assert.equal(this.committed,undefined);
++    assert.deepEqual(this.prepared,{raw:JSON.stringify(response),digest});
++    this.committed=true;
++  }
++  assertTerminal(claim,response){
++    assert.equal(claim,this.claim);assert.equal(this.committed,true);
++    assert.equal(this.prepared.raw,JSON.stringify(response));events.push('PUBLIC_HOST_TERMINAL');if(context.PUBLIC_TERMINAL_FAIL)throw context.PUBLIC_TERMINAL_CAUSE;}retire(){events.push('PUBLIC_JOURNAL_RETIRE');}join(){events.push('PUBLIC_JOURNAL_JOIN');}close(){events.push('PUBLIC_JOURNAL_CLOSE');}};
+  vm.createContext(context);
+  // Exact browser-safe carrier parser in this PUBLIC VM realm. The Node PQ
+  // decoder is exercised with actual provider signatures by its dedicated test.
++ vm.runInContext(clean(read('../src/original-wallet-service-private-reference.js')),context);
+  vm.runInContext('this.PUBLICCarrier=(()=>{'+clean(read('../src/original-wallet-service-private-carrier.js'))+';return {budget:originalPrivateCarrierBudget};})();',context);
+  context.assertOriginalPrivatePQCarrier=value=>context.PUBLICCarrier.budget(value);
+--- a/test/original-auth-identity-private-joint-registration.test.mjs
++++ b/test/original-auth-identity-private-joint-registration.test.mjs
+@@ -1,3 +1,4 @@
+ import test from 'node:test';
++import {assertOriginalAuthRuntimeImagePreLoadCurrentV1} from '../src/original-auth-runtime-image-source-v1.js';
+ import assert from 'node:assert/strict';
+ import vm from 'node:vm';
+@@ -7,4 +8,11 @@
+ import * as PUBLIC_PAYLOAD from '../src/original-ide-private-payload.js';
+ import {canonicalJSON as PUBLIC_CANONICAL} from '../src/canonical.js';
++// Re-exports are separate ESM links, not lexical bindings in this VM.
++function jointBody(source){
++ const device="export {acquireOriginalProductSessionDeviceV4SourceStage} from './original-auth-identity-fixed-native-image.js';";
++ assert.equal(source.split(device).length,2);
++ assert.ok(source.includes("import {loadOriginalAuthIdentityNativeImage as loadOriginalNative} from './original-auth-identity-fixed-native-image.js';"));
++ return source.replace(device,'').replace(/^import .*;$/gm,'').replaceAll('export ','');
++}
+ test('R15 actual joint startup and both fixed loaders decode paths without Native calls',()=>{
+  const joint=readFileSync(new URL('../src/original-auth-identity-private-joint-registration.js',import.meta.url),'utf8');
+@@ -16,5 +24,11 @@
+   const native=Object.fromEntries([...names,...extra].map(k=>[k,()=>{++calls;throw Error('forbidden native call');}]));if(missing)native[missing]=null;
+   const c=vm.createContext({URL,fileURLToPath,assertOriginalAdmissionVault:v=>assert.equal(v,vault),createRequire:value=>Object.assign(target=>{const expected=fileURLToPath(new URL('../../../apps/wallet-desktop/native/original-auth-identity.node',base+'original-auth-identity-private-joint-registration.js'));targets.push(target);if(loadFail||target!==expected)throw Error('TEST_ONLY_MODULE_REFUSED');cache[target]??={loaded:true,filename:target,exports:native};return native;},{cache})});
+-  vm.runInContext(joint.replace(/^import .*;$/gm,'').replaceAll('export ','').replaceAll('import.meta.url',JSON.stringify(base+'original-auth-identity-private-joint-registration.js'))+';this.initialize=initializeOriginalAuthIdentityPrivateStartup;this.status=originalAuthIdentityStartupStatus;',c);
++  // Exercise the fixed path from the SDK module that now owns it.
++  const loader=readFileSync(new URL('../src/original-auth-identity-fixed-native-image.js',import.meta.url),'utf8');
++  const block=loader.slice(loader.indexOf('const requireOriginal='),loader.indexOf('const failure='));
++  assert.ok(block.includes('assertOriginalAuthRuntimeImagePreLoadCurrentV1();'));
++  c.assertOriginalAuthRuntimeImagePreLoadCurrentV1=()=>{assert.equal(targets.length,0);};
++  vm.runInContext(block.replace('export ','').replaceAll('import.meta.url',JSON.stringify(base+'original-auth-identity-fixed-native-image.js'))+';this.loadOriginalNative=loadOriginalAuthIdentityNativeImage;',c);
++  vm.runInContext(jointBody(joint)+';this.initialize=initializeOriginalAuthIdentityPrivateStartup;this.status=originalAuthIdentityStartupStatus;',c);
+   vm.runInContext(dispatch.replaceAll('import.meta.url',JSON.stringify(base+'original-wallet-service-private-dispatch.js'))+';this.dispatchBinding=loadFixedOriginalNativeServiceBinding;',c);
+   return {c,vault,targets};
+@@ -22,4 +36,11 @@
+  for(const directory of ['YNXChain','YNX%20Chain','YNX%25Chain','YNX%23Chain','YNX%E9%92%B1%E5%8C%85']){const f=setup(directory);assert.equal(f.c.dispatchBinding(),null);assert.equal(f.targets.length,0);f.c.initialize(f.vault);assert.equal(f.c.status(f.vault).implementingModuleAvailable,true);assert.equal(f.c.status(f.vault).nativeQualified,false);assert.equal(f.c.status(f.vault).resourceSupplied,false);assert.ok(f.c.dispatchBinding());assert.equal(f.targets.length,2);assert.throws(()=>f.c.initialize(f.vault),/STARTUP_ALREADY_SELECTED/);assert.equal(f.targets.length,2);cases+=2;}
+  for(const name of names){const f=setup('YNX%20Chain',name);assert.throws(()=>f.c.initialize(f.vault),/NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED/);assert.equal(f.c.status(f.vault).implementingModuleAvailable,false);assert.throws(()=>f.c.initialize(f.vault),/STARTUP_ALREADY_SELECTED/);assert.equal(f.targets.length,1);++cases;}
++ // With the real SDK preload check and no selection, even the lexical
++ // path counter must remain at zero. No identity image can be opened.
++ const blocked=setup('YNX%20Chain');
++ blocked.c.assertOriginalAuthRuntimeImagePreLoadCurrentV1=assertOriginalAuthRuntimeImagePreLoadCurrentV1;
++ assert.throws(()=>blocked.c.initialize(blocked.vault),/NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED/);
++ assert.equal(blocked.targets.length,0);
++ assert.equal(blocked.c.status(blocked.vault).implementingModuleAvailable,false);
+  const fail=setup('YNX%20Chain',null,true);assert.throws(()=>fail.c.initialize(fail.vault),/NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED/);assert.equal(fail.c.status(fail.vault).implementingModuleAvailable,false);++cases;
+  assert.equal(calls,0);console.log('R15_TWO_ACTUAL_LOADERS_AND_STARTUP_CASES='+cases+' REAL_MODULE_LOADS=0 NATIVE_METHOD_CALLS=0');
+@@ -42,5 +63,5 @@
+  Object.assign(native,hostNative);
+  const context=vm.createContext({types,PUBLIC_PAYLOAD,PUBLIC_CANONICAL,PUBLIC_NATIVE:missing?{}:native,assertOriginalAdmissionVault:value=>{if(value!==vault)throw Error('PUBLIC_FOREIGN_VAULT');},captureOriginalServiceRoleLocalCurrentSource:value=>{assert.equal(value,localRef);return local;}});
+- const body=text.replace(/^import .*;$/mg,'').replace('const requireOriginal=createRequire(import.meta.url);','').replace(/^const loadOriginalNative=.*;$/m,'const loadOriginalNative=()=>PUBLIC_NATIVE;').replaceAll('export ','').replaceAll("import('./original-ide-private-payload.js')",'Promise.resolve(PUBLIC_PAYLOAD)').replaceAll("import('./canonical.js')",'Promise.resolve({canonicalJSON:PUBLIC_CANONICAL})');
++ const body='const loadOriginalNative=()=>PUBLIC_NATIVE;\n'+jointBody(text).replaceAll("import('./original-ide-private-payload.js')",'Promise.resolve(PUBLIC_PAYLOAD)').replaceAll("import('./canonical.js')",'Promise.resolve({canonicalJSON:PUBLIC_CANONICAL})');
+  vm.runInContext(body+'\nthis.api={initializeOriginalAuthIdentityPrivateStartup,originalAuthIdentityStartupStatus,acquireOriginalAuthIdentityJointConfiguration,readOriginalAuthIdentityJointConfiguration,assertOriginalAuthIdentityJointCurrent,assertOriginalAuthIdentityJointExecutorChild,retireOriginalAuthIdentityJointConfiguration,joinOriginalAuthIdentityJointConfiguration,closeOriginalAuthIdentityJointConfiguration,originalAuthIdentityJointOutcome,originalAuthIdentityStartupUnresolved,reserveIDE:typeof reserveOriginalAuthIdentityIDEParentHost===\"function\"?reserveOriginalAuthIdentityIDEParentHost:null,initializeIDE:typeof initializeOriginalAuthIdentityIDEPrivateStartup===\"function\"?initializeOriginalAuthIdentityIDEPrivateStartup:null,acquireIDE:typeof acquireOriginalAuthIdentityIDEJointConfiguration===\"function\"?acquireOriginalAuthIdentityIDEJointConfiguration:null,statusIDE:typeof originalAuthIdentityIDEStartupStatus===\"function\"?originalAuthIdentityIDEStartupStatus:null};',context);
+  return {api:context.api,vault,guard,installed,events,acquisitions:()=>({generic:genericAcquisitions,ide:ideAcquisitions}),setGuardHook(fn){guardHook=fn;},invalidate(){live=false;},closed:()=>closed,commits:()=>commits};
+@@ -164,5 +185,16 @@
+  assert.equal(f.events.filter(x=>x==='intent-retire').length,1);assert.equal(f.events.filter(x=>x==='intent-join').length,1);assert.equal(f.events.filter(x=>x==='intent-close').length,1);
+  assert.equal(f.host.outcome().cleanupCause,false);assert.equal(f.host.outcome().cleanupComplete,false);
+- await assert.rejects(f.api.closeOriginalAuthIdentityJointConfiguration(f.ref),error=>error===false);assert.equal(f.closed(),1);
++ // A failed IDE child close keeps every parent, even with an earlier join error.
++ const jointClose=f.api.closeOriginalAuthIdentityJointConfiguration(f.ref);
++ await assert.rejects(jointClose,error=>error===false);
++ assert.equal(f.closed(),0);
++ assert.equal(f.parentEvents.includes('local-close'),false);
++ assert.equal(f.parentEvents.includes('admin-close'),false);
++ assert.equal(f.api.originalAuthIdentityJointOutcome(f.ref).cleanupFailurePresent,true);
++ assert.equal(f.api.originalAuthIdentityJointOutcome(f.ref).result.PUBLIC,'original-commit');
++ assert.equal(f.api.originalAuthIdentityStartupUnresolved(f.vault),true);
++ assert.equal(f.api.closeOriginalAuthIdentityJointConfiguration(f.ref),jointClose);
++ await assert.rejects(jointClose,error=>error===false);
++ assert.equal(f.events.filter(x=>x==='intent-close').length,1);assert.equal(f.closed(),0);
+ });
+ test('R19 PUBLIC a synchronous void begin is not promoted to a completed Native prelude',async()=>{
+--- /dev/null
++++ b/test/public-daemon-assembly.mjs
+@@ -0,0 +1,25 @@
++// PUBLIC VM tests only. No socket listen, registration, or Native approval.
++// Pair v4 was moved to the daemon's asynchronous startup. Use its real
++// disabled owner and real lifecycle; never substitute a successful release.
++import * as pair from '../src/product-pair-session-v4-daemon.js';
++import * as launcher from '../scripts/original-wallet-private-service-launcher.mjs';
++import assert from 'node:assert/strict';
++import vm from 'node:vm';
++export async function assembleDaemon(source,context){
++ Object.assign(context,pair,{originalBinaryV5Policy:null,originalServerDeviceCurrent:null,originalAuthSourceCurrent:null});
++ const selected=context.privateLaunch??launcher;
++ if(!context.openOriginalWalletPrivateServiceAfterListen)Object.assign(context,{
++   openOriginalWalletPrivateServiceAfterListen:selected.openOriginalWalletPrivateServiceAfterListen,
++   beginOriginalWalletServicePrivateDispatchAcquisition:selected.beginOriginalWalletPrivateServiceAcquisition,
++   closeOriginalWalletServicePrivateDispatchAcquisition:selected.closeOriginalWalletPrivateServiceAcquisition,
++   originalWalletServicePrivateDispatchAcquisitionStatus:selected.originalWalletPrivateServiceAcquisitionStatus,
++ });
++ if(!source.includes('const originalPairSessionV4=')){
++  const originalPairSessionV4=await pair.openOriginalProductPairSessionV4Daemon();
++  const originalPairSessionV4Startup=pair.originalProductPairSessionV4DaemonStatus(originalPairSessionV4);
++  assert.equal(originalPairSessionV4Startup.disabled,true);
++  Object.assign(context,{originalPairSessionV4,originalPairSessionV4Startup});
++ }
++ await vm.runInContext('(async()=>{'+source+'\n})()',context);
++}
++export const {dispatchOriginalProductPairSessionV4Daemon}=pair;
