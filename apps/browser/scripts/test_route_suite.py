@@ -53,6 +53,57 @@ class SuiteTest(unittest.TestCase):
                 suite['check_build'](app,host,75)
             file.write_bytes(raw)
 
+    def test_selection_is_restricted_to_the_signed_vendor_contracts(self):
+        root = 'apps/browser/'
+        tor = [root+'native/Sources/YNXBrowserNative/'+n for n in
+               ('BundledTorBackend.swift','PrivacyTorPlatform.swift','TorProtectedRouteProvider.swift')]
+        tor.append(root+'privacy-routing/tor/tests/bundled-tor-build-contract.json')
+        nym = [root+'native/Sources/YNXBrowserCore/BundledNymBuildPins.swift',
+               root+'privacy-routing/nym/bundled-supply-manifest.json',
+               root+'privacy-routing/nym/bundled-supply-schema.json']
+        issuer = str(suite['stage']['SOURCE'])
+        patch = root+'privacy-routing/nym/successor.patch'
+        originals = {n:'a'*64 for n in tor+nym+[issuer]}
+        stage = dict(self.s,files={k:dict(sha256=v,executable=False) for k,v in originals.items()})
+        for modes in ({'tor'}, {'nym'}, {'nym','tor'}):
+            with self.subTest(modes=modes):
+                pins = originals.copy()
+                if 'tor' in modes:
+                    pins.update({k:'b'*64 for k in tor})
+                if 'nym' in modes:
+                    pins.update({k:'d'*64 for k in nym+[patch]})
+                sel = dict(schema='YNX_NYM_NORMAL_BUILD_SELECTION_V1',
+                   status='READY_FOR_ORIGINAL_NORMAL_BUILD_NOT_BUILT', baseManifest=dict(sha256='c'*64),
+                   currentSignatureVerified=True, normalSupplyReadback=True, normalSourceContractReadback=True,
+                   productionEligibility=False, selectedModes=list(modes), fileSHA256=pins,
+                   torSelection=dict(teamIdentifier=self.s['teamID'],receiptSHA256='e'*64,resourcesSHA256={'arti':'f'*64}),
+                   torReceipt=dict(sha256='e'*64), intakeReceipt=dict(sha256='f'*64),
+                   resourcesSHA256={'successor.patch':'d'*64},formalAssembly=dict(requiredApplicationTeam=self.s['teamID']))
+                def combine(s):
+                    return suite['selected_stage'](stage,s,'c'*64,modes)
+                updated = combine(sel)
+                self.assertEqual(updated['files'][issuer],stage['files'][issuer])
+                self.assertEqual(set(updated['backendSelection']['resources']),modes)
+                bad = [dict(sel,fileSHA256={**pins,issuer:'9'*64}), dict(sel,currentSignatureVerified=False),
+                       dict(sel,baseManifest=dict(sha256='1'*64)),dict(sel,productionEligibility=True),
+                       dict(sel,fileSHA256={**pins,root+'scripts/x.py':'2'*64})]
+                if 'tor' in modes:
+                    bad += [dict(sel,torSelection=dict(sel['torSelection'],teamIdentifier='OTHER'))]
+                if 'nym' in modes:
+                    bad += [dict(sel,formalAssembly=dict(requiredApplicationTeam='OTHER')),
+                            dict(sel,fileSHA256={**pins,patch:'9'*64})]
+                for change in bad:
+                    with self.assertRaises(ValueError):
+                        combine(change)
+                if len(modes)==2:
+                    for mode in modes:
+                        values = updated['backendSelection']['resources'][mode].copy()
+                        self.signed['bundledBackends'][mode] = dict(filesSHA256=values)
+                    suite['check_pair'](updated,self.b,'c'*64,self.compiled,self.signed)
+                    self.signed['bundledBackends']['tor']['filesSHA256']['arti']='0'*64
+                    with self.assertRaisesRegex(ValueError, 'different backend bytes'):
+                        suite['check_pair'](updated,self.b,'c'*64,self.compiled,self.signed)
+
     def test_exact_job_and_payload_copy_without_signing(self):
         original = self.root/'inert'
         original.write_bytes(b'non executable test data')

@@ -27,7 +27,7 @@ MODULE_PINS = {
     'apps/browser/privacy-routing/tor/build_contract.py': '7164beb6a4bd479d15fb8e058194cd0ae006ae456bed7ae549d8ae1bdca4eeb0',
     'apps/browser/privacy-routing/tor/license_supply.py': 'aff07b92e6fb74b662cad97b49a95c52b728c61de3c6b7f3218284d4b2bf6dc1',
     'apps/browser/scripts/privacy_backend_supply.py': 'f9afc8612642f314a88b81e240fc6022d315db0ab642e670b68174da9fc251c6',
-    'apps/browser/scripts/nym_build_pins.py': '98a6d185e95219588e315e68209b4e611fa67c3ffbab78dded4e647f960155a0',
+    'apps/browser/scripts/nym_build_pins.py': '9c5d9d913f6aefc761153d9f35097a22d5327d906f6bf34a29f783dd103932a7',
 }
 # Derived using the pinned reader from the complete fixed fbb7/7c0a originals,
 # after checking their full original SHA256. No source-machine locator is used.

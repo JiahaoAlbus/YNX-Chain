@@ -197,6 +197,7 @@ jobs:
           /usr/bin/python3 -B apps/browser/scripts/test_stage_reviewed_route_inputs.py
           /usr/bin/python3 -B apps/browser/privacy-routing/approval-service/test_verify_delivery.py
           /usr/bin/python3 -B apps/browser/scripts/test_route_suite.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_frozen_selection_pins.py --output "$RUNNER_TEMP/ynx-reviewed-client-pins"
           /usr/bin/python3 -B apps/browser/native/Tests/BrowserRoutedLaunchTests/test-route-lifetime.py
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_receipt_atomic_write.py
           /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh

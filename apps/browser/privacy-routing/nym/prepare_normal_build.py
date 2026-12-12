@@ -17,7 +17,7 @@ import tempfile
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 INTAKE_SHA256 = '75baeb5e587253516502e0709eea53bd7764f26204d3e8fbe5a6922bf18ce27c'
-TOR_SELECTION_SHA256 = 'fe45ad23a16134079cd77cfbf8a7869a980473aae6d0893c11efb80da4b09914'
+TOR_SELECTION_SHA256 = '9f0d6b690288f6049225dc0a731649f288ff9e77e95e96660e2d2c21c06cab4c'
 PROJECTION_SHA256 = 'e1f22a7be44850edde03b7db6bbae3aa03e65f38a558428cfa03ee64a1e8fd06'
 SOURCE_PATHS = {
     'BundledNymBuildPins.swift': 'apps/browser/native/Sources/YNXBrowserCore/BundledNymBuildPins.swift',
@@ -220,13 +220,17 @@ def normal_build_command(base, source, output):
             'unsupported-normal-build-entry')
     # Only this fixed relative script, already checked against the manifest, is
     # used. Every host path and optional argument in the original argv is discarded.
+    return export_command(source, output)
+
+
+def export_command(source, output):
     script = source / 'apps/browser/scripts/build-macos-app.sh'
     return {'cwd': str(script.parent.parent),
             'argv': ['/bin/bash', str(script), '--prepare-reviewed-inputs', str(output / 'normal-build')]}
 
 
 def prepare(base_manifest, base_pin, intake_root, receipt_pin, output, frozen_source=None, *,
-            tor_candidate=None, tor_receipt_pin=None):
+            tor_candidate=None, tor_receipt_pin=None, reviewed_stage=None):
     require((tor_candidate is None) == (tor_receipt_pin is None), 'tor-candidate-and-reviewed-receipt-pin-required')
     if tor_candidate is not None:
         require(type(tor_receipt_pin) is str and re.fullmatch('[a-f0-9]{64}', tor_receipt_pin),
@@ -247,7 +251,15 @@ def prepare(base_manifest, base_pin, intake_root, receipt_pin, output, frozen_so
     base = intake.unique_json(base_raw)
     source = frozen_source if frozen_source is not None else base_manifest.parent / 'source'
     require(source.resolve(strict=True) == source and source.is_dir(), 'canonical-frozen-source-required')
-    pins = base['fileSHA256']
+    if reviewed_stage is None:
+        pins = base['fileSHA256']
+    else:
+        # Only invoked by the reviewed release pipeline, after its full check
+        # of the Git snapshot, signed issuer binding and original stage digest.
+        require(base == reviewed_stage and base.get('schema') == 'YNX_APPROVER_BUILD_SOURCE_2'
+                and source == base_manifest.parent / 'source'
+                and 'backendSelection' not in base, 'original-reviewed-source-required')
+        pins = {name: info['sha256'] for name, info in base['files'].items()}
     require(type(pins) is dict and GENERATOR_PATH in pins and all(name in pins for name in SOURCE_PATHS.values()),
             'incomplete-frozen-source-contract')
     for name, pin in pins.items():
@@ -286,7 +298,8 @@ def prepare(base_manifest, base_pin, intake_root, receipt_pin, output, frozen_so
     # A Developer ID runtime must not be placed in the ad-hoc QA candidate and
     # called accepted: BundledNymSupply requires the app's Team to match it.
     # Export the actual Browser/gate first, then use the original formal signer.
-    build = normal_build_command(base, selected, output)
+    build = (normal_build_command(base, selected, output) if reviewed_stage is None
+             else export_command(selected, output))
     supplies = {}
     selected_paths = {}
     if intake_root is not None:

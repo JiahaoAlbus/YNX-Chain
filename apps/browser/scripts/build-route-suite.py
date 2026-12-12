@@ -12,8 +12,10 @@ import re
 import runpy
 import stat
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 delivery = runpy.run_path(str(HERE.parent / 'privacy-routing/approval-service/verify-delivery.py'))
 stage = delivery['stage']
@@ -49,7 +51,98 @@ def check_source(args, *, built):
     source = d/'source'/stage['SOURCE']
     if stage['review']['EMPTY'] in source.read_bytes():
         raise ValueError('The default unbound approval table cannot be released')
+    if 'backendSelection' in s:
+        resources = s['backendSelection']['resources']
+        if not resources or not resources.keys() <= {'tor','nym'}:
+            raise ValueError('Invalid backend selection')
+        for mode, files in resources.items():
+            parent = d / ('tor-resources' if mode == 'tor' else 'resources')
+            if parent.is_symlink() or not parent.is_dir() or 'manifest.json' not in files:
+                raise ValueError('Missing selected backend')
+            executables = {'arti', 'lyrebird'} if mode == 'tor' else {'nym-socks5-client'}
+            stage['check_stage'](parent, {name: dict(sha256=pin, executable=name in executables)
+                                          for name, pin in files.items()})
     return s, b
+
+
+def selected_stage(s, selection, parent_sha, modes):
+    # Nothing except the normal intake's generated supply contracts may change.
+    # In particular the approved peer, version and Swift entry points stay bound.
+    if (not modes or not modes <= {'tor','nym'} or 'backendSelection' in s
+            or selection['schema'] != 'YNX_NYM_NORMAL_BUILD_SELECTION_V1'
+            or selection['status'] != 'READY_FOR_ORIGINAL_NORMAL_BUILD_NOT_BUILT'
+            or selection['baseManifest']['sha256'] != parent_sha
+            or sorted(selection['selectedModes']) != sorted(modes)
+            or selection['currentSignatureVerified'] is not True
+            or selection['normalSupplyReadback'] is not True
+            or selection['normalSourceContractReadback'] is not True
+            or selection['productionEligibility'] is not False):
+        raise ValueError('Selection does not belong to the approved release stage')
+    resources, receipts, allowed = {}, {}, set()
+    new_paths = set()
+    if 'tor' in modes:
+        meta = selection['torSelection']
+        if meta['teamIdentifier'] != s['teamID'] or meta['receiptSHA256'] != selection['torReceipt']['sha256']:
+            raise ValueError('Tor and issuer must have the same team and approved receipt')
+        resources['tor'] = meta['resourcesSHA256']
+        receipts['tor'] = meta['receiptSHA256']
+        allowed.update('apps/browser/native/Sources/YNXBrowserNative/' + path for path in
+                       ('BundledTorBackend.swift', 'PrivacyTorPlatform.swift', 'TorProtectedRouteProvider.swift'))
+        allowed.add('apps/browser/privacy-routing/tor/tests/bundled-tor-build-contract.json')
+    if 'nym' in modes:
+        if selection['formalAssembly']['requiredApplicationTeam'] != s['teamID']:
+            raise ValueError('Nym and issuer must have the same team')
+        resources['nym'] = selection['resourcesSHA256']
+        receipts['nym'] = selection['intakeReceipt']['sha256']
+        allowed.update(('apps/browser/native/Sources/YNXBrowserCore/BundledNymBuildPins.swift',
+                        'apps/browser/privacy-routing/nym/bundled-supply-manifest.json',
+                        'apps/browser/privacy-routing/nym/bundled-supply-schema.json'))
+        patch = 'apps/browser/privacy-routing/nym/successor.patch'
+        if selection['fileSHA256'][patch] != resources['nym']['successor.patch']:
+            raise ValueError('Nym source patch differs from the selected runtime')
+        new_paths.add(patch)
+    pins = selection['fileSHA256']
+    if (not allowed <= s['files'].keys() or set(pins) != set(s['files']) | new_paths
+            or any(pins[k] != entry['sha256'] for k,entry in s['files'].items() if k not in allowed | new_paths)):
+        raise ValueError('Unsigned change outside the selected backend contract')
+    files = {k:dict(sha256=pin, executable=s['files'].get(k,{}).get('executable', False))
+             for k,pin in pins.items()}
+    return dict(s, files=files, backendSelection=dict(parentStageSHA256=parent_sha, receipts=receipts,
+                                                      resources=resources))
+
+
+def select_inputs(args, dest, temp):
+    s, b = check_source(args, built=False)
+    modes = set()
+    for name, root, pin in [('tor',args.tor_candidate,args.tor_receipt_sha256),
+                            ('nym',args.signed_intake,args.intake_receipt_sha256)]:
+        if root is None and pin is None:
+            continue
+        if root is None or not pin or root.resolve(strict=True) != root or not re.fullmatch('[0-9a-f]{64}',pin):
+            raise ValueError('Supply a canonical backend path with its approved receipt digest')
+        modes.add(name)
+    if not modes or 'backendSelection' in s:
+        raise ValueError('Select signed backends once from the original approved stage')
+    d = args.stage_directory
+    intake = stage['ROOT'] / 'privacy-routing/nym/prepare_normal_build.py'
+    tool = d/'source'/intake
+    loader = runpy.run_path(str(tool))
+    work = temp/'selected'
+    work.mkdir(mode=0o700)
+    result = loader['prepare'](d/'stage.json', args.stage_sha256, args.signed_intake, args.intake_receipt_sha256,
+            work, tor_candidate=args.tor_candidate, tor_receipt_pin=args.tor_receipt_sha256, reviewed_stage=s)
+    selection = read(work/'BUILD-SELECTION.json', result['selection']['sha256'])
+    updated = selected_stage(s, selection, args.stage_sha256, modes)
+    if (s,b) != check_source(args, built=False):
+        raise ValueError('Original stage changed during signed backend selection')
+    dest.mkdir(mode=0o700)
+    for name in ['source'] + [('tor-resources' if m == 'tor' else 'resources') for m in sorted(modes)]:
+        (work/name).rename(dest/name)
+    with (dest/'binding.json').open('xb') as file:
+        snapshot(d/'binding.json',s['bindingSHA256'],destination=file,limit=65536)
+    write(dest/'stage.json', updated)
+    check_source(argparse.Namespace(stage_directory=dest,stage_sha256=digest((dest/'stage.json').read_bytes())),
+                 built=False)
 
 
 def compile_inputs(args, dest):
@@ -83,6 +176,10 @@ def check_pair(s, b, stage_pin, compiled, signed):
         raise ValueError('Every offered route needs a bundled backend and the verified filter setup')
     if 'nym' in modes and not signed.get('nymProofResourceConfiguration'):
         raise ValueError('Nym requires the reviewed HTTPS proof origin and body digest')
+    if 'backendSelection' in s:
+        packaged = {mode:signed['bundledBackends'][mode]['filesSHA256'] for mode in modes}
+        if packaged != s['backendSelection']['resources']:
+            raise ValueError('Signed application uses different backend bytes than its compilation stage')
     return sorted(modes)
 
 
@@ -177,9 +274,14 @@ def installer(args, dest, temp):
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = p.add_subparsers(dest='action', required=True)
+    select = actions.add_parser('select', help='Apply signed client receipts to a fresh issuer-bound source stage')
+    select.add_argument('--tor-candidate',type=Path)
+    select.add_argument('--tor-receipt-sha256')
+    select.add_argument('--signed-intake',type=Path)
+    select.add_argument('--intake-receipt-sha256')
     build = actions.add_parser('compile')
     pkg = actions.add_parser('installer')
-    for action in (build, pkg):
+    for action in (select, build, pkg):
         action.add_argument('--stage-directory', type=Path, required=True)
         action.add_argument('--stage-sha256', required=True)
         action.add_argument('--output-directory', type=Path, required=True)
@@ -196,7 +298,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.route-suite-') as directory:
         temp = Path(directory)
         dest = temp/'result'
-        if args.action == 'compile':
+        if args.action == 'select':
+            select_inputs(args, dest, temp)
+        elif args.action == 'compile':
             compile_inputs(args, dest)
         else:
             installer(args, dest, temp)
