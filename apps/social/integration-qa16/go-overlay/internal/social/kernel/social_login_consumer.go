@@ -11,16 +11,17 @@ import (
 // held store. The normal service must create it once, not per HTTP request.
 // It exports no recovery inventory, family credentials or account authority.
 type SocialLoginConsumer struct {
-	mu        sync.Mutex
-	store     *SocialLoginTransactions
-	transport *SocialLoginFamilyTransport
-	owners    map[string]*SocialLoginAttemptOwner
-	closing   bool
-	active    int
-	drained   chan struct{}
-	shutdown  context.Context
-	stop      context.CancelFunc
-	qaFlight  sync.Mutex
+	mu                   sync.Mutex
+	store                *SocialLoginTransactions
+	transport            *SocialLoginFamilyTransport
+	owners               map[string]*SocialLoginAttemptOwner
+	closing              bool
+	active               int
+	drained              chan struct{}
+	shutdown             context.Context
+	stop                 context.CancelFunc
+	qaFlight             sync.Mutex
+	profileFailureNotice sync.Once
 }
 
 const socialLoginOperationTimeout = 15 * time.Second

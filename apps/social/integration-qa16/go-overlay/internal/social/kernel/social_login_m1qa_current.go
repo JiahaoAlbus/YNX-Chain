@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
+	"log"
 )
 
 // Same concrete held source, not a DTO, boolean, callback or independent cache.
@@ -130,6 +131,7 @@ func (c *SocialLoginConsumer) operation(ctx context.Context) (context.Context, f
 	}
 	if err := c.m1qaCurrent(ctx); err != nil {
 		c.qaFlight.Unlock()
+		c.noticeM1QAProfileFailure(err)
 		return nil, nil, err
 	}
 	op, done, err := c.operationBase(ctx)
@@ -141,4 +143,20 @@ func (c *SocialLoginConsumer) operation(ctx context.Context) (context.Context, f
 }
 func joinM1QAOutcome(original, current error) error {
 	return errors.Join(original, current, ErrSocialLoginUnknown)
+}
+
+// Emit at most one fixed diagnostic per service-owned consumer. No request
+// identifiers, raw errors, user data or credentials. This reports only a
+// current-profile check before admission, never a terminal operation result.
+func (c *SocialLoginConsumer) noticeM1QAProfileFailure(err error) {
+	var code string
+	switch err {
+	case centralbrowserfamily.ErrSocialM1QAProfileInvalid:
+		code = "M1QA_PROFILE_INVALID_BEFORE_ADMISSION"
+	case centralbrowserfamily.ErrSocialM1QAProfileNotConfigured:
+		code = "M1QA_PROFILE_NOT_CONFIGURED_BEFORE_ADMISSION"
+	default:
+		return
+	}
+	c.profileFailureNotice.Do(func() { log.Print(code) })
 }
