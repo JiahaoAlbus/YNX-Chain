@@ -79,20 +79,29 @@ struct RoutedQualificationContinuity {
 
 /// An opaque normal-production owner, distinct from compile-only synthetic QA.
 /// No public initializer, decoding, provider setter, Boolean or caller artifact
-/// can construct one. Original A's authenticated qualification supplier is the
-/// missing factory boundary; code signing, RootDeny and a health lease are not it.
+/// can construct one. Only the independently authenticated release-owner review
+/// can qualify a window. An unconfigured peer never creates a qualification.
 @MainActor public final class RoutedProductionQualification {
     private static let captureCustody=NormalCaptureAcquisitionCustody<RoutedNormalArtifactCapture>()
     private var continuity: RoutedQualificationContinuity
     private let reviewedAdmission: RoutedPlatformIsolationAdmission
+    private let approval: RouteApprovalChannel
+    private static var acquiring = false
     private var revocations: [@MainActor () -> Void] = []
     private var expiry: Task<Void, Never>?
-    private init(continuity: RoutedQualificationContinuity, admission: RoutedPlatformIsolationAdmission) throws {
+    private init(continuity: RoutedQualificationContinuity, approval: RouteApprovalChannel) throws {
         var original = continuity
         try original.requireUnexpired(now: .now)
-        self.continuity = original; reviewedAdmission = admission
-        // This initializer is reachable only when the original supplier is
-        // actually integrated here. No caller DATA path reaches it today.
+        try approval.check()
+        self.continuity = original
+        self.approval = approval
+        // ApprovalChannel verified a fresh, independently signed decision covering
+        // every required surface, not the read-only filter observation.
+        let verified = PrivacyRouteReadiness.Check(state: .ready, reason: "Verified current release-owner decision")
+        let checks = Dictionary(uniqueKeysWithValues: PrivacyRouteReadiness.LeakSurface.allCases.map { ($0, verified) })
+        reviewedAdmission = .init(permitsWebContent: true, reason: verified.reason,
+            leakSafety: .init(checks: checks), releaseApproved: verified)
+        try approval.monitor { [weak self] reason in self?.revoke(reason) }
     }
     public static func acquireCurrent(mode: PrivacyRouteMode) throws -> RoutedProductionQualification {
         let installation:RoutedQualificationInstallation
@@ -111,12 +120,54 @@ struct RoutedQualificationContinuity {
                 }
             }
         }
-        // Actual identity intake above is implemented. Existing release sources
-        // provide no original issuer selector/format/current/revocation owner.
-        // Do not interpret a sealed JSON file, QA canary, NE enabled bit or
-        // signing success as that absent permission. The original release owner
-        // must add its genuine authenticated callee at THIS composition boundary.
+        // A synchronous caller cannot establish the authenticated review channel.
         throw RoutedQualificationFailure.qualificationIssuerNotSupplied
+    }
+
+    /// Normal production-only factory. No caller can pass a verdict, peer or key.
+    public static func acquireForWindow(mode: PrivacyRouteMode) async throws -> RoutedProductionQualification {
+        try Task.checkCancellation()
+        let installed = try RoutedQualificationIdentity.inspect(mode: mode)
+        guard !acquiring else { throw RoutedQualificationFailure.closed }
+        acquiring = true
+        defer { acquiring = false }
+        let channel = try RouteApprovalChannel(team: installed.team)
+        var active: RoutedNormalArtifactCapture?
+        do {
+            let capture = try await captureCurrentArtifact(mode: mode)
+            active = capture
+            let before = try await capture.requireCurrent()
+            let continuity = try await channel.open(installation: installed, observation: before)
+            let after = try await capture.requireCurrent()
+            guard channel.matches(after), after.sequence > before.sequence else {
+                throw RoutedQualificationFailure.installationChanged
+            }
+            // The capture has a short, nonrenewable lifetime. End that observation
+            // before Root creation. UNKNOWN must never be treated as retirement.
+            let retired = await capture.retire()
+            active = nil
+            guard case .observedRetired = retired, capture.localChannelDisposed else {
+                throw RoutedQualificationFailure.revoked
+            }
+            try Task.checkCancellation()
+            guard try RoutedQualificationIdentity.inspect(mode: mode) == installed else {
+                throw RoutedQualificationFailure.installationChanged
+            }
+            return try .init(continuity: continuity, approval: channel)
+        } catch {
+            channel.close(.revoked)
+            if let active { _ = await active.retire() }
+            throw (error as? RoutedQualificationFailure) ?? .revoked
+        }
+    }
+    public func requireSameProvider(_ root: RootDenyReceipt?) throws {
+        do {
+            guard let root else { throw RoutedQualificationFailure.installationChanged }
+            try approval.validateRoot(root)
+        } catch {
+            revoke((error as? RoutedQualificationFailure) ?? .revoked)
+            throw continuity.failure ?? .revoked
+        }
     }
     /// Zero caller DATA; a signed-channel artifact observation, never permission.
     public static func captureCurrentArtifact(mode: PrivacyRouteMode) async throws -> RoutedNormalArtifactCapture {
@@ -148,12 +199,14 @@ struct RoutedQualificationContinuity {
         do {
             // Expired/revoked owners reject before new identity/file inspection.
             try continuity.requireUnexpired(now: .now)
+            try approval.check()
             guard mode == continuity.installation.mode else { throw RoutedQualificationFailure.wrongMode }
             let current = try RoutedQualificationIdentity.inspect(mode: mode)
             if let configuration { try continuity.requireConfiguration(configuration) }
             // Identity inspection is synchronous but may take time. A late result
             // cannot return a live owner after its original continuous deadline.
             try continuity.check(current, now: .now)
+            try approval.check()
         } catch {
             revoke((error as? RoutedQualificationFailure) ?? .invalidSignature)
             throw continuity.failure ?? .revoked
@@ -165,7 +218,7 @@ struct RoutedQualificationContinuity {
         catch { callback(); throw error }
         revocations.append(callback)
         // A finite original observation must expire independently of a later
-        // request. This does not manufacture an original issuer revocation feed.
+        // request. The live channel may independently revoke it sooner.
         if expiry == nil {
             let deadline = continuity.deadline
             expiry = Task { @MainActor [weak self] in
@@ -178,6 +231,7 @@ struct RoutedQualificationContinuity {
     }
     public func revoke(_ reason: RoutedQualificationFailure = .revoked) {
         guard continuity.signalRevocation(reason) else { return }
+        approval.close(reason)
         expiry?.cancel(); expiry = nil
         let callbacks = revocations; revocations.removeAll()
         for callback in callbacks { callback() } // Synchronous owner teardown before any await.

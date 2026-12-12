@@ -98,6 +98,14 @@ import YNXBrowserCore
         startupRefused = false
         reconnectButton.isEnabled = false
         showBlockedView()
+        setStatus("正在核验保护资格")
+        startupTask = Task { @MainActor [weak self] in
+            guard let self, self.isCurrentAttempt(expected), !Task.isCancelled else { return }
+            await self.startProtectedAttempt(expected)
+        }
+    }
+
+    private func startProtectedAttempt(_ expected: UUID) async {
         var protectionDetail = ""
         do {
             let lost: @MainActor (ProtectionLeaseFailure) -> Void = { [weak self] failure in
@@ -112,11 +120,15 @@ import YNXBrowserCore
                     self.refreshReadiness()
                 }
             }
-            protection = try BrowserRouteProtection(mode: mode, onLeaseLost: lost)
+            let owner = try await BrowserRouteProtection.acquire(mode: mode, onLeaseLost: lost)
+            guard isCurrentAttempt(expected), !Task.isCancelled else { owner.close(); return }
+            protection = owner
         } catch ProtectionLeaseFailure.signingNotConfigured {
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
             recordRefusal(.signingNotConfigured)
             protectionDetail = "\n\n系统过滤组件尚未配置开发者签名，保护控制通道未启动。"
         } catch let failure as RoutedQualificationFailure {
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
             recordRefusal(failure)
             switch failure {
             case .signingNotConfigured:
@@ -127,6 +139,7 @@ import YNXBrowserCore
                 protectionDetail = "\n\n安装版安全资格已拒绝或失效：\(failure.rawValue)。保护控制通道未启动。"
             }
         } catch {
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
             recordRefusal(.invalidSignature)
             protectionDetail = "\n\n保护组件身份校验未通过，保护控制通道未启动。"
         }
@@ -160,8 +173,7 @@ import YNXBrowserCore
                 protectionDetail = "\n\n专属身份、受保护 DNS 或已核启动资料尚未就绪，未启动客户端。"
             }
         }
-        let status = statusLabel
-        status.stringValue = "\(mode.rawValue) · 已阻断 / Blocked"
+        setStatus("已阻断")
         let reason = reasonLabel
         reason.stringValue = "正在检查此安装版的安全资格。\(protectionDetail)\n\n\(readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
         let detail = protectionDetail
@@ -171,32 +183,28 @@ import YNXBrowserCore
             reason.stringValue = "\(outcome)\(detail)\n\n\(self.readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
         }
         refreshReadiness()
-        startupTask = Task { @MainActor [weak self] in
-            guard let self, self.isCurrentAttempt(expected), let session, !startupRefused, !Task.isCancelled else {
-                if let self, self.isCurrentAttempt(expected) { self.reconnectButton.isEnabled = true }
-                return
-            }
-            await session.start {
-                setStatus("连接中")
-                reason.stringValue = self.mode == .tor ? "正在等待 Tor 网桥和出口就绪。" : "正在检查目录、网关和 Mixnet 出口。"
-            }
-            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
-            let status = await session.status()
-            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
-            switch status {
-            case .connected:
-                do { try showConnectedPage(session: session); return }
-                catch {
-                    protection?.close()
-                    await session.block("Protected page creation was refused")
-                    guard isCurrentAttempt(expected), !Task.isCancelled else { return }
-                }
-            case .blocked, .connecting: break
-            }
-            setStatus("已阻断")
-            refreshReadiness()
-            reconnectButton.isEnabled = true
+        guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+        guard let session, !startupRefused else { reconnectButton.isEnabled = true; return }
+        await session.start {
+            setStatus("连接中")
+            reason.stringValue = self.mode == .tor ? "正在等待 Tor 网桥和出口就绪。" : "正在检查目录、网关和 Mixnet 出口。"
         }
+        guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+        let status = await session.status()
+        guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+        switch status {
+        case .connected:
+            do { try showConnectedPage(session: session); return }
+            catch {
+                protection?.close()
+                await session.block("Protected page creation was refused")
+                guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+            }
+        case .blocked, .connecting: break
+        }
+        setStatus("已阻断")
+        refreshReadiness()
+        reconnectButton.isEnabled = true
     }
 
     @objc private func requestReconnect() {

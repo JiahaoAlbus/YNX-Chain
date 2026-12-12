@@ -697,11 +697,13 @@ struct TorProtectedBackendGraph {
         let monitor = NWPathMonitor(); pathMonitor = monitor; initialPath = false
         monitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
-            Task { @MainActor [weak self] in
+            // The monitor delivers on the main queue. Invalidate this route before
+            // returning from the callback, ahead of later browser actions on that queue.
+            MainActor.assumeIsolated {
                 self?.receivePathUpdate(available: available, expected: expected)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "com.ynx.browser.protected-tor-path"))
+        monitor.start(queue: .main)
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
             powerObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 // Delivery is already on the main queue. Withdraw this generation

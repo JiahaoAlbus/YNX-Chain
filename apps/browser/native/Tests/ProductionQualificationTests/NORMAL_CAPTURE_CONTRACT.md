@@ -2,7 +2,7 @@
 
 This module supplies a real read-only normal artifact capture/current/retire
 channel. It does not supply an issuer, approval, Root, network permission or
-`RoutedProductionQualification` positive. The synchronous normal factory still
+`RoutedProductionQualification` positive. The normal consumer still
 requires the original release owner's genuine approval/current/revocation
 contract after actual identity intake. Missing that contract remains owning
 composition work; Team/profile/OS activation are separate external gates.
@@ -34,14 +34,11 @@ create a Root-before-qualification loop. Capture ID/epoch are independent
 observation IDs, not Root/Source or route epochs. A graph/lease/canary is not
 consulted for approval. A genuine original issuer remains absent.
 
-A future normal composition may explicitly capture, retain the owner across
-its use, requireCurrent before/after its original asynchronous approval callee,
-and retire before dropping custody. Capture cannot advance production admission.
-The current normal factory consumes only withdrawal/identity mismatch from an
-already retained capture; no capture or observation grants a positive result.
-No new main/UI consumer was added. It must not auto-start the filter or retry an
-UNKNOWN retire. A returned `.unknown` only means the original remote retirement
-was not confirmed; local channel invalidation is separately visible.
+The asynchronous normal window factory now retains the owner during review,
+checks the actual capture before and after the approval call, and requires
+observed retirement before creating a Root. A captured observation never
+authorizes a request. The old synchronous compatibility path cannot open
+a channel or mint a decision. UNKNOWN retirement continues to block reuse.
 
 ## Peer, post-sign identity and normal recipe
 

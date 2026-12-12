@@ -1,12 +1,12 @@
 # Normal privacy qualification intake
 
-This delta implements actual normal intake and owner lifecycle checks, rather
-than treating a constant `current=false` as the complete implementation. It does
-**not** supply an original release issuer or grant a production qualification.
+Build 67 calls `RoutedProductionQualification.acquireForWindow(mode:)` from
+the routed window and auxiliary startup. The synchronous compatibility API
+remains refusal-only. The async consumer implements a proposed original-owner
+channel. There are no reviewed production peer or key entries in this tree.
+No external approval has been received.
 
-`RoutedProductionQualification.acquireCurrent(mode:)` is the only normal opaque
-factory. It accepts no JSON, file path, public key, caller build hash, ready
-Boolean, environment variable or QA capability. Its real intake sequence is:
+The actual intake sequence is as follows.
 
 1. Read the reviewed Team operand from the actual application's sealed Info.
    Missing Team fails before executable/helper reads, Root IPC, backend or WK.
@@ -19,22 +19,40 @@ Boolean, environment variable or QA capability. Its real intake sequence is:
 4. Check the existing owned helper's exact identifier/Team signature and hash
    against its sealed existing `YNXBackendStartGateSHA256` operand. Record the
    app/helper/code/OS installation binding and recheck the app seal/current code.
-5. Require the original release owner's authenticated qualification supplier.
-   No such contract/callee has been supplied. The actual factory therefore
-   throws `qualificationIssuerNotSupplied` here; it never interprets a sealed
-   resource, successful signing, `NEFilterManager.isEnabled`, RootDeny, health
-   lease or QA canary as full-window/release permission.
+5. Select a single source-reviewed release peer for this Team. Unconfigured
+   builds refuse before XPC. Neither launch arguments nor signed bundle metadata
+   can supply a peer. The QA compilation also refuses any production peer.
+6. Bind the real, read-only filter observation to a fresh session and epoch,
+   obtain the release decision and recheck the observation before confirmed
+   retirement. An UNKNOWN retirement blocks replacement. A different filter
+   generation or app audit token on Root preparation invalidates the decision.
+7. Continue authenticated current checks on the same channel. Interruptions,
+   invalid replies, changed device or evidence, and expiry revoke ownership.
+   Search availability never supplies or withdraws a release qualification.
 
-Team in Info is an identity-comparison operand, **not** proof that an arbitrary
-Apple team is the authorized original release approver. That approval and its
-trusted signer binding must come from the original owner's genuine supplier.
-No original A key/root/issuer is invented or used here.
+## Proposed release-owner interface
 
-The factory's positive branch is intentionally unavailable until that genuine
-contract is integrated. This remains a specific owning CODE/contract boundary;
-it is not reported as fully implemented production qualification waiting only
-for an Apple certificate. The opaque class has a private constructor, is not
-Codable, and cannot be constructed by the caller or a test approval flag.
+The original owner must review the interface and supply their authenticated
+privileged service. The consumer requires Apple code identity, an exact peer
+CDHash, and an independent 32-byte Ed25519 verification key. Pin all three
+in one source review before compilation. Never put a signing secret here.
+The service must verify the actual connection's audit token and code, installation,
+device enrollment, filter generation, final backend and policy cohort, and
+independent test evidence for that exact build and mode. It must not treat
+any request value or the filter capture alone as evidence.
+
+`RouteApprovalChannel.swift` defines the request and response. Each call to
+`reviewRouteSession(_:withReply:)` uses a new nonce and increasing sequence.
+Bytes use the canonical NormalCaptureWire encoder. The reply envelope carries
+an Ed25519 signature over UTF-8 `YNX/P05/route-review/v1`, one zero byte and
+the exact canonical payload. The payload must bind the SHA-256 of the complete
+request and every required surface. Grant ID, device and evidence digests
+must remain stable. Responses must arrive in under 800 ms. Each observation
+is current for at most 1.5 seconds from request dispatch. Subsequent checks
+cannot extend the original absolute lifetime of at most 300 seconds.
+The service must invalidate the dedicated connection immediately on withdrawal
+and retire the grant on disconnect. The client's control checks cannot replace
+independent system enforcement when an app is suspended or the service dies.
 
 ## Actual consumers
 
@@ -91,66 +109,7 @@ an integration requirement, **not a proposed replacement schema or issuer**:
   trusted time conversion and revocation/current/loss semantics. No local expiry
   refresh or arbitrary Boolean can fill these.
 
-The original supplier acquisition belongs at the explicit boundary in
-`RoutedProductionQualification.acquireCurrent(mode:)`, after actual identity
-intake and before its private constructor. The same retained original current/
-revocation reference must also be checked in `requireCurrent` and connected to
-its synchronous `revoke` callback; the current implementation checks local
-identity/finite continuity only because no authentic issuer reference exists.
-`currentFailure` and normal owner construction must consume that **same** original
-authority when it arrives, not create a second global status permission.
-
-Current `product-release.json` describes an old ad-hoc Web-era preview and is not
-a privacy qualifier. Existing `build.py` creates a reviewable original-signer
-recipe but does not supply approved rows/credentials/qualification. The original
-Root deny and health-control selectors explicitly disclaim isolation authority.
-Auth's selected-page Source Root belongs to another namespace and is not reused.
-
-## New targeted verification only
-
-```sh
-/usr/bin/python3 apps/browser/native/Tests/ProductionQualificationTests/test-intake.py \
-  --output "$RUNNER_TEMP/ynx-production-qualification"
-```
-
-The driver freezes current Core and Native source to external scratch. It builds
-the probe, typechecks the full normal and QA Native targets against their matching
-Core modules, and verifies the private-constructor compiler rejection. Actual
-normal factories reject NoTeam, and the shared-window path preserves both modes'
-first refusal with zero provider calls. The probe also verifies independent
-readiness and search states. Expiry/wrong-build/revocation
-groups are explicitly DATA-only and never construct a qualification. Qualified
-positive, signed NE/capture/whole-window results remain NOT_RUN. No keys,
-signing, inventory, GUI, vendor, network or system configuration action occurs.
-Parent-owned upstream source changes are recorded separately from C-owned drift;
-only the frozen source snapshot is the subject of the compile result.
-
-Apple primary references checked for this implementation:
-
-- https://developer.apple.com/documentation/security/secstaticcodecheckvalidity(_:_:_:)
-- https://developer.apple.com/documentation/security/seccodecheckvalidity(_:_:_:)
-- https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements
-- https://developer.apple.com/documentation/xcode/configuring-network-extensions
-- https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension
-- https://developer.apple.com/documentation/systemextensions
-
-Signature validity establishes code/resource identity under a requirement. It
-does not establish observed all-flow isolation or original release approval.
-No NE preference or system-extension setting is read or changed by this intake.
-# Continuous-expiry delta (2026-11-08)
-
-`test-continuous-expiry.py --output /absolute/fresh-external-output` compiles the
-verbatim production DATA continuity type and runs only the new expiry boundaries.
-The private qualification constructor, current checks and expiry sleeper now use
-one `ContinuousClock.Instant` domain. Handler registration calls fresh current
-before adopting the handler; local expiry tasks are cancelled on deinit.
-
-The test's advanced instants model time spent asleep deterministically. It does
-not put the system to sleep, manufacture a qualification or test signed NE.
-Optional `--previous-source` requires exact original `8cc2d8a5...69a601` bytes and
-demonstrates the old uptime reducer counterexample; absent old bytes are explicitly
-not a legacy RED. `--typecheck-core` checks the affected current normal/QA Core
-snapshot with the direct frontend and does not build an application or provider.
-The prior eight groups are not run by this command. Their fixture only changes
-literal numeric times to explicit synthetic instants for source compatibility.
-
+An external service, peer identity, owner key, device attestation and real
+release evidence are still missing. Local tests cover denials and structural
+checks only. No synthetic peer, key, certificate or successful approval is
+provided by this package.

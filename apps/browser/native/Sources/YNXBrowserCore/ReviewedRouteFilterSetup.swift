@@ -68,22 +68,55 @@ public struct ReviewedRouteFilterSetup: Equatable, Sendable {
         return try binding.verifiedSibling(beside: root)
     }
 
+    struct SealedMetadata {
+        let info: [String: Any]
+        let executable: URL
+        let codeHash: String
+    }
+
+    // Bundle(url:) can keep the previous installation's Info dictionary alive.
+    // Read the metadata from the same static code object whose signature was checked.
+    static func sealedMetadata(at url: URL, requirement: String) throws -> SealedMetadata {
+        var code: SecStaticCode?, rule: SecRequirement?, details: CFDictionary?
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess, let rule,
+              SecStaticCodeCheckValidity(code, flags, rule) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &details) == errSecSuccess,
+              let signing = details as? [String: Any],
+              let info = signing[kSecCodeInfoPList as String] as? [String: Any],
+              let executable = signing[kSecCodeInfoMainExecutable as String] as? URL,
+              let hash = signing[kSecCodeInfoUnique as String] as? Data, !hash.isEmpty
+        else { throw Failure.rejectedCompanion }
+        return SealedMetadata(info: info, executable: executable, codeHash: hash.map { String(format: "%02x", $0) }.joined())
+    }
+
     func verifiedSibling(beside browser: URL) throws -> URL {
         let host = browser.deletingLastPathComponent().appendingPathComponent("YNX Route Filter Host.app", isDirectory: true)
         let provider = host.appendingPathComponent("Contents/Library/SystemExtensions/\(FilterBuild.providerIdentifier).systemextension", isDirectory: true)
         guard FileManager.default.fileExists(atPath: host.path) else { throw Failure.missingCompanion }
-        guard let version = Bundle(url: host)?.infoDictionary?["YNXRouteFilterSetupVersion"] as? NSNumber,
-              CFGetTypeID(version) == CFNumberGetTypeID(), !CFNumberIsFloatType(version), version == 1
-        else { throw Failure.rejectedCompanion }
         let components = [(host, Self.hostIdentifier, "YNXFilterHost", hostSHA256),
                           (provider, FilterBuild.providerIdentifier, "YNXPrivacyFilter", providerSHA256)]
         do {
+            var verified: [(URL, String)] = []
             for (bundle, identifier, name, pin) in components {
+                let sealed = try Self.sealedMetadata(at: bundle, requirement: requirement(identifier))
                 let executable = bundle.appendingPathComponent("Contents/MacOS/\(name)")
                 guard executable.resolvingSymlinksInPath().path == executable.path,
-                      Bundle(url: bundle)?.executableURL?.standardizedFileURL.path == executable.path,
+                      sealed.executable.standardizedFileURL.path == executable.path,
+                      sealed.info["CFBundleIdentifier"] as? String == identifier,
+                      sealed.info["CFBundleExecutable"] as? String == name,
                       try NormalCaptureArtifactReader.digest(executable) == pin else { throw Failure.rejectedCompanion }
-                try NormalCaptureArtifactReader.seal(bundle, requirement: requirement(identifier))
+                if bundle == host {
+                    guard let version = sealed.info["YNXRouteFilterSetupVersion"] as? NSNumber,
+                          CFGetTypeID(version) == CFNumberGetTypeID(), !CFNumberIsFloatType(version), version == 1
+                    else { throw Failure.rejectedCompanion }
+                }
+                verified.append((bundle, sealed.codeHash))
+            }
+            // A companion update may replace either bundle during verification.
+            for (bundle, hash) in verified {
+                guard try NormalCaptureArtifactReader.codeHash(bundle) == hash else { throw Failure.rejectedCompanion }
             }
         } catch { throw Failure.rejectedCompanion }
         return host

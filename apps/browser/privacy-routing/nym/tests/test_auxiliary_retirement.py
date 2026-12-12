@@ -46,8 +46,8 @@ def main():
     callback = ''
     if '@MainActor final class AuxiliaryCloseState' in auxiliary:
         callback = auxiliary[auxiliary.index('@MainActor final class AuxiliaryCloseState'):auxiliary.index('let owner: BrowserRouteProtection')]
-    constructor = next(line.strip() for line in auxiliary.splitlines()
-                       if line.strip().startswith('owner = try BrowserRouteProtection('))
+    normal = auxiliary.split('#else')[-1].split('#endif')[0]
+    constructor = normal[:normal.index('prep = try await owner.beginBackendPreparation')].strip()
     constructor = constructor.replace('owner = try', 'let owner = try', 1)
     tail = block(auxiliary, 'if let exit = try await gate.poll()')
     errors = '\n'.join([block(source, 'enum NymProtectedFailure:'), block(source, 'enum NymProtectedStage:'),
@@ -63,6 +63,9 @@ def main():
     flag = 'closeState.closingCompletedOwner = true'
     wiring = {
         'bothNormalConstructorsUseExactLocalCallback': auxiliary.count('onLeaseLost: onAuxiliaryLeaseLost') == 2,
+        'bothNormalAcquisitionsRetainedBeforePreparation': auxiliary.count(
+            'try await BrowserRouteProtection.acquire(mode: .nym, onLeaseLost: onAuxiliaryLeaseLost)') == 2
+            and auxiliary.count('try retainAcquiredOwner(owner)') == 2,
         'postStopLeaseRecheckedBeforeLocalClose': flag in tail and
             tail.index('owner.bootstrapControlLease', tail.index('await gate.stop()')) < tail.index(flag),
         'completeCaptureBeforeLocalClose': flag in tail and tail.index('try gate.requireCompleteOutputCapture()') < tail.index(flag),

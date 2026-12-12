@@ -159,6 +159,17 @@ struct ReviewedBrowserRouteEntry: Equatable {
     #endif
     convenience init(mode: PrivacyRouteMode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) throws {
         let qualification = try RoutedProductionQualification.acquireCurrent(mode: mode)
+        try self.init(mode: mode, qualification: qualification, onLeaseLost: onLeaseLost)
+    }
+    static func acquire(mode: PrivacyRouteMode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) async throws -> BrowserRouteProtection {
+        let qualification = try await RoutedProductionQualification.acquireForWindow(mode: mode)
+        do {
+            try Task.checkCancellation()
+            return try BrowserRouteProtection(mode: mode, qualification: qualification, onLeaseLost: onLeaseLost)
+        } catch { qualification.revoke(.closed); throw error }
+    }
+    private convenience init(mode: PrivacyRouteMode, qualification: RoutedProductionQualification,
+                             onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) throws {
         // Normal intake precedes Root/control construction. The separate compiled
         // QA canary path deliberately uses the private identity constructor below.
         try self.init(configuration: qualification.isolationConfiguration, onLeaseLost: onLeaseLost)
@@ -281,7 +292,11 @@ struct ReviewedBrowserRouteEntry: Equatable {
         let prepared = try await RoutedRootPreparation.begin(configuration: configuration)
         // Cleanup owns an acknowledged root even if authority expired while IPC was pending.
         onAcknowledged(prepared)
-        do { try requireProductionQualification() }
+        do {
+            try requireProductionQualification()
+            guard let productionQualification else { throw RoutedQualificationFailure.closed }
+            try productionQualification.requireSameProvider(prepared.receipt)
+        }
         catch { prepared.close(); throw error }
         guard !content.invalidated, client.current.phase == .idle, preparation == nil else { prepared.close(); throw PrivacyRouteError.stale }
         preparation = prepared

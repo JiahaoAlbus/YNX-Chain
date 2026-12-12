@@ -52,4 +52,20 @@ import Testing
         #expect(throws: ReviewedRouteFilterSetup.Failure.rejectedCompanion) { try binding.verifiedSibling(beside: browser) }
         #expect(throws: ReviewedRouteFilterSetup.Failure.notSupplied) { try ReviewedRouteFilterSetup.verifiedHostForCurrentBrowser() }
     }
+
+    @Test func readsIdentifiersAndExecutablePathsFromVerifiedInstalledCode() throws {
+        let applications = URL(fileURLWithPath: "/System/Library/CoreServices/Applications", isDirectory: true)
+        let items = [("Archive Utility", "com.apple.archiveutility"), ("Directory Utility", "com.apple.DirectoryUtility")]
+        var hashes = Set<String>()
+        for (name, identifier) in items {
+            let installed = applications.appendingPathComponent("\(name).app")
+            let checked = try ReviewedRouteFilterSetup.sealedMetadata(at: installed, requirement: "anchor apple and identifier \"\(identifier)\"")
+            #expect(checked.info["CFBundleIdentifier"] as? String == identifier)
+            #expect(checked.info["CFBundleExecutable"] as? String == name)
+            #expect(checked.executable.standardizedFileURL.path == installed.appendingPathComponent("Contents/MacOS/\(name)").path)
+            #expect(checked.codeHash == (try NormalCaptureArtifactReader.codeHash(installed)))
+            hashes.insert(checked.codeHash)
+        }
+        #expect(hashes.count == items.count)
+    }
 }

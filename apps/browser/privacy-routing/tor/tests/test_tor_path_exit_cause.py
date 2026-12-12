@@ -32,7 +32,8 @@ struct BackendProcessExit { let pid:Int32,code:Int32?,signal:Int32?,childReaped:
 struct Path { enum Status { case satisfied,unsatisfied }; let status:Status }
 final class NWPathMonitor {
  var pathUpdateHandler:((Path)->Void)?
- func start(queue:DispatchQueue) {}
+ private(set) var usesMainQueue=false
+ func start(queue:DispatchQueue) { usesMainQueue = queue.label == DispatchQueue.main.label }
  func cancel() {}
  func deliver(_ available:Bool) { pathUpdateHandler?(Path(status:available ? .satisfied:.unsatisfied)) }
 }
@@ -102,6 +103,20 @@ struct Startup { var inFlight=true }
   let preparingMonitor=preparing.install();preparingMonitor.deliver(false);try await settle(preparing,delivery:1)
   checks["noArtiGateStillFencesFirstUnavailable"] = preparing.firstFailure == .networkUnavailable
 
+  for unavailable in [true, false] {
+   let owner=ActualProvider(),monitor=owner.install()
+   owner.phase = .connected
+   let original=owner.generation
+   monitor.deliver(true);try await settle(owner,delivery:1)
+   monitor.deliver(!unavailable)
+   let label=unavailable ? "disconnect" : "path-change"
+   checks[label+"-main-delivery"] = monitor.usesMainQueue
+   checks[label+"-fenced-before-callback-return"] = owner.phase == .blocked && owner.generation != original &&
+       owner.firstFailure == (unavailable ? .networkUnavailable : .networkPathChanged) &&
+       owner.protection!.closed == 1 && owner.preparation!.closed == 1
+   try await settle(owner,delivery:2)
+  }
+
   let cancelled=ActualProvider(),cancelledMonitor=cancelled.install()
   cancelled.closeExplicitly();cancelled.artiGate!.observedExit=exits[1].1
   cancelledMonitor.deliver(true);try await settle(cancelled,delivery:1)
@@ -145,14 +160,20 @@ def main():
     markers=['private func installInterruptions(', 'private func requireArtiHealth(', 'private func fenceObservedStatusFailure(', 'private func fence(', 'private func recordFailure(', 'private func recordObservedFailure(', 'private func fenceForStop(']
     if 'private func receivePathUpdate(' in text:markers.append('private func receivePathUpdate(')
     methods='\n'.join(segment(text,m) for m in markers)
-    # Count delivery at the actual SDK callback's MainActor entry, before its generation guard.
-    original='Task { @MainActor [weak self] in\n'
-    path_start = methods.index('monitor.pathUpdateHandler =')
-    path_end = methods.index('monitor.start(', path_start)
-    callback = methods[path_start:path_end]
-    if callback.count(original) != 1:
-        raise ValueError('SDK path callback extraction changed')
-    methods = methods[:path_start] + callback.replace(original, original+'                self?.deliveries += 1\n') + methods[path_end:]
+    # Count actor entries, including stale-generation deliveries. Old input snapshots
+    # had the generation guard inside the callback itself.
+    if 'private func receivePathUpdate(' in methods:
+        method_start=methods.index('private func receivePathUpdate(')
+        body=methods.index('{', method_start)+1
+        methods=methods[:body]+'\n        deliveries += 1\n'+methods[body:]
+    else:
+        original='Task { @MainActor [weak self] in\n'
+        start=methods.index('monitor.pathUpdateHandler =')
+        end=methods.index('monitor.start(', start)
+        callback=methods[start:end]
+        if callback.count(original)!=1:
+            raise ValueError('historical SDK path callback extraction changed')
+        methods=methods[:start]+callback.replace(original,original+'                self?.deliveries += 1\n')+methods[end:]
     generated=out/'ActualTorPathExit.swift';generated.write_text(FIXTURE.replace('__FAILURES__',segment(text,'enum TorCoordinatorFailure:')).replace('__METHODS__',methods))
     binary=out/'probe'
     stages={'compile':run(['/usr/bin/xcrun','swiftc','-swift-version','6','-j','1','-parse-as-library','-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(out/'module-cache'),str(generated),'-o',str(binary)],out,'compile',30)}
@@ -164,7 +185,7 @@ def main():
     drift=source.read_bytes()!=raw
     if args.expect_red:
         passed=clean and not drift and 'probe' in stages and stages['probe']['originalWait']==1 and checks.get('observedExitBeforeLaterSatisfied-artiExitNonzero') is False
-    else:passed=clean and not drift and len(checks)==23 and all(checks.values()) and all(s['originalWait']==0 for s in stages.values())
+    else:passed=clean and not drift and len(checks)==27 and all(checks.values()) and all(s['originalWait']==0 for s in stages.values())
     result={'passed':passed,'outcome':'EXPECTED_RED' if args.expect_red and passed else 'PASS' if passed else 'FAIL','sourceSHA256':hashlib.sha256(raw).hexdigest(),'testSHA256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'stages':stages,'checks':checks,'sourceDrift':drift,'scope':'Actual Tor installInterruptions/path receiver/health/fence/recording bodies; injected callback delivery and observed terminal DATA; no real network or exit claimed','network':'NOT_RUN','backend':'NOT_STARTED','NWPathMonitor':'CONTROLLED_SUBSTITUTE','productionQualification':False}
     (out/'RESULT.json').write_text(json.dumps(result,indent=2)+'\n');print(out/'RESULT.json');return 0 if passed else 1
 

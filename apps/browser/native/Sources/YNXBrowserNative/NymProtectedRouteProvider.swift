@@ -208,8 +208,8 @@ struct NymReviewedNetworkPolicy: Codable {
     }
 }
 
-/// A durable no-replay intent. The owner holds its exclusive NymProfileLease around this
-/// operation and the original child until an actual childReaped receipt. UNKNOWN is never
+/// A durable no-replay intent under the exclusive mode receipt lease. Initialization
+/// takes its profile lease before resuming the child. UNKNOWN is never
 /// deleted or changed to "not started" on timeout/cancel/crash. No keys are read here.
 enum NymProvisioningIntent {
     struct Record: Codable, Equatable { let schema: String; let profileID: String; let operation: String; let state: String }
@@ -1298,13 +1298,30 @@ enum NymModeProfileReceipt {
     static func validateID(_ id: String) throws {
         guard id.range(of: "^ynx-route-bundled-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", options: .regularExpression) != nil else { throw NymProtectedFailure.invalidProfileReceipt }
     }
-    static func ensurePrivateDirectory(_ url: URL) throws {
+    static func claimFreshInitialization(root: URL, intent: URL, plan: Plan) throws -> NymProfileLease {
+        var existing = stat()
+        guard lstat(root.path, &existing) != 0, errno == ENOENT else { throw NymProtectedFailure.provisioningUnknown }
+        guard let operation = UUID(uuidString: plan.operation) else { throw NymProtectedFailure.invalidProfileReceipt }
+        try NymProvisioningIntent.claimBeforeResume(at: intent, profileID: plan.profileID, operation: operation)
+        try ensurePrivateDirectory(root, createExclusive: true)
+        let lease = try NymProfileLease(url: root.appendingPathComponent(".ynx-run.lock"))
+        try ensurePrivateDirectory(root.appendingPathComponent("config", isDirectory: true))
+        try ensurePrivateDirectory(root.appendingPathComponent("data", isDirectory: true))
+        return lease
+    }
+    static func ensurePrivateDirectory(_ url: URL, createExclusive: Bool = false) throws {
         guard url.isFileURL, url.standardizedFileURL == url else { throw NymProtectedFailure.unsafeJournal }
         var current = URL(fileURLWithPath: "/", isDirectory: true)
         for component in url.pathComponents.dropFirst() {
             current.appendPathComponent(component, isDirectory: true)
             var info = stat()
-            if lstat(current.path, &info) != 0 {
+            if createExclusive && current.path == url.path {
+                guard mkdir(current.path, 0o700) == 0 else {
+                    if errno == EEXIST { throw NymProtectedFailure.provisioningUnknown }
+                    throw NymProtectedFailure.unsafeJournal
+                }
+                guard lstat(current.path, &info) == 0 else { throw NymProtectedFailure.unsafeJournal }
+            } else if lstat(current.path, &info) != 0 {
                 guard errno == ENOENT, mkdir(current.path, 0o700) == 0 else { throw NymProtectedFailure.unsafeJournal }
                 guard lstat(current.path, &info) == 0 else { throw NymProtectedFailure.unsafeJournal }
             }
@@ -1395,15 +1412,13 @@ private extension NymProtectedRouteProvider {
             // A foreign/partial profile, even with the right name, is never adopted or reinitialized.
             var original = stat()
             guard lstat(root.path, &original) != 0, errno == ENOENT else { throw NymProtectedFailure.provisioningUnknown }
-            try NymModeProfileReceipt.ensurePrivateDirectory(root)
-            profileLease = try NymProfileLease(url: root.appendingPathComponent(".ynx-run.lock"))
-            try NymModeProfileReceipt.ensurePrivateDirectory(root.appendingPathComponent("config", isDirectory: true))
-            try NymModeProfileReceipt.ensurePrivateDirectory(root.appendingPathComponent("data", isDirectory: true))
             let args = ["init", "--id", planned.profileID, "--provider", selection.requester, "--gateway", selection.entryIdentity,
                 "--host", "127.0.0.1", "--port", String(port), "--force-tls-gateway", "--enabled-credentials-mode", "false", "--use-reply-surbs", "true", "--output", "json"]
             let result = try await auxiliaryOperation(supply: supply, directory: supplier.stateDirectory, expected: expected,
                 arguments: args, maximumOutput: 65_536, endpoints: endpoints, selection: selection, beforeResume: {
-                    try NymProvisioningIntent.claimBeforeResume(at: intent, profileID: planned.profileID, operation: UUID(uuidString: planned.operation)!)
+                    // A refused qualification, cancelled preparation, or failed graph ACK
+                    // must leave the never-started profile available for an explicit retry.
+                    self.profileLease = try NymModeProfileReceipt.claimFreshInitialization(root: root, intent: intent, plan: planned)
                 })
             // The unmodified official JSON result is consumed only in memory; no address/key
             // material is emitted into Browser logs or durable operation evidence.
@@ -1448,6 +1463,19 @@ private extension NymProtectedRouteProvider {
             if closeState.closingCompletedOwner && failure == .closed { return }
             self.fence(.controlLeaseLost)
         }
+        func retainAcquiredOwner(_ acquired: BrowserRouteProtection) throws {
+            auxiliaryProtections.append(acquired)
+            do {
+                try requireAuxiliary(expected)
+            } catch {
+                // A cancelled acquisition may still return its own qualified owner.
+                // Retain it for joined cleanup, but never begin an epoch with it.
+                closeState.closingCompletedOwner = true
+                defer { closeState.closingCompletedOwner = false }
+                acquired.close()
+                throw error
+            }
+        }
         let owner: BrowserRouteProtection
         let prep: RoutedRootPreparation
         #if YNX_PRIVACY_ACCEPTANCE
@@ -1460,8 +1488,8 @@ private extension NymProtectedRouteProvider {
             trialEpoch = epoch; owner = epoch.protection
             prep = try await owner.beginBackendPreparation(qualifiedTrial: epoch.authority)
         } else {
-            owner = try BrowserRouteProtection(mode: .nym, onLeaseLost: onAuxiliaryLeaseLost)
-            auxiliaryProtections.append(owner) // Cancellation cannot orphan a suspended begin.
+            owner = try await BrowserRouteProtection.acquire(mode: .nym, onLeaseLost: onAuxiliaryLeaseLost)
+            try retainAcquiredOwner(owner)
             prep = try await owner.beginBackendPreparation(onAcknowledged: { [self] acknowledged in
                 if !self.auxiliaryPreparations.contains(where: { $0 === acknowledged }) {
                     self.auxiliaryPreparations.append(acknowledged)
@@ -1469,8 +1497,8 @@ private extension NymProtectedRouteProvider {
             })
         }
         #else
-        owner = try BrowserRouteProtection(mode: .nym, onLeaseLost: onAuxiliaryLeaseLost)
-        auxiliaryProtections.append(owner)
+        owner = try await BrowserRouteProtection.acquire(mode: .nym, onLeaseLost: onAuxiliaryLeaseLost)
+        try retainAcquiredOwner(owner)
         prep = try await owner.beginBackendPreparation(onAcknowledged: { [self] acknowledged in
             if !self.auxiliaryPreparations.contains(where: { $0 === acknowledged }) {
                 self.auxiliaryPreparations.append(acknowledged)

@@ -12,11 +12,18 @@ enum Mode { case nym }
 // Private synchronous callback controls, never an issuer or signed Provider.
 @MainActor final class BrowserRouteProtection {
     var closed = false, leaseLive = true, closeCalls = 0
+    static var beforeAcquisitionReturns: (() -> Void)?
     var closeReason = ProtectionLeaseFailure.closed
     var onClose: (() -> Void)?
     let onLeaseLost: @MainActor (ProtectionLeaseFailure) -> Void
     init(mode: Mode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) throws {
         self.onLeaseLost = onLeaseLost
+    }
+    static func acquire(mode: Mode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) async throws -> BrowserRouteProtection {
+        let owner = try BrowserRouteProtection(mode: mode, onLeaseLost: onLeaseLost)
+        await Task.yield()
+        beforeAcquisitionReturns?()
+        return owner
     }
     var bootstrapControlLease: Lease { get throws { Lease(phase: leaseLive ? .blocked : .lost) } }
     func close() {
@@ -78,7 +85,7 @@ enum Mode { case nym }
     func cancel() { fence(.cancelled) }
     func recordObservedFailure(_ failure: NymProtectedFailure) { recordFailure(failure) }
 
-    func makeOwner(expected: UUID) throws -> BrowserRouteProtection {
+    func makeOwner(expected: UUID) async throws -> BrowserRouteProtection {
         // PRODUCT_CALLBACK_SETUP
         // PRODUCT_OWNER
         return owner
@@ -89,7 +96,6 @@ enum Mode { case nym }
         let expected = generation
         // PRODUCT_CALLBACK_SETUP
         // PRODUCT_OWNER
-        auxiliaryProtections.append(owner)
         auxiliaryPreparations.append(prep)
         let output = Data("bounded public output fixture".utf8)
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
@@ -106,8 +112,7 @@ enum Mode { case nym }
         if scenario == "unexpected-closed-before-stop" { owner.onLeaseLost(.closed) }
         if scenario == "restart-during-local-close" { owner.closeReason = .providerRestarted }
         if scenario == "another-owner-lost-during-local-close" {
-            let other = try makeOwner(expected: expected)
-            auxiliaryProtections.append(other)
+            let other = try await makeOwner(expected: expected)
             owner.onClose = { other.onLeaseLost(.closed) }
         }
         if scenario == "root-closure-unknown" { prep.failRootClosure = true }
@@ -204,6 +209,25 @@ enum Mode { case nym }
         ]
         var rows: [[String: Any]] = []
         var passed = true
+        for scenario in ["generation-replaced-before-owner-return", "task-cancelled-before-owner-return"] {
+            let subject = Subject(), gate = Gate(), prep = RoutedRootPreparation()
+            BrowserRouteProtection.beforeAcquisitionReturns = {
+                if scenario.hasPrefix("generation-") { subject.generation = UUID() }
+                else { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+            let rejected = await Task { @MainActor in
+                do { _ = try await subject.run(scenario: scenario, gate: gate, prep: prep); return false }
+                catch NymProtectedFailure.cancelled { return scenario.hasPrefix("generation-") }
+                catch is CancellationError { return scenario.hasPrefix("task-") }
+                catch { return false }
+            }.value
+            BrowserRouteProtection.beforeAcquisitionReturns = nil
+            let correct = rejected && subject.auxiliaryProtections.count == 1
+                && subject.auxiliaryProtections.first?.closed == true
+                && subject.auxiliaryPreparations.isEmpty && !gate.stopped && subject.firstFailure == nil
+            rows.append(["scenario": scenario, "passed": correct])
+            passed = passed && correct
+        }
         for scenario in expected.keys.sorted() {
             let subject = Subject(), gate = Gate(), prep = RoutedRootPreparation()
             var outcome = "accepted"
@@ -238,7 +262,7 @@ enum Mode { case nym }
         }
         do {
             let subject = Subject(), old = subject.generation
-            let owner = try subject.makeOwner(expected: old)
+            let owner = try await subject.makeOwner(expected: old)
             subject.generation = UUID()
             owner.onLeaseLost(.providerRestarted)
             let ignored = subject.firstFailure == nil && subject.phase == .starting

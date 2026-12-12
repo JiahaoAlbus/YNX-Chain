@@ -286,7 +286,7 @@ jobs:
           /usr/bin/python3 apps/browser/native/Tests/BackendStartupQualificationTests/test-startup-adapter.py --output "$RUNNER_TEMP/ynx-startup-qualification"
           /usr/bin/python3 apps/browser/native-ipc-tests/run-public-ipc.py "$RUNNER_TEMP/ynx-public-page-ipc"
           /usr/bin/python3 apps/browser/native-ipc-tests/run-public-ipc.py "$RUNNER_TEMP/ynx-public-page-consumer" --consumer-delta --reuse-core "$RUNNER_TEMP/ynx-public-page-ipc"
-          swift test --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-core" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --filter 'PrivacySyntheticTrial|PrivacyRouteRequestAuthorizing|BrowserSearchProviderValidationDeltaTests|ReviewedRouteFilterSetupTests|OwnedBackendExitObservationTests|lateReplyCannotRenewOrConnectAfterLeaseExpiry'
+          swift test --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-core" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --filter 'PrivacySyntheticTrial|PrivacyRouteRequestAuthorizing|BrowserSearchProviderValidationDeltaTests|RouteApprovalTests|ReviewedRouteFilterSetupTests|OwnedBackendExitObservationTests|lateReplyCannotRenewOrConnectAfterLeaseExpiry'
           swift build --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-native" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE
           qa_core_products=$(swift build --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-native" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --show-bin-path)
           mkdir -p "$RUNNER_TEMP/ynx-policy-fatal-module-cache"
