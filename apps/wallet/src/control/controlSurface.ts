@@ -3,7 +3,7 @@ import { parseCapitalProductReview } from "@ynx-chain/wallet-auth";
 export const CAPITAL_PRODUCT_TYPES = Object.freeze([
   "native-staking", "liquid-staking-candidate", "withdrawal-queue", "safety-module",
   "service-security-pool", "dex-lp", "vault", "trading-subaccount", "api-wallet",
-  "portfolio-margin", "stablecoin", "cross-chain-route", "solver-auction",
+  "portfolio-margin", "stablecoin", "solver-auction",
   "protocol-owned-liquidity", "treasury-multisig",
 ] as const);
 

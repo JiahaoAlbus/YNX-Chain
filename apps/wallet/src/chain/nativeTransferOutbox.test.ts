@@ -668,3 +668,18 @@ test("Pay original read refuses a different hash instead of returning the active
   assert.equal((await outbox.readOriginal(account,signed.hash))?.payload,signed.payload);
   assert.deepEqual(storage.values,before);
 });
+
+test("offline browsing never upgrades a previous Done or touches UNKNOWN, and still reads earlier history",async()=>{
+  const storage=new MemoryStorage(),outbox=fixtureOutbox(storage);
+  storage.values.set(storageKey,JSON.stringify(retainedFixture(signed,"done")));
+  const before=new Map(storage.values);
+  assert.deepEqual((await outbox.history(account,noGuard,null,10,"read-only")).records,[]);
+  assert.equal((await outbox.read(account))?.hash,signed.hash);
+  assert.deepEqual(storage.values,before);
+  await outbox.history(account,noGuard);
+  storage.values.set(storageKey,JSON.stringify(retainedFixture(signed,"observed")));
+  const after=new Map(storage.values);
+  assert.equal((await outbox.history(account,noGuard,null,10,"read-only")).records[0]?.hash,signed.hash);
+  assert.equal((await outbox.read(account))?.phase,"observed");
+  assert.deepEqual(storage.values,after);
+});

@@ -6,13 +6,13 @@ import {SUPPORTED_LOCALES,type WalletLocale} from './i18n';
 import {walletDashboardCopy,type WalletDashboardMessage} from './dashboardCopy';
 import {WalletOperationLifecycle} from '../security/operationLifecycle';
 
-const messages=['clipboardUnavailable','scan','contracts','confirmedHistory','payReceipts'] as const;
+const messages=['accountSaved','assets','records','apps','unknown','offlineBalance','localOnly','localHistory','offlineWarning','clipboardUnavailable','scan','contracts','confirmedHistory','payReceipts'] as const;
 const app=readFileSync(new URL('../../App.tsx',import.meta.url),'utf8');
-test('five Dashboard messages explicitly cover all twelve established locales',()=>{
+test('Dashboard messages explicitly cover all twelve established locales',()=>{
   for(const message of messages)for(const locale of SUPPORTED_LOCALES){
     const value=walletDashboardCopy(locale,message);
     assert.ok(value.length>0);assert.equal(value,value.trim());assert.doesNotMatch(value,/[\x00-\x1f\x7f]/);
-    if(locale!=='en')assert.notEqual(value,walletDashboardCopy('en',message));
+    if(locale!=='en'&&message!=='apps')assert.notEqual(value,walletDashboardCopy('en',message));
     if(message==='payReceipts')assert.ok(value.includes('Pay'));
   }
 });

@@ -29,11 +29,11 @@ const securityStore=new WalletConnectSecurityStore(platformSecureStorage),broadc
 const walletConnectNativeOutbox=new NativeTransferOutbox(platformSecureStorage);
 type SecretAccess=<T>(account:string,assertCurrent:()=>void,use:(secret:string,assertKeyCurrent:()=>void)=>T|Promise<T>)=>Promise<T>;
 
-export function WalletConnectButton({ account,withAccountSecret,locale="en" }: { locale?:WalletLocale;account: WalletAccount;withAccountSecret:SecretAccess }) {
+export function WalletConnectButton({ account,withAccountSecret,locale="en",showButton=true }: { showButton?:boolean;locale?:WalletLocale;account: WalletAccount;withAccountSecret:SecretAccess }) {
   const [visible, setVisible] = useState(false), [inbound, setInbound] = useState<string | null>(null);
   useEffect(() => subscribeWalletConnectDeepLinks(url => { setInbound(url); setVisible(true); }), []);
   useEffect(()=>{let active=true;const address=evmAddressFromYNX(account.account);void walletConnectRuntime.resumeAfterUnlock(address).then(resumed=>{if(active&&resumed)setVisible(true)}).catch(()=>{if(active)setVisible(true)});return()=>{active=false;walletConnectRuntime.pauseForLock(address)}},[account.account]);
-  return <><Pressable accessibilityRole="button" accessibilityLabel="WalletConnect and external dApps" onPress={() => setVisible(true)} style={s.button}><Text style={s.buttonText}>{locale==="zh-Hans"||locale==="zh-Hant"?"连接外部应用":"Connect to an app"}</Text></Pressable>{visible ? <WalletConnectSheet locale={locale} account={account} withAccountSecret={withAccountSecret} inbound={inbound} clearInbound={() => { if (inbound) consumeWalletConnectDeepLink(inbound); setInbound(null); }} close={() => setVisible(false)} /> : null}</>;
+  return <>{showButton?<Pressable accessibilityRole="button" accessibilityLabel="WalletConnect and external dApps" onPress={() => setVisible(true)} style={s.button}><Text style={s.buttonText}>{locale==="zh-Hans"||locale==="zh-Hant"?"连接外部应用":"Connect to an app"}</Text></Pressable>:null}{visible ? <WalletConnectSheet locale={locale} account={account} withAccountSecret={withAccountSecret} inbound={inbound} clearInbound={() => { if (inbound) consumeWalletConnectDeepLink(inbound); setInbound(null); }} close={() => setVisible(false)} /> : null}</>;
 }
 
 function WalletConnectSheet({ account,withAccountSecret,inbound,clearInbound,close,locale }: { locale:WalletLocale;account: WalletAccount;withAccountSecret:SecretAccess;inbound: string | null; clearInbound: () => void; close: () => void }) {

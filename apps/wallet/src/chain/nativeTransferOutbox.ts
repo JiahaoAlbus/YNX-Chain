@@ -136,10 +136,12 @@ export class NativeTransferOutbox {
   })}
   /** Account-bound history revalidates each saved signed original and checkpoint,
    * but returns public display fields only. An older version's last Done record
-   * is retained before paging or before the next transfer can overwrite it. */
-  history(account:string,assertCurrent:Guard,cursor:string|null=null,limit=20):Promise<NativeTransferHistory>{return this.serial(async()=>{
+   * is retained before paging or before the next transfer can overwrite it.
+   * Offline browsing never writes an archive. Its caller reads the current
+   * journal separately, including an unindexed older Done or an unknown. */
+  history(account:string,assertCurrent:Guard,cursor:string|null=null,limit=20,mode:"archive"|"read-only"="archive"):Promise<NativeTransferHistory>{return this.serial(async()=>{
     key(account);assertCurrent();if(!Number.isInteger(limit)||limit<1||limit>50)throw new NativeOutboxStorageError();
-    if(cursor===null){const latest=await this.load(account);assertCurrent();if(latest?.phase==="done")await this.archive(latest,assertCurrent)}
+    if(cursor===null&&mode==="archive"){const latest=await this.load(account);assertCurrent();if(latest?.phase==="done")await this.archive(latest,assertCurrent)}
     const records:NativeTransferHistoryRecord[]=[],seen=new Set<string>();
     try{
       let hash=cursor??await this.storage.getItem(HISTORY_HEAD_PREFIX+account);assertCurrent();

@@ -21,3 +21,19 @@ test('the two disjoint marker policies remain immutable and deterministic',()=>{
   assert.equal(RELEASE_MARKER_PATTERNS[0][1].test('FIXME'),false);
   assert.equal(RELEASE_MARKER_PATTERNS[1][1].test('TODO'),false);
 });
+
+import {excludesNativeOnlyRelease} from './release-content-policy.mjs';
+test('YNX-only release rejects dedicated routes in UI, intents, notifications, tasks and package inputs',()=>{
+  for(const [path,source] of [
+    ['src/routes.ts','route: "cross-chain-route"'],
+    ['AndroidManifest.xml','android:host="bridge-route"'],
+    ['src/notifications.ts','open("ynxwallet://bridge?x=1")'],
+    ['src/background.ts','requestCrossChain(payload)'],
+    ['src/index.ts','import("./cross-chain/quote")'],
+    ['src/index.ts','require("@vendor/cctp-sdk")'],
+    ['src/cctp/perform.ts','export {}'],
+    ['modules/cross-chain/android/Receiver.kt','class Receiver'],
+  ])assert.equal(excludesNativeOnlyRelease(path,source),true,path);
+  for(const source of ['WalletConnectButton','ynxwallet://authorize','ynx:ynx1','WalletPayHistoryModal','readOriginal(account,hash)','Keep UNKNOWN','NativeModuleBridge'])
+    assert.equal(excludesNativeOnlyRelease('App.tsx',source),false,source);
+});

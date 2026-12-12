@@ -9,7 +9,7 @@ import {SUPPORTED_LOCALES,type WalletLocale} from "../i18n/i18n";
 const source=readFileSync(new URL("../../App.tsx",import.meta.url),"utf8");
 const hooks=["useOperationScope","useModalActionGate"].map(name=>source.match(new RegExp(`function ${name}\\([^\\n]+`))![0]).join("\n");
 const names=["NativeTransferHistoryModal","WalletPayHistoryModal","WalletLegacyInvoiceReferenceModal"] as const;
-function harness(name:typeof names[number],retained:any=null,initialRecords:any[]=[],locale:WalletLocale="en"){
+function harness(name:typeof names[number],retained:any=null,initialRecords:any[]=[],locale:WalletLocale="en",offlineQA=false){
   const start=source.indexOf(`function ${name}(`),end=source.indexOf("return <Modal",start);
   const body=source.slice(start,end)+`return {load,dismiss${name==="WalletPayHistoryModal"?",recover":""}};}\nreturn ${name}({account:{account:'original-account'},invoiceID:'controlled-invoice',close:closeHandler});`;
   const operations=new WalletOperationLifecycle();operations.setAccount("original-account");
@@ -19,10 +19,10 @@ function harness(name:typeof names[number],retained:any=null,initialRecords:any[
   const calls:Array<{kind:string;args:any[];resolve:(value:any)=>void;reject:(error:Error)=>void}>=[];let index=0;
   const read=(kind:string)=>(...args:any[])=>new Promise((resolve,reject)=>calls.push({kind,args,resolve,reject}));
   const localeContext={},integrationContext={};
-  const context={ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
+  const context={offlineQA,ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
     useMemo:(factory:()=>unknown)=>factory(),useEffect:(effect:()=>void|(()=>void))=>effects.push(effect),
     useState:(initial:any)=>{const position=index++;state[position]=name==="WalletPayHistoryModal"&&position===5?retained:position===0&&name!=="WalletLegacyInvoiceReferenceModal"?initialRecords:initial;return[state[position],(value:any)=>{state[position]=typeof value==="function"?value(state[position]):value}]},
-    nativeOutbox:{history:read("history")},walletPayFlow:{recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
+    nativeOutbox:{history:read("history"),read:read("journal")},walletPayFlow:{recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
     WalletPayInvoiceClient:class{invoice=read("invoice")},chainClient:()=>({})};
   const compiled=ts.transpileModule(hooks+"\n"+body,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
   const handlers=new Function(...Object.keys(context),"closeHandler",compiled)(...Object.values(context),()=>{});
@@ -90,6 +90,34 @@ test("actual composed history and invoice error handlers use the selected locale
     const h=harness(name,null,[],locale),pending=h.handlers.load(false);
     h.calls[0]!.reject(Error("controlled unavailable"));await pending;
     assert.equal(h.state[name==="WalletLegacyInvoiceReferenceModal"?2:4],walletAppFlowCopy(locale,messages[name]),name+": "+locale);
+    h.unmount();
+  }
+});
+
+test("offline receipts retain the same original and cannot check the network or finish",async()=>{
+  const retained={hash:"original",actions:["check","done"]},h=harness("WalletPayHistoryModal",retained,[],"en",true);
+  const pending=h.handlers.load(false);
+  assert.equal(h.calls[0]!.kind,"recovery");h.calls[0]!.resolve(retained);
+  await Promise.resolve();
+  assert.equal(h.calls[1]!.kind,"receipts");h.calls[1]!.resolve({receipts:[],nextCursor:null});await pending;
+  for(const mode of ["check","done"]){const attempt=h.handlers.recover(mode);assert.equal(h.calls.length,2);await attempt;}
+  assert.deepEqual(h.calls.map(call=>call.kind),["recovery","receipts"]);
+  assert.equal(h.state[5],retained);h.unmount();
+});
+test("offline history reads public data only and rejects a late result on account change",async()=>{
+  for(const stale of [false,true]){
+    const h=harness("NativeTransferHistoryModal",null,[],"en",true);
+    const pending=h.handlers.load(false);
+    assert.equal(h.calls[0]!.kind,"journal");
+    if(stale)h.operations.setAccount("next-account");
+    h.calls[0]!.resolve({account:"original-account",phase:"unknown",hash:"original",origin:"original-origin",payload:"private-to-outbox"});
+    await Promise.resolve();
+    if(stale){await pending;assert.equal(h.calls.length,1);assert.equal(h.state[5],null)}
+    else{
+      assert.equal(h.calls[1]!.kind,"history");assert.equal(h.calls[1]!.args[4],"read-only");
+      h.calls[1]!.resolve({records:[],nextCursor:null});await pending;
+      assert.deepEqual(h.state[5],{done:false,hash:"original",origin:"original-origin"});
+    }
     h.unmount();
   }
 });

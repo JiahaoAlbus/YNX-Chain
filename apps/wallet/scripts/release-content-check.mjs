@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { RELEASE_MARKER_PATTERNS } from "./release-content-policy.mjs";
+import { excludesNativeOnlyRelease, RELEASE_MARKER_PATTERNS } from "./release-content-policy.mjs";
 
 const walletRoot = fileURLToPath(new URL("..", import.meta.url));
 const sourceRoot = path.join(walletRoot, "src");
@@ -12,11 +12,12 @@ async function collectSourceFiles(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const absolute = path.join(directory, entry.name);
     if (entry.isDirectory()) {
+      if (["build","node_modules",".gradle",".cxx",".git","test","androidTest"].includes(entry.name)) continue;
       files.push(...(await collectSourceFiles(absolute)));
       continue;
     }
     if (!entry.isFile()) continue;
-    if (!/\.(?:ts|tsx|js|mjs|json)$/.test(entry.name)) continue;
+    if (!/\.(?:ts|tsx|js|mjs|json|xml|kt|java|gradle)$/.test(entry.name)) continue;
     if (/\.test\.(?:ts|tsx|js|mjs)$/.test(entry.name)) continue;
     files.push(absolute);
   }
@@ -31,6 +32,10 @@ const releaseFiles = [
   path.join(walletRoot, "public-product-metadata.json"),
   path.join(walletRoot, "product-release.json"),
   ...(await collectSourceFiles(sourceRoot)),
+  ...(await collectSourceFiles(path.join(walletRoot, "modules"))),
+  ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/main"))),
+  ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/offline"))),
+  path.join(walletRoot, "android/app/build.gradle"),
 ];
 
 const forbiddenContent = [
@@ -67,6 +72,7 @@ const failures = [];
 for (const absolute of releaseFiles) {
   const text = await readFile(absolute, "utf8");
   const relative = path.relative(walletRoot, absolute);
+  if (excludesNativeOnlyRelease(relative, text)) failures.push(relative+": YNX-only release contains a dedicated route");
   for (const [label, pattern] of [...forbiddenContent, ...secretPatterns]) {
     const match = text.match(pattern);
     if (!match) continue;
