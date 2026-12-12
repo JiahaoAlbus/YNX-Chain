@@ -439,7 +439,9 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                 cookiePair?.let { builder.header("Cookie", it) }
                 if (operation == "status" || operation == "callback" || operation == "original") builder.get()
                 else if (firstDeviceBody != null) builder.post(firstDeviceBody.toRequestBody(JSON)) // bytes: NO charset parameter
-                else builder.post((if (operation == "start") "{\"intent\":\"$selected\"}" else "").toRequestBody(JSON))
+                // socialLoginHTTPIntent requires the exact application/json media type.
+                // The String overload adds a charset parameter, changing the wire contract.
+                else builder.post((if (operation == "start") "{\"intent\":\"$selected\"}" else "").toByteArray(Charsets.UTF_8).toRequestBody(JSON))
                 if (operation == "start") {
                     // Refuse duplicate before any mutation. The uncertainty fence is
                     // selected before persistence; no IO occurs on a failed commit.
