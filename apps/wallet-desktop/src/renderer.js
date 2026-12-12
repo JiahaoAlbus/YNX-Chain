@@ -49,6 +49,8 @@ import {createPQKeyPreparationUI} from './wallet-pq-key-ui.mjs';
 import {createPQAccountInitialUI,appendPQAccountInitialReviewAction} from './wallet-pq-account-initial-ui.mjs';
 const pqKeyPreparationUI=createPQKeyPreparationUI({api:window.ynxWallet,getKeyState:()=>keyState});
 const pqAccountInitialUI=createPQAccountInitialUI({api:window.ynxWallet,getKeyState:()=>keyState});
+import {mountLocalPair} from './pq-local-recovery-ui.mjs';
+const localPairUI=mountLocalPair({api:window.ynxWallet,getKeyState:()=>keyState});
 import {createPQBackupUI} from './pq-backup-ui.mjs';
 const pqBackupUI=createPQBackupUI({api:window.ynxWallet,getKeyState:()=>keyState});
 import {createRegisteredPQRestoreUI} from './wallet-pq-restore-ui.mjs';
@@ -1599,6 +1601,7 @@ function renderKeyState(state) {
   if(typeof pqRevocationReviewUI!=='undefined'){if(securityChanged)pqRevocationReviewUI.invalidate();else pqRevocationReviewUI.render();}
   if(typeof pqKeyPreparationUI!=='undefined'){if(securityChanged)pqKeyPreparationUI.invalidate();else pqKeyPreparationUI.render();}
   if(typeof pqAccountInitialUI!=='undefined'){if(securityChanged)pqAccountInitialUI.invalidate();else pqAccountInitialUI.render();}
+  if(typeof localPairUI!=='undefined'&&localPairUI){if(securityChanged)localPairUI.invalidate();else localPairUI.render();}
   if(typeof pqBackupUI!=='undefined'){if(securityChanged)pqBackupUI.invalidate();else pqBackupUI.render();}
   if(typeof pqRegisteredRestoreUI!=='undefined'){if(securityChanged)pqRegisteredRestoreUI.invalidate();else pqRegisteredRestoreUI.render();}
   if(typeof sessionRecoveryUI!=='undefined')sessionRecoveryUI.render();

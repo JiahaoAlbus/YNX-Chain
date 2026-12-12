@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID,createPrivateKey,createPublicKey,createHash } from "node:crypto";
+import {originalCard,authenticateOriginal} from "./pq-local-recovery.mjs";
+import { timingSafeEqual,randomBytes, randomUUID,createPrivateKey,createPublicKey,createHash } from "node:crypto";
 import {canonicalJSON,exactFields} from '../../../packages/wallet-auth/src/canonical.js';
 import {captureOriginalRecoveryJSON} from '../../../packages/wallet-auth/src/original-operation-recovery-state.js';
 import {createOriginalWalletServiceRoleEnrollmentCodec,publicOriginalWalletServiceRoleEnrollmentReadback,createOriginalWalletServiceRolePublicApprovalVerifier} from '../../../packages/wallet-auth/src/original-wallet-service-role-enrollment-state.js';
@@ -281,6 +282,59 @@ export class PasswordWalletVault {
     });
     unsubscribe=this.authorization.subscribe(state=>{if(state.locked||state.account!==account||state.revision!==security.revision)retire(cancelled());});
     originalSelectedPQPublicLeases.add(lease);this.#selectedPQPublicLeases.add(lease);assertCurrent();return lease;
+  }
+  // An authenticated local copy is distinct from a registered-key restore.
+  // Never enter KeyGen, sign, or consume/replace existing custody or UNKNOWN.
+  async localPairFile({kind,network,account,card,file,files}){
+    const guard=this.authorization.current(),sdk=this.#pqRequired();
+    return this.#serialize(async()=>{
+      const current=await this.#readUnlocked(guard),v=current.vault;
+      if(!account||account!==guard.account||account!==v.activeAccount||this.pqCleanupUnresolved())throw cancelled();
+      const pair=v.pqKeyRecords?.find(row=>row.account===account);
+      const restoring=kind==='restore';
+      if(restoring&&(pair||v.pqPreparationReservations?.some(row=>row.account===account)))
+        fail('PASSWORD_VAULT_PQ_ORIGINAL_EXISTS','Keep original material.');
+      if(!restoring&&(!['save','check'].includes(kind)||!pair||pair.binding.chainId!==network))
+        fail('PASSWORD_VAULT_PQ_ORIGINAL_REQUIRED','Check the original protected pair.');
+      const result={account,verified:true,restored:restoring,registered:false,signed:false,broadcast:false};
+      let wire,payload,prepared,candidate,secret;
+      try{
+        if(!restoring){
+          payload=await decryptPasswordVaultPQRecord(v,account,current.session,options(guard));
+          await this.#verifyPQRecovery(payload,pair.binding,guard);
+          await this.files.assertCurrent(current.snapshot.digest,guard);guard.assert();
+          if(kind==='save')await files.write(file,payload.wire,guard);
+        }
+        guard.assert();wire=await files.read(file,guard);guard.assert();
+        if(!restoring&&(wire.length!==payload.wire.length||!timingSafeEqual(wire,payload.wire)))throw cancelled();
+        secret=await decryptPasswordVaultRecord(v,account,current.session,options(guard));
+        await this.files.assertCurrent(current.snapshot.digest,guard);guard.assert();
+        if(!restoring)return Object.freeze({...result,card:originalCard(secret,account,network,pair.operationId,payload.credential,wire)});
+        const {operation,credential}=authenticateOriginal(secret,account,network,card,wire);
+        secret=null;
+        // Only now has the original protected account authenticated the full
+        // SDK file. Inspection alone must never select expected public keys.
+        const binding=sdk.validatePQPublicBinding(sdk.inspectPQWalletBackup(wire).binding);
+        if(binding.owner!==account||binding.chainId!==network)throw cancelled();
+        await this.#verifyPQRecovery({wire,credential},binding,guard);
+        guard.assert();
+        // No new external operation. Publish both the original operation
+        // reference and its ciphertext in a single Vault replacement.
+        prepared=await preparePasswordVaultPQReservation(v,current.session,{account,operationId:operation,networkId:network,kind:'restore'},options(guard));
+        candidate=await preparePasswordVaultPQRecord(prepared.vault,prepared.session,{account,operationId:operation,binding,wire,credential},options(guard));
+        await this.#publish(candidate,current.snapshot.digest,guard,true);candidate=null;
+        const readback=await this.#readUnlocked(guard);
+        this.#pqPublicReceipt(readback,account,operation,binding);
+        payload=await decryptPasswordVaultPQRecord(readback.vault,account,readback.session,options(guard));
+        if(payload.credential!==credential||payload.wire.length!==wire.length||!timingSafeEqual(payload.wire,wire))throw cancelled();
+        await this.#verifyPQRecovery(payload,binding,guard);
+        await this.files.assertCurrent(readback.snapshot.digest,guard);guard.assert();
+        return Object.freeze(result);
+      } finally {
+        secret=null;wire?.fill(0);payload?.wire.fill(0);if(payload)payload.credential=null;
+        closePasswordVaultSession(prepared?.session);closePasswordVaultSession(candidate?.session);
+      }
+    });
   }
   /** Explicit original-main backup callback only; never expose through preload.
    * Existing SDK envelope/credential are kept separate at the normal file/UI

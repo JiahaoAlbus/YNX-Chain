@@ -269,3 +269,10 @@ body[data-wallet-stage='workspace'] #desktop-welcome { display:none; }
 .desktop-approved .local-origin { display:flex; gap:4px 20px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
 .desktop-approved .local-origin strong { font-size:.95rem; user-select:text; }
 .desktop-approved .local-origin time { color:var(--ynx-text-secondary); font-size:.85rem; }
+
+#local-pair { margin-block: 16px; padding-block: 12px; border-top: 1px solid currentColor; }
+#local-pair > div { display:flex; flex-wrap:wrap; gap:8px; }
+#pair-dialog { width:min(460px,90vw); max-height:90vh; overflow:auto; overflow-wrap:anywhere; }
+#pair-card { width:100%; box-sizing:border-box; font:14px/1.6 monospace; }
+#pair-dialog button { margin:8px 8px 0 0; }
+#pair-dialog [hidden] { display:none; }

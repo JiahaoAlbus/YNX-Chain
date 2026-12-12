@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 const isAccountQA=typeof process!=='undefined' && Array.isArray(process.argv) && process.argv.includes('--ynx-local-account-qa');
 contextBridge.exposeInMainWorld("ynxWallet", {
-  ...(isAccountQA?{localTransferDraft:input=>ipcRenderer.invoke('wallet:local-transfer-draft',input)}:{}),
+  ...(isAccountQA?{localPairFile:(kind,input)=>ipcRenderer.invoke('wallet:local-pair-file',kind,input),localTransferDraft:input=>ipcRenderer.invoke('wallet:local-transfer-draft',input)}:{}),
   localAccountQA:isAccountQA,
   localLedger:isAccountQA&&process.argv.includes('--ynx-local-ledger'),
   agentDelegationsRead:()=>ipcRenderer.invoke('wallet:agent-delegations-read'),

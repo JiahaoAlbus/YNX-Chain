@@ -54,7 +54,7 @@ export async function prepare(directory,owner,generator) {
   save('config.json',config);
   return config;
 }
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+if(process.argv[1] && import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href) {
   assert.equal(process.argv.length,5);
   console.log(JSON.stringify(await prepare(...process.argv.slice(2))));
 }

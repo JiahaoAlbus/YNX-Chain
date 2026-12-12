@@ -144,7 +144,7 @@ export function verifyQaScope(runtime){
   for(const file of ['preload-native.cjs','native-receive-code-ui.mjs','native-payment-recipient-ui.mjs',
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
-    'local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
+    'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
     'features/cross-chain/cctp-readonly-journal.mjs']){
     if(!lstatSync(path.join(runtime,'src',file)).isFile())throw Error('Missing YNX runtime file: '+file);
@@ -235,7 +235,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${nativeInputs?5:2}</string>
+<key>CFBundleVersion</key><string>${nativeInputs?6:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu

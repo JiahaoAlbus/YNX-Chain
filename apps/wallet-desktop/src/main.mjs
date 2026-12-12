@@ -45,6 +45,7 @@ import { PasswordWalletVault } from "./password-wallet-vault.mjs";
 import {createPQKeyPreparationEntry} from './wallet-pq-key-entry.mjs';
 import {readPQPublicProposal} from './wallet-pq-public-proposal.mjs';
 import {createPQBackupActions} from './pq-backup-actions.mjs';
+import {localPairActions} from './pq-local-recovery.mjs';
 import {PQBackupFile} from './pq-backup-file.mjs';
 import {createRegisteredPQRestore} from './wallet-pq-registered-restore.mjs';
 import {acquireOriginalWalletRegisteredBinding,isOriginalWalletRegisteredBinding} from './original-policy-supplier/registered-binding-resource.mjs';
@@ -134,7 +135,7 @@ const accountChannels = new Set([
   'create-account','add-account','import-account','select-account','receive-code',
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
   // Local generation uses the same reviewed Vault reservation, never a transaction permission.
-  'pq-keys-status','pq-keys-recover','pq-keys-generate','pq-public-proposal',
+  'local-pair-file','pq-keys-status','pq-keys-recover','pq-keys-generate','pq-public-proposal',
   'runtime-readiness','local-payment-records','local-app-permissions','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
@@ -1260,6 +1261,18 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     chooseExportFile:async account=>{const selected=await keyAccess.withOwnedDialog(()=>dialog.showSaveDialog(mainWindow,{title:'Save independent encrypted PQ backup / 保存独立 PQ 加密备份',defaultPath:`ynx-pq-${account.slice(2,10)}.ynxpq`,filters:[{name:'Encrypted PQ backup (credential stored separately)',extensions:['ynxpq']}]}));return selected.canceled?null:selected.filePath??null;},
     chooseVerifyFile:async()=>{const selected=await keyAccess.withOwnedDialog(()=>dialog.showOpenDialog(mainWindow,{title:'Verify original PQ backup / 核对原 PQ 备份',properties:['openFile'],filters:[{name:'Encrypted PQ backup',extensions:['ynxpq']}]}));return selected.canceled?null:selected.filePaths?.[0]??null;},
   });
+  if(localAccountQA){
+    const pair=localPairActions({lifecycle:keyAccess,vault:passwordVault,network:PQ_CANONICAL_NETWORK_ID,files:new PQBackupFile(),
+      choose:(kind,account)=>keyAccess.withOwnedDialog(async()=>{
+        const filters=[{name:'YNX encrypted keys',extensions:['ynxpq']}];
+        const save=kind==='save';
+        const selection=save?
+          await dialog.showSaveDialog(mainWindow,{defaultPath:'ynx-'+account.slice(2,10)+'.ynxpq',filters}):
+          await dialog.showOpenDialog(mainWindow,{properties:['openFile'],filters});
+        return selection.canceled?null:save?selection.filePath:selection.filePaths[0];
+      })});
+    handleWalletIPC('wallet:local-pair-file',(_event,kind,input)=>safeIPC(()=>pair(kind,input)));
+  }
   pqRegisteredRestore=createRegisteredPQRestore({lifecycle:keyAccess,vault:passwordVault,sdk:Object.freeze({...pqKeySDK,...pqBackupSDK,...pqContractSDK}),networkId:PQ_CANONICAL_NETWORK_ID,id:randomUUID,
     acquire:acquireOriginalWalletRegisteredBinding,isOriginal:isOriginalWalletRegisteredBinding,files:new PQBackupFile(),
     chooseFile:async()=>{const selected=await keyAccess.withOwnedDialog(()=>dialog.showOpenDialog(mainWindow,{title:'Restore original registered PQ keys / 恢复已登记的原 PQ 密钥',properties:['openFile'],filters:[{name:'Original encrypted PQ backup',extensions:['ynxpq']}]}));return selected.canceled?null:selected.filePaths?.[0]??null;},

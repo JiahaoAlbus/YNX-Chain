@@ -9,13 +9,15 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
+const pairRun=process.argv.includes('--pair-backup');
+let recoveryCode;
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
   assert.ok(bundle&&previous!==bundle);
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
   assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),process.env.YNX_QA_REQUIRE_NATIVE==='1'?
-    'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5':'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
+    (pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
 const profiles=homes.map(home=>{
@@ -28,7 +30,7 @@ const passwords=profiles.map(()=>randomBytes(26).toString('hex')+'Aa9!');
 const bind=process.argv.indexOf('--bind-pq');
 let words=[],address,lab,publicProposal,receiver,quorum,step='startup';
 async function exercise(mode){
-  const index=mode==='restore'?1:0;
+  const index=['restore','reopened'].includes(mode)?1:0;
   const home=homes[index];
   step=mode+' startup';
   const upgrading=previous&&mode==='create';
@@ -112,7 +114,7 @@ async function exercise(mode){
         await click('#mnemonic-confirmation button');
         return phrase;
     };
-    if(mode!=='cold'&&mode!=='bound'){
+    if(mode!=='cold'&&mode!=='bound'&&mode!=='reopened'){
       await page.waitForFunction(()=>!document.querySelector('#unlock-wallet').disabled);
       const setupLabel=await page.locator('#unlock-wallet').textContent();
       await click('#desktop-start-ynx');await password(true);
@@ -184,7 +186,8 @@ async function exercise(mode){
     await closeAfterRead();
     return account;
     };
-    const first=await receive();
+    const focusedBackup=pairRun&&bind===-1;
+    const first=focusedBackup?(await page.evaluate(()=>window.ynxWallet.accountStatus())).value.ynxAccount:await receive();
     if(mode==='create')address=first;
     async function selectedProposal(expected,original){
       step=mode+' dual key preparation';
@@ -205,14 +208,51 @@ async function exercise(mode){
       if(original)assert.ok(JSON.stringify(original)===JSON.stringify(proposal));
 
       console.log(mode,'verified selected account and two public keys, no signing/registration',proposal.publicBindingSHA256);
+      if(focusedBackup)return proposal;
       await click('#desktop-pq-tools > summary');
       await click('.nav-item[data-view="overview"]');
       step=mode+' after keys';
       return proposal;
     }
-    if(!upgrading&&mode!=='restore')publicProposal=await selectedProposal(first,publicProposal);
+    if(mode!=='restore'&&(!upgrading||pairRun))publicProposal=await selectedProposal(first,publicProposal);
+    assert.ok(address&&address===first);
+    if(focusedBackup&&mode==='create'){assert.deepEqual(errors,[]);return;}
+    if(pairRun&&['cold','restore','reopened'].includes(mode)){
+      // Select a private test pathname in place of manual Finder selection.
+      // No IPC, file operation, key operation or permission response is mocked.
+      const dest=path.join(homes[0],'original.ynxpq');
+      await app.evaluate(({dialog},file)=>{
+        dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+        dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      },dest);
+      if(!focusedBackup||mode==='restore'){
+        await click('.nav-item[data-view="security"]');
+        await click('#desktop-pq-tools > summary');
+      }
+      if(mode==='restore'){
+        await click('#pair-restore');await fill('#pair-card',recoveryCode);await click('#pair-confirm');
+        await page.waitForFunction(()=>/Original keys restored|已保存并读回原双钥/.test(document.getElementById('pair-status').textContent),null,{timeout:30000});
+      }else{
+        await click(mode==='cold'?'#pair-save':'#pair-check');
+        await click('#pair-confirm');
+        await visible('#pair-card');
+        const code=await page.inputValue('#pair-card');
+        assert.ok(code.startsWith('YNX1.')&&!fs.readFileSync(dest).includes(code.split('.')[2]));
+        if(mode==='cold')recoveryCode=code;else assert.ok(code===recoveryCode);
+        await click('#pair-close');
+        assert.ok((await page.inputValue('#pair-card')).length===0);
+      }
+      console.log('Original PQ backup UI',mode,'PASSED; file chooser path supplied by harness, no chain activation');
+      if(focusedBackup||mode==='restore'){
+        // Exercise a process exit immediately after verified disk readback.
+        // The next launch must prove the original public keys and file.
+        assert.deepEqual(errors,[]);return;
+      }
+      await click('#desktop-pq-tools > summary');
+      await click('.nav-item[data-view="overview"]');
+    }
     assert.ok(address===first);
-    if(mode==='cold'||mode==='bound'){
+    if((mode==='cold'||mode==='bound')&&!(pairRun&&bind===-1)){
       await click('.nav-item[data-view="accounts"]');
       if(mode==='bound')await click('#account-list button:not(:disabled)');
       else {
@@ -362,8 +402,9 @@ async function exercise(mode){
       await exercise('bound');
     }
     await exercise('restore');
+    if(pairRun)await exercise('reopened');
   }finally{await lab?.stop();}
 
 })()
   .catch(e=>{console.error('QA failed at',step,e.name,e.stack?.split('\n').filter(l=>l.includes('qa-ynx-account.cjs:')).map(l=>l.split('qa-ynx-account.cjs:')[1]));process.exitCode=1})
-  .finally(()=>{words.fill('');passwords.fill('')});
+  .finally(()=>{recoveryCode=null;words.fill('');passwords.fill('')});
