@@ -14,9 +14,14 @@ class YnxFaucetTransportModule : Module() {
   private var foreground = false
   private var destroyed = false
 
+  // Expo links this module into lab builds too. INTERNET in direct QA
+  // permits the emulator's loopback GET only, never a faucet task.
+  private fun productionHost(): Boolean =
+    PRODUCTION_ENABLED && appContext.reactContext?.packageName == "com.ynxweb4.wallet"
+
   @Synchronized
   private fun enabledEngine(route: String): BoundedHttpEngine {
-    if (!PRODUCTION_ENABLED) throw TransportException("YNX_HTTP_UNAVAILABLE")
+    if (!productionHost()) throw TransportException("YNX_HTTP_UNAVAILABLE")
     if (destroyed || !foreground) throw TransportException("YNX_HTTP_CANCELLED")
     val endpoints = when (route) {
       "primary" -> ADMIT_URL to RPC_URL
@@ -29,7 +34,7 @@ class YnxFaucetTransportModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("YnxFaucetTransport")
-    Constants("productionEnabled" to PRODUCTION_ENABLED, "routeContractVersion" to 2)
+    Constants { mapOf("productionEnabled" to productionHost(), "routeContractVersion" to 2) }
     Function("reserveTask") { route: String, purpose: String ->
       try {
         val taskId = enabledEngine(route).reserve(purpose)

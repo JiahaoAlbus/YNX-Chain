@@ -1,7 +1,5 @@
 package com.ynxweb4.wallet
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.os.SystemClock
 import android.util.JsonReader
 import android.util.JsonToken
@@ -12,6 +10,8 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.common.LifecycleState
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.io.StringReader
 import java.net.SocketTimeoutException
@@ -19,18 +19,16 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
-/** This variant has no INTERNET permission. Its only ledger input is a
- * development ADB reverse socket owned by the Android shell. Independent lab
- * pins precede the unmodified Gateway HTTP response; they are not credentials. */
+// Shared bounded Gateway reader. Each variant compiles exactly one transport.
 internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     companion object {
         const val NAME = "YNXIsolatedLedger"
-        private const val BRIDGE = "ynx.wallet.observer.v1"
         private val active = Semaphore(2)
         private val bound = AtomicReference<String>()
     }
 
     override fun getName() = NAME
+    override fun getConstants() = mutableMapOf<String, Any>("transport" to LabTransport.variant)
 
     @ReactMethod
     fun observe(owner: String, promise: Promise) {
@@ -46,6 +44,8 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
                 if (SystemClock.elapsedRealtime() >= deadline) throw SocketTimeoutException()
                 check(reactApplicationContext.lifecycleState == LifecycleState.RESUMED)
                 promise.resolve(value)
+            } catch (_: LinkageError) {
+                promise.reject("LAB_RUNTIME", "Test library unavailable")
             } catch (_: SocketTimeoutException) {
                 promise.reject("LAB_TIMEOUT", "Account read timed out")
             } catch (_: IOException) {
@@ -62,15 +62,13 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
         }
     }
 
-    private fun read(owner: String, deadline: Long): WritableMap = LocalSocket().use { socket ->
-        fun setDeadline() {
-            val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0) throw SocketTimeoutException()
-            socket.soTimeout = remaining.toInt()
+    private fun read(owner: String, deadline: Long): WritableMap =
+        LabTransport.use(reactApplicationContext, deadline) { pins, input, output, setDeadline ->
+            exchange(owner, pins, input, output, setDeadline)
         }
-        socket.connect(LocalSocketAddress(BRIDGE, LocalSocketAddress.Namespace.ABSTRACT))
-        check(socket.peerCredentials.uid == 2000) // adbd shell, never another application
-        val stream = socket.inputStream.buffered()
+
+    private fun exchange(owner: String, pins: String, stream: InputStream, output: OutputStream,
+                         setDeadline: () -> Unit): WritableMap {
         fun fill(bytes: ByteArray) {
             var pos = 0
             while (pos < bytes.size) {
@@ -80,7 +78,6 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
                 pos += n
             }
         }
-        val pins = ByteArray(192).also(::fill).toString(Charsets.US_ASCII)
         check(pins.matches(Regex("[0-9a-f]{192}")) && pins.chunked(64).all { it.any { c -> c != '0' } })
         bound.compareAndSet(null, pins)
         check(bound.get() == pins)
@@ -89,7 +86,7 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
         val path = "/accounts/$owner/committed-observation?$query"
         val request = "GET $path HTTP/1.0\r\nHost: 127.0.0.1\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         setDeadline()
-        socket.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+        output.write(request.toByteArray(Charsets.US_ASCII))
 
         // This Gateway uses a fixed-length, uncompressed HTTP response.
         val buffer = ByteArray(4096)
@@ -118,7 +115,7 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
             check(it.peek() == JsonToken.END_DOCUMENT)
             result
         }
-        Arguments.createMap().apply {
+        return Arguments.createMap().apply {
             putString("pins", pins)
             putMap("value", value)
         }
@@ -143,4 +140,12 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
         reader.endObject()
         return out
     }
+}
+
+internal typealias LabExchange<T> = (String, InputStream, OutputStream, () -> Unit) -> T
+
+internal fun timeLeft(deadline: Long): Int {
+    val remaining = deadline - SystemClock.elapsedRealtime()
+    if (remaining <= 0) throw SocketTimeoutException()
+    return remaining.toInt()
 }

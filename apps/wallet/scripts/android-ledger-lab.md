@@ -1,10 +1,57 @@
 # Android observer QA
 
-This is a separate local test app. Its package is `com.ynxweb4.wallet.observer`.
-It has no INTERNET permission, transaction transport, payment action, registered
-custody package or wallet deep links. Use only a disposable Wallet1212 emulator
-and newly generated test accounts. Keep all generated network material private.
-Neither its display nor a shell connection grants access to a real wallet.
+Use only a disposable Wallet1212 Android emulator with fresh test accounts.
+Versions 37 and 38 share the separate package `com.ynxweb4.wallet.observer`.
+Both retain local biometric protection and are read-only for ledger data.
+Keep the validator directory private. Never copy it into an APK or attach it
+to a report. No observation grants access to a real wallet.
+
+## Direct 38
+
+This emulator build connects to the host loopback alias 10.0.2.2 with a
+fixed port and three hashes obtained offline from the four-validator
+generator. There is no reverse socket, DNS lookup, redirect, endpoint
+discovery or public fallback. The lab uses local HTTP for public test
+addresses only. The three hashes identify the configured snapshot family.
+They do not authenticate a process on the host or prove independent finality.
+Use only on an isolated test machine. The manifest requests INTERNET for
+local TCP, limits platform cleartext to this host and omits platform TLS
+roots. The faucet module refuses lab applications.
+
+1. Use the matching desktop scripts/account-lab prepared launcher and
+   Chain 85a9e9eaf975358358ff5feb962daee13b4b7b2b binaries. Prepare a
+   fresh private LAB directory with the disposable account's public 0x
+   address. Obtain CONFIG_SHA from the original generator handoff.
+2. Set RUNTIME to the directory containing the reviewed arm64 V2 library
+   and header. The build checks both original hashes, required exports,
+   architecture and 16 KiB segments. Use the same development certificate
+   as the installed 37 package. From apps/wallet run
+
+   ~~~sh
+   (cd android && ./gradlew :app:assembleDirect --offline --max-workers=1 \
+     --no-daemon --no-parallel -PreactNativeArchitectures=arm64-v8a \
+     "-PynxLabConfig=$LAB/config.json" "-PynxLabConfigSha256=$CONFIG_SHA" \
+     "-PynxLabRuntime=$RUNTIME")
+   APK=android/app/build/outputs/apk/direct/app-direct.apk
+   node scripts/check-direct-ledger-apk.mjs "$APK" "$LAB/config.json" \
+     "$CONFIG_SHA" "$ANDROID_HOME/build-tools/36.0.0" "$PREVIOUS_APK"
+   adb -s "$SERIAL" install -r "$APK"
+   node "$(realpath "$DESKTOP/scripts/account-lab/run-prepared.mjs")" "$LAB" "$CONFIG_SHA" "$BIN"
+   ~~~
+
+3. After READY, use Assets → Read balance and nonce. Compare balance,
+   nonce and height with the same original Gateway. Switch to an unrecorded
+   test account. Verify unknown balance and nonce. Test offline, reconnect
+   and stop using the lab console. A changed deployment requires a rebuild.
+4. A successful read requires the original packaged V2 bytes and dynamic
+   loading of the read/verify exports. Neither export is invoked for an
+   account observation. No registration, approval, signature, original
+   operation recovery or finality is inferred. The production custody
+   module and transaction methods are not registered in either lab build.
+
+## ADB observer 37
+
+This variant has no INTERNET permission and uses an ADB reverse socket.
 
 1. Build with the existing Android toolchain in `apps/wallet/android`.
 

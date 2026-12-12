@@ -683,7 +683,7 @@ function FaucetDetail({label,value}:{label:Parameters<typeof walletCopy>[1];valu
 }
 
 const observations=new LabObservations();
-type ObservationState="idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
+type ObservationState="runtime"|"idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
 function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<ObservationState>("idle");
@@ -699,7 +699,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
       if(lease.isCurrent())setState(result);
     }catch(error){
       const code=(error as {code?:string})?.code;
-      if(lease.isCurrent())setState(code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
+      if(lease.isCurrent())setState(code==="LAB_RUNTIME"?"runtime":code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
     }finally{
       if(lease.ownsScope())busy.current=false;
       lease.finish();
@@ -714,6 +714,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
         <Text selectable style={styles.balanceMeta}>Nonce {snapshot.nonce}</Text>
       </>}
       <Text style={styles.balanceMeta}>{labCopy(locale,"height")} {snapshot.height}</Text>
+      {NativeModules.YNXIsolatedLedger?.transport==="direct"?<Text style={styles.balanceMeta}>{labCopy(locale,"direct")}</Text>:null}
       <Text style={styles.balanceMeta}>{labCopy(locale,"note")}</Text></>:
         <Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,typeof state==="object"||state==="idle"?"hint":state)}</Text>}
     </View>

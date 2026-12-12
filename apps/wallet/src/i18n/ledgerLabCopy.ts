@@ -3,7 +3,9 @@ import type {WalletLocale} from "./i18n";
 const copy={
   banner:["Local ledger QA · Test accounts only. No signing or payments.","本机观测测试版 · 仅限测试账户，不签名、不付款。","本機觀測測試版 · 僅限測試帳戶，不簽名、不付款。"],
   title:["Isolated YNX · ynx_6423-1","隔离测试链 · ynx_6423-1","隔離測試鏈 · ynx_6423-1"],
-  hint:["Read this public address via the local testing bridge. No funds can be spent.","仅经本机测试桥读取此公开地址。观测值不可用于转账。","僅經本機測試橋讀取此公開地址。觀測值不可用於轉帳。"],
+  hint:["Read this public address on the local test network. No funds can be spent.","在本机测试链读取此公开地址。观测值不可用于转账。","在本機測試鏈讀取此公開地址。觀測值不可用於轉帳。"],
+  direct:["Local gateway · V2 library loaded · Read only","本机网关 · 已加载 V2 库 · 只读","本機閘道 · 已載入 V2 程式庫 · 唯讀"],
+  runtime:["V2 test library unavailable. Check the installed build.","V2 测试库不可用，请核对安装版本。","V2 測試程式庫無法使用，請核對安裝版本。"],
   note:["Test observation only · No independent finality","仅供测试观测 · 未独立验证最终性","僅供測試觀測 · 未獨立驗證最終性"],
   height:["Height","高度","高度"],
   absent:["Account not recorded at this height. Balance and nonce unknown.","此高度尚未收录该账户，余额和 nonce 未知。","此高度尚未收錄該帳戶，餘額和 nonce 未知。"],

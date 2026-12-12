@@ -133,6 +133,11 @@ android {
     sourceSets {
         debug.java.srcDir 'src/withCustody/java'
         release.java.srcDir 'src/withCustody/java'
+        observer.java.srcDir 'src/observerCommon/java'
+        direct.java.srcDir 'src/observerCommon/java'
+        direct.res.srcDir 'src/observer/res'
+        direct.jniLibs.srcDir layout.buildDirectory.dir('generated/directLedger/libs')
+        direct.assets.srcDir layout.buildDirectory.dir('generated/directLedger/assets')
     }
     buildTypes {
         // Local four-validator account observations only. Keep the existing
@@ -140,6 +145,14 @@ android {
         observer {
             applicationIdSuffix ".observer"
             versionNameSuffix "-observer"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
+        // In-place update for the separate laboratory application only.
+        direct {
+            applicationIdSuffix ".observer"
+            versionNameSuffix "-direct"
             signingConfig signingConfigs.debug
             matchingFallbacks = ["release"]
             debuggable false
@@ -167,6 +180,12 @@ android {
         }
     }
     applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == "direct") {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 38
+                output.versionNameOverride = "1.0.32-testnet-preview-direct"
+            }
+        }
         if (variant.buildType.name == "observer") {
             variant.outputs.each { output ->
                 output.versionCodeOverride = 37
@@ -184,6 +203,22 @@ android {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
 }
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("direct")) { variant ->
+    variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
+}
+
+// No fallback to a previous lab, device settings, remote discovery or the
+// production archive. Check the external originals every time we assemble.
+def prepareDirectLedger = tasks.register("prepareDirectLedger", Exec) {
+    workingDir projectRoot
+    commandLine "node", "scripts/prepare-direct-ledger.mjs",
+        findProperty("ynxLabConfig") ?: "", findProperty("ynxLabConfigSha256") ?: "",
+        findProperty("ynxLabRuntime") ?: "", android.ndkDirectory.absolutePath,
+        layout.buildDirectory.dir("generated/directLedger").get().asFile.absolutePath,
+        findProperty("reactNativeArchitectures") ?: ""
+}
+tasks.matching { it.name == "preDirectBuild" }.configureEach { dependsOn prepareDirectLedger }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`
 // Accepts values in comma delimited lists, example:
