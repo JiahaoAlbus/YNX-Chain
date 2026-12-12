@@ -1,0 +1,26 @@
+--- a/clients/socks5/src/commands/qa_directory.rs
++++ b/clients/socks5/src/commands/qa_directory.rs
+@@ -46,10 +46,13 @@
+ /// absent hostname/WSS as no TLS capability. Preserve every original row; absence
+ /// is not a matched endpoint and never grants eligibility or a WS downgrade.
+ fn tls_entry_eligible(entry:Option<&BasicEntryInformation>, described:&BasicEntryInformation) -> Result<bool,String> {
++    // Malformed advertised hostname is a candidate capability failure. Preserve
++    // the whole typed snapshot and keep all known cross-table conflicts fatal.
++    let mut hostname_eligible=true;
+     for info in [entry,Some(described)].into_iter().flatten() {
+         if info.wss_port==Some(0) {return Err("qa-directory-entry-wss-zero".into())}
+         if info.hostname.as_deref().is_some_and(|h|!canonical_wss_hostname(h)) {
+-            return Err("qa-directory-entry-wss-hostname".into())
++            hostname_eligible=false;
+         }
+     }
+     let Some(entry)=entry else {return Ok(false)};
+@@ -61,7 +64,7 @@
+     if let (Some(a),Some(b))=(entry.wss_port,described.wss_port) {
+         if a!=b {return Err("qa-directory-entry-wss-port-mismatch".into())}
+     }
+-    Ok(matches!((&entry.hostname,&described.hostname,entry.wss_port,described.wss_port),
++    Ok(hostname_eligible && matches!((&entry.hostname,&described.hostname,entry.wss_port,described.wss_port),
+         (Some(a),Some(b),Some(port),Some(other)) if a==b && port==other && port!=0))
+ }
+ /// Directory completeness is not a promise that every public service is a

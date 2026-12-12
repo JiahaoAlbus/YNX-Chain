@@ -1,0 +1,28 @@
+{
+  "sourceDirectory": "apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter",
+  "nativeTarget": "YNXBrowserCore",
+  "files": {
+    "ControlProtocol.swift": "28e34d374f1ef2be53146fb1f7fabc78ce6a014695454a63d3b94db60f0dfa60",
+    "ProtectionLease.swift": "bb1e7862d9a1a4ac0c3fa5e8cd96d76f500653f66b3557d68317219886398551",
+    "RoutedIsolationClient.swift": "661bef7468f204cf3104885634b302a6bee0ad8711759bc975fd6893b5e8ae42",
+    "OwnedBackendAuditReader.swift": "1fcc9ece772f0fee5bc58c22a70cea87d2a9c6d31c380d858cff142ffa2fb256",
+    "RootPreparationClient.swift": "bb91d99471366b8f45df7df9fd6a21ed40f085fc6bb4eaa7c12d4c1484efbb2c",
+    "OwnedBackendStartGate.swift": "2d683676782377dd0cf6fb7210ea714d6df3c4d31bc58457c98f67cf017bbb20",
+    "RootClosureObserver.swift": "38b0daf953e66b44645d5c036188a0463bc774c44cfef3eed1cc6b74905c96d7",
+    "SyntheticCanaryProtocol.swift": "1d099396b43d3a7b1ef37519aa32166264691ca250e96d155b8c8759b7d7bf93",
+    "SyntheticTrialAuthority.swift": "2bce6cf236325e0775a61acca1b10b473fc1528962a416362b5c97969e5d0128",
+    "SyntheticProofProtocol.swift": "1bee2d4de5664d38d76136ef6a8679e028c762f5f1da8430d90e85987863b3e6",
+    "SyntheticProofAuthority.swift": "abd3bd5a614bd30e7e441e13454e4a518be7e0e496505a9606201ab888180a83",
+    "RoutedNormalProofProtocol.swift": "efc5dd0cdab0e69c6848ffdb571825387360c9bf91bb0a37ea32f36646118f22",
+    "RoutedNormalProofAuthority.swift": "efa4bbc35d785df43bcc3ccf316fc9b83b462673456ce75fc75375d5b9b59954",
+    "NormalCaptureProtocol.swift": "4802a9595c46e451e0608d29b4724a8a70914e30c4106890b3e3bdc5d64943e3",
+    "SyntheticProviderFaultProtocol.swift": "86b09164b48be70cf460c9b80c35242f96536a3eb0a4ab51b689847a1994ecfb",
+    "SyntheticProviderFaultAuthority.swift": "efe31d21a7ecf31ed75501e05cb41ce3cd486fd83d088c58ea691bc06931eff9"
+  },
+  "authority": "health lease only; production platform admission independent and false",
+  "helperSources": {
+    "BackendStartGate.m": "a78bb43df3c92101b68dfe6aab7f88c2fc4b4372a716b9b90d2312855fbe359e",
+    "IdentityBridge.c": "623ea0cc4d5bd80cdbb5190ca5b378d4c2b89f61c4884fa671592b1fb2040008",
+    "IdentityBridge.h": "ff56826d743286cd39ec9586a72acf229a84b43d21338eed2e01b83efccb2615"
+  }
+}

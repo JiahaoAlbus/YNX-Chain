@@ -1,0 +1,18 @@
+[
+  [
+    "objc-submodule-tree",
+    "https://api.github.com/repos/madsmtm/objc2-generated/git/trees/4c2d6fb86d17ed4b4b7e68e80994788b60521987"
+  ],
+  [
+    "objc-gitmodules",
+    "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/.gitmodules"
+  ],
+  [
+    "objc-framework-tree",
+    "https://api.github.com/repos/madsmtm/objc2/git/trees/56dd5df9f9e36e50fb31c0576daede7eae39f148"
+  ],
+  [
+    "void-latest-tree",
+    "https://api.github.com/repos/reem/rust-void/git/trees/master?recursive=1"
+  ]
+]

@@ -1,0 +1,117 @@
+"""Copy a successful frozen internal QA result without launching it."""
+import hashlib
+import json
+import os
+import plistlib
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+downloads = Path('@ORIGINAL_OWNER_HOME@/Downloads')
+result = json.loads((root / 'exact-build/RESULT.json').read_bytes())
+freeze = json.loads((root / 'FREEZE-RESULT.json').read_bytes())
+
+def digest(path):
+    with path.open('rb') as stream:
+        value = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(chunk)
+        return value.hexdigest()
+
+def inventory(app):
+    files = {}
+    for path in app.rglob('*'):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError('Unexpected QA bundle entry')
+        files[str(path.relative_to(app))] = [stat.S_IMODE(mode), digest(path)]
+    return files
+
+def fresh_file(source, target):
+    descriptor, name = tempfile.mkstemp(dir=target.parent)
+    os.close(descriptor)
+    temporary = Path(name)
+    try:
+        # System ditto preserves macOS resource forks/xattrs. No quarantine or
+        # origin metadata is removed; an existing destination is never replaced.
+        subprocess.run(['/usr/bin/ditto', '--rsrc', '--extattr', str(source), str(temporary)], check=True)
+        if digest(temporary) != digest(source):
+            raise ValueError('Transferred file differs from source')
+        os.link(temporary, target)
+    finally:
+        temporary.unlink()
+
+if result.get('failure') or result['exit'] != 0 or result['ownedRemaining'] or result['cleanupErrors']:
+    raise ValueError('Successful producer termination and cleanup required')
+manifest = root / 'SOURCE-INPUTS.json'
+if result['sourceManifestSHA256'] != freeze['sourceManifestSHA256'] or digest(manifest) != freeze['sourceManifestSHA256']:
+    raise ValueError('Producer source differs from freeze')
+compiled = json.loads((root / 'COMPILED-RAW-PAIR.json').read_bytes())
+if compiled['sourceManifestSHA256'] != digest(manifest):
+    raise ValueError('Compiled raw pair source manifest changed')
+for raw_name, expected_raw in compiled['rawInputs'].items():
+    if digest(root / 'normal-build/inputs' / raw_name) != expected_raw['sha256']:
+        raise ValueError('Same-attempt raw input changed')
+build = json.loads(manifest.read_bytes())['build']
+archive = Path(build['archive'])
+app = Path(build['app'])
+if str(archive) != result['archive']['path'] or digest(archive) != result['archive']['sha256']:
+    raise ValueError('Expected the exact recorded QA archive')
+expected = inventory(app)
+name = 'YNX-Browser-0.4.3-build65-macOS-QA'
+qa = downloads / (name + '.zip')
+fresh_file(archive, qa)
+with tempfile.TemporaryDirectory(dir=root, prefix='unpack-delivery-') as folder:
+    subprocess.run(['/usr/bin/ditto', '-x', '-k', str(qa), folder], check=True)
+    extracted = Path(folder) / app.name
+    if set(x.name for x in Path(folder).iterdir()) != {app.name} or inventory(extracted) != expected:
+        raise ValueError('QA archive contents differ from producer')
+install_parent = Path('@ORIGINAL_OWNER_HOME@/Applications/YNX QA') / ('Build65-' + digest(qa)[:12])
+install_parent.mkdir(mode=0o700)
+installed = install_parent / app.name
+subprocess.run(['/usr/bin/ditto', str(app), str(installed)], check=True)
+if inventory(installed) != expected:
+    raise ValueError('Installed files differ from producer')
+bundle_paths = [installed, *sorted(installed.rglob('*.app'))]
+identifiers = set()
+for bundle in bundle_paths:
+    info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
+    if (info['CFBundleVersion'], info['CFBundleShortVersionString']) != ('65', '0.4.3'):
+        raise ValueError('Version mismatch within installed candidate')
+    identifiers.add(info['CFBundleIdentifier'])
+if identifiers != {'com.ynxweb4.browser.macos', 'com.ynxweb4.browser.route.tor',
+                   'com.ynxweb4.browser.route.nym', 'com.ynxweb4.browser.route.nym.probe'} or len(bundle_paths) != 4:
+    raise ValueError('Unexpected QA roles')
+subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '--deep', str(installed)], check=True)
+raw_inputs = {name: {'path': str(root / 'normal-build/inputs' / name),
+                     'sha256': digest(root / 'normal-build/inputs' / name)}
+              for name in ['YNXBrowserNative', 'YNXBackendStartGate']}
+assembly = Path(build['assemblyReceipt'])
+role_inputs = []
+for bundle in bundle_paths:
+    info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
+    executable = bundle / 'Contents/MacOS' / info['CFBundleExecutable']
+    role_inputs.append({'path': str(bundle), 'identifier': info['CFBundleIdentifier'],
+                       'version': info['CFBundleVersion'], 'executableSHA256': digest(executable)})
+receipt = {'build': 65, 'version': '0.4.3', 'kind': 'INTERNAL_AD_HOC_QA',
+           'archive': str(qa), 'sha256': digest(qa), 'sourceManifestSHA256': digest(manifest),
+           'installedFiles': str(installed), 'regularFilesVerified': len(expected),
+           'producerResult': {'path': str(root / 'exact-build/RESULT.json'), 'sha256': digest(root / 'exact-build/RESULT.json')},
+           'assemblyReceipt': {'path': str(assembly), 'sha256': digest(assembly)},
+           'preSignInputs': raw_inputs, 'installedRoles': role_inputs,
+           'normalNymPin': '9cf032; not bfcf', 'noPlatformOrSigningBypass': True,
+           'predecessorAssessment': 'Build64_NOT_ASSESSED; Build63_NOT_ASSESSED; Build62_REJECTED; Build61_NOT_ASSESSED; Build60_NOT_ASSESSED; Build59_NOT_ASSESSED; Build58_NOT_ASSESSED; Build57_NOT_ASSESSED; Build56_REJECTED; Build55_NOT_ASSESSED; Build54_NOT_ASSESSED; Build53_REJECTED', 'coldLaunch': 'NOT_TESTED',
+           'platformAssessment': 'NOT_TESTED', 'wholeWindowLeakAcceptance': 'NOT_TESTED',
+           'torPrivacyWindow': 'BLOCKED', 'nymPrivacyWindow': 'BLOCKED',
+           'duckDuckGoResultsInInstalledWindow': 'NOT_TESTED', 'releaseAccepted': False}
+record = root / 'QA-DELIVERY.json'
+with record.open('x') as out:
+    json.dump(receipt, out, indent=2, ensure_ascii=False)
+    out.write('\n')
+fresh_file(record, downloads / (name + '.json'))
+print(json.dumps(receipt, ensure_ascii=False))

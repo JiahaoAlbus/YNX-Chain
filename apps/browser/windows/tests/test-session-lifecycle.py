@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Run the actual Windows MainWindow C# handlers with explicit UI/engine doubles.
+
+No Windows binary is installed or launched. Only the isolated profile uses real
+BCL file I/O. Async event signatures become Tasks so the test can await them.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+HERE = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--dotnet', default='dotnet')
+parser.add_argument('--source', type=Path, default=HERE.parent / 'YNXBrowser.Windows/MainWindow.xaml.cs')
+args = parser.parse_args()
+out = args.output.resolve()
+out.mkdir(mode=0o700, parents=True, exist_ok=False)
+project = out / 'project'
+project.mkdir()
+raw = args.source.read_bytes()
+source = raw.decode()
+assert source.count('async void ClearData(') == 1
+adapted = source.replace('async void ClearData(', 'async Task ClearData(', 1)
+address_is_async = 'async void AddressKey(' in source
+if address_is_async:
+    adapted = adapted.replace('async void AddressKey(', 'async Task AddressKey(', 1)
+(out / 'MainWindow.original.cs').write_bytes(raw)
+(out / 'driver.py').write_bytes(Path(__file__).read_bytes())
+(project / 'MainWindow.cs').write_text(adapted)
+for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:
+    shutil.copy2(HERE / name, project / name)
+address_call = 'return TestHost.Track(AddressKey(this,args));' if address_is_async else 'AddressKey(this,args);return Task.CompletedTask;'
+(project / 'TestAccessors.cs').write_text('''using System;
+using System.Threading.Tasks;
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Input;
+using Microsoft.Web.WebView2.Core;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public MainWindow(string isolatedStateFile){state=isolatedStateFile;InitializeComponent();}
+ public Task TestRestore()=>TestHost.Track(Restore());
+ public Task TestOpen(string url,bool privacy=false)=>TestHost.Track(Open(url,privacy));
+ public Task TestClear()=>TestHost.Track(ClearData(this,new RoutedEventArgs()));
+ public void TestClose(bool cancel=false)=>OnClosing(this,new CancelEventArgs(cancel));
+ public void TestSave()=>Save();
+ public int TestCount=>all.Count;
+ public int TestPrivateCount=>all.FindAll(x=>x.State.Private).Count;
+ public string TestStatus=>Security.Text;
+ public CoreWebView2 TestCore(int index)=>all[index].View.CoreWebView2;
+ public Task TestAddress(int index,string url){
+  Show(all[index].State.Id);Address.Text=url;
+  var args=new KeyEventArgs{Key=Key.Enter};
+  ADDRESS_CALL
+ }
+}
+'''.replace('ADDRESS_CALL', address_call))
+(project / 'Lifecycle.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit></PropertyGroup>
+</Project>
+''')
+(project / 'NuGet.Config').write_text('<configuration><packageSources><clear /></packageSources></configuration>')
+env = dict(os.environ)
+env.update(DOTNET_CLI_HOME=str(out / 'dotnet-home'), DOTNET_CLI_TELEMETRY_OPTOUT='1',
+           DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1', DOTNET_MULTILEVEL_LOOKUP='0',
+           DOTNET_GENERATE_ASPNET_CERTIFICATE='false', DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='false',
+           DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true',
+           NUGET_PACKAGES=str(out / 'packages'))
+processes = []
+
+
+def run(name, argv):
+    process = subprocess.Popen(argv, env=env, cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    started = time.monotonic()
+    try:
+        stdout, stderr = process.communicate(timeout=90)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        stdout, stderr = process.communicate()
+    (out / (name + '.stdout')).write_bytes(stdout)
+    (out / (name + '.stderr')).write_bytes(stderr)
+    processes.append({'name': name, 'pid': process.pid, 'exit': process.returncode,
+                      'reaped': process.poll() is not None, 'seconds': time.monotonic() - started})
+    return process.returncode, stdout
+
+
+code, _ = run('build', [args.dotnet, 'build', str(project / 'Lifecycle.csproj'), '--configuration', 'Release',
+                       '--nologo', '--disable-build-servers', '-m:1', '-p:UseSharedCompilation=false'])
+observed = None
+if code == 0:
+    code, stdout = run('checks', [args.dotnet, str(project / 'bin/Release/net8.0/Lifecycle.dll'), str(out / 'profiles')])
+    for line in stdout.decode().splitlines():
+        if line.startswith('{'):
+            observed = json.loads(line)
+result = {'status': 'PASS' if code == 0 and observed and observed['status'] == 'PASS' else 'FAIL',
+          'sourceSHA256': hashlib.sha256(raw).hexdigest(), 'source': str(args.source),
+          'sourceUnchanged': args.source.read_bytes() == raw, 'observations': observed, 'processes': processes,
+          'engine': 'EXPLICIT_WEBVIEW2_AND_WPF_DOUBLES', 'fileIO': 'REAL_ISOLATED_BCL_FILES',
+          'windowsRuntime': 'NOT_TESTED', 'eventSignatureAdaptations': ['ClearData async void to Task'] +
+          (['AddressKey async void to Task'] if address_is_async else []), 'userProfileAccessed': False,
+          'sdkEnvironment': {key: env[key] for key in ['DOTNET_CLI_HOME', 'DOTNET_GENERATE_ASPNET_CERTIFICATE',
+                             'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
+                             'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
+          'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs']}}
+(out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
+print(json.dumps(result, indent=2))
+raise SystemExit(0 if result['status'] == 'PASS' else 1)

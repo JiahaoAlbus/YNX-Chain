@@ -1,0 +1,17 @@
+# Windows recovery lifecycle regression
+
+Run from the repository root with a .NET 8 SDK and Python 3:
+
+```sh
+python3 -B apps/browser/windows/tests/test-session-lifecycle.py --output <new-output-directory>
+```
+
+Use `--dotnet <SDK-host-path>` when the SDK is not on PATH. `--source <retained-MainWindow.cs>` runs the same checks against a retained preimage. Output must be new; existing evidence is not replaced.
+
+The runner compiles the production MainWindow source into a BCL-only console fixture. WPF controls, WebView2 initialization/navigation and profile clearing, message-box choices, and Wallet calls are explicit doubles. The actual recovery parsing, serialization, file writes/deletion, asynchronous control flow and closing handlers execute against an owned temporary profile. A serial synchronization context supplies dispatcher-like ordering. Only the two async event return types are adapted to Task so their completion can be awaited. No native Windows engine, actual cookies, GUI, signing or installation is claimed.
+
+Coverage includes clear→close→cold reopen, explicit ordinary activity after clear, private activity retaining its privacy boundary, repeated/cancelled/failed clearing, delayed old navigation IDs, partial/failed/cancelled startup restoration, original A/B/C order while an item is still pending, close while restoration or profile clearing awaits, and unknown recovery data. Missing/null/string/duplicate `Private` fields retain the entire file and do not navigate to its URL. Existing valid records explicitly containing `Private: false` continue to restore.
+
+The test keeps compilation and NuGet state inside its output directory, disables package sources, SDK telemetry, first-use development-certificate generation and global-tools PATH updates, and disables shared build servers. It does not trust, inspect or remove certificates. `RESULT.json` identifies those environment values and the explicit engine boundary. The actual Windows WPF build and manual cold-start/WebView2 acceptance remain separate checks in the original platform workflow.
+
+The production Clear Data dialog retains its existing scope: site data and normal recovery. This change does not add deletion of bookmark/download files or otherwise silently expand clearing to unrelated records. Cleared tabs can stay visible; passive callbacks and private activity cannot restore their old ordinary recovery entries. A subsequent explicit ordinary navigation or new ordinary tab may save only its newly eligible state. Unreadable or unknown original recovery is preserved until an explicit successful clear.

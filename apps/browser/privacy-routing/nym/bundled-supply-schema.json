@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "YNX bundled Nym protected numeric supply V2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "artifactClass",
+    "runtimeContract",
+    "sourceCommit",
+    "clientVersion",
+    "sourceArchiveSHA256",
+    "cargoLockSHA256",
+    "sourceTreeSHA256",
+    "overlayPinSHA256",
+    "overlayPatchSHA256",
+    "buildReceiptSHA256",
+    "licenseSHA256",
+    "license",
+    "runtimeFile",
+    "runtimeSHA256",
+    "runtimeBytes",
+    "sourceFileCount"
+  ],
+  "properties": {
+    "schema": {
+      "const": "YNX_BUNDLED_NYM_SUPPLY_V2"
+    },
+    "artifactClass": {
+      "const": "YNX_NYM_OVERLAY_NOT_OFFICIAL_ORIGINAL"
+    },
+    "runtimeContract": {
+      "const": "ynx-protected-numeric-v2"
+    },
+    "sourceCommit": {
+      "const": "f92749c5f45bf1fdaacb824f9796bca2d641c6f9"
+    },
+    "clientVersion": {
+      "const": "1.1.88"
+    },
+    "sourceArchiveSHA256": {
+      "const": "a8f1d3f61247487feedbb8a4408e123ab2198091ac36829be598a2ab8e342485"
+    },
+    "cargoLockSHA256": {
+      "const": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558"
+    },
+    "sourceTreeSHA256": {
+      "const": "6fa745da878e62eff74d079febaf5af1e9ca172546272c5c3ea37e294a183af6"
+    },
+    "overlayPinSHA256": {
+      "const": "aed4ae1435f0fec8387018aed9291dd03117f20c38bb116657896901aae97f6f"
+    },
+    "overlayPatchSHA256": {
+      "const": "382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3"
+    },
+    "buildReceiptSHA256": {
+      "const": "bf5afd267f8b967ee748d0f6fefebe1f2141f361629cc04c0ae1f795fe8d6d8f"
+    },
+    "licenseSHA256": {
+      "const": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "license": {
+      "const": "Apache-2.0"
+    },
+    "runtimeFile": {
+      "const": "nym-socks5-client"
+    },
+    "runtimeSHA256": {
+      "const": "9cf0324880bdb8d8b8909581c81b91f750174b6ff0569e4f5270426c0dacb5a6"
+    },
+    "runtimeBytes": {
+      "const": 22280288
+    },
+    "sourceFileCount": {
+      "const": 6611
+    }
+  }
+}

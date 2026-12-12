@@ -1,0 +1,78 @@
+from pathlib import Path
+import hashlib,json,shutil,difflib,stat,zipfile,datetime
+ROOT=Path(__file__).resolve().parent
+BUILD=ROOT.parent.parent/'browser-integrated-build47-20261206.vLRcOQNj'
+WORKTREE=Path('@ORIGINAL_BROWSER_WORKTREE@')
+sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+enc=lambda v:(json.dumps(v,ensure_ascii=False,indent=2)+'\n').encode()
+def new(path,data):
+ if path.exists():assert path.read_bytes()==data,str(path)
+ else:path.write_bytes(data)
+def main():
+ manifest=json.loads((BUILD/'SOURCE-INPUTS.json').read_text())
+ assert sha(BUILD/'SOURCE-INPUTS.json')=='44cada82138359480b471eaeb76f8b5b5829e01edbcebbab9699d566ed38c792'
+ names=['apps/browser/privacy-routing/tor/license_supply.py','apps/browser/privacy-routing/tor/build_contract.py','apps/browser/privacy-routing/tor/remaining_notice_intake.py','apps/browser/privacy-routing/tor/tests/test_remaining_notice_intake.py']
+ leaves=[];patch=[]
+ for n in names:
+  src=WORKTREE/n;dst=ROOT/'source'/n
+  assert sha(src)==sha(dst)
+  old=BUILD/'source'/n;before=old.read_text()if old.is_file()else''
+  if before:assert sha(old)==manifest['fileSHA256'][n]
+  leaves.append({'path':n,'baselineBuild':47,'before':sha(old)if before else None,'after':sha(src),'frozenRelative':'source/'+n})
+  patch.extend(difflib.unified_diff(before.splitlines(keepends=True),src.read_text().splitlines(keepends=True),fromfile='a/'+n if before else'/dev/null',tofile='b/'+n))
+ dependency='apps/browser/privacy-routing/tor/workspace_notice_intake.py'
+ dependency_pin='7955be197beb2f89ffbb4ce233ec6aec39a9a5d641a3248bf84016b6df4b3a95'
+ assert sha(WORKTREE/dependency)==sha(ROOT/'source'/dependency)==dependency_pin
+ new(ROOT/'LEAVES.json',enc(leaves));new(ROOT/'SOURCE.patch',''.join(patch).encode())
+ new(ROOT/'DEPENDENCY-INPUTS.json',enc({'files':{dependency:dependency_pin},'origin':'Prior same-owner tor-fixed-license-increment-20261205.q2zde9vu/SOURCE-INPUTS.json exact pin; unchanged. This replay dependency was not a Build47 compile input.'}))
+ new(ROOT/'FREEZE-FIRSTCAUSE.json',enc({'stage':'source closure documentation','actualError':'KeyError: apps/browser/privacy-routing/tor/workspace_notice_intake.py','reason':'Unchanged generator helper absent from Build47 compile manifest; now attributed to its original owner receipt instead. No frozen input or product requirement changed.'}))
+ prior=ROOT.parent/'tor-complete-notice-candidate-20261206.7u2jhzzm/Tor'
+ replay=ROOT/'replay-inputs';replay.mkdir(mode=0o700)
+ cache=ROOT.parent/'supply/tor/build/cargo-home/registry/cache/index.crates.io-1949cf8c6b5b557f'
+ recipe=json.loads((ROOT/'candidate/NOTICE-INTAKE.json').read_text())
+ for n in ['objc2-core-foundation-0.3.2.crate','objc2-io-kit-0.3.2.crate','void-1.0.2.crate']:
+  src=cache/n;dst=replay/n;shutil.copy2(src,dst);assert sha(src)==sha(dst)
+ for src,n in [(ROOT.parent/'supply/tor/intake/arti-2.7.0.crate','arti-2.7.0.crate'),(prior/'LICENSES/NOTICE-COVERAGE-v1.txt','prior-coverage.json')]:
+  shutil.copy2(src,replay/n);assert sha(src)==sha(replay/n)
+ recipe['appendRecipe'].append({'sourceRelative':'LICENSES/NOTICE-COVERAGE-v1.txt','destinationRelative':'LICENSES/NOTICE-COVERAGE-v1.txt','sha256':recipe['candidateCoverageSHA256'],'bytes':(ROOT/'candidate/LICENSES/NOTICE-COVERAGE-v1.txt').stat().st_size,'mode':'0o644'})
+ new(ROOT/'APPEND-RECIPE.json',enc(recipe))
+ readme='''# Fixed Tor final-three original notice intake
+
+This independent candidate extends Build47's 753-file Tor supply with six original documents and a replacement notice ledger. Complete normal --tor-supply input: Tor/ (759 files). Original Arti 2.7.0, Lyrebird 0.9.0, V1 manifest, public bridge configuration, signature bytes and 0755 vendor modes are unchanged. Build47 and the original A signing request are preserved.
+
+## Exact sources
+
+objc2-core-foundation 0.3.2 and objc2-io-kit 0.3.2 match the fixed Cargo.lock checksums. Their .cargo_vcs_info binds them to objc2@7b1abfd750a2cacaea71d6a56ecfb83cb7de560b. Published Rust/README/original manifest blobs match that commit and its objc2-generated@4c2d6fb86d17ed4b4b7e68e80994788b60521987 submodule, including the CoreFoundation forwarding symlink target. The exact publisher LICENSE.md permits choosing Zlib/Apache-2.0/MIT and explicitly references the Apache steward's 2.0 terms. The complete original statement, its multi-license alternatives, and its Apple SDK derivation caveat remain verbatim. The referenced official Apache-2.0 text supplies the expressly allowed notice alternative; no missing copyright line is invented.
+
+void 1.0.2's lock-checked crate matches all five original files in release tag ab2f4dbb7c95c144ccba2fa8afd11e155aa91133. Pinned upstream a6e061227f47ba8798b7e828ed0ac4e25382eb15 still declares version 1.0.2 and contains the identical sole Rust source blob 3b6287c1b240756a2c6150e114c5bb4b1b2f0206. Its original MIT/Apache license blobs match license-introduction commit ea5a2526d7a81ff45960525b62a3dbfd34c1703c. Copyright (c) 2015 The rust-void Developers is retained exactly. Published metadata says MIT; the later same-version repository says MIT/Apache-2.0. We use their common MIT text and retain both statements; the published license expression is not rewritten.
+
+This is source/notice byte provenance, not a signed Git attestation or legal conclusion. 431/431 selected dependencies and the Arti root have notice bytes. legalClearance remains UNKNOWN; productionIsolationAdmission and releaseApproved remain false. The Apple SDK caveat and earlier workspace LGPL exception documents remain unresolved/verbatim. No signing, installation, platform assessment, backend or GUI execution occurred.
+
+## Consumer and evidence
+
+LEAVES.json/SOURCE.patch describe four successor Tor-only leaves against Build47; source/ contains their exact post-images. The unchanged workspace_notice_intake.py helper is separately attributed in DEPENDENCY-INPUTS.json and was not a Build47 compile input. The old three ledgers remain accepted with their old UNKNOWN counts; they do not inherit the new materials. V1 Swift loader/manifest needs no change because vendor/config bytes are unchanged. Future real signed vendors must still use the original signed intake and matching newly compiled pins.
+
+Original license_supply.py Tor --require-complete completed PID79132 originalWait0/reaped. Eight new targeted tests completed PID80152 originalWait0/reaped. Actual package-macos-native.py __main__ read the full new supply, then a stop-only observer stopped before App effects; its actual stage_supply/read_supply subsequently re-read all759 resources. PID80662 originalWait0/reaped. No verifier result was replaced, no App created or whole application packaged.
+
+candidate/ is the notice-only append material; APPEND-RECIPE.json binds its exact new ledger and all six documents to prior coverage 2431ff...a8e0. Tor/ is the fully materialized local input. PROVENANCE-PINS.json and fetch *-RESULT.json bind all saved upstream originals. replay-inputs/ contains checksum-verified public crates and the prior ledger for offline generator reproduction; obtaining prior/new full supply for the test/packager intake still uses the original approved Tor input, not a fabricated signature.
+
+To regenerate the notice increment offline from this directory:
+
+    python3 source/apps/browser/privacy-routing/tor/remaining_notice_intake.py replay-inputs/prior-coverage.json . replay-inputs replay-inputs/arti-2.7.0.crate NEW_OUTPUT
+
+The generator uses no network. Exact targeted-test and real consumer argv are recorded in TEST-PROCESS.json / FORMAL-LICENSE-PROCESS.json / PACKAGER-PROCESS.json. Initial IOKit >300KB generated-source reader failure and initial helper attribution error remain in INTAKE-FIRSTCAUSE.json / FREEZE-FIRSTCAUSE.json. Only the new reader has its own bounded 1MB/file, 16MB total budget; existing readers, lifecycle limits and safety gates are unchanged.
+'''
+ new(ROOT/'README.md',readme.encode())
+ selected=[]
+ for folder in ['candidate','source','replay-inputs','initial','details','original-texts','source-links','final-links','inherited']:
+  selected += [p for p in (ROOT/folder).rglob('*')if p.is_file()]
+ selected += [p for p in ROOT.iterdir()if p.is_file()and p.suffix in ['.json','.py','.md','.patch','.stdout','.stderr'] and p.name!='MATERIALIZATION.json']
+ payload={str(p.relative_to(ROOT)):p.read_bytes()for p in selected}
+ payload['SHA256SUMS']=''.join(hashlib.sha256(d).hexdigest()+'  '+n+'\n'for n,d in sorted(payload.items())).encode()
+ archive=ROOT/'Tor-fixed-final-three-notice-increment.zip'
+ with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9)as z:
+  for n,data in sorted(payload.items()):
+   info=zipfile.ZipInfo('Tor-fixed-final-three-notice-increment/'+n);info.external_attr=(stat.S_IFREG|0o644)<<16;info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+ with zipfile.ZipFile(archive)as z:assert z.testzip() is None
+ print(json.dumps({'archive':str(archive),'sha256':sha(archive),'bytes':archive.stat().st_size,'files':len(payload),'leaves':leaves},indent=2))
+if __name__=='__main__':main()

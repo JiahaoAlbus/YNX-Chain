@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Relocate one verified Build65 signing input set; never build/sign/launch."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import plistlib
+import shutil
+import stat
+import subprocess
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+OWNER = HERE.parent
+BUILD = OWNER / 'browser-build65-preparation-20261207.9hizbd1s'
+FILTER = OWNER / 'provider-close-drain-z7nq7xn6/filter-reference'
+NAME = 'YNX-Browser-0.4.3-build65-original-signer-inputs'
+FILTER_PREFIX = 'apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/'
+NYM_ZIP = OWNER / 'nym-bfcf-portable-presign-20261206.hbc7h0k5/Nym-bfcf-original-signer-inputs.zip'
+NYM_ZIP_SHA = '8a1db24223cf3d98e5b05ac0e9f6a066b1b2c76bd928dda6b856768893e88d5b'
+FILTER_RECEIPT_SHA = 'e1744b55c90db663fcfe9c3d1ab933e2cc06bbb2e13838ca6315af0a91d87fdd'
+PRODUCTION = [
+    'apps/browser/native/Sources/YNXBrowserNative/TorProtectedRouteProvider.swift',
+    'apps/browser/native/Sources/YNXBrowserNative/BrowserRouteProtection.swift',
+    'apps/browser/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift',
+]
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def sha(path):
+    value = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1048576), b''):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def encode(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode()
+
+
+def checked(path, pin):
+    require(path.is_file() and not path.is_symlink() and sha(path) == pin,
+            'Fixed input changed: ' + path.name)
+    return path.read_bytes()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest-sha256', required=True)
+    parser.add_argument('--delivery-sha256', required=True)
+    parser.add_argument('--terminal', type=Path, required=True)
+    parser.add_argument('--terminal-sha256', required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    manifest_raw = checked(BUILD / 'SOURCE-INPUTS.json', args.manifest_sha256)
+    manifest = json.loads(manifest_raw)
+    qa_raw = checked(BUILD / 'QA-DELIVERY.json', args.delivery_sha256)
+    qa = json.loads(qa_raw)
+    terminal_raw = checked(args.terminal, args.terminal_sha256)
+    terminal = json.loads(terminal_raw)
+    require(manifest['candidateBuild'] == '65' and len(manifest['fileSHA256']) == 593,
+            'Exact Build65 source required')
+    require(qa['sourceManifestSHA256'] == args.manifest_sha256,
+            'QA delivery/source mismatch')
+    require(terminal['sourceManifestSHA256'] == args.manifest_sha256 and terminal['exit'] == 0
+            and not terminal.get('failure') and not terminal['ownedRemaining']
+            and not terminal['cleanupErrors'], 'Successful exact build cleanup required')
+    package_path = BUILD / 'normal-build/candidate/YNX Browser Testnet Preview.package.json'
+    package = json.loads(package_path.read_bytes())
+    require(package['qaArchive']['sha256'] == qa['sha256']
+            and terminal['archive']['sha256'] == qa['sha256']
+            and terminal['assemblyReceiptSHA256'] == sha(package_path), 'Producer and delivery differ')
+    raw_pins = {'YNXBrowserNative': package['inputExecutableSHA256'],
+                'YNXBackendStartGate': package['inputStartGateSHA256']}
+    for name, pin in raw_pins.items():
+        checked(BUILD / 'normal-build/inputs' / name, pin)
+    checked(BUILD / 'normal-build/candidate/YNX-Browser-Testnet-Preview-macOS.zip', qa['sha256'])
+    source = BUILD / 'source'
+    for name, pin in manifest['fileSHA256'].items():
+        rel = PurePosixPath(name)
+        require(not rel.is_absolute() and '..' not in rel.parts, 'Invalid source path')
+        checked(source / name, pin)
+    info = plistlib.loads((source / 'apps/browser/native/AppBundle/Info.plist').read_bytes())
+    require((info['CFBundleIdentifier'], info['CFBundleShortVersionString'], info['CFBundleVersion']) ==
+            ('com.ynxweb4.browser.macos', '0.4.3', '65'), 'Ordinary template differs')
+
+    filter_sources = json.loads((FILTER / 'NORMAL-SOURCES.json').read_bytes())['fileSHA256']
+    for leaf, pin in filter_sources.items():
+        require(manifest['fileSHA256'][FILTER_PREFIX + leaf] == pin,
+                'Filter reference is not the same source: ' + leaf)
+    filter_terminal = json.loads((FILTER / 'TERMINAL.json').read_bytes())
+    filter_receipt_raw = checked(FILTER / 'filter-input/components/build-receipt.json', FILTER_RECEIPT_SHA)
+    filter_receipt = json.loads(filter_receipt_raw)
+    require(filter_terminal['originalWait'] == 0 and not filter_terminal['sourceDrift']
+            and filter_terminal['buildReceiptSHA256'] == FILTER_RECEIPT_SHA
+            and not filter_receipt['codesignInvoked'] and not filter_receipt['installed']
+            and not filter_receipt['activated'], 'Original unsigned filter reference required')
+
+    commands = []
+    def run(label, argv, cwd=HERE):
+        with (HERE / (label + '.stdout')).open('xb') as out, (HERE / (label + '.stderr')).open('xb') as err:
+            child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                     env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+            try:
+                child.wait(timeout=90)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        child.kill(); child.wait(timeout=2)
+            commands.append({'label': label, 'argv': argv, 'pid': child.pid,
+                             'originalWait': child.returncode, 'reaped': True})
+            require(child.returncode == 0, label + ' failed; original output preserved')
+
+    # Re-use the original normal exporter, never an ad-hoc signed QA executable.
+    exported = HERE / 'exported-original'
+    run('export-original-inputs', ['/usr/bin/python3', '-B',
+        str(source / 'apps/browser/scripts/package-macos-reviewed.py'), 'export-build-inputs',
+        '--binary', str(BUILD / 'normal-build/inputs/YNXBrowserNative'),
+        '--spawn-gate-helper', str(BUILD / 'normal-build/inputs/YNXBackendStartGate'),
+        '--output-directory', str(exported)])
+    root = HERE / NAME
+    root.mkdir(mode=0o700)
+    members = {}
+    def put(label, raw, mode=0o644):
+        rel = PurePosixPath(label)
+        require(not rel.is_absolute() and '..' not in rel.parts and label not in members, 'Invalid member')
+        target = root / label
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with target.open('xb') as stream:
+            stream.write(raw)
+        target.chmod(mode)
+        members[label] = {'sha256': digest(raw), 'bytes': len(raw), 'mode': mode}
+    def copy(label, path, pin, mode=None):
+        if mode is None:
+            mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+        put(label, checked(path, pin), mode)
+    for name, pin in manifest['fileSHA256'].items():
+        copy('source/' + name, source / name, pin)
+    for name, pin in raw_pins.items():
+        copy('reference/browser/inputs/' + name, exported / 'inputs' / name, pin, 0o700)
+    sums = (exported / 'inputs/SHA256SUMS').read_bytes()
+    require(sums == ''.join(pin + '  ' + name + '\n' for name, pin in raw_pins.items()).encode(),
+            'Exporter pair checksum mismatch')
+    put('reference/browser/inputs/SHA256SUMS', sums, 0o600)
+    argv = manifest['build']['argv']
+    for mode in ['tor', 'nym']:
+        supply = Path(argv[argv.index('--' + mode + '-supply') + 1])
+        pins = manifest['build']['expectedBundledBackends'][mode]
+        require(pins == package['bundledBackends'][mode]['filesSHA256'], 'Supplier/producer mismatch: ' + mode)
+        for name, pin in pins.items():
+            copy('supplies/' + mode + '/' + name, supply / name, pin,
+                 0o755 if name in {'arti', 'lyrebird', 'nym-socks5-client'} else 0o644)
+    copy('components/Nym-bfcf-original-signer-inputs.zip', NYM_ZIP, NYM_ZIP_SHA)
+    component_root = FILTER / 'filter-input/components'
+    host = component_root / 'YNX Route Filter Host.app/Contents'
+    reference_binaries = [
+        ('provider', host / 'Library/SystemExtensions/com.ynxweb4.browser.routefilter.provider.systemextension/Contents/MacOS/YNXPrivacyFilter', 'providerSHA256'),
+        ('host', host / 'MacOS/YNXFilterHost', 'hostSHA256'),
+        ('client', component_root / 'YNXRouteIsolation.framework/YNXRouteIsolation', 'nativeClientSHA256'),
+        ('startGate', component_root / 'YNXBackendStartGate', 'startHelperSHA256')]
+    for role, path, key in reference_binaries:
+        copy('reference/filter/' + role + '/' + path.name, path, filter_receipt[key], 0o755)
+    put('evidence/SOURCE-INPUTS.json', manifest_raw)
+    put('evidence/filter-build.json', filter_receipt_raw)
+    production = {name: manifest['fileSHA256'][name] for name in PRODUCTION}
+    put('evidence/BUILD65-DELTA.json', encode({'parentSourceManifestSHA256': manifest['parentSHA256'],
+        'sourceManifestSHA256': args.manifest_sha256, 'sourceDelta': manifest['sourceDelta'],
+        'productionLeaves': production, 'filterReferenceSourceFilesCompared': len(filter_sources)}))
+    facts = {'schema': 'P05_BUILD65_PORTABLE_ORIGINAL_SIGNER_INPUTS_V1', 'build': 65, 'version': '0.4.3',
+        'scope': ['Standard original entry', 'routed original supply-intake/source-selection/assembly entry'],
+        'sourceManifestSHA256': args.manifest_sha256, 'qaDeliverySHA256': args.delivery_sha256,
+        'successfulBuildReceiptSHA256': args.terminal_sha256, 'rawInputsSHA256': raw_pins,
+        'qaArchiveSHA256': qa['sha256'], 'sourceFiles': len(manifest['fileSHA256']),
+        'productionLeaves': production, 'filterReferenceReusedOnlyAfterAllSourceHashesEqual': True,
+        'filterReferenceOriginalReceiptSHA256': FILTER_RECEIPT_SHA,
+        'nymBundledRuntimeSHA256': package['bundledBackends']['nym']['filesSHA256']['nym-socks5-client'],
+        'nymSeparatePresignRuntimeSHA256': 'bfcf8838bf48e452917d543554c5366c750c10ccd4bd2619b5d038a10bf0a928',
+        'nymSeparatePresignZIP_SHA256': NYM_ZIP_SHA, 'sourceTeamConfigured': info.get('YNXReviewedTeamIdentifier'),
+        'sourceWorktreeModified': False, 'compiledForThisTransfer': False, 'signingPerformed': False,
+        'formalCandidateQueueChanged': False, 'newSigningRequestSent': False,
+        'privateKeysOrProfilesAccessed': False, 'applicationLaunch': False, 'network': False,
+        'productionQualification': 'NOT_SUPPLIED; normal privacy entry remains BLOCKED',
+        'signedNEWholeWindowAcceptance': 'NOT_TESTED'}
+    put('BUILD.json', encode(facts))
+    readme = (HERE / 'README-DRAFT.txt').read_bytes()
+    require(b'BUILD65_INPUT_MANIFEST_SHA256' in readme, 'Expected prepared instructions')
+    readme = readme.replace(b'BUILD65_INPUT_MANIFEST_SHA256', args.manifest_sha256.encode())
+    readme = readme.replace(b'BROWSER_INPUT_SHA256', raw_pins['YNXBrowserNative'].encode())
+    readme = readme.replace(b'GATE_INPUT_SHA256', raw_pins['YNXBackendStartGate'].encode())
+    put('README.txt', readme)
+    put('SHA256SUMS', ''.join(row['sha256'] + '  ' + name + '\n' for name, row in sorted(members.items())).encode())
+    archive = HERE / (NAME + '.zip')
+    with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as output:
+        for name, row in sorted(members.items()):
+            meta = zipfile.ZipInfo(NAME + '/' + name)
+            meta.create_system = 3; meta.external_attr = (stat.S_IFREG | row['mode']) << 16
+            meta.compress_type = zipfile.ZIP_DEFLATED
+            with output.open(meta, 'w') as destination, (root / name).open('rb') as stream:
+                shutil.copyfileobj(stream, destination, 1048576)
+    with zipfile.ZipFile(archive) as zipped:
+        require(zipped.testzip() is None, 'ZIP CRC error')
+    unpack = HERE / 'independent-unpack'
+    unpack.mkdir(mode=0o700)
+    run('unpack', ['/usr/bin/ditto', '-x', '-k', str(archive), str(unpack)])
+    relocated = unpack / NAME
+    require({p.relative_to(relocated).as_posix() for p in relocated.rglob('*') if p.is_file()} == set(members),
+            'Unexpected relocated members')
+    for name, row in members.items():
+        path = relocated / name
+        checked(path, row['sha256'])
+        require(stat.S_IMODE(path.stat().st_mode) == row['mode'], 'Relocated mode changed')
+    run('checksums', ['/usr/bin/shasum', '-a', '256', '-c', 'SHA256SUMS'], relocated)
+    run('verify-build-inputs', ['/usr/bin/python3', '-B', 'source/apps/browser/scripts/package-macos-reviewed.py',
+        'verify-build-inputs', '--build-directory', 'reference/browser', '--browser-sha256',
+        raw_pins['YNXBrowserNative'], '--gate-sha256', raw_pins['YNXBackendStartGate']], relocated)
+    run('source-bindings', ['node', 'source/apps/browser/scripts/verify-route-protection-sources.mjs'], relocated)
+    run('nym-compiled-pins', ['/usr/bin/python3', '-B', 'source/apps/browser/scripts/nym_build_pins.py'], relocated)
+    # Help/import checks are offline and never execute suppliers or signing tools.
+    for command in ['assemble-standard', 'assemble']:
+        run(command + '-entry', ['/usr/bin/python3', '-B', 'source/apps/browser/scripts/package-macos-reviewed.py',
+                                command, '--help'], relocated)
+    run('tor-signed-intake-entry', ['/usr/bin/python3', '-B',
+        'source/apps/browser/privacy-routing/tor/signed_supply_stage.py', '--help'], relocated)
+    require(sha(NYM_ZIP) == NYM_ZIP_SHA, 'Nym original package changed')
+    # Publish exactly once only after the owner's successful build signal and all relocation checks.
+    destination = Path('@ORIGINAL_OWNER_HOME@/Downloads') / archive.name
+    with destination.open('xb') as output, archive.open('rb') as stream:
+        shutil.copyfileobj(stream, output, 1048576); output.flush(); os.fsync(output.fileno())
+    require(sha(destination) == sha(archive), 'Downloads copy differs')
+    report = {'status': 'VERIFIED_PORTABLE_PRESIGN_INPUTS_NOT_SUBMITTED', 'archive': str(destination),
+        'archiveSHA256': sha(destination), 'archiveBytes': destination.stat().st_size,
+        'verifiedMembers': len(members), 'facts': facts, 'commands': commands,
+        'members': members, 'ownedRemaining': [], 'notSignedNotActivatedNotLaunched': True}
+    (HERE / 'HANDOFF.json').write_bytes(encode(report))
+    print(encode({k: report[k] for k in ['status', 'archive', 'archiveSHA256', 'archiveBytes', 'verifiedMembers']}).decode())
+
+
+if __name__ == '__main__':
+    main()

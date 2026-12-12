@@ -1,0 +1,24 @@
+{
+  "schema": "P05_NYM_QA_HOSTNAME_CANDIDATE_SUCCESSOR_V1",
+  "parentDirectoryBinarySHA256": "855806ef6f5d22ad00ca5f144f4b5fb1a06f21e5a082e44984d02642cecc5798",
+  "runtimeBinarySHA256Unchanged": "331afc307bd38c5a8adcddc25f0e333790bf332a61661ce1d800412917a9cb00",
+  "baseSourceManifestSHA256": "65838e1371153c3ac7a497bf628082115c5b1a7fbe87426effe0a9d9c0951055",
+  "CargoLockSHA256": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558",
+  "leaf": "clients/socks5/src/commands/qa_directory.rs",
+  "before": "b991a97e7635815efd5f0c95604e7848e78925d2566fcf23cdaea7ab010743f4",
+  "after": "102fdad7769ac610b24717f9e22a0402a29cc3190336b35de76a0df413571d74",
+  "patchSHA256": "93f39ebdbd0f17dd97ccf25111d4a59924b067e172b8abb81ba0fa4dbd96f22b",
+  "feature": "ynx-qa-directory only; normal consumer unchanged",
+  "preserved": [
+    "complete typed tables",
+    "no row mutation or drop",
+    "epoch and metadata predicates",
+    "identity and IP joins",
+    "known cross-table endpoint conflicts",
+    "WSS port nonzero",
+    "at least one canonical TLS entry",
+    "typed sideband membership",
+    "120s directory lease",
+    "no production authority"
+  ]
+}

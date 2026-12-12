@@ -1,0 +1,26 @@
+[
+  [
+    "void-license-commit",
+    "https://api.github.com/repos/reem/rust-void/commits/ea5a2526d7a81ff45960525b62a3dbfd34c1703c"
+  ],
+  [
+    "void-MIT",
+    "https://raw.githubusercontent.com/reem/rust-void/ea5a2526d7a81ff45960525b62a3dbfd34c1703c/LICENSE-MIT"
+  ],
+  [
+    "void-APACHE",
+    "https://raw.githubusercontent.com/reem/rust-void/ea5a2526d7a81ff45960525b62a3dbfd34c1703c/LICENSE-APACHE"
+  ],
+  [
+    "void-Cargo",
+    "https://raw.githubusercontent.com/reem/rust-void/ea5a2526d7a81ff45960525b62a3dbfd34c1703c/Cargo.toml"
+  ],
+  [
+    "objc-generated-cf",
+    "https://api.github.com/repos/madsmtm/objc2-generated/git/trees/689fc0dcd1c198ece2f5403ec517110c40d0adfa?recursive=1"
+  ],
+  [
+    "objc-generated-io",
+    "https://api.github.com/repos/madsmtm/objc2-generated/git/trees/7e3b744704cb50fbc23fbfa94f4e57707fb24b2d?recursive=1"
+  ]
+]

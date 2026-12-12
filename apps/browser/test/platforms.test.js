@@ -17,7 +17,11 @@ test("Android is an installable WebView app with isolated identity and exact cal
   assert.match(activity, /AndroidKeyStore/);
   assert.match(activity, /putBoolean\("used:"/);
   assert.match(activity, /replayed response/);
-  assert.match(privateActivity, /setDataDirectorySuffix\("private"\)/);
+  assert.match(privateActivity, /ISOLATION_ACCEPTED = false/);
+  assert.match(privateActivity, /setDataDirectorySuffix\(privateSuffix\)/);
+  assert.match(privateActivity, /privateSuffix = "private-" \+ UUID.randomUUID\(\)/);
+  assert.match(privateActivity, /Application.getProcessName\(\)/);
+  assert.match(manifest, /PrivateActivity" android:exported="false"/);
   assert.match(privateActivity, /deleteAllData/);
   for (const locale of ["en", "zh-Hans", "zh-Hant", "ja", "ko", "es", "fr", "de", "pt", "ru", "ar", "id"]) {
     assert.match(locales, new RegExp(`"${locale}"`));
@@ -47,7 +51,7 @@ test("desktop apps expose mature engine, recovery, files, permissions and Wallet
   for (const token of ["WKWebView", "isRestorable = false", "runOpenPanelWith", "WKDownloadDelegate", "requestMediaCapturePermissionFor", "Signed update boundary"]) {
     assert.ok(mac.includes(token), `macOS host omits ${token}`);
   }
-  for (const token of ["clearLegacyWindowFrames()", "minimumWindowSize = NSSize(width: 920, height: 620)", "addTab.translatesAutoresizingMaskIntoConstraints = false", "privateTab.translatesAutoresizingMaskIntoConstraints = false", "YNX_BROWSER_WINDOW_EVIDENCE_FILE"]) {
+  for (const token of ["clearLegacyWindowFrames()", "minimumWindowSize = NSSize(width: 1000, height: 700)", "addTab.translatesAutoresizingMaskIntoConstraints = false", "createWindow(privateMode: true)", "YNX_BROWSER_WINDOW_EVIDENCE_FILE"]) {
     assert.ok(mac.includes(token), `macOS window usability gate omits ${token}`);
   }
   assert.match(mac, /downloadContexts\[ObjectIdentifier\(download\)\]/);

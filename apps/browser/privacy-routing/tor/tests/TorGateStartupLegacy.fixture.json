@@ -1,0 +1,16 @@
+{
+  "schema": "YNX_ORIGINAL_TOR_GATE_STARTUP_SLICES_V1",
+  "kind": "Archived actual production source, not a signature/qualification fixture",
+  "sources": [
+    {
+      "path": "apps/browser/native/Sources/YNXBrowserNative/TorProtectedRouteProvider.swift",
+      "sha256": "f36329e94cbed8709f0844ad9b9997abd801c20b53502cb0edc709116d693640"
+    },
+    {
+      "path": "apps/browser/native/Sources/YNXBrowserNative/TorExternalTransport.swift",
+      "sha256": "576b1bd4dbc3bf4966a3e032fb0e65d0c79ce474f008de763e82443940e61866"
+    }
+  ],
+  "environmentMethod": "    static func environment(directory: URL) -> [String: String] {\n        [\"PATH\": \"/usr/bin:/bin\", \"HOME\": directory.path, \"TOR_PT_MANAGED_TRANSPORT_VER\": \"1\",\n         \"TOR_PT_STATE_LOCATION\": directory.path, \"TOR_PT_CLIENT_TRANSPORTS\": \"obfs4\", \"TOR_PT_EXIT_ON_STDIN_CLOSE\": \"1\"]\n    }",
+  "artiSpecification": "BackendStartSpecification(executable: backend.pin.executable, executableSHA256: backend.pin.binarySHA256,\n                codeRequirement: Self.artiRequirement, arguments: [\"proxy\", \"--config\", configURL.path, \"--log-level\", \"info\"],\n                environment: [\"PATH\": \"/usr/bin:/bin\", \"HOME\": backend.directory.path], keepStandardInputOpen: false, output: .standardError, outputPolicy: .discardAfterBootstrap)"
+}

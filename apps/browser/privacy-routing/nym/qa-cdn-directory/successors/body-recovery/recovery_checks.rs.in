@@ -1,0 +1,93 @@
+#[cfg(test)]
+mod recovery_checks {
+    use super::*;
+    use std::{io::{Read,Write}, net::TcpListener, sync::{Arc,Mutex}, thread};
+    struct Reply { status:u16, mime:&'static str, length:usize, prefix:&'static [u8], stall:bool }
+    fn start_server(replies:Vec<Reply>) -> (String,Arc<Mutex<Vec<String>>>,thread::JoinHandle<()>) {
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url=format!("http://{}/fixed",listener.local_addr().unwrap());
+        let paths=Arc::new(Mutex::new(Vec::new()));let requests=paths.clone();
+        let handle=thread::spawn(move || {
+            for reply in replies {
+                let end=Instant::now()+Duration::from_secs(2);
+                let mut socket=loop {match listener.accept() {Ok((socket,_))=>break socket,Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{assert!(Instant::now()<end,"missing fixture request");thread::sleep(Duration::from_millis(2));},Err(e)=>panic!("{e}")}};
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                let mut request=Vec::new();let mut byte=[0];
+                while !request.ends_with(b"\r\n\r\n") {assert!(request.len()<4096);socket.read_exact(&mut byte).unwrap();request.push(byte[0]);}
+                requests.lock().unwrap().push(String::from_utf8(request).unwrap().lines().next().unwrap().to_string());
+                write!(socket,"HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",reply.status,reply.mime,reply.length).unwrap();
+                socket.write_all(reply.prefix).unwrap();
+                if reply.stall {thread::sleep(Duration::from_millis(140));}
+            }
+        });(url,paths,handle)
+    }
+    fn full() -> Reply {Reply{status:200,mime:"application/json",length:4,prefix:b"done",stall:false}}
+    fn partial(stall:bool) -> Reply {Reply{status:200,mime:"application/json",length:4,prefix:b"ab",stall}}
+    fn session(seconds:u64) -> Session {
+        let plan=Box::leak(Box::new(Plan{input:Input{schema:String::new(),purpose:String::new(),run_id:"qa-dir-11111111111111111111111111111111".into(),issued_at:now().unwrap(),expires_at:now().unwrap()+seconds,source_sha256:SOURCE_SHA256.into(),origin:ORIGIN.into(),addresses:vec![IP.parse().unwrap()]},deadline:AbsolutePolicyDeadline::from_unix_seconds(now().unwrap()+seconds).unwrap()}));
+        Session{plan,consumed:BTreeSet::new(),last:None,failed:false,received:0,recovery_used:false}
+    }
+    async fn get(session:&mut Session,resource:Resource,url:&str) -> Result<Vec<u8>,String> {
+        let url=url.to_string();
+        // Component HTTP fixture only. The production TLS/closed resolver factory
+        // is untouched. The same attempt controller and body reader are used.
+        session.fetch_using(resource,move |s,r| {
+            let url=url.clone();Box::pin(async move {
+                let response=reqwest::Client::builder().no_proxy().http1_only().retry(reqwest::retry::never()).build().unwrap().get(url).send().await.map_err(|_|"fixture-transport")?;
+                s.read_response(r,response,Duration::from_millis(60)).await
+            })
+        }).await
+    }
+    pub(super) async fn control() {
+        let (url,requests,server)=start_server(vec![partial(true),full()]);let mut s=session(5);
+        assert_eq!(get(&mut s,Resource::Basic(0),&url).await.unwrap(),b"done");
+        assert_eq!(s.received,6);assert!(s.recovery_used);assert!(!s.failed);server.join().unwrap();
+        assert_eq!(*requests.lock().unwrap(),vec!["GET /fixed HTTP/1.1","GET /fixed HTTP/1.1"]);
+        println!("PASS idle_partial_discarded_same_GET_recovered_total_bytes_charged");
+
+        let (url,requests,server)=start_server(vec![partial(false),full()]);let mut s=session(5);
+        assert_eq!(get(&mut s,Resource::Basic(0),&url).await.unwrap(),b"done");server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),2);
+        println!("PASS abrupt_incomplete_body_recovered");
+
+        let (url,requests,server)=start_server(vec![partial(true),partial(true)]);let mut s=session(5);
+        assert_eq!(get(&mut s,Resource::Basic(0),&url).await.unwrap_err(),"qa-directory-body-idle");
+        assert_eq!(get(&mut s,Resource::Described(0),&url).await.unwrap_err(),"qa-directory-failed-session");server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),2);
+        println!("PASS exhausted_no_third_request_failed_session_sticky");
+
+        let (url,requests,server)=start_server(vec![partial(true),full(),partial(true)]);let mut s=session(5);
+        get(&mut s,Resource::Basic(0),&url).await.unwrap();
+        // Described expects bincode, so use another Basic page for this scope.
+        assert_eq!(get(&mut s,Resource::Basic(1),&url).await.unwrap_err(),"qa-directory-body-idle");server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),3);
+        println!("PASS recovery_budget_global_not_multiplied_per_page");
+
+        for reply in [Reply{status:500,..full()},Reply{mime:"text/html",..full()},Reply{length:MAX_BODY+1,prefix:b"",..full()}] {
+            let (url,requests,server)=start_server(vec![reply]);let mut s=session(5);assert!(get(&mut s,Resource::Basic(0),&url).await.is_err());assert!(!s.recovery_used);server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),1);
+        }
+        println!("PASS status_mime_oversize_never_retried");
+
+        let (url,requests,server)=start_server(vec![partial(true),full()]);let mut s=session(5);s.received=16_777_216-5;
+        assert_eq!(get(&mut s,Resource::Basic(0),&url).await.unwrap_err(),"qa-directory-body-size");server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),2);assert_eq!(s.received,16_777_216-3);
+        println!("PASS discarded_partial_still_counts_towards_session_cap");
+
+        let mut s=session(5);let mut calls=0;
+        let cancelled=s.fetch_using(Resource::Basic(0),|_,_|{calls+=1;Box::pin(std::future::pending())});
+        assert!(tokio::time::timeout(Duration::from_millis(15),cancelled).await.is_err());
+        assert_eq!(calls,1);assert!(s.failed);
+        assert_eq!(get(&mut s,Resource::Basic(0),"http://127.0.0.1:1/unused").await.unwrap_err(),"qa-directory-failed-session");
+        println!("PASS cancellation_poisoned_without_reissue");
+
+        let (url,requests,server)=start_server(vec![partial(true)]);let mut s=session(2);
+        let left=s.plan.deadline.remaining().unwrap();
+        tokio::time::sleep(left.saturating_sub(Duration::from_millis(120))).await;
+        assert_eq!(get(&mut s,Resource::Basic(0),&url).await.unwrap_err(),"qa-directory-expired");
+        server.join().unwrap();assert_eq!(requests.lock().unwrap().len(),1);
+        println!("PASS absolute_expiry_during_backoff_prevents_second_socket");
+
+        let mut s=session(1);tokio::time::sleep(Duration::from_millis(1010)).await;
+        assert_eq!(get(&mut s,Resource::Basic(0),"http://127.0.0.1:1/unused").await.unwrap_err(),"qa-directory-expired");
+        println!("PASS absolute_expiry_before_any_socket");
+    }
+}
+#[cfg(test)] pub async fn recovery_fixture() {recovery_checks::control().await;}

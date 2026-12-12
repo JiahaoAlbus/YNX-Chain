@@ -1,0 +1,32 @@
+{
+  "schema": "P05_NYM_QA_BODY_RECOVERY_SUCCESSOR_V1",
+  "parentDirectoryBinarySHA256": "6089e5577953986a67af8781992ce47ab810079d2dc01a64c4b9efeaa9f7a531",
+  "runtime331Unchanged": "331afc307bd38c5a8adcddc25f0e333790bf332a61661ce1d800412917a9cb00",
+  "parentSourceManifestSHA256": "3bce9ee71f1f274b56971842a1356715ae98c1339d603a897b5b80274b361f20",
+  "CargoLockSHA256": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558",
+  "leaf": "common/http-api-client/src/qa_directory.rs",
+  "before": "3f728e516cf12a6b69dd1039e71f583a4a99897aa5b31b7cd846ae88548bde69",
+  "after": "fdbbb28d423056362733e28a1d957b652faa12ce08f3d5ceb01d89915184254e",
+  "patchSHA256": "9be2f50332bebef01f5f72265edd619b51207f619fb2e2022b5a66c2ca35409e",
+  "limits": {
+    "sessionRecoveries": 1,
+    "retryable": [
+      "body-idle",
+      "body-transport"
+    ],
+    "retryBackoffMilliseconds": 250,
+    "absoluteDirectorySecondsUnchanged": 120,
+    "positiveByteIdleSecondsUnchanged": 20,
+    "pageBodyBytes": 4194304,
+    "cumulativeBodyBytesIncludingDiscardedAttempts": 16777216
+  },
+  "TLSOriginDNSRedirectAndRequestPolicyUnchanged": true,
+  "qaOnly": true,
+  "productionQualification": false,
+  "tests": {
+    "test-body-recovery.py": "c88f58e30bcb1aaaf94d3a09ca8a3e2200edd3e91a8124baa0fd2d12ffede6a7",
+    "recovery_checks.rs.in": "27e5d846e994954815a1b7e9808301042cb341e3d801396a764f8be5f32aedf3",
+    "recovery_observation.py": "43b060e28c4649825ae928978bb9c79d62a247e4af43068b0b74743009385e61",
+    "test_recovery_observation.py": "b0fa5cccdb237f39310d42e561ee67d65ae6bd7463da0279604945179e512543"
+  }
+}

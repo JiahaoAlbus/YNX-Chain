@@ -1,0 +1,1474 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -9824,6 +9824,7 @@
+  "eyre",
+  "flate2",
+  "futures",
++ "hyper 0.14.32",
+  "itertools 0.14.0",
+  "nym-api-requests",
+  "nym-coconut-dkg-common",
+@@ -9845,6 +9846,7 @@
+  "nym-serde-helpers",
+  "nym-vesting-contract-common",
+  "prost 0.13.5",
++ "reqwest 0.11.27",
+  "reqwest 0.13.4",
+  "serde",
+  "serde_json",
+--- a/clients/socks5/src/commands/add_gateway.rs
++++ b/clients/socks5/src/commands/add_gateway.rs
+@@ -26,6 +26,15 @@
+ }
+ 
+ pub(crate) async fn execute(mut args: Args) -> Result<(), Socks5ClientError> {
++    if let Some(policy)=nym_validator_client::reviewed_network::current() {
++        let selected=args.common_args.gateway_id.as_ref().map(|x|x.to_base58_string());
++        let config=super::try_load_current_config(&args.common_args.id).await?;
++        if policy.stage!=nym_validator_client::reviewed_policy::Stage::RouteRuntime || selected.as_deref()!=Some(policy.entry_identity.as_str())
++            || !args.common_args.force_tls_gateway || args.common_args.latency_based_selection || args.common_args.custom_mixnet.is_some()
++            || !config.core.base.client.disabled_credentials_mode || !config.core.socks5.send_anonymously {
++            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Protected gateway append requires existing free anonymous profile and exact current TLS gateway").into());
++        }
++    }
+     let user_agent = nym_bin_common::bin_info!().into();
+     let output = args.output;
+     let key_passphrase = args.key_passphrase.key_passphrase.take();
+--- a/clients/socks5/src/commands/init.rs
++++ b/clients/socks5/src/commands/init.rs
+@@ -25,6 +25,8 @@
+ impl InitialisableClient for CliSocks5Client {
+     type InitArgs = Init;
+ 
++    fn resume_unconfigured(args: &Self::InitArgs) -> bool { args.resume_unconfigured }
++
+     fn initialise_storage_paths(id: &str) -> Result<(), Self::Error> {
+         fs::create_dir_all(default_data_directory(id))?;
+         fs::create_dir_all(default_config_directory(id))?;
+@@ -45,6 +47,9 @@
+ 
+ #[derive(Args, Clone, Debug)]
+ pub(crate) struct Init {
++    /// Recover an unconfigured YNX route profile using its existing keys; never generate replacements.
++    #[clap(long)]
++    resume_unconfigured: bool,
+     #[command(flatten)]
+     common_args: CommonClientInitArgs,
+ 
+@@ -131,6 +136,17 @@
+ }
+ 
+ pub(crate) async fn execute(mut args: Init) -> Result<(), Socks5ClientError> {
++    if let Some(policy) = nym_validator_client::reviewed_network::current() {
++        let chosen=args.common_args.gateway.as_ref().map(|x|x.to_base58_string());
++        let id=&args.common_args.id;
++        let valid_id=id.len()==54 && id.starts_with("ynx-route-bundled-") && id[18..].bytes().enumerate().all(|(i,b)| if [8,13,18,23].contains(&i) {b==b'-'} else {b.is_ascii_digit() || (b'a'..=b'f').contains(&b)});
++        if policy.stage!=nym_validator_client::reviewed_policy::Stage::RouteRuntime || args.resume_unconfigured || !valid_id || chosen.as_deref()!=Some(policy.entry_identity.as_str())
++            || !args.common_args.force_tls_gateway || args.common_args.enabled_credentials_mode!=Some(false) || args.use_reply_surbs!=Some(true)
++            || args.common_args.fastmode || args.common_args.no_cover || args.common_args.custom_mixnet.is_some()
++            || args.host!=Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)) || args.port.is_none_or(|p|p<1024) {
++            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Protected init requires a new dedicated profile, current gateway, TLS, free anonymous replies and loopback").into());
++        }
++    }
+     eprintln!("Initialising client...");
+ 
+     let user_agent = nym_bin_common::bin_info!().into();
+--- a/clients/socks5/src/commands/mod.rs
++++ b/clients/socks5/src/commands/mod.rs
+@@ -26,6 +26,7 @@
+ mod list_gateways;
+ pub(crate) mod run;
+ mod switch_gateway;
++pub(crate) mod reviewed;
+ 
+ pub(crate) struct CliSocks5Client;
+ 
+@@ -58,6 +59,9 @@
+     /// Flag used for disabling the printed banner in tty.
+     #[clap(long)]
+     pub(crate) no_banner: bool,
++    #[clap(long)] pub(crate) ynx_reviewed_network: Option<std::path::PathBuf>,
++    #[clap(long)] pub(crate) ynx_reviewed_network_sha256: Option<String>,
++    #[clap(long)] pub(crate) ynx_reviewed_run_id: Option<String>,
+ 
+     #[clap(subcommand)]
+     command: Commands,
+@@ -67,6 +71,8 @@
+ pub(crate) enum Commands {
+     /// Initialise a Nym client. Do this first!
+     Init(init::Init),
++    /// Fetch only the pinned official public directory, with no profile/key operations.
++    #[clap(hide=true)] YnxReviewedDirectory,
+ 
+     /// Run the Nym client with provided configuration client optionally overriding set parameters
+     Run(run::Run),
+@@ -108,11 +114,26 @@
+     forget_me: ForgetMe,
+ }
+ 
++impl Cli {
++    pub(crate) fn install_reviewed(&self)->Result<(),Box<dyn std::error::Error+Send+Sync>> {
++        use nym_validator_client::reviewed_policy::Stage;
++        match (&self.ynx_reviewed_network,&self.ynx_reviewed_network_sha256,&self.ynx_reviewed_run_id) {
++            (None,None,None)=>{ if matches!(self.command,Commands::YnxReviewedDirectory) {return Err("Directory requires reviewed policy".into())} Ok(()) },
++            (Some(path),Some(hash),Some(run))=>{
++                if self.config_env_file.is_some() {return Err("Protected network forbids custom environment file".into())}
++                let stage=match self.command { Commands::YnxReviewedDirectory=>Stage::DirectoryBootstrap, Commands::Init(_)|Commands::Run(_)|Commands::AddGateway(_)|Commands::SwitchGateway(_)|Commands::ListGateways(_)=>Stage::RouteRuntime, _=>return Err("Unsupported protected command".into()) };
++                reviewed::install(path,hash,run,stage)
++            },
++            _=>Err("Incomplete reviewed network arguments".into()),
++        }
++    }
++}
+ pub(crate) async fn execute(args: Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
+     let bin_name = "nym-socks5-client";
+ 
+     match args.command {
+         Commands::Init(m) => init::execute(m).await?,
++        Commands::YnxReviewedDirectory => reviewed::directory().await?,
+         Commands::Run(m) => run::execute(m).await?,
+         Commands::Ecash(ecash) => ecash.execute().await?,
+         Commands::ListGateways(args) => list_gateways::execute(args).await?,
+--- a/clients/socks5/src/commands/run.rs
++++ b/clients/socks5/src/commands/run.rs
+@@ -32,6 +32,10 @@
+     #[clap(long)]
+     provider: Option<Recipient>,
+ 
++    /// Explicit local YNX callee contract; original upstream clients reject this flag.
++    #[clap(long, value_parser = ["ynx-mixnet-v1", "ynx-protected-numeric-v2"])]
++    ynx_runtime_contract: Option<String>,
++
+     /// Port for the socket to listen on
+     #[clap(short, long)]
+     port: Option<u16>,
+@@ -64,11 +68,50 @@
+     }
+ }
+ 
++fn apply_run_overrides(config: crate::config::Config, args: &Run) -> crate::config::Config {
++    let mut config = override_config(config, OverrideConfig::from(args.clone()));
++    // YNX: upstream parsed --provider but dropped it before applying overrides.
++    // Apply to the in-memory run config only; never rewrite the saved profile.
++    if let Some(provider) = args.provider {
++        config.core.socks5.provider_mix_address = provider.to_string();
++    }
++
++    config
++}
++
++fn validate_runtime_contract(config: &crate::config::Config) -> Result<(), std::io::Error> {
++    let normal = nym_client_core::config::DebugConfig::default();
++    let traffic = config.core.base.debug.traffic;
++    let cover = config.core.base.debug.cover_traffic;
++    let valid = config.core.socks5.send_anonymously
++        && config.core.base.client.disabled_credentials_mode
++        && config.core.socks5.bind_address.ip() == std::net::Ipv4Addr::LOCALHOST
++        && config.core.socks5.bind_address.port() > 0
++        && traffic.packet_type == nym_sphinx::params::PacketType::Mix
++        && !traffic.disable_main_poisson_packet_distribution
++        && !cover.disable_loop_cover_traffic_stream
++        && traffic.secondary_packet_size.is_none()
++        && traffic.average_packet_delay == normal.traffic.average_packet_delay
++        && traffic.message_sending_average_delay == normal.traffic.message_sending_average_delay
++        && cover.loop_cover_traffic_average_delay == normal.cover_traffic.loop_cover_traffic_average_delay;
++    if !valid {
++        return Err(std::io::Error::other("YNX runtime contract rejects non-anonymous/paid/non-loopback/fast traffic config"));
++    }
++    Ok(())
++}
++
+ pub(crate) async fn execute(args: Run) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
++    if nym_validator_client::reviewed_network::active() && args.ynx_runtime_contract.as_deref()!=Some("ynx-protected-numeric-v2") { return Err("Installed protected policy requires numeric-v2 final-config contract".into()); }
++    if args.ynx_runtime_contract.as_deref()==Some("ynx-protected-numeric-v2") && nym_validator_client::reviewed_network::current().is_none_or(|x|x.stage!=nym_validator_client::reviewed_policy::Stage::RouteRuntime) { return Err("Protected numeric contract requires installed runtime policy".into()); }
+     eprintln!("Starting client {}...", args.common_args.id);
+ 
+     let mut config = try_load_current_config(&args.common_args.id).await?;
+-    config = override_config(config, OverrideConfig::from(args.clone()));
++    config = apply_run_overrides(config, &args);
++    if args.ynx_runtime_contract.is_some() {
++        validate_runtime_contract(&config)?;
++        log::info!("YNX runtime contract ynx-mixnet-v1 applied; provider={}", config.core.socks5.provider_mix_address);
++    }
++
+ 
+     let storage = OnDiskPersistent::from_paths(
+         config.storage_paths.common_paths,
+@@ -86,3 +129,30 @@
+     .run_forever()
+     .await
+ }
++
++#[cfg(test)]
++mod ynx_run_override_tests {
++    use super::*;
++    use clap::Parser;
++    #[derive(Parser)]
++    struct Cli { #[command(flatten)] run: Run }
++
++    #[test]
++    fn supplied_provider_reaches_actual_run_config() {
++        let original = "REDACTED_NYM_FIXTURE_ID_6.REDACTED_NYM_FIXTURE_ID_1@REDACTED_NYM_FIXTURE_ID_7";
++        let selected = "REDACTED_NYM_FIXTURE_ID_5.REDACTED_NYM_FIXTURE_ID_2@REDACTED_NYM_FIXTURE_ID_3";
++        let args = Cli::try_parse_from(["test", "--id", "ynx-route-provider-fixture", "--provider", selected, "--use-anonymous-replies", "true"]).unwrap().run;
++        let config = apply_run_overrides(crate::config::Config::new("ynx-route-provider-fixture", original), &args);
++        assert_eq!(config.core.socks5.provider_mix_address, selected);
++        assert!(config.core.socks5.send_anonymously);
++        let mut safe = config.clone();
++        safe.core.base.client.disabled_credentials_mode = true;
++        assert!(validate_runtime_contract(&safe).is_ok());
++        safe.core.socks5.send_anonymously = false;
++        assert!(validate_runtime_contract(&safe).is_err());
++        safe.core.socks5.send_anonymously = true;
++        safe.core.base.debug.traffic.disable_main_poisson_packet_distribution = true;
++        assert!(validate_runtime_contract(&safe).is_err());
++
++    }
++}
+--- a/clients/socks5/src/commands/switch_gateway.rs
++++ b/clients/socks5/src/commands/switch_gateway.rs
+@@ -20,5 +20,8 @@
+ }
+ 
+ pub(crate) async fn execute(args: Args) -> Result<(), Socks5ClientError> {
++    if let Some(policy)=nym_validator_client::reviewed_network::current() {
++        if policy.stage!=nym_validator_client::reviewed_policy::Stage::RouteRuntime || args.common_args.gateway_id.to_base58_string()!=policy.entry_identity { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Protected switch requires exact current gateway").into()); }
++    }
+     switch_gateway::<CliSocks5Client, _>(args).await
+ }
+--- a/clients/socks5/src/main.rs
++++ b/clients/socks5/src/main.rs
+@@ -14,6 +14,7 @@
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+     let args = commands::Cli::parse();
++    args.install_reviewed()?;
+     setup_env(args.config_env_file.as_ref());
+ 
+     if !args.no_banner {
+--- a/common/client-core/src/cli_helpers/client_init.rs
++++ b/common/client-core/src/cli_helpers/client_init.rs
+@@ -8,7 +8,7 @@
+         base_client::{
+             non_wasm_helpers::setup_fs_gateways_storage, storage::helpers::set_active_gateway,
+         },
+-        key_manager::persistence::{OnDiskKeys, Passphrase},
++        key_manager::persistence::{KeyStore, OnDiskKeys, Passphrase},
+     },
+     init::types::{GatewaySelectionSpecification, GatewaySetup, InitResults},
+ };
+@@ -31,6 +31,9 @@
+     fn default_config_path(id: &str) -> PathBuf;
+ 
+     fn construct_config(init_args: &Self::InitArgs) -> Self::Config;
++
++    /// Explicit YNX recovery path: load existing keys, never generate replacements.
++    fn resume_unconfigured(_init_args: &Self::InitArgs) -> bool { false }
+ }
+ 
+ #[cfg_attr(feature = "cli", derive(clap::Args))]
+@@ -131,7 +134,19 @@
+         .into());
+     }
+ 
+-    C::initialise_storage_paths(id)?;
++    let resume = C::resume_unconfigured(&init_args);
++    let config_path = C::default_config_path(id);
++    let _resume_lock = if resume {
++        if !id.starts_with("ynx-route-") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
++            return Err(resume_error::<C>(id, &config_path, "Recovery is restricted to an explicit YNX route profile").into());
++        }
++        let parent = config_path.parent().ok_or_else(|| resume_error::<C>(id, &config_path, "Missing config parent"))?;
++        let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
++            .open(parent.join(".ynx-resume.lock")).map_err(|_| resume_error::<C>(id, &config_path, "Recovery profile unavailable"))?;
++        file.try_lock().map_err(|_| resume_error::<C>(id, &config_path, "Another recovery owns this profile"))?;
++        if config_path.exists() { return Err(resume_error::<C>(id, &config_path, "Config already exists").into()); }
++        Some(file)
++    } else { C::initialise_storage_paths(id)?; None };
+ 
+     // Attempt to use a user-provided gateway, if possible
+     let user_chosen_gateway_id = common_args.gateway;
+@@ -163,14 +178,32 @@
+     );
+ 
+     let key_store = OnDiskKeys::with_passphrase(paths.keys.clone(), key_passphrase);
++    let key_binding = if resume {
++        KeyStore::load_keys(&key_store).await.map_err(|source| ClientCoreError::KeyStoreError { source: Box::new(source) })?;
++        Some(resume_key_binding(&paths.keys).map_err(|_| resume_error::<C>(id, &config_path, "Recovery keys unavailable"))?)
++    } else { None };
+     let details_store = setup_fs_gateways_storage(&paths.gateway_registrations).await?;
++    let registered = if resume {
++        crate::client::base_client::storage::helpers::get_all_registered_identities(&details_store).await?
++    } else { Vec::new() };
++    let resume_gateway = if registered.is_empty() { None } else {
++        let active = crate::client::base_client::storage::helpers::get_active_gateway_identity(&details_store).await?;
++        match active {
++            Some(id) => Some(id.to_base58_string()),
++            None if registered.len() == 1 => Some(registered[0].to_base58_string()),
++            None => return Err(resume_error::<C>(id, &config_path, "Ambiguous original gateway state").into()),
++        }
++    };
+ 
+     // `ThreadRng` is not `Send`, and this rng is passed into an async fn
+     let mut rng = os_rng();
+-    crate::init::generate_new_client_keys(&mut rng, &key_store).await?;
++    if !resume { crate::init::generate_new_client_keys(&mut rng, &key_store).await?; }
+ 
+     // Setup gateway by either registering a new one, or creating a new config from the selected
+     // one but with keys kept, or reusing the gateway configuration.
++    let gateway_setup = if let Some(gateway_id) = resume_gateway {
++        GatewaySetup::MustLoad { gateway_id: Some(gateway_id) }
++    } else {
+     let available_gateways = if let Some(custom_mixnet) = common_args.custom_mixnet.as_ref() {
+         let hardcoded_topology = NymTopology::new_from_file(custom_mixnet).map_err(|source| {
+             ClientCoreError::CustomTopologyLoadFailure {
+@@ -194,11 +227,12 @@
+         .await?
+     };
+ 
+-    let gateway_setup = GatewaySetup::New {
++    GatewaySetup::New {
+         specification: selection_spec,
+         available_gateways,
+         #[cfg(unix)]
+         connection_fd_callback: None,
++    }
+     };
+ 
+     let init_details =
+@@ -206,7 +240,20 @@
+ 
+     // TODO: ask the service provider we specified for its interface version and set it in the config
+     let config_save_location = config.default_store_location();
+-    if let Err(err) = config.save_to(&config_save_location) {
++    let saved = if let Some(binding) = key_binding {
++        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
++        let staged = config_save_location.with_extension(format!("ynx-resume-{}-{nonce}.toml", std::process::id()));
++        let reserved = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged);
++        reserved.and_then(|_| config.save_to(&staged)).and_then(|_| {
++            if resume_key_binding(&paths.keys)? != binding {
++                return Err(std::io::Error::other("Recovery keys changed concurrently; config not published"));
++            }
++            // hard_link is a no-replace atomic publish on the same filesystem, never rename-overwrite.
++            std::fs::hard_link(&staged, &config_save_location)?;
++            std::fs::remove_file(&staged)
++        })
++    } else { config.save_to(&config_save_location) };
++    if let Err(err) = saved {
+         return Err(ClientCoreError::ConfigSaveFailure {
+             typ: C::NAME.to_string(),
+             id: id.to_string(),
+@@ -241,3 +288,18 @@
+         init_results,
+     })
+ }
++
++fn resume_error<C: CliClient>(id: &str, path: &std::path::Path, message: &str) -> ClientCoreError {
++    ClientCoreError::ConfigSaveFailure { typ: C::NAME.to_string(), id: id.to_string(), path: path.to_path_buf(), source: std::io::Error::other(message) }
++}
++
++fn resume_key_binding(paths: &crate::config::disk_persistence::ClientKeysPaths) -> std::io::Result<Vec<(std::path::PathBuf, u64, std::time::SystemTime, [u8; 32])>> {
++    use sha2::{Digest, Sha256};
++    [&paths.private_identity_key_file, &paths.public_identity_key_file, &paths.private_encryption_key_file,
++     &paths.public_encryption_key_file, &paths.ack_key_file].into_iter().map(|path| {
++        let metadata = std::fs::symlink_metadata(path)?;
++        if !metadata.is_file() { return Err(std::io::Error::other("Not a regular key file")); }
++        let hash: [u8; 32] = Sha256::digest(std::fs::read(path)?).into();
++        Ok((path.clone(), metadata.len(), metadata.modified()?, hash))
++    }).collect()
++}
+--- a/common/client-core/src/client/base_client/non_wasm_helpers.rs
++++ b/common/client-core/src/client/base_client/non_wasm_helpers.rs
+@@ -9,16 +9,9 @@
+ };
+ use nym_client_core_gateways_storage::OnDiskGatewaysDetails;
+ use nym_validator_client::{QueryHttpRpcNyxdClient, nyxd};
+-use std::{io, path::Path, time::Duration};
+-use time::OffsetDateTime;
++use std::path::Path;
+ use tracing::{error, info, trace};
+ use url::Url;
+-
+-/// Maximum rename retry attempts when the database file is temporarily locked.
+-const ARCHIVE_MAX_RETRY_ATTEMPTS: u8 = 15;
+-
+-/// Delay between archive rename retry attempts.
+-const ARCHIVE_RETRY_DELAY: Duration = Duration::from_millis(200);
+ 
+ async fn setup_fresh_backend<P: AsRef<Path>>(
+     db_path: P,
+@@ -63,75 +56,6 @@
+ //     )
+ // }
+ 
+-async fn archive_corrupted_database<P: AsRef<Path>>(db_path: P) -> io::Result<()> {
+-    let db_path = db_path.as_ref();
+-    debug_assert!(db_path.exists());
+-
+-    let now = OffsetDateTime::now_utc().unix_timestamp();
+-    let suffix = format!("_{now}.corrupted");
+-
+-    let new_extension =
+-        if let Some(existing_extension) = db_path.extension().and_then(|ext| ext.to_str()) {
+-            format!("{existing_extension}.{suffix}")
+-        } else {
+-            suffix
+-        };
+-    let renamed = db_path.with_extension(new_extension);
+-
+-    // On Windows, sqlx may release its OS file handles asynchronously after
+-    // pool.close() returns, briefly keeping the file locked
+-    // (ERROR_SHARING_VIOLATION, os error 32).  Retry with a short delay to
+-    // give the OS time to flush the remaining handles.
+-    for attempt in 0..ARCHIVE_MAX_RETRY_ATTEMPTS {
+-        match tokio::fs::rename(db_path, &renamed).await {
+-            Ok(()) => return Ok(()),
+-            Err(e) if is_file_locked_error(&e) && (attempt + 1) < ARCHIVE_MAX_RETRY_ATTEMPTS => {
+-                trace!(
+-                    "Database file is temporarily locked, retrying archive \
+-                     (attempt {}/{}): {e}",
+-                    attempt + 1,
+-                    ARCHIVE_MAX_RETRY_ATTEMPTS
+-                );
+-                tokio::time::sleep(ARCHIVE_RETRY_DELAY).await;
+-            }
+-            Err(e) => {
+-                error!(
+-                    "Failed to rename corrupt database file: {} to {}",
+-                    db_path.display(),
+-                    renamed.display()
+-                );
+-                return Err(e);
+-            }
+-        }
+-    }
+-
+-    // Reached only when every attempt was blocked by a file lock.
+-    error!(
+-        "Failed to rename corrupt database file after {} attempts: {} to {}",
+-        ARCHIVE_MAX_RETRY_ATTEMPTS,
+-        db_path.display(),
+-        renamed.display()
+-    );
+-    Err(io::Error::other(
+-        "corrupt database archive blocked by persistent file lock",
+-    ))
+-}
+-
+-/// Returns `true` when the IO error indicates a temporary file lock held by another handle
+-/// within the same process.  Only meaningful on Windows; always `false` elsewhere.
+-fn is_file_locked_error(e: &io::Error) -> bool {
+-    #[cfg(windows)]
+-    {
+-        // ERROR_SHARING_VIOLATION = 32, ERROR_LOCK_VIOLATION = 33
+-        matches!(e.raw_os_error(), Some(32) | Some(33))
+-    }
+-    #[cfg(not(windows))]
+-    {
+-        let _ = e;
+-        false
+-    }
+-}
+-
+ pub async fn setup_fs_reply_surb_backend<P: AsRef<Path>>(
+     db_path: P,
+     surb_config: &config::ReplySurbs,
+@@ -144,11 +68,10 @@
+         match fs_backend::Backend::try_load(db_path).await {
+             Ok(backend) => Ok(backend),
+             Err(err) => {
+-                error!(
+-                    "setup_fs_reply_surb_backend: Failed to setup persistent storage backend for our reply needs: {err}. We're going to create a fresh database instead. This behaviour might change in the future"
+-                );
+-                archive_corrupted_database(db_path).await?;
+-                setup_fresh_backend(db_path, surb_config).await
++                // YNX: preserve an unclean/unknown reply store in place. Archiving and
++                // silently substituting an empty store can lose pending reply state.
++                error!("Reply storage failed validation; refusing automatic replacement: {err}");
++                Err(ClientCoreError::SurbStorageError { source: Box::new(err) })
+             }
+         }
+     } else {
+@@ -187,3 +110,35 @@
+     QueryHttpRpcNyxdClient::connect(client_config, nyxd_url.as_str())
+         .map_err(|source| ClientCoreError::RpcClientCreationFailure { source })
+ }
++
++#[cfg(test)]
++mod ynx_preservation_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn corrupt_reply_store_is_never_replaced_or_archived() {
++        let directory = tempfile::tempdir().unwrap();
++        let path = directory.path().join("reply.sqlite");
++        let original = b"YNX public corrupt-store rejection fixture";
++        std::fs::write(&path, original).unwrap();
++        assert!(setup_fs_reply_surb_backend(&path, &Default::default()).await.is_err());
++        assert_eq!(std::fs::read(&path).unwrap(), original);
++        assert!(std::fs::read_dir(directory.path()).unwrap().all(|p| !p.unwrap().file_name().to_string_lossy().contains("corrupted")));
++    }
++    #[tokio::test]
++    async fn unclean_completed_flush_is_rejected_without_purge() {
++        let directory = tempfile::tempdir().unwrap();
++        let path = directory.path().join("reply.sqlite");
++        let mut backend = fs_backend::Backend::init(&path).await.unwrap();
++        let storage = CombinedReplyStorage::new(1, 2);
++        backend.init_fresh(&storage).await.unwrap();
++        backend.flush_surb_storage(&storage).await.unwrap();
++        // Simulate a crash after a completed flush but before stop_storage_session.
++        // Upstream used to purge both SURBs and reply keys for this state.
++        backend.shutdown().await;
++        let before = std::fs::read(&path).unwrap();
++        assert!(setup_fs_reply_surb_backend(&path, &Default::default()).await.is_err());
++        assert!(std::fs::read(&path).unwrap() == before, "rejected reply database bytes changed");
++    }
++
++}
+--- a/common/client-core/src/client/real_messages_control/message_handler.rs
++++ b/common/client-core/src/client/real_messages_control/message_handler.rs
+@@ -594,6 +594,7 @@
+         // the surbs and the message carrying them are built against the same view of the network
+         let topology = self.get_topology()?;
+         let reply_surbs = self.generate_reply_surbs(&topology, num_reply_surbs as usize)?;
++        info!("YNX_ANON_SURBS generated={} message_bytes={} packet={}", reply_surbs.len(), message.len(), packet_type);
+ 
+         let reply_keys = reply_surbs
+             .iter()
+@@ -614,7 +615,9 @@
+         .await?;
+ 
+         tracing::trace!("storing {} reply keys", reply_keys.len());
++        let dispatched_surbs = reply_keys.len();
+         self.reply_key_storage.insert_multiple(reply_keys);
++        info!("YNX_ANON_DISPATCH queued=true stored_reply_keys={} packet={}", dispatched_surbs, packet_type);
+ 
+         Ok(())
+     }
+--- a/common/client-core/src/client/received_buffer.rs
++++ b/common/client-core/src/client/received_buffer.rs
+@@ -139,6 +139,7 @@
+         // note: this performs decryption IN PLACE without extra allocation
+         self.message_receiver
+             .recover_plaintext_from_reply(reply_ciphertext, reply_key)?;
++        debug!("YNX_REPLY_DECRYPTED encrypted_bytes={}", reply_ciphertext_size);
+         let fragment_data = reply_ciphertext;
+ 
+         Ok(self.recover_from_fragment(fragment_data, reply_ciphertext_size))
+--- a/common/client-core/surb-storage/src/backend/fs_backend/mod.rs
++++ b/common/client-core/surb-storage/src/backend/fs_backend/mod.rs
+@@ -12,6 +12,7 @@
+ use async_trait::async_trait;
+ use nym_sphinx::anonymous_replies::requests::AnonymousSenderTag;
+ use std::path::{Path, PathBuf};
++use sqlx::{ConnectOptions, Connection};
+ use time::OffsetDateTime;
+ use tracing::{error, info, warn};
+ 
+@@ -61,6 +62,23 @@
+             });
+         }
+ 
++        // YNX: reject UNKNOWN state before writable initialization/migrations.
++        // Even a migration lock can alter SQLite metadata before returning an error.
++        let options = sqlx::sqlite::SqliteConnectOptions::new()
++            .filename(database_path.as_ref())
++            .read_only(true)
++            .create_if_missing(false)
++            .disable_statement_logging();
++        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
++        let status = sqlx::query_as::<_, (bool, OffsetDateTime, bool)>(
++            "SELECT flush_in_progress, previous_flush, client_in_use FROM status"
++        ).fetch_all(&mut connection).await;
++        connection.close().await?;
++        let status = status?;
++        if status.len() != 1 || status[0].0 || status[0].1 == OffsetDateTime::UNIX_EPOCH || status[0].2 {
++            return Err(StorageError::IncompleteDataFlush);
++        }
++
+         let manager = StorageManager::init(database_path, false).await?;
+         match Self::try_load_inner(&manager).await {
+             Ok(()) => Ok(Backend {
+@@ -97,9 +115,9 @@
+         // meaning the database doesn't contain valid data anymore
+         // so we have to purge it
+         if manager.get_client_in_use_status().await? {
+-            error!("the client hasn't undergone through graceful shutdown the last time it's gone down - we can't trust its reply surbs or stored encryption keys. They shall get purged");
+-            manager.delete_all_reply_surb_data().await?;
+-            manager.delete_all_reply_keys().await?;
++            // YNX: an unclean session is UNKNOWN, never permission to purge replies/keys.
++            error!("Unclean previous reply-storage session; refusing automatic purge");
++            return Err(StorageError::IncompleteDataFlush);
+         }
+ 
+         if let Err(err) = manager.get_reply_surb_storage_metadata().await {
+--- a/common/client-libs/gateway-client/src/client/config.rs
++++ b/common/client-libs/gateway-client/src/client/config.rs
+@@ -89,7 +89,9 @@
+             should_reconnect_on_failure: true,
+             reconnection_attempts: Self::DEFAULT_RECONNECTION_ATTEMPTS,
+             reconnection_backoff: Self::DEFAULT_RECONNECTION_BACKOFF,
+-            use_hickory_dns: true,
++            // macOS control-plane gateway hostnames use native getaddrinfo through the existing
++            // official non-Hickory connector. TLS/SNI stays unchanged; SOCKS target DNS is untouched.
++            use_hickory_dns: !cfg!(target_os = "macos"),
+         }
+     }
+ }
+--- a/common/client-libs/gateway-client/src/client/mod.rs
++++ b/common/client-libs/gateway-client/src/client/mod.rs
+@@ -52,6 +52,7 @@
+ pub(crate) mod websockets;
+ #[cfg(not(target_arch = "wasm32"))]
+ use crate::client::websockets::connect_async_with_fallback;
++#[cfg(not(target_arch="wasm32"))] mod numeric_gateway;
+ 
+ pub struct GatewayConfig {
+     pub gateway_identity: ed25519::PublicKey,
+@@ -208,6 +209,18 @@
+                 self.gateway_addresses.primary
+             );
+         }
++        if let Some(policy) = nym_http_api_client::reviewed_network::current() {
++            let fail = |message: String| GatewayClientError::NetworkConnectionFailed { address: "reviewed WSS".into(), source: Box::new(tungstenite::Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied,message))) };
++            if self.gateway_addresses.fallback.is_some() { return Err(fail("Protected gateway has fallback listener".into())); }
++            let identity = self.gateway_identity.to_base58_string();
++            let endpoint = self.gateway_addresses.primary.as_ref();
++            let map = policy.gateway(endpoint, &identity).map_err(fail)?;
++            let expected = policy.binding(endpoint, &identity);
++            let callback = self.connection_fd_callback.clone();
++            let stream = numeric_gateway::connect_reviewed_gateway(&expected, Some(&map), nym_http_api_client::tls::rustls_client_config(), &policy.deadline, |fd| { if let Some(callback)=callback.as_ref() { callback(fd); } }).await.map_err(fail)?;
++            self.connection = SocketState::Available(Box::new(stream));
++            return Ok(());
++        }
+         let (ws_stream, _) = connect_async_with_fallback(
+             &self.gateway_addresses,
+             self.cfg.connection.use_hickory_dns,
+--- a/common/client-libs/validator-client/Cargo.toml
++++ b/common/client-libs/validator-client/Cargo.toml
+@@ -108,3 +108,14 @@
+ # Features below are added to make clippy happy, it seems like they're unused we should remove them
+ tendermint-rpc-http-client = ["tendermint-rpc/http-client"]
+ tendermint-rpc-websocket-client = ["tendermint-rpc/websocket-client"]
++
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.reqwest_011]
++package="reqwest"
++version="=0.11.27"
++default-features=false
++features=["rustls-tls-native-roots"]
++
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies.hyper_014]
++package="hyper"
++version="=0.14.32"
++features=["client"]
+--- a/common/client-libs/validator-client/src/lib.rs
++++ b/common/client-libs/validator-client/src/lib.rs
+@@ -18,9 +18,11 @@
+ pub use client::{Client, Config, EcashApiClient};
+ pub use nym_api_requests::*;
+ pub use nym_http_api_client::UserAgent;
++#[cfg(not(target_arch="wasm32"))] pub use nym_http_api_client::{reviewed_network, reviewed_policy};
+ 
+ #[cfg(feature = "http-client")]
+-pub use cosmrs::rpc::HttpClient as HttpRpcClient;
++#[cfg(target_arch="wasm32")] pub use cosmrs::rpc::HttpClient as HttpRpcClient;
++#[cfg(not(target_arch="wasm32"))] pub use rpc::protected_http::HttpClient as HttpRpcClient;
+ #[cfg(feature = "http-client")]
+ pub use rpc::http_client;
+ 
+--- a/common/client-libs/validator-client/src/nyxd/cosmwasm_client/mod.rs
++++ b/common/client-libs/validator-client/src/nyxd/cosmwasm_client/mod.rs
+@@ -28,7 +28,8 @@
+ #[cfg(feature = "http-client")]
+ use crate::http_client;
+ #[cfg(feature = "http-client")]
+-use cosmrs::rpc::{HttpClient, HttpClientUrl};
++use crate::HttpRpcClient as HttpClient;
++#[cfg(feature="http-client")] use cosmrs::rpc::HttpClientUrl;
+ 
+ pub mod client_traits;
+ mod helpers;
+--- a/common/client-libs/validator-client/src/nyxd/mod.rs
++++ b/common/client-libs/validator-client/src/nyxd/mod.rs
+@@ -85,7 +85,8 @@
+ #[cfg(feature = "http-client")]
+ use crate::{DirectSigningHttpRpcNyxdClient, QueryHttpRpcNyxdClient};
+ #[cfg(feature = "http-client")]
+-use cosmrs::rpc::{HttpClient, HttpClientUrl};
++use crate::HttpRpcClient as HttpClient;
++#[cfg(feature="http-client")] use cosmrs::rpc::HttpClientUrl;
+ 
+ pub mod coin;
+ pub mod contract_traits;
+--- a/common/client-libs/validator-client/src/rpc/mod.rs
++++ b/common/client-libs/validator-client/src/rpc/mod.rs
+@@ -58,6 +58,8 @@
+ #[cfg(feature = "mocks")]
+ pub mod mocks;
+ pub mod reqwest;
++#[cfg(not(target_arch="wasm32"))] mod protected_011;
++#[cfg(not(target_arch="wasm32"))] pub mod protected_http;
+ pub mod types;
+ 
+ #[cfg(feature = "http-client")]
+@@ -65,7 +67,14 @@
+ where
+     U: TryInto<HttpClientUrl, Error = Error>,
+ {
+-    HttpRpcClient::builder(url.try_into()?)
++    let url: HttpClientUrl = url.try_into()?;
++    #[cfg(not(target_arch="wasm32"))]
++    if nym_http_api_client::reviewed_network::active() {
++        let parsed: url::Url = url.clone().into();
++        let client=protected_011::client(&parsed).map_err(|_| Error::invalid_network_address())?;
++        return HttpRpcClient::builder(url).compat_mode(CompatMode::V0_37).client(client).build();
++    }
++    HttpRpcClient::builder(url)
+         .compat_mode(CompatMode::V0_37)
+         .build()
+ }
+--- a/common/client-libs/validator-client/src/rpc/reqwest.rs
++++ b/common/client-libs/validator-client/src/rpc/reqwest.rs
+@@ -56,7 +56,9 @@
+         ReqwestRpcClient {
+             // after updating to nyxd 0.42 and thus updating to cometbft, the compat mode changed
+             compat: CompatMode::V0_37,
+-            inner: reqwest::Client::new(),
++            inner: if nym_http_api_client::reviewed_network::active() {
++                nym_http_api_client::reviewed_network::closed_builder(reqwest::Client::builder()).build().expect("Protected RPC client configuration")
++            } else { reqwest::Client::new() },
+             url,
+         }
+     }
+@@ -97,7 +99,10 @@
+         R: SimpleRequest<S>,
+         S: Dialect,
+     {
+-        let request = self.build_request(request);
++        #[cfg(not(target_arch="wasm32"))] nym_http_api_client::reviewed_network::guard_http(&self.url).map_err(|_| Error::invalid_network_address())?;
++        let operation=async {
++        let mut request = self.build_request(request);
++        if nym_http_api_client::reviewed_network::active() { request=request.timeout(nym_http_api_client::reviewed_network::remaining_budget(std::time::Duration::from_secs(20)).map_err(|_|Error::invalid_network_address())?); }
+         // that's extremely unfortunate. the trait requires returning tendermint rpc error so we have to make best effort error mapping
+         let response = request
+             .send()
+@@ -121,6 +126,8 @@
+         }
+ 
+         R::Response::from_string(bytes).map(Into::into)
++        };
++        if let Some(policy)=nym_http_api_client::reviewed_network::current() { policy.deadline.run(std::time::Duration::from_secs(20),||operation).await.map_err(|_|Error::timeout(std::time::Duration::from_secs(20)))? } else { operation.await }
+     }
+ }
+ 
+--- a/common/http-api-client/src/lib.rs
++++ b/common/http-api-client/src/lib.rs
+@@ -149,6 +149,11 @@
+ use wasmtimer::std::Instant;
+ 
+ pub mod registry;
++#[cfg(not(target_arch = "wasm32"))] pub mod reviewed_map;
++#[cfg(not(target_arch = "wasm32"))] pub mod reviewed_policy;
++#[cfg(not(target_arch = "wasm32"))] pub mod reviewed_network;
++#[cfg(not(target_arch="wasm32"))] pub mod expiry_deadline;
++#[cfg(not(target_arch="wasm32"))] pub use rustls;
+ 
+ // re-exported (not merely `use`d) because it appears as a bound on the public
+ // `ApiClientCore::create_request`, so external crates cannot implement that public trait
+@@ -236,7 +241,8 @@
+         } else {
+             let mut builder = default_builder();
+ 
+-            builder = builder.dns_resolver(Arc::new(HickoryDnsResolver::new()));
++            if !reviewed_network::active() { builder = builder.dns_resolver(Arc::new(HickoryDnsResolver::new())); }
++            builder = reviewed_network::closed_builder(builder);
+ 
+             builder
+                 .build()
+@@ -343,6 +349,8 @@
+ #[derive(Debug, Error)]
+ #[allow(missing_docs)]
+ pub enum HttpClientError {
++    #[error("Protected network rejected: {0}")]
++    ReviewedNetworkRejected(String),
+     #[error("did not provide any valid client URLs")]
+     NoUrlsProvided,
+ 
+@@ -689,6 +697,11 @@
+     pub fn new_with_fronted_urls(
+         urls: Vec<nym_network_defaults::ApiUrl>,
+     ) -> Result<Self, HttpClientError> {
++        #[cfg(not(target_arch="wasm32"))]
++        if reviewed_network::active() {
++            let approved = urls.into_iter().filter_map(|item| { let url = ::url::Url::parse(&item.url).ok()?; if reviewed_network::guard_http(&url).is_ok() { Url::parse(&item.url).ok() } else { None } }).collect::<Vec<_>>();
++            return Self::new_with_urls(approved);
++        }
+         let urls = urls
+             .into_iter()
+             .map(|api_url| {
+@@ -839,7 +852,14 @@
+     }
+ 
+     /// Returns a Client that uses this ClientBuilder configuration.
+-    pub fn build(self) -> Result<Client, HttpClientError> {
++    pub fn build(mut self) -> Result<Client, HttpClientError> {
++        #[cfg(not(target_arch = "wasm32"))]
++        if reviewed_network::active() {
++            for url in &self.urls { reviewed_network::guard_http(&::url::Url::parse(url.as_str())?).map_err(HttpClientError::ReviewedNetworkRejected)?; }
++            self.reqwest_client_builder = Some(reviewed_network::closed_builder(self.reqwest_client_builder.take().unwrap_or_else(default_builder)));
++            self.use_secure_dns = false; self.retry_limit = 0;
++            #[cfg(feature="tunneling")] { self.front = fronted::Front::off(); }
++        }
+         if let Some(err) = self.error {
+             return Err(err);
+         }
+@@ -1243,6 +1263,7 @@
+         let mut req = reqwest::Request::new(method, url.into());
+ 
+         self.apply_hosts_to_req(&mut req);
++        #[cfg(not(target_arch="wasm32"))] reviewed_network::guard_http(req.url()).map_err(HttpClientError::ReviewedNetworkRejected)?;
+ 
+         let client = if let Some(client) = &self.reqwest_client {
+             client.clone()
+@@ -1297,6 +1318,7 @@
+                 .build()
+                 .map_err(HttpClientError::reqwest_client_build_error)?;
+             let (domain, _front_used) = self.apply_hosts_to_req(&mut req);
++            #[cfg(not(target_arch="wasm32"))] reviewed_network::guard_http(req.url()).map_err(HttpClientError::ReviewedNetworkRejected)?;
+             let domain = domain.map(str::to_owned);
+             let url: Url = req.url().clone().into();
+             // internal bookkeeping only -- never sent on the wire.
+@@ -1323,7 +1345,10 @@
+                     .reqwest_client
+                     .as_ref()
+                     .unwrap_or_else(|| &*SHARED_CLIENT);
+-                client.execute(req).await
++                if let Some(policy)=reviewed_network::current() {
++                    reviewed_network::clamp_request(&mut req).map_err(HttpClientError::ReviewedNetworkRejected)?;
++                    match policy.deadline.run(Duration::from_secs(20),||client.execute(req)).await { Ok(result)=>result, Err(_)=>return Err(HttpClientError::ReviewedNetworkRejected("policy deadline expired".into())) }
++                } else { client.execute(req).await }
+             };
+ 
+             match response {
+--- a/common/http-api-client/src/registry.rs
++++ b/common/http-api-client/src/registry.rs
+@@ -70,6 +70,7 @@
+         }
+     }
+ 
++    #[cfg(not(target_arch="wasm32"))] let b = crate::reviewed_network::closed_builder(b);
+     b
+ }
+ 
+--- a/common/socks5-client-core/src/lib.rs
++++ b/common/socks5-client-core/src/lib.rs
+@@ -127,6 +127,10 @@
+             .secondary_packet_size
+             .unwrap_or(base_debug.traffic.primary_packet_size);
+ 
++        info!("YNX_LISTENER_CONFIG anon={} bind={} connection_start_surbs={} per_request_surbs={} packet={} provider_interface={} socks_protocol={}",
++            socks5_config.send_anonymously, socks5_config.bind_address,
++            socks5_config.socks5_debug.connection_start_surbs, socks5_config.socks5_debug.per_request_surbs,
++            packet_type, socks5_config.provider_interface_version, socks5_config.socks5_protocol_version);
+         let authenticator = Authenticator::new(auth_methods, allowed_users);
+         let mut sphinx_socks = NymSocksServer::new(
+             socks5_config.bind_address,
+@@ -215,6 +219,15 @@
+             Some(default_query_dkg_client_from_config(&self.config.base)?)
+         };
+ 
++        info!("YNX_CONSUMED_CONFIG anon={} credentials_enabled={} dkg_client_created={} bind={} packet={} poisson_disabled={} loop_cover_disabled={} per_hop_ms={} send_ms={} cover_ms={}",
++            self.config.socks5.send_anonymously, !self.config.base.client.disabled_credentials_mode,
++            dkg_query_client.is_some(), self.config.socks5.bind_address, self.config.base.debug.traffic.packet_type,
++            self.config.base.debug.traffic.disable_main_poisson_packet_distribution,
++            self.config.base.debug.cover_traffic.disable_loop_cover_traffic_stream,
++            self.config.base.debug.traffic.average_packet_delay.as_millis(),
++            self.config.base.debug.traffic.message_sending_average_delay.as_millis(),
++            self.config.base.debug.cover_traffic.loop_cover_traffic_average_delay.as_millis());
++
+         let mut base_builder =
+             BaseClientBuilder::new(self.config.base(), self.storage, dkg_query_client)
+                 .with_shutdown(self.shutdown_manager.shutdown_tracker_owned())
+--- a/common/socks5-client-core/src/socks/client.rs
++++ b/common/socks5-client-core/src/socks/client.rs
+@@ -343,9 +343,11 @@
+         let msg =
+             Socks5ProviderRequest::new_provider_data(self.config.provider_interface_version, req);
+ 
++        let bytes = msg.into_bytes();
++        info!("YNX_ANON_CONNECT return_address=false requested_surbs={} request_bytes={}", self.config.connection_start_surbs, bytes.len());
+         let input_message = InputMessage::new_anonymous(
+             self.service_provider,
+-            msg.into_bytes(),
++            bytes,
+             self.config.connection_start_surbs,
+             TransmissionLane::ConnectionId(self.connection_id),
+             self.packet_type,
+@@ -475,6 +477,8 @@
+             SocksVersion::V5 => SocksRequest::from_stream_socks5(&mut self.stream).await?,
+         };
+ 
++        info!("YNX_SOCKS_REQUEST version={} domain={} port={} address_bytes={} target_resolution=exit",
++            request.version, matches!(request.addr_type, super::types::AddrType::Domain), request.port, request.addr.len());
+         let remote_address = request.address_string();
+ 
+         // setup for receiving from the mixnet
+--- a/common/socks5-client-core/src/socks/mixnet_responses.rs
++++ b/common/socks5-client-core/src/socks/mixnet_responses.rs
+@@ -101,6 +101,7 @@
+         reconstructed_message: ReconstructedMessage,
+     ) -> Result<(), Socks5ClientCoreError> {
+         let raw_message = reconstructed_message.message;
++        debug!("YNX_PROVIDER_RESPONSE bytes={}", raw_message.len());
+         if reconstructed_message.sender_tag.is_some() {
+             warn!("this message was sent anonymously - it couldn't have come from the service provider");
+         }
+--- /dev/null
++++ b/clients/socks5/src/commands/reviewed.rs
+@@ -0,0 +1,68 @@
++use std::{error::Error, path::PathBuf, fs::File, io::Read};
++use nym_crypto::{Digest, sha2::Sha256};
++use nym_validator_client::reviewed_network::{self, current};
++use nym_validator_client::reviewed_policy::Stage;
++
++pub fn install(path:&PathBuf, digest:&str, run_id:&str, stage:Stage)->Result<(),Box<dyn Error+Send+Sync>> {
++    use std::os::unix::fs::MetadataExt;
++    unsafe extern "C" { fn geteuid()->u32; }
++    let before=std::fs::symlink_metadata(path)?;
++    if !before.is_file() || before.uid()!=unsafe{geteuid()} || before.nlink()!=1 || before.mode()&0o777!=0o600 || before.len()>65536 {return Err("Unsafe reviewed network file".into())}
++    let mut file=File::open(path)?; let actual=file.metadata()?;
++    if actual.ino()!=before.ino() || actual.dev()!=before.dev() || actual.uid()!=before.uid() || actual.mode()!=before.mode() || actual.nlink()!=1 {return Err("Changed reviewed network file".into())}
++    let mut bytes=Vec::new(); file.by_ref().take(65537).read_to_end(&mut bytes)?;
++    let computed=Sha256::digest(&bytes).iter().map(|x|format!("{x:02x}")).collect::<String>();
++    if bytes.len()>65536 || digest.len()!=64 || computed!=digest {return Err("Reviewed network SHA mismatch".into())}
++    reviewed_network::install(&bytes,run_id,stage)?;
++    unsafe extern "C" { fn umask(mask:u32)->u32; }
++    // This owned protected child only: every newly provisioned DB/key/config is private.
++    unsafe { umask(0o077); }
++    Ok(())
++}
++async fn get(path:&str,page:Option<u64>)->Result<serde_json::Value,Box<dyn Error+Send+Sync>> {
++    let mut url=url::Url::parse(&format!("https://validator.nymtech.net/api/{path}"))?;
++    if let Some(page)=page {url.query_pairs_mut().append_pair("page",&page.to_string()).append_pair("per_page","250");}
++    let client=reviewed_network::direct_http_client(&url)?;
++    let policy=current().ok_or("Missing protected directory deadline")?;
++    let mut request=client.get(url).build()?;reviewed_network::clamp_request(&mut request)?;
++    policy.deadline.run(std::time::Duration::from_secs(20),||async {
++    let mut response=client.execute(request).await?;
++    if response.status().as_u16()!=200 {return Err("Directory HTTPS did not return 200".into())}
++    let mut bytes=Vec::new();
++    while let Some(chunk)=response.chunk().await? {
++        if bytes.len()+chunk.len()>4_194_304 {return Err("Oversized directory page".into())};bytes.extend_from_slice(&chunk);
++    }
++    Ok::<serde_json::Value,Box<dyn Error+Send+Sync>>(serde_json::from_slice(&bytes)?)
++    }).await.map_err(|_|"Directory policy deadline")?
++}
++async fn pages(path:&str,wrapped:bool)->Result<serde_json::Value,Box<dyn Error+Send+Sync>> {
++    let mut first=get(path,Some(0)).await?;
++    let first_page=if wrapped {&first["nodes"]} else {&first};
++    let total=first_page["pagination"]["total"].as_u64().ok_or("Missing directory total")?;
++    if total==0 || total>20000 || first_page["pagination"]["page"]!=0 {return Err("Invalid directory pagination".into())}
++    let mut rows=first_page["data"].as_array().ok_or("Missing directory rows")?.clone();
++    let metadata=first.get("metadata").cloned();
++    for page in 1..=80 {
++        if rows.len() as u64==total {break}
++        if rows.len() as u64>total {return Err("Directory count overflow".into())}
++        let next=get(path,Some(page)).await?;
++        if wrapped && next.get("metadata")!=metadata.as_ref() {return Err("Directory changed during pagination".into())}
++        let value=if wrapped {&next["nodes"]} else {&next};
++        if value["pagination"]["total"].as_u64()!=Some(total) || value["pagination"]["page"].as_u64()!=Some(page) {return Err("Directory page mismatch".into())}
++        let additions=value["data"].as_array().ok_or("Missing directory page rows")?;
++        if additions.is_empty() {return Err("Incomplete directory".into())}; rows.extend(additions.clone());
++    }
++    if rows.len() as u64!=total {return Err("Incomplete bounded directory".into())}
++    let page=if wrapped {&mut first["nodes"]} else {&mut first};
++    page["data"]=serde_json::Value::Array(rows); page["pagination"]["page"]=serde_json::json!(0);
++    Ok(first)
++}
++pub async fn directory()->Result<(),Box<dyn Error+Send+Sync>> {
++    if current().is_none_or(|x|x.stage!=Stage::DirectoryBootstrap) {return Err("Directory command requires its protected stage".into())}
++    let basic=pages("v2/unstable/nym-nodes/skimmed",true).await?;
++    let described=pages("v2/nym-nodes/described",false).await?;
++    let epoch=get("v1/epoch/current",None).await?;
++    let output=serde_json::to_vec(&serde_json::json!({"schema":"YNX_NYM_DIRECTORY_V1","basic":basic,"described":described,"epoch":epoch}))?;
++    if output.len()>16_777_216 {return Err("Oversized directory snapshot".into())}
++    use std::io::Write; let mut stdout=std::io::stdout().lock();stdout.write_all(&output)?;stdout.write_all(b"\n")?;Ok(())
++}
+--- /dev/null
++++ b/common/client-libs/gateway-client/src/client/numeric_gateway.rs
+@@ -0,0 +1,41 @@
++//! Executable callee proposal, independent of Nym. The caller must supply the already reviewed
++//! epoch/identity-bound map, never learn peers by attempting DNS or observing a connection.
++use std::{sync::Arc, time::Duration};
++use tokio::net::{TcpSocket, TcpStream};
++use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
++pub use nym_http_api_client::reviewed_map::{GatewayBinding, ReviewedGatewayMap};
++
++/// Uses only typed SocketAddr at the TCP boundary. Original endpoint is preserved for TLS SNI,
++/// certificate hostname verification and HTTP Host. No getaddrinfo/Hickory/hostname fallback.
++/// Caller supplies the unchanged production Rustls config; test roots belong only to the fixture.
++pub async fn connect_reviewed_gateway(
++    expected: &GatewayBinding<'_>,
++    reviewed: Option<&ReviewedGatewayMap>,
++    connector: Arc<nym_http_api_client::rustls::ClientConfig>,
++    deadline: &nym_http_api_client::expiry_deadline::AbsolutePolicyDeadline,
++    on_socket_created: impl Fn(i32),
++) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, String> {
++    use std::os::fd::AsRawFd;
++    let map = reviewed.ok_or("missing-reviewed-gateway-map")?;
++    map.validate(expected)?; // Before creating a socket, including on every reconnect.
++    let mut failure = "no-reviewed-peer".to_string();
++    for &peer in &map.peers {
++        deadline.remaining().map_err(|_|"reviewed-policy-expired")?;
++        let socket = if peer.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }
++            .map_err(|e| format!("socket:{e}"))?;
++        on_socket_created(socket.as_raw_fd()); // Nym's existing callback runs BEFORE connect.
++        match deadline.run(Duration::from_secs(2), || socket.connect(peer)).await {
++            Ok(Ok(stream)) => {
++                // Reject TLS/HTTP failure rather than retry another hostname or downgrade ws.
++                return deadline.run(Duration::from_secs(3), ||
++                    tokio_tungstenite::client_async_tls_with_config(expected.endpoint, stream,
++                        None, Some(Connector::Rustls(connector))))
++                    .await.map_err(|_| "tls-handshake-timeout".to_string())?
++                    .map(|(stream, _)| stream).map_err(|e| format!("normal-tls-or-wss:{e}"));
++            }
++            Ok(Err(error)) => failure = format!("numeric-connect:{error}"),
++            Err(_) => { deadline.remaining().map_err(|_|"reviewed-policy-expired")?; failure = "numeric-connect-timeout".into(); },
++        }
++    }
++    Err(failure)
++}
+--- /dev/null
++++ b/common/client-libs/validator-client/src/rpc/protected_011.rs
+@@ -0,0 +1,20 @@
++//! Tendermint's distinct locked reqwest0.11 transport needs its own typed resolver.
++use std::{sync::Arc,time::Duration};
++struct RejectUnknown;
++impl reqwest_011::dns::Resolve for RejectUnknown {
++    fn resolve(&self,name:hyper_014::client::connect::dns::Name)->reqwest_011::dns::Resolving {
++        let url=url::Url::parse(&format!("https://{}/",name.as_str()));
++        Box::pin(async move {
++            let peers=url.ok().and_then(|url|nym_http_api_client::reviewed_network::http_map(&url).ok().flatten()).map(|x|x.peers);
++            match peers {Some(peers)=>Ok(Box::new(peers.into_iter()) as reqwest_011::dns::Addrs),None=>Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Unreviewed or expired RPC DNS").into())}
++        })
++    }
++}
++pub fn client(url:&url::Url)->Result<reqwest_011::Client,String> {
++    let _map=nym_http_api_client::reviewed_network::http_map(url)?.ok_or("Missing protected RPC map")?;
++    if url.host_str()!=Some("rpc.nymtech.net") {return Err("Protected RPC origin mismatch".into())}
++    reqwest_011::Client::builder().use_rustls_tls().https_only(true).http1_only().no_proxy()
++        .redirect(reqwest_011::redirect::Policy::none()).connect_timeout(nym_http_api_client::reviewed_network::remaining_budget(Duration::from_secs(8))?).timeout(nym_http_api_client::reviewed_network::remaining_budget(Duration::from_secs(20))?)
++        .pool_max_idle_per_host(0).dns_resolver(Arc::new(RejectUnknown))
++        .build().map_err(|_|"Protected RPC client build failed".into())
++}
+--- /dev/null
++++ b/common/client-libs/validator-client/src/rpc/protected_http.rs
+@@ -0,0 +1,122 @@
++//! Private raw transport prevents direct upstream calls from escaping per-request expiry.
++use async_trait::async_trait;
++use cosmrs::rpc::HttpClient as RawHttpClient;
++use tendermint_rpc::{Client,Error,SimpleRequest,HttpClientUrl};
++use std::{time::Duration,future::Future};
++use cosmrs::tendermint::{self,block::Height,evidence::Evidence,Hash};
++use tendermint_rpc::{endpoint,query::Query,Order};
++#[derive(Clone,Debug)]
++pub struct HttpClient { inner: RawHttpClient, url:url::Url }
++pub struct Builder { inner:tendermint_rpc::client::http::Builder, url:url::Url }
++impl HttpClient {
++    pub fn set_compat_mode(&mut self,value:tendermint_rpc::client::CompatMode) {self.inner.set_compat_mode(value)}
++    async fn guarded<T,F:Future<Output=Result<T,Error>>+Send>(&self,factory:impl FnOnce()->F+Send)->Result<T,Error> {
++        if let Some(policy)=nym_http_api_client::reviewed_network::current() {
++            nym_http_api_client::reviewed_network::guard_http(&self.url).map_err(|_|Error::invalid_network_address())?;
++            policy.deadline.run(Duration::from_secs(20),factory).await.map_err(|_|Error::timeout(Duration::from_secs(20)))?
++        } else {factory().await}
++    }
++    pub fn builder(url:HttpClientUrl)->Builder {Builder{url:url.clone().into(),inner:RawHttpClient::builder(url)}}
++    pub fn new<U>(url:U)->Result<Self,Error> where U:TryInto<HttpClientUrl,Error=Error> {Self::builder(url.try_into()?).build()}
++}
++impl Builder {
++    pub fn compat_mode(mut self,value:tendermint_rpc::client::CompatMode)->Self {self.inner=self.inner.compat_mode(value);self}
++    pub fn timeout(mut self,value:Duration)->Self {self.inner=self.inner.timeout(value);self}
++    pub fn client(mut self,value:reqwest_011::Client)->Self {self.inner=self.inner.client(value);self}
++    pub fn proxy_url(mut self,value:HttpClientUrl)->Self {self.inner=self.inner.proxy_url(value);self}
++    pub fn user_agent(mut self,value:String)->Self {self.inner=self.inner.user_agent(value);self}
++    pub fn build(mut self)->Result<HttpClient,Error> {
++        if nym_http_api_client::reviewed_network::active() { self.inner=self.inner.client(super::protected_011::client(&self.url).map_err(|_|Error::invalid_network_address())?); }
++        Ok(HttpClient{inner:self.inner.build()?,url:self.url})
++    }
++}
++// Forward every upstream override, preserving CompatMode and the private raw inner.
++#[async_trait]
++impl Client for HttpClient {
++    async fn perform<R>(&self, request: R) -> Result<R::Output, Error>
++    where
++        R: SimpleRequest,{
++        self.guarded(||self.inner.perform(request)).await
++    }
++
++    async fn block<H>(&self, height: H) -> Result<endpoint::block::Response, Error>
++    where
++        H: Into<Height> + Send,{
++        self.guarded(||self.inner.block(height)).await
++    }
++
++    async fn block_by_hash(
++        &self,
++        hash: tendermint::Hash,
++    ) -> Result<endpoint::block_by_hash::Response, Error>{
++        self.guarded(||self.inner.block_by_hash(hash)).await
++    }
++
++    async fn latest_block(&self) -> Result<endpoint::block::Response, Error>{
++        self.guarded(||self.inner.latest_block()).await
++    }
++
++    async fn block_results<H>(&self, height: H) -> Result<endpoint::block_results::Response, Error>
++    where
++        H: Into<Height> + Send,{
++        self.guarded(||self.inner.block_results(height)).await
++    }
++
++    async fn latest_block_results(&self) -> Result<endpoint::block_results::Response, Error>{
++        self.guarded(||self.inner.latest_block_results()).await
++    }
++
++    async fn block_search(
++        &self,
++        query: Query,
++        page: u32,
++        per_page: u8,
++        order: Order,
++    ) -> Result<endpoint::block_search::Response, Error>{
++        self.guarded(||self.inner.block_search(query,page,per_page,order)).await
++    }
++
++    async fn header<H>(&self, height: H) -> Result<endpoint::header::Response, Error>
++    where
++        H: Into<Height> + Send,{
++        self.guarded(||self.inner.header(height)).await
++    }
++
++    async fn header_by_hash(
++        &self,
++        hash: Hash,
++    ) -> Result<endpoint::header_by_hash::Response, Error>{
++        self.guarded(||self.inner.header_by_hash(hash)).await
++    }
++
++    async fn broadcast_evidence(
++        &self,
++        evidence: Evidence,
++    ) -> Result<endpoint::evidence::Response, Error>{
++        self.guarded(||self.inner.broadcast_evidence(evidence)).await
++    }
++
++    async fn tx(&self, hash: Hash, prove: bool) -> Result<endpoint::tx::Response, Error>{
++        self.guarded(||self.inner.tx(hash,prove)).await
++    }
++
++    async fn tx_search(
++        &self,
++        query: Query,
++        prove: bool,
++        page: u32,
++        per_page: u8,
++        order: Order,
++    ) -> Result<endpoint::tx_search::Response, Error>{
++        self.guarded(||self.inner.tx_search(query,prove,page,per_page,order)).await
++    }
++
++    async fn broadcast_tx_commit<T>(
++        &self,
++        tx: T,
++    ) -> Result<endpoint::broadcast::tx_commit::Response, Error>
++    where
++        T: Into<Vec<u8>> + Send,{
++        self.guarded(||self.inner.broadcast_tx_commit(tx)).await
++    }
++}
+--- /dev/null
++++ b/common/http-api-client/src/expiry_deadline.rs
+@@ -0,0 +1,42 @@
++//! Additive absolute-expiry guard. No change to the five previously frozen DNS candidates.
++//! Future factories are invoked only after the deadline check. Every subsequent poll is also
++//! checked, since a timeout combinator alone can poll an already-expired inner future first.
++use std::{future::Future, pin::pin, task::Poll, time::{Duration, SystemTime, UNIX_EPOCH}};
++use tokio::time::Instant;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DeadlineFailure { PolicyExpired, StepTimedOut }
++#[derive(Clone, Copy)]
++pub struct AbsolutePolicyDeadline { wall: SystemTime, monotonic: Instant }
++impl AbsolutePolicyDeadline {
++    pub fn from_unix_seconds(expires_at: u64) -> Result<Self, DeadlineFailure> {
++        let wall = UNIX_EPOCH.checked_add(Duration::from_secs(expires_at)).ok_or(DeadlineFailure::PolicyExpired)?;
++        let remaining = wall.duration_since(SystemTime::now()).map_err(|_|DeadlineFailure::PolicyExpired)?;
++        if remaining.is_zero() {return Err(DeadlineFailure::PolicyExpired)}
++        Ok(Self {wall, monotonic: Instant::now().checked_add(remaining).ok_or(DeadlineFailure::PolicyExpired)?})
++    }
++    pub fn remaining(&self) -> Result<Duration, DeadlineFailure> {
++        let wall = self.wall.duration_since(SystemTime::now()).map_err(|_|DeadlineFailure::PolicyExpired)?;
++        let monotonic = self.monotonic.checked_duration_since(Instant::now()).ok_or(DeadlineFailure::PolicyExpired)?;
++        let value = wall.min(monotonic);
++        if value.is_zero() {Err(DeadlineFailure::PolicyExpired)} else {Ok(value)}
++    }
++    /// Share this one deadline across all numeric peers/TLS/body work. Do not restart it per peer.
++    pub async fn run<T, F: Future<Output=T>>(&self, step_cap: Duration, factory: impl FnOnce()->F) -> Result<T, DeadlineFailure> {
++        let remaining=self.remaining()?;
++        let step_deadline=Instant::now()+remaining.min(step_cap);
++        let guarded=async {
++            self.remaining()?;
++            let mut operation=pin!(factory());
++            std::future::poll_fn(|cx| {
++                if self.remaining().is_err() {return Poll::Ready(Err(DeadlineFailure::PolicyExpired))}
++                if Instant::now()>=step_deadline {return Poll::Ready(Err(DeadlineFailure::StepTimedOut))}
++                operation.as_mut().poll(cx).map(Ok)
++            }).await
++        };
++        match tokio::time::timeout_at(step_deadline,guarded).await {
++            Ok(result)=>result,
++            Err(_)=>Err(if self.remaining().is_err() {DeadlineFailure::PolicyExpired}else{DeadlineFailure::StepTimedOut}),
++        }
++    }
++}
+--- /dev/null
++++ b/common/http-api-client/src/reviewed_map.rs
+@@ -0,0 +1,42 @@
++//! Shared pure typed numeric endpoint map. No Tokio/WebSocket dependency.
++use std::net::SocketAddr;
++use url::Url;
++
++#[derive(Clone, Debug)]
++pub struct ReviewedGatewayMap {
++    pub endpoint: String,
++    pub gateway_identity: String,
++    pub run_id: String,
++    pub epoch: u64,
++    pub directory_sha256: [String; 3],
++    pub valid_until_unix: u64,
++    pub peers: Vec<SocketAddr>,
++}
++pub struct GatewayBinding<'a> {
++    pub endpoint: &'a str,
++    pub gateway_identity: &'a str,
++    pub run_id: &'a str,
++    pub epoch: u64,
++    pub directory_sha256: &'a [String; 3],
++    pub now_unix: u64,
++}
++impl ReviewedGatewayMap {
++    pub fn validate(&self, expected: &GatewayBinding<'_>) -> Result<(), String> {
++        self.validate_for_scheme(expected, "wss")
++    }
++    pub(crate) fn validate_for_scheme(&self, expected: &GatewayBinding<'_>, scheme: &str) -> Result<(), String> {
++        let uri = Url::parse(expected.endpoint).map_err(|_| "invalid-endpoint")?;
++        if uri.scheme() != scheme || uri.host_str().is_none() || !uri.username().is_empty()
++            || uri.password().is_some() || uri.fragment().is_some() || uri.query().is_some()
++            || self.endpoint != expected.endpoint || self.gateway_identity != expected.gateway_identity
++            || self.run_id != expected.run_id || self.epoch != expected.epoch
++            || &self.directory_sha256 != expected.directory_sha256
++            || expected.now_unix >= self.valid_until_unix
++            || self.peers.is_empty() || self.peers.len() > 8
++            || self.peers.iter().any(|peer| peer.port() != uri.port_or_known_default().unwrap_or(443)
++                || peer.ip().is_unspecified() || peer.ip().is_multicast())
++        { return Err("unreviewed-or-expired-gateway-map".into()); }
++        Ok(())
++    }
++}
++
+--- /dev/null
++++ b/common/http-api-client/src/reviewed_network.rs
+@@ -0,0 +1,115 @@
++//! YNX protected control-plane policy. Numeric maps never authorize user-target DNS.
++//! Installation is once-only and is mandatory before the protected CLI dispatches any client.
++use std::{net::SocketAddr, sync::{Arc, OnceLock}, time::{Duration, SystemTime, UNIX_EPOCH}};
++use reqwest::dns::{Addrs, Name, Resolve, Resolving};
++use crate::reviewed_policy::{ExpectedPolicy, InstalledPolicy, Purpose, Stage};
++use crate::reviewed_map::{GatewayBinding, ReviewedGatewayMap};
++
++pub const NETWORK_DEFAULTS_SHA256: &str = "596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b";
++pub struct Context {
++    policy: InstalledPolicy, pub deadline: crate::expiry_deadline::AbsolutePolicyDeadline, pub run_id: String, pub stage: Stage, pub epoch: u64,
++    pub hashes: [String;3], pub entry_identity: String, pub expires_at: u64,
++    http: Vec<(String, u16, Vec<SocketAddr>)>,
++}
++static INSTALLED: OnceLock<Context> = OnceLock::new();
++pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|x|x.as_secs()).unwrap_or(u64::MAX) }
++pub fn current() -> Option<&'static Context> { INSTALLED.get() }
++pub fn active() -> bool { current().is_some() }
++fn invalid(s: &str) -> String { format!("YNX reviewed network: {s}") }
++fn public(ip: std::net::IpAddr) -> bool {
++    match ip { std::net::IpAddr::V4(x) => !x.is_private() && !x.is_loopback() && !x.is_link_local() && !x.is_unspecified() && !x.is_multicast() && x.octets()[0] != 0,
++      std::net::IpAddr::V6(x) => (x.segments()[0] & 0xe000) == 0x2000 }
++}
++pub fn install(bytes: &[u8], expected_run: &str, stage: Stage) -> Result<(), String> {
++    if bytes.len()>65536 || active() { return Err(invalid("oversize or repeated install")) }
++    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_|invalid("malformed JSON"))?;
++    let expiry = value["expiresAt"].as_u64().ok_or_else(||invalid("expiry"))?;
++    let epoch = value["directoryEpoch"].as_u64();
++    let hashes: Option<[String;3]> = value.get("directorySHA256").map(|v|serde_json::from_value(v.clone())).transpose().map_err(|_|invalid("directory hashes"))?;
++    let identity = value["entryIdentity"].as_str().map(str::to_owned);
++    let clock = now();
++    if expiry > clock.saturating_add(86400) { return Err(invalid("unbounded expiry")) }
++    let policy = InstalledPolicy::install(bytes, &ExpectedPolicy { run_id: expected_run, stage, now_unix:clock,
++        valid_until_unix: if stage==Stage::DirectoryBootstrap {clock.saturating_add(120)} else {expiry},
++        epoch, directory_sha256:hashes.as_ref(), entry_identity:identity.as_deref(),
++        network_defaults_sha256:Some(NETWORK_DEFAULTS_SHA256) })?;
++    let rows = value["endpoints"].as_array().ok_or_else(||invalid("endpoints"))?;
++    let mut http = Vec::new(); let mut gateway_count=0;
++    for row in rows {
++        let host=row["host"].as_str().ok_or_else(||invalid("host"))?;
++        let port=u16::try_from(row["port"].as_u64().ok_or_else(||invalid("port"))?).map_err(|_|invalid("port"))?;
++        let ips:Vec<std::net::IpAddr> = serde_json::from_value(row["addresses"].clone()).map_err(|_|invalid("addresses"))?;
++        if ips.iter().any(|x|!public(*x)) {return Err(invalid("non-public peer"))}
++        match row["purpose"].as_str() {
++            Some("directoryHTTPS") | Some("chainRPC") => {
++                // These numeric roots are from the pinned official mainnet source; normal CA,
++                // SNI and hostname verification remain mandatory. No fronting/mirror learning.
++                let allowed:Vec<std::net::IpAddr> = match host {
++                    "validator.nymtech.net" if row["purpose"]=="directoryHTTPS" => vec!["92.39.63.14".parse().unwrap()],
++                    "rpc.nymtech.net" if row["purpose"]=="chainRPC" => ["194.182.169.49","91.92.200.116","2a04:c43:e00:6f28:400:d8ff:fe00:1483","2a04:c46:e00:6f28:4b3:68ff:fe00:460"].iter().map(|x|x.parse().unwrap()).collect(),
++                    _ => return Err(invalid("unreviewed infrastructure origin")),
++                };
++                if port!=443 || ips!=allowed {return Err(invalid("infrastructure map differs from fixed source"))}
++                http.push((host.to_owned(),port,ips.iter().map(|x|SocketAddr::new(*x,port)).collect()));
++            }
++            Some("gatewayWSS") if stage==Stage::RouteRuntime => { gateway_count+=1; },
++            _ => return Err(invalid("purpose")),
++        }
++    }
++    if (stage==Stage::RouteRuntime && gateway_count!=1) || http.len()!=2 {return Err(invalid("incomplete control plane"))}
++    let context=Context {deadline:crate::expiry_deadline::AbsolutePolicyDeadline::from_unix_seconds(expiry).map_err(|_|invalid("expired install"))?,policy,run_id:expected_run.into(),stage,epoch:epoch.unwrap_or(0),hashes:hashes.unwrap_or_default(),entry_identity:identity.unwrap_or_default(),expires_at:expiry,http};
++    INSTALLED.set(context).map_err(|_|invalid("repeated install"))
++}
++impl Context {
++    pub fn binding<'a>(&'a self, endpoint:&'a str, identity:&'a str) -> GatewayBinding<'a> {
++        GatewayBinding {endpoint,gateway_identity:identity,run_id:&self.run_id,epoch:self.epoch,directory_sha256:&self.hashes,now_unix:now()}
++    }
++    pub fn gateway(&self, endpoint:&str, actual_identity:&str)->Result<ReviewedGatewayMap,String> {
++        if self.stage!=Stage::RouteRuntime {return Err(invalid("gateway in directory stage"))}
++        self.policy.map(endpoint,Purpose::GatewayWSS,actual_identity,now())
++    }
++}
++pub fn http_map(url:&url::Url)->Result<Option<ReviewedGatewayMap>,String> {
++    let Some(ctx)=current() else {return Ok(None)};
++    if url.scheme()!="https" || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {return Err(invalid("HTTP origin"))}
++    let mut clean=url.clone(); clean.set_query(None);
++    ctx.policy.map(clean.as_str(),Purpose::DirectoryHTTPS,"",now())
++        .or_else(|_|ctx.policy.map(clean.as_str(),Purpose::ChainRPC,"",now())).map(Some)
++}
++pub fn guard_http(url:&url::Url)->Result<(),String> { http_map(url).map(|_|()) }
++struct RejectUnknown;
++impl Resolve for RejectUnknown {
++    fn resolve(&self,name:Name)->Resolving {
++        let url=url::Url::parse(&format!("https://{}/",name.as_str()));
++        Box::pin(async move {
++            let peers=url.ok().and_then(|url|http_map(&url).ok().flatten()).map(|map|map.peers);
++            match peers {Some(peers)=>Ok(Box::new(peers.into_iter()) as Addrs),None=>Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Unreviewed or expired control-plane DNS").into())}
++        })
++    }
++}
++pub fn closed_builder(mut builder:reqwest::ClientBuilder)->reqwest::ClientBuilder {
++    let Some(ctx)=current() else {return builder};
++    builder=builder.use_preconfigured_tls((*crate::tls::rustls_client_config()).clone())
++        .https_only(true).http1_only().no_proxy().redirect(reqwest::redirect::Policy::none())
++        .retry(reqwest::retry::never()).connect_timeout(remaining_budget(Duration::from_secs(8)).unwrap_or(Duration::from_nanos(1))).timeout(remaining_budget(Duration::from_secs(20)).unwrap_or(Duration::from_nanos(1)))
++        .pool_max_idle_per_host(0).dns_resolver(Arc::new(RejectUnknown));
++    let _ = ctx;
++    builder
++}
++pub fn direct_http_client(url:&url::Url)->Result<reqwest::Client,String> {
++    guard_http(url)?; closed_builder(reqwest::Client::builder()).build().map_err(|_|invalid("HTTP client build"))
++}
++
++/// Exact wall-clock remainder, not an integer second snapshot. No caller can renew it.
++pub fn remaining_budget(maximum: Duration)->Result<Duration,String> {
++    let Some(context)=current() else {return Ok(maximum)};
++    let remaining=context.deadline.remaining().map_err(|_|invalid("policy expired"))?;
++    if remaining.is_zero() {return Err(invalid("policy expired"))} Ok(remaining.min(maximum))
++}
++/// Reqwest's request timeout includes response body consumption, even with a held client.
++pub fn clamp_request(request:&mut reqwest::Request)->Result<(),String> {
++    if !active() {return Ok(())}
++    let budget=remaining_budget(Duration::from_secs(20))?;
++    let existing=request.timeout().copied().unwrap_or(budget);
++    *request.timeout_mut()=Some(existing.min(budget));Ok(())
++}
+--- /dev/null
++++ b/common/http-api-client/src/reviewed_policy.rs
+@@ -0,0 +1,75 @@
++//! Candidate typed policy for the original Nym owner to install before any protected network
++//! callee. SHA/file/CLI binding is the caller's mandatory boundary; JSON is not an NE grant.
++use serde::Deserialize;
++use std::net::{IpAddr, SocketAddr};
++use crate::reviewed_map::ReviewedGatewayMap;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
++pub enum Stage { #[serde(rename="directory-bootstrap")] DirectoryBootstrap, #[serde(rename="route-runtime")] RouteRuntime }
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
++pub enum Purpose { #[serde(rename="directoryHTTPS")] DirectoryHTTPS, #[serde(rename="chainRPC")] ChainRPC, #[serde(rename="gatewayWSS")] GatewayWSS }
++#[derive(Debug, Clone, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Endpoint {
++    pub purpose: Purpose, pub scheme: String, pub host: String, pub port: u16, pub addresses: Vec<IpAddr>,
++}
++#[derive(Debug, Deserialize)]
++#[serde(rename_all="camelCase", deny_unknown_fields)]
++struct Input {
++    schema: String, #[serde(rename="runID")] run_id: String, stage: Stage, issued_at: u64, expires_at: u64,
++    directory_epoch: Option<u64>, #[serde(rename="directorySHA256")] directory_sha256: Option<[String;3]>,
++    entry_identity: Option<String>, #[serde(rename="networkDefaultsSHA256")] network_defaults_sha256: Option<String>, endpoints: Vec<Endpoint>,
++}
++pub struct ExpectedPolicy<'a> {
++    pub run_id: &'a str, pub stage: Stage, pub now_unix: u64, pub valid_until_unix: u64,
++    pub epoch: Option<u64>, pub directory_sha256: Option<&'a [String;3]>,
++    pub entry_identity: Option<&'a str>, pub network_defaults_sha256: Option<&'a str>,
++}
++pub struct InstalledPolicy { input: Input }
++fn digest(value:&str)->bool {value.len()==64 && value.bytes().all(|x|x.is_ascii_digit() || (b'a'..=b'f').contains(&x))}
++impl InstalledPolicy {
++    pub fn install(bytes:&[u8], expected:&ExpectedPolicy<'_>)->Result<Self,String> {
++        if bytes.len()>65536 {return Err("oversized-reviewed-policy".into())}
++        let input:Input=serde_json::from_slice(bytes).map_err(|_|"malformed-reviewed-policy")?;
++        if input.schema!="YNX_NYM_REVIEWED_NETWORK_V1" || input.run_id!=expected.run_id || input.run_id.is_empty()
++            || input.run_id.len()>80 || input.stage!=expected.stage || input.issued_at>expected.now_unix+5
++            || expected.now_unix.saturating_sub(input.issued_at)>120 || input.expires_at<=expected.now_unix
++            || input.expires_at>expected.valid_until_unix || input.endpoints.is_empty() || input.endpoints.len()>128
++        {return Err("stale-or-mismatched-reviewed-policy".into())}
++        match input.stage {
++            Stage::DirectoryBootstrap=>{
++                if input.expires_at.saturating_sub(input.issued_at)>120 || input.network_defaults_sha256.as_deref()!=expected.network_defaults_sha256
++                    || !input.network_defaults_sha256.as_deref().is_some_and(digest)
++                    || input.endpoints.iter().any(|x|x.purpose==Purpose::GatewayWSS)
++                {return Err("invalid-directory-bootstrap-policy".into())}
++            },
++            Stage::RouteRuntime=>{
++                if input.directory_epoch.is_none() || expected.epoch.is_none() || input.directory_epoch!=expected.epoch || input.directory_sha256.as_ref()!=expected.directory_sha256
++                    || input.entry_identity.as_deref()!=expected.entry_identity || input.entry_identity.as_deref().is_none_or(str::is_empty)
++                    || input.directory_sha256.as_ref().is_none_or(|x| !x.iter().all(|h|digest(h)))
++                {return Err("invalid-current-directory-binding".into())}
++            },
++        }
++        for (index, endpoint) in input.endpoints.iter().enumerate() {
++            let scheme=if endpoint.purpose==Purpose::GatewayWSS {"wss"}else{"https"};
++            let uri=url::Url::parse(&format!("{scheme}://{}:{}/",endpoint.host,endpoint.port)).map_err(|_|"invalid-reviewed-origin")?;
++            if endpoint.scheme!=scheme || endpoint.port==0 || endpoint.host.len()>253 || !endpoint.host.is_ascii()
++                || endpoint.host!=endpoint.host.to_ascii_lowercase() || uri.host_str()!=Some(endpoint.host.as_str())
++                || uri.username()!="" || uri.password().is_some() || endpoint.host.parse::<IpAddr>().is_ok()
++                || endpoint.addresses.is_empty() || endpoint.addresses.len()>8
++                || endpoint.addresses.iter().any(|x|x.is_unspecified() || x.is_multicast())
++                || input.endpoints[..index].iter().any(|old|old.host==endpoint.host && (old.addresses!=endpoint.addresses || (old.purpose==endpoint.purpose && old.port==endpoint.port)))
++            {return Err("ambiguous-or-unreviewed-numeric-origin".into())}
++        }
++        Ok(Self{input})
++    }
++    pub fn map(&self, endpoint:&str, purpose:Purpose, gateway_identity:&str, now:u64)->Result<ReviewedGatewayMap,String> {
++        if now>=self.input.expires_at {return Err("reviewed-policy-expired".into())}
++        let uri=url::Url::parse(endpoint).map_err(|_|"invalid-request-origin")?;
++        if !uri.username().is_empty() || uri.password().is_some() || uri.query().is_some() || uri.fragment().is_some()
++            || (purpose==Purpose::GatewayWSS && self.input.entry_identity.as_deref()!=Some(gateway_identity))
++        {return Err("request-not-in-reviewed-scope".into())}
++        let entry=self.input.endpoints.iter().find(|x|x.purpose==purpose && x.scheme==uri.scheme() && Some(x.host.as_str())==uri.host_str() && Some(x.port)==uri.port_or_known_default()).ok_or("missing-reviewed-origin")?;
++        Ok(ReviewedGatewayMap{endpoint:endpoint.into(),gateway_identity:gateway_identity.into(),run_id:self.input.run_id.clone(),epoch:self.input.directory_epoch.unwrap_or(0),directory_sha256:self.input.directory_sha256.clone().unwrap_or_default(),valid_until_unix:self.input.expires_at,peers:entry.addresses.iter().map(|ip|SocketAddr::new(*ip,entry.port)).collect()})
++    }
++}

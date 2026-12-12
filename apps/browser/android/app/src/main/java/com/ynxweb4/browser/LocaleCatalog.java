@@ -24,7 +24,7 @@ final class LocaleCatalog {
     M.put("ai",new String[]{"Page AI","页面 AI","頁面 AI","ページ AI","페이지 AI","IA de página","IA de page","Seiten-KI","IA da página","ИИ страницы","ذكاء الصفحة","AI halaman"});
   }
   static String get(String locale,String key){String[] values=M.get(key);if(values==null)return"["+key+"]";int i=Arrays.asList(TAGS).indexOf(resolve(locale));return values[i<0?0:i];}
-  static String resolve(String requested){if(requested==null||requested.isBlank())requested=Locale.getDefault().toLanguageTag();if(requested.startsWith("zh-TW")||requested.startsWith("zh-HK")||requested.contains("Hant"))return"zh-Hant";if(requested.startsWith("zh"))return"zh-Hans";for(String tag:TAGS)if(requested.equalsIgnoreCase(tag)||requested.toLowerCase().startsWith(tag.toLowerCase()+"-"))return tag;return"en";}
+  static String resolve(String requested){if(requested==null||requested.trim().isEmpty())requested=Locale.getDefault().toLanguageTag();if(requested.startsWith("zh-TW")||requested.startsWith("zh-HK")||requested.contains("Hant"))return"zh-Hant";if(requested.startsWith("zh"))return"zh-Hans";for(String tag:TAGS)if(requested.equalsIgnoreCase(tag)||requested.toLowerCase().startsWith(tag.toLowerCase()+"-"))return tag;return"en";}
   static Locale locale(String tag){return Locale.forLanguageTag(resolve(tag));}
   static String formatDate(String tag,Date date){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT,locale(tag)).format(date);}
   static String formatNumber(String tag,long value){return NumberFormat.getIntegerInstance(locale(tag)).format(value);}

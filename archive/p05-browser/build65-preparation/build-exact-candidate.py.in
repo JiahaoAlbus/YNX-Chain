@@ -1,0 +1,295 @@
+#!/usr/bin/python3
+"""Run the fixed normal Browser candidate once under the shared producer lock."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import runpy
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+QUEUE_SHA256 = '19d8a72c1376f0e7333829f64fcf2b08c819dc7aee6e2abb45a3afd2b312ad7a'
+SOURCE_SHA256 = '420fa62fe0e6fedc712a35127e25862723bf1f31486a4dd602d54d9b1d5f86d7'
+LOCK = Path('@ORIGINAL_YNX_WORK_VOLUME@/original-a-builds/.original-a-normal-heavy.lock')
+BUILD_LIMIT = 15 * 60
+RSS_LIMIT = 4 * 1024**3
+MEMORY_FLOOR = 4 * 1024**3
+PRESSURE_FLOOR = 35
+NATIVE33_GUARD = ROOT.parent / 'nym-public-browser-native33-20261108/run-with-resource-guard.py'
+NATIVE33_GUARD_SHA256 = '7729b897959cdff2fac4cc93a1eeba833eaedb5b0a04744b845cd4de1d119036'
+HOST_FREE_FLOOR = 2 * 1024**3
+WORK_FREE_FLOOR = 16 * 1024**3
+
+
+def digest(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'Expected a regular file: {path}')
+    with path.open('rb') as stream:
+        result = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(block)
+    return result.hexdigest()
+
+
+def checked_json(path, expected):
+    if digest(path) != expected:
+        raise ValueError(f'Input hash mismatch: {path}')
+    return json.loads(path.read_text())
+
+
+def save(path, data):
+    temporary = path.with_suffix('.tmp')
+    with temporary.open('x') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write('\n')
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, path)
+
+
+def verify_inputs(manifest, *, allow_outputs=False):
+    source = ROOT / 'source'
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError('Frozen source must be a real directory')
+    ignored = {source / 'apps/browser/dist', source / 'apps/browser/native/.build'}
+    for directory, dirs, files in os.walk(source):
+        base = Path(directory)
+        for name in [*dirs, *files]:
+            if (base / name).is_symlink() and not any(parent in ignored for parent in (base / name).parents):
+                raise ValueError(f'Symbolic link in source: {base / name}')
+        if allow_outputs:
+            dirs[:] = [name for name in dirs if base / name not in ignored]
+        for name in files:
+            path = base / name
+            rel = str(path.relative_to(source))
+            if manifest['fileSHA256'].get(rel) != digest(path):
+                raise ValueError(f'Unpinned or changed input: {rel}')
+    pins = manifest['fileSHA256']
+    if len(pins) != 593 or any(digest(source / rel) != value for rel, value in pins.items()):
+        raise ValueError('Frozen 593-file source did not match')
+
+
+def check_space():
+    for path, minimum in ((Path('/System/Volumes/Data'), HOST_FREE_FLOOR), (ROOT, WORK_FREE_FLOOR)):
+        if shutil.disk_usage(path).free < minimum:
+            raise RuntimeError(f'Original build volume floor crossed: {path}')
+
+
+def load_monitor():
+    if digest(NATIVE33_GUARD) != NATIVE33_GUARD_SHA256:
+        raise ValueError('Original Native33 resource monitor changed')
+    monitor = runpy.run_path(str(NATIVE33_GUARD))
+    helper_path = ROOT / 'browser-owned-process-sample.py'
+    if digest(helper_path) != 'a04c13119ba8c1b703d11300eccd046fb5c4b87718b9c7cbd84f2926bfb17ac2':
+        raise ValueError('Browser local process sampler changed')
+    helper = runpy.run_path(str(helper_path))
+    def record_sample(reason, original_rows, fresh_rows):
+        with (ROOT / 'BROWSER-OWNED-SAMPLE-FALLBACK.jsonl').open('a') as stream:
+            stream.write(json.dumps(dict(reason=reason, originalOwnRows=original_rows,
+                                         revalidatedOwnRows=fresh_rows, at=time.time())) + '\n')
+    return helper['install'](monitor, record_sample)
+
+
+def check_memory(monitor):
+    memory = monitor['memory_snapshot']()
+    if memory['availableEstimateBytes'] < MEMORY_FLOOR or memory['pressureFreePercent'] < PRESSURE_FLOOR:
+        raise RuntimeError('Native33 memory or pressure floor crossed; observed=' + json.dumps(memory, sort_keys=True))
+    return memory
+
+
+def adopt_producer(monitor, process):
+    identity = monitor['identity'](process.pid)
+    if not identity or identity['uid'] != os.getuid() or identity['pgid'] != process.pid:
+        raise RuntimeError('Original producer identity could not be adopted')
+    monitor['known'][process.pid] = identity
+
+
+def watch_producer(monitor, process, samples, interruption):
+    deadline = time.monotonic() + BUILD_LIMIT - 15
+    peak = 0
+    next_host_check = 0
+    memory = None
+    while True:
+        exit_code = process.poll()
+        members = monitor['group_members'](process.pid)
+        rss = sum(row['rssBytes'] for row in members)
+        peak = max(peak, rss)
+        now = time.monotonic()
+        if now >= next_host_check:
+            check_space()
+            memory = check_memory(monitor)
+            next_host_check = now + 2
+        samples.write(json.dumps({'monotonic': now, 'rssBytes': rss, 'memory': memory, 'members': members}) + '\n')
+        samples.flush()
+        if interruption() is not None:
+            raise RuntimeError(f'Interrupted by signal {interruption()}')
+        if any(row.get('identityState') != 'ALIVE' or row.get('RSSUnknown') for row in members):
+            raise RuntimeError('Original producer family identity or RSS unknown')
+        if rss > RSS_LIMIT:
+            raise RuntimeError('Original producer family RSS exceeded 4 GiB')
+        if exit_code is not None and not members:
+            return exit_code, peak
+        if now >= deadline:
+            raise TimeoutError('Normal Browser build deadline')
+        time.sleep(0.25)
+
+
+def cleanup_producer(monitor, process):
+    errors = []
+    remaining = []
+    start = time.monotonic()
+    while True:
+        process.poll()
+        try:
+            remaining = monitor['group_members'](process.pid)
+        except Exception as error:
+            errors.append(type(error).__name__)
+            remaining = [{'pid': process.pid, 'identityState': 'UNKNOWN'}]
+        if process.returncode is not None and not remaining:
+            break
+        elapsed = time.monotonic() - start
+        if elapsed >= 11:
+            break
+        sig = signal.SIGTERM if elapsed < 8 else signal.SIGKILL
+        try:
+            monitor['stop_owned'](process.pid, sig)
+            if process.returncode is None:
+                process.send_signal(sig)
+        except OSError as error:
+            errors.append(type(error).__name__)
+        time.sleep(0.1)
+    return remaining, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('verify-inputs', 'run'))
+    options = parser.parse_args()
+    queue = checked_json(ROOT / 'ORIGINAL-BUILD-QUEUE-INPUT.json', QUEUE_SHA256)
+    manifest = checked_json(ROOT / 'SOURCE-INPUTS.json', SOURCE_SHA256)
+    if queue['sourceManifestSHA256'] != SOURCE_SHA256:
+        raise ValueError('Queue does not bind the current source manifest')
+    build = queue['build']
+    if any(build[key] != manifest['build'][key] for key in ('argv','cwd','archive','app','assemblyReceipt','expectedBundledBackends','isolationAdmissionExpected')):
+        raise ValueError('Queue and source build inputs disagree')
+    if options.action == 'verify-inputs':
+        verify_inputs(manifest)
+        print('593 exact P05 Browser inputs verified')
+        return 0
+    if os.uname().sysname != 'Darwin' or os.uname().machine != 'arm64':
+        raise ValueError('This fixed candidate requires Darwin arm64')
+    os.umask(0o077)
+    # Frozen-source reads and preflight do not own the producer slot.
+    verify_inputs(manifest, allow_outputs=True)
+    check_space()
+    monitor = load_monitor()
+    check_memory(monitor)
+    lock_fd = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(lock_fd, 'rb') as lock:
+        lock_stat = os.fstat(lock.fileno())
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid != os.getuid() or lock_stat.st_nlink != 1:
+            raise ValueError('Shared lock must be a regular file')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('Shared producer lock occupied; no build started', file=sys.stderr)
+            return 75
+        # Recheck actual admission only after acquiring the original producer slot.
+        check_space()
+        monitor = load_monitor()
+        initial_memory = check_memory(monitor)
+        run_dir = ROOT / 'exact-build'
+        run_dir.mkdir(mode=0o700)
+        if any(Path(build[key]).exists() for key in ('archive','app','assemblyReceipt')):
+            raise ValueError('Output path already exists')
+        tmp = run_dir / 'tmp'
+        tmp.mkdir(mode=0o700)
+        # Start with empty caches, preserving the stable ASCII path throughout this build.
+        cache_alias_dir = Path(tempfile.mkdtemp(prefix='p05-browser-search-', dir='/private/tmp'))
+        alias = cache_alias_dir / 'work'
+        alias.symlink_to(run_dir, target_is_directory=True)
+        env = os.environ.copy()
+        env.update(TMPDIR=str(alias/'tmp'),
+                   CLANG_MODULE_CACHE_PATH=str(alias/'clang-cache'),
+                   SWIFT_MODULE_CACHE_PATH=str(alias/'swift-cache'),
+                   SWIFTPM_MODULECACHE_OVERRIDE=str(alias/'swift-cache'),
+                   XDG_CACHE_HOME=str(alias/'xdg-cache'),
+                   PYTHONDONTWRITEBYTECODE='1')
+        result = {'argv':build['argv'],'cwd':build['cwd'],'sourceManifestSHA256':SOURCE_SHA256,
+                  'queueSHA256':QUEUE_SHA256,'started':False,'exit':None,'archive':None,'installed':False,
+                  'initialMemory':initial_memory,'originalResourceMonitorSHA256':NATIVE33_GUARD_SHA256,
+                  'familyRSSLimitBytes':RSS_LIMIT,'familyTracking':'sampled original process identities'}
+        proc = None
+        interrupted = None
+        def on_signal(number, _):
+            nonlocal interrupted
+            interrupted = number
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, on_signal)
+        try:
+            with (run_dir/'stdout').open('xb') as stdout, (run_dir/'stderr').open('xb') as stderr, \
+                 (run_dir/'resources.jsonl').open('x') as samples:
+                if interrupted is not None:
+                    raise RuntimeError('Interrupted before producer start')
+                proc = subprocess.Popen(build['argv'], cwd=build['cwd'], env=env, stdout=stdout, stderr=stderr,
+                                        start_new_session=True)
+                result.update(started=True,pid=proc.pid)
+                adopt_producer(monitor, proc)
+                save(run_dir/'START.json',result)
+                code, peak = watch_producer(monitor, proc, samples, lambda: interrupted)
+                result.update(exit=code, aggregateSampledFamilyPeakRSSBytes=peak)
+                if code:
+                    raise RuntimeError(f'Normal producer exited {code}')
+            # watch_producer returned only after exit and no tracked family.
+            remaining, errors = cleanup_producer(monitor, proc)
+            result.update(ownedRemaining=remaining, cleanupErrors=errors)
+            if remaining or errors or proc.returncode is None:
+                raise RuntimeError('Producer family unresolved; keep original slot')
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            result['producerSlotReleasedBeforeIndependentVerification'] = True
+            save(run_dir/'PRODUCER-TERMINAL.json', result)
+            verify_inputs(manifest, allow_outputs=True)
+            archive, app, receipt = (Path(build[key]) for key in ('archive','app','assemblyReceipt'))
+            subprocess.run(['/usr/bin/unzip','-tq',str(archive)],check=True,timeout=30)
+            subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(app)],check=True,timeout=30)
+            data = json.loads(receipt.read_text())
+            info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
+            executable = app/'Contents/MacOS/YNXBrowserNative'
+            resources = {mode: entry['filesSHA256'] for mode, entry in data['bundledBackends'].items()}
+            if (data['signedExecutableSHA256'] != digest(executable) or resources != build['expectedBundledBackends']
+                or any(entry['runtimeActivated'] or entry['productionIsolationAdmitted']
+                       for entry in data['bundledBackends'].values())
+                or data['platformIsolationAdmitted'] != build['isolationAdmissionExpected']
+                or info['CFBundleIdentifier'] != 'com.ynxweb4.browser.macos'
+                or info.get('CFBundleShortVersionString') != '0.4.3' or info.get('CFBundleVersion') != '65'
+                or any(key.startswith('YNXPublic') for key in info)):
+                raise ValueError('Built normal candidate identity or privacy state is invalid')
+            result['archive'] = {'path':str(archive),'sha256':digest(archive),'bytes':archive.stat().st_size}
+            result['appExecutableSHA256'] = digest(executable)
+            result['assemblyReceiptSHA256'] = digest(receipt)
+        except BaseException as error:
+            result['failure'] = f'{type(error).__name__}: {error}'
+        finally:
+            if proc is not None:
+                remaining, errors = cleanup_producer(monitor, proc)
+                result.update(exit=proc.returncode, ownedRemaining=remaining, cleanupErrors=errors)
+                if remaining or errors or proc.returncode is None:
+                    result.setdefault('failure', 'Original producer cleanup incomplete')
+            if not result.get('ownedRemaining'):
+                alias.unlink()
+                cache_alias_dir.rmdir()
+            save(run_dir/'RESULT.json',result)
+        return 1 if result.get('failure') else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

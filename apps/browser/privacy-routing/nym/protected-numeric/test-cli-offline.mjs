@@ -1,0 +1,25 @@
+import fs from'node:fs';import path from'node:path';import crypto from'node:crypto';import{spawnSync}from'node:child_process';
+const base='@LOCAL_WORK_VOLUME@/YNX-large-work/coordination-v5-20261031/owners/P05/privacy-routing/supply/nym';const binary=process.argv[2]??base+'/protected-numeric-overlay/runtime-7212b9c254a107793ff432f5cf0bb706f36a5699e7a22f9cb3962b6e698556e5/nym-socks5-client';
+const out=fs.mkdtempSync(base+'/protected-numeric-overlay/cli-offline.'),home=out+'/empty-home';fs.mkdirSync(home,{mode:0o700});const now=Math.floor(Date.now()/1000),runID='offline-cli-no-profile';const endpoints=[{purpose:'directoryHTTPS',scheme:'https',host:'validator.nymtech.net',port:443,addresses:['92.39.63.14']},{purpose:'chainRPC',scheme:'https',host:'rpc.nymtech.net',port:443,addresses:['194.182.169.49','91.92.200.116','2a04:c43:e00:6f28:400:d8ff:fe00:1483','2a04:c46:e00:6f28:4b3:68ff:fe00:460']}];
+const bootstrap={schema:'YNX_NYM_REVIEWED_NETWORK_V1',runID,stage:'directory-bootstrap',issuedAt:now,expiresAt:now+110,networkDefaultsSHA256:'596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b',endpoints};
+const policy=out+'/policy.json';fs.writeFileSync(policy,JSON.stringify(bootstrap),{mode:0o600});const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');const env={HOME:home,PATH:'/usr/bin:/bin',TMPDIR:base+'/tmp/',LANG:'C'};const records=[];
+function test(name,args,status,needle){const r=spawnSync(binary,args,{env,encoding:'utf8',timeout:10000,maxBuffer:65536});fs.writeFileSync(out+'/'+name+'.stdout',r.stdout??'');fs.writeFileSync(out+'/'+name+'.stderr',r.stderr??'');const text=(r.stdout??'')+(r.stderr??'');if(r.error||r.status!==status||!text.includes(needle))throw Error(name+' failed: status='+r.status+' '+r.error);records.push({name,status:r.status,expectedNeedle:needle});}
+const flags=['--no-banner','--ynx-reviewed-network',policy,'--ynx-reviewed-network-sha256',sha(policy),'--ynx-reviewed-run-id',runID];
+test('help',['--help'],0,'--ynx-reviewed-network-sha256');
+test('missing-policy',['--no-banner','ynx-reviewed-directory'],1,'Directory requires reviewed policy');
+test('bad-sha',['--no-banner','--ynx-reviewed-network',policy,'--ynx-reviewed-network-sha256','0'.repeat(64),'--ynx-reviewed-run-id',runID,'ynx-reviewed-directory'],1,'Reviewed network SHA mismatch');
+test('wrong-run',[...flags.slice(0,-1),'another-run','ynx-reviewed-directory'],1,'stale-or-mismatched-reviewed-policy');
+fs.chmodSync(policy,0o644);test('unsafe-policy', [...flags,'ynx-reviewed-directory'],1,'Unsafe reviewed network file');fs.chmodSync(policy,0o600);
+const link=out+'/symlink.json';fs.symlinkSync(policy,link);const linked=[...flags];linked[2]=link;test('symlink-policy',[...linked,'ynx-reviewed-directory'],1,'Unsafe reviewed network file');
+test('runtime-no-policy',['--no-banner','run','--id','ynx-route-offline-no-profile','--ynx-runtime-contract','ynx-protected-numeric-v2'],1,'Protected numeric contract requires installed runtime policy');
+const runtime={schema:bootstrap.schema,runID,stage:'route-runtime',issuedAt:now,expiresAt:now+600,directoryEpoch:1,directorySHA256:['a'.repeat(64),'b'.repeat(64),'c'.repeat(64)],entryIdentity:'1'.repeat(32),endpoints:[...endpoints,{purpose:'gatewayWSS',scheme:'wss',host:'gateway.example.com',port:9001,addresses:['8.8.8.8']}]};fs.writeFileSync(policy,JSON.stringify(runtime),{mode:0o600});const runtimeFlags=[...flags];runtimeFlags[4]=sha(policy);
+test('runtime-policy-legacy-contract',[...runtimeFlags,'run','--id','ynx-route-offline-no-profile','--ynx-runtime-contract','ynx-mixnet-v1'],1,'Installed protected policy requires numeric-v2 final-config contract');
+test('runtime-no-profile',[...runtimeFlags,'run','--id','ynx-route-offline-no-profile','--ynx-runtime-contract','ynx-protected-numeric-v2'],1,'Failed to load config');
+if(process.argv.includes('--gateway-delta')) {
+    runtime.entryIdentity='REDACTED_NYM_FIXTURE_ID_4';fs.writeFileSync(policy,JSON.stringify(runtime),{mode:0o600});runtimeFlags[4]=sha(policy);
+    test('append-no-profile',[...runtimeFlags,'add-gateway','--id','ynx-route-offline-no-profile','--gateway-id',runtime.entryIdentity,'--force-tls-gateway','--output','json'],1,'Failed to load config');
+    test('switch-no-profile',[...runtimeFlags,'switch-gateway','--id','ynx-route-offline-no-profile','--gateway-id',runtime.entryIdentity],1,'Failed to load config');
+    test('list-no-profile',[...runtimeFlags,'list-gateways','--id','ynx-route-offline-no-profile','--output','json'],1,'Failed to load config');
+}
+function paths(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(x=>x.isDirectory()?paths(path.join(dir,x.name)):[path.join(dir,x.name)])}if(paths(home).length)throw Error('Offline negative CLI wrote a profile/home file');
+const receipt={binary,binarySHA256:sha(binary),out,checks:records.length,records,profileFilesCreated:[],network:'NOT_RUN: all cases rejected before requests',keys:'NOT_CREATED',nativeGate:'NOT_OPENED'};fs.writeFileSync(out+'/receipt.json',JSON.stringify(receipt,null,2)+'\n');console.log(JSON.stringify(receipt));

@@ -1,0 +1,414 @@
+import AppKit
+import YNXBrowserCore
+
+/// Normal routed windows share this process-lifetime ledger. An issued number is burned
+/// even when startup fails; it is never returned when a page or backend retires.
+/// This is not an OS reservation: the original backend/listener ownership checks still
+/// have to reject a port already in use. It performs no socket or availability probe.
+@MainActor private enum RoutedGenerationSOCKSPorts {
+    static let process = Ledger()
+
+    enum Failure: Error { case exhausted }
+    final class Ledger {
+        private var next: UInt32
+        private let first: UInt32
+        private let last: UInt32
+        private var remaining: UInt32
+        init(range: ClosedRange<UInt16> = 49152...65535, start: UInt16? = nil) {
+            precondition(range.lowerBound >= 1024)
+            let initial = start ?? UInt16.random(in: range)
+            precondition(range.contains(initial))
+            next = UInt32(initial); first = UInt32(range.lowerBound); last = UInt32(range.upperBound)
+            remaining = last - first + 1
+        }
+        func take() throws -> UInt16 {
+            guard remaining > 0 else { throw Failure.exhausted }
+            let issued = UInt16(next)
+            remaining -= 1
+            next = next == last ? first : next + 1
+            return issued
+        }
+    }
+}
+
+/// A separate window with no WebKit instance until a route AND platform isolation are admitted.
+/// No address, restore state, Wallet session, native download or AI context enters the ordinary controller.
+@MainActor final class PrivacyRouteWindowController: NSWindowController, NSWindowDelegate {
+    let mode: PrivacyRouteMode
+    private var session: PrivacyRouteSession?
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var protection: BrowserRouteProtection?
+    private var page: RoutedBrowserPage?
+    private var closing = false
+    private var startupRefused = false
+    private var startupTask: Task<Void, Never>?
+    private var shutdownTask: Task<Bool, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var lateRetirementTask: Task<Void, Never>?
+    private var retiredPages: [ObjectIdentifier: RoutedBrowserPage] = [:]
+    private var retirementRevision: UInt64 = 0
+    private var attemptID = UUID()
+    private let reasonLabel = NSTextField(wrappingLabelWithString: "")
+    private let reconnectButton = NSButton(title: "重新连接", target: nil, action: nil)
+    private let blockedView = NSView()
+    private var cleanup: @MainActor () async -> Bool = { true }
+    private var backendFailureDetail: @MainActor () -> String? = { nil }
+    private var refreshReadiness: @MainActor () -> Void = {}
+    init(mode: PrivacyRouteMode) {
+        self.mode = mode
+        let window = NSWindow(contentRect: NSRect(x: 180, y: 180, width: 720, height: 520), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "\(mode.rawValue) · 已阻断"
+        window.appearance = NSAppearance(named: .aqua)
+        window.isRestorable = false; window.isReleasedWhenClosed = false
+        super.init(window: window)
+        window.delegate = self
+        reconnectButton.target = self; reconnectButton.action = #selector(requestReconnect)
+        statusLabel.font = .systemFont(ofSize: 22, weight: .semibold)
+        let stack = NSStackView(views: [statusLabel, reasonLabel, reconnectButton])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 24
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        blockedView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: blockedView.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: blockedView.trailingAnchor, constant: -28),
+            stack.topAnchor.constraint(equalTo: blockedView.topAnchor, constant: 28)
+        ])
+        beginAttempt()
+    }
+
+    private func isCurrentAttempt(_ expected: UUID) -> Bool {
+        !closing && attemptID == expected
+    }
+
+    var canFocusAddress: Bool { !closing && page?.canFocusAddress == true }
+
+    func focusAddress() {
+        guard !closing else { return }
+        page?.focusAddress()
+    }
+
+    private func showBlockedView() {
+        window?.contentView = blockedView
+    }
+
+    private func beginAttempt() {
+        guard !closing else { return }
+        attemptID = UUID()
+        let expected = attemptID
+        startupRefused = false
+        reconnectButton.isEnabled = false
+        showBlockedView()
+        var protectionDetail = ""
+        do {
+            let lost: @MainActor (ProtectionLeaseFailure) -> Void = { [weak self] failure in
+                guard let self, self.isCurrentAttempt(expected) else { return }
+                self.setStatus("已阻断")
+                self.page?.block("保护连接已失效。")
+                let originalSession = self.session
+                Task {
+                    await originalSession?.block("Protection lease lost: \(failure.rawValue)")
+                    guard self.isCurrentAttempt(expected) else { return }
+                    self.reconnectButton.isEnabled = self.reconnectTask == nil
+                    self.refreshReadiness()
+                }
+            }
+            protection = try BrowserRouteProtection(mode: mode, onLeaseLost: lost)
+        } catch ProtectionLeaseFailure.signingNotConfigured {
+            recordRefusal(.signingNotConfigured)
+            protectionDetail = "\n\n系统过滤组件尚未配置开发者签名，保护控制通道未启动。"
+        } catch let failure as RoutedQualificationFailure {
+            recordRefusal(failure)
+            switch failure {
+            case .signingNotConfigured:
+                protectionDetail = "\n\n尚未配置经核准的 Apple 开发者团队签名，保护控制通道未启动。"
+            case .qualificationIssuerNotSupplied:
+                protectionDetail = "\n\n签名身份检查通过后，仍需原发行负责人的整窗安全资格供应接口；当前尚未接通，未启动路线。"
+            default:
+                protectionDetail = "\n\n安装版安全资格已拒绝或失效：\(failure.rawValue)。保护控制通道未启动。"
+            }
+        } catch {
+            recordRefusal(.invalidSignature)
+            protectionDetail = "\n\n保护组件身份校验未通过，保护控制通道未启动。"
+        }
+        if protection == nil {
+            protectionDetail += "\n\n打开 YNX Browser 主窗口的 Settings 可查看本版是否附带过滤组件；随包提供时可选择 Route Filter Setup…。"
+        }
+        if let protection {
+            do {
+                // Qualification (including NO TEAM) precedes even local port allocation.
+                // One ledger spans both modes, all windows, failed attempts and reconnects.
+                let entryPort = try RoutedGenerationSOCKSPorts.process.take()
+                if mode == .tor {
+                    let provider = TorProtectedRouteProvider(protection: protection,
+                        helperSHA256: Bundle.main.object(forInfoDictionaryKey: "YNXBackendStartGateSHA256") as? String ?? "",
+                        explicitUserAction: UUID(), entryPort: entryPort)
+                    session = try protection.makeSession(provider: provider)
+                    cleanup = { await provider.awaitCleanupConfirmation() }
+                    backendFailureDetail = { provider.firstFailure.map { Self.failureMessage($0.rawValue, mode: .tor) } }
+                } else {
+                    let provider = try NymModeRouteFactory.make(protection: protection, explicitUserAction: UUID(), port: entryPort)
+                    session = try protection.makeSession(provider: provider)
+                    cleanup = { await provider.awaitCleanupConfirmation() }
+                    backendFailureDetail = { provider.firstFailure.map { Self.failureMessage($0.rawValue, mode: .nym) } }
+                }
+            } catch RoutedGenerationSOCKSPorts.Failure.exhausted {
+                startupRefused = true; protection.close()
+                protectionDetail = "\n\n此进程可用的新路线端口已耗尽，当前连接保持阻断。请关闭浏览器后重新启动；不会复用旧页面端口。"
+            } catch {
+                startupRefused = true; protection.close()
+                recordRefusal((error as? RoutedQualificationFailure) ?? .closed)
+                protectionDetail = "\n\n专属身份、受保护 DNS 或已核启动资料尚未就绪，未启动客户端。"
+            }
+        }
+        let status = statusLabel
+        status.stringValue = "\(mode.rawValue) · 已阻断 / Blocked"
+        let reason = reasonLabel
+        reason.stringValue = "正在检查此安装版的安全资格。\(protectionDetail)\n\n\(readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
+        let detail = protectionDetail
+        refreshReadiness = { [weak self, weak reason] in
+            guard let self, let reason, self.isCurrentAttempt(expected) else { return }
+            let outcome = self.backendFailureDetail() ?? "当前隐私窗口未获准加载网页。"
+            reason.stringValue = "\(outcome)\(detail)\n\n\(self.readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
+        }
+        refreshReadiness()
+        startupTask = Task { @MainActor [weak self] in
+            guard let self, self.isCurrentAttempt(expected), let session, !startupRefused, !Task.isCancelled else {
+                if let self, self.isCurrentAttempt(expected) { self.reconnectButton.isEnabled = true }
+                return
+            }
+            await session.start {
+                setStatus("连接中")
+                reason.stringValue = self.mode == .tor ? "正在等待 Tor 网桥和出口就绪。" : "正在检查目录、网关和 Mixnet 出口。"
+            }
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+            let status = await session.status()
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+            switch status {
+            case .connected:
+                do { try showConnectedPage(session: session); return }
+                catch {
+                    protection?.close()
+                    await session.block("Protected page creation was refused")
+                    guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+                }
+            case .blocked, .connecting: break
+            }
+            setStatus("已阻断")
+            refreshReadiness()
+            reconnectButton.isEnabled = true
+        }
+    }
+
+    @objc private func requestReconnect() {
+        guard !closing, reconnectTask == nil, lateRetirementTask == nil else { return }
+        // Fence the old callback epoch and all page effects before the first await.
+        attemptID = UUID()
+        startupTask?.cancel()
+        let originalStartup = startupTask, originalSession = session, originalPage = page
+        let originalCleanup = cleanup
+        if let originalPage { retainRetiredPage(originalPage) }
+        protection?.close(); originalPage?.block("正在关闭旧路线，随后重新检查资格。")
+        reconnectButton.isEnabled = false
+        showBlockedView()
+        setStatus("正在关闭旧路线")
+        let expected = attemptID
+        reconnectTask = Task { @MainActor [self] in
+            await originalSession?.stop()
+            await originalStartup?.value
+            let backendClosed = await originalCleanup()
+            let downloadsClosed = await awaitRetiredDownloads()
+            // A late delivery can install a cleanup task during either await.
+            // That task never joins this reconnect worker.
+            await lateRetirementTask?.value
+            reconnectTask = nil
+            guard isCurrentAttempt(expected) else {
+                if !closing, lateRetirementTask == nil { reconnectButton.isEnabled = true }
+                return
+            }
+            guard backendClosed && downloadsClosed else {
+                reasonLabel.stringValue = "旧路线或下载退出尚未确认。可再次检查清理；确认前无法建立新路线。"
+                setStatus("已阻断")
+                reconnectButton.isEnabled = true
+                return
+            }
+            // Only a completed retirement permits a fresh protection owner, user
+            // action, provider, session and WebKit binding. Never revive the old owner.
+            page = nil; session = nil; protection = nil; startupTask = nil
+            cleanup = { true }; backendFailureDetail = { nil }
+            // The new attempt owns the retry button while its route is connecting.
+            beginAttempt()
+        }
+    }
+    private func retainRetiredPage(_ original: RoutedBrowserPage) {
+        let id = ObjectIdentifier(original)
+        guard retiredPages[id] == nil else { return }
+        retiredPages[id] = original
+        original.onRetiredDownloadActivity = { [weak self, weak original] in
+            guard let self, let original else { return }
+            self.retiredDownloadActivity(original)
+        }
+    }
+
+    private func retiredDownloadActivity(_ original: RoutedBrowserPage) {
+        guard retiredPages[ObjectIdentifier(original)] === original else { return }
+        retirementRevision &+= 1
+        // The page already owns the exact late download. Fence the current
+        // attempt synchronously before the old page requests cancellation.
+        attemptID = UUID(); startupTask?.cancel()
+        let originalSession = session, originalStartup = startupTask, originalCleanup = cleanup
+        if let page { retainRetiredPage(page) }
+        protection?.close(); page?.block("旧页面仍有下载退出待确认。")
+        guard !closing else { return } // shutdown owns the same retained set.
+        reconnectButton.isEnabled = false
+        showBlockedView(); setStatus("正在关闭路线")
+        guard lateRetirementTask == nil else { return }
+        lateRetirementTask = Task { @MainActor [self] in
+            defer {
+                lateRetirementTask = nil
+                if !closing, reconnectTask == nil { reconnectButton.isEnabled = true }
+            }
+            await originalSession?.stop()
+            await originalStartup?.value
+            let backendClosed = await originalCleanup()
+            let downloadsClosed = await awaitRetiredDownloads()
+            guard !closing else { return }
+            setStatus("已阻断")
+            reasonLabel.stringValue = backendClosed && downloadsClosed
+                ? "旧页面迟到的下载已退出。可以重新连接并重新检查资格。"
+                : "旧页面或路线退出尚未确认。确认前无法建立新路线。"
+        }
+    }
+
+    private func awaitRetiredDownloads() async -> Bool {
+        let expected = retirementRevision
+        for original in Array(retiredPages.values) {
+            guard await original.awaitDownloadRetirement() else { return false }
+        }
+        // Empty is a snapshot. A newly observed retirement invalidates it.
+        return retirementRevision == expected
+    }
+    private func recordRefusal(_ failure: RoutedQualificationFailure) {
+        session = PrivacyRouteSession(provider: mode == .tor ? TorRouteProvider() : NymRouteAdapter(), qualification: .failure(failure))
+    }
+    private func showConnectedPage(session: PrivacyRouteSession) throws {
+        guard !closing, let protection, let window,
+              session.readiness.releaseApproved.state == .ready else { throw PrivacyRouteError.blocked }
+        let protectedPage = try RoutedBrowserPage(mode: mode, window: window, session: session, protection: protection)
+        let expected = attemptID
+        protectedPage.onReconnectRequested = { [weak self] in
+            guard let self, self.isCurrentAttempt(expected) else { return }
+            self.requestReconnect()
+        }
+        page = protectedPage; window.contentView = protectedPage.view
+        window.styleMask.insert(.resizable); window.minSize = NSSize(width: 760, height: 520)
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        setStatus("已连接")
+        protectedPage.openHome()
+    }
+    private func setStatus(_ status: String) {
+        let title = "\(mode.rawValue) · \(status)"
+        statusLabel.stringValue = title
+        window?.title = title
+    }
+    private static func failureMessage(_ reason: String, mode: PrivacyRouteMode) -> String {
+        switch (mode, reason) {
+        case (.tor, TorCoordinatorFailure.systemSleep.rawValue), (.nym, NymProtectedFailure.systemSleep.rawValue):
+            "Mac 进入睡眠，当前路线已关闭。唤醒后可选择重新连接。"
+        case (.tor, TorCoordinatorFailure.systemWake.rawValue), (.nym, NymProtectedFailure.systemWake.rawValue):
+            "Mac 已唤醒，旧路线已关闭。选择重新连接可重新检查网络和保护状态。"
+        case (.tor, TorCoordinatorFailure.networkPathChanged.rawValue), (.nym, NymProtectedFailure.networkChanged.rawValue):
+            "收到网络路径更新，当前路线已关闭。网络稳定后可选择重新连接。"
+        case (.tor, TorCoordinatorFailure.helperControlClosed.rawValue), (.nym, NymProtectedFailure.helperControlClosed.rawValue):
+            "路由组件的控制连接已关闭。网页访问已阻断，后台进程是否退出仍待确认。"
+        case (.tor, TorCoordinatorFailure.bootstrapTimedOut.rawValue), (.tor, TorCoordinatorFailure.transportStartupTimedOut.rawValue):
+            "Tor 网桥或引导超时。可以选择重新连接，待旧路线退出后重新检查资格。"
+        case (.tor, TorCoordinatorFailure.bootstrapOutputReadFailed.rawValue):
+            "读取 Tor 引导日志失败，无法确认引导状态。旧路线退出后可以重新连接。"
+        case (.nym, NymProtectedFailure.bootstrapFailed.rawValue):
+            "Nym 启动未完成，路线已阻断。"
+        case (.nym, NymProtectedFailure.backendOutputClosed.rawValue):
+            "Nym 输出管道提前关闭，未收到完整的启动或出口验证结果。"
+        case (.nym, NymProtectedFailure.backendOutputReadFailed.rawValue):
+            "读取 Nym 启动或出口验证数据时发生错误，路线已阻断。"
+        case (.nym, NymProtectedFailure.backendOutputIdentityLost.rawValue):
+            "Nym 输出管道的身份已改变，路线已阻断。"
+        case (.nym, NymProtectedFailure.backendExited.rawValue):
+            "Nym 路由组件已退出，路线已阻断。"
+        case (.nym, NymProtectedFailure.directoryFailed.rawValue):
+            "Nym 目录读取失败。可以选择重新连接。"
+        case (.nym, NymProtectedFailure.noEligibleTLSGateway.rawValue):
+            "已读取 Nym 目录，但没有入口网关的身份、地址和 TLS 端口同时通过两份目录记录的核对。可稍后重新连接。"
+        case (.nym, NymProtectedFailure.gatewayFailed.rawValue):
+            "Nym 网关连接失败。可以选择重新连接。"
+        case (.nym, NymProtectedFailure.proofNotSupplied.rawValue), (.nym, NymProtectedFailure.proofScopeNotSupplied.rawValue):
+            "此安装版缺少 Nym 出口验证所需的资料。"
+        case (.nym, NymProtectedFailure.proofTLSFailed.rawValue):
+            "Nym 出口验证未能建立受信任的 HTTPS 连接。网页访问已阻断。"
+        case (.nym, NymProtectedFailure.proofTransportFailed.rawValue):
+            "Nym 出口验证的 HTTPS 请求发生网络错误。网页访问已阻断。"
+        case (.nym, NymProtectedFailure.proofTimedOut.rawValue):
+            "等待 Nym 出口验证超时。可以重新连接。"
+        case (.nym, NymProtectedFailure.proofResponseRejected.rawValue):
+            "Nym 出口验证服务返回的响应不符合要求。网页访问已阻断。"
+        case (.nym, NymProtectedFailure.proofRedirectRejected.rawValue):
+            "Nym 出口验证服务要求跳转，验证已停止。"
+        case (.nym, NymProtectedFailure.proofBodyTooLarge.rawValue):
+            "Nym 出口验证响应超过大小限制，验证已停止。"
+        case (.nym, NymProtectedFailure.proofBodyMismatch.rawValue):
+            "Nym 出口验证收到的内容与本版预期不符。网页访问已阻断。"
+        case (.nym, NymProtectedFailure.proofScopeLost.rawValue), (.nym, NymProtectedFailure.qualificationLost.rawValue):
+            "Nym 出口验证期间保护授权已失效。重新连接时将重新检查授权。"
+        case (.tor, TorCoordinatorFailure.helperPinMissing.rawValue), (.tor, TorCoordinatorFailure.codeRejected.rawValue),
+             (.nym, NymProtectedFailure.helperPinMissing.rawValue), (.nym, NymProtectedFailure.supplyRejected.rawValue):
+            "路由组件缺失或校验失败。"
+        default:
+            "\(mode.rawValue) 路线未就绪（\(reason)）。"
+        }
+    }
+    private func readinessDescription() -> String {
+        guard let state = session?.readiness else { return "" }
+        func line(_ name: String, _ check: PrivacyRouteReadiness.Check) -> String {
+            "\(name): \(check.state) — \(check.reason)"
+        }
+        // Keep the evidence behind each check available, including which build was tested.
+        reasonLabel.toolTip = state.leakSafe.reason
+        let failed = PrivacyRouteReadiness.LeakSurface.allCases.filter { state.leakSafe.check($0).state == .failed }.map(\.rawValue)
+        let remaining = PrivacyRouteReadiness.LeakSurface.allCases.filter { state.leakSafe.check($0).state != .ready && state.leakSafe.check($0).state != .failed }.map(\.rawValue)
+        var qualificationDetails: [String] = []
+        if !failed.isEmpty { qualificationDetails.append("未通过的验收记录（\(failed.joined(separator: "、"))）") }
+        if !remaining.isEmpty { qualificationDetails.append("待验证（\(remaining.joined(separator: "、"))）") }
+        let leakDetail = qualificationDetails.isEmpty ? state.leakSafe.currentRoute.reason : qualificationDetails.joined(separator: "，")
+        return [line("TransportReady", state.transportReady), line("BrowserRouteReady", state.browserRouteReady),
+                "LeakSafe: \(state.leakSafe.state) — \(leakDetail)", line("SearchAvailable", state.searchAvailable),
+                line("ReleaseApproved", state.releaseApproved)].joined(separator: "\n")
+    }
+    func shutdown() async -> Bool {
+        if let shutdownTask { return await shutdownTask.value }
+        closing = true; attemptID = UUID(); protection?.close(); startupTask?.cancel()
+        if let page { retainRetiredPage(page) }
+        page?.block("隐私窗口已关闭。")
+        let originalStartup = startupTask, originalReconnect = reconnectTask, originalLateRetirement = lateRetirementTask
+        let task = Task { @MainActor [self] in
+            await session?.stop()
+            await originalStartup?.value
+            await originalReconnect?.value
+            await originalLateRetirement?.value
+            let backendClosed = await cleanup()
+            let downloadsClosed = await awaitRetiredDownloads()
+            return backendClosed && downloadsClosed
+        }
+        shutdownTask = task
+        let confirmed = await task.value
+        shutdownTask = nil
+        return confirmed
+    }
+    func presentCleanupBlocked() {
+        closing = true; statusLabel.stringValue = "\(mode.rawValue) · 已阻断；后台退出尚未确认"
+        page?.block("后台退出尚未确认，请重试退出。")
+        window?.title = "\(mode.rawValue) · 已阻断"
+        showWindow(nil); window?.makeKeyAndOrderFront(nil)
+    }
+    override func close() { closing = true; protection?.close(); Task { _ = await shutdown() }; super.close() }
+    func windowWillClose(_ notification: Notification) { closing = true; protection?.close(); Task { _ = await shutdown() } }
+    required init?(coder: NSCoder) { nil }
+}

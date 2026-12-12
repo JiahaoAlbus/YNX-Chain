@@ -1,0 +1,18 @@
+[
+  [
+    "objc-cf-tree",
+    "https://api.github.com/repos/madsmtm/objc2/git/trees/a1aa1a53193e70a533b5c5e5154eaed97063b2c4?recursive=1"
+  ],
+  [
+    "objc-io-tree",
+    "https://api.github.com/repos/madsmtm/objc2/git/trees/691015ae56aba396f457c826b15f9db565d4ab76?recursive=1"
+  ],
+  [
+    "void-license-history",
+    "https://api.github.com/repos/reem/rust-void/commits?path=LICENSE-MIT&per_page=3"
+  ],
+  [
+    "void-head",
+    "https://api.github.com/repos/reem/rust-void/git/ref/heads/master"
+  ]
+]

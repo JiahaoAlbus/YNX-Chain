@@ -1,0 +1,152 @@
+{
+  "schema": "YNX_NYM_PROTECTED_NUMERIC_SOURCE_V1",
+  "class": "YNX overlay, not official original bytes",
+  "baseCommit": "f92749c5f45bf1fdaacb824f9796bca2d641c6f9",
+  "baseArchiveSHA256": "a8f1d3f61247487feedbb8a4408e123ab2198091ac36829be598a2ab8e342485",
+  "previousRuntimeSHA256": "04d788aa0ed3395162fc475e4973353fa71afd4c0ce75c5e00bd36326e357248",
+  "originalLockSHA256": "467c16dec695795084b23a28d76411b3955f993fb9cf17965ee5825faacfa695",
+  "successorLockSHA256": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558",
+  "lockChange": "Only direct existing locked hyper0.14.32 and reqwest0.11.27 edges for distinct Tendermint transport; no package version change",
+  "patchSHA256": "382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3",
+  "sourceTreeSHA256": "6fa745da878e62eff74d079febaf5af1e9ca172546272c5c3ea37e294a183af6",
+  "sourceFiles": 6611,
+  "files": {
+    "Cargo.lock": {
+      "before": "467c16dec695795084b23a28d76411b3955f993fb9cf17965ee5825faacfa695",
+      "after": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558"
+    },
+    "clients/socks5/src/commands/add_gateway.rs": {
+      "before": "6581b62282633500393d3303fd7f77011d4ae75e097173af5f80a3df882b528a",
+      "after": "a06a37f2a307c3c98278e39d95f6e4fb1286699d8320d98aa9f1925656a629d5"
+    },
+    "clients/socks5/src/commands/init.rs": {
+      "before": "668efbdaf80a8e5442702a2a297c58d1bbeddf945d8a485a11132fe99085b39b",
+      "after": "4717d46b9d19f2d4773241bb08a076de78c278491f13d14efff88a597fc94525"
+    },
+    "clients/socks5/src/commands/mod.rs": {
+      "before": "9565fe70409df2055acf66f7a8be0613806911332b87a54e727eac58c54443c9",
+      "after": "a03a7adbc2298aa602364f680f6a002dd0db06939da8b7bfa72822c82eb741cd"
+    },
+    "clients/socks5/src/commands/run.rs": {
+      "before": "df320b445947d7d55654b3ec91d4ebb26189e85de414be4c80d6995ec5473bbc",
+      "after": "1f9ed43afa0b6db414ac83a943ca28a8038d321a6a6ee5c6bc4d2340badeebd8"
+    },
+    "clients/socks5/src/commands/switch_gateway.rs": {
+      "before": "c170cfff6b32f881f6f78dc860f230672a8a31b099e710e4219117f5a59483e8",
+      "after": "a0058617e06be3dd81ec1046dd83a86539591228d6bc21338ff299bf4b162fbb"
+    },
+    "clients/socks5/src/main.rs": {
+      "before": "ce8daf0ad10740488054e629f358eb93b3a701cbe59fe0cf3e836492264ce0e9",
+      "after": "ccefeb9635aa42cbf9cf2f3a8d02b438c0cfb9801d9adfd0685bc7f5e937569b"
+    },
+    "common/client-core/src/cli_helpers/client_init.rs": {
+      "before": "101ab0e9de47a5b342e5846386a6fa11bd10c8b2c5c454a53b72859b56bd841e",
+      "after": "9f16d01d470b16d3400dd8531c0c42417bfeaa0d8e024a61297bde1cdbe120ff"
+    },
+    "common/client-core/src/client/base_client/non_wasm_helpers.rs": {
+      "before": "46c2fd55a7fca5b94041ff7ae4139d8946fe2309c0d8fa5c4a5b69c2777c5702",
+      "after": "752bc9a5da4981a76f998aa9d218d3400168802f7cd09ba60777ea1d1ccad097"
+    },
+    "common/client-core/src/client/real_messages_control/message_handler.rs": {
+      "before": "fff9ca8b2b78b19fef0b71a247daffb0d8e06d31f8c9827d16c004e9ac294e58",
+      "after": "139e337505836e4da9d5a4686370a26aaa86138489ad2d46618384b82d7f0885"
+    },
+    "common/client-core/src/client/received_buffer.rs": {
+      "before": "3086141f6c641469407a374e94a7047bed1eb7fe7ff58459aba1a3e490a4d258",
+      "after": "e3de28477fc7f766a65e86546af543514186ebc4bda31eabf99acacc2fe32e41"
+    },
+    "common/client-core/surb-storage/src/backend/fs_backend/mod.rs": {
+      "before": "4fdf57d5eed590409f0c22a55b5a16e1889ff4cce8721e2b49492b97989780fe",
+      "after": "798c6ed892f02a99756978b8d1e1a9a420c9460672e30c5b2791379d42f00c8f"
+    },
+    "common/client-libs/gateway-client/src/client/config.rs": {
+      "before": "0120016b1065083b971a09434494f90d809a0da890e674b89004eebfd02e60f3",
+      "after": "654cca9dac64ce2d94f14b50e8d8abd0188c4fb489733e48a55f87c614be3486"
+    },
+    "common/client-libs/gateway-client/src/client/mod.rs": {
+      "before": "dca2998397c2b3b6ab2392977ccfd1d340f23b8ccdc213c634cda0d3c0a49584",
+      "after": "17ef913a01d5135e3611dd5ebd6ccf1fc377739f9a08023d833c2d8ad6470956"
+    },
+    "common/client-libs/validator-client/Cargo.toml": {
+      "before": "e0ff37a52f98beb10514e9d76efce2ad2e184329536bc474c39082e7a2a290ee",
+      "after": "d1e50263b74e24e32b5dc8c9d66fce74fa21f5f7b699defc2b11a7e5ac659323"
+    },
+    "common/client-libs/validator-client/src/lib.rs": {
+      "before": "a4f10c4c92af408cbbb4d7000214026ba0d9675546121dc690a92c075e109ea7",
+      "after": "4c8bc001a291223aebb48496a0aba0361ae3d01119b425124b9030569375dd62"
+    },
+    "common/client-libs/validator-client/src/nyxd/cosmwasm_client/mod.rs": {
+      "before": "c83f50c39d36866548c08dcc29959683ac933f4455eaae60c8a0f731a7f5377d",
+      "after": "2fd2a4a3091eb3d3289b49b21522238a0bfbc86fc213d231aa4903fdd4a70ed3"
+    },
+    "common/client-libs/validator-client/src/nyxd/mod.rs": {
+      "before": "95300c1040b8e77d99285c8bde22f8ba9f12855a0a8300a37aeeaa7510fd8ddc",
+      "after": "b42148c08a2fa352b4d3d19778495ca947e8d7b21c3e7376c3bb8e555f760a03"
+    },
+    "common/client-libs/validator-client/src/rpc/mod.rs": {
+      "before": "5a8a71b0327383d21fafe5c06265d91f3ec9d26cf5e6384804e2d5af55adaf74",
+      "after": "df91fcc1b66210f72b64f6af4e481d45d6713c0db0bf097f90fb3e9af6a5f08b"
+    },
+    "common/client-libs/validator-client/src/rpc/reqwest.rs": {
+      "before": "b44545124397ada0689866fc8fb676167f5075263e64b7af3af1e4c2cc0cc223",
+      "after": "4b45ea74ba318235b1f61f7eb91d0f9383957303c10494b636026eccad9e6030"
+    },
+    "common/http-api-client/src/lib.rs": {
+      "before": "aa1d8063195b9bc956d081a6971f8595c1db0d54f99141c02e58e75b79bc5f57",
+      "after": "6bcc3383e79eb6d155b8d417a2490d694062b35af2572f5b9adee23f50bba157"
+    },
+    "common/http-api-client/src/registry.rs": {
+      "before": "574e188db4c2a3c62d9390d18e7d7d39c5df2b13d182813777db770a973efff9",
+      "after": "273cb314e59515d055b812b8a8d0bf066ed63ec67428b492d8003844bd48dbfd"
+    },
+    "common/socks5-client-core/src/lib.rs": {
+      "before": "bbc65e11026449fee9bc24502fb70352e3e3dee25f824c96a913b295472c2636",
+      "after": "fbe204d7c9b93519545c52979073065b1c8cdec18ce31507127101cee4f6e0df"
+    },
+    "common/socks5-client-core/src/socks/client.rs": {
+      "before": "3070ec76252202d8c5b4c9ba127dcf064262c762eef5f0e682ce7d4af1c0f4f3",
+      "after": "b74923c71725ddd060fef7ebf686ba5476c6de66c78dc82ad9127854b9128f7f"
+    },
+    "common/socks5-client-core/src/socks/mixnet_responses.rs": {
+      "before": "23a48f04aad19280da9ee91652374135e2af18f646f8704c7fc54c654051bad0",
+      "after": "f319835a30cc4626ac526a5a393303730e82f1b3609229b386aaa59d321d4624"
+    },
+    "clients/socks5/src/commands/reviewed.rs": {
+      "before": null,
+      "after": "f545a1240703baa548e6cfe53e8aa62e0217e135d1cbbb86e81e1738a34bb13d"
+    },
+    "common/client-libs/gateway-client/src/client/numeric_gateway.rs": {
+      "before": null,
+      "after": "34ee3ae42172b665191043f0e8505ebb867b3ec9019ec6224a6e6e8be49e2575"
+    },
+    "common/client-libs/validator-client/src/rpc/protected_011.rs": {
+      "before": null,
+      "after": "08f75bd5c94d21d0e36795e603e5bdffab637cbbdc181a1dcc004642dffcc8a5"
+    },
+    "common/client-libs/validator-client/src/rpc/protected_http.rs": {
+      "before": null,
+      "after": "78182dc5fcee7a62a30776143c4a4656da37cca1ddceab016ffaa2250473f030"
+    },
+    "common/http-api-client/src/expiry_deadline.rs": {
+      "before": null,
+      "after": "30ad633a3f4a5a3dd1258d14b82801898f1faddbdc0ad16b3ff88018227bad95"
+    },
+    "common/http-api-client/src/reviewed_map.rs": {
+      "before": null,
+      "after": "ab16696089ccc3fe90cbdece141341cb91ab52e8cdc4612ed5c54ed35690a0b6"
+    },
+    "common/http-api-client/src/reviewed_network.rs": {
+      "before": null,
+      "after": "5b9238306680bc9480f336cb62dca035cbd12e988531894506af20681ff142b3"
+    },
+    "common/http-api-client/src/reviewed_policy.rs": {
+      "before": null,
+      "after": "19057360597d598689cc29f7307b10c265d132b1ac9f5ba62ce895e265585f87"
+    }
+  },
+  "candidateCReceipt": "@LOCAL_RECEIPT@",
+  "candidateCReceiptSHA256": "51adbdd292b6a53a686be8aab903b60f83b1abb4e6d2e6765e09e5c62d9503b3",
+  "license": "Apache-2.0",
+  "actualNymNetwork": "NOT_RUN",
+  "realKeys": "NOT_CREATED"
+}

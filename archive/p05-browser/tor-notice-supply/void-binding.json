@@ -1,0 +1,18 @@
+[
+  [
+    "void-tag-commit",
+    "https://api.github.com/repos/reem/rust-void/commits/ab2f4dbb7c95c144ccba2fa8afd11e155aa91133"
+  ],
+  [
+    "void-versioned-head-Cargo",
+    "https://raw.githubusercontent.com/reem/rust-void/a6e061227f47ba8798b7e828ed0ac4e25382eb15/Cargo.toml"
+  ],
+  [
+    "void-compare",
+    "https://api.github.com/repos/reem/rust-void/compare/ab2f4dbb7c95c144ccba2fa8afd11e155aa91133...a6e061227f47ba8798b7e828ed0ac4e25382eb15"
+  ],
+  [
+    "void-license-tree",
+    "https://api.github.com/repos/reem/rust-void/git/trees/ea5a2526d7a81ff45960525b62a3dbfd34c1703c?recursive=1"
+  ]
+]
