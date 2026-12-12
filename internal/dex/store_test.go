@@ -25,6 +25,111 @@ func fixture(index uint64, kind string) Event {
 	return Event{ID: fmt.Sprintf("event-abcdefghijkl-%d", index), ChainID: 6423, ContractVersion: "ynx-dex-cpmm-v1", BlockNumber: 100 + index, BlockHash: fmt.Sprintf("0x%064x", 100+index), TxHash: fmt.Sprintf("0x%064x", 200+index), LogIndex: index, Type: kind, Pool: "0x0000000000000000000000000000000000000011", Account: "ynx1abcdefghijklmnopqrstuv", Token0: "0x0000000000000000000000000000000000000001", Token1: "0x0000000000000000000000000000000000000002", Amount0: "100", Amount1: "200", LPAmount: "50", Fee0: "1", Fee1: "0", Reserve0: "10000", Reserve1: "20000", Timestamp: time.Now().Add(-time.Minute).UTC()}
 }
 
+func TestEmptyStoreDoesNotClaimZeroLPPosition(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions, err := store.Positions("0x1111111111111111111111111111111111111111")
+	if err == nil || positions != nil {
+		t.Fatalf("empty index presented as a complete position: %#v %v", positions, err)
+	}
+}
+
+func TestEVMRewindPreservesNativeEvents(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evm, native := fixture(1, "sync"), fixture(2, "sync")
+	native.ContractVersion, native.BlockHash, native.Pool, native.Token0, native.Token1 = "ynx-native-dex-cpmm-v1", strings.Repeat("a", 64), "dex_test", "YNXT", "test-asset"
+	if _, err := store.AppendBatch([]Event{evm, native}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rewind(evm.BlockNumber); err != nil {
+		t.Fatal(err)
+	}
+	events := store.Events()
+	if len(events) != 1 || events[0].ID != native.ID {
+		t.Fatalf("rewind removed unrelated native event: %#v", events)
+	}
+}
+
+func TestAppendBatchIsAtomicAndIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenStore(path, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := fixture(1, "liquidity-add"), fixture(2, "swap")
+	conflict := second
+	conflict.Amount0 = "999"
+	if changed, err := store.AppendBatch([]Event{first, second, conflict}); err == nil || changed {
+		t.Fatalf("conflicting batch accepted: %v %v", changed, err)
+	}
+	if len(store.Events()) != 0 {
+		t.Fatal("conflicting batch partially changed memory")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("conflicting batch wrote state: %v", err)
+	}
+	if changed, err := store.AppendBatch([]Event{first, second, first}); err != nil || !changed {
+		t.Fatalf("valid batch: %v %v", changed, err)
+	}
+	if changed, err := store.AppendBatch([]Event{first, second}); err != nil || changed {
+		t.Fatalf("batch replay: %v %v", changed, err)
+	}
+	reopened, err := OpenStore(path, testSecret)
+	if err != nil || len(reopened.Events()) != 2 {
+		t.Fatalf("reopen batch: %v", err)
+	}
+}
+
+func TestEVMRangeReplayPreservesUnresolvedOriginals(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		batch         func(Event) []Event
+		from, through uint64
+		wantError     bool
+	}{
+		{"exact replay", func(e Event) []Event { return []Event{e} }, 100, 102, false},
+		{"omitted original", func(Event) []Event { return nil }, 100, 102, true},
+		{"changed original", func(e Event) []Event { e.Amount0 = "999"; return []Event{e} }, 100, 102, true},
+		{"original beyond range", func(Event) []Event { return nil }, 100, 100, true},
+		{"outside input range", func(e Event) []Event { return []Event{e} }, 102, 103, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			store, err := OpenStore(path, testSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := fixture(1, "swap")
+			if _, err := store.Append(original); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Reopen as after a process died after event persistence and before
+			// writing its cursor. No inference about physical power loss is made.
+			store, err = OpenStore(path, testSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed, err := store.appendEVMRange(tc.batch(original), tc.from, tc.through)
+			if (err != nil) != tc.wantError || changed {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("original changed: %v", err)
+			}
+		})
+	}
+}
+
 func TestStoreRestartReplayTamperAndConflict(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	store, err := OpenStore(path, testSecret)
@@ -73,6 +178,199 @@ func TestConcurrentAppendIsAtomic(t *testing.T) {
 	group.Wait()
 	if len(store.Events()) != 40 {
 		t.Fatalf("events=%d", len(store.Events()))
+	}
+}
+
+func TestBlockAndLogIdentityConflictsAreRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenStore(path, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fixture(1, "swap")
+	if created, err := store.Append(first); err != nil || !created {
+		t.Fatalf("first: %v %v", created, err)
+	}
+	second := fixture(2, "swap")
+	second.BlockNumber, second.BlockHash = first.BlockNumber, first.BlockHash
+	if created, err := store.Append(second); err != nil || !created {
+		t.Fatalf("same block, distinct log: %v %v", created, err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, conflict := range []Event{
+		func() Event { e := fixture(3, "swap"); e.BlockNumber = first.BlockNumber; return e }(),
+		func() Event {
+			e := fixture(4, "swap")
+			e.BlockNumber, e.BlockHash, e.LogIndex = first.BlockNumber, first.BlockHash, first.LogIndex
+			return e
+		}(),
+	} {
+		if created, err := store.Append(conflict); err == nil || created {
+			t.Fatalf("accepted conflict: %+v", conflict)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("conflict changed persisted state: %v", err)
+		}
+	}
+	reopened, err := OpenStore(path, testSecret)
+	if err != nil || len(reopened.Events()) != 2 {
+		t.Fatalf("restart after conflicts: %v", err)
+	}
+}
+
+func TestOpenStoreRejectsPersistedIdentityConflicts(t *testing.T) {
+	first := fixture(1, "swap")
+	tests := map[string]Event{
+		"same height different hash": func() Event { e := fixture(2, "swap"); e.BlockNumber = first.BlockNumber; return e }(),
+		"same block log position": func() Event {
+			e := fixture(2, "swap")
+			e.BlockNumber, e.BlockHash, e.LogIndex = first.BlockNumber, first.BlockHash, first.LogIndex
+			return e
+		}(),
+		"duplicate event id": func() Event { e := fixture(2, "swap"); e.ID = first.ID; return e }(),
+		"pool token replacement": func() Event {
+			e := fixture(2, "swap")
+			e.Token1 = "0x0000000000000000000000000000000000000003"
+			return e
+		}(),
+	}
+	for name, second := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			store, err := OpenStore(path, testSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Produce an authenticated fixture as an older writer might have;
+			// its HMAC alone must not make inconsistent events acceptable.
+			if err := store.persist(storePayload{SchemaVersion: 1, Sequence: 2, Events: []Event{first, second}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenStore(path, testSecret); err == nil {
+				t.Fatal("accepted inconsistent persisted state")
+			}
+		})
+	}
+}
+
+func TestPoolTokenIdentityCannotChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenStore(path, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fixture(1, "swap")
+	if created, err := store.Append(first); err != nil || !created {
+		t.Fatalf("first: %v %v", created, err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := fixture(2, "swap")
+	other.Token1 = "0x0000000000000000000000000000000000000003"
+	if created, err := store.Append(other); err == nil || created {
+		t.Fatal("accepted changed pool tokens")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("changed state after conflict: %v", err)
+	}
+	if reopened, err := OpenStore(path, testSecret); err != nil || len(reopened.Events()) != 1 {
+		t.Fatalf("restart: %v", err)
+	}
+}
+
+func TestPoolAddressCaseAliasDoesNotCreateSecondPool(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenStore(path, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fixture(1, "swap")
+	first.Pool = "0x00000000000000000000000000000000000000ab"
+	if _, err := store.Append(first); err != nil {
+		t.Fatal(err)
+	}
+	second := fixture(2, "swap")
+	second.Pool = "0x00000000000000000000000000000000000000AB"
+	if created, err := store.Append(second); err == nil || created {
+		t.Fatal("accepted case-aliased pool")
+	}
+	if len(store.Pools()) != 1 {
+		t.Fatal("pool inventory changed")
+	}
+}
+
+func TestNegativeReserveFeeAndCumulativeValuesAreRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := OpenStore(path, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := fixture(1, "swap")
+	// A signed swap delta is valid and must not be confused with a reserve.
+	original.Amount0 = "-5"
+	if created, err := store.Append(original); err != nil || !created {
+		t.Fatalf("signed delta: %v %v", created, err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, mutate := range []func(*Event){
+		func(e *Event) { e.Reserve0 = "-1" },
+		func(e *Event) { e.Reserve1 = "-1" },
+		func(e *Event) { e.Fee0 = "-1" },
+		func(e *Event) { e.Fee1 = "-1" },
+		func(e *Event) { e.Price0Cumulative, e.Price1Cumulative = "-1", "2" },
+		func(e *Event) { e.Price0Cumulative, e.Price1Cumulative = "1", "-2" },
+	} {
+		value := fixture(uint64(i+2), "swap")
+		mutate(&value)
+		if created, err := store.Append(value); err == nil || created {
+			t.Fatalf("accepted invalid value %d", i)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("changed persisted state: %v", err)
+		}
+		fixturePath := filepath.Join(t.TempDir(), "invalid-state.json")
+		fixtureStore, err := OpenStore(fixturePath, testSecret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fixtureStore.persist(storePayload{SchemaVersion: 1, Sequence: 1, Events: []Event{value}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenStore(fixturePath, testSecret); err == nil {
+			t.Fatalf("accepted invalid persisted value %d", i)
+		}
+	}
+}
+
+func TestNativeSyntheticLogIndicesAreNotTreatedAsEVMLogIdentity(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "state.json"), testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fixture(1, "swap")
+	first.ContractVersion, first.BlockHash, first.Pool, first.Token0, first.Token1 = "ynx-native-dex-cpmm-v1", strings.Repeat("a", 64), "dex_test", "YNXT", "test-asset"
+	first.Amount1, first.FeeBps = "-200", 30
+	second := first
+	second.ID, second.TxHash = "event-native-other-123", fmt.Sprintf("0x%064x", 999)
+	if created, err := store.Append(first); err != nil || !created {
+		t.Fatalf("first: %v %v", created, err)
+	}
+	if created, err := store.Append(second); err != nil || !created {
+		t.Fatalf("synthetic index: %v %v", created, err)
+	}
+	if _, err := OpenStore(store.path, testSecret); err != nil {
+		t.Fatalf("reopen: %v", err)
 	}
 }
 
@@ -194,7 +492,7 @@ func TestServerStrictSchemaAuthAndTruthfulSources(t *testing.T) {
 	request.Header.Set("X-YNX-Product-Session-Proof", strings.Repeat("p", 120))
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "netLpAmount") {
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "complete LP history is not established") {
 		t.Fatalf("positions %d %s", response.Code, response.Body.String())
 	}
 	request = httptest.NewRequest(http.MethodGet, "/v1/analytics", nil)
@@ -220,7 +518,7 @@ func TestServerStrictSchemaAuthAndTruthfulSources(t *testing.T) {
 	request = httptest.NewRequest(http.MethodGet, "/v1/candles?pool=0x0000000000000000000000000000000000000011&interval=60&limit=200", nil)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "confirmed swap events") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "locally indexed swap observations") {
 		t.Fatalf("candles %d %s", response.Code, response.Body.String())
 	}
 	request = httptest.NewRequest(http.MethodGet, "/v1/candles?pool=bad&interval=7", nil)
@@ -332,6 +630,17 @@ func TestRemoteAuthorizerRequiresExactCentralBindingResponse(t *testing.T) {
 		if mode.Load().(string) == "digest" {
 			value["stateDigest"] = "invalid"
 		}
+		if mode.Load().(string) == "oversized" {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = response.Write(encoded)
+			_, _ = response.Write(bytes.Repeat([]byte(" "), (8<<10)-len(encoded)))
+			_, _ = response.Write([]byte("x"))
+			return
+		}
 		writeJSON(response, http.StatusOK, value)
 	}))
 	defer upstream.Close()
@@ -339,7 +648,7 @@ func TestRemoteAuthorizerRequiresExactCentralBindingResponse(t *testing.T) {
 	if authorizedAccount, err := authorizer.Authorize(context.Background(), proof, scopes); err != nil || authorizedAccount != account {
 		t.Fatalf("valid binding rejected: %v", err)
 	}
-	for _, next := range []string{"substitute", "unknown", "schema", "digest"} {
+	for _, next := range []string{"substitute", "unknown", "schema", "digest", "oversized"} {
 		mode.Store(next)
 		if _, err := authorizer.Authorize(context.Background(), proof, scopes); err == nil {
 			t.Fatalf("%s response accepted", next)

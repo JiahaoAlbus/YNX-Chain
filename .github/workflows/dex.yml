@@ -79,6 +79,11 @@ jobs:
           npm test --prefix sdk/dex
           npm test --prefix apps/dex
           npm run build --prefix apps/dex
+      - name: Test pending DEX action in browser storage
+        working-directory: apps/dex
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test --config playwright.pending.config.ts
       - name: Test central Wallet tuple, proof and exact actions
         run: node --test packages/wallet-auth/test/registry.test.mjs packages/wallet-auth/test/gateway-node-host.test.mjs packages/wallet-auth/test/dex-action.test.mjs
       - name: Verify scoped release truth and immutable artifacts

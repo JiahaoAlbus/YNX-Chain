@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -15,9 +16,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
 )
 
-const NativeSource = "indexed authoritative chain-native YNX Testnet DEX state"
+const NativeSource = "indexed unverified chain-native YNX Testnet observation"
+const NativeSnapshotSource = "unverified chain-native YNX Testnet observation"
 
 type NativePollerConfig struct {
 	RESTURL string
@@ -28,24 +32,26 @@ type NativePoller struct {
 	store    *Store
 	base     *url.URL
 	client   *http.Client
+	pollMu   sync.Mutex
 	mu       sync.RWMutex
 	tokens   []Token
 	snapshot NativeSnapshot
 }
 
 type nativePool struct {
-	ID          string    `json:"id"`
-	Asset0      string    `json:"asset0"`
-	Asset1      string    `json:"asset1"`
-	Reserve0    int64     `json:"reserve0"`
-	Reserve1    int64     `json:"reserve1"`
-	FeeBps      uint16    `json:"feeBps"`
-	TotalShares int64     `json:"totalShares"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	TxHash      string    `json:"transactionHash"`
-	BlockHeight uint64    `json:"blockHeight"`
-	BlockHash   string    `json:"blockHash"`
-	AuditHash   string    `json:"auditHash"`
+	ID          string           `json:"id"`
+	Asset0      string           `json:"asset0"`
+	Asset1      string           `json:"asset1"`
+	Reserve0    int64            `json:"reserve0"`
+	Reserve1    int64            `json:"reserve1"`
+	FeeBps      uint16           `json:"feeBps"`
+	TotalShares int64            `json:"totalShares"`
+	Shares      map[string]int64 `json:"shares,omitempty"`
+	UpdatedAt   time.Time        `json:"updatedAt"`
+	TxHash      string           `json:"transactionHash"`
+	BlockHeight uint64           `json:"blockHeight"`
+	BlockHash   string           `json:"blockHash"`
+	AuditHash   string           `json:"auditHash"`
 }
 
 type nativeEvent struct {
@@ -108,19 +114,39 @@ func NewNativePoller(store *Store, cfg NativePollerConfig) (*NativePoller, error
 	return &NativePoller{store: store, base: base, client: client}, nil
 }
 
-func (poller *NativePoller) PollOnce(ctx context.Context) (bool, error) {
+func (poller *NativePoller) PollOnce(ctx context.Context) (advanced bool, resultErr error) {
+	poller.pollMu.Lock()
+	defer poller.pollMu.Unlock()
+	poller.mu.Lock()
+	poller.snapshot.Fresh = false
+	poller.mu.Unlock()
+	defer func() {
+		if resultErr != nil {
+			poller.mu.Lock()
+			poller.snapshot.Fresh = false
+			poller.mu.Unlock()
+		}
+	}()
 	var assetEnvelope struct {
 		Items []nativeAsset `json:"items"`
 	}
 	if err := poller.get(ctx, "/dex/assets", &assetEnvelope); err != nil {
 		return false, err
 	}
-	tokens := []Token{{ChainID: ChainID, Address: "YNXT", Symbol: "YNXT", Name: "YNX Testnet", Decimals: 0, Standard: "YNX-NATIVE", ReviewStatus: "authoritative-chain-native-testnet"}}
+	if assetEnvelope.Items == nil {
+		return false, errors.New("native DEX assets list missing")
+	}
+	tokens := []Token{{ChainID: ChainID, Address: "YNXT", Symbol: "YNXT", Name: "YNX Testnet", Decimals: 0, Standard: "YNX-NATIVE", ReviewStatus: "observed-unverified-chain-native-testnet"}}
+	seenAssets := map[string]struct{}{"YNXT": {}}
 	for _, asset := range assetEnvelope.Items {
-		token := Token{ChainID: ChainID, Address: asset.ID, Symbol: asset.Symbol, Name: asset.Name, Decimals: asset.Decimals, Standard: "YNX-NATIVE", ReviewStatus: "authoritative-chain-native-testnet"}
+		token := Token{ChainID: ChainID, Address: asset.ID, Symbol: asset.Symbol, Name: asset.Name, Decimals: asset.Decimals, Standard: "YNX-NATIVE", ReviewStatus: "observed-unverified-chain-native-testnet"}
 		if err := token.Validate(); err != nil {
 			return false, fmt.Errorf("native DEX asset %q: %w", asset.ID, err)
 		}
+		if _, exists := seenAssets[asset.ID]; exists {
+			return false, fmt.Errorf("duplicate native DEX asset %q", asset.ID)
+		}
+		seenAssets[asset.ID] = struct{}{}
 		tokens = append(tokens, token)
 	}
 	var poolEnvelope struct {
@@ -129,10 +155,22 @@ func (poller *NativePoller) PollOnce(ctx context.Context) (bool, error) {
 	if err := poller.get(ctx, "/dex/pools", &poolEnvelope); err != nil {
 		return false, err
 	}
+	if poolEnvelope.Items == nil {
+		return false, errors.New("native DEX pools list missing")
+	}
 	pools := make(map[string]nativePool, len(poolEnvelope.Items))
 	for _, pool := range poolEnvelope.Items {
-		if !nativePoolPattern.MatchString(pool.ID) || !nativeAssetPattern.MatchString(pool.Asset0) || !nativeAssetPattern.MatchString(pool.Asset1) || pool.Asset0 >= pool.Asset1 || pool.BlockHeight == 0 || pool.BlockHash == "" || pool.TxHash == "" {
+		if !nativePoolPattern.MatchString(pool.ID) || !nativeAssetPattern.MatchString(pool.Asset0) || !nativeAssetPattern.MatchString(pool.Asset1) || pool.Asset0 >= pool.Asset1 || pool.BlockHeight == 0 || pool.BlockHash == "" || pool.TxHash == "" || pool.FeeBps == 0 || pool.FeeBps > 1000 || pool.Reserve0 < 0 || pool.Reserve1 < 0 || pool.TotalShares < 0 || pool.UpdatedAt.IsZero() {
 			return false, fmt.Errorf("native DEX pool %q is invalid", pool.ID)
+		}
+		if _, ok := seenAssets[pool.Asset0]; !ok {
+			return false, fmt.Errorf("native DEX pool %q references an unobserved asset", pool.ID)
+		}
+		if _, ok := seenAssets[pool.Asset1]; !ok {
+			return false, fmt.Errorf("native DEX pool %q references an unobserved asset", pool.ID)
+		}
+		if _, exists := pools[pool.ID]; exists {
+			return false, fmt.Errorf("duplicate native DEX pool %q", pool.ID)
 		}
 		pools[pool.ID] = pool
 	}
@@ -147,28 +185,46 @@ func (poller *NativePoller) PollOnce(ctx context.Context) (bool, error) {
 	if err := poller.get(ctx, "/dex/events", &eventEnvelope); err != nil {
 		return false, err
 	}
-	advanced := false
+	if eventEnvelope.Items == nil {
+		return false, errors.New("native DEX events list missing")
+	}
+	pending := make([]Event, 0, len(eventEnvelope.Items)+len(poolEnvelope.Items))
+	heads := make(map[string]nativeEvent, len(poolEnvelope.Items))
 	for index, native := range eventEnvelope.Items {
 		pool, ok := pools[native.PoolID]
 		if !ok {
+			if isNativePoolEvent(native.Type) {
+				return false, fmt.Errorf("native DEX event %s references unknown pool", native.ID)
+			}
 			continue // Asset lifecycle events are not pool market events.
 		}
 		event, ok := nativeIndexedEvent(native, pool, uint64(index+1))
 		if !ok {
-			continue
+			return false, fmt.Errorf("unsupported or invalid native DEX pool event %s", native.ID)
 		}
-		created, err := poller.store.Append(event)
-		if err != nil {
-			return false, fmt.Errorf("append native DEX event %s: %w", native.ID, err)
+		if err := event.Validate(); err != nil {
+			return false, fmt.Errorf("validate native DEX event %s: %w", native.ID, err)
 		}
-		advanced = advanced || created
+		pending = append(pending, event)
+		if previous, ok := heads[native.PoolID]; ok && native.BlockHeight < previous.BlockHeight {
+			return false, fmt.Errorf("native DEX events for pool %s are out of order", native.PoolID)
+		}
+		heads[native.PoolID] = native
 	}
 	for _, pool := range poolEnvelope.Items {
-		created, err := poller.store.Append(nativePoolSyncEvent(pool))
-		if err != nil {
-			return false, fmt.Errorf("append native DEX pool sync %s: %w", pool.ID, err)
+		head, ok := heads[pool.ID]
+		if !ok || head.TxHash != pool.TxHash || head.BlockHeight != pool.BlockHeight || head.BlockHash != pool.BlockHash || !head.OccurredAt.Equal(pool.UpdatedAt) {
+			return false, fmt.Errorf("native DEX pool %q and original event head differ", pool.ID)
 		}
-		advanced = advanced || created
+		event := nativePoolSyncEvent(pool)
+		if err := event.Validate(); err != nil {
+			return false, fmt.Errorf("validate native DEX pool sync %s: %w", pool.ID, err)
+		}
+		pending = append(pending, event)
+	}
+	advanced, err := poller.store.appendNativeObservation(pending)
+	if err != nil {
+		return false, fmt.Errorf("append native DEX batch: %w", err)
 	}
 	poller.mu.Lock()
 	poller.tokens = tokens
@@ -177,10 +233,36 @@ func (poller *NativePoller) PollOnce(ctx context.Context) (bool, error) {
 		Pools:     append([]nativePool(nil), poolItems...),
 		Events:    append([]nativeEvent(nil), eventEnvelope.Items...),
 		UpdatedAt: time.Now().UTC(),
-		Source:    "authoritative chain-native YNX Testnet state",
+		Source:    NativeSnapshotSource,
+		Fresh:     true,
 	}
 	poller.mu.Unlock()
 	return advanced, nil
+}
+
+// WithNativeMarketRead serializes store-backed reads with a poll. The source
+// freshness check is local observation only, not a consensus or rollback proof.
+func (poller *NativePoller) WithNativeMarketRead(read func()) bool {
+	poller.pollMu.Lock()
+	defer poller.pollMu.Unlock()
+	poller.mu.RLock()
+	snapshot := poller.snapshot
+	poller.mu.RUnlock()
+	age := time.Since(snapshot.UpdatedAt)
+	if snapshot.Source != NativeSnapshotSource || !snapshot.Fresh || snapshot.UpdatedAt.IsZero() || age < 0 || age > 30*time.Second {
+		return false
+	}
+	read()
+	return true
+}
+
+func isNativePoolEvent(kind string) bool {
+	switch kind {
+	case "dex_pool_create", "dex_liquidity_add", "dex_liquidity_remove", "dex_swap_exact_input", "dex_swap_exact_output":
+		return true
+	default:
+		return false
+	}
 }
 
 func (poller *NativePoller) Tokens() []Token {
@@ -195,8 +277,65 @@ func (poller *NativePoller) NativeSnapshot() NativeSnapshot {
 	value := poller.snapshot
 	value.Assets = append([]nativeAsset(nil), value.Assets...)
 	value.Pools = append([]nativePool(nil), value.Pools...)
+	// The account-scoped endpoint below is the only consumer of individual
+	// share entries; do not amplify the upstream map in this public projection.
+	for i := range value.Pools {
+		value.Pools[i].Shares = nil
+	}
 	value.Events = append([]nativeEvent(nil), value.Events...)
 	return value
+}
+
+type NativeLPBalance struct {
+	Account string `json:"account"`
+	Pool    string `json:"pool"`
+	Shares  string `json:"shares"`
+}
+
+// NativeLPBalances reads the original observed pool map; it does not claim
+// event-history coverage, consensus finality or authenticated source identity.
+// Call under WithNativeMarketRead when serving it to avoid crossing a poll.
+func (poller *NativePoller) NativeLPBalances(account string) ([]NativeLPBalance, error) {
+	selected, err := accountaddress.Normalize(account)
+	if err != nil {
+		return nil, errors.New("invalid account identity")
+	}
+	poller.mu.RLock()
+	defer poller.mu.RUnlock()
+	age := time.Since(poller.snapshot.UpdatedAt)
+	if poller.snapshot.Source != NativeSnapshotSource || !poller.snapshot.Fresh || poller.snapshot.UpdatedAt.IsZero() || age < 0 || age > 30*time.Second {
+		return nil, errors.New("native pool observation is stale")
+	}
+	result := make([]NativeLPBalance, 0)
+	for _, pool := range poller.snapshot.Pools {
+		if pool.Shares == nil || pool.TotalShares < 0 {
+			return nil, errors.New("pool share map unavailable")
+		}
+		seen := make(map[string]struct{}, len(pool.Shares))
+		total := new(big.Int)
+		var own int64
+		for original, shares := range pool.Shares {
+			normalized, err := accountaddress.Normalize(original)
+			if err != nil || shares < 0 {
+				return nil, errors.New("invalid observed share entry")
+			}
+			if _, ok := seen[normalized]; ok {
+				return nil, errors.New("duplicate observed share identity")
+			}
+			seen[normalized] = struct{}{}
+			total.Add(total, big.NewInt(shares))
+			if normalized == selected {
+				own = shares
+			}
+		}
+		if total.Cmp(big.NewInt(pool.TotalShares)) != 0 {
+			return nil, errors.New("observed pool share supply mismatch")
+		}
+		if own > 0 {
+			result = append(result, NativeLPBalance{Account: account, Pool: pool.ID, Shares: strconv.FormatInt(own, 10)})
+		}
+	}
+	return result, nil
 }
 
 func nativeIndexedEvent(value nativeEvent, pool nativePool, logIndex uint64) (Event, bool) {
@@ -213,15 +352,26 @@ func nativeIndexedEvent(value nativeEvent, pool nativePool, logIndex uint64) (Ev
 	default:
 		return Event{}, false
 	}
+	if typeName != "swap" && (value.Asset0 != pool.Asset0 || value.Asset1 != pool.Asset1) {
+		return Event{}, false
+	}
 	amount0, amount1 := value.Amount0, value.Amount1
-	fee0, fee1 := int64(0), int64(0)
+	fee0, fee1 := "0", "0"
 	if typeName == "swap" {
+		if value.Amount0 < 0 || value.Amount1 < 0 || pool.FeeBps > 1000 {
+			return Event{}, false
+		}
+		fee := new(big.Int).Mul(big.NewInt(value.Amount0), big.NewInt(int64(pool.FeeBps)))
+		// NativeDexExactInputQuote floors the effective input, so the
+		// corresponding input reduction is ceil(amount*fee/10000).
+		fee.Add(fee, big.NewInt(9_999))
+		fee.Quo(fee, big.NewInt(10_000))
 		if value.Asset0 == pool.Asset0 && value.Asset1 == pool.Asset1 {
 			amount1 = -amount1
-			fee0 = value.Amount0 * int64(pool.FeeBps) / 10_000
+			fee0 = fee.String()
 		} else if value.Asset0 == pool.Asset1 && value.Asset1 == pool.Asset0 {
 			amount0, amount1 = -value.Amount1, value.Amount0
-			fee1 = value.Amount0 * int64(pool.FeeBps) / 10_000
+			fee1 = fee.String()
 		} else {
 			return Event{}, false
 		}
@@ -231,7 +381,7 @@ func nativeIndexedEvent(value nativeEvent, pool nativePool, logIndex uint64) (Ev
 		BlockNumber: value.BlockHeight, BlockHash: value.BlockHash, TxHash: value.TxHash, LogIndex: logIndex,
 		Type: typeName, Pool: pool.ID, Account: value.Signer, Token0: pool.Asset0, Token1: pool.Asset1,
 		Amount0: strconv.FormatInt(amount0, 10), Amount1: strconv.FormatInt(amount1, 10), LPAmount: strconv.FormatInt(value.Shares, 10),
-		Fee0: strconv.FormatInt(fee0, 10), Fee1: strconv.FormatInt(fee1, 10), FeeBps: pool.FeeBps, Timestamp: value.OccurredAt,
+		Fee0: fee0, Fee1: fee1, FeeBps: pool.FeeBps, Timestamp: value.OccurredAt,
 	}
 	// Historical events must not depend on the mutable current pool snapshot.
 	// Pool creation retains a canonical zero snapshot for compatibility with
@@ -295,8 +445,8 @@ func (poller *NativePoller) get(ctx context.Context, path string, output any) er
 	if err := decoder.Decode(output); err != nil {
 		return fmt.Errorf("decode native DEX %s: %w", path, err)
 	}
-	if decoder.Decode(&struct{}{}) == nil {
-		return fmt.Errorf("decode native DEX %s: trailing JSON value", path)
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode native DEX %s: trailing or malformed JSON", path)
 	}
 	return nil
 }

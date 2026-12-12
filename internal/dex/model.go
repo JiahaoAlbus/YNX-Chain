@@ -17,6 +17,7 @@ var (
 	nativePoolPattern      = regexp.MustCompile(`^dex_[a-z0-9][a-z0-9_-]{2,59}$`)
 	nativeAssetPattern     = regexp.MustCompile(`^(YNXT|[a-z][a-z0-9-]{2,31})$`)
 	amountPattern          = regexp.MustCompile(`^-?[0-9]{1,78}$`)
+	unsignedAmountPattern  = regexp.MustCompile(`^[0-9]{1,78}$`)
 	nativePattern          = regexp.MustCompile(`^ynx1[0-9a-z]{20,80}$`)
 	sessionBindingPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
 )
@@ -32,6 +33,7 @@ type Event struct {
 	Type             string    `json:"type"`
 	Pool             string    `json:"pool"`
 	Account          string    `json:"account"`
+	ToAccount        string    `json:"toAccount,omitempty"`
 	Token0           string    `json:"token0"`
 	Token1           string    `json:"token1"`
 	Amount0          string    `json:"amount0"`
@@ -64,7 +66,7 @@ func (event Event) Validate() error {
 		return errors.New("invalid native block identity")
 	}
 	switch event.Type {
-	case "pool-created", "sync", "swap", "liquidity-add", "liquidity-remove", "protocol-fee-claimed":
+	case "pool-created", "sync", "swap", "liquidity-add", "liquidity-remove", "protocol-fee-claimed", "lp-transfer":
 	default:
 		return errors.New("unsupported event type")
 	}
@@ -78,9 +80,21 @@ func (event Event) Validate() error {
 	if event.Account != "" && !nativePattern.MatchString(event.Account) && !addressPattern.MatchString(event.Account) {
 		return errors.New("invalid account")
 	}
-	for _, amount := range []string{event.Amount0, event.Amount1, event.LPAmount, event.Fee0, event.Fee1} {
+	if event.Type == "lp-transfer" {
+		if event.ContractVersion != "ynx-dex-cpmm-v1" || !addressPattern.MatchString(event.Account) || !addressPattern.MatchString(event.ToAccount) || !unsignedAmountPattern.MatchString(event.LPAmount) {
+			return errors.New("invalid LP transfer")
+		}
+	} else if event.ToAccount != "" {
+		return errors.New("unexpected transfer recipient")
+	}
+	for _, amount := range []string{event.Amount0, event.Amount1, event.LPAmount} {
 		if !amountPattern.MatchString(amount) {
 			return errors.New("invalid amount")
+		}
+	}
+	for _, amount := range []string{event.Fee0, event.Fee1} {
+		if !unsignedAmountPattern.MatchString(amount) {
+			return errors.New("invalid fee")
 		}
 	}
 	if event.FeeBps > 1000 {
@@ -90,7 +104,7 @@ func (event Event) Validate() error {
 		return errors.New("partial reserve snapshot")
 	}
 	for _, amount := range []string{event.Reserve0, event.Reserve1} {
-		if amount != "" && !amountPattern.MatchString(amount) {
+		if amount != "" && !unsignedAmountPattern.MatchString(amount) {
 			return errors.New("invalid reserve")
 		}
 	}
@@ -98,7 +112,7 @@ func (event Event) Validate() error {
 		return errors.New("partial cumulative-price snapshot")
 	}
 	for _, amount := range []string{event.Price0Cumulative, event.Price1Cumulative} {
-		if amount != "" && !amountPattern.MatchString(amount) {
+		if amount != "" && !unsignedAmountPattern.MatchString(amount) {
 			return errors.New("invalid cumulative price")
 		}
 	}
@@ -212,7 +226,7 @@ func (token Token) Validate() error {
 		return errors.New("invalid token decimals")
 	}
 	evm := addressPattern.MatchString(token.Address) && token.Standard == "ERC-20" && token.ReviewStatus == "owner-reviewed-testnet"
-	native := nativeAssetPattern.MatchString(token.Address) && token.Standard == "YNX-NATIVE" && token.ReviewStatus == "authoritative-chain-native-testnet"
+	native := nativeAssetPattern.MatchString(token.Address) && token.Standard == "YNX-NATIVE" && token.ReviewStatus == "observed-unverified-chain-native-testnet"
 	if !evm && !native {
 		return errors.New("token is not approved Testnet metadata")
 	}

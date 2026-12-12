@@ -57,9 +57,13 @@ func (authorizer RemoteAuthorizer) Authorize(ctx context.Context, proof string, 
 	if response.StatusCode != http.StatusOK {
 		return "", errors.New("central Wallet session rejected")
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 8<<10))
+	const maxAuthResponse = 8 << 10
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxAuthResponse+1))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > maxAuthResponse {
+		return "", errors.New("central Wallet session response exceeds 8 KiB")
 	}
 	var result struct {
 		OK            bool   `json:"ok"`
@@ -105,6 +109,8 @@ type Server struct {
 	source         string
 	tokenProvider  TokenProvider
 	nativeProvider NativeSnapshotProvider
+	nativeMarket   NativeMarketReader
+	evmMarket      EVMMarketReader
 	sourceReady    bool
 	actionReady    bool
 	financeRead    *readintegration.Verifier
@@ -113,6 +119,32 @@ type Server struct {
 
 type TokenProvider interface{ Tokens() []Token }
 type NativeSnapshotProvider interface{ NativeSnapshot() NativeSnapshot }
+type EVMMarketReader interface{ WithMarketRead(func()) bool }
+type NativeMarketReader interface{ WithNativeMarketRead(func()) bool }
+type NativeLPBalanceReader interface {
+	NativeLPBalances(string) ([]NativeLPBalance, error)
+}
+
+// SetEVMMarketReader must be called before serving requests.
+func (server *Server) SetEVMMarketReader(provider EVMMarketReader) { server.evmMarket = provider }
+
+func (server *Server) guardedMarket(handler http.HandlerFunc) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if server.nativeMarket != nil {
+			if !server.nativeMarket.WithNativeMarketRead(func() { handler(response, request) }) {
+				writeError(response, http.StatusServiceUnavailable, "native DEX market index unavailable or stale")
+			}
+			return
+		}
+		if server.evmMarket == nil {
+			handler(response, request)
+			return
+		}
+		if !server.evmMarket.WithMarketRead(func() { handler(response, request) }) {
+			writeError(response, http.StatusServiceUnavailable, "EVM market index unavailable or unverified")
+		}
+	}
+}
 
 func NewServer(store *Store, info buildinfo.Info, ingestionKey string, authorizer SessionAuthorizer, tokens ...Token) (*Server, error) {
 	return NewServerWithSource(store, info, ingestionKey, authorizer, "indexed YNX Testnet EVM events", tokens...)
@@ -122,6 +154,9 @@ func (server *Server) SetTokenProvider(provider TokenProvider) {
 	server.tokenProvider = provider
 	if native, ok := provider.(NativeSnapshotProvider); ok {
 		server.nativeProvider = native
+	}
+	if native, ok := provider.(NativeMarketReader); ok {
+		server.nativeMarket = native
 	}
 }
 
@@ -180,19 +215,20 @@ func (server *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", server.health)
 	mux.HandleFunc("GET /version", server.version)
-	mux.HandleFunc("GET /v1/pools", server.pools)
-	mux.HandleFunc("GET /v1/tokens", server.tokensList)
+	mux.HandleFunc("GET /v1/pools", server.guardedMarket(server.pools))
+	mux.HandleFunc("GET /v1/tokens", server.guardedNativeTokens(server.tokensList))
 	mux.HandleFunc("GET /v1/native-snapshot", server.nativeSnapshot)
-	mux.HandleFunc("GET /v1/swaps", server.events("swap"))
-	mux.HandleFunc("GET /v1/liquidity", server.events("liquidity-add", "liquidity-remove"))
-	mux.HandleFunc("GET /v1/transactions", server.events())
-	mux.HandleFunc("GET /v1/analytics", server.analytics)
-	mux.HandleFunc("GET /v1/prices", server.prices)
-	mux.HandleFunc("GET /v1/twap", server.twap)
-	mux.HandleFunc("GET /v1/fees", server.fees)
-	mux.HandleFunc("GET /v1/candles", server.candles)
-	mux.HandleFunc("GET /v1/account/positions", server.positions)
-	mux.HandleFunc("GET "+FinanceReadRoute, server.financeAccount)
+	mux.HandleFunc("GET /v1/swaps", server.guardedMarket(server.events("swap")))
+	mux.HandleFunc("GET /v1/liquidity", server.guardedMarket(server.events("liquidity-add", "liquidity-remove")))
+	mux.HandleFunc("GET /v1/transactions", server.guardedMarket(server.events()))
+	mux.HandleFunc("GET /v1/analytics", server.guardedMarket(server.analytics))
+	mux.HandleFunc("GET /v1/prices", server.guardedMarket(server.prices))
+	mux.HandleFunc("GET /v1/twap", server.guardedMarket(server.twap))
+	mux.HandleFunc("GET /v1/fees", server.guardedMarket(server.fees))
+	mux.HandleFunc("GET /v1/candles", server.guardedMarket(server.candles))
+	mux.HandleFunc("GET /v1/account/positions", server.guardedMarket(server.positions))
+	mux.HandleFunc("GET /v1/account/lp-balances", server.guardedMarket(server.nativeLPBalances))
+	mux.HandleFunc("GET "+FinanceReadRoute, server.guardedMarket(server.financeAccount))
 	mux.HandleFunc("POST /internal/v1/events", server.ingest)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "application/json")
@@ -202,9 +238,33 @@ func (server *Server) Handler() http.Handler {
 	})
 }
 
+func (server *Server) guardedNativeTokens(handler http.HandlerFunc) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if server.nativeMarket == nil {
+			handler(response, request)
+			return
+		}
+		if !server.nativeMarket.WithNativeMarketRead(func() { handler(response, request) }) {
+			writeError(response, http.StatusServiceUnavailable, "native DEX token snapshot unavailable or stale")
+		}
+	}
+}
+
 func (server *Server) health(response http.ResponseWriter, _ *http.Request) {
-	analytics := server.store.Analytics()
+	analytics := Analytics{}
+	evmReady := true
+	if server.nativeMarket != nil {
+		evmReady = server.nativeMarket.WithNativeMarketRead(func() { analytics = server.store.Analytics() })
+	} else if server.evmMarket != nil {
+		evmReady = server.evmMarket.WithMarketRead(func() { analytics = server.store.Analytics() })
+	} else {
+		analytics = server.store.Analytics()
+	}
 	marketAvailable := server.sourceReady && analytics.Pools > 0
+	marketAvailable = marketAvailable && evmReady
+	if server.nativeProvider != nil {
+		marketAvailable = marketAvailable && server.nativeMarketFresh()
+	}
 	writeJSON(response, http.StatusOK, map[string]any{
 		"status":                 "ok",
 		"productId":              "ynx-dex",
@@ -214,6 +274,9 @@ func (server *Server) health(response http.ResponseWriter, _ *http.Request) {
 		"indexedPools":           analytics.Pools,
 		"marketSourceConfigured": server.sourceReady,
 		"marketAvailable":        marketAvailable,
+		"marketAvailabilityKind": "local-observation-only",
+		"sourceAuthenticated":    false,
+		"snapshotCoverageProven": false,
 		// v1.35 custody execution remains compiled closed.  Market availability,
 		// Wallet reachability, and deployment configuration cannot stand in for
 		// the owner/mandate and closed-vault YNXT evidence required by Chain Core.
@@ -226,7 +289,29 @@ func (server *Server) version(response http.ResponseWriter, _ *http.Request) {
 	writeJSON(response, http.StatusOK, server.build)
 }
 func (server *Server) pools(response http.ResponseWriter, _ *http.Request) {
-	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.Pools(), "source": server.source})
+	if server.nativeProvider != nil && !server.nativeMarketFresh() {
+		writeError(response, http.StatusServiceUnavailable, "native DEX market snapshot unavailable or stale")
+		return
+	}
+	items := server.store.Pools()
+	if server.nativeProvider != nil {
+		items = nativeObservedPools(server.nativeProvider.NativeSnapshot())
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items, "source": server.source})
+}
+
+func nativeObservedPools(snapshot NativeSnapshot) []Pool {
+	result := make([]Pool, 0, len(snapshot.Pools))
+	for _, pool := range snapshot.Pools {
+		result = append(result, Pool{Address: pool.ID, Token0: pool.Asset0, Token1: pool.Asset1, Reserve0: strconv.FormatInt(pool.Reserve0, 10), Reserve1: strconv.FormatInt(pool.Reserve1, 10), FeeBps: pool.FeeBps, ContractVersion: "ynx-native-dex-cpmm-v1", UpdatedBlock: pool.BlockHeight, UpdatedAt: pool.UpdatedAt})
+	}
+	return result
+}
+
+func (server *Server) nativeMarketFresh() bool {
+	snapshot := server.nativeProvider.NativeSnapshot()
+	age := time.Since(snapshot.UpdatedAt)
+	return snapshot.Source == NativeSnapshotSource && snapshot.Fresh && !snapshot.UpdatedAt.IsZero() && age >= 0 && age <= 30*time.Second
 }
 func (server *Server) tokensList(response http.ResponseWriter, _ *http.Request) {
 	items := make([]Token, 0, len(server.tokens))
@@ -234,24 +319,24 @@ func (server *Server) tokensList(response http.ResponseWriter, _ *http.Request) 
 	source := "owner-reviewed Testnet token list"
 	if server.tokenProvider != nil {
 		items = server.tokenProvider.Tokens()
-		source = "authoritative chain-native YNX Testnet asset registry"
+		source = "unverified observed chain-native YNX Testnet assets"
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"items": items, "chainId": ChainID, "mainnet": false, "source": source})
 }
 func (server *Server) nativeSnapshot(response http.ResponseWriter, _ *http.Request) {
 	if server.nativeProvider == nil {
-		writeError(response, http.StatusServiceUnavailable, "authoritative native DEX snapshot is unavailable")
+		writeError(response, http.StatusServiceUnavailable, "native DEX observation is unavailable")
 		return
 	}
 	snapshot := server.nativeProvider.NativeSnapshot()
 	age := time.Since(snapshot.UpdatedAt)
-	if snapshot.Source != "authoritative chain-native YNX Testnet state" || snapshot.UpdatedAt.IsZero() || age > 15*time.Minute {
-		writeError(response, http.StatusServiceUnavailable, "authoritative native DEX snapshot is stale")
+	if snapshot.Source != NativeSnapshotSource || snapshot.UpdatedAt.IsZero() || age < 0 || age > 15*time.Minute {
+		writeError(response, http.StatusServiceUnavailable, "native DEX observation is stale")
 		return
 	}
-	snapshot.Fresh = age <= 30*time.Second
+	snapshot.Fresh = snapshot.Fresh && age <= 30*time.Second
 	snapshot.SnapshotAgeSeconds = int64(age / time.Second)
-	response.Header().Set("Cache-Control", "public, max-age=1, stale-while-revalidate=15")
+	response.Header().Set("Cache-Control", "no-store")
 	writeJSON(response, http.StatusOK, snapshot)
 }
 func (server *Server) analytics(response http.ResponseWriter, _ *http.Request) {
@@ -260,10 +345,14 @@ func (server *Server) analytics(response http.ResponseWriter, _ *http.Request) {
 	writeJSON(response, http.StatusOK, analytics)
 }
 func (server *Server) prices(response http.ResponseWriter, _ *http.Request) {
-	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.SpotPrices(), "source": "raw indexed reserve ratios; not fiat prices"})
+	items := server.store.SpotPrices()
+	if server.nativeProvider != nil {
+		items = spotPricesForPools(nativeObservedPools(server.nativeProvider.NativeSnapshot()))
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items, "source": "raw indexed reserve ratios; not fiat prices"})
 }
 func (server *Server) twap(response http.ResponseWriter, _ *http.Request) {
-	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.TWAPs(), "minimumIntervalSeconds": MinimumTWAPInterval, "source": "confirmed cumulative-price deltas; Q112 raw token ratios"})
+	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.TWAPs(), "minimumIntervalSeconds": MinimumTWAPInterval, "source": "locally observed cumulative-price deltas; Q112 raw token ratios; not independently authenticated"})
 }
 func (server *Server) fees(response http.ResponseWriter, _ *http.Request) {
 	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.Fees(), "source": "indexed raw token fee amounts"})
@@ -288,7 +377,7 @@ func (server *Server) candles(response http.ResponseWriter, request *http.Reques
 		}
 		limit = parsed
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.Candles(pool, interval, limit), "pool": pool, "intervalSeconds": interval, "source": "OHLC and raw volumes aggregated only from confirmed swap events"})
+	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.Candles(pool, interval, limit), "pool": pool, "intervalSeconds": interval, "source": "OHLC and raw volumes from locally indexed swap observations; not independently authenticated"})
 }
 
 func allowedCandleInterval(value uint64) bool {
@@ -314,6 +403,9 @@ func (server *Server) events(types ...string) http.HandlerFunc {
 		all := server.store.Events()
 		result := make([]Event, 0, limit)
 		for i := len(all) - 1; i >= 0 && len(result) < limit; i-- {
+			if strings.HasPrefix(all[i].ID, "native-sync:") {
+				continue
+			}
 			if len(allowed) == 0 || allowed[all[i].Type] {
 				result = append(result, all[i])
 			}
@@ -333,10 +425,47 @@ func (server *Server) positions(response http.ResponseWriter, request *http.Requ
 		writeError(response, http.StatusForbidden, "Wallet session rejected or unavailable")
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"items": server.store.Positions(account), "account": account})
+	if !server.sourceReady || server.nativeMarket != nil {
+		writeError(response, http.StatusServiceUnavailable, "complete LP history is not established")
+		return
+	}
+	positions, err := server.store.Positions(account)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "LP position index unavailable")
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": positions, "account": account})
+}
+
+func (server *Server) nativeLPBalances(response http.ResponseWriter, request *http.Request) {
+	proof := strings.TrimSpace(request.Header.Get("X-YNX-Product-Session-Proof"))
+	if len(proof) < 90 || len(proof) > 16<<10 {
+		writeError(response, http.StatusUnauthorized, "canonical Wallet session required")
+		return
+	}
+	account, err := server.authorizer.Authorize(request.Context(), proof, []string{"account:read", "dex:positions:read"})
+	if err != nil {
+		writeError(response, http.StatusForbidden, "Wallet session rejected or unavailable")
+		return
+	}
+	provider, ok := server.nativeProvider.(NativeLPBalanceReader)
+	if !server.sourceReady || server.nativeMarket == nil || !ok {
+		writeError(response, http.StatusServiceUnavailable, "native LP observation unavailable")
+		return
+	}
+	balances, err := provider.NativeLPBalances(account)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "native LP observation unavailable")
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"account": account, "items": balances, "source": "unverified native pool observation", "historyComplete": false})
 }
 
 func (server *Server) ingest(response http.ResponseWriter, request *http.Request) {
+	if server.evmMarket != nil || server.nativeMarket != nil {
+		writeError(response, http.StatusServiceUnavailable, "external ingestion disabled for configured poller")
+		return
+	}
 	key := request.Header.Get("X-YNX-DEX-Indexer-Key")
 	if len(key) != len(server.ingestionKey) || subtle.ConstantTimeCompare([]byte(key), []byte(server.ingestionKey)) != 1 {
 		writeError(response, http.StatusUnauthorized, "unauthorized")

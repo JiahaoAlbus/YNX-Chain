@@ -5,6 +5,7 @@ const NATIVE_ACCOUNT = /^ynx1[0-9a-z]{20,80}$/;
 const INTEGER = /^-?[0-9]{1,78}$/;
 const MAX_HOPS = 4;
 const BPS = 10_000n;
+const MAX_EVM_UINT = (1n << 256n) - 1n;
 
 export class DexSdkError extends Error {
   constructor(code, message) { super(message); this.name = "DexSdkError"; this.code = code; }
@@ -19,9 +20,11 @@ export function parseToken(value) {
 
 export function parsePool(value) {
   exactObject(value, ["address", "feeBps", "reserve0", "reserve1", "token0", "token1", "updatedAt"]);
-  if ((!ADDRESS.test(value.address) && !NATIVE_POOL.test(value.address)) || !Number.isInteger(value.feeBps) || value.feeBps < 1 || value.feeBps > 1000) fail("INVALID_POOL", "invalid pool identity or fee");
+  const native = NATIVE_POOL.test(value.address);
+  if ((!ADDRESS.test(value.address) && !native) || !Number.isInteger(value.feeBps) || value.feeBps < (native ? 1 : 0) || value.feeBps > 1000) fail("INVALID_POOL", "invalid pool identity or fee");
   const token0 = parseToken(value.token0);
   const token1 = parseToken(value.token1);
+  if (native ? (!NATIVE_ASSET.test(value.token0.address) || !NATIVE_ASSET.test(value.token1.address)) : (!ADDRESS.test(value.token0.address) || !ADDRESS.test(value.token1.address))) fail("INVALID_POOL", "pool and asset execution domains differ");
   if (token0.address === token1.address) fail("INVALID_POOL", "pool tokens must be distinct");
   const reserve0 = positiveBigInt(value.reserve0, true);
   const reserve1 = positiveBigInt(value.reserve1, true);
@@ -55,30 +58,34 @@ export function parseFeeSummary(value) {
 }
 
 export function amountOut(amountIn, reserveIn, reserveOut, feeBps = 30) {
-  amountIn = positiveBigInt(amountIn);
-  reserveIn = positiveBigInt(reserveIn);
-  reserveOut = positiveBigInt(reserveOut);
+  amountIn = evmUint(positiveBigInt(amountIn));
+  reserveIn = evmUint(positiveBigInt(reserveIn));
+  reserveOut = evmUint(positiveBigInt(reserveOut));
   validateFee(feeBps);
-  const adjusted = amountIn * (BPS - BigInt(feeBps));
-  const output = adjusted * reserveOut / (reserveIn * BPS + adjusted);
+  const adjusted = evmUint(amountIn * (BPS - BigInt(feeBps)));
+  const numerator = evmUint(adjusted * reserveOut);
+  const denominator = evmUint(evmUint(reserveIn * BPS) + adjusted);
+  const output = numerator / denominator;
   if (output <= 0n || output >= reserveOut) fail("INSUFFICIENT_LIQUIDITY", "quote has no executable output");
   return output;
 }
 
 export function amountIn(amountOutValue, reserveIn, reserveOut, feeBps = 30) {
-  const output = positiveBigInt(amountOutValue);
-  reserveIn = positiveBigInt(reserveIn);
-  reserveOut = positiveBigInt(reserveOut);
+  const output = evmUint(positiveBigInt(amountOutValue));
+  reserveIn = evmUint(positiveBigInt(reserveIn));
+  reserveOut = evmUint(positiveBigInt(reserveOut));
   validateFee(feeBps);
   if (output >= reserveOut) fail("INSUFFICIENT_LIQUIDITY", "requested output consumes reserve");
-  return reserveIn * output * BPS / ((reserveOut - output) * (BPS - BigInt(feeBps))) + 1n;
+  const numerator = evmUint(evmUint(reserveIn * output) * BPS);
+  const denominator = evmUint((reserveOut - output) * (BPS - BigInt(feeBps)));
+  return evmUint(numerator / denominator + 1n);
 }
 
 export function quoteExactInput({ amountIn: input, tokenIn, tokenOut, pools, maxHops = MAX_HOPS, now = new Date() }) {
   const routes = enumerateRoutes(tokenIn, tokenOut, pools, maxHops);
   if (routes.length === 0) fail("NO_ROUTE", "no supported route");
   const start = positiveBigInt(input);
-  const quoted = routes.map((route) => quoteRouteExactInput(start, route, tokenIn, now));
+  const quoted = viableRoutes(routes, (route) => quoteRouteExactInput(start, route, tokenIn, now));
   quoted.sort((a, b) => a.amountOut === b.amountOut ? routeKey(a).localeCompare(routeKey(b)) : a.amountOut > b.amountOut ? -1 : 1);
   return Object.freeze(quoted[0]);
 }
@@ -87,7 +94,7 @@ export function quoteExactOutput({ amountOut: output, tokenIn, tokenOut, pools, 
   const routes = enumerateRoutes(tokenIn, tokenOut, pools, maxHops);
   if (routes.length === 0) fail("NO_ROUTE", "no supported route");
   const target = positiveBigInt(output);
-  const quoted = routes.map((route) => quoteRouteExactOutput(target, route, tokenOut, now));
+  const quoted = viableRoutes(routes, (route) => quoteRouteExactOutput(target, route, tokenOut, now));
   quoted.sort((a, b) => a.amountIn === b.amountIn ? routeKey(a).localeCompare(routeKey(b)) : a.amountIn < b.amountIn ? -1 : 1);
   return Object.freeze(quoted[0]);
 }
@@ -112,22 +119,27 @@ export function priceImpactBps(quote) {
 
 export function buildSwapExactInputTx({ router, quote, recipient, slippageBps, deadline, chainId = 6423 }) {
   validateTxCommon(router, recipient, deadline, chainId);
+  validateEVMQuote(quote, "exact-input");
+  const minimum = minimumOutput(quote.amountOut, slippageBps);
+  if (minimum === 0n) fail("INVALID_TRANSACTION", "minimum output rounds to zero");
   return Object.freeze({
     chainId,
     to: router.toLowerCase(),
     functionName: "swapExactInput",
-    args: [quote.amountIn.toString(), minimumOutput(quote.amountOut, slippageBps).toString(), quote.path, recipient.toLowerCase(), deadline],
+    args: [quote.amountIn.toString(), minimum.toString(), quote.path, recipient.toLowerCase(), deadline],
     value: "0",
   });
 }
 
 export function buildSwapExactOutputTx({ router, quote, recipient, slippageBps, deadline, chainId = 6423 }) {
   validateTxCommon(router, recipient, deadline, chainId);
+  validateEVMQuote(quote, "exact-output");
+  const maximum = evmUint(maximumInput(quote.amountIn, slippageBps));
   return Object.freeze({
     chainId,
     to: router.toLowerCase(),
     functionName: "swapExactOutput",
-    args: [quote.amountOut.toString(), maximumInput(quote.amountIn, slippageBps).toString(), quote.path, recipient.toLowerCase(), deadline],
+    args: [quote.amountOut.toString(), maximum.toString(), quote.path, recipient.toLowerCase(), deadline],
     value: "0",
   });
 }
@@ -135,19 +147,44 @@ export function buildSwapExactOutputTx({ router, quote, recipient, slippageBps, 
 export function buildAddLiquidityTx({ router, tokenA, tokenB, amountA, amountB, recipient, deadline, chainId = 6423 }) {
   validateTxCommon(router, recipient, deadline, chainId);
   for (const token of [tokenA, tokenB]) if (!ADDRESS.test(token)) fail("INVALID_TOKEN", "invalid token address");
-  return Object.freeze({ chainId, to: router.toLowerCase(), functionName: "addLiquidity", args: [tokenA.toLowerCase(), tokenB.toLowerCase(), positiveBigInt(amountA).toString(), positiveBigInt(amountB).toString(), recipient.toLowerCase(), deadline], value: "0" });
+  return Object.freeze({ chainId, to: router.toLowerCase(), functionName: "addLiquidity", args: [tokenA.toLowerCase(), tokenB.toLowerCase(), evmUint(positiveBigInt(amountA)).toString(), evmUint(positiveBigInt(amountB)).toString(), recipient.toLowerCase(), deadline], value: "0" });
 }
 
 export function buildRemoveLiquidityTx({ router, tokenA, tokenB, liquidity, amountAMin, amountBMin, recipient, deadline, chainId = 6423 }) {
   validateTxCommon(router, recipient, deadline, chainId);
   for (const token of [tokenA, tokenB]) if (!ADDRESS.test(token)) fail("INVALID_TOKEN", "invalid token address");
-  return Object.freeze({ chainId, to: router.toLowerCase(), functionName: "removeLiquidity", args: [tokenA.toLowerCase(), tokenB.toLowerCase(), positiveBigInt(liquidity).toString(), positiveBigInt(amountAMin, true).toString(), positiveBigInt(amountBMin, true).toString(), recipient.toLowerCase(), deadline], value: "0" });
+  return Object.freeze({ chainId, to: router.toLowerCase(), functionName: "removeLiquidity", args: [tokenA.toLowerCase(), tokenB.toLowerCase(), evmUint(positiveBigInt(liquidity)).toString(), evmUint(positiveBigInt(amountAMin, true)).toString(), evmUint(positiveBigInt(amountBMin, true)).toString(), recipient.toLowerCase(), deadline], value: "0" });
 }
 
 export function assertFreshQuote(quote, { now = new Date(), maxAgeMs = 15_000 } = {}) {
-  const age = now.valueOf() - new Date(quote.quotedAt).valueOf();
-  if (!Number.isInteger(maxAgeMs) || maxAgeMs < 1 || age < 0 || age > maxAgeMs) fail("STALE_QUOTE", "quote is stale or from the future");
+  if (!quote || typeof quote.quotedAt !== "string" || !(now instanceof Date) || !Number.isFinite(now.valueOf())) fail("STALE_QUOTE", "quote time is invalid");
+  const timestamp = new Date(quote.quotedAt);
+  if (!Number.isFinite(timestamp.valueOf()) || timestamp.toISOString() !== quote.quotedAt) fail("STALE_QUOTE", "quote time is invalid");
+  const age = now.valueOf() - timestamp.valueOf();
+  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1 || !Number.isFinite(age) || age < 0 || age > maxAgeMs) fail("STALE_QUOTE", "quote is stale or from the future");
   return quote;
+}
+
+// Checks self-consistency only. It does not authenticate a pool, router,
+// source or user approval and never signs or submits a transaction.
+function validateEVMQuote(quote, kind) {
+  assertFreshQuote(quote);
+  if (quote.kind !== kind || !Array.isArray(quote.path) || !Array.isArray(quote.steps) || quote.steps.length < 1 || quote.steps.length > MAX_HOPS || quote.path.length !== quote.steps.length + 1 || quote.path.some(address => typeof address !== "string" || !ADDRESS.test(address))) fail("INVALID_TRANSACTION", "quote path or kind is invalid for EVM");
+  const path = quote.path.map(address => address.toLowerCase());
+  if (new Set(path).size !== path.length) fail("INVALID_TRANSACTION", "quote path repeats an asset");
+  const seenPools = new Set();
+  let prior = positiveBigInt(quote.amountIn);
+  for (let i = 0; i < quote.steps.length; i++) {
+    const step = quote.steps[i];
+    if (!step || typeof step.pool !== "string" || !ADDRESS.test(step.pool) || typeof step.tokenIn !== "string" || typeof step.tokenOut !== "string" || step.tokenIn.toLowerCase() !== path[i] || step.tokenOut.toLowerCase() !== path[i+1] || seenPools.has(step.pool.toLowerCase())) fail("INVALID_TRANSACTION", "quote step identity is invalid");
+    seenPools.add(step.pool.toLowerCase());
+    const input = positiveBigInt(step.amountIn), output = positiveBigInt(step.amountOut);
+    if (input !== prior) fail("INVALID_TRANSACTION", "quote steps are not connected");
+    const expected = kind === "exact-input" ? amountOut(input, step.reserveIn, step.reserveOut, step.feeBps) : amountIn(output, step.reserveIn, step.reserveOut, step.feeBps);
+    if ((kind === "exact-input" ? output : input) !== expected) fail("INVALID_TRANSACTION", "quote amount differs from its EVM reserves");
+    prior = output;
+  }
+  if (prior !== positiveBigInt(quote.amountOut)) fail("INVALID_TRANSACTION", "quote output differs from final step");
 }
 
 function quoteRouteExactInput(input, route, tokenIn, now) {
@@ -160,7 +197,7 @@ function quoteRouteExactInput(input, route, tokenIn, now) {
     const next = zeroForOne ? pool.token1.address : pool.token0.address;
     const reserveIn = zeroForOne ? pool.reserve0 : pool.reserve1;
     const reserveOut = zeroForOne ? pool.reserve1 : pool.reserve0;
-    const output = amountOut(value, reserveIn, reserveOut, pool.feeBps);
+    const output = NATIVE_POOL.test(pool.address) ? nativeAmountOut(value, reserveIn, reserveOut, pool.feeBps) : amountOut(value, reserveIn, reserveOut, pool.feeBps);
     steps.push(Object.freeze({ pool: pool.address, tokenIn: current, tokenOut: next, amountIn: value, amountOut: output, reserveIn, reserveOut, feeBps: pool.feeBps }));
     value = output;
     current = next;
@@ -180,7 +217,7 @@ function quoteRouteExactOutput(output, route, tokenOut, now) {
     const previous = zeroForOne ? pool.token0.address : pool.token1.address;
     const reserveIn = zeroForOne ? pool.reserve0 : pool.reserve1;
     const reserveOut = zeroForOne ? pool.reserve1 : pool.reserve0;
-    const input = amountIn(value, reserveIn, reserveOut, pool.feeBps);
+    const input = NATIVE_POOL.test(pool.address) ? nativeAmountIn(value, reserveIn, reserveOut, pool.feeBps) : amountIn(value, reserveIn, reserveOut, pool.feeBps);
     reversedSteps.push(Object.freeze({ pool: pool.address, tokenIn: previous, tokenOut: current, amountIn: input, amountOut: value, reserveIn, reserveOut, feeBps: pool.feeBps }));
     value = input;
     current = previous;
@@ -215,9 +252,37 @@ function enumerateRoutes(tokenIn, tokenOut, rawPools, maxHops) {
 }
 
 function routeKey(quote) { return quote.steps.map((step) => step.pool).join(":"); }
+function evmUint(value) { if (value < 0n || value > MAX_EVM_UINT) fail("INVALID_AMOUNT", "EVM integer arithmetic overflows uint256"); return value; }
+const MAX_NATIVE_INT = (1n << 63n) - 1n;
+function nativeAmountOut(input, reserveIn, reserveOut, feeBps) {
+  if (input > MAX_NATIVE_INT || reserveIn > MAX_NATIVE_INT || reserveOut > MAX_NATIVE_INT) fail("INSUFFICIENT_LIQUIDITY", "native amount exceeds chain integer bounds");
+  const effective = input * (BPS - BigInt(feeBps)) / BPS;
+  if (effective === 0n || reserveIn + input > MAX_NATIVE_INT) fail("INSUFFICIENT_LIQUIDITY", "native input is not executable");
+  const output = reserveOut * effective / (reserveIn + effective);
+  if (output === 0n || output >= reserveOut) fail("INSUFFICIENT_LIQUIDITY", "quote has no executable output");
+  return output;
+}
+function nativeAmountIn(output, reserveIn, reserveOut, feeBps) {
+  if (output > MAX_NATIVE_INT || reserveIn > MAX_NATIVE_INT || reserveOut > MAX_NATIVE_INT || output >= reserveOut) fail("INSUFFICIENT_LIQUIDITY", "native output is not executable");
+  const denominator = reserveOut - output;
+  const effective = (reserveIn * output + denominator - 1n) / denominator;
+  const feeFactor = BPS - BigInt(feeBps);
+  const input = (effective * BPS + feeFactor - 1n) / feeFactor;
+  if (effective > MAX_NATIVE_INT || input > MAX_NATIVE_INT || reserveIn + input > MAX_NATIVE_INT) fail("INSUFFICIENT_LIQUIDITY", "native amount exceeds chain integer bounds");
+  return input;
+}
+function viableRoutes(routes, quote) {
+  const values = [];
+  for (const route of routes) {
+    try { values.push(quote(route)); }
+    catch (error) { if (!(error instanceof DexSdkError) || error.code !== "INSUFFICIENT_LIQUIDITY") throw error; }
+  }
+  if (values.length === 0) fail("INSUFFICIENT_LIQUIDITY", "no route can execute this amount");
+  return values;
+}
 function normalizeIdentifier(value) { return value.toLowerCase(); }
 function validMarketIdentity(pool, token0, token1) { return (ADDRESS.test(pool) || NATIVE_POOL.test(pool)) && (ADDRESS.test(token0) || NATIVE_ASSET.test(token0)) && (ADDRESS.test(token1) || NATIVE_ASSET.test(token1)); }
-function validateFee(value) { if (!Number.isInteger(value) || value < 1 || value > 1000) fail("INVALID_FEE", "fee must be 1..1000 bps"); }
+function validateFee(value) { if (!Number.isInteger(value) || value < 0 || value > 1000) fail("INVALID_FEE", "fee must be 0..1000 bps"); }
 function validateSlippage(value) { if (!Number.isInteger(value) || value < 1 || value > 5_000) fail("INVALID_SLIPPAGE", "slippage must be 1..5000 bps"); }
 function validateTxCommon(router, recipient, deadline, chainId) {
   if (!ADDRESS.test(router) || !ADDRESS.test(recipient) || chainId !== 6423) fail("INVALID_TRANSACTION", "invalid router, recipient, or chain");

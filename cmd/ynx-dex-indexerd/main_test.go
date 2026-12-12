@@ -1,11 +1,35 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+func TestStopAndDrainWaitsForOriginalWorker(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	workers.Add(1)
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() { defer workers.Done(); <-ctx.Done(); close(entered); <-release }()
+	go func() { stopAndDrain(cancel, &workers); close(done) }()
+	<-entered
+	select {
+	case <-done:
+		t.Fatal("drain returned before original worker")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("drain did not complete")
+	}
+}
 
 func TestLoadTokensStrictIdentityAndEmptyStatus(t *testing.T) {
 	valid := filepath.Join(t.TempDir(), "valid.json")

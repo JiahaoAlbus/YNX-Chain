@@ -57,9 +57,41 @@ func OpenStore(path string, secret []byte) (*Store, error) {
 	if envelope.Payload.SchemaVersion != 1 || !hmac.Equal([]byte(envelope.Integrity), []byte(store.integrity(envelope.Payload))) {
 		return nil, errors.New("DEX state integrity verification failed")
 	}
+	blocks := make(map[uint64]string)
+	positions := make(map[uint64]map[uint64]struct{})
+	ids := make(map[string]struct{})
+	pools := make(map[string]Event)
 	for _, event := range envelope.Payload.Events {
 		if err := event.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid persisted event: %w", err)
+		}
+		if event.ContractVersion == "ynx-native-dex-cpmm-v1" && event.Type == "swap" {
+			if err := validateNativeSwapFee(event); err != nil {
+				return nil, fmt.Errorf("native swap history requires original recovery: %w", err)
+			}
+		}
+		if _, exists := ids[event.ID]; exists {
+			return nil, errors.New("duplicate persisted event ID")
+		}
+		ids[event.ID] = struct{}{}
+		if prior, exists := pools[poolIdentityKey(event)]; exists && !samePoolTokens(prior, event) {
+			return nil, errors.New("conflicting persisted pool identity")
+		}
+		pools[poolIdentityKey(event)] = event
+		if hash, exists := blocks[event.BlockNumber]; exists && hash != event.BlockHash {
+			return nil, errors.New("conflicting persisted block identities")
+		}
+		blocks[event.BlockNumber] = event.BlockHash
+		// EVM supplies a block-scoped log index. The native ingester uses
+		// locally synthesized indices, which are not an authoritative log ID.
+		if event.ContractVersion == "ynx-dex-cpmm-v1" {
+			if positions[event.BlockNumber] == nil {
+				positions[event.BlockNumber] = make(map[uint64]struct{})
+			}
+			if _, exists := positions[event.BlockNumber][event.LogIndex]; exists {
+				return nil, errors.New("duplicate persisted block log position")
+			}
+			positions[event.BlockNumber][event.LogIndex] = struct{}{}
 		}
 	}
 	if envelope.Payload.Sequence != uint64(len(envelope.Payload.Events)) {
@@ -69,27 +101,155 @@ func OpenStore(path string, secret []byte) (*Store, error) {
 	return store, nil
 }
 
+func validateNativeSwapFee(event Event) error {
+	amount0, ok0 := new(big.Int).SetString(event.Amount0, 10)
+	amount1, ok1 := new(big.Int).SetString(event.Amount1, 10)
+	if !ok0 || !ok1 {
+		return errors.New("invalid original swap amounts")
+	}
+	var input *big.Int
+	var actual, other string
+	switch {
+	case amount0.Sign() > 0 && amount1.Sign() < 0:
+		input, actual, other = amount0, event.Fee0, event.Fee1
+	case amount1.Sign() > 0 && amount0.Sign() < 0:
+		input, actual, other = amount1, event.Fee1, event.Fee0
+	default:
+		return errors.New("unresolved original swap direction")
+	}
+	want := new(big.Int).Mul(input, new(big.Int).SetUint64(uint64(event.FeeBps)))
+	want.Add(want, big.NewInt(9_999))
+	want.Quo(want, big.NewInt(10_000))
+	if actual != want.String() || other != "0" {
+		return errors.New("original swap fee differs from chain rounding")
+	}
+	return nil
+}
+
 func (store *Store) Append(event Event) (bool, error) {
-	if err := event.Validate(); err != nil {
-		return false, err
+	return store.AppendBatch([]Event{event})
+}
+
+// AppendBatch validates and commits the entire batch in one store replacement.
+// A duplicate identical event is an idempotent replay, including within a batch.
+func (store *Store) AppendBatch(events []Event) (bool, error) {
+	return store.appendBatch(events, 0, 0, false, false)
+}
+
+// appendEVMRange refuses to advance past previously persisted EVM events that
+// the replayed range did not reproduce exactly. This covers the ambiguous
+// event-write / cursor-write window without deleting the original events.
+func (store *Store) appendEVMRange(events []Event, from, through uint64) (bool, error) {
+	if from == 0 || through < from {
+		return false, errors.New("invalid EVM replay range")
+	}
+	return store.appendBatch(events, from, through, true, false)
+}
+
+func (store *Store) appendNativeObservation(events []Event) (bool, error) {
+	return store.appendBatch(events, 0, 0, false, true)
+}
+
+func (store *Store) appendBatch(events []Event, from, through uint64, checkReplay, checkNative bool) (bool, error) {
+	for _, event := range events {
+		if err := event.Validate(); err != nil {
+			return false, err
+		}
+		if event.ContractVersion == "ynx-native-dex-cpmm-v1" && event.Type == "swap" {
+			if err := validateNativeSwapFee(event); err != nil {
+				return false, err
+			}
+		}
+		if checkReplay && (event.ContractVersion != "ynx-dex-cpmm-v1" || event.BlockNumber < from || event.BlockNumber > through) {
+			return false, errors.New("event outside EVM replay range")
+		}
+		if checkNative && event.ContractVersion != "ynx-native-dex-cpmm-v1" {
+			return false, errors.New("native observation contains another source")
+		}
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	for _, existing := range store.state.Events {
-		if existing.ID == event.ID {
-			left, _ := json.Marshal(existing)
-			right, _ := json.Marshal(event)
-			if bytes.Equal(left, right) {
-				return false, nil
-			}
-			return false, errors.New("event replay conflicts with persisted event")
+	if checkReplay {
+		byID := make(map[string]Event, len(events))
+		for _, event := range events {
+			byID[event.ID] = event
 		}
-		if existing.BlockNumber == event.BlockNumber && existing.LogIndex == event.LogIndex && existing.BlockHash != event.BlockHash {
-			return false, errors.New("chain reorganization conflict requires explicit recovery")
+		for _, existing := range store.state.Events {
+			if existing.ContractVersion != "ynx-dex-cpmm-v1" || existing.BlockNumber < from {
+				continue
+			}
+			observed, ok := byID[existing.ID]
+			if existing.BlockNumber > through || !ok {
+				return false, errors.New("unresolved EVM events beyond durable cursor")
+			}
+			left, _ := json.Marshal(existing)
+			right, _ := json.Marshal(observed)
+			if !bytes.Equal(left, right) {
+				return false, errors.New("EVM replay differs from persisted original")
+			}
+		}
+	}
+	if checkNative {
+		byID := make(map[string]Event, len(events))
+		for _, event := range events {
+			byID[event.ID] = event
+		}
+		for _, existing := range store.state.Events {
+			if existing.ContractVersion != "ynx-native-dex-cpmm-v1" {
+				return false, errors.New("native observation has mixed source history")
+			}
+			if strings.HasPrefix(existing.ID, "native-sync:") {
+				continue
+			}
+			if !strings.HasPrefix(existing.ID, "native:") {
+				return false, errors.New("native original event identity is unavailable")
+			}
+			observed, ok := byID[existing.ID]
+			if !ok {
+				return false, errors.New("native observation omitted a previously recorded original event")
+			}
+			left, _ := json.Marshal(existing)
+			right, _ := json.Marshal(observed)
+			if !bytes.Equal(left, right) {
+				return false, errors.New("native observation changed a previously recorded original event")
+			}
 		}
 	}
 	next := store.state
-	next.Events = append(append([]Event(nil), store.state.Events...), event)
+	next.Events = append([]Event(nil), store.state.Events...)
+	changed := false
+	for _, event := range events {
+		duplicate := false
+		for _, existing := range next.Events {
+			if existing.ID == event.ID {
+				left, _ := json.Marshal(existing)
+				right, _ := json.Marshal(event)
+				if bytes.Equal(left, right) {
+					duplicate = true
+					break
+				}
+				return false, errors.New("event replay conflicts with persisted event")
+			}
+			if poolIdentityKey(existing) == poolIdentityKey(event) && !samePoolTokens(existing, event) {
+				return false, errors.New("conflicting pool identity requires explicit recovery")
+			}
+			if existing.BlockNumber == event.BlockNumber {
+				if existing.BlockHash != event.BlockHash {
+					return false, errors.New("chain reorganization conflict requires explicit recovery")
+				}
+				if existing.ContractVersion == "ynx-dex-cpmm-v1" && event.ContractVersion == "ynx-dex-cpmm-v1" && existing.LogIndex == event.LogIndex {
+					return false, errors.New("conflicting event at the same block log position")
+				}
+			}
+		}
+		if !duplicate {
+			next.Events = append(next.Events, event)
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
 	sort.Slice(next.Events, func(i, j int) bool {
 		if next.Events[i].BlockNumber == next.Events[j].BlockNumber {
 			return next.Events[i].LogIndex < next.Events[j].LogIndex
@@ -104,14 +264,33 @@ func (store *Store) Append(event Event) (bool, error) {
 	return true, nil
 }
 
+func poolIdentityKey(event Event) string {
+	if event.ContractVersion == "ynx-dex-cpmm-v1" {
+		return strings.ToLower(event.Pool)
+	}
+	return event.Pool
+}
+
+func samePoolTokens(left, right Event) bool {
+	if left.ContractVersion != right.ContractVersion {
+		return false
+	}
+	if left.ContractVersion == "ynx-dex-cpmm-v1" {
+		// Pools() is keyed by the stored spelling. Refuse an alias rather than
+		// presenting one address as two independent pools.
+		return left.Pool == right.Pool && strings.EqualFold(left.Token0, right.Token0) && strings.EqualFold(left.Token1, right.Token1)
+	}
+	return left.Token0 == right.Token0 && left.Token1 == right.Token1
+}
+
 func (store *Store) Events() []Event {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	return append([]Event(nil), store.state.Events...)
 }
 
-// Rewind removes events at and after a reorganization boundary and persists the
-// result atomically. Only the confirmed-block poller should call this method.
+// Rewind removes EVM events at and after a reorganization boundary and persists
+// the result in one replacement. Native events belong to a different source.
 func (store *Store) Rewind(fromBlock uint64) error {
 	if fromBlock == 0 {
 		return errors.New("rewind block must be positive")
@@ -121,7 +300,7 @@ func (store *Store) Rewind(fromBlock uint64) error {
 	next := store.state
 	next.Events = make([]Event, 0, len(store.state.Events))
 	for _, event := range store.state.Events {
-		if event.BlockNumber < fromBlock {
+		if event.ContractVersion != "ynx-dex-cpmm-v1" || event.BlockNumber < fromBlock {
 			next.Events = append(next.Events, event)
 		}
 	}
@@ -141,11 +320,8 @@ func (store *Store) Pools() []Pool {
 		pool := latest[event.Pool]
 		pool.Address, pool.Token0, pool.Token1 = event.Pool, event.Token0, event.Token1
 		pool.ContractVersion, pool.UpdatedBlock, pool.UpdatedAt = event.ContractVersion, event.BlockNumber, event.Timestamp
-		if event.FeeBps != 0 {
-			pool.FeeBps = event.FeeBps
-		} else if pool.FeeBps == 0 {
-			pool.FeeBps = 30
-		}
+		// Zero is a valid contract fee, not evidence for a default tier.
+		pool.FeeBps = event.FeeBps
 		if event.Reserve0 != "" {
 			pool.Reserve0, pool.Reserve1 = event.Reserve0, event.Reserve1
 		}
@@ -159,9 +335,20 @@ func (store *Store) Pools() []Pool {
 	return result
 }
 
-func (store *Store) Positions(account string) []Position {
+func (store *Store) Positions(account string) ([]Position, error) {
+	// EVM LP shares can be transferred independently, and Burn.to is the
+	// underlying-asset recipient, not necessarily the LP owner. The current
+	// event index does not retain a complete LP transfer ledger.
 	store.mu.RLock()
 	defer store.mu.RUnlock()
+	if len(store.state.Events) == 0 {
+		return nil, errors.New("LP position index has no verified coverage")
+	}
+	for _, event := range store.state.Events {
+		if event.ContractVersion == "ynx-dex-cpmm-v1" {
+			return nil, errors.New("EVM LP position requires complete transfer ledger")
+		}
+	}
 	type totals struct{ lp, add0, add1, remove0, remove1 *big.Int }
 	byPool := map[string]*totals{}
 	for _, event := range store.state.Events {
@@ -191,7 +378,7 @@ func (store *Store) Positions(account string) []Position {
 		result = append(result, Position{account, pool, item.lp.String(), item.add0.String(), item.add1.String(), item.remove0.String(), item.remove1.String()})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Pool < result[j].Pool })
-	return result
+	return result, nil
 }
 
 func sameDEXAccount(left, right string) bool {
@@ -206,8 +393,12 @@ func sameDEXAccount(left, right string) bool {
 func (store *Store) Analytics() Analytics {
 	events := store.Events()
 	pools := store.Pools()
-	result := Analytics{Source: "YNX Testnet EVM events", IndexedEvents: len(events), Pools: len(pools)}
+	result := Analytics{Source: "YNX Testnet EVM events", Pools: len(pools)}
 	for _, event := range events {
+		if strings.HasPrefix(event.ID, "native-sync:") {
+			continue
+		}
+		result.IndexedEvents++
 		if event.Type == "swap" {
 			result.Swaps++
 		}
@@ -222,7 +413,10 @@ func (store *Store) Analytics() Analytics {
 }
 
 func (store *Store) SpotPrices() []SpotPrice {
-	pools := store.Pools()
+	return spotPricesForPools(store.Pools())
+}
+
+func spotPricesForPools(pools []Pool) []SpotPrice {
 	result := make([]SpotPrice, 0, len(pools))
 	for _, pool := range pools {
 		if pool.Reserve0 == "" || pool.Reserve1 == "" || pool.Reserve0 == "0" || pool.Reserve1 == "0" {

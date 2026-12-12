@@ -1,6 +1,7 @@
 package dex
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 	"time"
@@ -72,7 +73,11 @@ func (server *Server) financeAccount(response http.ResponseWriter, request *http
 		writeError(response, http.StatusUnauthorized, "invalid Finance read account")
 		return
 	}
-	payload := server.financePayload(normalized)
+	payload, err := server.financePayload(normalized)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "LP position index unavailable")
+		return
+	}
 	writeJSON(response, http.StatusOK, map[string]any{
 		"envelopeVersion":      FinanceReadEnvelopeVersion,
 		"sourceId":             "dex",
@@ -92,10 +97,17 @@ func (server *Server) financeAccount(response http.ResponseWriter, request *http
 	})
 }
 
-func (server *Server) financePayload(account string) financeDEXPayload {
+func (server *Server) financePayload(account string) (financeDEXPayload, error) {
+	if !server.sourceReady || server.nativeMarket != nil {
+		return financeDEXPayload{}, errors.New("complete LP history is not established")
+	}
+	positions, err := server.store.Positions(account)
+	if err != nil {
+		return financeDEXPayload{}, err
+	}
 	result := financeDEXPayload{
 		Product: "ynx-dex", ProductVersion: server.build.Release, BuildCommit: server.build.Commit, Source: server.source,
-		Positions: server.store.Positions(account), Swaps: []financeDEXEvent{}, Liquidity: []financeDEXEvent{}, Pools: []Pool{},
+		Positions: positions, Swaps: []financeDEXEvent{}, Liquidity: []financeDEXEvent{}, Pools: []Pool{},
 	}
 	referencedPools := map[string]struct{}{}
 	for _, position := range result.Positions {
@@ -122,5 +134,5 @@ func (server *Server) financePayload(account string) financeDEXPayload {
 	}
 	sort.Slice(result.Swaps, func(i, j int) bool { return result.Swaps[i].BlockNumber > result.Swaps[j].BlockNumber })
 	sort.Slice(result.Liquidity, func(i, j int) bool { return result.Liquidity[i].BlockNumber > result.Liquidity[j].BlockNumber })
-	return result
+	return result, nil
 }

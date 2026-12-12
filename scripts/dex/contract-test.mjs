@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { network } from "hardhat";
+import { amountIn as sdkAmountIn, amountOut as sdkAmountOut } from "../../sdk/dex/src/index.js";
 
 const { ethers } = await network.create({ network: "dexTest" });
 const [governance, lp, trader, feeRecipient, attacker] = await ethers.getSigners();
@@ -77,7 +78,12 @@ for (let index = 1n; index <= 100n; index++) {
   const input = index * 97_531n + index * index;
   const expected = input * 9_970n * reserve1 / (reserve0 * 10_000n + input * 9_970n);
   assert.equal(await poolAB.getAmountOut(input, reserve0, reserve1), expected, `rounding differential vector ${index}`);
+  assert.equal(sdkAmountOut(input, reserve0, reserve1, 30), expected, `SDK exact-input vector ${index}`);
+  if (expected > 0n) assert.equal(sdkAmountIn(expected, reserve0, reserve1, 30), await poolAB.getAmountIn(expected, reserve0, reserve1), `SDK exact-output vector ${index}`);
 }
+const uint256Max = (1n << 256n) - 1n;
+await assert.rejects(poolAB.getAmountOut(uint256Max, reserve0, reserve1), /panic|overflow|revert/i);
+assert.throws(() => sdkAmountOut(uint256Max, reserve0, reserve1, 30), error => error.code === "INVALID_AMOUNT");
 await assert.rejects(router.quoteExactInput(exactIn, [tokens[0], tokens[1], tokens[0], tokens[1], tokens[0], tokens[1]]), /InvalidRoute|revert/, "routes above four hops reject");
 const balanceBeforeSlippage = await tokenA.balanceOf(trader.address);
 const guardedQuote = await router.quoteExactInput(10n * unit, [tokens[0], tokens[1]]);
