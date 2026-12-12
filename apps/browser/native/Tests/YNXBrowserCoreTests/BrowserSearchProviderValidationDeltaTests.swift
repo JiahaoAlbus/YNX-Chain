@@ -3,6 +3,19 @@ import XCTest
 @testable import YNXBrowserCore
 
 final class BrowserSearchProviderValidationDeltaTests: XCTestCase {
+    func testExplicitLocalSearchKeepsQueryAndAddressBoundaries() throws {
+        let result = try BrowserOmnibox.resolveAddressBarInput("  C++ & 中文 #1  ", localSearchPort: 4313)
+        XCTAssertTrue(result.isSearch)
+        XCTAssertEqual(result.url.absoluteString, "http://127.0.0.1:4313/?q=C%2B%2B%20%26%20%E4%B8%AD%E6%96%87%20%231")
+        let site = try BrowserOmnibox.resolveAddressBarInput("docs.python.org/3/", localSearchPort: 4313)
+        XCTAssertFalse(site.isSearch)
+        XCTAssertEqual(site.url.absoluteString, "https://docs.python.org/3/")
+        XCTAssertThrowsError(try BrowserOmnibox.resolveAddressBarInput("example.onion", localSearchPort: 4313))
+        XCTAssertThrowsError(try BrowserOmnibox.resolveAddressBarInput("term", localSearchPort: 0))
+        XCTAssertThrowsError(try BrowserSearchProvider(name: "Local", template: "http://127.0.0.1:4313/?q={query}"))
+        XCTAssertEqual(try BrowserOmnibox.resolveAddressBarInput("term").url.host, "duckduckgo.com")
+    }
+
     func testRoutedRestrictedNumericAddressesNeverBecomeSearchQueries() throws {
         let provider = try BrowserSearchProvider(name: "Offline Fixture", template: "https://search.invalid/?q={query}")
         let restricted = ["0", "0.0.0.0", "10.0.0.1", "167772161", "127.1", "127.0.0.1", "2130706433",

@@ -114,13 +114,15 @@ enum TorCoordinatorFailure: String, Error {
         startup?.cancel()
         fence() // Same actor, before joining or reaping anything.
         let original = startup
-        let work = Task { @MainActor in
+        let work = Task { @MainActor [self] in
             if let original { _ = await original.result }
             await reap()
+            // Publish closure before any waiter returns to its reconnect decision.
+            stopping = false
+            shutdown = nil
         }
         shutdown = work
         await work.value
-        stopping = false; shutdown = nil
         // Keep original startup and terminal closed state. A later explicit stop may
         // retry UNKNOWN reaping, but no replacement startup can be created here.
     }

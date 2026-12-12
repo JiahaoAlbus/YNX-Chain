@@ -82,12 +82,15 @@ import Darwin
             try await until { pause.waiting }
             let stops = (0..<8).map { _ in Task { @MainActor in
                 await owner.stop(fence: { state.events.append("fence") }, reap: { state.events.append("reap") })
+                return !owner.stopping
             } }
             try await until { owner.stopping }
             // Give all waiters a chance to join the SAME pending shutdown.
             for _ in 0..<8 { await Task.yield() }
             pause.release()
-            for stop in stops { await stop.value }
+            for stop in stops {
+                try check(await stop.value, "each-stop-waiter-sees-retirement-published")
+            }
             _ = await starter.result
             try check(state.events == ["fence", "reap"], "concurrent-stop-shares-original-join")
             do { _ = try await owner.start(operation: { 2 }, cancellationFence: {}); throw NSError(domain: "replacement", code: 1) }

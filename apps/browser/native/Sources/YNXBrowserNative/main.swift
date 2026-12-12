@@ -127,7 +127,18 @@ final class LibraryDocumentView: NSView {
               let checked = try? BrowserSearchProvider(name: saved.name, template: saved.template) else { return .duckDuckGo }
         return checked
     }
-    private var providerDisplayName: String { searchProvider.destinationHost == "duckduckgo.com" ? "DuckDuckGo" : searchProvider.destinationHost }
+    private var localSearchPort: UInt16?
+    private var searchDestination: String {
+        if let port = localSearchPort { return "127.0.0.1:\(port)" }
+        return searchProvider.destinationHost
+    }
+    private var providerDisplayName: String {
+        if localSearchPort != nil { return "YNX Search" }
+        return searchProvider.destinationHost == "duckduckgo.com" ? "DuckDuckGo" : searchProvider.destinationHost
+    }
+    private func resolveOrdinaryInput(_ input: String) throws -> (url: URL, isSearch: Bool) {
+        try BrowserOmnibox.resolveAddressBarInput(input, provider: searchProvider, localSearchPort: localSearchPort)
+    }
     private var appearanceMode: String { environment["YNX_BROWSER_APPEARANCE"] ?? defaults.string(forKey: "appearanceMode") ?? "light" }
     private let defaultWindowSize = NSSize(width: 1440, height: 900)
     private let minimumWindowSize = NSSize(width: 1000, height: 700)
@@ -591,7 +602,7 @@ final class LibraryDocumentView: NSView {
     private func updateHomeData() {
         let isPrivate = activeID.flatMap { id in tabs.first(where: { $0.id == id }) }?.isPrivate ?? isPrivateWindow
         homeView.updatePrivateMode(isPrivate)
-        homeView.updateSearchProvider(name: providerDisplayName, host: searchProvider.destinationHost)
+        homeView.updateSearchProvider(name: providerDisplayName, host: searchDestination)
         let visits: [VisitRecord] = isPrivate ? [] : ((try? JSONDecoder().decode([VisitRecord].self, from: defaults.data(forKey: "history") ?? Data())) ?? [])
         homeView.updateRecent(isPrivate ? [] : Array(visits.prefix(10)).map { .init(title: $0.title, url: $0.url, visitedAt: $0.visitedAt) })
         homeView.updateQuickApps([("wallet", "Wallet", "wallet.pass"), ("social", "Social", "person.2.fill"), ("cloud", "Cloud", "cloud.fill"), ("pay", "Pay", "creditcard.fill"), ("shop", "Shop", "bag.fill"), ("ai", "AI", "sparkles")].map { .init(id: $0.0, title: $0.1, symbol: $0.2, available: false) })
@@ -613,7 +624,7 @@ final class LibraryDocumentView: NSView {
     @objc private func showSettings() {
         let alert = NSAlert()
         alert.messageText = "Browser Settings"
-        alert.informativeText = "Search: \(searchProvider.name)\nCurrent connection: Standard direct\nPrivate browsing changes local records; it does not hide your IP address."
+        alert.informativeText = "Search: \(providerDisplayName)\nCurrent connection: Standard direct\nPrivate browsing changes local records; it does not hide your IP address."
         alert.addButton(withTitle: "Search Settings")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Clear Browsing Data")
@@ -763,6 +774,9 @@ final class LibraryDocumentView: NSView {
     }
     private func attachToPageHost(_ view: NSView) {
         pageFinder.dismissUnlessSearching(in: view as? WKWebView)
+        // Both didCommit and didFinish render the active page. Keep the live WebKit
+        // surface attached across the second callback, including its first paint.
+        if pageHost.subviews.count == 1, view.superview === pageHost { return }
         for current in pageHost.subviews { current.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false; pageHost.addSubview(view)
         NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: pageHost.leadingAnchor), view.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor), view.topAnchor.constraint(equalTo: pageHost.topAnchor), view.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor)])
@@ -911,7 +925,7 @@ final class LibraryDocumentView: NSView {
     @discardableResult private func navigate(_ input: String) -> Bool {
         guard window.isKeyWindow, activeID != nil else { return false }
         do {
-            let target = try BrowserOmnibox.resolveAddressBarInput(input, provider: searchProvider)
+            let target = try resolveOrdinaryInput(input)
             beginOrdinarySessionActivity(); navigateTab(target.url)
             return true
         } catch {
@@ -1019,20 +1033,53 @@ final class LibraryDocumentView: NSView {
         alert.informativeText = "Ordinary searches send your words to this HTTPS provider. Use one {query} query value. Bookmarks and history are never added to searches."
         let field = NSTextField(string: searchProvider.template); field.frame = NSRect(x: 0, y: 0, width: 480, height: 24); alert.accessoryView = field
         alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Use DuckDuckGo")
-        let result = alert.runModal(); guard result != .alertSecondButtonReturn else { return }
+        if !isPrivateWindow {
+            alert.addButton(withTitle: "YNX Search on This Mac…")
+        }
+        let result = alert.runModal()
+        switch result {
+        case .alertFirstButtonReturn, .alertThirdButtonReturn: break
+        case .alertSecondButtonReturn: return
+        default:
+            if result.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3 {
+                selectLocalSearch()
+            }
+            return
+        }
         do {
             let provider = result == .alertThirdButtonReturn ? BrowserSearchProvider.duckDuckGo : try BrowserSearchProvider(name: "Custom", template: field.stringValue)
             defaults.set(try JSONEncoder().encode(provider), forKey: "ordinarySearchProvider")
+            localSearchPort = nil
             let root = coordinator ?? self
             for controller in [root] + root.ownedWindows { controller.refreshSearchPresentation() }
             security.stringValue = "Search destination: \(provider.destinationHost)"
         } catch { showBoundary(title: "Invalid search provider", message: "Use an HTTPS URL with exactly one query parameter whose full value is {query}. Credentials and fragments are not allowed.") }
     }
+    private func selectLocalSearch() {
+        guard !isPrivateWindow else { return }
+        let alert = NSAlert()
+        alert.messageText = "YNX Search on This Mac"
+        alert.informativeText = "Start your YNX Search service and enter its port. Searches in this window will go to 127.0.0.1 until you close the window or change providers."
+        let field = NSTextField(string: String(localSearchPort ?? 4315))
+        field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
+        field.setAccessibilityLabel("YNX Search port")
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Use YNX Search")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let port = UInt16(field.stringValue), port > 0 else {
+            showBoundary(title: "Invalid port", message: "Enter a port from 1 to 65535.")
+            return
+        }
+        localSearchPort = port
+        refreshSearchPresentation()
+        security.stringValue = "YNX Search · \(searchDestination)"
+    }
     private func refreshSearchPresentation() {
         let label = "Search \(providerDisplayName) or enter URL"
         address.placeholderAttributedString = NSAttributedString(string: label, attributes: [.foregroundColor: BrowserChromeTheme.muted])
         address.setAccessibilityLabel("Address or \(providerDisplayName) search query")
-        for view in homeViews.values { view.updateSearchProvider(name: providerDisplayName, host: searchProvider.destinationHost) }
+        for view in homeViews.values { view.updateSearchProvider(name: providerDisplayName, host: searchDestination) }
     }
     @objc private func useLightTheme() { setAppearance("light") }
     @objc private func useDarkTheme() { setAppearance("dark") }
@@ -1202,7 +1249,7 @@ final class LibraryDocumentView: NSView {
         guard let field = obj.object as? NSTextField, field === address else { return }
         if field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showAddressFeedback("Enter a website address or search terms.")
-        } else if let target = try? BrowserOmnibox.resolveAddressBarInput(field.stringValue, provider: searchProvider) {
+        } else if let target = try? resolveOrdinaryInput(field.stringValue) {
             let host = target.url.host ?? ""
             showAddressFeedback(target.isSearch ? "Press Return to search \(host)." : "Press Return to open \(host).")
         } else {
@@ -1214,7 +1261,7 @@ final class LibraryDocumentView: NSView {
         // editor so the user can correct it; let the input method commit first.
         guard control === address, command == #selector(NSResponder.insertNewline(_:)),
               !textView.hasMarkedText(),
-              (try? BrowserOmnibox.resolveAddressBarInput(textView.string, provider: searchProvider)) == nil else { return false }
+              (try? resolveOrdinaryInput(textView.string)) == nil else { return false }
         showAddressFeedback("Address rejected. Enter an HTTP(S) address or search terms.")
         return true
     }
@@ -2233,7 +2280,17 @@ final class LibraryDocumentView: NSView {
         activeDownloads.removeValue(forKey: identifier)
         downloadProgressObservers.removeValue(forKey: identifier)
         let activity = active.activity
-        activity.fail("Failed · no completion recorded")
+        let failure = error as NSError
+        let reason: String
+        switch (failure.domain, failure.code) {
+        case (NSURLErrorDomain, NSURLErrorTimedOut): reason = "Request timed out"
+        case (NSURLErrorDomain, NSURLErrorNetworkConnectionLost): reason = "Connection lost"
+        case (NSURLErrorDomain, NSURLErrorNotConnectedToInternet): reason = "Offline"
+        case (NSURLErrorDomain, NSURLErrorCannotWriteToFile): reason = "File could not be written"
+        case (NSURLErrorDomain, NSURLErrorCancelled): reason = "Request cancelled"
+        default: reason = "Transfer error (\(failure.code))"
+        }
+        activity.fail("Failed · \(reason) · no completion recorded")
         endOwnedDownloadPanel(identifier)
         if let files = downloadFiles.removeValue(forKey: identifier) { BrowserDownloadFile.discardOrdinaryStaging(files.staging) }
         guard !closedWindow, !terminatingApp else { return }

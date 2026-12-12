@@ -109,18 +109,24 @@ sys.exit(73)
         cwd = build['cwd'] if build is not None else source / 'apps/browser'
         child = subprocess.Popen(argv, cwd=cwd, env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        timed_out = False
         try:
             stdout, stderr = child.communicate(timeout=15)
         except subprocess.TimeoutExpired:
+            timed_out = True
             os.killpg(child.pid, 15)
-            stdout, stderr = child.communicate(timeout=3)
-            self.fail('Bounded local build preflight timed out')
+            try:
+                stdout, stderr = child.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, 9)
+                stdout, stderr = child.communicate(timeout=3)
         record = {'argv': argv, 'pid': child.pid, 'originalWait': child.returncode,
-                  'reaped': child.returncode is not None,
+                  'reaped': child.returncode is not None, 'timedOut': timed_out,
                   'compilerSentinelObserved': json.loads(marker.read_text()) if marker.exists() else None}
         BUILD_OBSERVATIONS.append(record)
         (self.root / (name + '.stdout')).write_bytes(stdout)
         (self.root / (name + '.stderr')).write_bytes(stderr)
+        self.assertFalse(timed_out, 'Bounded local build preflight timed out')
         return child.returncode, marker, stderr
 
     def tor_codec(self):
@@ -153,10 +159,10 @@ sys.exit(73)
         self.assertEqual(set(sources), TOR_PATHS)
         return sources, raw
 
-    def dual_snapshot(self, sources, name='dual-selected', pins=None, tor_only=False):
+    def dual_snapshot(self, sources, name='dual-selected', pins=None, tor_only=False, stage_public_tor=False):
         output = self.root / name
         output.mkdir(mode=0o700)
-        if TOR_FIXTURE_SUPPLY is not None and set(sources) == TOR_PATHS:
+        if stage_public_tor:
             # These are public resource bytes, not a returned signing receipt.
             for path in TOR_FIXTURE_SUPPLY.rglob('*'):
                 if path.is_file():
@@ -175,7 +181,7 @@ sys.exit(73)
         if TOR_FIXTURE_SUPPLY is None:
             self.skipTest('Optional public Tor notice/bridge bytes not supplied; no signature success simulated')
         sources, _ = self.tor_codec()
-        output, selected = self.dual_snapshot(sources)
+        output, selected = self.dual_snapshot(sources, stage_public_tor=True)
         changed = {name for name in selected if selected[name] != self.pins[name]}
         self.assertEqual(changed, set(tool.SOURCE_PATHS.values()) | TOR_PATHS)
         for name in self.pins:
@@ -254,7 +260,7 @@ sys.exit(73)
         if TOR_FIXTURE_SUPPLY is None:
             self.skipTest('Optional public Tor notice/bridge bytes not supplied; no signature success simulated')
         sources, _ = self.tor_codec()
-        output, selected = self.dual_snapshot(sources, tor_only=True)
+        output, selected = self.dual_snapshot(sources, tor_only=True, stage_public_tor=True)
         changed = {name for name in selected if selected[name] != self.pins[name]}
         self.assertEqual(changed, TOR_PATHS)
         for name in tool.SOURCE_PATHS.values():
@@ -348,6 +354,20 @@ sys.exit(73)
         tool.write_new(root / 'RESULT.json', b'{}')
         with self.assertRaisesRegex(ValueError, 'reviewed-intake-receipt-pin-required'):
             tool.prepare(self.root / 'not-read.json', 'a' * 64, root, None, self.root / 'not-created')
+
+    def test_unlisted_frozen_generator_is_rejected_before_import(self):
+        root = self.root / 'received'
+        root.mkdir()
+        raw = b'{}'
+        tool.write_new(root / 'RESULT.json', raw)
+        pins = self.pins.copy()
+        pins.pop('apps/browser/scripts/nym_build_pins.py')
+        manifest = self.root / 'base/SOURCE-INPUTS.json'
+        manifest_bytes = tool.encode({'fileSHA256': pins})
+        tool.write_new(manifest, manifest_bytes)
+        with self.assertRaisesRegex(ValueError, 'incomplete-frozen-source-contract'):
+            tool.prepare(manifest, tool.digest(manifest_bytes), root, tool.digest(raw), self.root / 'untouched')
+        self.assertFalse((self.root / 'untouched').exists())
 
     def test_normal_reader_refuses_resource_drift(self):
         changed = dict(self.resources)

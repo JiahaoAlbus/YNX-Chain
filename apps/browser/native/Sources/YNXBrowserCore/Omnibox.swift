@@ -62,8 +62,10 @@ public struct BrowserSearchProvider: Codable, Equatable, Sendable {
 
 public enum BrowserOmnibox {
     /// Ordinary address fields accept a bare website as well as search words.
-    public static func resolveAddressBarInput(_ input: String, provider: BrowserSearchProvider = .duckDuckGo) throws -> (url: URL, isSearch: Bool) {
-        try resolve(input, provider: provider, allowTorOnion: false, recognizeBareAddress: true)
+    public static func resolveAddressBarInput(_ input: String, provider: BrowserSearchProvider = .duckDuckGo,
+                                              localSearchPort: UInt16? = nil) throws -> (url: URL, isSearch: Bool) {
+        try resolve(input, provider: provider, allowTorOnion: false, recognizeBareAddress: true,
+                    localSearchPort: localSearchPort)
     }
 
     public static func resolveOmnibox(_ input: String, provider: BrowserSearchProvider = .duckDuckGo,
@@ -72,7 +74,7 @@ public enum BrowserOmnibox {
     }
 
     private static func resolve(_ input: String, provider: BrowserSearchProvider, allowTorOnion: Bool,
-                                recognizeBareAddress: Bool) throws -> (url: URL, isSearch: Bool) {
+                                recognizeBareAddress: Bool, localSearchPort: UInt16? = nil) throws -> (url: URL, isSearch: Bool) {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { throw BrowserOmniboxError.emptyInput }
         // Consume onion-shaped address input before the search-provider branch.
@@ -135,6 +137,20 @@ public enum BrowserOmnibox {
            candidate.host?.isEmpty == false,
            !candidate.percentEncodedPath.isEmpty || candidate.query != nil || candidate.fragment != nil {
             throw BrowserOmniboxError.invalidURL
+        }
+        // Local Search is available only from an explicitly opted-in ordinary window.
+        // Keep saved/custom providers HTTPS-only and leave routed queries on their own path.
+        if let port = localSearchPort {
+            guard port > 0 else { throw BrowserOmniboxError.invalidProvider }
+            var parts = URLComponents()
+            parts.scheme = "http"
+            parts.host = "127.0.0.1"
+            parts.port = Int(port)
+            parts.path = "/"
+            parts.queryItems = [URLQueryItem(name: "q", value: value)]
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let url = parts.url, isNavigable(url) else { throw BrowserOmniboxError.invalidProvider }
+            return (url, true)
         }
         let search = try provider.searchURL(value)
         guard isNavigable(search) else { throw BrowserOmniboxError.invalidProvider }
