@@ -42,7 +42,7 @@ from app profiles. The PUBLIC driver must never be linked in an app.
   runtime, application identity or live transport are installed here.
   `unresolved.txt` lists outstanding symbols including platform dependencies.
   Never pass the component object to YNX_AUTH_MOBILE_ARCHIVE. Normal release
-  builds still require a separately qualified single-runtime combined archive.
+  builds still require a separately qualified Auth archive and one Core runtime.
 
 ## Verify the strict component link on macOS arm64
 
@@ -62,6 +62,34 @@ Go 1.26.11 does not offer c-archive for android/arm64. The experimental
 c-shared library has a stable SONAME and 16 KiB-aligned segments. This
 component check cannot supply YNX_AUTH_MOBILE_ARCHIVE or change the
 installation policy. The Android observer APK is a separate read-only build.
+
+## Build inputs for a commissioned Android arm64 application
+
+The default Gradle input `ynxAuthMobilePQArchive` still selects one qualified
+combined archive. For Go 1.26.11 Android arm64 the release owner can instead
+provide the same original Auth C++ cohort via `ynxAuthMobilePQArchive` and a
+single c-shared Core via `ynxAuthMobileCoreRuntime`. Both paths must be
+absolute. Use the exact 760a30fcb binary checked by OriginalRuntime.cmake.
+Rebuilding with a different compiler or runtime requires review of the new
+binary and source pins. An earlier Auth archive, a relocatable object or
+a second Go runtime is not an acceptable substitute.
+
+The split archive still includes the independently reviewed release rows,
+registered source, account selection, protected approvals, transaction
+context and journal. CMake checks the link layout. Issuer verification,
+registration and current checks remain mandatory. Application packaging
+must preserve the shared library bytes, verify the installed digest and
+exclude any duplicate runtime. No application should package the component
+check directory, its diagnostic link or its test driver.
+
+Use the following test on the output of the component check. This checks
+the exact runtime digest and the eight Auth objects without constructing
+or qualifying a release archive.
+
+```sh
+cmake -DOBJECTS="$FRESH_OUTPUT" -DCMAKE_NM="$NDK_LLVM_BIN/llvm-nm" \
+  -DCORE="$NEW_CORE/libynx_artifact_release.so" -P test/android-link-controls.cmake
+```
 
 ## Android Native registered selection
 

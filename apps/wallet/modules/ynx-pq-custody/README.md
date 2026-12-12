@@ -269,8 +269,10 @@ module's single native worker. iOS uses RN's
 wrapper. Original Main must register the package/pod and normal boot hook in
 its own write set. Adding this directory alone does not install a module.
 The Android CMake requires `YNX_AUTH_MOBILE_ARCHIVE` from original A and refuses
-missing/unresolved symbols. Supply ONE matching archive, never a second Go
-runtime. iOS final target must likewise strong-link original Auth/Core.
+missing/unresolved symbols. On arm64, the original owner may supply a
+qualified C++ Auth archive and the pinned V2 c-shared Core as described
+in android/auth-component/README.md. Keep exactly one Go runtime.
+iOS final target must likewise strong-link original Auth/Core.
 
 Run new native controls with `node test/run-native-controls.mjs`.
 Run FD/parent controls with `node test/run-directory-controls.mjs`; normal
