@@ -802,7 +802,11 @@ final class LibraryDocumentView: NSView {
         if homeTabIDs.contains(id) || pendingTargets[id] != nil || failedTargets[id] != nil || unavailableRestoration {
             updateHomeData(); attachToPageHost(homeView); selectSidebar("home")
             if unavailableRestoration {
-                homeView.updateNavigationFeedback(title: "Saved page not restored", detail: "The original request is unavailable. Your saved address and title remain. Return to the original page to submit its form again, or press Return in the address bar to open this address without resubmitting.", isLoading: false)
+                if let url = URL(string: tab.url), BrowserOmnibox.requiresLocalSearchConfirmation(url) {
+                    homeView.updateNavigationFeedback(title: "Local search paused", detail: "Check that YNX Search is running at the saved address. Press Return in the address bar to send this query again.", isLoading: false)
+                } else {
+                    homeView.updateNavigationFeedback(title: "Saved page not restored", detail: "The original request is unavailable. Your saved address and title remain. Return to the original page to submit its form again, or press Return in the address bar to open this address without resubmitting.", isLoading: false)
+                }
             } else if let failure = failedTargets[id] {
                 homeView.updateNavigationFeedback(title: "Unable to connect", detail: failure + " No other search engine or network was used.", isLoading: false)
             } else if let pending = pendingTargets[id] {
@@ -887,11 +891,12 @@ final class LibraryDocumentView: NSView {
         }
     }
     private func restoreTabs() {
-        for tab in BrowserLocalProfile.restoreBrowserSession(defaults: defaults) {
+        for var tab in BrowserLocalProfile.restoreBrowserSession(defaults: defaults) {
             if tab.url == BrowserLocalProfile.homeURL {
                 homeTabIDs.insert(tab.id); documentGenerations[tab.id] = 0; tabs.append(tab); continue
             }
             guard let url = URL(string: tab.url), BrowserOmnibox.isNavigable(url) else { continue }
+            if BrowserOmnibox.requiresLocalSearchConfirmation(url) { tab.allowsAutomaticRestore = false }
             // The URL alone cannot replay a POST (or an unknown legacy request).
             // Retain the tab and allow deliberate address submission, without a load.
             guard tab.allowsAutomaticRestore == true else {
@@ -1060,7 +1065,7 @@ final class LibraryDocumentView: NSView {
         let alert = NSAlert()
         alert.messageText = "YNX Search on This Mac"
         alert.informativeText = "Start your YNX Search service and enter its port. Searches in this window will go to 127.0.0.1 until you close the window or change providers."
-        let field = NSTextField(string: String(localSearchPort ?? 4315))
+        let field = NSTextField(string: String(localSearchPort ?? BrowserOmnibox.localSearchDefaultPort))
         field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
         field.setAccessibilityLabel("YNX Search port")
         alert.accessoryView = field
@@ -1500,7 +1505,8 @@ final class LibraryDocumentView: NSView {
         guard canReopenClosedTab(), let closed = closedTabs.pop(),
               let url = URL(string: closed.tab.url), BrowserOmnibox.isNavigable(url) else { return }
         beginOrdinarySessionActivity()
-        let tab = closed.tab
+        var tab = closed.tab
+        if BrowserOmnibox.requiresLocalSearchConfirmation(url) { tab.allowsAutomaticRestore = false }
         tabs.insert(tab, at: min(closed.index, tabs.count))
         documentGenerations[tab.id] = 0
         if tab.allowsAutomaticRestore == true {

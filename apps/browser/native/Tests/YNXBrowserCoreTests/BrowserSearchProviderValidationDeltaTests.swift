@@ -3,6 +3,16 @@ import XCTest
 @testable import YNXBrowserCore
 
 final class BrowserSearchProviderValidationDeltaTests: XCTestCase {
+    func testSavedLocalQueriesNeedConfirmationAfterReopening() throws {
+        let found = try BrowserOmnibox.resolveAddressBarInput("sqlite3", localSearchPort: BrowserOmnibox.localSearchDefaultPort)
+        XCTAssertEqual(found.url.absoluteString, "http://127.0.0.1:4318/?q=sqlite3")
+        XCTAssertTrue(BrowserOmnibox.requiresLocalSearchConfirmation(found.url))
+        XCTAssertTrue(BrowserOmnibox.requiresLocalSearchConfirmation(try XCTUnwrap(URL(string: "http://127.0.0.1:4317/?page=2&%71=test"))))
+        for other in ["https://docs.python.org/3/search.html?q=sqlite3", "http://127.0.0.1:4318/", "http://127.0.0.1:4318/other?q=test"] {
+            XCTAssertFalse(BrowserOmnibox.requiresLocalSearchConfirmation(try XCTUnwrap(URL(string: other))))
+        }
+    }
+
     func testExplicitLocalSearchKeepsQueryAndAddressBoundaries() throws {
         let result = try BrowserOmnibox.resolveAddressBarInput("  C++ & 中文 #1  ", localSearchPort: 4313)
         XCTAssertTrue(result.isSearch)

@@ -61,6 +61,17 @@ public struct BrowserSearchProvider: Codable, Equatable, Sendable {
 }
 
 public enum BrowserOmnibox {
+    public static let localSearchDefaultPort: UInt16 = 4318
+
+    /// The process listening on a local search port can change after a window closes.
+    /// Preserve the tab but never resend a saved query to a new listener automatically.
+    public static func requiresLocalSearchConfirmation(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "http", parts.host == "127.0.0.1",
+              parts.path == "/" || parts.path.isEmpty else { return false }
+        return parts.queryItems?.contains(where: { $0.name == "q" }) == true
+    }
+
     /// Ordinary address fields accept a bare website as well as search words.
     public static func resolveAddressBarInput(_ input: String, provider: BrowserSearchProvider = .duckDuckGo,
                                               localSearchPort: UInt16? = nil) throws -> (url: URL, isSearch: Bool) {
