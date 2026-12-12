@@ -35,6 +35,7 @@ const releaseFiles = [
   ...(await collectSourceFiles(path.join(walletRoot, "modules"))),
   ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/main"))),
   ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/offline"))),
+  ...(await collectSourceFiles(path.join(walletRoot, "android/app/src/observer"))),
   path.join(walletRoot, "android/app/build.gradle"),
 ];
 

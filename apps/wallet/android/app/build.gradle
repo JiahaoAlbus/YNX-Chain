@@ -135,6 +135,15 @@ android {
         release.java.srcDir 'src/withCustody/java'
     }
     buildTypes {
+        // Local four-validator account observations only. Keep the existing
+        // offline application ID, version, manifest and classpath untouched.
+        observer {
+            applicationIdSuffix ".observer"
+            versionNameSuffix "-observer"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
         offline {
             applicationIdSuffix ".offline"
             versionNameSuffix "-offline"
@@ -155,6 +164,14 @@ android {
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
             def enablePngCrunchInRelease = findProperty('android.enablePngCrunchInReleaseBuilds') ?: 'true'
             crunchPngs enablePngCrunchInRelease.toBoolean()
+        }
+    }
+    applicationVariants.configureEach { variant ->
+        if (variant.buildType.name == "observer") {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 37
+                output.versionNameOverride = "1.0.31-testnet-preview-observer"
+            }
         }
     }
     packagingOptions {

@@ -1,6 +1,6 @@
 import {applicationId as walletApplicationId} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { getRandomBytesAsync } from "expo-crypto";
 import { allowScreenCaptureAsync, preventScreenCaptureAsync } from "expo-screen-capture";
@@ -9,6 +9,8 @@ import { Wallet, UserRound, LayoutGrid, ArrowUpRight, Check, ChevronDown, Copy, 
 import QRCodeView from "react-native-qrcode-svg";
 import {pickReceivingCode,receivePNGAvailable,saveReceivePNG} from "./modules/ynx-receive-png";
 import {LocalCodeSelection,reviewLocalDraft,type LocalCode} from "./src/state/localDraft";
+import {LabObservations} from "./src/chain/isolatedAccount";
+import {labCopy} from "./src/i18n/ledgerLabCopy";
 import {draftCopy} from "./src/i18n/localDraftCopy";
 import {readPQNativeHostStatus} from "./native/selected-original-host/runtime";
 import {exportReceivePNG} from "./src/state/receivePNG";
@@ -127,7 +129,8 @@ function WalletRoot({payIntegration}:{payIntegration:WalletSignedPayIntegration|
 }
 
 const accountSavedNotice=Symbol("account-saved");
-const offlineQA=walletApplicationId==="com.ynxweb4.wallet.offline";
+const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
+const offlineQA=observerQA||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
   const [highContrast,setHighContrast]=useState(false);
@@ -357,7 +360,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
-    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
+    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -442,7 +445,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       <Pressable accessibilityRole="button" accessibilityLabel={walletCopy(locale,"Switch Wallet account")} accessibilityState={{expanded:accountsOpen}} onPress={()=>setAccountsOpen(!accountsOpen)} style={styles.accountPicker} accessibilityValue={{text:selected.label+" · "+short(selected.account)}}><View style={styles.accountName}><Text style={styles.accountLabel}>{selected.label}</Text><Text style={styles.address}>{short(selected.account)}</Text></View><ChevronDown color={ACTIVE_COLORS.ink}/></Pressable>
       {accountsOpen?<View style={styles.accountMenu}>{manifest.accounts.map((item)=><Pressable accessibilityRole="radio" accessibilityState={{checked:item.account===selected.account}} accessibilityLabel={`${translate(locale,"account")} ${item.label}`} key={item.account} onPress={()=>{select(item.account);setAccountsOpen(false)}} style={styles.accountRow}><View style={styles.accountName}><Text style={styles.accountLabel}>{item.label}</Text><Text style={styles.smallAddress}>{short(item.account)}</Text></View>{item.account===selected.account?<Check color={ACTIVE_COLORS.blue}/>:null}</Pressable>)}<Pressable accessibilityLabel={translate(locale,"createAnother")} onPress={create} style={styles.accountRow}><Plus color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"createAnother")}</Text></Pressable><Pressable accessibilityLabel={translate(locale,"importAnother")} onPress={add} style={styles.accountRow}><KeyRound color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"importAnother")}</Text></Pressable></View>:null}
       {section==="assets"?<>
-        {offlineQA?<View style={styles.balanceCard}>
+        {observerQA?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>YNX Testnet · ynx_6423-1</Text>
           <Text style={styles.balance}>YNXT</Text>
           <Text style={styles.balanceMeta}>{walletDashboardCopy(locale,"offlineBalance")}</Text>
@@ -677,6 +680,45 @@ function FaucetDetail({label,value}:{label:Parameters<typeof walletCopy>[1];valu
     <Text style={[styles.reviewLabel,{width:"100%",textAlign:isRTL(locale)?"right":"left",writingDirection:isRTL(locale)?"rtl":"ltr"}]}>{walletCopy(locale,label)}</Text>
     <Text selectable style={[styles.reviewValue,{width:"100%",flex:0,textAlign:"left",writingDirection:"ltr"}]}>{value}</Text>
   </View>;
+}
+
+const observations=new LabObservations();
+type ObservationState="idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
+function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,account);
+  const [state,setState]=useState<ObservationState>("idle");
+  const busy=useRef(false);
+  useEffect(()=>operations.subscribe(()=>{busy.current=false;setState("idle")}),[operations]);
+  const refresh=async()=>{
+    if(!observerQA||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
+    let lease:WalletOperationLease;
+    try{lease=scope.begin({account})}catch{return}
+    busy.current=true;setState("loading");
+    try{
+      const result=await observations.read(NativeModules.YNXIsolatedLedger,lease);
+      if(lease.isCurrent())setState(result);
+    }catch(error){
+      const code=(error as {code?:string})?.code;
+      if(lease.isCurrent())setState(code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
+    }finally{
+      if(lease.ownsScope())busy.current=false;
+      lease.finish();
+    }
+  };
+  const snapshot=typeof state==="object"?state:null;
+  return <>
+    <View style={styles.balanceCard}>
+      <Text style={styles.balanceLabel}>{labCopy(locale,"title")}</Text>
+      {snapshot?<>{snapshot.absent?<Text style={styles.balanceMeta}>{labCopy(locale,"absent")}</Text>:<>
+        <Text selectable style={styles.balance}>{snapshot.balance} YNXT</Text>
+        <Text selectable style={styles.balanceMeta}>Nonce {snapshot.nonce}</Text>
+      </>}
+      <Text style={styles.balanceMeta}>{labCopy(locale,"height")} {snapshot.height}</Text>
+      <Text style={styles.balanceMeta}>{labCopy(locale,"note")}</Text></>:
+        <Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,typeof state==="object"||state==="idle"?"hint":state)}</Text>}
+    </View>
+    <SecondaryButton label={labCopy(locale,state==="loading"?"loading":state==="idle"?"refresh":"retry")} disabled={state==="loading"} onPress={()=>void refresh()}/>
+  </>;
 }
 
 function NativeCustodyStatus({locale}:{locale:WalletLocale}){
