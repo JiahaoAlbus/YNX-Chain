@@ -43,3 +43,22 @@ from app profiles. The PUBLIC driver must never be linked in an app.
   `unresolved.txt` lists outstanding symbols including platform dependencies.
   Never pass the component object to YNX_AUTH_MOBILE_ARCHIVE. Normal release
   builds still require a separately qualified single-runtime combined archive.
+
+## Verify the strict component link on macOS arm64
+
+The Wallet transaction producer at 760a30fcb2d5f3a74a2b2b924f584b437b900009
+includes the Source V2 verifier and SignOnce/ReadOriginal in one Go runtime.
+Use its offline build and the component check above in separate directories.
+
+```sh
+bash "$PRODUCER/scripts/verify/wallet-android-v2.sh" "$NDK" "$NEW_CORE"
+node android/auth-component/link-component.mjs "$FRESH_OUTPUT" "$NEW_CORE" "$NDK_LLVM_BIN" "$PREFAB_CMAKE" "$NEW_LINK"
+```
+
+The NDK link retains --no-undefined. The current source stops at the nine
+missing registered Native owner symbols. Inspect NEW_LINK/link.log and
+inputs.sha256. No weak fallback, private key, account or review is used.
+Go 1.26.11 does not offer c-archive for android/arm64. The experimental
+c-shared library has a stable SONAME and 16 KiB-aligned segments. This
+component check cannot supply YNX_AUTH_MOBILE_ARCHIVE or change the
+installation policy. The Android observer APK is a separate read-only build.
