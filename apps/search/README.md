@@ -5,6 +5,27 @@ authorization. It never claims global web coverage or neutrality. Every result
 includes its source URL and fetch/index freshness; empty and failed index states
 remain visible.
 
+### Use Search on this computer
+
+With Node.js 20.11 or newer, run `npm run start:local` in `apps/search` and open
+`http://127.0.0.1:4313/`. The browser search template is
+`http://127.0.0.1:4313/?q={query}`. This entry serves the local index on
+loopback and starts without operator or external-provider credentials. A new
+profile starts empty.
+
+To search an existing approved index, use
+`npm run start:local -- --seed /path/to/index.json` on the first launch. It
+copies the supplied snapshot into a dedicated profile for that port. Later
+launches reuse the same profile. `--port 4314` selects another port and
+`--data-root /path/to/profiles` selects another profile directory. Press
+Ctrl+C in the service terminal when finished.
+
+The standalone local package includes the public Python `zoneinfo` title and
+link. Its launcher uses `--bundled-docs` and defaults to port 4315. The bundled
+catalog initializes a new profile once, while existing profiles keep their
+current records and withdrawals. Build the ZIP from a committed tree with
+`python3 scripts/package-local.py --revision <commit> --output <new-zip-path>`.
+
 ```bash
 npm run check
 YNX_SEARCH_ADMIN_TOKEN='<operator secret>' npm start

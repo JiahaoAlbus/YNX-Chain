@@ -1,5 +1,24 @@
 import test from "node:test";import assert from "node:assert/strict";import{mkdtemp,readFile,writeFile}from"node:fs/promises";import{join}from"node:path";import{tmpdir}from"node:os";import{SearchStore,validateSource}from"../src/store.js";import{robotsAllows,indexRegisteredSource}from"../src/crawler.js";import{SearchAi}from"../src/ai.js";
 import{SEARCH_PROVIDER_CONTRACT,SEARCH_INDEX_CONTRACT,walletRequest,parseWalletCallback}from"../src/contracts.js";
+
+test("crawler decodes HTML references once before indexing human-readable text", async () => {
+  const { store, source } = await fixture();
+  const fetchImpl = async url => {
+    if (String(url).endsWith("/robots.txt")) return new Response("User-agent: *\nAllow: /");
+    return new Response(
+      "<title>Zoneinfo &#8212; Python &amp; libraries</title>" +
+      "<p>Time &#x2014; date &amp;lt; example &#x110000;</p>",
+      { headers: { "content-type": "text/html" } },
+    );
+  };
+  const resolveHost = async () => [{ address: "93.184.216.34", family: 4 }];
+  const doc = await indexRegisteredSource(store, source, {
+    fetchImpl, resolveHost, clock: () => new Date(store.clock()),
+  });
+  assert.equal(doc.title, "Zoneinfo — Python & libraries");
+  assert.match(doc.text, /Time — date &lt; example �/u);
+  assert.equal((await store.search("Zoneinfo")).results[0].title, doc.title);
+});
 const sourceInput={url:"https://docs.example/",label:"Docs",sourceType:"ynx-official",owner:"YNX Docs",jurisdiction:"Global public documentation",authorizationEvidence:"owner approval #123",authorizationReviewedAt:"2026-07-14T00:00:00Z",robotsPolicy:"respect",permittedScope:["public documentation"],termsUrl:"https://docs.example/terms",permittedUse:"index-snippet-link",storageRight:true,snippetRight:true,aiRetrievalRight:true,retentionDays:365,languages:["en"],freshnessSloSeconds:3600,maxRequestsPerMinute:30,backoffSeconds:60,allowedDataClasses:["public-docs","public-release"],defaultDataClass:"public-docs",removalUrl:"https://docs.example/removal",correctionUrl:"https://docs.example/correction"};
 async function fixture(){const dir=await mkdtemp(join(tmpdir(),"ynx-search-")),path=join(dir,"index.json");const store=new SearchStore(path,{clock:()=>"2026-07-15T00:00:00.000Z"});const source=await store.registerSource(sourceInput);return{store,source,path}}
 test("source registration requires complete governance, authorization, robots and public data policy",async()=>{assert.throws(()=>validateSource({...sourceInput,authorizationEvidence:"short"}),/evidence/);assert.throws(()=>validateSource({...sourceInput,robotsPolicy:"ignore"}),/robots/);assert.throws(()=>validateSource({...sourceInput,permittedScope:[]}),/scope/);assert.throws(()=>validateSource({...sourceInput,url:"http://169.254.169.254/latest/meta-data"}),/HTTPS|routable/);assert.throws(()=>validateSource({...sourceInput,allowedDataClasses:["private-mail"],defaultDataClass:"private-mail"}),/forbidden data class/);assert.throws(()=>validateSource({...sourceInput,allowedDataClasses:["public-docs"],defaultDataClass:"public-web"}),/default data class/);assert.throws(()=>validateSource({...sourceInput,allowedDataClasses:["public-docs","invented-public"],defaultDataClass:"public-docs"}),/unknown public data class/)})

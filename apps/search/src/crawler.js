@@ -1,18 +1,31 @@
 import { assertPublicOutboundUrl } from "./network.js";
 
+const namedReferences = new Map(Object.entries({
+  amp: "&", apos: "'", gt: ">", lt: "<", nbsp: " ", quot: '"',
+  mdash: "—", ndash: "–", hellip: "…", copy: "©", reg: "®",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+}));
+
+function decodeHtmlText(input) {
+  return input.replace(/&(#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z]+);/g, (reference, name) => {
+    if (!name.startsWith("#")) return namedReferences.get(name) ?? reference;
+    const hexadecimal = name[1].toLowerCase() === "x";
+    const point = parseInt(name.slice(hexadecimal ? 2 : 1), hexadecimal ? 16 : 10);
+    if (!point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) return "�";
+    return String.fromCodePoint(point);
+  });
+}
+
 function stripHtml(html) {
-  return html
+  return decodeHtmlText(html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
+    .replace(/<[^>]+>/g, " "));
 }
 
 function titleOf(html, url) {
-  return html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1].replace(/<[^>]+>/g, " ").trim() || new URL(url).hostname;
+  const title = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  return (title && decodeHtmlText(title).trim()) || new URL(url).hostname;
 }
 
 export function robotsAllows(text, path, userAgent = "YNXSearchBot") {
