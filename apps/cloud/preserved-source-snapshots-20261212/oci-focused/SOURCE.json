@@ -1,0 +1,627 @@
+{
+  "schema": "YNX-P04-actual-oci-artifact-usage/1",
+  "owningSource": "/Users/huangjiahao/Desktop/YNX Final Worktrees/20-cloud",
+  "baseHEAD": "806b657fc60d88bf6dc7fbc8f9125a2ba9c02d54",
+  "uncommitted": true,
+  "inheritedClosure": "J23-actual-oci-source-r2",
+  "files": [
+    {
+      "relative": "apps/cloud/client/deployment-client.mjs",
+      "bytes": 9710,
+      "sha256": "2f2d02ac7bff252b884f329ca69839ce9fb3b2ff5da29899d34e1145d9a5cfc6"
+    },
+    {
+      "relative": "apps/cloud/client/deployment-observation-cli.fixture.mjs",
+      "bytes": 4117,
+      "sha256": "b7028f0b5b62667eb171826acef28cfcb6d5a2a02d7884a4bcb86b21ee937f89"
+    },
+    {
+      "relative": "apps/cloud/client/deployment-observation.mjs",
+      "bytes": 3046,
+      "sha256": "be72782317a6343fefe10d8534621ad873f67320edb54bf71889757fb8e2735d"
+    },
+    {
+      "relative": "apps/cloud/client/deployment-rollback.fixture.mjs",
+      "bytes": 4308,
+      "sha256": "7e4a38ee68d656258caec053b218e5999ebe79ad8b4841bc70fcb9010a385d75"
+    },
+    {
+      "relative": "apps/cloud/client/deployment-usage-data.mjs",
+      "bytes": 2617,
+      "sha256": "fd5955e0a1d1128663c705a87f7d5339ed66834fd24b59cad781b55752359613"
+    },
+    {
+      "relative": "apps/cloud/client/deployment-workflow.mjs",
+      "bytes": 11977,
+      "sha256": "381a077aced02014af7b9c4241af79485b7fbbbead122c9a32da46efe89b5d3f"
+    },
+    {
+      "relative": "apps/cloud/sdk/index.d.ts",
+      "bytes": 8917,
+      "sha256": "99312f5f878a6aa32522a02a0c4daf703e76e062179968646829f17a1f730c02"
+    },
+    {
+      "relative": "apps/cloud/sdk/index.js",
+      "bytes": 38774,
+      "sha256": "621c6ae53759069590d8637324f8ac21acd81aee8f29a55f620705ff197adbe2"
+    },
+    {
+      "relative": "apps/cloud/sdk/package.json",
+      "bytes": 464,
+      "sha256": "a65b7ee63d94d40f5368b5a420b34229c3e6d763ae4a8ec67d24208923683867"
+    },
+    {
+      "relative": "go.mod",
+      "bytes": 4576,
+      "sha256": "d868bea2d6aa757e648aa93a34278583ddf4518180e760260e6f5eb2c8e52928"
+    },
+    {
+      "relative": "go.sum",
+      "bytes": 37474,
+      "sha256": "b414d1b4f001a0efb904bb86ca90a1077f85afb03769665f98431d75be2e7f45"
+    },
+    {
+      "relative": "internal/accountaddress/address.go",
+      "bytes": 5709,
+      "sha256": "9854a581af2e42b0b29ce60f69002eaddabfeef1907b9fcf1b78ac9595acc8ac"
+    },
+    {
+      "relative": "internal/cloud/adapters.go",
+      "bytes": 17022,
+      "sha256": "d60f6ef1f44a6be01c1ebc1ff66d42235a6904e11768c571d2eb9c970b794226"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment.go",
+      "bytes": 17591,
+      "sha256": "ed7ada2c8b9893b4eb6df88b698a414ace31557b3491731a0e60f16f64635d80"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_actual_recovery_test.go",
+      "bytes": 9781,
+      "sha256": "c1bdd409c0e4de612c73e75c8f62411b53059b03f88236d23b6c7aefe81ba1d9"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_artifact.go",
+      "bytes": 5355,
+      "sha256": "2c239da9092a8d8dc764777bede6689fc2420352a51693e25c5cec49b05ef91c"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_bill_provenance.go",
+      "bytes": 9182,
+      "sha256": "9a1d29b3aa086a3209cb332075953bfbb86e2bde4a901445e02dca09c8642019"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_billing.go",
+      "bytes": 15463,
+      "sha256": "f2d658b2d83e138f411321b4dd932846c1f24a92dbda20518115985257a3854f"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_catalog.go",
+      "bytes": 3810,
+      "sha256": "6b39481e9079c4cb892508de54c90caa8a5c92525a9e1072004e436177cd078a"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_created_instance.go",
+      "bytes": 4758,
+      "sha256": "2dcf9e7a44fd0f80f4ed02d886681bf0c21958086cc9977c3cc2d5d2bb39f0bc"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_execution.go",
+      "bytes": 3118,
+      "sha256": "84dbbaf22a8e67a236593a55cbd8ab0ebcbf80300dcb854ee5d93593f5d9d82c"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_finite_get_available.go",
+      "bytes": 635,
+      "sha256": "4461cd2c20d3d3e83c7c39b2e8cf0686f8d28b31319d184b5b3e7a63a8e8e179"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_finite_get_unavailable.go",
+      "bytes": 328,
+      "sha256": "533a25283056b38aa8dfe3d66e3d540ac93ddfbffbebe0ba3b4dda1258da0d88"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_native_intent.go",
+      "bytes": 4799,
+      "sha256": "192ff18990dd4d7a2414f03fdcbbcf36312c25798091fe8fa7aeeb359ee59dbe"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_observation_actual_test.go",
+      "bytes": 9178,
+      "sha256": "673f853d82757187f7ce237754a7fd0f28407097c256b594c3b97ed97ea0e306"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_observation_fence.go",
+      "bytes": 1822,
+      "sha256": "07e4d1951bee97da822296342b3386d9faa2fb83fb513aa79a30ebdd38fa0426"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_oci.go",
+      "bytes": 19343,
+      "sha256": "99c4cbdc44f1e199bc8803a89f1351c522454a06aede0d869d2f8c4e4155918e"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_oci_http.go",
+      "bytes": 3209,
+      "sha256": "44ea5b3355402f1fc9916b945fee28353641b2129d947121496ed04920c09204"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_operations.go",
+      "bytes": 10939,
+      "sha256": "2f314f4dd9a7a0f108cb5fb0be8e91ba0f8eb99a45d75ea6b12df59d1a3ee0fa"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_preflight.go",
+      "bytes": 3410,
+      "sha256": "01bd766706d02d0fa0f414a5b59feefa02ec2ee457ca48378bc67a75c6e4bea1"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_price.go",
+      "bytes": 8421,
+      "sha256": "98055f90d827cdd419727e86d41209379c0ae02c26e3e938c3d1eeda4c302f24"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_publication.go",
+      "bytes": 3826,
+      "sha256": "a43aa54a623b2d586b4f27383a4712dbd47c84477c41ebe5dcca2392751952d1"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_read_fence.go",
+      "bytes": 4355,
+      "sha256": "a7566fe3933727ff174454fbea830a2ab3fa4edd79271fa8c81592ec1bfbd15e"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_read_target.go",
+      "bytes": 1781,
+      "sha256": "bff1de0515d2c76712c704574ca9a67229b989163cf59015655ae33a3ce4746b"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_resource.go",
+      "bytes": 5312,
+      "sha256": "b5ce93c3915125c7d99facbf09e903c77227734e115293377a9006bbbf51fde2"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_runtime.go",
+      "bytes": 6079,
+      "sha256": "a3015a6d95fec3b7b5822b71f25305f001a8628f3afdb6ea085cae6c031d485e"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_runtime_fence.go",
+      "bytes": 2059,
+      "sha256": "8aada4d2e57ef8e4a9781b839e4e5ef1bdd18731ced01d33b1397b8d2762e88b"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_staged_artifact.go",
+      "bytes": 4346,
+      "sha256": "e37c4b5ebfc135a08cb744b94b4c47bf62a888d0f988ec55386da3d767dc38bd"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_storage.go",
+      "bytes": 2013,
+      "sha256": "ceb6639418813b344959ac0125c10946341a4ded75f063ea06ef7e171f1d2db2"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_transition.go",
+      "bytes": 3819,
+      "sha256": "67c23d90e25557748ca2be1b6856f728e3342a1b806410965aa5b09c4185ce1e"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_usage.go",
+      "bytes": 10740,
+      "sha256": "5bf32e7d3b34aacbb2bcfe519ae9e687fa48b68ff8facaa010a1b2af3a2b39d3"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_usage_record.go",
+      "bytes": 1607,
+      "sha256": "f3f3346fdb79b2e293fb014d5eaa66cb6145b84e785b5a0f33af28b038f75640"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_auth_adapter.go",
+      "bytes": 7549,
+      "sha256": "307fa21d9719049c754096f3f45754b457130381fea3fbdcccb895af8d815a04"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_auth_unavailable.go",
+      "bytes": 536,
+      "sha256": "dba08802b731323f6529832c164fed77669467bdb5c23acd99bd25670c80f44a"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_authority.go",
+      "bytes": 4558,
+      "sha256": "c92a6e9d718d73feec9710b0c8b8268274bb8367226dadfe4fcf7146b832bcfd"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_binary_body.go",
+      "bytes": 581,
+      "sha256": "c1bb5ae760d7308e61a9b968a55c9bc91025f41702cb7befa3dfbd002240380f"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_binary_unavailable.go",
+      "bytes": 363,
+      "sha256": "2a6f014c77f422ed86f545bb34299a94929981f65704906c346e0be1b20e964f"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_data.go",
+      "bytes": 5558,
+      "sha256": "7d1f37246c220611096846e6c13345adbe6ebb606a98fb48afa61b1050521a66"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_execute.go",
+      "bytes": 5488,
+      "sha256": "3b9b499a83f0b84a5f50f6385f126afe73f208a3864096a613626156f8f3fb85"
+    },
+    {
+      "relative": "internal/cloud/ide_deployment_v2_http.go",
+      "bytes": 5261,
+      "sha256": "de01d8d4ac30f57da6b25613a0282a9c64c05d2f19835d9c3a093ba28a10faa7"
+    },
+    {
+      "relative": "internal/cloud/lifecycle.go",
+      "bytes": 22984,
+      "sha256": "7e99345ffb498a14510340b7b5cc7db7d5fc6fd66e1986abdf2a8e173ef39cf6"
+    },
+    {
+      "relative": "internal/cloud/object_commit_fence.go",
+      "bytes": 8857,
+      "sha256": "0ca04b9b0141da468071a9031bc77b7f3a26f0e7d995c7de67b2f1384f526b03"
+    },
+    {
+      "relative": "internal/cloud/object_link_operations.go",
+      "bytes": 7556,
+      "sha256": "243091df736742341534d3ea1ed379d38d54c3ba4a07be5c912950a2297169b7"
+    },
+    {
+      "relative": "internal/cloud/object_operations.go",
+      "bytes": 8559,
+      "sha256": "547e4a3d0741b47cb147bbc1f69eeb9d8b7237ed65134b61e08683bf5f919441"
+    },
+    {
+      "relative": "internal/cloud/object_version_operations.go",
+      "bytes": 5880,
+      "sha256": "bb36125a9d61738440edc8ed4efccb6ea7021cb027fc6e6449558543c104532d"
+    },
+    {
+      "relative": "internal/cloud/object_versions.go",
+      "bytes": 15512,
+      "sha256": "01a3d01150eb65de1440bf0a230d04d60d2d9091410e93c24e8829d343897c25"
+    },
+    {
+      "relative": "internal/cloud/private_host.go",
+      "bytes": 7645,
+      "sha256": "d5f4286de2056885ebe0a8c739d2caf7dd3ec0e21f4d5332e1539a11f972a1b2"
+    },
+    {
+      "relative": "internal/cloud/recovery.go",
+      "bytes": 5765,
+      "sha256": "de3b0ea34aa419384ad2390dd1a7c1935783e42746dbb6e4b78e4cea58df851f"
+    },
+    {
+      "relative": "internal/cloud/security.go",
+      "bytes": 5733,
+      "sha256": "ea2b61b35f3d618742a69d5d702a147c85953a3eb3bf248c2a8bbe91224a40ad"
+    },
+    {
+      "relative": "internal/cloud/server.go",
+      "bytes": 42048,
+      "sha256": "d093677897b31692af4947a8dda8331de03e2d42fa84a5946635daee2899d84e"
+    },
+    {
+      "relative": "internal/cloud/service.go",
+      "bytes": 90944,
+      "sha256": "c1aa7b93008e212f74c80999fbf18ec6cfbc3b8be6cf221b0ebb3e65fb55151a"
+    },
+    {
+      "relative": "internal/cloud/session_view.go",
+      "bytes": 1789,
+      "sha256": "768a444d7943f2f78287da094fe4fbe20d95be40c11debed8c074bc370d490e1"
+    },
+    {
+      "relative": "internal/cloud/store.go",
+      "bytes": 22155,
+      "sha256": "cdf56d41433c652c9246c3a7e3fac3dca7c445aba4e6d2b62fc0c0e55b400c65"
+    },
+    {
+      "relative": "internal/cloud/telemetry.go",
+      "bytes": 5711,
+      "sha256": "beb091a55bb779f71a998128c4af5d71e3b9c7b954a3aa85ee6925cb21f4c812"
+    },
+    {
+      "relative": "internal/cloud/types.go",
+      "bytes": 17951,
+      "sha256": "766ec0d8987046cbcfd8a9c908c9e296bbb9fed5e3659f56f4e0a6975eeb6838"
+    },
+    {
+      "relative": "internal/developerauthority/catalog.go",
+      "bytes": 26107,
+      "sha256": "aa6f86713416824ddca723bfe0c1240c7d8a06afed4addf36403a6ebd22fd3e8"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_approval.go",
+      "bytes": 14721,
+      "sha256": "bcd7df746e4afcf3ad35149ce091cfc7e3bc3da5acf0530c249c50601cca36a7"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_approval_reservation.go",
+      "bytes": 1019,
+      "sha256": "424f412f023b5c9475606c3a61e8313f5fb1ad2c47b7cf44acfd38629306deeb"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_observe.go",
+      "bytes": 1963,
+      "sha256": "c65ed993513d219a2161c2fa44530fd233f775bb9004e381002d2674462778a4"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_principal.go",
+      "bytes": 2089,
+      "sha256": "49575c544d3e4eb3487495aa8592272c2b4357cc9280058539436da190476e3a"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_recovery.go",
+      "bytes": 2926,
+      "sha256": "7b706cc7fcdc1ddae58b6ba36a4d8ebd9f676b6c05fc603587c614da280518ec"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_registered.go",
+      "bytes": 1551,
+      "sha256": "554b3d4bed6b3d60c2e6ded08bad9d6525fb7dddd71a10d839faac6612c89a10"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_schema.sql",
+      "bytes": 1611,
+      "sha256": "6157d29309c83da71732033314a1b3a4b5d8657e88174e6e1afdd93936054287"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_source.go",
+      "bytes": 21038,
+      "sha256": "f2855a8f9d30bea6123ca6f8331534a8c7e869989be1418ae2d2cb904bdc03b4"
+    },
+    {
+      "relative": "internal/developerauthority/deployment_v2_types.go",
+      "bytes": 5630,
+      "sha256": "f566121eae41f6ed33e02b38963c9f7cfae7d4853d1eb1fec9064f24d345949f"
+    },
+    {
+      "relative": "internal/developerauthority/original_approval_issuer.go",
+      "bytes": 10026,
+      "sha256": "027e4fd752426eb58e3294ede40fa8fc699d209e955fc9cfa6da29b49ef62385"
+    },
+    {
+      "relative": "internal/developerauthority/original_approval_runtime.go",
+      "bytes": 3845,
+      "sha256": "6f75814fe576e8eb9593ee687263eb70a8dce410a0546df4ebfba5f303a1f9de"
+    },
+    {
+      "relative": "internal/developerauthority/original_approval_store.go",
+      "bytes": 22036,
+      "sha256": "947e6fa4ed2be4b6c6b75fa7799b762bfcef793362791a78997ed3a8a553ff96"
+    },
+    {
+      "relative": "internal/developerauthority/original_approval_verifier.go",
+      "bytes": 6531,
+      "sha256": "0e612b9833e31c285340426dbb3fe49cdc870b1d5ccc06a3e22f07a81ec1a040"
+    },
+    {
+      "relative": "internal/developerauthority/original_http_binary_principal_v5.go",
+      "bytes": 5192,
+      "sha256": "707189913b5b9f662a6b0801e2e68f18d48e2703035c275fabb3417a18770269"
+    },
+    {
+      "relative": "internal/developerauthority/original_http_principal.go",
+      "bytes": 11550,
+      "sha256": "03d924a5e701ee182a98d985cb9baf561af7d9264f1365f7e25f3e3c68cf8546"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_commissioning.go",
+      "bytes": 22824,
+      "sha256": "22323d46eca83ac171d413068927b50da4ceeb1f5cedde9dec4e95c6c0b2c93f"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_control.go",
+      "bytes": 10625,
+      "sha256": "5417d343ea7069e69615c7310629442e82c914db7e219eb49960c462862ab52d"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_dispatch.go",
+      "bytes": 3274,
+      "sha256": "a0489479b5b11f8ff2a9a6a2019de81c0494292684fe4c3ecc962b485b77f346"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_factory.go",
+      "bytes": 13513,
+      "sha256": "4cbee0943c84331bf799186df147e7f84704ae49021175cd8925e65acc28a899"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_publication.go",
+      "bytes": 17263,
+      "sha256": "22c6c1bde22eaa171747750fb8e90e8324a4e95be7a2058efcd388511c35d406"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_schema.sql",
+      "bytes": 2586,
+      "sha256": "eaa8f252ad3c89d4f91a6bd992c8ebe462ca7f4d3fb21f39d72d3f6bc73f5273"
+    },
+    {
+      "relative": "internal/developerauthority/original_ide_source_wire.go",
+      "bytes": 3266,
+      "sha256": "87d21418b3a686ccf845028ac114849d92f028daf99a5d05b6c4c27a04302c24"
+    },
+    {
+      "relative": "internal/developerauthority/original_source_nonce.go",
+      "bytes": 6631,
+      "sha256": "d508f1c295d4fe9b0bbc7658dc300fa686fdce8111df2254e1e7d4f5c7e3063a"
+    },
+    {
+      "relative": "internal/developerauthority/original_source_process.go",
+      "bytes": 23151,
+      "sha256": "660edb8d7daf287d9b6e3186eebc739727f23b2115e77e81db69c229c2b4f6be"
+    },
+    {
+      "relative": "internal/developerauthority/original_source_process_stat_darwin.go",
+      "bytes": 343,
+      "sha256": "6f4862042b811993db64c56045eb7bbe27e5bf35448ede2b6f73551b26d9b27f"
+    },
+    {
+      "relative": "internal/developerauthority/original_source_process_stat_linux.go",
+      "bytes": 482,
+      "sha256": "cd1538d9146517dfdc88c19e9d4231d7aefd75abf873ea3a1d98754e5351d4df"
+    },
+    {
+      "relative": "internal/developerauthority/postgres.go",
+      "bytes": 8738,
+      "sha256": "98e8092c177bd2e9a7b2c24dcdb45d0f5891c91a616fe52dd0fa653ad5864753"
+    },
+    {
+      "relative": "internal/developerauthority/publication.go",
+      "bytes": 14253,
+      "sha256": "6324f813c84a6f948e7ae884587d95d0adb7d2c58fa5684bf0ddd28923e5bfd8"
+    },
+    {
+      "relative": "internal/developerauthority/recovery.go",
+      "bytes": 8242,
+      "sha256": "2a18f2cf863a78beb55a683254aa96e139dd652bd6803810bcdfdcd193a46ec6"
+    },
+    {
+      "relative": "internal/developerauthority/schema.sql",
+      "bytes": 3152,
+      "sha256": "434c2b146f2d4f77febf1567276ea308eafd93b89ec97ee532f7030dcd122d25"
+    },
+    {
+      "relative": "internal/ynxbatch/artifact_publication.go",
+      "bytes": 12934,
+      "sha256": "d47936adacc71c093bce15f6801553f849de728edf1af1f228d2d3a0cc85e962"
+    },
+    {
+      "relative": "internal/ynxbatch/certificate_cache.go",
+      "bytes": 3033,
+      "sha256": "b24c173e8bcac5b179e73064893832a6da561a165cf4705874057b805eb6ef90"
+    },
+    {
+      "relative": "internal/ynxbatch/codec.go",
+      "bytes": 10489,
+      "sha256": "e92ab044072c4c410e769df912a927bb29ba1d5709f4642c066da7c7038203d2"
+    },
+    {
+      "relative": "internal/ynxbatch/deployment_manifest_v2.go",
+      "bytes": 13808,
+      "sha256": "29f1169e6fbf4917d6ce0514c599a45cdaa12f98fa2e7121b219e3e294f2d435"
+    },
+    {
+      "relative": "internal/ynxbatch/key_material.go",
+      "bytes": 6348,
+      "sha256": "8e110786013ba79d3cb0a834fe7c7faa3581af2c6bc218eb451f2e5250a756dd"
+    },
+    {
+      "relative": "internal/ynxbatch/parallel_provider.go",
+      "bytes": 2970,
+      "sha256": "31ee65025f33a6dc752c9ba9d24220753928a72466e2db5c22d39c6c69b29bfe"
+    },
+    {
+      "relative": "internal/ynxbatch/product_device_v4.go",
+      "bytes": 17397,
+      "sha256": "2031531734f67a1a57dd1fa59fe75ef877a3448019d213057d6b9de3f6e567c8"
+    },
+    {
+      "relative": "internal/ynxbatch/product_session_http.go",
+      "bytes": 16643,
+      "sha256": "bb407c3706238dd8137e2d0da2a1241bf10abfa8e4615256387ca4d053d68ac3"
+    },
+    {
+      "relative": "internal/ynxbatch/product_session_http_v5.go",
+      "bytes": 8450,
+      "sha256": "2ea6c8aa5ff45d2eb844b0cc97cca0ed394ac31ab40ad810be47ef1d11218e7b"
+    },
+    {
+      "relative": "internal/ynxbatch/project_control.go",
+      "bytes": 19332,
+      "sha256": "579e20dcff1c01db86c9b72dd254af390fff19f8832d7bf27b209831ff7c26f3"
+    },
+    {
+      "relative": "internal/ynxbatch/provider.go",
+      "bytes": 5818,
+      "sha256": "18b57e0165ef1f403f2278429c03786bcdec69d8604be1a7b00cd902fc9b2872"
+    },
+    {
+      "relative": "internal/ynxbatch/publisher_registration.go",
+      "bytes": 19245,
+      "sha256": "48b95eb168de221472c87347aff90776e7ac8f1ff0711ebbca6243c19a9c0a35"
+    },
+    {
+      "relative": "internal/ynxbatch/sign.go",
+      "bytes": 3768,
+      "sha256": "ba3537bacac9813098fb02dad51e289b3cb8d6ce5586f5c01536df8b429c02b7"
+    },
+    {
+      "relative": "internal/ynxbatch/tree.go",
+      "bytes": 3853,
+      "sha256": "2affe538430a6bca557ecd7a726dbe750bebc51b1983c2c3df241adf1e6fb387"
+    },
+    {
+      "relative": "internal/ynxbatch/verify.go",
+      "bytes": 9493,
+      "sha256": "b75f0a913574d08d3d9bac3f01d06d8bbbf106bdc802a7c8349b74560587fdb8"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/authority.go",
+      "bytes": 4786,
+      "sha256": "3bbcef5b2b0f697b2f6f8bed9ac003e6fc54ac728720480a2db5c754306d523c"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/body_binding_data.go",
+      "bytes": 961,
+      "sha256": "7f8ed2cda81bf300a3331c7a271ca39253696869a9a0a56125149db4f4d0f028"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/canonical_transport.go",
+      "bytes": 2086,
+      "sha256": "ab322622ac245d8b66b0a930b0f426a0e5acbbab0b78ec0a240c8e34baf5c151"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/capture.go",
+      "bytes": 18262,
+      "sha256": "04025f1111ac6c9bb61600f20d5adc14e906d8b05b318ab3d6954877996315c9"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/go.mod",
+      "bytes": 86,
+      "sha256": "92f0a0cdb57124680ed7998a5fec8cce60daef4e96102ea682080dd28ddc6812"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/go.sum",
+      "bytes": 153,
+      "sha256": "50525b09f4448026339b45ad88801ff0fae28a671b620e7e3cca358e7703941f"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/principal_v5.go",
+      "bytes": 14257,
+      "sha256": "688c974563f06cddaa723063d8cb60d6c1b598ec1f9290fed63af77feb108cad"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/recovery.go",
+      "bytes": 3688,
+      "sha256": "9ba7c5ccaa6d3006ccecdf4997227ddb687c1b6e4f6772cd160cdb9a657519ea"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/secure_directory.go",
+      "bytes": 5387,
+      "sha256": "0d343aeb810cd3d665e62e514193147d287436b90c28fd9d21ea7abe501c5df3"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/times_darwin.go",
+      "bytes": 169,
+      "sha256": "553c0c00d038adc31abfcdf2d8db4aa83cef463a5c27bcb473a05717ada274ea"
+    },
+    {
+      "relative": "packages/auth-binary-http/go/times_linux.go",
+      "bytes": 167,
+      "sha256": "a7cd265d3261767685761dd9ffbd7ebc376ade49538e1744ff3f57a1eae7640c"
+    }
+  ],
+  "run": "TestP04ActualOCIArtifactAndStoredUsageIntegrity",
+  "authority": "PUBLIC synthetic only; no real signature/Root/Source admission",
+  "preserve": [
+    "R11",
+    "old QA archives",
+    "old OCI evidence"
+  ],
+  "supersedes": "r1/r2 preserved; exact usage-unavailable404 contract, project tamper and restored-mtime controls"
+}
