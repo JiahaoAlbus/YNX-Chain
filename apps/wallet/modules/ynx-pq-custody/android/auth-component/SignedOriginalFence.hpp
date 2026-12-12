@@ -1,0 +1,26 @@
+#pragma once
+#include "MobileOriginalJournal.hpp"
+#include "SignedOriginalCurrent.h"
+
+namespace ynx::auth::mobile::capture {
+// The durable signed state is 3 (SIGN_ENTERED + SIGNED_ACK). It confers no
+// current(SIGN) or submit right, and is never reconstructed from caller DATA.
+inline bool signedJournalMatches(uint32_t mode, bool claimed, bool signedHere,
+                                 bool submitAttempt, uint32_t flags,
+                                 const Bytes& stored, const Bytes& original) {
+ return mode==YNX_MOBILE_PQ_TRANSACTION && claimed && signedHere && !submitAttempt &&
+        flags==(YNX_MOBILE_PQ_SIGN_ENTERED|YNX_MOBILE_PQ_SIGNED_ACK) &&
+        !original.empty() && original.size()<=98304 && stored==original;
+}
+
+template<class Capture>
+bool retainedHere(const Capture& p) {
+ return p.mode==YNX_MOBILE_PQ_TRANSACTION && !p.first && p.signAttempt && p.signOwner &&
+        !p.signAckDebt && !p.submitAttempt && !p.dispatchAttempt &&
+        p.flags==(YNX_MOBILE_PQ_SIGN_ENTERED|YNX_MOBILE_PQ_SIGNED_ACK) &&
+        p.outcomeCached && p.primitiveSelected==1 && !p.primitiveStatus &&
+        p.primitiveCleanup==2 && !p.primitiveMember.empty() &&
+        p.primitiveMember.size()<=98304 && p.primitiveMember==p.member &&
+        p.journal && p.journal->matchesOperation(p.original.originalOperationID);
+}
+}

@@ -1,6 +1,7 @@
 // PUBLIC control producers ONLY. Not part of module CMake/pod production files.
 // These strong test symbols exercise actual bridge code, never real keys/Auth.
 #include "CustodySession.h"
+#include "SignedOriginalCurrent.h"
 #include "SerialCustodyWorker.h"
 #include "CustodyABI.h"
 #include "RuntimeBinding.h"
@@ -18,6 +19,7 @@ namespace {
 struct Config {
  int capture=0,current=0,borrow=0,releaseLoan=0,open=0,sign=0,save=0,begin=0,dispatch=0,query=0,restore=0,close=0;
  int captures=0,borrows=0,opens=0,signs=0,saves=0,begins=0,dispatches=0,queries=0,restores=0,releases=0;
+ int signedCurrent=0;
  int expectedCredential=43,failPhase=0,failCurrentAt=0,currentCalls=0;
  bool selected=true,occupied=false,retainPartial=false,submitPreviouslyEntered=true,closeCompleted=true;
  int bindingFailure=0,liveCaptures=0,liveLoans=0,signBegin=0,signBegins=0;
@@ -25,7 +27,7 @@ struct Config {
  bool durableSignEntered=false;uint32_t coldFlags=7;
  bool osAvailable=false;uint32_t osPhase=2;
  uint32_t cleanup=2;size_t memberLength=60000;
- std::function<void()> onSign,onBorrow;
+ std::function<void()> onSign,onBorrow,onSignAdmission,onCurrent;
 } f;
 const uint8_t binding[]={1,2},message[]={3,4},policy[]={5,6},version[]={'1'},height[]={'9'},backup[]={8};
 uint8_t credential[43];std::map<uint64_t,bool> owners;std::set<uint64_t> signedOwners;uint64_t nextOwner=1;
@@ -35,13 +37,18 @@ template<class F>void control(const char* name,F run){reset();run();assert(owner
 }
 extern "C" {
 int32_t ynx_auth_mobile_pq_capture_v1(const uint8_t*,size_t,uint32_t,YNXMobilePQCapture**out){f.captures++;if(!f.capture||f.retainPartial){*out=new YNXMobilePQCapture;f.liveCaptures++;}return f.capture;}
-int32_t ynx_auth_mobile_pq_current_v1(YNXMobilePQCapture*c,uint32_t phase){f.currentCalls++;return (c->revoked.load()&&phase!=YNX_MOBILE_PQ_CURRENT_QUERY)||f.failPhase==int(phase)||f.failCurrentAt==f.currentCalls?91:f.current;}
+int32_t ynx_auth_mobile_pq_current_v1(YNXMobilePQCapture*c,uint32_t phase){f.currentCalls++;
+ if(phase==YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL){
+  assert(f.signs==1&&f.saves==1&&!f.save&&!f.sign&&f.cleanup==2&&f.begins==0);
+  ++f.signedCurrent;
+ }
+ if(f.onCurrent)f.onCurrent();return (c->revoked.load()&&phase!=YNX_MOBILE_PQ_CURRENT_QUERY)||f.failPhase==int(phase)||f.failCurrentAt==f.currentCalls?91:f.current;}
 int32_t ynx_auth_mobile_pq_inputs_v1(YNXMobilePQCapture*,YNXMobilePQInputs*out){out->binding=s(binding,2);out->message=s(message,2);out->policy=s(policy,2);out->key_version=s(version,1);out->execution_height=s(height,1);out->native_chain_id=6423;return 0;}
 int32_t ynx_auth_mobile_pq_read_original_state_v1(YNXMobilePQCapture*,uint32_t*out){*out=f.submitPreviouslyEntered?f.coldFlags:0;return 0;}
 int32_t ynx_auth_mobile_pq_copy_os_outcome_v1(YNXMobilePQCapture*,YNXMobilePQOSOutcome*out){f.osCopies++;if(f.osAvailable){out->available=1;out->action=2;out->phase=f.osPhase;out->effect_possible=1;out->first_present=1;out->first_code=0;}return 0;}
 int32_t ynx_auth_mobile_pq_borrow_backup43_v1(YNXMobilePQCapture*,YNXMobilePQLoan**out,YNXMobilePQSpan*b,YNXMobilePQSpan*c){f.borrows++;*out=new YNXMobilePQLoan;f.liveLoans++;*b=s(backup,1);*c=s(credential,f.expectedCredential);if(f.onBorrow)f.onBorrow();return f.borrow;}
 int32_t ynx_auth_mobile_pq_release_loan_v1(YNXMobilePQLoan*l){if(f.releaseLoan)return f.releaseLoan;delete l;f.liveLoans--;return 0;}
-int32_t ynx_auth_mobile_pq_begin_sign_once_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.signBegins++;if(f.durableSignEntered)return 97;f.durableSignEntered=true;return f.signBegin;}
+int32_t ynx_auth_mobile_pq_begin_sign_once_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.signBegins++;if(f.durableSignEntered)return 97;f.durableSignEntered=true;if(f.onSignAdmission)f.onSignAdmission();return f.signBegin;}
 int32_t ynx_auth_mobile_pq_retain_original_sign_outcome_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.saves++;if((!signedOwners.count(id)||f.cleanup==1)&&!owners[id])return 99;if(f.cleanup==3)return 99;return f.save;}
 int32_t ynx_auth_mobile_pq_retain_signed_v1(YNXMobilePQCapture*,const uint8_t*b,size_t n){f.saves++;assert(n==f.memberLength&&b[0]==17);return f.save;}
 int32_t ynx_auth_mobile_pq_begin_submit_once_v1(YNXMobilePQCapture*){f.begins++;return f.begin;}
@@ -86,7 +93,35 @@ int main(){
  control("unclosed capture retains same debt until true release gate",[]{f.close=96;f.closeCompleted=false;CustodySession x(1);assert(x.prepare("PUBLIC"));assert(!x.close());assert(!x.released()&&f.liveCaptures==1);f.closeCompleted=true;assert(x.close());assert(x.copyOriginalPublicOutcome().cleanupCause.code==96);});
  control("Renderer projection never contains member or response bytes",[]{CustodySession x(1);assert(x.prepare("PUBLIC"));assert(x.signOnce());assert(x.submitSignedOnce());assert(x.queryOriginal());auto p=x.copyProjection();assert(p.member.empty()&&p.review.empty()&&p.submission.empty()&&p.query.empty());assert(p.memberRetained&&p.submissionSelected&&p.querySelected&&p.projectionAvailable);assert(x.close());});
  control("primitive cleanup refusal cannot be promoted to broadcast",[]{f.cleanup=1;CustodySession x(1);assert(x.prepare("PUBLIC"));assert(!x.signOnce());assert(!x.submitSignedOnce());assert(f.dispatches==0&&f.begins==0&&f.signs==1);assert(x.copyOriginalPublicOutcome().firstCause.present);assert(x.close());});
- control("late sign lock keeps signed outcome and original durable ACK",[]{CustodySession x(1);assert(x.prepare("PUBLIC"));f.onSign=[](){f.failPhase=2;};assert(!x.signOnce());auto o=x.copyOriginalPublicOutcome();assert(o.member.size()==60000&&o.storageConfirmed&&o.firstCause.code==91);assert(f.saves==1&&f.signs==1);assert(x.close());});
+ control("cancel during durable sign admission preserves UNKNOWN and never enters the primitive",[]{
+  CustodySession x(1);assert(x.prepare("PUBLIC"));
+  f.onSignAdmission=[&]{std::thread peer([&]{x.requestCancel();});peer.join();};
+  assert(!x.signOnce());assert(f.durableSignEntered&&f.signBegins==1&&f.signs==0);
+  const auto before=x.copyOriginalPublicOutcome();
+  assert(before.signEntered&&!before.storageConfirmed&&!before.memberRetained&&before.state=="signing-unknown");
+  assert(!x.signOnce()&&!x.submitSignedOnce()&&f.signs==0&&f.dispatches==0);
+  assert(x.queryOriginal()&&f.queries==1);assert(x.close()&&f.releases==1);
+ });
+ control("Source current lost during durable admission prevents primitive without renewing",[]{
+  CustodySession x(1);assert(x.prepare("PUBLIC"));f.onSignAdmission=[]{f.failPhase=YNX_MOBILE_PQ_CURRENT_SIGN;};
+  assert(!x.signOnce());assert(f.durableSignEntered&&f.signs==0&&f.begins==0&&f.saves==0);
+  assert(x.copyOriginalPublicOutcome().firstCause.code==91);
+  assert(x.close()&&f.releases==1&&f.saves==1);
+ });
+ control("runtime retired while Source current checks the same sign claim",[]{
+  auto live=std::make_shared<std::atomic<bool>>(true);
+  CustodySession x(1,live);assert(x.prepare("PUBLIC"));
+  f.onCurrent=[&]{if(f.durableSignEntered)live->store(false);};
+  assert(!x.signOnce());assert(!live->load()&&f.signs==0&&f.signBegins==1);
+  assert(x.close()&&f.releases==1);
+ });
+ control("post ACK inspects only the signed original when new sign admission is denied",[]{
+  CustodySession x(1);assert(x.prepare("PUBLIC"));
+  f.onSign=[](){f.failPhase=YNX_MOBILE_PQ_CURRENT_SIGN;};
+  assert(x.signOnce());assert(f.signedCurrent==1&&f.signs==1&&f.saves==1);
+  assert(!x.signOnce()&&f.signBegins==1&&f.dispatches==0);assert(x.close());
+ });
+ control("late sign lock keeps signed outcome and original durable ACK",[]{CustodySession x(1);assert(x.prepare("PUBLIC"));f.onSign=[](){f.failPhase=YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL;};assert(!x.signOnce());assert(f.signedCurrent==1&&!x.submitSignedOnce()&&f.dispatches==0);auto o=x.copyOriginalPublicOutcome();assert(o.member.size()==60000&&o.storageConfirmed&&o.firstCause.code==91);assert(f.saves==1&&f.signs==1);assert(x.close());});
  control("cold recovery only reads native journal entered state",[]{CustodySession x(3);assert(x.prepare("PUBLIC-original"));assert(!x.signOnce());assert(x.queryOriginal());assert(f.queries==1&&f.borrows==0&&f.dispatches==0);assert(x.close());});
  control("cold recovery missing entered record cannot create UNKNOWN",[]{f.submitPreviouslyEntered=false;CustodySession x(3);assert(!x.prepare("PUBLIC"));assert(!x.queryOriginal());assert(f.queries==0);assert(x.close());});
  control("lost durable SIGN_ENTERED ACK never calls crypto",[]{f.signBegin=98;CustodySession x(1);assert(x.prepare("PUBLIC"));assert(!x.signOnce());assert(f.signBegins==1&&f.signs==0);assert(x.close());});

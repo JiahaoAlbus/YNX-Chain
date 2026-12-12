@@ -1,0 +1,63 @@
+--- a/MobileCapturePrivate.hpp
++++ b/MobileCapturePrivate.hpp
+@@ -64,2 +64,8 @@
+  virtual bool closed() const noexcept=0;
++ // Private final-r1 successor. Rebuild every Auth TU together. This never
++ // renews approval or admits another sign/submit, even with a valid Member.
++ virtual int32_t currentSignedOriginal(const Bytes& retained)=0;
++ // A real transport must be bound to this same producer. Capability alone
++ // never substitutes for the existing independent BROADCAST approval.
++ virtual bool hasAuthenticatedDispatch()const noexcept=0;
+ };
+--- a/MobileQualifiedOriginal.cpp
++++ b/MobileQualifiedOriginal.cpp
+@@ -2,2 +2,3 @@
+ #include "MobileOriginalJournal.hpp"
++#include "SignedOriginalFence.hpp"
+ #include "MobileRegisteredOriginalLoanPrivate.h"
+@@ -92,3 +93,9 @@
+  const Originals&originals()const noexcept override{return originals_;}
+- int32_t current(uint32_t phase)override{if(actor_!=std::this_thread::get_id())return wrongThread;if(retired_||closeSelected_||!row_||!held_||(!journal_&&!registrationOnly_)||!selected_||phase<1||phase>5)return capture::closed;
++ int32_t current(uint32_t phase)override{return checkCurrent(phase,nullptr);}
++ int32_t currentSignedOriginal(const Bytes& retained)override{
++  return checkCurrent(YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL,&retained);
++ }
++ int32_t checkCurrent(uint32_t phase,const Bytes* retained){if(actor_!=std::this_thread::get_id())return wrongThread;if(retired_||closeSelected_||!row_||!held_||(!journal_&&!registrationOnly_)||!selected_||phase<1||phase>YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)return capture::closed;
++  if((phase==YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)!=(retained!=nullptr))return fail(binding);
++  if(retained&&(mode_!=1||!reviewClaimed_||!signSelected_||submitSelected_))return fail(binding);
+   if(registrationOnly_){if(phase!=1)return fail(binding);if(!activeClock())return fail(capture::closed);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);if(held_->current()||!directoryLoans_[0]||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}if(held_->current()||ynx_mobile_pq_selected_directory_current_v1(directoryLoans_[0]))return fail(binding);if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,1))return fail(e);return activeClock()?0:fail(capture::closed);}
+@@ -96,3 +103,5 @@
+   if(auto e=ynx_mobile_pq_selected_original_current_v1(selected_,phase))return fail(e);if(held_->current()||directories())return fail(binding);try{auto now=verifySourceOriginals(evidence_,row_->policy,wall());if(now.scopeOriginal!=metadata_.scopeOriginal||now.head!=metadata_.head||now.height!=metadata_.height)return fail(binding);}catch(...){return fail(binding);}
+-  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&flags!=3&&!(flags==7&&submitSelected_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
++  uint32_t flags=0;Bytes member;if(auto e=journal_->read(flags,member))return fail(e);
++  if(retained&&!signedJournalMatches(mode_,reviewClaimed_,signSelected_,submitSelected_,flags,member,*retained))return fail(unknown);
++  if(phase==2&&flags!=0&&!(flags==1&&signSelected_))return fail(unknown);if(phase==3&&flags!=3&&!(flags==7&&submitSelected_))return fail(unknown);if(phase==4&&flags!=0&&flags!=24&&!(flags==8&&restoreSelected_))return fail(unknown);if(phase==5&&!flags){YNXMobilePQOSOutcome os{1,sizeof(os),0,0,0,0,0,0,0};if(journal_->readOS43Outcome(os)||!os.available)return fail(unknown);}
+   if(mode_==2&&flags!=24){if(auto e=emptySlot())return fail(e);}else if(mode_!=3){if(auto e=terminalSlot())return fail(e);}if(held_->current()||directories())return fail(binding);
+@@ -114,2 +123,3 @@
+  std::shared_ptr<OriginalJournal>originalOSJournal()const noexcept override{return journal_;}
++ bool hasAuthenticatedDispatch()const noexcept override{return false;}
+  int32_t dispatch(Bytes&,bool&selected)override{selected=false;return notSupplied;} // Exact authenticated mobile original transport producer not supplied; no retry/fetch fallback.
+--- a/MobileRegisteredCapture.cpp
++++ b/MobileRegisteredCapture.cpp
+@@ -6,2 +6,3 @@
+ #include "MobileOriginalJournal.hpp"
++#include "SignedOriginalFence.hpp"
+ #include <algorithm>
+@@ -59,3 +60,3 @@
+  if(auto e=actor(p))return e;
+- if(phase<1||phase>5)return fail(p,invalid);
++ if(phase<1||phase>YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)return fail(p,invalid);
+  if(p->retired||p->closeSelected||p->actuallyClosed||((p->cancelled||p->cancellationRequested.load(std::memory_order_acquire))&&phase!=5))return fail(p,closed);
+@@ -63,3 +64,11 @@
+  if(phase==4&&p->mode!=2)return fail(p,binding);
+- auto e=(phase==4&&(p->flags&16))?p->source->restoredCurrent():p->source->current(phase);
++ // Missing transport is known BEFORE selecting the irreversible submit
++ // attempt. Do not retire the Source or disturb any original read capability.
++ if(phase==YNX_MOBILE_PQ_CURRENT_BROADCAST&&(!p->source||!p->source->hasAuthenticatedDispatch()))
++  return fail(p,notSupplied);
++ const bool signedCheck=phase==YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL;
++ if(signedCheck&&(!retainedHere(*p)||!p->source||p->source->originalOSJournal()!=p->journal))return fail(p,binding);
++ auto e=signedCheck?p->source->currentSignedOriginal(p->primitiveMember):
++   (phase==4&&(p->flags&16))?p->source->restoredCurrent():p->source->current(phase);
++ if(!e&&signedCheck&&p->cancellationRequested.load(std::memory_order_acquire))e=closed;
+  if(e){p->retired=true;p->source->retire();}

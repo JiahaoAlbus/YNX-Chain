@@ -1,4 +1,5 @@
 #include "CustodySession.h"
+#include "SignedOriginalCurrent.h"
 #include "CustodyABI.h"
 #include <algorithm>
 #include <limits>
@@ -28,8 +29,14 @@ bool CustodySession::fail(int32_t code){if(!outcome_.firstCause.present)outcome_
 bool CustodySession::cleanup(int32_t code){if(code&&!outcome_.cleanupCause.present)outcome_.cleanupCause={true,code};return code==0;}
 bool CustodySession::current(uint32_t phase){
  if(!thread())return fail(WrongThread);
- if(!capture_||retired_||closeEntered_||retireRequested_.load()||(runtimeLive_&&!runtimeLive_->load())||(phase!=YNX_MOBILE_PQ_CURRENT_QUERY&&cancelRequested_.load()))return fail(Closed);
- auto code=ynx_auth_mobile_pq_current_v1(capture_,phase);return code?fail(code):true;
+ const auto active=[&]{
+  return capture_&&!retired_&&!closeEntered_&&!retireRequested_.load()&&
+    (!runtimeLive_||runtimeLive_->load())&&(phase==YNX_MOBILE_PQ_CURRENT_QUERY||!cancelRequested_.load());
+ };
+ if(!active())return fail(Closed);
+ auto code=ynx_auth_mobile_pq_current_v1(capture_,phase);if(code)return fail(code);
+ // Revocation may race the producer's original Source and storage checks.
+ return active()||fail(Closed);
 }
 bool CustodySession::copyPublic(uint32_t kind,std::vector<uint8_t>& out,bool& selected){
  if(!capture_)return fail(Closed);
@@ -135,6 +142,9 @@ bool CustodySession::signOnce(){
  if(!current(YNX_MOBILE_PQ_CURRENT_SIGN))return false;
  signAdmissionAttempted_=true;
  auto code=ynx_auth_mobile_pq_begin_sign_once_v1(capture_,owner_);if(code)return fail(code);
+ // The durable claim may have outlived the review. Keep SIGN_ENTERED
+ // even if revoked here; close still owes the original no-entry outcome.
+ if(!current(YNX_MOBILE_PQ_CURRENT_SIGN))return false;
  code=ynx_auth_pq_native_transaction_once_v1(owner_,inputs_.message.bytes,inputs_.message.length,inputs_.policy.bytes,inputs_.policy.length,inputs_.native_chain_id,inputs_.key_version.bytes,inputs_.key_version.length,inputs_.execution_height.bytes,inputs_.execution_height.length);
  // Preserve public result even when the call or late current check fails.
  const bool copied=captureMember();const auto saved=retainOutcome();
@@ -142,7 +152,7 @@ bool CustodySession::signOnce(){
  if(!copied)fail(Unconfirmed);
  if(code||!copied||!outcome_.storageConfirmed)return false;
  outcome_.state="signed-unsubmitted";
- return current(YNX_MOBILE_PQ_CURRENT_SIGN)&&!outcome_.firstCause.present;
+ return current(YNX_MOBILE_PQ_CURRENT_SIGNED_ORIGINAL)&&!outcome_.firstCause.present;
 }
 bool CustodySession::submitSignedOnce(){
  if(!thread())return fail(WrongThread);

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "inputs": {
+    "auth/qualified-original-successor/final-r1/source/MobileCanonicalDATA.cpp": "82c56181bcf16b1c00e4193f358fa428875c0eea9fe4a2917cc165e199e6df1e",
+    "auth/qualified-original-successor/final-r1/source/MobileCanonicalDATA.hpp": "6658eafc777a860d1ce20f8a97617d82e816dab6b88b8b15c043a0f16d8d26a7",
+    "auth/capture/kernel-os-query-cancel-r4/source/MobileCaptureOutcomePrivate.h": "0deb850268e820c9668662417d2c3947208e03f94c5ee71a84f3861a090f4012",
+    "auth/qualified-original-successor/final-r1/inherited/MobileCapturePrivate.hpp": "e6579d460cc78219b6423d001b2caec79c620843c506514fd5ff4d97c07124c9",
+    "auth/qualified-original-successor/final-r1/source/MobileHeldOriginals.cpp": "6525f5dd18af7d87d539ad43536f473c059595193931d3c21ee61d4fda265d1c",
+    "auth/qualified-original-successor/final-r1/source/MobileHeldOriginals.hpp": "eb71fc40e3088a2317ef6e18307123bc1e7d21101e09e8e0cc5efba67454a964",
+    "auth/qualified-original-successor/final-r1/capture-cas/after/MobileOriginalJournal.cpp": "13af6e68964cbca17adc9327689e4f3a449e7c3cc950bd7e2a5feb0a1e548e7d",
+    "auth/qualified-original-successor/final-r1/capture-cas/after/MobileOriginalJournal.hpp": "7a60c714d79433ac8badf793d4e10f0325e98223bacb9659a9e1fc9744ff74f1",
+    "auth/qualified-original-successor/final-r1/source/MobileQualifiedOriginal.cpp": "0e53847e8b547cd94cbcfd29ae4569dca51e777b3269780fa8d9a99fb59e0fc8",
+    "auth/qualified-original-successor/final-r1/source/MobileQualifiedOriginal.hpp": "9ab26ffcd4e480efe34e8241f5d5152bf4bd509b973f98dde621c95ea4207918",
+    "auth/qualified-original-successor/final-r1/capture-cas/after/MobileRegisteredCapture.cpp": "27b3fb7a3cf43a1c7695684d1f6f7668192f2b09479ce903dc29e2b2866b1012",
+    "auth/qualified-original-successor/final-r1/source/MobileRegisteredOriginalLoanPrivate.h": "e147e71389642b47b650de6ed31d62d17e1f247f64954fe929e4048917b1198e",
+    "auth/qualified-original-successor/final-r1/inherited/MobileRegisteredSlot.cpp": "7cf52867a41f8e7e31d0ca4a9ee526a7d4811ae8ead53c86f356564614e89edb",
+    "auth/qualified-original-successor/final-r1/inherited/MobileRegisteredSlot.h": "d1313dbd0138d15eebe729cc9e843cd1cba0d52810a314aba0d37f4f348110ba",
+    "auth/qualified-original-successor/final-r1/source/MobileSelectedOriginalPrivate.h": "f3066002598f5f2ace4f32677fde07bff6aded1cabdf1800e506785e36ab3327",
+    "auth/qualified-original-successor/final-r1/source/MobileSourceMath.cpp": "7de0136a914d44628f00fa6acfd21dd435300629a64d0514410a20c89537ebef",
+    "auth/qualified-original-successor/final-r1/source/MobileSourceMath.hpp": "8a671c7e8485d541391e3d102bb5e7d0705fc7e81877aa6618c1344a24c97af9",
+    "auth/qualified-original-successor/final-r1/inherited/auth_source_statement_v2.h": "534e8a0cd2846de0565c2322d252da1a3f72ca8ce42373089c53258d430c7657",
+    "core/registered_n1_verify.h": "6b097bdfc31c2f7b38c77bee5ddf07bfe14d0f0a983f5dc0fe062a53e52fbcaa"
+  },
+  "module": {
+    "native/ProtectedMobilePQ.h": "9ca9b18e2069b17bdd984ea0ba2ae7d62dedf22b9cd1e55b66cc3cee5db6c1f6",
+    "native/MobileSecure43.h": "1a0dd79588a473f6cbed9beaad76afa24a7a0f29ab6c3bc4ea82357b4ad9ecd2",
+    "native/MobileSecure43.cpp": "352e4ecfc6382372919fbca2b81ee51c89085ce3373478b2191fdda323d6c100",
+    "native/OS43Private.h": "562cc4dcc7d0eca3b1f9d1d699bc2b99d106b87fe7d345567f237ae8c2a1f775",
+    "native/MobileSelectedOriginalPrivate.h": "f3066002598f5f2ace4f32677fde07bff6aded1cabdf1800e506785e36ab3327",
+    "native/CustodyABI.h": "6d5011d46eaee1e83d25a71a5e65ad605212e441ad28f5e647d930aff665fe63",
+    "android/src/main/cpp/auth-ordinary/NativePQCustody.h": "eba22148997ef01ecd867c22ee98f9e5ad80f1d6df95579081f1266463375fd9",
+    "android/src/main/cpp/auth-ordinary/tx_batch.h": "8c963d7fd62b6ed64b7e08d1bbf8ffb99b8b747cb95e868b192afbdfe9d66a62"
+  },
+  "patched": {
+    "MobileCapturePrivate.hpp": "d2fb82af195fbd90ed035f4c626cbee6094535506f737cbb0f280b031fa68924",
+    "MobileQualifiedOriginal.cpp": "63d54689e72c9e34848bd9cda57871fc1f34d8fd757e69273f256abb54a2f63c",
+    "MobileRegisteredCapture.cpp": "3b132e90299471c1dd4635bd4afc82f80c9f31c7bfc49143c59aabb45efb5539"
+  }
+}
