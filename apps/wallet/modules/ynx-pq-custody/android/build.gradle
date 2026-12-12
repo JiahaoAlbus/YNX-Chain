@@ -26,4 +26,4 @@ android {
     buildFeatures { prefab true }
     externalNativeBuild { cmake { path 'CMakeLists.txt' } }
 }
-dependencies { implementation 'com.facebook.react:react-android'; implementation 'com.facebook.fbjni:fbjni' }
+dependencies { implementation 'com.facebook.react:react-android'; implementation 'com.facebook.fbjni:fbjni'; implementation 'com.squareup.okhttp3:okhttp:4.9.2' }
