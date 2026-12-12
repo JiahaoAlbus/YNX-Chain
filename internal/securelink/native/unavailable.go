@@ -22,8 +22,12 @@ func (*Conn) ExportKeyingMaterial(string, []byte, int) ([]byte, error) { return 
 func (*Conn) Read([]byte) (int, error)                                 { return 0, ErrUnavailable }
 func (*Conn) Write([]byte) (int, error)                                { return 0, ErrUnavailable }
 func (*Conn) Close() error                                             { return nil }
-func (*Conn) LocalAddr() net.Addr                                      { return nil }
-func (*Conn) RemoteAddr() net.Addr                                     { return nil }
-func (*Conn) SetDeadline(time.Time) error                              { return ErrUnavailable }
-func (*Conn) SetReadDeadline(time.Time) error                          { return ErrUnavailable }
-func (*Conn) SetWriteDeadline(time.Time) error                         { return ErrUnavailable }
+func (*Conn) CloseStatus() ConnectionCloseStatus {
+	return ConnectionCloseStatus{Transport: TransportCloseStatus{FirstError: ErrUnavailable}}
+}
+func (*Conn) OriginalTransportCloseDone() <-chan struct{} { return nil }
+func (*Conn) LocalAddr() net.Addr                         { return nil }
+func (*Conn) RemoteAddr() net.Addr                        { return nil }
+func (*Conn) SetDeadline(time.Time) error                 { return ErrUnavailable }
+func (*Conn) SetReadDeadline(time.Time) error             { return ErrUnavailable }
+func (*Conn) SetWriteDeadline(time.Time) error            { return ErrUnavailable }

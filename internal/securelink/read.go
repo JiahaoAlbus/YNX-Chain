@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -133,12 +134,35 @@ func (g *Gate) IssueReadChallenge(ctx context.Context, conn *native.Conn, edge, 
 	}
 	binding := ReadBinding{Domain: "YNX-LINK-READ/v1", Identity: identity, Edge: edge, PeerSAN: peer.SubjectAltName, PeerFingerprint: peer.CertDigest, PolicyEpoch: fmt.Sprint(peer.Epoch), ChannelBinding: hex.EncodeToString(channel[:]), Nonce: id, Expires: expires}
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	r := g.read
+	if r == nil {
+		g.mu.Unlock()
+		return ReadChallenge{}, ErrUnavailable
+	}
+	retired := g.pruneReadLocked(now)
+	g.mu.Unlock()
+	if err := g.closeRetired(retired); err != nil {
+		return ReadChallenge{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ReadChallenge{}, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r = g.read
 	if r == nil {
 		return ReadChallenge{}, ErrUnavailable
 	}
-	r.pruneLocked(now)
+	if _, retired := g.retired[conn.ID()]; retired {
+		return ReadChallenge{}, ErrRevoked
+	}
+	if !time.Now().Before(binding.Expires) {
+		return ReadChallenge{}, ErrExpired
+	}
+	record, registered := g.connections[conn.ID()]
+	if !registered || record.conn.ID() != conn.ID() || record.peer.Edge != edge || record.peer.Epoch != peer.Epoch || record.peer.CertDigest != peer.CertDigest {
+		return ReadChallenge{}, ErrRevoked
+	}
 	if r.byConn[conn.ID()] != "" {
 		return ReadChallenge{}, ErrDenied
 	}
@@ -148,8 +172,12 @@ func (g *Gate) IssueReadChallenge(ctx context.Context, conn *native.Conn, edge, 
 	if len(r.pending)+len(r.verifying)+len(r.sessions) >= r.limit {
 		return ReadChallenge{}, ErrBounds
 	}
-	if _, err := g.authenticateLocked(conn.Snapshot(), edge, method, path, now); err != nil {
+	current, err := g.authenticateLocked(conn.Snapshot(), edge, method, path, time.Now())
+	if err != nil {
 		return ReadChallenge{}, err
+	}
+	if current.Epoch != peer.Epoch || current.CertDigest != peer.CertDigest || current.SubjectAltName != peer.SubjectAltName {
+		return ReadChallenge{}, ErrRevoked
 	}
 	route, _ := g.edges[edge].route(method, path)
 	if route.Risk != "read" {
@@ -270,7 +298,12 @@ func (g *Gate) CheckReadFastPath(ctx context.Context, conn *native.Conn, handle,
 		return Ref{}, err
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			g.mu.Unlock()
+		}
+	}()
 	r := g.read
 	if r == nil {
 		return Ref{}, ErrUnavailable
@@ -280,10 +313,10 @@ func (g *Gate) CheckReadFastPath(ctx context.Context, conn *native.Conn, handle,
 		return Ref{}, ErrDenied
 	}
 	if !time.Now().Before(s.binding.Expires) {
-		r.forgetLocked(conn)
-		_ = conn.Close()
-		delete(g.connections, conn.ID())
-		return Ref{}, ErrExpired
+		g.retireConnectionLocked(conn)
+		g.mu.Unlock()
+		locked = false
+		return Ref{}, errors.Join(ErrExpired, g.closeRetired([]*native.Conn{conn}))
 	}
 	tool, ok := r.tools[toolID]
 	if !ok || tool.Risk != "read" {
@@ -352,15 +385,13 @@ func (g *Gate) CloseRevokedSessions(principal Ref, newEpoch string) (int, error)
 			closing[p.conn.ID()] = p.conn
 		}
 	}
+	retired := make([]*native.Conn, 0, len(closing))
 	for _, c := range closing {
-		r.forgetLocked(c)
-		delete(g.connections, c.ID())
+		g.retireConnectionLocked(c)
+		retired = append(retired, c)
 	}
 	g.mu.Unlock()
-	for _, c := range closing {
-		_ = c.Close()
-	}
-	return len(closing), nil
+	return len(retired), g.closeRetired(retired)
 }
 func (r *readManager) isRevoked(b ReadBinding) bool {
 	epoch, err := canonicalU(b.Identity.AgentEpoch)
@@ -383,17 +414,19 @@ func (r *readManager) forgetLocked(c *native.Conn) {
 		}
 	}
 }
-func (r *readManager) pruneLocked(now time.Time) {
+func (g *Gate) pruneReadLocked(now time.Time) []*native.Conn {
+	r := g.read
+	var retired []*native.Conn
 	for id, p := range r.pending {
 		if !now.Before(p.binding.Expires) {
 			delete(r.pending, id)
 		}
 	}
-	for id, s := range r.sessions {
+	for _, s := range r.sessions {
 		if !now.Before(s.binding.Expires) {
-			delete(r.sessions, id)
-			delete(r.byConn, s.conn.ID())
-			_ = s.conn.Close()
+			g.retireConnectionLocked(s.conn)
+			retired = append(retired, s.conn)
 		}
 	}
+	return retired
 }

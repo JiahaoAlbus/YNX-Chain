@@ -608,6 +608,15 @@ jobs:
           sha256sum "$OPENSSL_PREFIX/lib/libssl.so.3" "$OPENSSL_PREFIX/lib/libcrypto.so.3" > "$RUNNER_TEMP/securelink-evidence/openssl-libraries.sha256"
           sha256sum "$OPENSSL_PREFIX/ssl/openssl.cnf" > "$RUNNER_TEMP/securelink-evidence/openssl-config.sha256"
           sh cmd/ynx-secure-link/check.sh native 2>&1 | tee "$RUNNER_TEMP/securelink-evidence/native-check.log"
+          for gate_test in LogicalFenceBeforeFirstClose ForgetRequiresOriginalPhysicalWitness ChallengeCannotPublishAfterForget ExpiredReadFastPath ExpiredSessionPrunedByChallenge; do
+            test "$(grep -c "^--- PASS: TestGateRetirement$gate_test " "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
+          done
+          for transport_test in AbnormalDialReservationFencesNextAcquire CapacityTransferredConnectionNotDoubleCounted CapacityTwoActualConcurrentRequests DiscardFirstErrorBeforeClose CloseGoexitRetainsCustody CloseWaitsForDeadlineOperation SecondActualRequestWhileFirstPutBlocked DuplicateDiscardObservesFirstClose CloseReportsInflightAcquire SingleSlotAndOversizeResponse ClosePreservesOriginalConnectionError CloseObservesOriginalInFlightClose; do
+            test "$(grep -c "^--- PASS: TestTransport$transport_test " "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
+          done
+          for authority_test in IngressRetirePreservesUnansweredOriginalPost IngressOriginalGateRevocationBeforeSelection IngressOriginalGateRevocationBeforeSCMAndPost; do
+            test "$(grep -c "^--- PASS: TestAuthority$authority_test " "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
+          done
           test "$(grep -c '^--- PASS: TestReadChallengeVerificationRetainsCapacityAndRevokesOriginalConnection ' "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
           for case in reservation capacity revocation cancellation forgotten reentrant-context verifier-panic; do
             test "$(grep -c "^    --- PASS: TestReadChallengeVerificationRetainsCapacityAndRevokesOriginalConnection/$case " "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
@@ -619,6 +628,16 @@ jobs:
             test "$(grep -c "^--- PASS: TestOriginalLocalCaller$owned_test " "$RUNNER_TEMP/securelink-evidence/native-check.log")" = 1
           done
           CGO_ENABLED=0 sh cmd/ynx-secure-link/check.sh stub 2>&1 | tee "$RUNNER_TEMP/securelink-evidence/unavailable-check.log"
+          for pair_test in CallerRetainsPartialDebt OwnedOriginalSocket OwnedPartialCleanup OwnedGoexitRetainsFirstObject OwnedGoexitDuringFailureCleanup OwnedBlockedCloseIsNotCompletion OwnedSetupFirstCauseBeforeLaterPanic OwnedFirstCloexecErrorBeforeGoexit OwnedFailedSetupBoundsForkLock OwnedForkQuarantine OwnedCloexecProofAllowsFork; do
+            for evidence_log in native-check.log unavailable-check.log; do
+              test "$(grep -c "^--- PASS: TestAuthorityControlPair$pair_test " "$RUNNER_TEMP/securelink-evidence/$evidence_log")" = 1
+            done
+          done
+          for caller in authority task social; do
+            for evidence_log in native-check.log unavailable-check.log; do
+              test "$(grep -c "^    --- PASS: TestAuthorityControlPairCallerRetainsPartialDebt/$caller " "$RUNNER_TEMP/securelink-evidence/$evidence_log")" = 1
+            done
+          done
           for v4_test in CarrierBounds RawHeaderReader ServerProfile OwnedWire OwnedPrewriteCurrent BorrowLifecycle Preflight IncomingRejection RequestSnapshot RawHeaderBudget PartialResponse; do
             for evidence_log in native-check.log unavailable-check.log; do
               test "$(grep -c "^--- PASS: TestOriginalLocalCallerShopProofV4$v4_test " "$RUNNER_TEMP/securelink-evidence/$evidence_log")" = 1

@@ -119,8 +119,8 @@ func testReadChallengeVerification(t *testing.T, mode string) {
 		cancel()
 	case "forgotten":
 		r.gate.ForgetConnection(conn)
-		if _, err := r.gate.AuthenticateServicePeer(context.Background(), conn, "pay-adapter", http.MethodGet, "/settlement"); err != nil {
-			t.Fatalf("could not reauthenticate the still-live original transport: %v", err)
+		if _, err := r.gate.AuthenticateServicePeer(context.Background(), conn, "pay-adapter", http.MethodGet, "/settlement"); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("forgotten original transport must not reauthenticate: %v", err)
 		}
 	}
 	close(authority.release)
@@ -135,7 +135,7 @@ func testReadChallengeVerification(t *testing.T, mode string) {
 		t.Fatal("revoked verification produced a session")
 	}
 	if mode == "forgotten" && err == nil {
-		t.Fatal("forgotten verification revived after transport reauthentication")
+		t.Fatal("forgotten verification revived after transport retirement")
 	}
 	if mode == "cancellation" && !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled verification produced a session: %v", err)

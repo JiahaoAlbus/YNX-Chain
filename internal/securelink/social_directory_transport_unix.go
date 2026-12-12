@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -72,14 +73,16 @@ type socialDirectoryCall struct {
 	binding                                        SocialDirectoryReadBinding
 	originals                                      SocialDirectoryOriginals
 	peer                                           *socialDirectoryPeerConnection
-	control                                        *net.UnixConn
+	control                                        *authorityTransferredControl
 	nodeFD                                         *socialDirectoryNodeFD
+	controlPair                                    *authorityControlPairOwner
 	controlDone, forwardDone, originalEnded        chan struct{}
 	first                                          error
 	unknown, retired, dispatch, complete           bool
 	wSelected, wWritten, ackReceived, remoteClosed bool
 	localClosing, localDone, bindingClosed         bool
 	localCloseUnknown                              bool
+	peerCloseSelected, controlCloseSelected        bool
 	rightsAttempted                                bool
 	bindingRetired, closeSelected, finishRunning   bool
 	response                                       SocialDirectoryResponseDATA
@@ -88,13 +91,6 @@ type socialDirectoryCall struct {
 	changed                                        chan struct{}
 }
 
-// A transferred control descriptor whose first physical Close is uncertain
-// remains strongly owned for the process lifetime. It is never closed again.
-var socialDirectoryFDCustody = struct {
-	sync.Mutex
-	live map[*socialDirectoryNodeFD]struct{}
-}{live: make(map[*socialDirectoryNodeFD]struct{})}
-
 // An uncertain remote transfer or local close keeps the original Source loan
 // and call reachable, even if the product drops its last reference.
 var socialDirectoryUnknownCustody = struct {
@@ -102,62 +98,21 @@ var socialDirectoryUnknownCustody = struct {
 	live map[*socialDirectoryCall]struct{}
 }{live: make(map[*socialDirectoryCall]struct{})}
 
-type socialDirectoryNodeFD struct {
-	mu       sync.Mutex
-	file     *os.File
-	closeFn  func(*os.File) error
-	selected bool
-	returned bool
-	err      error
-}
+type socialDirectoryNodeFD struct{ node *authorityTransferredNode }
 
 func (n *socialDirectoryNodeFD) closeOnce() error {
-	n.mu.Lock()
-	if n.selected {
-		if !n.returned {
-			n.mu.Unlock()
-			return ErrSocialDirectoryUnknown
-		}
-		err := n.err
-		n.mu.Unlock()
-		return err
+	if n == nil || n.node == nil {
+		return ErrSocialDirectoryUnknown
 	}
-	n.selected = true
-	socialDirectoryFDCustody.Lock()
-	socialDirectoryFDCustody.live[n] = struct{}{}
-	socialDirectoryFDCustody.Unlock()
-	n.mu.Unlock()
-	var err error
-	returned := false
-	func() {
-		defer func() {
-			if !returned {
-				_ = recover()
-				err = ErrSocialDirectoryUnknown
-			}
-		}()
-		if n.closeFn != nil {
-			err = n.closeFn(n.file)
-		} else {
-			err = n.file.Close()
-		}
-		returned = true
-	}()
-	n.mu.Lock()
-	n.returned, n.err = true, err
-	n.mu.Unlock()
-	if err == nil {
-		socialDirectoryFDCustody.Lock()
-		delete(socialDirectoryFDCustody.live, n)
-		socialDirectoryFDCustody.Unlock()
+	err := n.node.Close()
+	if errors.Is(err, errAuthorityTransferredClosePending) || errors.Is(err, errAuthorityControlPairUnknown) {
+		return errors.Join(ErrSocialDirectoryUnknown, err)
 	}
 	return err
 }
 
 func (n *socialDirectoryNodeFD) closed() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.selected && n.returned && n.err == nil
+	return n != nil && n.node != nil && n.node.owner.status().Confirmed
 }
 
 func NewSocialDirectoryForwarderForOriginalBootstrap(cfg SocialDirectoryForwarderConfig) (*SocialDirectoryForwarder, error) {
@@ -220,6 +175,54 @@ func (s *socialDirectoryCall) remember(e error, unknown bool) error {
 	s.notifyLocked()
 	s.mu.Unlock()
 	return first
+}
+
+func (s *socialDirectoryCall) settleControlPair(pair *authorityControlPairOwner) {
+	state := pair.status()
+	if state.Transferred {
+		// The pair and loan share exactly the published handles. If open was
+		// interrupted after transfer, recover those handles without replacing
+		// either owner or closing the control still needed by this loan.
+		control, node, ok := pair.transferredHandles()
+		if !ok || control == nil || node == nil {
+			s.mu.Lock()
+			s.localCloseUnknown = true
+			s.mu.Unlock()
+			s.remember(ErrSocialDirectoryUnknown, true)
+			return
+		}
+		s.mu.Lock()
+		if s.control == nil {
+			s.control = control
+		}
+		if s.nodeFD == nil {
+			s.nodeFD = &socialDirectoryNodeFD{node: node}
+		}
+		same := s.control == control && s.nodeFD.node == node
+		if !same || !state.Returned {
+			s.localCloseUnknown = true
+		}
+		s.mu.Unlock()
+		if !same || !state.Returned {
+			first := state.FirstError
+			if first == nil {
+				first = ErrSocialDirectoryUnknown
+			}
+			s.remember(first, true)
+		}
+		// Forward's return is not the end of the control loan. Finish must
+		// first settle both original owners and the control worker.
+		return
+	}
+	if done, first := releaseAuthorityControlPairCallerIfDone(s, pair); !done {
+		s.mu.Lock()
+		s.localCloseUnknown = true
+		s.mu.Unlock()
+		if first == nil {
+			first = ErrSocialDirectoryUnknown
+		}
+		s.remember(first, true)
+	}
 }
 func socialDirectoryBindingNil(b SocialDirectoryReadBinding) bool {
 	if b == nil {
@@ -523,11 +526,22 @@ func (f *SocialDirectoryForwarder) ForwardOriginal(ctx context.Context, r *http.
 	if e = s.peer.current(private); e != nil {
 		return loan, e
 	}
-	control, nodeFD, e := authorityControlPair()
+	pair := newAuthorityControlPairOwner()
+	pair.nodeClose = f.closeTransferredFD
+	s.mu.Lock()
+	s.controlPair = pair
+	s.mu.Unlock()
+	retainAuthorityControlPairCaller(s)
+	defer s.settleControlPair(pair)
+	control, nodeFD, e := pair.open()
 	if e != nil {
 		return loan, e
 	}
-	ownedNodeFD := &socialDirectoryNodeFD{file: nodeFD, closeFn: f.closeTransferredFD}
+	originalControl, originalNode, ok := pair.transferredHandles()
+	if !ok || control == nil || nodeFD == nil || control != originalControl || nodeFD != originalNode {
+		return loan, ErrSocialDirectoryUnknown
+	}
+	ownedNodeFD := &socialDirectoryNodeFD{node: nodeFD}
 	s.mu.Lock()
 	s.control, s.nodeFD = control, ownedNodeFD
 	s.mu.Unlock()
@@ -673,7 +687,78 @@ func (l *SocialDirectoryResponseLoan) FirstCause() error {
 // remote paired loan is UNKNOWN. That does not release the Main Source borrow
 // or turn EOF into a closed ACK. A failed actual Close is selected once only.
 // A later waiter may finish waiting for that same worker, never close again.
-func (s *socialDirectoryCall) finishLocal(ctx context.Context) (bool, error) {
+func (s *socialDirectoryCall) finishLocal(ctx context.Context) (done bool, err error) {
+	returned := false
+	defer func() {
+		if !returned {
+			value := recover()
+			cause := error(ErrSocialDirectoryUnknown)
+			if original, ok := value.(error); ok {
+				cause = errors.Join(cause, original)
+			}
+			s.retainLocalCloseFailure(cause)
+			done, err = false, s.firstLocalCause()
+		}
+	}()
+	done, err = s.finishLocalAttempt(ctx)
+	returned = true
+	return
+}
+
+func (s *socialDirectoryCall) firstLocalCause() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.first
+}
+
+func (s *socialDirectoryCall) retainLocalCloseFailure(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.localCloseUnknown = true
+	s.mu.Unlock()
+	s.remember(err, true)
+}
+
+// A concurrent selection is only pending, not a failed first close. Wait on
+// that exact owner's completion without selecting a second physical close.
+func socialDirectoryWaitTransferredClose(ctx context.Context, owner *authorityTransferredClose, closeErr error) (bool, error) {
+	if owner == nil {
+		return false, ErrSocialDirectoryUnknown
+	}
+	if errors.Is(closeErr, errAuthorityTransferredClosePending) {
+		done := owner.closeDone()
+		if done == nil {
+			return false, ErrSocialDirectoryUnknown
+		}
+		select {
+		case <-done:
+		default:
+			select {
+			case <-done:
+			case <-ctx.Done():
+				err := ctx.Err()
+				if err == nil {
+					err = context.Canceled
+				}
+				return false, err
+			}
+		}
+	} else if closeErr != nil {
+		return false, closeErr
+	}
+	status := owner.status()
+	if status.Confirmed {
+		return true, nil
+	}
+	if status.FirstError != nil {
+		return false, status.FirstError
+	}
+	return false, ErrSocialDirectoryUnknown
+}
+
+func (s *socialDirectoryCall) finishLocalAttempt(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	if s.localDone {
 		s.mu.Unlock()
@@ -682,44 +767,108 @@ func (s *socialDirectoryCall) finishLocal(ctx context.Context) (bool, error) {
 	selected := s.localClosing
 	s.localClosing = true
 	nodeFD := s.nodeFD
+	remoteUnresolved := s.rightsAttempted && !s.remoteClosed
 	s.mu.Unlock()
-	if nodeFD != nil && !nodeFD.closed() {
-		s.mu.Lock()
-		s.localCloseUnknown = true
-		s.mu.Unlock()
+	if remoteUnresolved {
+		// Local retirement ends this control channel. Without its original A,
+		// the transferred remote endpoint remains an independent Source debt.
 		s.remember(ErrSocialDirectoryUnknown, true)
+	}
+	var nodePending *authorityTransferredClose
+	if nodeFD != nil && !nodeFD.closed() {
+		// Forward normally closed this original after SCM transfer. If open
+		// unwound immediately after publishing, Finish selects that same node
+		// owner once; an earlier uncertain close is never repeated.
+		if e := nodeFD.closeOnce(); errors.Is(e, errAuthorityTransferredClosePending) {
+			nodePending = nodeFD.node.owner
+		} else if e != nil {
+			s.retainLocalCloseFailure(e)
+		}
 	}
 	if !selected {
 		s.cancel()
 		s.original.active.Store(false)
 		s.original.cancel(context.Canceled)
+	}
+	// Select each independent original just before calling it. If a callback
+	// exits the goroutine, a later Finish can still select the untouched peer;
+	// the interrupted original itself is never selected again.
+	s.mu.Lock()
+	peer, closePeer := s.peer, !s.peerCloseSelected
+	if closePeer {
+		s.peerCloseSelected = true
+	}
+	s.mu.Unlock()
+	if closePeer && peer != nil {
+		peer.mu.Lock()
+		peer.closed = true
+		data := peer.conn
+		peer.mu.Unlock()
+		if data != nil {
+			s.retainLocalCloseFailure(data.Close())
+		}
+	}
+	s.mu.Lock()
+	control, closeControl := s.control, !s.controlCloseSelected
+	if closeControl {
+		s.controlCloseSelected = true
+	}
+	s.mu.Unlock()
+	var controlPending *authorityTransferredClose
+	if control != nil {
 		var closeErr error
-		if s.peer != nil {
-			s.peer.mu.Lock()
-			s.peer.closed = true
-			data := s.peer.conn
-			s.peer.mu.Unlock()
-			if data != nil {
-				closeErr = data.Close()
+		if closeControl {
+			closeErr = control.Close()
+		} else {
+			status := control.owner.status()
+			if !status.Confirmed {
+				closeErr = status.FirstError
+				if closeErr == nil && status.Started && !status.Returned {
+					closeErr = errAuthorityTransferredClosePending
+				} else if closeErr == nil {
+					closeErr = ErrSocialDirectoryUnknown
+				}
 			}
 		}
-		if s.control != nil {
-			if e := s.control.Close(); e != nil && closeErr == nil {
-				closeErr = e
-			}
+		if errors.Is(closeErr, errAuthorityTransferredClosePending) {
+			controlPending = control.owner
+		} else if closeErr != nil {
+			s.retainLocalCloseFailure(closeErr)
 		}
-		if closeErr != nil {
-			s.mu.Lock()
-			s.localCloseUnknown = true
-			s.mu.Unlock()
-			s.remember(closeErr, true)
+	}
+	for _, pending := range []*authorityTransferredClose{nodePending, controlPending} {
+		if pending == nil {
+			continue
+		}
+		if _, e := socialDirectoryWaitTransferredClose(ctx, pending, errAuthorityTransferredClosePending); e != nil {
+			if ctx.Err() != nil && errors.Is(e, ctx.Err()) {
+				if first := s.firstLocalCause(); first != nil {
+					return false, first
+				}
+				return false, e
+			}
+			s.retainLocalCloseFailure(e)
 		}
 	}
 	if s.controlDone != nil {
 		select {
 		case <-s.controlDone:
 		case <-ctx.Done():
+			if first := s.firstLocalCause(); first != nil {
+				return false, first
+			}
 			return false, ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	unknown, pair := s.localCloseUnknown, s.controlPair
+	s.mu.Unlock()
+	if !unknown && pair != nil {
+		if released, first := releaseAuthorityControlPairCallerIfDone(s, pair); !released {
+			if first == nil {
+				first = ErrSocialDirectoryUnknown
+			}
+			s.retainLocalCloseFailure(first)
 		}
 	}
 	s.mu.Lock()
@@ -779,6 +928,9 @@ func (l *SocialDirectoryResponseLoan) Finish(ctx context.Context) (done bool, er
 	// Every selected cleanup, including malformed/half/lost A, returns the
 	// original owned local worker and fd facts. Remote UNKNOWN retains binding.
 	defer func() {
+		if err != nil {
+			s.remember(err, false)
+		}
 		local, localErr := s.finishLocal(ctx)
 		if !local {
 			done = false

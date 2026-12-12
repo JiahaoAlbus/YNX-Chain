@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var errPublicPairFixture = errors.New("PUBLIC injected control pair failure")
@@ -89,6 +91,7 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 			}
 			owner := newAuthorityControlPairOwner()
 			ops := originalAuthorityControlPairOps()
+			var duplicatePeer *os.File
 			var mu sync.Mutex
 			calls := make(map[io.Closer]int)
 			ops.close = func(c io.Closer) error {
@@ -159,6 +162,7 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 					// Keep the other real endpoint as a separately owned PUBLIC
 					// fixture peer. The pair recipient sees one original twice.
 					peer := os.NewFile(uintptr(pair.fds[1]), "PUBLIC duplicate-result peer")
+					duplicatePeer = peer
 					t.Cleanup(func() {
 						if err := peer.Close(); err != nil {
 							t.Errorf("PUBLIC fixture peer close: %v", err)
@@ -176,7 +180,7 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 			if status.Transferred || status.FirstError == nil {
 				t.Fatalf("lost original failure: %+v", status)
 			}
-			unknown := mode == "first-close-unknown" || mode == "first-close-panic" || mode == "fileconn-panic" || mode == "fileconn-panic-before-cleanup-error" || mode == "cloexec-panic-before-cleanup-error" || mode == "socketpair-unknown" || mode == "socketpair-invalid" || mode == "fileconn-typed-nil-error" || mode == "fileconn-typed-nil"
+			unknown := mode == "first-close-unknown" || mode == "first-close-panic" || mode == "fileconn-panic" || mode == "fileconn-panic-before-cleanup-error" || mode == "cloexec-panic-before-cleanup-error" || mode == "socketpair-unknown" || mode == "socketpair-invalid" || mode == "fileconn-typed-nil-error" || mode == "fileconn-typed-nil" || mode == "socketpair-duplicate"
 			if status.PhysicalComplete == unknown {
 				t.Fatalf("incorrect physical outcome: %+v", status)
 			}
@@ -185,6 +189,16 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 			}
 			if mode == "socketpair-duplicate" && (!errors.Is(err, ErrDenied) || !errors.Is(status.FirstError, ErrDenied)) {
 				t.Fatalf("duplicate original was not rejected before transfer: err=%v status=%+v", err, status)
+			}
+			if mode == "socketpair-duplicate" {
+				flags, err := unix.FcntlInt(duplicatePeer.Fd(), unix.F_GETFD, 0)
+				if err != nil || flags&unix.FD_CLOEXEC != 0 {
+					t.Fatalf("PUBLIC hidden original is not still open without CLOEXEC: flags=%d err=%v", flags, err)
+				}
+				if syscall.ForkLock.TryRLock() {
+					syscall.ForkLock.RUnlock()
+					t.Fatal("duplicate hid a non-CLOEXEC original but released ForkLock")
+				}
 			}
 			if mode != "fileconn-typed-nil" && mode != "socketpair-duplicate" && !errors.Is(status.FirstError, errPublicPairFixture) {
 				t.Fatalf("first cause changed: %+v", status)

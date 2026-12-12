@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/securelink/native"
 )
 
 type publicServerTLSBorrow struct {
@@ -92,6 +97,114 @@ func (c *publicFirstCloseConn) Close() error {
 	return net.ErrClosed
 }
 
+type publicInterruptedFirstCloseConn struct {
+	net.Conn
+	mode  string
+	first error
+	calls atomic.Int32
+}
+
+func (c *publicInterruptedFirstCloseConn) SyscallConn() (syscall.RawConn, error) {
+	return c.Conn.(syscall.Conn).SyscallConn()
+}
+
+func (c *publicInterruptedFirstCloseConn) Close() error {
+	c.calls.Add(1)
+	// Close the real loopback connection first; the returned fault is an
+	// injected observation and must not be treated as physical confirmation.
+	if err := c.Conn.Close(); err != nil {
+		return err
+	}
+	switch c.mode {
+	case "closed":
+		return net.ErrClosed
+	case "panic":
+		panic(c.first)
+	case "goexit":
+		runtime.Goexit()
+	}
+	return c.first
+}
+
+func TestOriginalServerTLSInterruptedFirstCloseRetainsOwner(t *testing.T) {
+	for _, mode := range []string{"error", "closed", "panic", "goexit"} {
+		for _, firstCaller := range []string{"connection", "raw"} {
+			t.Run(mode+"/"+firstCaller, func(t *testing.T) {
+				listener, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				client, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				accepted, err := listener.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				first := errors.New("PUBLIC injected first socket close")
+				raw := &publicInterruptedFirstCloseConn{Conn: accepted, mode: mode, first: first}
+				borrow := &publicServerTLSBorrow{}
+				ctx, cancel := context.WithCancelCause(context.Background())
+				defer cancel(nil)
+				s := &originalServerTLSState{ctx: ctx, cancel: cancel, changed: make(chan struct{}), lease: borrow, borrowed: true, retired: true, serveStarted: true, serveExited: true, connections: make(map[*originalServerTLSConn]struct{})}
+				originalServerTLSCustody.Lock()
+				originalServerTLSCustody.owners[s] = struct{}{}
+				originalServerTLSCustody.Unlock()
+				c := &originalServerTLSConn{state: s, httpExited: true}
+				c.raw = &originalServerTLSRawConn{Conn: raw, state: s}
+				s.connections[c] = struct{}{}
+				owner := &OriginalServerTLS{state: s}
+				result, done := make(chan error, 1), make(chan struct{})
+				go func() {
+					defer close(done)
+					if firstCaller == "raw" {
+						result <- c.raw.Close()
+					} else {
+						result <- c.Close()
+					}
+				}()
+				<-done
+				if mode != "goexit" {
+					observed := <-result
+					want := first
+					if mode == "closed" {
+						want = net.ErrClosed
+					}
+					if !errors.Is(observed, want) {
+						t.Fatalf("first close cause lost: %v", observed)
+					}
+				}
+				want := first
+				if mode == "closed" {
+					want = net.ErrClosed
+				} else if mode == "goexit" {
+					want = native.ErrTransportCloseUnknown
+				}
+				if !errors.Is(c.Close(), want) || !errors.Is(c.raw.Close(), want) || raw.calls.Load() != 1 {
+					t.Fatalf("original close retried or cause lost: calls=%d", raw.calls.Load())
+				}
+				if !errors.Is(owner.Join(context.Background()), want) || !errors.Is(owner.Close(), want) || !owner.Lifetime().CleanupUnknown || owner.Lifetime().PhysicalComplete || borrow.releases.Load() != 0 {
+					t.Fatalf("unknown first close released owner: %+v", owner.Lifetime())
+				}
+				cancelled, stop := context.WithCancel(context.Background())
+				stop()
+				if !errors.Is(owner.Join(cancelled), want) {
+					t.Fatal("cancelled join hid original first close failure")
+				}
+				originalServerTLSCustody.Lock()
+				_, retained := originalServerTLSCustody.owners[s]
+				originalServerTLSCustody.Unlock()
+				if !retained {
+					t.Fatal("unknown original owner lost custody")
+				}
+			})
+		}
+	}
+}
+
 type publicCloseBarrierConn struct {
 	net.Conn
 	entered, release chan struct{}
@@ -140,5 +253,105 @@ func TestOriginalServerTLSCloseMustFinishBeforeForget(t *testing.T) {
 	}
 	if e := o.Close(); e != nil || !o.Lifetime().PhysicalComplete || p.releases.Load() != 1 {
 		t.Fatalf("actual close did not release exactly once: %v", e)
+	}
+}
+
+// This is a state/Once barrier control, not a claim that the real native
+// callback was scheduled at this exact instruction boundary.
+func TestOriginalServerTLSCloseCallbackReturnBarrier(t *testing.T) {
+	for _, mode := range []string{"direct-completion", "observer-completion"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &originalServerTLSState{changed: make(chan struct{}), connections: make(map[*originalServerTLSConn]struct{})}
+			c := &originalServerTLSConn{state: s, httpExited: true}
+			s.connections[c] = struct{}{}
+			entered, release, callbackDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			go func() {
+				defer close(callbackDone)
+				c.closeOnce.Do(func() {
+					c.mu.Lock()
+					c.closed = true
+					if mode == "direct-completion" {
+						c.closeCompleted = true
+					}
+					c.mu.Unlock()
+					close(entered)
+					<-release
+				})
+			}()
+			<-entered
+			if mode == "observer-completion" {
+				c.mu.Lock()
+				c.closeCompleted = true
+				c.mu.Unlock()
+			}
+			c.forgetIfDone()
+			s.mu.Lock()
+			_, retained := s.connections[c]
+			s.mu.Unlock()
+			if !retained {
+				t.Fatal("connection forgotten before the selected close callback returned")
+			}
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- c.Close() }()
+			select {
+			case <-closeDone:
+				t.Fatal("Close passed an unfinished once callback")
+			case <-time.After(25 * time.Millisecond):
+			}
+			unblock()
+			<-callbackDone
+			if err := <-closeDone; err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			_, retained = s.connections[c]
+			s.mu.Unlock()
+			if retained {
+				t.Fatal("finished close callback did not permit removal")
+			}
+		})
+	}
+}
+
+// State-only control for the bounded observation wait. Actual native socket
+// completion and its first-close outcome are exercised by the OpenSSL test.
+func TestOriginalServerTLSClosePendingObservation(t *testing.T) {
+	for _, mode := range []string{"completed", "still-pending"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &originalServerTLSState{changed: make(chan struct{}), connections: make(map[*originalServerTLSConn]struct{})}
+			observed := make(chan struct{})
+			c := &originalServerTLSConn{state: s, closed: true, httpExited: true, closeErr: native.ErrTransportClosePending, closeObservationDone: observed}
+			s.connections[c] = struct{}{}
+			c.closeOnce.Do(func() {}) // The selected callback is modeled as returned.
+			done := make(chan error, 1)
+			go func() { done <- c.Close() }()
+			select {
+			case <-done:
+				t.Fatal("Close returned before the observation opportunity")
+			case <-time.After(25 * time.Millisecond):
+			}
+			if mode == "completed" {
+				c.mu.Lock()
+				c.closeErr = nil
+				c.closeCompleted = true
+				c.mu.Unlock()
+				close(observed)
+				if err := <-done; err != nil {
+					t.Fatalf("confirmed original close returned %v", err)
+				}
+			} else if err := <-done; !errors.Is(err, native.ErrTransportClosePending) {
+				t.Fatalf("unfinished original close returned %v", err)
+			} else {
+				s.mu.Lock()
+				_, retained := s.connections[c]
+				s.mu.Unlock()
+				if !retained {
+					t.Fatal("unfinished original close lost its connection")
+				}
+			}
+		})
 	}
 }

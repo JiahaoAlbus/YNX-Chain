@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -86,6 +88,190 @@ func originalServerTLSClient(t *testing.T, f tlsFixture, address string, hold ..
 	response, e := http.ReadResponse(bufio.NewReader(conn), nil)
 	return conn, response, e
 }
+
+type publicOriginalServerTLSInterruptedListener struct {
+	net.Listener
+	accepted chan *publicInterruptedFirstCloseConn
+}
+
+type publicOriginalServerTLSNativeCloseBarrier struct {
+	net.Conn
+	entered, release chan struct{}
+	first            error
+	calls            atomic.Int32
+}
+
+func (c *publicOriginalServerTLSNativeCloseBarrier) SyscallConn() (syscall.RawConn, error) {
+	return c.Conn.(syscall.Conn).SyscallConn()
+}
+
+func (c *publicOriginalServerTLSNativeCloseBarrier) Close() error {
+	c.calls.Add(1)
+	close(c.entered)
+	<-c.release
+	if err := c.Conn.Close(); err != nil {
+		return err
+	}
+	return c.first
+}
+
+func TestOriginalServerTLSPendingNativeCloseOriginalCompletion(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "confirmed"
+		if fail {
+			name = "unknown"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newTLSFixture(t)
+			server, err := native.NewContext(f.config(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			client, err := native.NewContext(f.config(false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			stateCtx, stateCancel := context.WithCancelCause(context.Background())
+			defer stateCancel(nil)
+			state := &originalServerTLSState{ctx: stateCtx, cancel: stateCancel, changed: make(chan struct{}), retired: true, connections: make(map[*originalServerTLSConn]struct{})}
+			first := errors.New("PUBLIC native close result")
+			type serverResult struct {
+				conn  *native.Conn
+				raw   *originalServerTLSRawConn
+				fault *publicOriginalServerTLSNativeCloseBarrier
+				err   error
+			}
+			accepted := make(chan serverResult, 1)
+			go func() {
+				raw, e := listener.Accept()
+				if e != nil {
+					accepted <- serverResult{err: e}
+					return
+				}
+				fault := &publicOriginalServerTLSNativeCloseBarrier{Conn: raw, entered: make(chan struct{}), release: make(chan struct{})}
+				if fail {
+					fault.first = first
+				}
+				original := &originalServerTLSRawConn{Conn: fault, state: state}
+				conn, e := server.Server(ctx, original)
+				accepted <- serverResult{conn: conn, raw: original, fault: fault, err: e}
+			}()
+			raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientConn, err := client.Client(ctx, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clientConn.Close()
+			s := <-accepted
+			if s.err != nil {
+				t.Fatal(s.err)
+			}
+			var release sync.Once
+			unblock := func() { release.Do(func() { close(s.fault.release) }) }
+			defer unblock()
+			originalDone := make(chan error, 1)
+			go func() { originalDone <- s.conn.Close() }()
+			<-s.fault.entered
+			c := &originalServerTLSConn{state: state, raw: s.raw, tls: s.conn, closed: true, closeCallbackReturned: true, httpExited: true, closeErr: native.ErrTransportClosePending}
+			state.mu.Lock()
+			state.connections[c] = struct{}{}
+			state.mu.Unlock()
+			observerDone := make(chan struct{})
+			go func() {
+				defer close(observerDone)
+				c.finishPendingNativeClose(s.conn, s.conn.OriginalTransportCloseDone())
+			}()
+			cancelled, stop := context.WithCancel(context.Background())
+			stop()
+			owner := &OriginalServerTLS{state: state}
+			if !errors.Is(owner.Join(cancelled), context.Canceled) || owner.Lifetime().Connections != 1 {
+				t.Fatal("pending original socket was treated as released")
+			}
+			unblock()
+			if e := <-originalDone; fail && !errors.Is(e, first) || !fail && e != nil {
+				t.Fatalf("original native close: %v", e)
+			}
+			select {
+			case <-observerDone:
+			case <-ctx.Done():
+				t.Fatal("original completion observer did not return")
+			}
+			if s.fault.calls.Load() != 1 {
+				t.Fatalf("original socket closed %d times", s.fault.calls.Load())
+			}
+			if fail {
+				if !errors.Is(owner.Join(ctx), first) || !owner.Lifetime().CleanupUnknown || owner.Lifetime().Connections != 1 {
+					t.Fatal("unknown original close lost its first cause or custody")
+				}
+			} else if e := owner.Join(ctx); e != nil || owner.Lifetime().Connections != 0 || !s.conn.CloseStatus().NativeReleased {
+				t.Fatalf("confirmed original close did not release native state: %v", e)
+			}
+		})
+	}
+}
+
+func (l *publicOriginalServerTLSInterruptedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	fault := &publicInterruptedFirstCloseConn{Conn: c, mode: "goexit"}
+	l.accepted <- fault
+	return fault, nil
+}
+
+func TestOriginalServerTLSActualPQCloseGoexitRetainsOwner(t *testing.T) {
+	f := newTLSFixture(t)
+	owner, borrow, _ := publicOriginalServerTLS(t, f)
+	listener := &publicOriginalServerTLSInterruptedListener{Listener: borrow.listener, accepted: make(chan *publicInterruptedFirstCloseConn, 1)}
+	owner.state.mu.Lock()
+	owner.state.listener = listener
+	owner.state.mu.Unlock()
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "PUBLIC")
+	})}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- owner.Serve(server) }()
+	conn, response, err := originalServerTLSClient(t, f, borrow.listener.Addr().String())
+	if err != nil {
+		t.Fatalf("actual PQ client: %v", err)
+	}
+	_, _ = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	_ = conn.Close()
+	fault := <-listener.accepted
+	deadline := time.Now().Add(5 * time.Second)
+	for !owner.Lifetime().CleanupUnknown {
+		if time.Now().After(deadline) {
+			t.Fatal("original first close interruption was not recorded")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	owner.Retire()
+	joinCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !errors.Is(owner.Join(joinCtx), native.ErrTransportCloseUnknown) || !errors.Is(owner.Close(), native.ErrTransportCloseUnknown) || owner.Lifetime().PhysicalComplete || borrow.releases.Load() != 0 || fault.calls.Load() != 1 {
+		t.Fatalf("actual PQ interrupted socket released its owner: lifetime=%+v calls=%d", owner.Lifetime(), fault.calls.Load())
+	}
+	select {
+	case <-serveDone:
+	case <-joinCtx.Done():
+		t.Fatal("listener serve did not exit")
+	}
+}
+
 func TestOriginalServerTLSActualContextRequestAndDrain(t *testing.T) {
 	f := newTLSFixture(t)
 	owner, borrow, _ := publicOriginalServerTLS(t, f)

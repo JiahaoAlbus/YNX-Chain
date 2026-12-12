@@ -47,7 +47,9 @@ type taskRuntimeRequest struct {
 	first                                  atomic.Pointer[taskRuntimeFailure]
 	cleanupFirst                           atomic.Pointer[taskRuntimeFailure]
 	mu                                     sync.Mutex
-	data, control                          *net.UnixConn
+	data                                   *net.UnixConn
+	control                                *authorityTransferredControl
+	controlPair                            *authorityControlPairOwner
 	session                                TaskRuntimeSession
 	retireOnce                             sync.Once
 	draining                               atomic.Bool
@@ -80,6 +82,42 @@ func (s *taskRuntimeRequest) remember(err error) error {
 	}
 	s.first.CompareAndSwap(nil, &taskRuntimeFailure{err: err})
 	return s.first.Load().err
+}
+
+func (s *taskRuntimeRequest) settleControlPair(pair *authorityControlPairOwner) {
+	state := pair.status()
+	if state.Started && !state.Returned {
+		first := state.FirstError
+		if first == nil {
+			first = errAuthorityControlPairUnknown
+		}
+		s.cleanupFirst.CompareAndSwap(nil, &taskRuntimeFailure{err: first})
+		s.remember(first)
+		s.parent.notify()
+	}
+	if state.Transferred {
+		if err := pair.retireAndJoinTransferred(); err != nil {
+			s.cleanupFirst.CompareAndSwap(nil, &taskRuntimeFailure{err: err})
+			s.remember(err)
+			s.parent.notify()
+		}
+	}
+	if done, first := releaseAuthorityControlPairCallerIfDone(s, pair); !done {
+		s.cleanupFirst.CompareAndSwap(nil, &taskRuntimeFailure{err: first})
+		s.remember(first)
+		s.parent.notify()
+	}
+}
+
+func (f *OriginalTaskRuntimeForwarder) knownCleanupError() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for s := range f.active {
+		if first := s.cleanupFirst.Load(); first != nil {
+			return first.err
+		}
+	}
+	return nil
 }
 func sameTaskRuntimeContext(a, b context.Context) bool {
 	if a == nil || b == nil {
@@ -256,6 +294,9 @@ func (f *OriginalTaskRuntimeForwarder) Join(ctx context.Context) error {
 	}
 	for {
 		if err := ctx.Err(); err != nil {
+			if first := f.knownCleanupError(); first != nil {
+				return first
+			}
 			return err
 		}
 		f.mu.Lock()
@@ -281,6 +322,9 @@ func (f *OriginalTaskRuntimeForwarder) Join(ctx context.Context) error {
 		select {
 		case <-f.changed:
 		case <-ctx.Done():
+			if first := f.knownCleanupError(); first != nil {
+				return first
+			}
 			return ctx.Err()
 		}
 	}
@@ -338,7 +382,7 @@ func (s *taskRuntimeRequest) command(ctx context.Context, op byte, body []byte) 
 		return TaskRuntimeReply{}, ErrDenied
 	}
 }
-func (s *taskRuntimeRequest) serveControl(control *net.UnixConn) {
+func (s *taskRuntimeRequest) serveControl(control *authorityTransferredControl) {
 	defer control.Close()
 	deny := func(err error) { s.remember(err); _, _ = control.Write([]byte{0, 0, 0, 0}); s.stop() }
 	for count := 0; ; count++ {
@@ -537,7 +581,18 @@ func (f *OriginalTaskRuntimeForwarder) Forward(ctx context.Context, r *http.Requ
 		_ = data.Close()
 		return reply, e
 	}
-	control, nodeFD, e := authorityControlPair()
+	pair := newAuthorityControlPairOwner()
+	s.mu.Lock()
+	s.controlPair = pair
+	s.mu.Unlock()
+	retainAuthorityControlPairCaller(s)
+	defer func() {
+		if err != nil {
+			s.remember(err)
+		}
+		s.settleControlPair(pair)
+	}()
+	control, nodeFD, e := pair.open()
 	if e != nil {
 		_ = data.Close()
 		return reply, e
@@ -577,7 +632,9 @@ func (f *OriginalTaskRuntimeForwarder) Forward(ctx context.Context, r *http.Requ
 		}
 		return reply, e
 	}
-	_ = nodeFD.Close()
+	if e = nodeFD.Close(); e != nil {
+		return reply, e
+	}
 	controlDone = make(chan struct{})
 	go func() { defer close(controlDone); s.serveControl(control) }()
 	req, e := http.NewRequestWithContext(s.ctx, http.MethodPost, "http://"+f.cfg.Service+path, bytes.NewReader(s.envelope))

@@ -32,7 +32,7 @@ func (c *Conn) PeerSPKIDER() ([]byte, error) {
 	out := make([]byte, maxPeerSPKIDER)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.ptr == nil || !c.state.Verified {
+	if c.closed || c.retired.Load() || c.closeOwner.closing() || c.ptr == nil || !c.state.Verified {
 		return nil, net.ErrClosed
 	}
 	var length C.size_t

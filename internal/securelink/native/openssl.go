@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -38,6 +39,7 @@ type Conn struct {
 type connection struct {
 	id              ConnectionID // assigned once; survives Close
 	transport       net.Conn
+	closeOwner      *OwnedTransport
 	raw             syscall.RawConn
 	mu              sync.Mutex // protects each nonblocking call into this SSL instance
 	readMu, writeMu sync.Mutex
@@ -46,7 +48,28 @@ type connection struct {
 	readStash       []byte
 	state           State
 	closed          bool
+	retired         atomic.Bool
+	writePin        *nativeWritePin
 }
+
+type nativeWritePin struct {
+	data []byte
+	pin  runtime.Pinner
+}
+
+// A close with an unknown socket outcome must retain the exact SSL state as
+// well as the original transport; the finalizer must not retry physical close.
+var nativeConnectionCloseCustody = struct {
+	sync.Mutex
+	live map[*connection]struct{}
+}{live: make(map[*connection]struct{})}
+
+// OpenSSL may retain a WANT_WRITE buffer after the original Write returns. A
+// failed or interrupted close keeps the original pinned input strongly owned.
+var nativeWriteCustody = struct {
+	sync.Mutex
+	live map[*connection]struct{}
+}{live: make(map[*connection]struct{})}
 
 func NewContext(cfg Config) (*Context, error) {
 	if cfg.CertFile == "" || cfg.KeyFile == "" || cfg.CAFile == "" || cfg.PeerSAN == "" ||
@@ -94,15 +117,35 @@ func (c *Context) Server(ctx context.Context, transport net.Conn) (*Conn, error)
 	return c.handshake(ctx, transport)
 }
 
-func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, error) {
+func (c *Context) handshake(ctx context.Context, transport net.Conn) (result *Conn, resultErr error) {
 	if transport == nil {
 		return nil, errors.New("securelink: missing socket")
 	}
-	socket, ok := transport.(syscall.Conn)
-	if !ok {
-		return nil, errors.New("securelink: native TLS requires a pollable OS socket")
+	owner, err := OwnTransport(transport)
+	var conn *Conn
+	var ptr *C.SSL
+	transferred := false
+	defer func() {
+		if transferred || owner == nil {
+			return
+		}
+		if conn == nil && ptr != nil {
+			C.SSL_free(ptr)
+		}
+		var closeErr error
+		if conn != nil {
+			closeErr = conn.Close()
+		} else {
+			closeErr = owner.Close()
+		}
+		if closeErr != nil {
+			resultErr = errors.Join(resultErr, closeErr)
+		}
+	}()
+	if err != nil {
+		return nil, err
 	}
-	raw, err := socket.SyscallConn()
+	raw, err := owner.SyscallConn()
 	if err != nil {
 		return nil, err
 	}
@@ -111,33 +154,32 @@ func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, err
 	}
 	peer := C.CString(c.cfg.PeerSAN)
 	defer C.free(unsafe.Pointer(peer))
-	c.mu.Lock()
-	if c.ptr == nil {
-		c.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	var ptr *C.SSL
 	server := C.int(0)
 	if c.cfg.Server {
 		server = 1
 	}
-	err = raw.Control(func(fd uintptr) { ptr = C.ynx_ssl_new(c.ptr, C.int(fd), server, peer) })
-	c.mu.Unlock()
+	err = func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.ptr == nil {
+			return net.ErrClosed
+		}
+		return raw.Control(func(fd uintptr) { ptr = C.ynx_ssl_new(c.ptr, C.int(fd), server, peer) })
+	}()
 	if err != nil {
 		return nil, err
 	}
 	if ptr == nil {
 		return nil, errors.New("securelink: native TLS socket unavailable")
 	}
+	conn = &Conn{connection: &connection{transport: transport, closeOwner: owner, raw: raw, ptr: ptr}}
 	id, err := newConnectionID()
 	if err != nil {
-		C.SSL_free(ptr)
 		return nil, err
 	}
-	conn := &Conn{connection: &connection{id: id, transport: transport, raw: raw, ptr: ptr}}
+	conn.id = id
 	conn.readBuffer = C.malloc(16 << 10)
 	if conn.readBuffer == nil {
-		_ = conn.Close()
 		return nil, errors.New("securelink: native read buffer unavailable")
 	}
 	runtime.SetFinalizer(conn.connection, func(state *connection) { _ = (&Conn{connection: state}).Close() })
@@ -146,7 +188,6 @@ func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, err
 		deadline = d
 	}
 	if err = transport.SetDeadline(deadline); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -160,7 +201,6 @@ func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, err
 		return int(status), 0, nil
 	})
 	if err != nil {
-		_ = conn.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -169,7 +209,7 @@ func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, err
 	conn.mu.Lock()
 	var snapshot C.ynx_tls_state
 	var message [256]C.char
-	valid := !conn.closed && C.ynx_snapshot(ptr, peer, server, &snapshot, &message[0], C.size_t(len(message))) == 1
+	valid := !conn.closed && !conn.retired.Load() && !conn.closeOwner.closing() && C.ynx_snapshot(ptr, peer, server, &snapshot, &message[0], C.size_t(len(message))) == 1
 	if valid {
 		peerEKU, localEKU := "serverAuth", "clientAuth"
 		if c.cfg.Server {
@@ -186,17 +226,15 @@ func (c *Context) handshake(ctx context.Context, transport net.Conn) (*Conn, err
 	}
 	conn.mu.Unlock()
 	if !valid {
-		_ = conn.Close()
 		return nil, fmt.Errorf("securelink: %s", C.GoString(&message[0]))
 	}
 	if !stop() && ctx.Err() != nil {
-		_ = conn.Close()
 		return nil, ctx.Err()
 	}
 	if err = transport.SetDeadline(time.Time{}); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
+	transferred = true
 	return conn, nil
 }
 
@@ -208,7 +246,7 @@ func (c *Conn) perform(direction int, step func() (status int, count int, err er
 	run := func(uintptr) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.closed {
+		if c.closed || c.retired.Load() || c.closeOwner.closing() {
 			status = -1
 			operationErr = net.ErrClosed
 			return
@@ -251,7 +289,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.retired.Load() || c.closeOwner.closing() {
 		c.mu.Unlock()
 		return 0, net.ErrClosed
 	}
@@ -283,7 +321,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || c.retired.Load() || c.closeOwner.closing() {
 		return 0, net.ErrClosed
 	}
 	data := C.GoBytes(c.readBuffer, C.int(count))
@@ -300,9 +338,34 @@ func (c *Conn) Write(p []byte) (int, error) {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	var pinned runtime.Pinner
-	pinned.Pin(&p[0])
-	defer pinned.Unpin()
+	// The pin and its exact Go bytes remain attached to this native connection
+	// if an incomplete SSL_write outlives an uncertain physical close.
+	c.mu.Lock()
+	if c.closed || c.retired.Load() || c.closeOwner.closing() || c.writePin != nil {
+		c.mu.Unlock()
+		return 0, net.ErrClosed
+	}
+	c.mu.Unlock()
+	held := &nativeWritePin{data: p}
+	held.pin.Pin(&held.data[0])
+	c.mu.Lock()
+	if c.closed || c.retired.Load() || c.closeOwner.closing() || c.writePin != nil {
+		c.mu.Unlock()
+		held.pin.Unpin()
+		return 0, net.ErrClosed
+	}
+	c.writePin = held
+	nativeWriteCustody.Lock()
+	nativeWriteCustody.live[c.connection] = struct{}{}
+	nativeWriteCustody.Unlock()
+	c.mu.Unlock()
+	returned := false
+	defer func() {
+		if !returned {
+			// A panic or Goexit can leave OpenSSL retaining the original buffer.
+			c.retired.Store(true)
+		}
+	}()
 	var count C.size_t
 	err := c.perform(3, func() (int, int, error) {
 		var message [256]C.char
@@ -317,19 +380,38 @@ func (c *Conn) Write(p []byte) (int, error) {
 	if err != nil {
 		_ = c.Close()
 	}
-	runtime.KeepAlive(p)
+	c.mu.Lock()
+	if c.writePin == held && (err == nil || c.closed) {
+		held.pin.Unpin()
+		c.writePin = nil
+		nativeWriteCustody.Lock()
+		delete(nativeWriteCustody.live, c.connection)
+		nativeWriteCustody.Unlock()
+	}
+	c.mu.Unlock()
+	runtime.KeepAlive(held.data)
+	returned = true
 	return int(count), err
 }
 func (c *Conn) Close() error {
 	if c == nil || c.connection == nil {
 		return nil
 	}
-	// Wake Go's fd poller before taking the SSL mutex. SSL calls are nonblocking;
-	// this mutex only excludes a call that is currently using the SSL object.
-	err := c.transport.Close()
+	// Keep the original native state and wake Go's fd poller without holding the
+	// SSL lock. A failed or still-running first socket close is never retried.
+	nativeConnectionCloseCustody.Lock()
+	nativeConnectionCloseCustody.live[c.connection] = struct{}{}
+	nativeConnectionCloseCustody.Unlock()
+	err := c.closeOwner.Close()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		nativeConnectionCloseCustody.Lock()
+		delete(nativeConnectionCloseCustody.live, c.connection)
+		nativeConnectionCloseCustody.Unlock()
 		return nil
 	}
 	c.closed = true
@@ -338,12 +420,42 @@ func (c *Conn) Close() error {
 		C.SSL_free(c.ptr)
 		c.ptr = nil
 	}
+	if c.writePin != nil {
+		c.writePin.pin.Unpin()
+		c.writePin = nil
+		nativeWriteCustody.Lock()
+		delete(nativeWriteCustody.live, c.connection)
+		nativeWriteCustody.Unlock()
+	}
 	if c.readBuffer != nil {
 		C.free(c.readBuffer)
 		c.readBuffer = nil
 	}
 	c.mu.Unlock()
-	return err
+	nativeConnectionCloseCustody.Lock()
+	delete(nativeConnectionCloseCustody.live, c.connection)
+	nativeConnectionCloseCustody.Unlock()
+	return nil
+}
+
+func (c *Conn) CloseStatus() ConnectionCloseStatus {
+	if c == nil || c.connection == nil {
+		return ConnectionCloseStatus{Transport: TransportCloseStatus{FirstError: ErrTransportCloseUnknown}}
+	}
+	status := c.closeOwner.CloseStatus()
+	c.mu.Lock()
+	statusReleased := c.closed && c.ptr == nil && c.readBuffer == nil && c.writePin == nil
+	c.mu.Unlock()
+	return ConnectionCloseStatus{Transport: status, NativeReleased: statusReleased}
+}
+
+// OriginalTransportCloseDone observes the original socket's selected close;
+// it does not imply that this connection's native state has been released.
+func (c *Conn) OriginalTransportCloseDone() <-chan struct{} {
+	if c == nil || c.connection == nil || c.closeOwner == nil {
+		return nil
+	}
+	return c.closeOwner.CloseDone()
 }
 func (c *Conn) LocalAddr() net.Addr                { return c.transport.LocalAddr() }
 func (c *Conn) RemoteAddr() net.Addr               { return c.transport.RemoteAddr() }
@@ -363,7 +475,7 @@ func (c *Conn) Snapshot() State {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || c.retired.Load() || c.closeOwner.closing() {
 		return State{}
 	}
 	return c.state
@@ -377,7 +489,7 @@ func (c *Conn) ExportKeyingMaterial(label string, context []byte, length int) ([
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || !c.state.Verified {
+	if c.closed || c.retired.Load() || c.closeOwner.closing() || !c.state.Verified {
 		return nil, net.ErrClosed
 	}
 	out := make([]byte, length)

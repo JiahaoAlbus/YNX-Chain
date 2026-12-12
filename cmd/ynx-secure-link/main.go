@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -80,7 +81,191 @@ func main() {
 	}
 }
 
-func run(cfg config) error {
+type closeContextTransport interface {
+	CloseContext(context.Context) error
+}
+
+func closeOriginalTransport(transport closeContextTransport, prior error) (result error) {
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	returned := false
+	defer func() {
+		if !returned {
+			result = errors.Join(prior, egressInterrupted(recover()))
+		}
+	}()
+	err := transport.CloseContext(closeCtx)
+	returned = true
+	return errors.Join(prior, err)
+}
+
+type egressPanic struct{ value any }
+
+func (*egressPanic) Error() string { return "secure link: original shutdown callback panicked" }
+
+func egressInterrupted(value any) error {
+	if cause, ok := value.(error); ok {
+		return errors.Join(cause, securelink.ErrUnavailable)
+	}
+	if value != nil {
+		return errors.Join(&egressPanic{value: value}, securelink.ErrUnavailable)
+	}
+	return securelink.ErrUnavailable
+}
+
+// An unresolved shutdown retains the original server, listener, and transport
+// for this process lifetime. A timeout is not a handler or socket close witness.
+type egressShutdownOwner struct {
+	mu                              sync.Mutex
+	server                          *http.Server
+	listener                        net.Listener
+	transport                       closeContextTransport
+	serveReturned, shutdownReturned bool
+	shutdownSelected                bool
+	serveErr, shutdownErr, first    error
+}
+
+// beginShutdown freezes any Serve result already observed before this owner's
+// shutdown selection, even if ctx.Done and the Serve channel are both ready.
+func (o *egressShutdownOwner) beginShutdown() (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.shutdownSelected {
+		return false, securelink.ErrUnavailable
+	}
+	o.shutdownSelected = true
+	if o.serveReturned {
+		return true, o.serveErr
+	}
+	return false, nil
+}
+
+func (o *egressShutdownOwner) observeServe(err error) {
+	o.mu.Lock()
+	o.serveReturned, o.serveErr = true, err
+	o.mu.Unlock()
+}
+
+var egressShutdownCustody = struct {
+	sync.Mutex
+	live map[*egressShutdownOwner]struct{}
+}{live: make(map[*egressShutdownOwner]struct{})}
+
+func retainEgressShutdown(owner *egressShutdownOwner) {
+	egressShutdownCustody.Lock()
+	egressShutdownCustody.live[owner] = struct{}{}
+	egressShutdownCustody.Unlock()
+}
+
+func egressAsyncResult(result chan<- error, fn func() error, record func(error)) {
+	returned := false
+	defer func() {
+		if !returned {
+			err := egressInterrupted(recover())
+			record(err)
+			result <- err
+		}
+	}()
+	err := fn()
+	returned = true
+	record(err)
+	result <- err
+}
+
+// serveEgress owns the same listener and proxy server through their actual
+// shutdown. serveListener may wrap originalListener, but never replace it.
+func serveEgress(ctx context.Context, server *http.Server, serveListener, originalListener net.Listener, transport closeContextTransport, timeout time.Duration) (result error) {
+	owner := &egressShutdownOwner{server: server, listener: originalListener, transport: transport}
+	retainEgressShutdown(owner)
+	returned := false
+	defer func() {
+		if !returned {
+			cause := egressInterrupted(recover())
+			owner.mu.Lock()
+			owner.first = errors.Join(owner.first, cause)
+			result = owner.first
+			owner.mu.Unlock()
+		}
+	}()
+	serveResult := make(chan error, 1)
+	go egressAsyncResult(serveResult, func() error { return server.Serve(serveListener) }, owner.observeServe)
+	var prior error
+	select {
+	case <-serveResult:
+	case <-ctx.Done():
+	}
+	// The same lock serializes Serve observation and our shutdown selection.
+	// A pre-selection ErrServerClosed is an error, not our shutdown witness.
+	serveReturned, prior := owner.beginShutdown()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	shutdownResult := make(chan error, 1)
+	go egressAsyncResult(shutdownResult, func() error { return server.Shutdown(shutdownCtx) }, func(err error) {
+		owner.mu.Lock()
+		owner.shutdownReturned, owner.shutdownErr = true, err
+		owner.mu.Unlock()
+	})
+	shutdownReturned := false
+	var shutdownErr error
+	select {
+	case shutdownErr = <-shutdownResult:
+		shutdownReturned = true
+	case <-shutdownCtx.Done():
+		// A result already observed at the boundary keeps its actual error.
+		select {
+		case shutdownErr = <-shutdownResult:
+			shutdownReturned = true
+		default:
+			shutdownErr = shutdownCtx.Err()
+		}
+	}
+	prior = errors.Join(prior, shutdownErr)
+	if !serveReturned {
+		select {
+		case err := <-serveResult:
+			serveReturned = true
+			if !errors.Is(err, http.ErrServerClosed) {
+				prior = errors.Join(prior, err)
+			}
+		default:
+			select {
+			case err := <-serveResult:
+				serveReturned = true
+				if !errors.Is(err, http.ErrServerClosed) {
+					prior = errors.Join(prior, err)
+				}
+			case <-shutdownCtx.Done():
+				prior = errors.Join(prior, shutdownCtx.Err())
+			}
+		}
+	}
+	listenerStatus, listenerErr := securelink.InspectOriginalPrivateListener(originalListener)
+	if listenerErr == nil && !listenerStatus.CloseConfirmed {
+		listenerErr = listenerStatus.FirstError
+		if listenerErr == nil {
+			listenerErr = securelink.ErrOriginalPrivateListenerCloseUnknown
+		}
+	}
+	prior = errors.Join(prior, listenerErr)
+	owner.mu.Lock()
+	owner.first = prior
+	owner.mu.Unlock()
+	transportErr := closeOriginalTransport(transport, nil)
+	result = errors.Join(prior, transportErr)
+	owner.mu.Lock()
+	owner.first = result
+	owner.mu.Unlock()
+	if serveReturned && shutdownReturned && shutdownErr == nil && listenerErr == nil && transportErr == nil {
+		egressShutdownCustody.Lock()
+		delete(egressShutdownCustody.live, owner)
+		egressShutdownCustody.Unlock()
+	}
+	returned = true
+	return result
+}
+
+func run(cfg config) (resultErr error) {
 	gate, err := securelink.NewGate(cfg.Policy)
 	if err != nil {
 		return err
@@ -96,29 +281,29 @@ func run(cfg config) error {
 		if err != nil {
 			return err
 		}
-		defer transport.Close()
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				resultErr = closeOriginalTransport(transport, resultErr)
+			}
+		}()
 		origin, err := url.Parse(cfg.Origin)
 		if err != nil {
 			return err
 		}
 		proxy := fixedProxy(origin, transport)
-		listener, err := securelink.ListenPrivate(cfg.ListenUnix, *cfg.PeerUID)
+		listener, err := securelink.ListenPrivateWithCloseWitness(cfg.ListenUnix, *cfg.PeerUID)
 		if err != nil {
+			if listener != nil {
+				// The constructor has already selected this original Close.
+				// Preserve its ambiguous partial instead of retrying it.
+				retainEgressShutdown(&egressShutdownOwner{listener: listener, transport: transport})
+			}
 			return err
 		}
-		defer listener.Close()
 		server := &http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10}
-		go func() {
-			<-ctx.Done()
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown)
-		}()
-		err = server.Serve(listener)
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+		handedOff = true
+		return serveEgress(ctx, server, listener, listener, transport, 5*time.Second)
 	case "ingress":
 		if cfg.BackendUID == nil || !cfg.TLS.Server || cfg.ListenTCP == "" || cfg.ListenUnix != "" || cfg.Origin != "" || cfg.Address != "" {
 			return securelink.ErrDenied

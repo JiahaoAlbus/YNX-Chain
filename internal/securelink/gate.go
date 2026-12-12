@@ -62,6 +62,7 @@ type Gate struct {
 	mu              sync.Mutex
 	edges           map[string]Edge
 	connections     map[native.ConnectionID]connectionRecord
+	retired         map[native.ConnectionID]*native.Conn
 	revokedCerts    map[string]bool
 	revokedServices map[string]uint64
 	read            *readManager
@@ -72,8 +73,20 @@ func NewGate(policy Policy) (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Gate{edges: edges, connections: make(map[native.ConnectionID]connectionRecord), revokedCerts: make(map[string]bool), revokedServices: make(map[string]uint64)}, nil
+	return &Gate{edges: edges, connections: make(map[native.ConnectionID]connectionRecord), retired: make(map[native.ConnectionID]*native.Conn), revokedCerts: make(map[string]bool), revokedServices: make(map[string]uint64)}, nil
 }
+
+// Retired originals remain strongly held if physical close or native release
+// cannot be confirmed, even if the product drops its Gate reference.
+type retiredGateConnection struct {
+	gate *Gate
+	id   native.ConnectionID
+}
+
+var retiredGateCustody = struct {
+	sync.Mutex
+	live map[retiredGateConnection]*native.Conn
+}{live: make(map[retiredGateConnection]*native.Conn)}
 
 func validatePolicy(p Policy) (map[string]Edge, error) {
 	if len(p.Edges) == 0 || len(p.Edges) > 256 {
@@ -167,6 +180,9 @@ func (g *Gate) AuthenticateServicePeer(ctx context.Context, conn *native.Conn, e
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if _, retired := g.retired[conn.ID()]; retired {
+		return Peer{}, ErrRevoked
+	}
 	s := conn.Snapshot()
 	p, err := g.authenticateLocked(s, edge, method, path, time.Now())
 	if err != nil {
@@ -175,7 +191,7 @@ func (g *Gate) AuthenticateServicePeer(ctx context.Context, conn *native.Conn, e
 	if prior, ok := g.connections[conn.ID()]; ok && prior.peer.Edge != edge {
 		return Peer{}, ErrDenied
 	}
-	if _, exists := g.connections[conn.ID()]; !exists && len(g.connections) >= 4096 {
+	if _, exists := g.connections[conn.ID()]; !exists && len(g.connections)+len(g.retired) >= 4096 {
 		return Peer{}, ErrBounds
 	}
 	g.connections[conn.ID()] = connectionRecord{peer: p, conn: conn}
@@ -217,12 +233,76 @@ func (g *Gate) authenticateLocked(s native.State, edge, method, path string, now
 // ForgetConnection is called by server/transport close hooks. Handles and
 // challenges belong to that exact connection and cannot outlive it.
 func (g *Gate) ForgetConnection(conn *native.Conn) {
+	if g == nil || conn == nil || conn.ID() == (native.ConnectionID{}) {
+		return
+	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.connections, conn.ID())
+	g.retireConnectionLocked(conn)
+	g.mu.Unlock()
+	g.observeRetired(conn)
+}
+
+// retireConnectionLocked is a logical fence, not a physical-close witness.
+// No native close or product callback runs under the Gate lock.
+func (g *Gate) retireConnectionLocked(conn *native.Conn) {
+	id := conn.ID()
+	if g.retired == nil {
+		g.retired = make(map[native.ConnectionID]*native.Conn)
+	}
+	if _, exists := g.retired[id]; !exists {
+		g.retired[id] = conn
+		retiredGateCustody.Lock()
+		retiredGateCustody.live[retiredGateConnection{gate: g, id: id}] = conn
+		retiredGateCustody.Unlock()
+	}
+	delete(g.connections, id)
 	if g.read != nil {
 		g.read.forgetLocked(conn)
 	}
+}
+
+// ObserveRetiredConnection reads only the exact retired connection's current
+// physical state. It never repeats Close, grants authority, or substitutes a
+// diagnostic receipt for a native close witness.
+func (g *Gate) ObserveRetiredConnection(conn *native.Conn) (native.ConnectionCloseStatus, error) {
+	if g == nil || conn == nil || conn.ID() == (native.ConnectionID{}) {
+		return native.ConnectionCloseStatus{}, ErrDenied
+	}
+	g.mu.Lock()
+	held, ok := g.retired[conn.ID()]
+	g.mu.Unlock()
+	if !ok || held.ID() != conn.ID() {
+		return native.ConnectionCloseStatus{}, ErrDenied
+	}
+	return g.observeRetired(held), nil
+}
+
+func (g *Gate) observeRetired(conn *native.Conn) native.ConnectionCloseStatus {
+	status := conn.CloseStatus()
+	if !status.Transport.Confirmed || !status.NativeReleased {
+		return status
+	}
+	id := conn.ID()
+	g.mu.Lock()
+	if held, ok := g.retired[id]; ok && held.ID() == id {
+		delete(g.retired, id)
+		retiredGateCustody.Lock()
+		delete(retiredGateCustody.live, retiredGateConnection{gate: g, id: id})
+		retiredGateCustody.Unlock()
+	}
+	g.mu.Unlock()
+	return status
+}
+
+func (g *Gate) closeRetired(conns []*native.Conn) error {
+	var first error
+	for _, conn := range conns {
+		if err := conn.Close(); err != nil {
+			first = errors.Join(first, err)
+		}
+		g.observeRetired(conn)
+	}
+	return first
 }
 
 // RevokeService is a trusted control-plane operation, never an HTTP handler.
@@ -238,20 +318,14 @@ func (g *Gate) RevokeService(san string, epoch uint64) (int, error) {
 	}
 	g.revokedServices[san] = epoch
 	var closing []*native.Conn
-	for c, r := range g.connections {
+	for _, r := range g.connections {
 		if r.peer.SubjectAltName == san && r.peer.Epoch <= epoch {
 			closing = append(closing, r.conn)
-			delete(g.connections, c)
-			if g.read != nil {
-				g.read.forgetLocked(r.conn)
-			}
+			g.retireConnectionLocked(r.conn)
 		}
 	}
 	g.mu.Unlock()
-	for _, c := range closing {
-		_ = c.Close()
-	}
-	return len(closing), nil
+	return len(closing), g.closeRetired(closing)
 }
 func (g *Gate) RevokeCertificate(fingerprint string) (int, error) {
 	if !digest(fingerprint, 64) {
@@ -260,20 +334,14 @@ func (g *Gate) RevokeCertificate(fingerprint string) (int, error) {
 	g.mu.Lock()
 	g.revokedCerts[fingerprint] = true
 	var closing []*native.Conn
-	for c, r := range g.connections {
+	for _, r := range g.connections {
 		if r.peer.CertDigest == fingerprint {
 			closing = append(closing, r.conn)
-			delete(g.connections, c)
-			if g.read != nil {
-				g.read.forgetLocked(r.conn)
-			}
+			g.retireConnectionLocked(r.conn)
 		}
 	}
 	g.mu.Unlock()
-	for _, c := range closing {
-		_ = c.Close()
-	}
-	return len(closing), nil
+	return len(closing), g.closeRetired(closing)
 }
 
 func (g *Gate) ReplacePolicy(policy Policy) error {
@@ -293,16 +361,10 @@ func (g *Gate) ReplacePolicy(policy Policy) error {
 	closing := make([]*native.Conn, 0, len(g.connections))
 	for _, record := range g.connections {
 		closing = append(closing, record.conn)
-		if g.read != nil {
-			g.read.forgetLocked(record.conn)
-		}
+		g.retireConnectionLocked(record.conn)
 	}
-	g.connections = make(map[native.ConnectionID]connectionRecord)
 	g.mu.Unlock()
-	for _, c := range closing {
-		_ = c.Close()
-	}
-	return nil
+	return g.closeRetired(closing)
 }
 
 func canonicalU(s string) (uint64, error) {

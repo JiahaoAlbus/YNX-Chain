@@ -439,6 +439,9 @@ func (o *authorityControlPairOwner) openWithOps(ops authorityControlPairOps) (co
 			// Adopt this original once, even for a malformed private result.
 			// A second os.File would become a second close owner for the same fd.
 			pair.visible[1] = false
+			// A malformed result cannot prove that another created descriptor
+			// was not hidden by the duplicate. Retain the original ForkLock.
+			pair.complete = false
 			duplicateErr := fmt.Errorf("%w: duplicate socketpair descriptor", ErrDenied)
 			o.remember(duplicateErr)
 			if createErr == nil {

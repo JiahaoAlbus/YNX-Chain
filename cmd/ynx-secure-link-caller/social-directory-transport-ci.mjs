@@ -19,6 +19,8 @@ const socialGo = (await readdir(goDirectory)).filter(name => /^social_directory_
 assert.ok(socialGo.some(name => name.endsWith('_test.go')), 'actual Social Go controls required');
 const inputs = [
   '.github/workflows/chain-core.yml', 'go.mod', 'go.sum',
+  ...['authority_control_pair_owned_unix.go', 'authority_control_pair_caller_unix.go',
+    'authority_ingress_unix.go'].map(name => 'internal/securelink/' + name),
   ...socialGo.map(name => 'internal/securelink/' + name),
   ...['build.mjs', 'native.c', 'inbound-caller.mjs', 'check.sh',
     'social-directory-transport.mjs', 'social-directory-transport-private.mjs',

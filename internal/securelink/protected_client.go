@@ -239,6 +239,15 @@ func (c *FixedPeerClient) Close() error {
 	}
 	return c.transport.Close()
 }
+
+// CloseContext waits for the same transport retirement selected by Close.
+// It does not witness completion of product callbacks or response bodies.
+func (c *FixedPeerClient) CloseContext(ctx context.Context) error {
+	if c == nil || c.transport == nil {
+		return nil
+	}
+	return c.transport.CloseContext(ctx)
+}
 func (c *FixedPeerClient) RevokeCertificate(fingerprint string) (int, error) {
 	if c == nil || c.transport == nil {
 		return 0, ErrUnavailable

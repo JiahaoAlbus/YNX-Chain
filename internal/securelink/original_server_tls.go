@@ -20,6 +20,39 @@ import (
 
 var errOriginalServerTLSPending = errors.New("secure link: original server TLS physical drain pending")
 
+// Only the observer's completion gets this bounded opportunity. This does
+// not impose a deadline on, or retry, the original socket's first Close.
+const originalServerTLSCloseObservationWait = 250 * time.Millisecond
+
+// Keep an interrupted callback's non-error panic value private while retaining
+// it with the original physical-close debt.
+type originalServerTLSClosePanic struct{ value any }
+
+func (*originalServerTLSClosePanic) Error() string {
+	return "secure link: original server TLS close callback panicked"
+}
+
+func originalServerTLSCloseInterrupted(value any) error {
+	if cause, ok := value.(error); ok {
+		return errors.Join(native.ErrTransportCloseUnknown, cause)
+	}
+	if value != nil {
+		return errors.Join(native.ErrTransportCloseUnknown, &originalServerTLSClosePanic{value: value})
+	}
+	return native.ErrTransportCloseUnknown
+}
+
+func (s *originalServerTLSState) retainCloseFailure(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cleanupUnknown = true
+	s.rememberLocked(err)
+	s.notifyLocked()
+	s.mu.Unlock()
+}
+
 // ServerTLSIdentity is owned public DATA read from the actual listener's held
 // OpenSSL context. Auth independently matches its reviewed receiver and Source.
 type ServerTLSIdentity struct {
@@ -429,7 +462,10 @@ func (o *OriginalServerTLS) OriginalRequestClosed(r *http.Request) (bool, error)
 	defer s.mu.Unlock()
 	b.conn.mu.Lock()
 	defer b.conn.mu.Unlock()
-	if b.active || !b.conn.closeCompleted || !b.conn.httpExited || b.conn.calls != 0 {
+	if b.conn.closeErr != nil && !errors.Is(b.conn.closeErr, native.ErrTransportClosePending) {
+		return false, b.conn.closeErr
+	}
+	if b.active || !b.conn.closeCompleted || !b.conn.closeCallbackReturned || !b.conn.httpExited || b.conn.calls != 0 {
 		return false, nil
 	}
 	return b.conn.closeErr == nil, b.conn.closeErr
@@ -554,6 +590,15 @@ func (o *OriginalServerTLS) currentOriginalRequest(b *originalServerTLSRequest) 
 	}
 	a := c.Snapshot()
 	if !a.Verified || !a.Mutual || a.Resumed || !a.AllChainMLDSA87 || a.Protocol != "TLSv1.3" || a.Group != Group || a.Cipher != Cipher || a.PeerSignature != "mldsa87" || a.LocalEKU != "serverAuth" || a.PeerEKU != "clientAuth" || a.LocalSAN != o.state.profile.serverName || a.PeerSAN != o.state.profile.peerSAN || !time.Now().Before(a.NotAfter) {
+		// Snapshot is deliberately empty once the original native socket has
+		// selected close. Preserve the original closed-connection result rather
+		// than misclassifying that empty snapshot as an untrusted identity.
+		b.conn.mu.Lock()
+		closed := b.conn.closeSelectedLocked()
+		b.conn.mu.Unlock()
+		if closed || c.CloseStatus().Transport.Started {
+			return nil, net.ErrClosed
+		}
 		return nil, ErrDenied
 	}
 	return c, b.ctx.Err()
@@ -727,15 +772,16 @@ func (c *originalServerTLSRawConn) Close() error {
 	c.once.Do(func() {
 		// Native TLS can close the actual socket before the HTTP wrapper does.
 		c.closing.Store(true)
+		returned := false
+		defer func() {
+			if !returned {
+				c.err = originalServerTLSCloseInterrupted(recover())
+			}
+			// A first ErrClosed is not evidence of a previous confirmed close.
+			c.state.retainCloseFailure(c.err)
+		}()
 		c.err = c.Conn.Close()
-		if c.err != nil && !errors.Is(c.err, net.ErrClosed) {
-			s := c.state
-			s.mu.Lock()
-			s.cleanupUnknown = true
-			s.rememberLocked(c.err)
-			s.notifyLocked()
-			s.mu.Unlock()
-		}
+		returned = true
 	})
 	return c.err
 }
@@ -748,17 +794,18 @@ func (c *originalServerTLSRawConn) SyscallConn() (syscall.RawConn, error) {
 }
 
 type originalServerTLSConn struct {
-	raw                                *originalServerTLSRawConn
-	state                              *originalServerTLSState
-	mu                                 sync.Mutex
-	secureOnce, closeOnce              sync.Once
-	tls                                *native.Conn
-	err, closeErr                      error
-	closed, closeCompleted, httpExited bool
-	calls                              int
-	readDeadline, writeDeadline        time.Time
-	cancel                             context.CancelCauseFunc
-	stop                               func() bool
+	raw                                                       *originalServerTLSRawConn
+	state                                                     *originalServerTLSState
+	mu                                                        sync.Mutex
+	secureOnce, closeOnce                                     sync.Once
+	tls                                                       *native.Conn
+	err, closeErr                                             error
+	closeObservationDone                                      <-chan struct{}
+	closed, closeCompleted, closeCallbackReturned, httpExited bool
+	calls                                                     int
+	readDeadline, writeDeadline                               time.Time
+	cancel                                                    context.CancelCauseFunc
+	stop                                                      func() bool
 }
 
 func (c *originalServerTLSConn) setCancel(cancel context.CancelCauseFunc, stop func() bool) {
@@ -826,7 +873,7 @@ func (c *originalServerTLSConn) httpDone() {
 }
 func (c *originalServerTLSConn) forgetIfDone() {
 	c.mu.Lock()
-	done := c.closed && c.closeCompleted && c.httpExited && c.calls == 0
+	done := c.closed && c.closeCompleted && c.closeCallbackReturned && c.httpExited && c.calls == 0
 	c.mu.Unlock()
 	if done {
 		s := c.state
@@ -860,6 +907,23 @@ func (c *originalServerTLSConn) Write(p []byte) (int, error) {
 }
 func (c *originalServerTLSConn) Close() error {
 	c.closeOnce.Do(func() {
+		returned := false
+		defer func() {
+			if !returned {
+				cause := originalServerTLSCloseInterrupted(recover())
+				// The raw once records its failure in the owner before unwinding.
+				c.state.mu.Lock()
+				first := c.state.first
+				c.state.mu.Unlock()
+				if first != nil {
+					cause = errors.Join(first, cause)
+				}
+				c.mu.Lock()
+				c.closeErr = cause
+				c.mu.Unlock()
+				c.state.retainCloseFailure(cause)
+			}
+		}()
 		c.mu.Lock()
 		c.closed = true
 		conn, cancel, stop := c.tls, c.cancel, c.stop
@@ -870,19 +934,114 @@ func (c *originalServerTLSConn) Close() error {
 		if cancel != nil {
 			cancel(net.ErrClosed)
 		}
-		c.closeErr = c.raw.Close()
+		closeErr := c.raw.Close()
 		if conn != nil {
 			e := conn.Close()
-			if c.closeErr == nil {
-				c.closeErr = e
+			if errors.Is(e, native.ErrTransportClosePending) && closeErr == nil {
+				done := conn.OriginalTransportCloseDone()
+				if done == nil {
+					closeErr = native.ErrTransportCloseUnknown
+				} else {
+					observed := make(chan struct{})
+					c.mu.Lock()
+					c.closeErr = e
+					c.closeObservationDone = observed
+					c.mu.Unlock()
+					// The one observer owns this exact connection until the
+					// selected raw close reports its immutable outcome.
+					go func() {
+						defer close(observed)
+						c.finishPendingNativeClose(conn, done)
+					}()
+					returned = true
+					return
+				}
+			} else if closeErr == nil {
+				closeErr = e
 			}
 		}
+		c.state.retainCloseFailure(closeErr)
+		closeCompleted := closeErr == nil
+		if conn != nil && !conn.CloseStatus().NativeReleased {
+			closeCompleted = false
+		}
 		c.mu.Lock()
-		c.closeCompleted = true
+		c.closeErr = closeErr
+		c.closeCompleted = closeCompleted
 		c.mu.Unlock()
+		returned = true
 	})
+	// Only a return from Do proves its selected callback has finished. An
+	// observer may complete the socket and native cleanup before that point.
+	c.mu.Lock()
+	c.closeCallbackReturned = true
+	observed := c.closeObservationDone
+	c.mu.Unlock()
+	if observed != nil {
+		timer := time.NewTimer(originalServerTLSCloseObservationWait)
+		select {
+		case <-observed:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 	c.forgetIfDone()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.closeErr
+}
+
+// Wait for the same owner's first physical close, never a replacement close.
+// If it never returns, this goroutine and the original state remain held; no
+// deadline or context cancellation turns that UNKNOWN into physical completion.
+func (c *originalServerTLSConn) finishPendingNativeClose(conn *native.Conn, done <-chan struct{}) {
+	completed := false
+	defer func() {
+		if !completed {
+			cause := originalServerTLSCloseInterrupted(recover())
+			c.mu.Lock()
+			c.closeErr = cause
+			c.mu.Unlock()
+			c.state.retainCloseFailure(cause)
+		}
+	}()
+	<-done
+	status := conn.CloseStatus()
+	if !status.Transport.Confirmed {
+		cause := status.Transport.FirstError
+		if cause == nil {
+			cause = native.ErrTransportCloseUnknown
+		}
+		c.mu.Lock()
+		c.closeErr = cause
+		c.mu.Unlock()
+		c.state.retainCloseFailure(cause)
+		completed = true
+		return
+	}
+	// The owner's selected socket close is already confirmed. This call can
+	// only release this original native SSL state, never close the socket again.
+	err := conn.Close()
+	if err == nil && !conn.CloseStatus().NativeReleased {
+		err = native.ErrTransportCloseUnknown
+	}
+	if err != nil {
+		c.mu.Lock()
+		c.closeErr = err
+		c.mu.Unlock()
+		c.state.retainCloseFailure(err)
+		completed = true
+		return
+	}
+	c.mu.Lock()
+	c.closeErr = nil
+	c.closeCompleted = true
+	c.mu.Unlock()
+	c.state.mu.Lock()
+	c.state.notifyLocked()
+	c.state.mu.Unlock()
+	c.forgetIfDone()
+	completed = true
 }
 func (c *originalServerTLSConn) LocalAddr() net.Addr  { return c.raw.LocalAddr() }
 func (c *originalServerTLSConn) RemoteAddr() net.Addr { return c.raw.RemoteAddr() }
