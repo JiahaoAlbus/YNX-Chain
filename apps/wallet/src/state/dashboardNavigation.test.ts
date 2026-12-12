@@ -15,12 +15,12 @@ const compiled=ts.transpileModule(dashboard+"\nreturn Dashboard;",{
 
 // Render the production JSX and exercise only tab/modal choices. No effects,
 // authorization, keys, storage, host, network or signing capabilities are supplied.
-function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false){
+function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false,custodyLab=false){
   const states:unknown[]=[],nodes:Array<{type:string;props:Record<string,any>}>=[];
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,custodyLab,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
     React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
     useState:(value:unknown)=>{
@@ -116,4 +116,12 @@ test('custody preview has a separate original picker in Records and no legacy pa
   assert.equal(page.has("OriginalLookup"),true);
   assert.equal(page.nodes.find(n=>n.type==="OriginalLookup")?.props.account,"local-public-account");
   for(const type of ["SendModal","WalletConnectButton","EvmCompatibilityModal","WalletCenter","WalletScanner"])assert.equal(page.has(type),false);
+});
+
+test("isolated custody lab mounts HTTPS observation and the original lookup without a legacy send route",()=>{
+  const page=renderDashboard(true,false,true,true);
+  assert.ok(page.has("LedgerObservation"));
+  assert.equal(page.has("SendModal"),false);
+  page.press("wallet-tab-records");
+  assert.ok(page.has("OriginalLookup"));
 });

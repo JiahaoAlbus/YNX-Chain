@@ -132,9 +132,10 @@ const accountSavedNotice=Symbol("account-saved");
 const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
 // Custody commissioning must never fall back to the legacy sending or
 // approval routes. The actual enrollment and local original picker stay live.
+const custodyLab=walletApplicationId==="com.ynxweb4.wallet"&&nativeApplicationVersion==="1.0.37-testnet-preview-custody-lab";
 const custodyPreview=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
-  (nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
-const registeredNetwork=()=>custodyPreview?selectedTransferNetwork():null;
+  (custodyLab||nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
+const registeredNetwork=()=>custodyPreview&&!custodyLab?selectedTransferNetwork():null;
 const offlineQA=observerQA||custodyPreview||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
@@ -365,7 +366,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
-    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
+    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyLab?(locale.startsWith("zh")?"隔离测试链 · 余额与原交易查询，不发送资金":"Isolated ledger · Balance and original lookup only"):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -450,7 +451,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       <Pressable accessibilityRole="button" accessibilityLabel={walletCopy(locale,"Switch Wallet account")} accessibilityState={{expanded:accountsOpen}} onPress={()=>setAccountsOpen(!accountsOpen)} style={styles.accountPicker} accessibilityValue={{text:selected.label+" · "+short(selected.account)}}><View style={styles.accountName}><Text style={styles.accountLabel}>{selected.label}</Text><Text style={styles.address}>{short(selected.account)}</Text></View><ChevronDown color={ACTIVE_COLORS.ink}/></Pressable>
       {accountsOpen?<View style={styles.accountMenu}>{manifest.accounts.map((item)=><Pressable accessibilityRole="radio" accessibilityState={{checked:item.account===selected.account}} accessibilityLabel={`${translate(locale,"account")} ${item.label}`} key={item.account} onPress={()=>{select(item.account);setAccountsOpen(false)}} style={styles.accountRow}><View style={styles.accountName}><Text style={styles.accountLabel}>{item.label}</Text><Text style={styles.smallAddress}>{short(item.account)}</Text></View>{item.account===selected.account?<Check color={ACTIVE_COLORS.blue}/>:null}</Pressable>)}<Pressable accessibilityLabel={translate(locale,"createAnother")} onPress={create} style={styles.accountRow}><Plus color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"createAnother")}</Text></Pressable><Pressable accessibilityLabel={translate(locale,"importAnother")} onPress={add} style={styles.accountRow}><KeyRound color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"importAnother")}</Text></Pressable></View>:null}
       {section==="assets"?<>
-        {observerQA?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View style={styles.balanceCard}>
+        {observerQA||custodyLab?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>YNX Testnet · ynx_6423-1</Text>
           <Text style={styles.balance}>YNXT</Text>
           <Text style={styles.balanceMeta}>{walletDashboardCopy(locale,"offlineBalance")}</Text>
@@ -705,7 +706,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   const busy=useRef(false);
   useEffect(()=>operations.subscribe(()=>{busy.current=false;setState("idle")}),[operations]);
   const refresh=async()=>{
-    if(!observerQA||!admitted||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
+    if(!(observerQA||(custodyLab&&transport==="tlsLab"))||!admitted||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
     busy.current=true;setState("loading");

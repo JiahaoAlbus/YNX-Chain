@@ -131,6 +131,14 @@ android {
     // Device-only QA of account creation and receive. The normal debug
     // and release variants always require the full strong-linked PQ archive.
     sourceSets {
+        // Internal, unsigned. Reuse one Core and the read-only HTTPS reader,
+        // never include its asset directory or JNI loader in release/debug.
+        custodyLab.java.srcDir 'src/secure/java'
+        custodyLab.java.srcDir 'src/verifiedRuntime/java'
+        custodyLab.java.srcDir layout.buildDirectory.dir('generated/custodyLabReader')
+        custodyLab.res.srcDir 'src/secure/res'
+        custodyLab.jniLibs.srcDir layout.buildDirectory.dir('generated/custodyLabLedger/libs')
+        custodyLab.assets.srcDir layout.buildDirectory.dir('generated/custodyLabLedger/assets')
         debug.java.srcDir 'src/withCustody/java'
         release.java.srcDir 'src/withCustody/java'
         observer.java.srcDir 'src/observerCommon/java'
@@ -146,6 +154,10 @@ android {
         direct.assets.srcDir layout.buildDirectory.dir('generated/directLedger/assets')
     }
     buildTypes {
+        custodyLab {
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
         // Local four-validator account observations only. Keep the existing
         // offline application ID, version, manifest and classpath untouched.
         observer {
@@ -197,6 +209,12 @@ android {
             variant.outputs.each { output ->
                 output.versionCodeOverride = 42
                 output.versionNameOverride = "1.0.36-testnet-preview-custody"
+            }
+        }
+        if (variant.buildType.name == "custodyLab") {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 43
+                output.versionNameOverride = "1.0.37-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {
@@ -265,7 +283,8 @@ if (splitCore) {
 // Never strip or substitute the pinned arm64 c-shared Core. Keep the
 // qualified combined archive path independent of the split runtime check.
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    if (!(variant.buildType in ["debug", "release"])) return
+    if (!(variant.buildType in ["debug", "release", "custodyLab"])) return
+    if (variant.buildType == "custodyLab") variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_lab_runtime.so")
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
     def runtime = project.findProperty("ynxAuthMobileCoreRuntime")
     if (!runtime) return
@@ -284,6 +303,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         doFirst {
             commandLine "node", "scripts/check-custody-runtime-apk.mjs",
                 apkDir.get().asFile.absolutePath, runtime, ndk, tools, kind
+            if (kind == "custodyLab") args layout.buildDirectory.dir("generated/custodyLabLedger").get().asFile.absolutePath
         }
     }
     tasks.matching { it.name == "package${suffix}" }.configureEach { finalizedBy checkRuntime }
@@ -302,6 +322,27 @@ def prepareDirectLedger = tasks.register("prepareDirectLedger", Exec) {
         findProperty("reactNativeArchitectures") ?: ""
 }
 tasks.matching { it.name == "preDirectBuild" }.configureEach { dependsOn prepareDirectLedger }
+
+def stageCustodyLabReader = tasks.register("stageCustodyLabReader", Sync) {
+    from("src/observerCommon/java") { include "**/LedgerObserver.kt" }
+    into layout.buildDirectory.dir("generated/custodyLabReader")
+}
+def prepareCustodyLab = tasks.register("prepareCustodyLab", Exec) {
+    workingDir projectRoot
+    def runtime = findProperty("ynxAuthMobileCoreRuntime")
+    def ledger = findProperty("ynxLabRuntime")
+    doFirst {
+        if (!ledger || !runtime || file(runtime).canonicalFile != new File(ledger, "libynx_artifact_release.so").canonicalFile)
+            throw new GradleException("The isolated ledger and custody must share the same original Core")
+    }
+    commandLine "node", "scripts/prepare-direct-ledger.mjs",
+        findProperty("ynxLabConfig") ?: "", findProperty("ynxLabConfigSha256") ?: "",
+        ledger ?: "", android.ndkDirectory.absolutePath,
+        layout.buildDirectory.dir("generated/custodyLabLedger").get().asFile.absolutePath,
+        findProperty("reactNativeArchitectures") ?: "",
+        findProperty("ynxEmulatorLeaf") ?: "", findProperty("ynxEmulatorLeafSha256") ?: ""
+}
+tasks.matching { it.name == "preCustodyLabBuild" }.configureEach { dependsOn prepareCustodyLab, stageCustodyLabReader }
 
 def prepareSecureLedger = tasks.register("prepareSecureLedger", Exec) {
     workingDir projectRoot
@@ -369,5 +410,6 @@ dependencies {
 dependencies {
     debugImplementation project(':ynx-pq-custody')
     releaseImplementation project(':ynx-pq-custody')
+    custodyLabImplementation project(':ynx-pq-custody')
 }
 // YNX_PQ_NATIVE_DEPENDENCY_END

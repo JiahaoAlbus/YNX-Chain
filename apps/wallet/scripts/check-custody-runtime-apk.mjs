@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {createReadStream, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync} from "node:fs";
+import {readFileSync, createReadStream, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -56,7 +56,7 @@ function packages(path) {
   return found.map(name=>join(path,name));
 }
 
-async function check(apk,readelf,aapt,variant,work) {
+async function check(apk,readelf,aapt,variant,work,lab) {
   assert(lstatSync(apk).isFile());
   const apkSha256 = await sha(apk);
   const entries = text("unzip","-Z","-1",apk).trimEnd().split("\n");
@@ -81,8 +81,21 @@ async function check(apk,readelf,aapt,variant,work) {
   assert.equal(pkg[1],"com.ynxweb4.wallet","Only Wallet debug/release may use custody. Observer and offline APKs cannot transact");
   assert.equal(/^application-debuggable$/m.test(info),variant==="debug","Build type mismatch");
   assert.match(info,/^native-code: 'arm64-v8a'$/m);
-  assert(!entries.some(name=>name.startsWith("assets/isolated-")),"Observer assets");
-  assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,custody]);
+  if(variant==="custodyLab"){
+    assert.equal(pkg[2],"43");
+    assert.equal(pkg[3],"1.0.37-testnet-preview-custody-lab");
+    const expected=["assets/isolated-leaf.der","assets/isolated-leaf.sha256","assets/isolated-ledger.txt"];
+    assert.deepEqual(entries.filter(name=>name.startsWith("assets/isolated-")).sort(),expected);
+    for(const path of [...expected,"lib/arm64-v8a/libynx_lab_runtime.so"]){
+      const bytes=execFileSync("unzip",["-p",apk,path],{maxBuffer:262144});
+      assert(bytes.equals(readFileSync(join(lab,path.replace(/^lib\//,"libs/")))),"Original HTTPS input mismatch: "+path);
+    }
+    assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,"libynx_lab_runtime.so",custody]);
+  }else{
+    assert(!pkg[3].endsWith("-custody-lab"));
+    assert(!entries.some(name=>name.startsWith("assets/isolated-")),"Observer assets");
+    assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,custody]);
+  }
   const consumer = extract(custody);
   const needed = verifyImports(readelf,consumer);
   assert.deepEqual(elf(readelf,consumer).soname,[custody]);
@@ -104,7 +117,7 @@ async function check(apk,readelf,aapt,variant,work) {
 }
 
 async function main([input,original,ndk,tools,variant,...rest]) {
-  assert(input && original && ndk && tools && ["debug","release"].includes(variant) && !rest.length,
+  assert(input && original && ndk && tools && (["debug","release"].includes(variant) && !rest.length || variant==="custodyLab" && rest.length===1 && rest[0]),
     "Expected APK or output directory, Core shared library, NDK, build-tools, debug|release");
   assert(lstatSync(original).isFile()&&basename(original)===runtime);
   assert.equal(await sha(original),digest,"Core input does not match the pinned Android runtime");
@@ -113,7 +126,7 @@ async function main([input,original,ndk,tools,variant,...rest]) {
   const snapshots = [];
   for(const apk of packages(resolve(input))){
     const work = mkdtempSync(join(tmpdir(),"ynx-apk-runtime-"));
-    try { snapshots.push(await check(apk,readelf,join(tools,"aapt"),variant,work)); }
+    try { snapshots.push(await check(apk,readelf,join(tools,"aapt"),variant,work,rest[0])); }
     finally { rmSync(work,{recursive:true,force:true}); }
   }
   assert.equal(await sha(original),digest,"Core input changed during verification");
