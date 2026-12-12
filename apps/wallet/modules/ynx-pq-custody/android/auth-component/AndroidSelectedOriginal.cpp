@@ -167,7 +167,9 @@ struct Owner {
   retired.store(true);
   if(closed)return first;
   if(ticket){
-   auto rc=picker::close(ticket);if(rc&&rc!=picker::pending)return rc;
+   // Auth selects close once. A negative-button or background callback
+   // may return before the Activity actually dismisses its UI.
+   auto rc=picker::closeAwaitDismissal(ticket,5000);if(rc)return rc;
    if((rc=picker::releaseClosed(ticket)))return rc;
    ticket=0;
   }

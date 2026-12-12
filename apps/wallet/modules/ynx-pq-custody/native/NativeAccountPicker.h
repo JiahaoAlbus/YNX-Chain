@@ -23,6 +23,9 @@ bool current(SelectionEpoch)noexcept;
 int32_t takeDismissed(uint64_t,SelectionEpoch&,uint32_t*)noexcept;
 void invalidateSelections()noexcept;
 int32_t close(uint64_t)noexcept;
+// Dedicated worker only. A cancellation callback can precede actual
+// dismissal. A deadline returns pending, never a synthetic closed ACK.
+int32_t closeAwaitDismissal(uint64_t,uint32_t waitMS)noexcept;
 int32_t releaseClosed(uint64_t)noexcept;
 /* Platform main-thread callbacks; late/foreign/stale tokens are rejected. */
 bool presentationCurrent(uint64_t)noexcept;

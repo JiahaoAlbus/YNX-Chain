@@ -63,5 +63,18 @@ int main(){
   std::thread other([&]{assert(takeDismissed(id,now,&row)==wrongThread);});other.join();
   assert(takeDismissed(id,now,&row)==0&&row==0);assert(!close(id)&&!releaseClosed(id));
  });
- std::cout<<"19 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
+ control("cancel and subsequent physical UI closure can drain in one worker close",[]{
+  Fixture f;auto epoch=snapshot();const auto id=f.openOne();uint32_t row=51;
+  assert(selected(id,0,cancelled)&&takeDismissed(id,epoch,&row)==cancelled&&row==51);
+  std::thread ui([id]{while(!dismisses.load())std::this_thread::yield();presentationClosed(id);});
+  const auto rc=closeAwaitDismissal(id,2000);ui.join();
+  assert(rc==ok&&dismisses==1&&releaseClosed(id)==ok);
+ });
+ control("missing dismissal never fabricates release or a second selection",[]{
+  Fixture f;auto id=f.openOne();assert(closeAwaitDismissal(id,0)==invalid);
+  std::thread foreign([id]{assert(closeAwaitDismissal(id,1)==wrongThread);});foreign.join();
+  assert(closeAwaitDismissal(id,5)==pending&&releaseClosed(id)==pending);
+  assert(!selected(id,0,0));presentationClosed(id);assert(!releaseClosed(id));
+ });
+ std::cout<<"21 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
 }

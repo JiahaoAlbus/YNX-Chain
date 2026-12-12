@@ -93,8 +93,19 @@ int32_t takeDismissed(uint64_t id,SelectionEpoch& epoch,uint32_t*out)noexcept{
 int32_t close(uint64_t id)noexcept{
  try{bool done=false;{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return invalid;if(t->actor!=std::this_thread::get_id())return wrongThread;cancel(*t,cancelled);done=t->uiClosed;}if(!done)platformDismiss(id);return done?0:pending;}catch(...){return unavailable;}
 }
+int32_t closeAwaitDismissal(uint64_t id,uint32_t waitMS)noexcept{
+ if(!waitMS||waitMS>5000)return invalid;
+ try{
+  const auto deadline=Clock::now()+std::chrono::milliseconds(waitMS);
+  const auto rc=close(id);if(rc!=pending)return rc;
+  std::unique_lock<std::mutex>guard(mutex);
+  auto ticket=get(id);if(!ticket||!ticket->retired)return invalid;
+  if(ticket->actor!=std::this_thread::get_id())return wrongThread;
+  return ticket->changed.wait_until(guard,deadline,[&]{return ticket->uiClosed;})?ok:pending;
+ }catch(...){return unavailable;}
+}
 int32_t releaseClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return invalid;if(t->actor!=std::this_thread::get_id())return wrongThread;if(!t->retired||!t->uiClosed)return pending;tickets.erase(id);return 0;}catch(...){return unavailable;}}
 bool presentationCurrent(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);return t&&active(*t)&&!t->uiClosed&&!t->responded;}catch(...){return false;}}
 bool selected(uint64_t id,uint32_t index,int32_t result)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t||!active(*t)||t->responded||t->uiClosed||(!result&&index>=t->count))return false;t->responded=true;t->index=index;t->result=result;t->changed.notify_all();return true;}catch(...){return false;}}
-void presentationClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return;t->uiClosed=true;t->changed.notify_all();if(!t->responded){t->responded=true;t->result=cancelled;}t->changed.notify_all();}catch(...){}}
+void presentationClosed(uint64_t id)noexcept{try{std::lock_guard<std::mutex>lock(mutex);auto t=get(id);if(!t)return;t->uiClosed=true;if(!t->responded){t->responded=true;t->result=cancelled;}t->changed.notify_all();}catch(...){}}
 }
