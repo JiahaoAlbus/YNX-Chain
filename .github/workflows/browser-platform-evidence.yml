@@ -194,6 +194,8 @@ jobs:
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_nym_status_continuity.py
           /usr/bin/python3 -B apps/browser/scripts/test_prepare_route_approver.py
           /usr/bin/python3 -B apps/browser/scripts/test_stage_reviewed_route_inputs.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/approval-service/test_verify_delivery.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_receipt_atomic_write.py
           /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserChromeComponents.swift apps/browser/test/AddressFieldEditingProbe.swift -o "$RUNNER_TEMP/ynx-address-editing"
           "$RUNNER_TEMP/ynx-address-editing"
