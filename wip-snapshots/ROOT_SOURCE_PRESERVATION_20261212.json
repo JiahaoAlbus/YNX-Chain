@@ -1,0 +1,61 @@
+{
+  "state": "WIP_PRESERVATION_ONLY_NOT_TESTED_OR_DEPLOYED",
+  "publicBase": "abea0a4be441cf63d26e66bef2f4d8c6c9b1d93e",
+  "sourceMainHEAD": "d33a6c790ec26223394810ff48da92b404526136",
+  "files": [
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/.env.faucet.example",
+      "destination": "wip-snapshots/root-main-faucet/.env.faucet.example",
+      "sha256": "be907dad262f782195d1f9b7e9b4cc9de70c65e8e2fc001eceb911bdff5966fc",
+      "blob": "ca8b7e07418b850d52f48695fe8ecc5d868d9043"
+    },
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/docs/developers/FAUCET_GUIDE.md",
+      "destination": "wip-snapshots/root-main-faucet/docs/developers/FAUCET_GUIDE.md",
+      "sha256": "5c6f321d167cf077b3fc271f977d4cc90fa43602569536c6c5b8b0405341e471",
+      "blob": "a5ba7b386f6f80014029f5703c77b4d37249340b"
+    },
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/infra/docker/docker-compose.yml",
+      "destination": "wip-snapshots/root-main-faucet/infra/docker/docker-compose.yml",
+      "sha256": "8a43a7bb22c43c14f2f60d551a0fe1bee0ee190024bdeb4f257fe6765cfa47ab",
+      "blob": "a7e74630b3e2ca5e2a929f3c7a177c23bcbdd396"
+    },
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/internal/faucet/faucet_test.go",
+      "destination": "wip-snapshots/root-main-faucet/internal/faucet/faucet_test.go",
+      "sha256": "8dfc2e778534ea9fcf976d8d86a5653616b8fe62fec937d9d3a06cbfac887b32",
+      "blob": "2a99e7fb15871d2462ca36954a836375e417c3d5"
+    },
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/internal/faucet/server.go",
+      "destination": "wip-snapshots/root-main-faucet/internal/faucet/server.go",
+      "sha256": "dc3ba3fc389f42e5fafe5012b4a60c8a3a93b5cc446d0e2f29f3b54e54215f71",
+      "blob": "24782f8b11c904fc0090b0e9353d51b2cda9a78e"
+    },
+    {
+      "source": "/Users/huangjiahao/Desktop/YNX Chain/scripts/deploy/deploy-testnet.sh",
+      "destination": "wip-snapshots/root-main-faucet/scripts/deploy/deploy-testnet.sh",
+      "sha256": "5eacf85c5e8d794c444f7835ff7d928eb751ea55642a075c5fac53310ae5ca48",
+      "blob": "afd773f9f9841acc36bcba28d1103a6d00cae41b"
+    },
+    {
+      "source": "/Users/huangjiahao/.codex/worktrees/onekey-client-reissue/YNX Chain/AGENTS.md",
+      "destination": "wip-snapshots/coordinator/AGENTS.md",
+      "sha256": "0c5f8f4428fc59f0efd8cc882cbf23358ff3644d2fa40ba1523becd91e885b1b",
+      "blob": "57d1b9b93c25bab51e62f1c6cd3d4f20d2d040b3"
+    },
+    {
+      "source": "/Users/huangjiahao/.codex/worktrees/onekey-client-reissue/YNX Chain/YNX_V5_功能与当前状态报告_20261128.md",
+      "destination": "wip-snapshots/coordinator/YNX_V5_功能与当前状态报告_20261128.md",
+      "sha256": "263538ceefd8eaa83e6b0e319a4ee1be3330c5f8453da90f8e228987fa33053f",
+      "blob": "02d5aefb468c0da409e6ed8fc64ba96fdd1e0508"
+    }
+  ],
+  "notes": [
+    "Only existing bytes saved; no functionality changed or enabled.",
+    "Original working trees and staging areas unchanged.",
+    "Historical AGENTS copied as evidence, not installed as repository root instructions.",
+    "Faucet modifications were already present and authorship is not asserted."
+  ]
+}
