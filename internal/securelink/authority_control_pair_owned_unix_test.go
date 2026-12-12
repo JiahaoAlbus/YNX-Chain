@@ -82,7 +82,7 @@ func TestAuthorityControlPairOwnedOriginalSocket(t *testing.T) {
 }
 
 func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
-	for _, mode := range []string{"fileconn-error", "fileconn-partial", "fileconn-typed-nil-error", "fileconn-typed-nil", "first-close-unknown", "first-close-panic", "fileconn-panic", "fileconn-panic-before-cleanup-error", "cloexec-error", "cloexec-panic-before-cleanup-error", "socketpair-partial", "socketpair-unknown", "socketpair-invalid"} {
+	for _, mode := range []string{"fileconn-error", "fileconn-partial", "fileconn-typed-nil-error", "fileconn-typed-nil", "first-close-unknown", "first-close-panic", "fileconn-panic", "fileconn-panic-before-cleanup-error", "cloexec-error", "cloexec-panic-before-cleanup-error", "socketpair-partial", "socketpair-unknown", "socketpair-invalid", "socketpair-duplicate"} {
 		t.Run(mode, func(t *testing.T) {
 			if authorityPairIsolated(t) {
 				return
@@ -149,6 +149,24 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 				ops.socketPair = func() (authorityControlPairSocketResult, error) {
 					return authorityControlPairSocketResult{fds: [2]int{-1, -1}, visible: [2]bool{true, false}, complete: true}, errPublicPairFixture
 				}
+			case "socketpair-duplicate":
+				original := ops.socketPair
+				ops.socketPair = func() (authorityControlPairSocketResult, error) {
+					pair, err := original()
+					if err != nil {
+						return pair, err
+					}
+					// Keep the other real endpoint as a separately owned PUBLIC
+					// fixture peer. The pair recipient sees one original twice.
+					peer := os.NewFile(uintptr(pair.fds[1]), "PUBLIC duplicate-result peer")
+					t.Cleanup(func() {
+						if err := peer.Close(); err != nil {
+							t.Errorf("PUBLIC fixture peer close: %v", err)
+						}
+					})
+					pair.fds[1] = pair.fds[0]
+					return pair, nil
+				}
 			}
 			control, node, err := owner.openWithOps(ops)
 			if control != nil || node != nil || err == nil {
@@ -165,7 +183,10 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 			if unknown && !errors.Is(err, errAuthorityControlPairUnknown) {
 				t.Fatalf("unknown not reported: %v", err)
 			}
-			if mode != "fileconn-typed-nil" && !errors.Is(status.FirstError, errPublicPairFixture) {
+			if mode == "socketpair-duplicate" && (!errors.Is(err, ErrDenied) || !errors.Is(status.FirstError, ErrDenied)) {
+				t.Fatalf("duplicate original was not rejected before transfer: err=%v status=%+v", err, status)
+			}
+			if mode != "fileconn-typed-nil" && mode != "socketpair-duplicate" && !errors.Is(status.FirstError, errPublicPairFixture) {
 				t.Fatalf("first cause changed: %+v", status)
 			}
 			mu.Lock()
@@ -182,6 +203,9 @@ func TestAuthorityControlPairOwnedPartialCleanup(t *testing.T) {
 			}
 			if mode == "socketpair-unknown" || mode == "socketpair-invalid" {
 				expect = 0
+			}
+			if mode == "socketpair-duplicate" {
+				expect = 1
 			}
 			if count != expect {
 				t.Fatalf("closed %d originals; expected %d", count, expect)

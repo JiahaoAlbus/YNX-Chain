@@ -435,6 +435,16 @@ func (o *authorityControlPairOwner) openWithOps(ops authorityControlPairOps) (co
 		if pairErr != nil {
 			o.remember(pairErr)
 		}
+		if pair.visible[0] && pair.visible[1] && pair.fds[0] >= 0 && pair.fds[0] == pair.fds[1] {
+			// Adopt this original once, even for a malformed private result.
+			// A second os.File would become a second close owner for the same fd.
+			pair.visible[1] = false
+			duplicateErr := fmt.Errorf("%w: duplicate socketpair descriptor", ErrDenied)
+			o.remember(duplicateErr)
+			if createErr == nil {
+				createErr = duplicateErr
+			}
+		}
 		if !observed || !pair.complete {
 			o.mu.Lock()
 			o.socketPairUnknown = true
