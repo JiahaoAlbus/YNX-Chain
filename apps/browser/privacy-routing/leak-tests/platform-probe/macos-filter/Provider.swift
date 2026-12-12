@@ -1026,6 +1026,18 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         }
         #endif
         guard var active = c.rules, c.graphAuthorityValid, c.ownerSession != nil, c.preparationSession != nil, ownerLeaseCurrent(c), let socket = flow as? NEFilterSocketFlow else { c.counts["preEnrollOrRevokedDrop", default: 0] += 1; return .drop() }
+        // Browser, WebKit and unattributed children of an owned root have
+        // exactly one transport: TCP to the reviewed loopback listener. Reject
+        // UDP (including ICE/STUN, QUIC and DNS) and unknown protocols before
+        // any downstream allow decision. Only authenticated, registered backend
+        // processes can reach their own narrower destination policy.
+        if socket.socketProtocol != 6 {
+            guard let process = sourceProcess, process != c.root.token, verifiedWebKit == nil,
+                  backendOwners[process] == key else {
+                c.counts["ownedNonTCPDrop", default: 0] += 1
+                return .drop()
+            }
+        }
         let localEndpoint = endpoint(socket.localFlowEndpoint, socket.socketProtocol)
         let remoteEndpoint = endpoint(socket.remoteFlowEndpoint, socket.socketProtocol)
         let direction: ScopedRunRules.Direction = socket.direction == .outbound ? .outbound : .inbound
@@ -1090,6 +1102,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
               socket.sourceAppAuditToken == owner.sourceApp, socket.sourceProcessAuditToken == owner.sourceProcess,
               c.graphAuthorityValid, c.ownerSession != nil, c.preparationSession != nil,
               ownerLeaseCurrent(c), var active = c.rules else { return rejected() }
+        if socket.socketProtocol != 6 {
+            guard let process = owner.sourceProcess, process != owner.root, owner.verifiedWebKit == nil,
+                  backendOwners[process] == owner.root else { return rejected() }
+        }
         let remote = endpoint(socket.remoteFlowEndpoint, socket.socketProtocol)
         let local = endpoint(socket.localFlowEndpoint, socket.socketProtocol)
         let direction: ScopedRunRules.Direction = socket.direction == .outbound ? .outbound : .inbound

@@ -29,7 +29,8 @@ class NEFilterFlow {
 final class NEFilterSocketFlow: NEFilterFlow {
     enum Direction { case outbound, inbound }
     var identifier = UUID()
-    let direction = Direction.outbound, socketProtocol: Int32 = 6
+    let direction = Direction.outbound
+    var socketProtocol: Int32 = 6
     let localFlowEndpoint: Network.NWEndpoint? = nil, remoteFlowEndpoint: Network.NWEndpoint? = nil
 }
 struct NEFilterReport {
@@ -63,7 +64,7 @@ struct NEFilterDataVerdict {
     init(passBytes: Int, peekBytes: Int) { passes = true; self.passBytes = passBytes; self.peekBytes = peekBytes }
     private init(passes: Bool, passBytes: Int?, peekBytes: Int?) { self.passes = passes; self.passBytes = passBytes; self.peekBytes = peekBytes }
 }
-enum PublicIdentity { static func trustedWebKit(_ token: Data) -> Bool { false } }
+enum PublicIdentity { static func trustedWebKit(_ token: Data) -> Bool { token == Data(repeating: 0xB7, count: 32) } }
 extension Data { var hex: String { base64EncodedString() } }
 struct ScopedRunRules {
     enum Direction { case outbound, inbound }
@@ -298,6 +299,30 @@ extension ProviderOwnerLeaseProbe {
     static func dataFilterChecks() throws {
         var checks: [String: Bool] = [:]
         func fresh() -> ProviderOwnerLeaseFixture { TestClock.value = 10_000_000_000; return .init() }
+        // The downstream policy stub permits everything. The NE callback itself
+        // must reject datagrams for a known window regardless of connection state.
+        do {
+            let p = fresh()
+            let root = p.current.root.token
+            let browser = NEFilterSocketFlow(token: root)
+            browser.socketProtocol = 17
+            checks["owned-root-udp-denied-before-policy"] = p.handleNewFlow(browser) == .dropped
+            let web = NEFilterSocketFlow(token: root)
+            web.sourceProcessAuditToken = Data(repeating: 0xB7, count: 32)
+            web.socketProtocol = 17
+            checks["owned-webkit-udp-denied-before-policy"] = p.handleNewFlow(web) == .dropped
+            web.sourceAppAuditToken = nil
+            checks["first-datagram-keeps-attribution-after-owner-loss"] = p.handleNewFlow(web) == .dropped
+            let unknown = NEFilterSocketFlow(token: root)
+            unknown.socketProtocol = 0
+            checks["unknown-browser-transport-denied"] = p.handleNewFlow(unknown) == .dropped
+            let unrelated = NEFilterSocketFlow(token: Data(repeating: 8, count: 32))
+            unrelated.socketProtocol = 17
+            checks["unrelated-udp-unchanged"] = p.handleNewFlow(unrelated) == .allowed
+            let tcp = accepted(p)
+            tcp.socketProtocol = 17
+            checks["retained-browser-transport-change-withdrawn"] = !outbound(p,tcp).passes
+        }
         func accepted(_ p: ProviderOwnerLeaseFixture) -> NEFilterSocketFlow {
             let socket = NEFilterSocketFlow(token: p.current.root.token)
             _ = p.handleNewFlow(socket)

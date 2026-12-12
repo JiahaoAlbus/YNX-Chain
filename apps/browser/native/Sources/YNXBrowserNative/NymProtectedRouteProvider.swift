@@ -1523,18 +1523,34 @@ enum NymModeProfileReceipt {
     }
     static func writeNew(_ bytes: Data, to url: URL) throws {
         guard bytes.count <= 1_048_576, url.resolvingSymlinksInPath() == url else { throw NymProtectedFailure.unsafeJournal }
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw NymProtectedFailure.ownershipConflict }; defer { Darwin.close(fd) }
+        let parent = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw NymProtectedFailure.unsafeJournal }
+        defer { Darwin.close(parent) }
+        // A torn receipt at its immutable final name would permanently block the next
+        // normal launch. Keep new bytes private until they have been written and synced.
+        let pending = ".nym-receipt-" + UUID().uuidString.lowercased() + ".pending"
+        let fd = openat(parent, pending, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw NymProtectedFailure.unsafeJournal }
+        var published = false
+        defer {
+            Darwin.close(fd)
+            if !published { _ = unlinkat(parent, pending, 0) }
+        }
         try bytes.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
                 let n = write(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset)
-                if n < 0 && errno == EINTR { continue }; guard n > 0 else { throw NymProtectedFailure.unsafeJournal }; offset += n
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw NymProtectedFailure.unsafeJournal }
+                offset += n
             }
         }
         guard fsync(fd) == 0 else { throw NymProtectedFailure.unsafeJournal }
-        let parent = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard parent >= 0 else { throw NymProtectedFailure.unsafeJournal }; defer { Darwin.close(parent) }
+        guard renameatx_np(parent, pending, parent, url.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST { throw NymProtectedFailure.ownershipConflict }
+            throw NymProtectedFailure.unsafeJournal
+        }
+        published = true
         guard fsync(parent) == 0 else { throw NymProtectedFailure.unsafeJournal }
     }
     static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

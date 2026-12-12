@@ -394,6 +394,9 @@ struct ArtiBootstrapSignalParser {
             let encoder = JSONEncoder(); encoder.outputFormatting = .withoutEscapingSlashes
             return String(decoding: try encoder.encode(path), as: UTF8.self)
         }
+        // The browser owns its explicit listener port. Arti 2.7 otherwise writes
+        // a discovery file in its default data directory before bootstrap and
+        // leaves that endpoint record there after the process exits.
         var result = """
         [application]
         watch_configuration = false
@@ -403,6 +406,7 @@ struct ArtiBootstrapSignalParser {
         socks_listen = ["127.0.0.1:\(port)"]
         dns_listen = []
         [storage]
+        port_info_file = ""
         cache_dir = \(try quoted(sessionDirectory.appendingPathComponent("cache").path))
         state_dir = \(try quoted(sessionDirectory.appendingPathComponent("state").path))
         [rpc]

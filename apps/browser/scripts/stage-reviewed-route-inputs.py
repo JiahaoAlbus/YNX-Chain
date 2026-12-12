@@ -21,6 +21,14 @@ PLIST = ROOT / "native/AppBundle/Info.plist"
 BUILD = ROOT / "scripts/build-macos-app.sh"
 ROOTS = tuple(str(ROOT / name) for name in ("native", "scripts", "privacy-routing"))
 TEAM = "YNXReviewedTeamIdentifier"
+STAGE_SCHEMA = "YNX_APPROVER_BUILD_SOURCE_2"
+RELEASE_SCHEMA = "YNX_ROUTE_RELEASE_INPUTS_1"
+RELEASE_FIELDS = {
+    "repository": "repository", "sourceCommit": "source_commit", "sourceSHA256": "source_sha256",
+    "buildNumber": "build_number", "teamID": "team_id", "issuerExecutable": "issuer_executable",
+    "issuerSHA256": "issuer_sha256", "publicKey": "public_key", "publicKeySHA256": "public_key_sha256",
+    "reviewPublicKeySHA256": "review_public_key_sha256",
+}
 
 
 def git(repo, *args):
@@ -126,9 +134,17 @@ def embedded_issuer(args, work):
     return stamp
 
 
-def bind_template(raw, team):
+def positive_build_number(value):
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("supply the positive decimal build number approved for this release")
+    return int(value)
+
+
+def bind_template(raw, team, build_number):
     if not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise refused("Invalid approved Team")
+    if type(build_number) is not int or build_number < 1:
+        raise refused("Expected an explicit positive release build number")
     info = plistlib.loads(raw)
     if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != "com.ynxweb4.browser.macos"
             or info.get("CFBundleExecutable") != "YNXBrowserNative"
@@ -136,10 +152,19 @@ def bind_template(raw, team):
         raise refused("Expected the normal Browser template")
     if TEAM in info and info[TEAM] != team:
         raise refused("A different Team is already present in the pinned normal template")
-    if TEAM in info:
+    if TEAM in info and info.get("CFBundleVersion") == str(build_number):
         return raw
     info[TEAM] = team
+    info["CFBundleVersion"] = str(build_number)
     return plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
+def verify_build_identity(source, manifest):
+    number = manifest.get("buildNumber")
+    raw, _ = snapshot(source / PLIST, manifest["templateOutputSHA256"], limit=4 * 1024 * 1024)
+    if (manifest["templateOutputSHA256"] != manifest["files"][str(PLIST)]["sha256"]
+            or bind_template(raw, manifest["teamID"], number) != raw):
+        raise refused("Staged template does not match the approved Team and build number")
 
 
 def check_stage(source, expected, *, after_build=False):
@@ -166,6 +191,51 @@ def check_stage(source, expected, *, after_build=False):
         raise refused("Missing staged source file")
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise refused("Duplicate release manifest field")
+    return fields
+
+
+def load_release_manifest(args):
+    raw, stamp = snapshot(args.manifest, args.manifest_sha256, limit=65536)
+    fields = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(fields, dict) or fields.pop("schema", None) != RELEASE_SCHEMA:
+        raise refused("Unexpected release input schema")
+    architecture = fields.pop("architecture", None)
+    if architecture is not None and (not isinstance(architecture, str) or not re.fullmatch(r"[A-Za-z0-9_.]+", architecture)):
+        raise refused("Invalid issuer architecture")
+    if fields.keys() != RELEASE_FIELDS.keys():
+        raise refused("Missing or unknown release input field")
+    values = {name: fields[key] for key, name in RELEASE_FIELDS.items()}
+    if type(values["build_number"]) is not int or values["build_number"] < 1:
+        raise refused("Expected an explicit positive release build number")
+    if any(not isinstance(value, str) or not value for key, value in values.items() if key != "build_number"):
+        raise refused("Expected nonempty release input strings")
+    for key in ("repository", "issuer_executable", "public_key"):
+        path = Path(values[key])
+        if not path.is_absolute() or path != path.resolve(strict=True):
+            raise refused("Release input paths must be absolute and contain no symlinks or parent traversal")
+        values[key] = path
+    return argparse.Namespace(**values, architecture=architecture), stamp
+
+
+def load_prepared(args):
+    binding_file = args.prepared_directory / "binding.json"
+    channel_file = args.prepared_directory / review["SOURCE_NAME"]
+    binding, binding_id = snapshot(binding_file, args.binding_sha256, limit=65536)
+    record = json.loads(binding)
+    generated, generated_id = snapshot(channel_file, record["generatedSourceSHA256"], limit=4 * 1024 * 1024)
+    if (record["schema"] != "YNX_REVIEWED_ROUTE_APPROVER_1" or record["teamID"] != args.team_id
+            or record["identifier"] != review["IDENTIFIER"] or record["issuerSHA256"] != args.issuer_sha256
+            or record["approvalPublicKeySHA256"] != args.public_key_sha256):
+        raise refused("Reviewed manifest does not match the independently supplied peer, Team and key")
+    args.source_sha256 = record["sourceSHA256"]
+    args.architecture = record["issuerArchitecture"]
+    return (binding, generated), [(binding_file, binding_id), (channel_file, generated_id)]
+
+
 def run(args):
     out = args.output_directory.absolute()
     if out.parent.resolve(strict=True) != out.parent or out.is_symlink():
@@ -173,23 +243,30 @@ def run(args):
     if args.action == "verify":
         data, _ = snapshot(out / "stage.json", args.stage_sha256, limit=16 * 1024 * 1024)
         manifest = json.loads(data)
-        if manifest["schema"] != "YNX_APPROVER_BUILD_SOURCE_1":
-            raise refused("Wrong staging receipt schema")
+        if manifest["schema"] != STAGE_SCHEMA:
+            raise refused("Expected a release staging receipt with an explicitly approved build number")
         if (out / "source").is_symlink() or not (out / "source").is_dir():
             raise refused("Missing staged source directory")
         snapshot(out / "binding.json", manifest["bindingSHA256"], limit=65536)
         check_stage(out / "source", manifest["files"], after_build=args.after_build)
+        verify_build_identity(out / "source", manifest)
         return
-    if out.exists() or any(out.is_relative_to(p.resolve()) for p in (args.repository, args.prepared_directory)):
+    if out.exists():
         raise refused("Output already exists")
-    binding, binding_id = snapshot(args.prepared_directory / "binding.json", args.binding_sha256, limit=65536)
-    record = json.loads(binding)
-    generated, generated_id = snapshot(args.prepared_directory / review["SOURCE_NAME"], record["generatedSourceSHA256"], limit=4 * 1024 * 1024)
+    release_sha = None
+    previous = None
+    if args.action == "release-manifest":
+        release_sha = args.manifest_sha256
+        manifest_file = args.manifest
+        args, manifest_id = load_release_manifest(args)
+        input_stamps = [(manifest_file, manifest_id)]
+    else:
+        if out.is_relative_to(args.prepared_directory.resolve()):
+            raise refused("Cannot stage inside the prepared input")
+        previous, input_stamps = load_prepared(args)
+    if out.is_relative_to(args.repository.resolve()):
+        raise refused("Cannot stage inside the source repository")
     _, public_key_id = snapshot(args.public_key, args.public_key_sha256, limit=32)
-    if (record["schema"] != "YNX_REVIEWED_ROUTE_APPROVER_1" or record["teamID"] != args.team_id
-            or record["identifier"] != review["IDENTIFIER"] or record["issuerSHA256"] != args.issuer_sha256
-            or record["approvalPublicKeySHA256"] != args.public_key_sha256):
-        raise refused("Reviewed manifest does not match the independently supplied peer, Team and key")
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".stage-review-") as tmp:
         work = Path(tmp)
         ready = work / "ready"
@@ -199,34 +276,35 @@ def run(args):
         template = source / PLIST
         original_plist = template.read_bytes()
         if (expected[str(PLIST)]["sha256"] != digest(original_plist)
-                or expected[str(SOURCE)]["sha256"] != record["sourceSHA256"]):
+                or expected[str(SOURCE)]["sha256"] != args.source_sha256):
             raise refused("Reviewed original source or template differs from pinned commit")
-        sealed_plist = bind_template(original_plist, args.team_id)
-        # Re-run system signature verification on the actual issuer and reproduce
-        # the generated bytes from the exact committed Swift preimage.
+        sealed_plist = bind_template(original_plist, args.team_id, args.build_number)
+        # Both entry points prepare once against the exact committed Swift preimage.
         args.source = source / SOURCE
-        args.source_sha256 = record["sourceSHA256"]
-        args.architecture = record["issuerArchitecture"]
         args.output_directory = work / "reproduced"
         review["prepare"](args)
         issuer_id = embedded_issuer(args, work)
-        if ((args.output_directory / "binding.json").read_bytes() != binding
-                or (args.output_directory / review["SOURCE_NAME"]).read_bytes() != generated):
+        binding = (args.output_directory / "binding.json").read_bytes()
+        generated = (args.output_directory / review["SOURCE_NAME"]).read_bytes()
+        if previous is not None and previous != (binding, generated):
             raise refused("Reviewed source or manifest cannot be reproduced from the fixed commit")
         (source / SOURCE).write_bytes(generated)
         template.write_bytes(sealed_plist)
         expected[str(SOURCE)]["sha256"] = digest(generated)
         expected[str(PLIST)]["sha256"] = digest(sealed_plist)
-        manifest = {"schema": "YNX_APPROVER_BUILD_SOURCE_1", "sourceCommit": args.source_commit,
-                    "bindingSHA256": args.binding_sha256, "templateInputSHA256": digest(original_plist),
+        manifest = {"schema": STAGE_SCHEMA, "sourceCommit": args.source_commit, "buildNumber": args.build_number,
+                    "bindingSHA256": digest(binding), "templateInputSHA256": digest(original_plist),
                     "templateOutputSHA256": digest(sealed_plist), "teamID": args.team_id,
                     "issuerReviewPublicKeySHA256": args.review_public_key_sha256, "files": expected}
+        if release_sha is not None:
+            manifest["releaseManifestSHA256"] = release_sha
         (ready / "binding.json").write_bytes(binding)
         receipt = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
         (ready / "stage.json").write_bytes(receipt)
         check_stage(source, expected)
-        review["unchanged"](args.prepared_directory / "binding.json", binding_id)
-        review["unchanged"](args.prepared_directory / review["SOURCE_NAME"], generated_id)
+        verify_build_identity(source, manifest)
+        for path, input_id in input_stamps:
+            review["unchanged"](path, input_id)
         review["unchanged"](args.issuer_executable, issuer_id)
         review["unchanged"](args.public_key, public_key_id)
         rename = ctypes.CDLL(None, use_errno=True).renamex_np
@@ -241,10 +319,18 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
     stage = commands.add_parser("stage")
+    stage.add_argument("--build-number", required=True, type=positive_build_number, help="Build number approved for this release")
     for key in ("repository", "prepared-directory", "issuer-executable", "public-key", "output-directory"):
         stage.add_argument("--" + key, type=Path, required=True)
     for key in ("source-commit", "binding-sha256", "team-id", "issuer-sha256", "public-key-sha256", "review-public-key-sha256"):
         stage.add_argument("--" + key, required=True)
+    release = commands.add_parser("release-manifest", help="Prepare and stage from one reviewed JSON document",
+                                  description=f"JSON schema {RELEASE_SCHEMA}. Required fields: "
+                                  + ", ".join(RELEASE_FIELDS) + ". Optional: architecture. Use absolute "
+                                  "paths, a JSON integer buildNumber and the SHA-256 of the reviewed manifest bytes.")
+    release.add_argument("--manifest", type=Path, required=True)
+    release.add_argument("--manifest-sha256", required=True, help="Independently reviewed lowercase SHA-256")
+    release.add_argument("--output-directory", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--output-directory", type=Path, required=True)
     verify.add_argument("--stage-sha256", required=True)

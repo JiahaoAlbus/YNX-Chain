@@ -163,7 +163,7 @@ def main():
                 raise RuntimeError("Expected original source revival counterexample missing")
             result["outcome"] = "EXPECTED_RED"
         else:
-            if runtime["exit"] != 0 or failures or len(result["checks"]["checks"]) != (25 if args.data_filter_only else 8 if args.root_fence_only else 16):
+            if runtime["exit"] != 0 or failures or len(result["checks"]["checks"]) != (31 if args.data_filter_only else 8 if args.root_fence_only else 16):
                 raise RuntimeError("New owner gate checks failed or incomplete")
             if "ProtectionLease.clockNow" not in result["productionClockAccessor"]:
                 raise RuntimeError("Provider must use the shared continuous clock")

@@ -1,6 +1,7 @@
 """Source staging checks without signing, compiling or granting a route."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import runpy
@@ -17,21 +18,134 @@ REVIEW = "b" * 64
 refused = stage["refused"]
 
 
+class ReleaseManifestTests(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        root = Path(private.name).resolve()
+        self.args = argparse.Namespace(action="release-manifest", manifest=root / "release.json",
+                                       output_directory=root / "stage")
+        repo = root / "repository"
+        repo.mkdir()
+        issuer = root / "issuer"
+        issuer.write_bytes(b"unsigned test input")
+        pub = root / "public.key"
+        pub.write_bytes(bytes(range(32)))
+        self.fields = dict(schema=stage["RELEASE_SCHEMA"], sourceCommit="f" * 40, sourceSHA256="c" * 64,
+                           buildNumber=73, teamID=TEAM, repository=str(repo), issuerExecutable=str(issuer),
+                           issuerSHA256=stage["digest"](issuer.read_bytes()), publicKey=str(pub),
+                           publicKeySHA256=stage["digest"](pub.read_bytes()), reviewPublicKeySHA256=REVIEW)
+
+    def pin(self, raw):
+        self.args.manifest.write_bytes(raw)
+        self.args.manifest_sha256 = stage["digest"](raw)
+
+    def test_document_maps_to_original_issuer_and_build_inputs(self):
+        for arch in (None, "arm64"):
+            fields = dict(self.fields)
+            if arch:
+                fields["architecture"] = arch
+            self.pin(json.dumps(fields).encode())
+            args, stamp = stage["load_release_manifest"](self.args)
+            self.assertEqual(args.architecture, arch)
+            for key, name in stage["RELEASE_FIELDS"].items():
+                value = getattr(args, name)
+                self.assertEqual(str(value) if isinstance(value, Path) else value, fields[key])
+            stage["review"]["unchanged"](self.args.manifest, stamp)
+
+    def test_pinned_document_change_duplicate_unknown_or_missing_field(self):
+        original = json.dumps(self.fields).encode()
+        self.pin(original)
+        self.args.manifest.write_bytes(original + b" ")
+        with self.assertRaisesRegex(refused, "SHA-256 mismatch"):
+            stage["load_release_manifest"](self.args)
+        for fields in (dict(self.fields, signingKey="unaccepted"), dict(self.fields, schema="other"),
+                       dict(self.fields, buildNumber=True), dict(self.fields, buildNumber=0),
+                       dict(self.fields, architecture=[]), {k: v for k, v in self.fields.items() if k != "teamID"}):
+            self.pin(json.dumps(fields).encode())
+            with self.assertRaises(refused):
+                stage["load_release_manifest"](self.args)
+        self.pin(original[:-1] + b', "buildNumber": 74}')
+        with self.assertRaisesRegex(refused, "Duplicate"):
+            stage["load_release_manifest"](self.args)
+
+    def test_path_alias_and_existing_output_refused(self):
+        pub = Path(self.fields["publicKey"])
+        link = pub.with_name("alias")
+        link.symlink_to(pub)
+        for path in (str(link), pub.name):
+            self.pin(json.dumps(dict(self.fields, publicKey=path)).encode())
+            with self.assertRaisesRegex(refused, "absolute"):
+                stage["load_release_manifest"](self.args)
+        self.pin(json.dumps(self.fields).encode())
+        self.args.output_directory.mkdir()
+        with self.assertRaisesRegex(refused, "already exists"):
+            stage["run"](self.args)
+
+
 class StageTests(unittest.TestCase):
     def test_normal_template_add_match_conflict_diagnostic(self):
         original = (HERE.parent / "native/AppBundle/Info.plist").read_bytes()
         normal = plistlib.loads(original)
         normal.pop(stage["TEAM"], None)
         normal = plistlib.dumps(normal)
-        output = stage["bind_template"](normal, TEAM)
-        expected = dict(plistlib.loads(normal), YNXReviewedTeamIdentifier=TEAM)
+        output = stage["bind_template"](normal, TEAM, 73)
+        expected = dict(plistlib.loads(normal), YNXReviewedTeamIdentifier=TEAM, CFBundleVersion="73")
         self.assertEqual(plistlib.loads(output), expected)
-        self.assertEqual(stage["bind_template"](output, TEAM), output)
+        self.assertEqual(stage["bind_template"](output, TEAM, 73), output)
         with self.assertRaises(refused):
-            stage["bind_template"](output, "OTHERTEAM0")
+            stage["bind_template"](output, "OTHERTEAM0", 73)
+        self.assertEqual(plistlib.loads(stage["bind_template"](output, TEAM, 74))["CFBundleVersion"], "74")
         expected["YNXPublicSearchDiagnostic"] = False
         with self.assertRaises(refused):
-            stage["bind_template"](plistlib.dumps(expected), TEAM)
+            stage["bind_template"](plistlib.dumps(expected), TEAM, 73)
+
+    def test_canonical_positive_build(self):
+        self.assertEqual(stage["positive_build_number"]("73"), 73)
+        for value in ("", "0", "075", "-1", "1.0", "+7", "６", "1_2", " 8", "1\n"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                stage["positive_build_number"](value)
+        raw = (HERE.parent / "native/AppBundle/Info.plist").read_bytes()
+        for number in (None, True, 0, -1, "73", 73.0):
+            with self.subTest(number=number), self.assertRaises(refused):
+                stage["bind_template"](raw, TEAM, number)
+
+    def test_pre_and_post_build_verify_require_pinned_matching_version(self):
+        # The stage command's upstream identity checks are outside this metadata-only fixture.
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp).resolve()
+            source = out / "source"
+            plist = source / stage["PLIST"]
+            plist.parent.mkdir(parents=True)
+            original = (HERE.parent / "native/AppBundle/Info.plist").read_bytes()
+            approved = stage["bind_template"](original, TEAM, 73)
+            plist.write_bytes(approved)
+            sha = stage["digest"](approved)
+            binding = b"{}\n"
+            (out / "binding.json").write_bytes(binding)
+            receipt = {"schema": stage["STAGE_SCHEMA"], "teamID": TEAM, "buildNumber": 73,
+                       "templateOutputSHA256": sha, "bindingSHA256": stage["digest"](binding),
+                       "files": {str(stage["PLIST"]): {"sha256": sha, "executable": False}}}
+            args = argparse.Namespace(action="verify", output_directory=out, stage_sha256="", after_build=False)
+
+            def pin_manifest(fields):
+                raw = json.dumps(fields).encode()
+                (out / "stage.json").write_bytes(raw)
+                args.stage_sha256 = stage["digest"](raw)
+
+            for after in (False, True):
+                args.after_build = after
+                pin_manifest(receipt)
+                stage["run"](args)
+                for wrong in (72, "73", True):
+                    pin_manifest(dict(receipt, buildNumber=wrong))
+                    with self.assertRaises(refused): stage["run"](args)
+                pin_manifest(receipt)
+                plist.write_bytes(stage["bind_template"](approved, TEAM, 74))
+                with self.assertRaises(refused): stage["run"](args)
+                plist.write_bytes(approved)
+                (out / "stage.json").write_bytes(json.dumps(dict(receipt, buildNumber=74)).encode())
+                with self.assertRaises(refused): stage["run"](args)
 
     def test_peer_identity_and_separate_key(self):
         info = dict(CFBundleIdentifier=stage["review"]["IDENTIFIER"], YNXReviewedTeamIdentifier=TEAM,

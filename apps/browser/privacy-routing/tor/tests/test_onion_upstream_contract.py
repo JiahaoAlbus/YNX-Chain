@@ -66,6 +66,8 @@ PROBE = r'''
                         "socks_listen = [\"127.0.0.1:19150\"]", "proxy_addr = \"127.0.0.1:20304\""]
         let lines = text.components(separatedBy: "\n")
         for entry in required { checks[entry] = lines.filter { $0 == entry }.count == 1 }
+        let storage = lines.drop { $0 != "[storage]" }.dropFirst().prefix { !$0.hasPrefix("[") }
+        checks["private-port-discovery-disabled"] = storage.filter { $0 == "port_info_file = \"\"" }.count == 1
         checks["no-second-managed-pt"] = !text.contains("run_on_startup = true")
         let root = String(repeating: "c", count: 64)
         let arti = TorProtectedBackendGraph.Pin(auditTokenHex:String(repeating:"1",count:64),pid:80,pidVersion:2,

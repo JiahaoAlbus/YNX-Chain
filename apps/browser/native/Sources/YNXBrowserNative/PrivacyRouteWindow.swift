@@ -51,6 +51,26 @@ import YNXBrowserCore
     private let reasonLabel = NSTextField(wrappingLabelWithString: "")
     private let reconnectButton = NSButton(title: "重新连接", target: nil, action: nil)
     private let blockedView = NSView()
+    private let disclosure = NSButton(title: "查看连接详情", target: nil, action: nil)
+    private let diagnostics = NSTextView()
+    private let detailPanel = NSScrollView()
+
+    @objc private func toggleConnectionDetails() {
+        detailPanel.isHidden.toggle()
+        disclosure.title = detailPanel.isHidden ? "查看连接详情" : "收起连接详情"
+        if !detailPanel.isHidden { diagnostics.scrollToBeginningOfDocument(nil) }
+    }
+
+    private func setDiagnostics(_ text: String) {
+        diagnostics.string = text
+        diagnostics.setFont(.monospacedSystemFont(ofSize: 12, weight: .regular), range: NSRange(location: 0, length: diagnostics.textStorage?.length ?? 0))
+        diagnostics.textColor = .secondaryLabelColor
+        disclosure.isHidden = text.isEmpty
+        if text.isEmpty {
+            disclosure.title = "查看连接详情"
+            detailPanel.isHidden = true
+        }
+    }
     private var cleanup: @MainActor () async -> Bool = { true }
     private var backendFailureDetail: @MainActor () -> String? = { nil }
     private var refreshReadiness: @MainActor () -> Void = {}
@@ -64,8 +84,32 @@ import YNXBrowserCore
         window.delegate = self
         reconnectButton.target = self; reconnectButton.action = #selector(requestReconnect)
         statusLabel.font = .systemFont(ofSize: 22, weight: .semibold)
-        let stack = NSStackView(views: [statusLabel, reasonLabel, reconnectButton])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 24
+        reasonLabel.font = .systemFont(ofSize: 14)
+        reasonLabel.preferredMaxLayoutWidth = 634
+        disclosure.target = self; disclosure.action = #selector(toggleConnectionDetails)
+        disclosure.isBordered = false
+        disclosure.contentTintColor = NSColor(srgbRed: 0, green: 47.0/255.0, blue: 167.0/255.0, alpha: 1)
+        let actions = NSStackView(views: [reconnectButton, disclosure])
+        actions.orientation = .horizontal; actions.spacing = 16
+        detailPanel.hasVerticalScroller = true
+        detailPanel.borderType = .bezelBorder
+        diagnostics.isEditable = false
+        diagnostics.isSelectable = true
+        diagnostics.textContainerInset = NSSize(width: 8, height: 8)
+        diagnostics.isVerticallyResizable = true
+        diagnostics.autoresizingMask = [.width]
+        diagnostics.textContainer?.widthTracksTextView = true
+        detailPanel.documentView = diagnostics
+        detailPanel.isHidden = true
+        let stack = NSStackView(views: [statusLabel, reasonLabel, actions, detailPanel])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 18
+        stack.detachesHiddenViews = true
+        let detailHeight = detailPanel.heightAnchor.constraint(equalToConstant: 245)
+        detailHeight.priority = .defaultHigh
+        detailHeight.isActive = true
+        let detailWidth = detailPanel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        detailWidth.priority = .defaultHigh
+        detailWidth.isActive = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         blockedView.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -98,7 +142,9 @@ import YNXBrowserCore
         startupRefused = false
         reconnectButton.isEnabled = false
         showBlockedView()
-        setStatus("正在核验保护资格")
+        setDiagnostics("")
+        reasonLabel.stringValue = "检查系统保护和当前线路，确认后才会加载网页。"
+        setStatus("正在检查连接")
         startupTask = Task { @MainActor [weak self] in
             guard let self, self.isCurrentAttempt(expected), !Task.isCancelled else { return }
             await self.startProtectedAttempt(expected)
@@ -196,12 +242,26 @@ import YNXBrowserCore
         }
         setStatus("已阻断")
         let reason = reasonLabel
-        reason.stringValue = "正在检查此安装版的安全资格。\(protectionDetail)\n\n\(readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
-        let detail = protectionDetail
+        let detail = protectionDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let missing = RouteApprovalInventory.missingPackageInputs
+        let incompletePackage = protection == nil && !missing.isEmpty
         refreshReadiness = { [weak self, weak reason] in
             guard let self, let reason, self.isCurrentAttempt(expected) else { return }
-            let outcome = self.backendFailureDetail() ?? "当前隐私窗口未获准加载网页。"
-            reason.stringValue = "\(outcome)\(detail)\n\n\(self.readinessDescription())\n\n搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。普通浏览可在原 Standard 窗口继续；隐私网址不会转交普通窗口。"
+            let outcome = self.backendFailureDetail()
+            let summary: String
+            if incompletePackage {
+                summary = "此版本尚未配齐网络保护组件。请安装带有完整保护组件的签名版本，再打开此窗口。"
+            } else if let outcome {
+                summary = outcome
+            } else if !detail.isEmpty {
+                summary = detail
+            } else {
+                summary = "保护连接不可用。请检查网络和系统过滤设置，然后重新连接。"
+            }
+            reason.stringValue = summary + "\n\n隐私请求不会转到普通窗口。"
+            self.setDiagnostics([outcome ?? "", detail, self.readinessDescription(),
+                "搜索网站的验证码、地区限制或出口拒绝不作为路由安全判定。"]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
         refreshReadiness()
         guard isCurrentAttempt(expected), !Task.isCancelled else { return }
