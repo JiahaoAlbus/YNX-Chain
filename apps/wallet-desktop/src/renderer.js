@@ -61,8 +61,6 @@ import {ADDRESS_ONLY_CONNECTION_NOTICE} from './wallet-locale-permissions.mjs';
 import {createTransferAttemptUI} from "./transfer-attempt-ui.mjs";
 import {renderTransferPreparationError} from './transfer-preparation-error-ui.mjs';
 import {createMnemonicUI,createMnemonicImportUI} from './mnemonic-ui.mjs';
-import {createMultichainUI} from './multichain-ui.mjs';
-import {createFamilyUI} from './multichain-family-ui.mjs';
 let multichainUI;
 let cctpUI;
 let ideIdentityUI;
@@ -175,6 +173,7 @@ document.querySelector('#original-admission-review').addEventListener('click',()
 document.querySelector('#original-admission-approve').addEventListener('click',()=>originalAdmissionAction('originalAdmissionConfirm',originalAdmissionState.review?.id));
 document.querySelector('#original-admission-cancel').addEventListener('click',()=>originalAdmissionAction('originalAdmissionCancel'));
 window.ynxWallet.onOriginalAdmissionState?.(renderOriginalAdmission);
+let activeAccount = null;
 let accountState = null, passwordUI;
 let accountViewRevision = 0;
 let securityViewRevision = 0;
@@ -976,7 +975,6 @@ async function providerAction(action) {
 document.querySelector("#reject-provider").addEventListener("click", () => providerAction("reject"));
 document.querySelector("#approve-provider").addEventListener("click", () => providerAction("approve"));
 
-let activeAccount = null;
 let transferReview = null;
 let transferInFlight = false;
 let balanceRevision = 0;
@@ -1585,16 +1583,24 @@ document.querySelector("#lock-wallet").addEventListener("click", () => window.yn
 nativePayProductUI=mountNativePayProductUI({document,window,api:window.ynxWallet,getContext:()=>({account:keyState.account,keyRevision:keyState.revision,locked:keyState.locked||keyState.authenticating,focused:document.hasFocus()}),reviewPending:presentApproval});
 document.getElementById('open-native-pay').addEventListener('click',()=>void nativePayProductUI.open());
 mountDesktopPayUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.ynxAccount??null,keyRevision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating})});
+const toolRow=document.querySelector('#open-multichain').parentElement;
+if(window.ynxWallet.crossChain){
+for(const node of document.querySelectorAll('[data-desktop-action="networks"],[data-desktop-action="family"],#open-multichain'))node.hidden=false;
+const {createMultichainUI}=await import('./multichain-ui.mjs');
+const {createFamilyUI}=await import('./multichain-family-ui.mjs');
 multichainUI=createMultichainUI({document,api:window.ynxWallet,writeClipboard:writeReceivingClipboard,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
 familyUI=createFamilyUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.account??null,revision:keyState.revision,locked:keyState.locked||keyState.authenticating})});
 window.addEventListener('blur',()=>familyUI.invalidate());
 window.addEventListener('blur',()=>multichainUI.invalidate());
+}else{
+  for(const node of document.querySelectorAll('[data-desktop-action="networks"],[data-desktop-action="family"],#open-multichain,#family-sheet,#multichain-sheet,#multichain-review'))node.remove();
+}
 let cctpOpen=null;
 if(window.ynxWallet.crossChain){
   const {mountCctpUI}=await import('./features/cross-chain/cctp-ui.mjs');
 const cctpDialog=document.createElement('dialog'),cctpRoot=document.createElement('section'),cctpClose=document.createElement('button');cctpOpen=document.createElement('button');
 cctpDialog.setAttribute('aria-label','Cross-chain test transfer / 测试资产跨链');cctpClose.type='button';cctpClose.textContent='Close / 关闭';cctpOpen.type='button';cctpOpen.textContent='Cross-chain test transfer / 测试资产跨链';
-cctpDialog.append(cctpClose,cctpRoot);document.body.append(cctpDialog);document.querySelector('#open-multichain').parentElement.append(cctpOpen);
+cctpDialog.append(cctpClose,cctpRoot);document.body.append(cctpDialog);toolRow.append(cctpOpen);
 cctpUI=mountCctpUI({root:cctpRoot,api:window.ynxWallet.crossChain,locale:document.documentElement.lang||'en'});
 cctpOpen.addEventListener('click', () => {
   if (cctpDialog.open) return;
@@ -1613,14 +1619,14 @@ window.addEventListener('blur',()=>cctpUI.invalidate());window.ynxWallet.onCross
 }
 const ideIdentityDialog=document.createElement('dialog'),ideIdentityRoot=document.createElement('section'),ideIdentityClose=document.createElement('button'),ideIdentityOpen=document.createElement('button');
 ideIdentityDialog.setAttribute('aria-label','IDE 身份请求 / IDE identity request');ideIdentityClose.type='button';ideIdentityClose.textContent='关闭视图 / Close view';ideIdentityOpen.type='button';ideIdentityOpen.textContent='IDE 身份请求 / IDE identity request';
-ideIdentityDialog.append(ideIdentityClose,ideIdentityRoot);document.body.append(ideIdentityDialog);document.querySelector('#open-multichain').parentElement.append(ideIdentityOpen);
+ideIdentityDialog.append(ideIdentityClose,ideIdentityRoot);document.body.append(ideIdentityDialog);toolRow.append(ideIdentityOpen);
 ideIdentityUI=mountWalletIDEIdentityPanel({root:ideIdentityRoot,api:window.ynxWallet,getKeyState:()=>keyState});
 ideIdentityOpen.addEventListener('click',()=>ideIdentityDialog.showModal());ideIdentityClose.addEventListener('click',()=>ideIdentityDialog.close());
 ideIdentityDialog.addEventListener('close',()=>{ideIdentityUI.invalidate();void window.ynxWallet.retireIDEIdentityPeer().catch(()=>{});});
 window.addEventListener('blur',()=>ideIdentityUI.invalidate());
 const projectControlDialog=document.createElement('dialog'),projectControlRoot=document.createElement('section'),projectControlOpen=document.createElement('button'),projectControlClose=document.createElement('button');
 projectControlDialog.setAttribute('aria-label','项目控制请求 / Project control request');projectControlOpen.type='button';projectControlOpen.textContent='项目控制请求 / Project control request';projectControlClose.type='button';projectControlClose.textContent='关闭视图 / Close view';
-projectControlDialog.append(projectControlClose,projectControlRoot);document.body.append(projectControlDialog);document.querySelector('#open-multichain').parentElement.append(projectControlOpen);
+projectControlDialog.append(projectControlClose,projectControlRoot);document.body.append(projectControlDialog);toolRow.append(projectControlOpen);
 projectControlUI=mountWalletProjectControlPanel({root:projectControlRoot,api:window.ynxWallet,getKeyState:()=>keyState});
 projectControlOpen.addEventListener('click',()=>projectControlDialog.showModal());projectControlClose.addEventListener('click',()=>projectControlDialog.close());
 projectControlDialog.addEventListener('close',()=>{projectControlUI.invalidate();void window.ynxWallet.retireIDEProjectControl().catch(()=>{});});
@@ -1630,6 +1636,6 @@ window.addEventListener('blur',()=>projectControlUI.invalidate());
 // Full approved desktop presentation consumes only existing public state and
 // delegates all protected actions to their original controls/controllers.
 transferReviewSummaryUI=createDesktopPQTransferSummary({root:document.getElementById('provider-transfer-summary'),document,getContext:()=>keyState});
-desktopUI=createApprovedDesktopUI({agentManagement:createDesktopAgentDelegationsRenderer(window.ynxWallet),document,api:window.ynxWallet,navigate:setView,unlock:()=>document.querySelector('#unlock-wallet').click(),openImport:()=>document.querySelector('#open-import').click(),openCrossChain:()=>{if(window.ynxWallet.crossChain)cctpOpen?.click();},openNetworks:()=>document.querySelector('#open-multichain').click(),reviewPending:presentApproval,writeClipboard:writeReceivingClipboard});
+desktopUI=createApprovedDesktopUI({agentManagement:createDesktopAgentDelegationsRenderer(window.ynxWallet),document,api:window.ynxWallet,navigate:setView,unlock:()=>document.querySelector('#unlock-wallet').click(),openImport:()=>document.querySelector('#open-import').click(),openCrossChain:()=>{if(window.ynxWallet.crossChain)cctpOpen?.click();},openNetworks:()=>document.querySelector('#open-multichain')?.click(),reviewPending:presentApproval,writeClipboard:writeReceivingClipboard});
 presentApproval();
 if(accountStatusObserved)desktopUI.render(accountState,keyState);

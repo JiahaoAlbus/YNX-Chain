@@ -2,8 +2,6 @@ import { evmAddressFromYNX, ynxAddressFromEVM } from "@ynx-chain/wallet-auth";
 import { getAddress } from "ethers";
 import { decodeLocalQRText } from "./walletconnect-qr-decoder.mjs";
 import {address as evmAddress} from './multichain-evm.mjs';
-import {validateBitcoinAddress} from './multichain-bitcoin.mjs';
-import {tronAddress} from './multichain-tron.mjs';
 
 const invalid = () => { throw Object.assign(new Error("Use a valid YNX Testnet address or a YNXT receiving link for network 6423."), { code: "INVALID_PAYMENT_RECIPIENT" }); };
 
@@ -57,9 +55,11 @@ export async function decodeFamilyRecipientQR(input,{expected,readNetworks,getCo
     // Only the existing amount-free receiving producer's URI or a bare address.
     const address=raw.startsWith('bitcoin:')?raw.slice(8):raw;
     if(!/^(bc1|tb1)[a-zA-Z0-9]+$/i.test(address))throw Error('FAMILY_RECIPIENT_INVALID');
+    const {validateBitcoinAddress}=await import('./multichain-bitcoin.mjs');
     account=validateBitcoinAddress(address,expected.network).address;
   }else{
     if(!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(raw))throw Error('FAMILY_RECIPIENT_INVALID');
+    const {tronAddress}=await import('./multichain-tron.mjs');
     account=tronAddress(raw).base58;
   }
   await verify();

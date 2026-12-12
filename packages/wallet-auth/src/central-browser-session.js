@@ -1,3 +1,4 @@
+import {createCentralOIDCProvider,CENTRAL_OIDC_PROTOCOL,CENTRAL_OIDC_ROUTES} from './central-oidc-provider.js';
 import {createCentralBackendVerifier,createCentralFamilySeal,backendBodyDigest} from './central-browser-backend-auth.js';
 import {centralUIPage} from './central-browser-session-locale.js';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
@@ -6,6 +7,7 @@ import {secp256k1} from '@noble/curves/secp256k1.js';
 import {sha256} from '@noble/hashes/sha2.js';
 import {hexToBytes,utf8ToBytes} from '@noble/hashes/utils.js';
 import {canonicalJSON,exactFields,WalletAuthError} from './canonical.js';
+import {parsePrivateBusinessRegistrations} from './product-session-registry.js';
 import {walletIdentityFromPublicKey} from './crypto.js';
 import {CENTRAL_BROWSER_ISSUER,centralBrowserClient,centralBrowserProfiles,centralBrowserApprovedProfile} from './central-browser-session-registry.js';
 import {CENTRAL_BROWSER_PURPOSE,centralBrowserConsentSignBytes,parseCentralBrowserSignInApproval} from './central-browser-session-contract.js';
@@ -35,10 +37,16 @@ export function centralBrowserCookieToken(header,name=CENTRAL_BROWSER_COOKIE){
 // Identity-only grants are separate from existing Wallet ProductSession proofs.
 // No caller may use this grant to bypass a native/sensitive product scope.
 export class CentralBrowserSessionAuthority {
-  #store;#registry;#now;#random;#backendVerify;#familySeal;
-  constructor(registry,store,{now=()=>Date.now(),tokenFactory=random,backendClients=[],familySealKey=null}={}){
+  #store;#registry;#now;#random;#backendVerify;#familySeal;#oidc;#socialConsentClient;#productRevalidator;#businessRevalidation;#privateBackends;
+  constructor(registry,store,{now=()=>Date.now(),tokenFactory=random,backendClients=[],familySealKey=null,oidc=null,productRevalidator=null,businessRevalidation=false,privateBusinessRevalidation=false,privateProductRegistry=null,privateBackendRegistrations=[]}={}){
     if(!Array.isArray(registry)||!store?.transaction||typeof now!=='function'||typeof tokenFactory!=='function')fail('SSO_AUTHORITY_INVALID');
-    this.#registry=registry;this.#store=store;this.#now=now;this.#random=tokenFactory;this.#backendVerify=createCentralBackendVerifier(backendClients);this.#familySeal=createCentralFamilySeal(familySealKey);
+    this.#registry=registry;this.#store=store;this.#now=now;this.#random=tokenFactory;this.#backendVerify=createCentralBackendVerifier(backendClients);this.#familySeal=createCentralFamilySeal(familySealKey);this.#oidc=createCentralOIDCProvider(oidc);this.#socialConsentClient=registry.find(c=>c.productId==='social')?.clientId;
+    if(productRevalidator!==null&&typeof productRevalidator!=='function')fail('SSO_AUTHORITY_INVALID');this.#productRevalidator=productRevalidator;
+    if(typeof businessRevalidation!=='boolean')fail('SSO_AUTHORITY_INVALID');this.#businessRevalidation=businessRevalidation;
+    if(typeof privateBusinessRevalidation!=='boolean'||!Array.isArray(privateBackendRegistrations)||!privateBusinessRevalidation&&privateBackendRegistrations.length)fail('SSO_AUTHORITY_INVALID');
+    this.#privateBackends=privateBusinessRevalidation?parsePrivateBusinessRegistrations(privateProductRegistry,privateBackendRegistrations):Object.freeze([]);
+    if(this.#privateBackends.some(entry=>!backendClients.some(key=>key.clientId===entry.backendClientId&&key.keyId===entry.keyId)))fail('SSO_BACKEND_CONFIG_INVALID');
+    if(this.#oidc&&(!this.#socialConsentClient||registry.some(c=>c.clientId===this.#oidc.clientId)))fail('OIDC_CONFIG_INVALID');
   }
   challenge(initiator,transactionToken){
     const client=this.#initiator(initiator);if(!token(transactionToken))fail('SSO_BROWSER_BINDING_REQUIRED');
@@ -121,7 +129,7 @@ export class CentralBrowserSessionAuthority {
     const client=centralBrowserClient(this.#registry,{clientId:input.clientId,origin:input.origin,redirectUri:input.redirectUri});
     if(!token(input.code)||!token(input.state)||typeof input.codeVerifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(input.codeVerifier))fail('SSO_CODE_INVALID');
       const code=state.codes.find(value=>equal(value.codeHash,hash(input.code)));
-      if(!code||code.consumed)fail('SSO_CODE_REPLAY');
+      if(!code||code.protocol!==undefined||code.consumed)fail('SSO_CODE_REPLAY');
       if(code.expiresAt<=now)fail('SSO_CODE_EXPIRED');
       if(code.clientId!==client.clientId||code.origin!==client.origin||code.redirectUri!==client.redirectUri||code.state!==input.state)fail('SSO_CODE_BINDING_MISMATCH');
       if(!equal(code.codeChallenge,createHash('sha256').update(input.codeVerifier).digest('base64url')))fail('SSO_PKCE_MISMATCH');
@@ -175,7 +183,7 @@ export class CentralBrowserSessionAuthority {
     if(!token(grantToken))fail('SSO_GRANT_INVALID');
     return this.#transaction((state,now)=>{
       const grant=state.grants.find(value=>equal(value.tokenHash,hash(grantToken)));
-      if(!grant||grant.revoked||grant.expiresAt<=now||grant.clientId!==clientId)fail('SSO_GRANT_INVALID');
+      if(!grant||grant.protocol!==undefined||grant.revoked||grant.expiresAt<=now||grant.clientId!==clientId)fail('SSO_GRANT_INVALID');
       const session=state.sessions.find(value=>value.id===grant.sessionId);this.#assertActive(session,now);
       if(session.generation!==grant.generation)fail('SSO_GENERATION_REVOKED');const approved=this.#approved(state,session,clientId);if(grant.origin!==approved.origin||grant.audience!==approved.audience||canonicalJSON(grant.scopes)!==canonicalJSON(approved.scopes))fail('SSO_GRANT_INVALID');
       if(grant.familyId){const family=state.families?.find(f=>f.id===grant.familyId);this.#activeFamily(state,family,now);}else session.lastSeenAt=now; // Legacy behavior retained until this client adopts finite families.
@@ -187,7 +195,7 @@ export class CentralBrowserSessionAuthority {
     if(!token(grantToken))fail('SSO_GRANT_INVALID');
     return this.#transaction((state,now)=>{
       const grant=state.grants.find(value=>equal(value.tokenHash,hash(grantToken)));
-      if(!grant||grant.clientId!==clientId||grant.expiresAt<=now)fail('SSO_GRANT_INVALID');
+      if(!grant||grant.protocol!==undefined||grant.clientId!==clientId||grant.expiresAt<=now)fail('SSO_GRANT_INVALID');
       if(grant.revoked)return {revoked:true};
       const session=state.sessions.find(value=>value.id===grant.sessionId);
       if(!session||session.generation!==grant.generation||session.revoked)return {revoked:true};
@@ -200,6 +208,97 @@ export class CentralBrowserSessionAuthority {
       return {revoked:true};
     });
   }
+  revalidateProduct(input,proof){
+    exactFields(input,['clientId','session','requiredScopes'],'Server Product Session revalidation');
+    if(!this.#productRevalidator)fail('SSO_BACKEND_NOT_CONFIGURED');
+    return this.#transaction((state,now)=>{
+      const privateBackend=this.#privateBackends.find(entry=>entry.backendClientId===input.clientId);
+      const client=this.#registry.find(c=>c.clientId===input.clientId);
+      if(privateBackend){
+        const session=input.session;
+        if(!session||["chainId","productId","clientId","platform","applicationId","bundleId","packageId","origin","callback"].some(field=>session[field]!==privateBackend[field])||!Array.isArray(input.requiredScopes)||input.requiredScopes.length===0||input.requiredScopes.some(scope=>!privateBackend.allowedScopes.includes(scope))||proof?.keyId!==privateBackend.keyId)fail('SSO_CLIENT_MISMATCH');
+      }else{
+        // Legacy identity adoption remains separate and unchanged.
+        if(!client||input.session?.productId!==client.productId||input.clientId!==`${input.session?.clientId}-sso-v1`||!['web','android','ios','linux','macos','windows'].includes(input.session?.platform)||input.session.platform==='web'&&input.session.origin!==client.origin)fail('SSO_CLIENT_MISMATCH');
+        if(!this.#businessRevalidation&&(client.productId!=='social'||input.session.platform!=='web'))fail('SSO_CLIENT_MISMATCH');
+      }
+      if(state.backendNonces?.some(n=>n.hash===backendBodyDigest(proof?.nonce)&&n.clientId===input.clientId))fail('SSO_BACKEND_AUTH_REPLAY');
+      this.#authenticateBackend(state,now,'/v2/browser-sessions/product-revalidate',input,proof);
+      const result=this.#productRevalidator(input.session,input.requiredScopes,privateBackend?.productId??client.productId,new Date(now));
+      if(result?.active!==true||canonicalJSON(result.session)!==canonicalJSON(input.session))fail('SSO_PRODUCT_BINDING_INVALID');
+      return result;
+    });
+  }
+  // One synchronous authority decision while the BrowserStore owns its lock.
+  // No introspect()/renew() call here: either would recurse or renew a lease.
+  revalidateProductBrowser(input,proof){
+    exactFields(input,['clientId','session','requiredScopes','browser'],'Combined confidential authority read');
+    if(!this.#productRevalidator||!this.#businessRevalidation&&!this.#privateBackends.length)fail('SSO_BACKEND_NOT_CONFIGURED');
+    if(!Array.isArray(input.requiredScopes)||input.requiredScopes.length===0||input.requiredScopes.some(scope=>typeof scope!=='string')||new Set(input.requiredScopes).size!==input.requiredScopes.length||canonicalJSON([...input.requiredScopes].sort())!==canonicalJSON(input.requiredScopes))fail('SSO_CLIENT_MISMATCH');
+    exactFields(input.browser,['clientId','origin','grant'],'Original browser binding');
+    const browserClient=this.#registry.find(c=>c.clientId===input.browser.clientId);
+    if(!browserClient||browserClient.productId!==input.session?.productId||browserClient.origin!==input.browser.origin)fail('SSO_CLIENT_MISMATCH');
+    const original=input.browser.grant;
+    exactFields(original,['grantToken','identity','audience','scopes','expiresAt','csrf'],'Original sealed browser grant');
+    exactFields(original.identity,['subject','account','generation','expiresAt'],'Original browser identity');
+    if(!token(original.grantToken)||!token(original.csrf)||original.audience!==browserClient.audience||canonicalJSON(original.scopes)!==canonicalJSON(browserClient.scopes)||original.identity.account!==input.session.account||original.identity.subject!==input.session.account)fail('SSO_PRODUCT_BINDING_INVALID');
+    return this.#transaction((state,now)=>{
+      const privateBackend=this.#privateBackends.find(entry=>entry.backendClientId===input.clientId),client=this.#registry.find(c=>c.clientId===input.clientId);
+      if(privateBackend){
+        if(["chainId","productId","clientId","platform","applicationId","bundleId","packageId","origin","callback"].some(field=>input.session[field]!==privateBackend[field])||!Array.isArray(input.requiredScopes)||input.requiredScopes.length===0||input.requiredScopes.some(scope=>!privateBackend.allowedScopes.includes(scope))||proof?.keyId!==privateBackend.keyId)fail('SSO_CLIENT_MISMATCH');
+      }else if(!this.#businessRevalidation||!client||client.productId!==browserClient.productId||input.clientId!==`${input.session.clientId}-sso-v1`||input.session.platform!=='web'||input.session.origin!==client.origin)fail('SSO_CLIENT_MISMATCH');
+      if(state.backendNonces?.some(n=>n.hash===backendBodyDigest(proof?.nonce)&&n.clientId===input.clientId))fail('SSO_BACKEND_AUTH_REPLAY');
+      this.#authenticateBackend(state,now,'/v2/browser-sessions/product-browser-revalidate',input,proof);
+      const grant=state.grants.find(value=>equal(value.tokenHash,hash(original.grantToken)));
+      if(!grant||grant.protocol!==undefined||grant.revoked||grant.expiresAt<=now||grant.clientId!==browserClient.clientId)fail('SSO_GRANT_INVALID');
+      const session=state.sessions.find(value=>value.id===grant.sessionId);this.#assertActive(session,now);
+      if(session.generation!==grant.generation)fail('SSO_GENERATION_REVOKED');
+      const approved=this.#approved(state,session,browserClient.clientId);
+      if(grant.origin!==approved.origin||grant.audience!==approved.audience||canonicalJSON(grant.scopes)!==canonicalJSON(approved.scopes))fail('SSO_GRANT_INVALID');
+      if(grant.familyId)this.#activeFamily(state,state.families?.find(f=>f.id===grant.familyId),now);
+      if(canonicalJSON(this.#identity(session))!==canonicalJSON(original.identity)||grant.audience!==original.audience||canonicalJSON(grant.scopes)!==canonicalJSON(original.scopes)||iso(grant.expiresAt)!==original.expiresAt)fail('SSO_PRODUCT_BINDING_INVALID');
+      const result=this.#productRevalidator(input.session,input.requiredScopes,browserClient.productId,new Date(now));
+      // Promises/custom asynchronous verifiers cannot escape this lock boundary.
+      if(result?.then||result?.active!==true||canonicalJSON(result.session)!==canonicalJSON(input.session))fail('SSO_PRODUCT_BINDING_INVALID');
+      return {active:true,session:result.session,browser:structuredClone(input.browser)};
+    });
+  }
+  get oidcEnabled(){return this.#oidc!==null;}
+  oidcMetadata(){this.#requireOIDC();return this.#oidc.metadata();}
+  oidcJwks(){this.#requireOIDC();return this.#oidc.jwks();}
+  oidcRequest(input){this.#requireOIDC();return this.#oidc.request(input);}
+  oidcErrorRedirect(input,error){const request=this.oidcRequest(input),redirect=new URL(request.redirect_uri);if(!['login_required','access_denied'].includes(error))fail('OIDC_REQUEST_INVALID');redirect.searchParams.set('state',request.state);redirect.searchParams.set('error',error);return redirect.href;}
+  oidcLoginPage(input,browserToken){const request=this.oidcRequest(input),client=this.#registry.find(c=>c.clientId===this.#socialConsentClient);return this.loginPage({clientId:client.clientId,origin:client.origin,redirectUri:client.redirectUri,state:this.#oidc.loginState(request),codeChallenge:request.code_challenge,codeChallengeMethod:'S256'},browserToken);}
+  oidcAuthorize(input,sessionToken){
+    const request=this.oidcRequest(input);
+    return this.#transaction((state,now)=>{
+      const session=this.#active(state,sessionToken,now);this.#approved(state,session,this.#socialConsentClient);
+      const recent=state.challenges.some(r=>r.consumed&&r.createdSessionId===session.id&&r.challenge.initiator.clientId===this.#socialConsentClient&&r.challenge.initiator.state===this.#oidc.loginState(request)&&Date.parse(r.challenge.expiresAt)>now);
+      const force=request.prompt==='login'||request.max_age!==undefined&&(Number(request.max_age)===0||Math.floor(now/1000)-Math.floor(session.createdAt/1000)>Number(request.max_age));
+      if(force&&!recent)fail('SSO_LOGIN_REQUIRED');
+      if(state.codes.some(c=>c.protocol===CENTRAL_OIDC_PROTOCOL&&c.sessionId===session.id&&c.clientId===request.client_id&&c.state===request.state))fail('OIDC_TRANSACTION_REPLAY');
+      const code=this.#token();state.codes.push({protocol:CENTRAL_OIDC_PROTOCOL,codeHash:hash(code),sessionId:session.id,generation:session.generation,clientId:request.client_id,redirectUri:request.redirect_uri,scopes:request.scope.split(' '),state:request.state,nonce:request.nonce,codeChallenge:request.code_challenge,expiresAt:Math.min(now+60000,session.expiresAt,session.lastSeenAt+SESSION_IDLE),consumed:false});
+      const redirect=new URL(request.redirect_uri);redirect.searchParams.set('code',code);redirect.searchParams.set('state',request.state);return {redirectUri:redirect.href};
+    });
+  }
+  oidcRedeem(input,headers){
+    this.#requireOIDC();this.#oidc.authenticate(headers);input=this.#oidc.codeInput(input);
+    return this.#transaction((state,now)=>{
+      const code=state.codes.find(c=>equal(c.codeHash,hash(input.code)));
+      if(!code||code.protocol!==CENTRAL_OIDC_PROTOCOL||code.consumed||code.expiresAt<=now||code.clientId!==this.#oidc.clientId||code.redirectUri!==input.redirect_uri)fail('OIDC_CODE_INVALID');
+      if(!equal(code.codeChallenge,createHash('sha256').update(input.code_verifier).digest('base64url')))fail('OIDC_PKCE_MISMATCH');
+      const session=state.sessions.find(s=>s.id===code.sessionId);this.#assertActive(session,now);if(session.generation!==code.generation)fail('SSO_GENERATION_REVOKED');this.#approved(state,session,this.#socialConsentClient);
+      const expiresAt=Math.min(now+GRANT_LIFETIME,session.expiresAt,session.lastSeenAt+SESSION_IDLE),iat=Math.floor(now/1000),exp=Math.floor(expiresAt/1000);if(exp<=iat)fail('OIDC_CODE_INVALID');
+      const identityToken=this.#oidc.signIdentity({iss:CENTRAL_BROWSER_ISSUER,sub:session.account,aud:this.#oidc.clientId,iat,exp,auth_time:Math.floor(session.createdAt/1000),nonce:code.nonce,sid:session.id,ynx_account:session.account,ynx_generation:session.generation});
+      const accessToken=this.#token();state.grants.push({protocol:CENTRAL_OIDC_PROTOCOL,tokenHash:hash(accessToken),sessionId:session.id,generation:session.generation,clientId:this.#oidc.clientId,scopes:[...code.scopes],expiresAt:exp*1000,revoked:false});code.consumed=true;
+      return {access_token:accessToken,token_type:'Bearer',expires_in:exp-iat,id_token:identityToken,scope:code.scopes.join(' ')};
+    });
+  }
+  oidcUserInfo(accessToken){
+    this.#requireOIDC();if(!token(accessToken))fail('OIDC_TOKEN_INVALID');
+    return this.#transaction((state,now)=>{const grant=state.grants.find(g=>equal(g.tokenHash,hash(accessToken)));if(!grant||grant.protocol!==CENTRAL_OIDC_PROTOCOL||grant.clientId!==this.#oidc.clientId||grant.revoked||grant.expiresAt<=now)fail('OIDC_TOKEN_INVALID');const session=state.sessions.find(s=>s.id===grant.sessionId);this.#assertActive(session,now);if(session.generation!==grant.generation)fail('SSO_GENERATION_REVOKED');this.#approved(state,session,this.#socialConsentClient);return {sub:session.account,ynx_account:session.account,ynx_generation:session.generation};});
+  }
+  #requireOIDC(){if(!this.#oidc)fail('OIDC_NOT_CONFIGURED');}
   #approved(state,session,clientId){
     const proof=state.challenges.find(r=>r.consumed&&r.createdSessionId===session.id);
     if(!session.approvedClients){
@@ -240,16 +339,17 @@ export const CENTRAL_BROWSER_ROUTES=Object.freeze([
   '/sso/browser.js','/sso/session',
   '/v2/browser-sessions/bootstrap','/v2/browser-sessions/challenge','/v2/browser-sessions/complete',
   '/v2/browser-sessions/cancel','/v2/browser-sessions/profile','/v2/browser-sessions/status','/v2/browser-sessions/authorize',
-  '/v2/browser-sessions/token','/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity','/v2/browser-sessions/introspect','/v2/browser-sessions/logout','/v2/browser-sessions/logout-grant',
+  '/v2/browser-sessions/token','/v2/browser-sessions/product-revalidate','/v2/browser-sessions/product-browser-revalidate','/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity','/v2/browser-sessions/introspect','/v2/browser-sessions/logout','/v2/browser-sessions/logout-grant',
 ]);
 export class CentralBrowserSessionNodeRoutes {
   #authority;
   constructor(authority){this.#authority=authority;}
-  handles(path){return CENTRAL_BROWSER_ROUTES.includes(path);}
+  handles(path){return CENTRAL_BROWSER_ROUTES.includes(path)||this.#authority.oidcEnabled&&CENTRAL_OIDC_ROUTES.includes(path);}
   handle({method,url,headers,body=''}){
     const parsedUrl=new URL(url,CENTRAL_BROWSER_ISSUER),path=parsedUrl.pathname;
     try{
       if(!this.handles(path))fail('SSO_ROUTE_NOT_FOUND');
+      if(CENTRAL_OIDC_ROUTES.includes(path))return this.#handleOIDC({method,parsedUrl,headers,body});
       if(path==='/sso/browser.js'){
         if(method!=='GET'||parsedUrl.search||parsedUrl.hash)fail('SSO_METHOD_NOT_ALLOWED');
         return {status:200,headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'},body:readFileSync(new URL('./central-browser-session-browser.bundle.js',import.meta.url),'utf8')};
@@ -259,7 +359,7 @@ export class CentralBrowserSessionNodeRoutes {
         return {status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},body:centralUIPage('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YNX · Browser session</title><style>body{background:#fff;color:#122247;font:17px/1.6 system-ui;margin:0}main{max-width:560px;margin:8vh auto;padding:24px}button{min-height:44px;padding:12px 18px;border:0;border-radius:12px;background:#002FA7;color:#fff;font:inherit}button:disabled{opacity:.65}</style><main><h1>YNX browser session</h1><p id="status" role="status" aria-live="polite">Checking your server session…</p><p>Signing out here ends browser identity access across all linked YNX products. It does not revoke unrelated Wallet connection permissions.</p><button id="global-logout" type="button" disabled>Sign out of all YNX products</button><script id="context" type="application/json">{"mode":"session"}</script><script src="/sso/browser.js" defer></script></main></html>',headers['accept-language'])};
       }
       if(parsedUrl.hash||parsedUrl.search&&path!=='/v2/browser-sessions/authorize')fail('SSO_TRANSACTION_INVALID');
-      const backend=['/v2/browser-sessions/token','/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity','/v2/browser-sessions/introspect','/v2/browser-sessions/logout-grant'].includes(path);
+      const backend=['/v2/browser-sessions/token','/v2/browser-sessions/product-revalidate','/v2/browser-sessions/product-browser-revalidate','/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity','/v2/browser-sessions/introspect','/v2/browser-sessions/logout-grant'].includes(path);
       if(backend){
         // Credential responses are server-to-server ONLY. No product CORS, no
         // browser same-origin fetch, and no cookie auth to these two endpoints.
@@ -294,8 +394,7 @@ export class CentralBrowserSessionNodeRoutes {
         catch(error){if(error?.code!=='SSO_LOGIN_REQUIRED')throw error;
           if(prompt==='none'){const result=this.#authority.loginRequired(input);return this.#reply(303,{redirect:true},{location:result.redirectUri});}
           const bound=transaction??random(),page=this.#authority.loginPage(input,bound);
-          const data=canonicalJSON({...page,csrfToken:hash(bound)}).replaceAll('<','\\u003c');
-          return {status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss://relay.walletconnect.org https://pulse.walletconnect.org https://verify.walletconnect.org https://verify.walletconnect.com; frame-src https://verify.walletconnect.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",'set-cookie':centralBrowserCookie(bound,{transaction:true})},body:centralUIPage(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YNX · Sign in</title><style>body{margin:0;background:#fff;color:#122247;font:17px/1.6 system-ui}main{max-width:560px;margin:8vh auto;padding:24px}button,a{min-height:44px;padding:12px 18px;border-radius:12px}button{background:#002FA7;color:#fff;border:0;margin:8px 8px 8px 0;cursor:pointer}button:disabled{opacity:.65}select{width:100%;min-height:48px;font:inherit}a{color:#002FA7}#status{min-height:3em}</style><main><h1>Sign in with YNX Wallet</h1><p>Allow browser sign-in for registered YNX products. Private product permissions require separate approval.</p><label for="wallet">YNX Wallet</label><select id="wallet"></select><p id="status" role="status" aria-live="polite">Choose a wallet to continue.</p><button id="approve">Continue with YNX Wallet</button><button id="cancel">Cancel</button><p><a href="https://wallet.ynxweb4.com" target="_blank" rel="noopener noreferrer">Get YNX Wallet</a></p><p><small>Portions © 2025 Reown, Inc. All Rights Reserved. WalletConnect connection uses the official Reown network.</small></p><script id="context" type="application/json">${data}</script><script src="/sso/browser.js" defer></script></main></html>`,headers['accept-language'])};
+          return this.#loginResponse(page,bound,headers);
         }
       }
       const input=json();if(!backend)csrf();
@@ -307,8 +406,10 @@ export class CentralBrowserSessionNodeRoutes {
         return this.#reply(200,{identity:result.identity,initiator:result.initiator},{'set-cookie':centralBrowserCookie(result.sessionToken)});
       }
       if(path==='/v2/browser-sessions/cancel'){exactFields(input,['challengeId'],'Central browser cancellation');return this.#reply(200,this.#authority.cancel(input.challengeId,transaction));}
-      if(['/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity'].includes(path)){
+      if(['/v2/browser-sessions/product-revalidate','/v2/browser-sessions/product-browser-revalidate','/v2/browser-sessions/token-family','/v2/browser-sessions/renew','/v2/browser-sessions/revoke-family','/v2/browser-sessions/activity'].includes(path)){
         const raw=headers['x-ynx-backend-proof'];if(typeof raw!=='string'||raw.length>4096||!/^[A-Za-z0-9_-]+$/.test(raw))fail('SSO_BACKEND_AUTH_REQUIRED');let proof;try{proof=JSON.parse(Buffer.from(raw,'base64url').toString('utf8'))}catch{fail('SSO_BACKEND_AUTH_INVALID')}
+        if(path.endsWith('/product-browser-revalidate'))return this.#reply(200,this.#authority.revalidateProductBrowser(input,proof));
+        if(path.endsWith('/product-revalidate'))return this.#reply(200,this.#authority.revalidateProduct(input,proof));
         const method=path.endsWith('/token-family')?'redeemWithFamily':path.endsWith('/renew')?'renewFamily':path.endsWith('/activity')?'recordFamilyActivity':'revokeFamily';return this.#reply(200,this.#authority[method](input,proof));
       }
       if(path==='/v2/browser-sessions/token')return this.#reply(200,this.#authority.redeem(input));
@@ -320,6 +421,47 @@ export class CentralBrowserSessionNodeRoutes {
       const code=error instanceof WalletAuthError?error.code:'SSO_INTERNAL';
       const status=['SSO_LOGIN_REQUIRED','SSO_GRANT_INVALID','SSO_GENERATION_REVOKED'].includes(code)?401:code==='SSO_STATE_BUSY'?503:['SSO_CSRF_MISMATCH','SSO_ORIGIN_MISMATCH','SSO_BACKEND_ONLY'].includes(code)?403:code==='SSO_METHOD_NOT_ALLOWED'?405:code.startsWith('SSO_STATE')||code==='SSO_INTERNAL'?500:400;
       return this.#reply(status,{error:{code},ok:false});
+    }
+  }
+  #loginResponse(page,bound,headers,extra={}){
+    const data=canonicalJSON({...page,...extra,csrfToken:hash(bound)}).replaceAll('<','\\u003c');
+          return {status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss://relay.walletconnect.org https://pulse.walletconnect.org https://verify.walletconnect.org https://verify.walletconnect.com; frame-src https://verify.walletconnect.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",'set-cookie':centralBrowserCookie(bound,{transaction:true})},body:centralUIPage(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YNX · Sign in</title><style>body{margin:0;background:#fff;color:#122247;font:17px/1.6 system-ui}main{max-width:560px;margin:8vh auto;padding:24px}button,a{min-height:44px;padding:12px 18px;border-radius:12px}button{background:#002FA7;color:#fff;border:0;margin:8px 8px 8px 0;cursor:pointer}button:disabled{opacity:.65}select{width:100%;min-height:48px;font:inherit}a{color:#002FA7}#status{min-height:3em}</style><main><h1>Sign in with YNX Wallet</h1><p>Allow browser sign-in for registered YNX products. Private product permissions require separate approval.</p><label for="wallet">YNX Wallet</label><select id="wallet"></select><p id="status" role="status" aria-live="polite">Choose a wallet to continue.</p><button id="approve">Continue with YNX Wallet</button><button id="cancel">Cancel</button><p><a href="https://wallet.ynxweb4.com" target="_blank" rel="noopener noreferrer">Get YNX Wallet</a></p><p><small>Portions © 2025 Reown, Inc. All Rights Reserved. WalletConnect connection uses the official Reown network.</small></p><script id="context" type="application/json">${data}</script><script src="/sso/browser.js" defer></script></main></html>`,headers['accept-language'])};
+  }
+  #handleOIDC({method,parsedUrl,headers,body}){
+    const path=parsedUrl.pathname;
+    try{
+      if(parsedUrl.hash||(path!=='/oidc/authorize'||method==='POST')&&parsedUrl.search)fail('OIDC_REQUEST_INVALID');
+      if(['/.well-known/openid-configuration','/oidc/jwks'].includes(path)){
+        if(method!=='GET')fail('OIDC_METHOD_INVALID');return this.#reply(200,path.endsWith('/jwks')?this.#authority.oidcJwks():this.#authority.oidcMetadata());
+      }
+      if(path==='/oidc/authorize'){
+        if(!['GET','POST'].includes(method)||headers['sec-fetch-dest']!==undefined&&headers['sec-fetch-dest']!=='document')fail('OIDC_REQUEST_INVALID');
+        if(method==='POST'&&(typeof body!=='string'||Buffer.byteLength(body)>16384||typeof headers['content-type']!=='string'||!/^application\/x-www-form-urlencoded(?:;\s*charset=utf-8)?$/i.test(headers['content-type'])))fail('OIDC_REQUEST_INVALID');
+        if(method==='GET'&&body!=='')fail('OIDC_REQUEST_INVALID');
+        const params=method==='POST'?new URLSearchParams(body):parsedUrl.searchParams,input=Object.fromEntries(params);if([...params].length!==Object.keys(input).length)fail('OIDC_REQUEST_INVALID');const request=this.#authority.oidcRequest(input);
+        if(headers.origin!==undefined&&headers.origin!==CENTRAL_BROWSER_ISSUER&&(method!=='POST'||headers.origin!==new URL(request.redirect_uri).origin))fail('OIDC_REQUEST_INVALID');
+        // Canonical top-level GET retains the exact normalized request for the
+        // original Wallet page reload/complete path after form serialization.
+        if(method==='POST')return this.#reply(303,{redirect:true},{location:CENTRAL_BROWSER_ISSUER+'/oidc/authorize?'+new URLSearchParams(request)});
+        try{const result=this.#authority.oidcAuthorize(request,centralBrowserCookieToken(headers.cookie));return this.#reply(303,{redirect:true},{location:result.redirectUri});}
+        catch(error){if(error?.code!=='SSO_LOGIN_REQUIRED')throw error;
+          if(request.prompt==='none')return this.#reply(303,{redirect:true},{location:this.#authority.oidcErrorRedirect(request,'login_required')});
+          const bound=centralBrowserCookieToken(headers.cookie,CENTRAL_BROWSER_TRANSACTION_COOKIE)??random(),page=this.#authority.oidcLoginPage(request,bound);
+          return this.#loginResponse(page,bound,headers,{mode:'oidc',oidcCancelRedirect:this.#authority.oidcErrorRedirect(request,'access_denied')});
+        }
+      }
+      if(path==='/oidc/token'){
+        if(method!=='POST')fail('OIDC_METHOD_INVALID');if(typeof body!=='string'||Buffer.byteLength(body)>16384||typeof headers['content-type']!=='string'||!/^application\/x-www-form-urlencoded(?:;\s*charset=utf-8)?$/i.test(headers['content-type']))fail('OIDC_REQUEST_INVALID');
+        const params=new URLSearchParams(body),input=Object.fromEntries(params);if([...params].length!==Object.keys(input).length)fail('OIDC_REQUEST_INVALID');return this.#reply(200,this.#authority.oidcRedeem(input,headers));
+      }
+      if(path==='/oidc/userinfo'){
+        if(!['GET','POST'].includes(method))fail('OIDC_METHOD_INVALID');if(body!=='')fail('OIDC_REQUEST_INVALID');if(headers.origin!==undefined||headers.cookie!==undefined||headers['sec-fetch-site']!==undefined)fail('OIDC_BACKEND_ONLY');
+        if(typeof headers.authorization!=='string'||!/^Bearer [A-Za-z0-9_-]{43}$/.test(headers.authorization))fail('OIDC_TOKEN_INVALID');return this.#reply(200,this.#authority.oidcUserInfo(headers.authorization.slice(7)));
+      }
+      fail('OIDC_REQUEST_INVALID');
+    }catch(error){
+      const code=error instanceof WalletAuthError?error.code:'OIDC_INTERNAL',client=code==='OIDC_CLIENT_AUTH_INVALID',token=path==='/oidc/userinfo',busy=code==='SSO_STATE_BUSY',infrastructure=code==='OIDC_INTERNAL'||code.startsWith('SSO_STATE'),status=code==='OIDC_METHOD_INVALID'?405:busy?503:infrastructure?500:client||token&&code!=='OIDC_REQUEST_INVALID'?401:400;
+      return this.#reply(status,{error:busy?'temporarily_unavailable':infrastructure?'server_error':client?'invalid_client':token&&status===401?'invalid_token':path==='/oidc/token'?'invalid_grant':'invalid_request'},client?{'www-authenticate':'Basic realm="YNX Central OpenID"'}:token&&status===401?{'www-authenticate':'Bearer error="invalid_token"'}:{});
     }
   }
   #reply(status,payload,headers={}){return {status,headers:{'cache-control':'no-store','content-type':'application/json; charset=utf-8','referrer-policy':'no-referrer','x-content-type-options':'nosniff',...headers},body:canonicalJSON(payload)};}

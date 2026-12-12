@@ -9905,167 +9905,6 @@ if (cid) {
     }
   });
 
-  // node_modules/@noble/ciphers/esm/utils.js
-  function isBytes6(a3) {
-    return a3 instanceof Uint8Array || ArrayBuffer.isView(a3) && a3.constructor.name === "Uint8Array";
-  }
-  function abool2(b4) {
-    if (typeof b4 !== "boolean")
-      throw new Error(`boolean expected, not ${b4}`);
-  }
-  function anumber4(n4) {
-    if (!Number.isSafeInteger(n4) || n4 < 0)
-      throw new Error("positive integer expected, got " + n4);
-  }
-  function abytes5(b4, ...lengths) {
-    if (!isBytes6(b4))
-      throw new Error("Uint8Array expected");
-    if (lengths.length > 0 && !lengths.includes(b4.length))
-      throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b4.length);
-  }
-  function aexists3(instance, checkFinished = true) {
-    if (instance.destroyed)
-      throw new Error("Hash instance has been destroyed");
-    if (checkFinished && instance.finished)
-      throw new Error("Hash#digest() has already been called");
-  }
-  function aoutput3(out, instance) {
-    abytes5(out);
-    const min = instance.outputLen;
-    if (out.length < min) {
-      throw new Error("digestInto() expects output buffer of length at least " + min);
-    }
-  }
-  function u323(arr) {
-    return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
-  }
-  function clean3(...arrays) {
-    for (let i3 = 0; i3 < arrays.length; i3++) {
-      arrays[i3].fill(0);
-    }
-  }
-  function createView3(arr) {
-    return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
-  }
-  function utf8ToBytes4(str) {
-    if (typeof str !== "string")
-      throw new Error("string expected");
-    return new Uint8Array(new TextEncoder().encode(str));
-  }
-  function toBytes5(data) {
-    if (typeof data === "string")
-      data = utf8ToBytes4(data);
-    else if (isBytes6(data))
-      data = copyBytes(data);
-    else
-      throw new Error("Uint8Array expected, got " + typeof data);
-    return data;
-  }
-  function checkOpts(defaults, opts) {
-    if (opts == null || typeof opts !== "object")
-      throw new Error("options must be defined");
-    const merged = Object.assign(defaults, opts);
-    return merged;
-  }
-  function equalBytes(a3, b4) {
-    if (a3.length !== b4.length)
-      return false;
-    let diff = 0;
-    for (let i3 = 0; i3 < a3.length; i3++)
-      diff |= a3[i3] ^ b4[i3];
-    return diff === 0;
-  }
-  function getOutput(expectedLength, out, onlyAligned = true) {
-    if (out === void 0)
-      return new Uint8Array(expectedLength);
-    if (out.length !== expectedLength)
-      throw new Error("invalid output length, expected " + expectedLength + ", got: " + out.length);
-    if (onlyAligned && !isAligned32(out))
-      throw new Error("invalid output, must be aligned");
-    return out;
-  }
-  function setBigUint642(view, byteOffset, value, isLE4) {
-    if (typeof view.setBigUint64 === "function")
-      return view.setBigUint64(byteOffset, value, isLE4);
-    const _32n3 = BigInt(32);
-    const _u32_max = BigInt(4294967295);
-    const wh = Number(value >> _32n3 & _u32_max);
-    const wl = Number(value & _u32_max);
-    const h4 = isLE4 ? 4 : 0;
-    const l4 = isLE4 ? 0 : 4;
-    view.setUint32(byteOffset + h4, wh, isLE4);
-    view.setUint32(byteOffset + l4, wl, isLE4);
-  }
-  function u64Lengths(dataLength, aadLength, isLE4) {
-    abool2(isLE4);
-    const num = new Uint8Array(16);
-    const view = createView3(num);
-    setBigUint642(view, 0, BigInt(aadLength), isLE4);
-    setBigUint642(view, 8, BigInt(dataLength), isLE4);
-    return num;
-  }
-  function isAligned32(bytes) {
-    return bytes.byteOffset % 4 === 0;
-  }
-  function copyBytes(bytes) {
-    return Uint8Array.from(bytes);
-  }
-  var isLE3, wrapCipher;
-  var init_utils4 = __esm({
-    "node_modules/@noble/ciphers/esm/utils.js"() {
-      isLE3 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
-      wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
-        function wrappedCipher(key, ...args) {
-          abytes5(key);
-          if (!isLE3)
-            throw new Error("Non little-endian hardware is not yet supported");
-          if (params.nonceLength !== void 0) {
-            const nonce = args[0];
-            if (!nonce)
-              throw new Error("nonce / iv required");
-            if (params.varSizeNonce)
-              abytes5(nonce);
-            else
-              abytes5(nonce, params.nonceLength);
-          }
-          const tagl = params.tagLength;
-          if (tagl && args[1] !== void 0) {
-            abytes5(args[1]);
-          }
-          const cipher = constructor(key, ...args);
-          const checkOutput = (fnLength, output) => {
-            if (output !== void 0) {
-              if (fnLength !== 2)
-                throw new Error("cipher output not supported");
-              abytes5(output);
-            }
-          };
-          let called = false;
-          const wrCipher = {
-            encrypt(data, output) {
-              if (called)
-                throw new Error("cannot encrypt() twice with same key + nonce");
-              called = true;
-              abytes5(data);
-              checkOutput(cipher.encrypt.length, output);
-              return cipher.encrypt(data, output);
-            },
-            decrypt(data, output) {
-              abytes5(data);
-              if (tagl && data.length < tagl)
-                throw new Error("invalid ciphertext length: smaller than tagLength=" + tagl);
-              checkOutput(cipher.decrypt.length, output);
-              return cipher.decrypt(data, output);
-            }
-          };
-          return wrCipher;
-        }
-        Object.assign(wrappedCipher, params);
-        return wrappedCipher;
-      };
-    }
-  });
-
   // node_modules/ox/_esm/core/Keystore.js
   var init_Keystore = __esm({
     "node_modules/ox/_esm/core/Keystore.js"() {
@@ -11185,7 +11024,7 @@ if (cid) {
   });
 
   // node_modules/@walletconnect/utils/node_modules/@noble/hashes/esm/_md.js
-  function setBigUint643(view, byteOffset, value, isLE4) {
+  function setBigUint642(view, byteOffset, value, isLE4) {
     if (typeof view.setBigUint64 === "function")
       return view.setBigUint64(byteOffset, value, isLE4);
     const _32n3 = BigInt(32);
@@ -11261,7 +11100,7 @@ if (cid) {
           }
           for (let i3 = pos; i3 < blockLen; i3++)
             buffer[i3] = 0;
-          setBigUint643(view, blockLen - 8, BigInt(this.length * 8), isLE4);
+          setBigUint642(view, blockLen - 8, BigInt(this.length * 8), isLE4);
           this.process(view, 0);
           const oview = createView(out);
           const len = this.outputLen;
@@ -13909,7 +13748,168 @@ if (cid) {
     }
   });
 
-  // node_modules/@noble/ciphers/esm/_arx.js
+  // node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/utils.js
+  function isBytes6(a3) {
+    return a3 instanceof Uint8Array || ArrayBuffer.isView(a3) && a3.constructor.name === "Uint8Array";
+  }
+  function abool2(b4) {
+    if (typeof b4 !== "boolean")
+      throw new Error(`boolean expected, not ${b4}`);
+  }
+  function anumber4(n4) {
+    if (!Number.isSafeInteger(n4) || n4 < 0)
+      throw new Error("positive integer expected, got " + n4);
+  }
+  function abytes5(b4, ...lengths) {
+    if (!isBytes6(b4))
+      throw new Error("Uint8Array expected");
+    if (lengths.length > 0 && !lengths.includes(b4.length))
+      throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b4.length);
+  }
+  function aexists3(instance, checkFinished = true) {
+    if (instance.destroyed)
+      throw new Error("Hash instance has been destroyed");
+    if (checkFinished && instance.finished)
+      throw new Error("Hash#digest() has already been called");
+  }
+  function aoutput3(out, instance) {
+    abytes5(out);
+    const min = instance.outputLen;
+    if (out.length < min) {
+      throw new Error("digestInto() expects output buffer of length at least " + min);
+    }
+  }
+  function u323(arr) {
+    return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
+  }
+  function clean3(...arrays) {
+    for (let i3 = 0; i3 < arrays.length; i3++) {
+      arrays[i3].fill(0);
+    }
+  }
+  function createView3(arr) {
+    return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+  }
+  function utf8ToBytes4(str) {
+    if (typeof str !== "string")
+      throw new Error("string expected");
+    return new Uint8Array(new TextEncoder().encode(str));
+  }
+  function toBytes5(data) {
+    if (typeof data === "string")
+      data = utf8ToBytes4(data);
+    else if (isBytes6(data))
+      data = copyBytes(data);
+    else
+      throw new Error("Uint8Array expected, got " + typeof data);
+    return data;
+  }
+  function checkOpts(defaults, opts) {
+    if (opts == null || typeof opts !== "object")
+      throw new Error("options must be defined");
+    const merged = Object.assign(defaults, opts);
+    return merged;
+  }
+  function equalBytes(a3, b4) {
+    if (a3.length !== b4.length)
+      return false;
+    let diff = 0;
+    for (let i3 = 0; i3 < a3.length; i3++)
+      diff |= a3[i3] ^ b4[i3];
+    return diff === 0;
+  }
+  function getOutput(expectedLength, out, onlyAligned = true) {
+    if (out === void 0)
+      return new Uint8Array(expectedLength);
+    if (out.length !== expectedLength)
+      throw new Error("invalid output length, expected " + expectedLength + ", got: " + out.length);
+    if (onlyAligned && !isAligned32(out))
+      throw new Error("invalid output, must be aligned");
+    return out;
+  }
+  function setBigUint643(view, byteOffset, value, isLE4) {
+    if (typeof view.setBigUint64 === "function")
+      return view.setBigUint64(byteOffset, value, isLE4);
+    const _32n3 = BigInt(32);
+    const _u32_max = BigInt(4294967295);
+    const wh = Number(value >> _32n3 & _u32_max);
+    const wl = Number(value & _u32_max);
+    const h4 = isLE4 ? 4 : 0;
+    const l4 = isLE4 ? 0 : 4;
+    view.setUint32(byteOffset + h4, wh, isLE4);
+    view.setUint32(byteOffset + l4, wl, isLE4);
+  }
+  function u64Lengths(dataLength, aadLength, isLE4) {
+    abool2(isLE4);
+    const num = new Uint8Array(16);
+    const view = createView3(num);
+    setBigUint643(view, 0, BigInt(aadLength), isLE4);
+    setBigUint643(view, 8, BigInt(dataLength), isLE4);
+    return num;
+  }
+  function isAligned32(bytes) {
+    return bytes.byteOffset % 4 === 0;
+  }
+  function copyBytes(bytes) {
+    return Uint8Array.from(bytes);
+  }
+  var isLE3, wrapCipher;
+  var init_utils4 = __esm({
+    "node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/utils.js"() {
+      isLE3 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+      wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
+        function wrappedCipher(key, ...args) {
+          abytes5(key);
+          if (!isLE3)
+            throw new Error("Non little-endian hardware is not yet supported");
+          if (params.nonceLength !== void 0) {
+            const nonce = args[0];
+            if (!nonce)
+              throw new Error("nonce / iv required");
+            if (params.varSizeNonce)
+              abytes5(nonce);
+            else
+              abytes5(nonce, params.nonceLength);
+          }
+          const tagl = params.tagLength;
+          if (tagl && args[1] !== void 0) {
+            abytes5(args[1]);
+          }
+          const cipher = constructor(key, ...args);
+          const checkOutput = (fnLength, output) => {
+            if (output !== void 0) {
+              if (fnLength !== 2)
+                throw new Error("cipher output not supported");
+              abytes5(output);
+            }
+          };
+          let called = false;
+          const wrCipher = {
+            encrypt(data, output) {
+              if (called)
+                throw new Error("cannot encrypt() twice with same key + nonce");
+              called = true;
+              abytes5(data);
+              checkOutput(cipher.encrypt.length, output);
+              return cipher.encrypt(data, output);
+            },
+            decrypt(data, output) {
+              abytes5(data);
+              if (tagl && data.length < tagl)
+                throw new Error("invalid ciphertext length: smaller than tagLength=" + tagl);
+              checkOutput(cipher.decrypt.length, output);
+              return cipher.decrypt(data, output);
+            }
+          };
+          return wrCipher;
+        }
+        Object.assign(wrappedCipher, params);
+        return wrappedCipher;
+      };
+    }
+  });
+
+  // node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/_arx.js
   function rotl(a3, b4) {
     return a3 << b4 | a3 >>> 32 - b4;
   }
@@ -14009,7 +14009,7 @@ if (cid) {
   }
   var _utf8ToBytes, sigma16, sigma32, sigma16_32, sigma32_32, BLOCK_LEN, BLOCK_LEN32, MAX_COUNTER, U32_EMPTY;
   var init_arx = __esm({
-    "node_modules/@noble/ciphers/esm/_arx.js"() {
+    "node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/_arx.js"() {
       init_utils4();
       _utf8ToBytes = (str) => Uint8Array.from(str.split("").map((c4) => c4.charCodeAt(0)));
       sigma16 = _utf8ToBytes("expand 16-byte k");
@@ -14023,7 +14023,7 @@ if (cid) {
     }
   });
 
-  // node_modules/@noble/ciphers/esm/_poly1305.js
+  // node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/_poly1305.js
   function wrapConstructorWithKey(hashCons) {
     const hashC = (msg, key) => hashCons(key).update(toBytes5(msg)).digest();
     const tmp = hashCons(new Uint8Array(32));
@@ -14034,7 +14034,7 @@ if (cid) {
   }
   var u8to16, Poly1305, poly1305;
   var init_poly1305 = __esm({
-    "node_modules/@noble/ciphers/esm/_poly1305.js"() {
+    "node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/_poly1305.js"() {
       init_utils4();
       u8to16 = (a3, i3) => a3[i3++] & 255 | (a3[i3++] & 255) << 8;
       Poly1305 = class {
@@ -14284,7 +14284,7 @@ if (cid) {
     }
   });
 
-  // node_modules/@noble/ciphers/esm/chacha.js
+  // node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/chacha.js
   function chachaCore(s2, k5, n4, out, cnt, rounds = 20) {
     let y00 = s2[0], y01 = s2[1], y02 = s2[2], y03 = s2[3], y04 = k5[0], y05 = k5[1], y06 = k5[2], y07 = k5[3], y08 = k5[4], y09 = k5[5], y10 = k5[6], y11 = k5[7], y12 = cnt, y13 = n4[0], y14 = n4[1], y15 = n4[2];
     let x00 = y00, x01 = y01, x02 = y02, x03 = y03, x04 = y04, x05 = y05, x06 = y06, x07 = y07, x08 = y08, x09 = y09, x10 = y10, x11 = y11, x12 = y12, x13 = y13, x14 = y14, x15 = y15;
@@ -14464,7 +14464,7 @@ if (cid) {
   }
   var chacha20, xchacha20, ZEROS16, updatePadded, ZEROS32, _poly1305_aead, chacha20poly1305, xchacha20poly1305;
   var init_chacha = __esm({
-    "node_modules/@noble/ciphers/esm/chacha.js"() {
+    "node_modules/@walletconnect/utils/node_modules/@noble/ciphers/esm/chacha.js"() {
       init_arx();
       init_poly1305();
       init_utils4();
@@ -25760,7 +25760,7 @@ ${e2.length}`, n4 = new TextEncoder().encode(t2 + e2);
     uniqueSorted(products.map((item) => item.productId), "productId");
     unique(products.map((item) => item.clientId), "clientId");
     unique(products.map((item) => item.applicationId), "applicationId");
-    unique(products.map((item) => item.webOrigin), "webOrigin");
+    unique(products.filter((item) => !item.platforms || item.platforms.includes("web")).map((item) => item.webOrigin), "webOrigin");
     unique(products.filter((item) => item.nativeCallback !== null).map((item) => new URL(item.nativeCallback).protocol), "native callback scheme");
     const legacy = products.flatMap((item) => item.legacyCallbacks.map((value) => `${value}
 ${item.productId}`));
@@ -25775,17 +25775,27 @@ ${item.productId}`));
   }
   function parseProduct(input) {
     const hasPlatforms = input !== null && typeof input === "object" && Object.hasOwn(input, "platforms");
-    exactFields(input, hasPlatforms ? [...PRODUCT_FIELDS, "platforms"] : PRODUCT_FIELDS, "Product Session product registration");
-    if (hasPlatforms && (!Array.isArray(input.platforms) || input.platforms.length !== 1 || input.platforms[0] !== "web")) {
-      fail("INVALID_ROUTER_REGISTRY", "Explicit Product Session platforms must be exactly [web]");
-    }
+    const hasWebCallback = input !== null && typeof input === "object" && Object.hasOwn(input, "webCallback");
+    exactFields(input, [...PRODUCT_FIELDS, ...hasPlatforms ? ["platforms"] : [], ...hasWebCallback ? ["webCallback"] : []], "Product Session product registration");
+    const platforms = hasPlatforms ? stringList(input.platforms, "platforms", 1, PRODUCT_SESSION_PLATFORMS.length, (value) => {
+      if (!PRODUCT_SESSION_PLATFORMS.includes(value)) fail("INVALID_ROUTER_REGISTRY", "Product platform is unsupported");
+      return value;
+    }) : PRODUCT_SESSION_PLATFORMS;
     const productId = pattern(input.productId, "productId", /^[a-z][a-z0-9-]{1,31}$/);
     const clientId = pattern(input.clientId, "clientId", /^[a-z][a-z0-9._-]{2,63}$/);
     const displayName = text(input.displayName, "displayName", 2, 64);
     const applicationId = pattern(input.applicationId, "applicationId", /^[A-Za-z][A-Za-z0-9.-]{2,127}$/);
     const webOrigin = httpsURL(input.webOrigin, "webOrigin", true);
+    let webCallback;
+    if (hasWebCallback) {
+      webCallback = callback(input.webCallback, "webCallback", { allowHttps: true });
+      const target = new URL(webCallback);
+      if (!platforms.includes("web") || target.protocol !== "https:" || target.origin !== webOrigin || target.search || target.hash || target.pathname === "/" || target.pathname.split("/").some((part) => part === "." || part === "..") || target.pathname.includes("%")) {
+        fail("INVALID_ROUTER_REGISTRY", "Web callback requires an exact same-origin registered Web client route");
+      }
+    }
     let nativeCallback, legacyCallbacks;
-    if (hasPlatforms) {
+    if (!platforms.some((platform) => platform !== "web")) {
       if (input.nativeCallback !== null || !Array.isArray(input.legacyCallbacks) || input.legacyCallbacks.length !== 0) {
         fail("INVALID_ROUTER_REGISTRY", "Web-only products cannot register native or legacy callbacks");
       }
@@ -25813,7 +25823,8 @@ ${item.productId}`));
       applicationId,
       webOrigin,
       nativeCallback,
-      ...hasPlatforms ? { platforms: Object.freeze(["web"]) } : {},
+      ...hasPlatforms ? { platforms: Object.freeze(platforms) } : {},
+      ...hasWebCallback ? { webCallback } : {},
       legacyCallbacks: Object.freeze(legacyCallbacks),
       scopes: Object.freeze(scopes),
       evmCompatible: input.evmCompatible,
@@ -25877,9 +25888,12 @@ ${item.productId}`));
   // src/central-browser-session-registry.js
   var CENTRAL_BROWSER_ISSUER = "https://wallet-auth.ynxweb4.com";
   var ADOPTED = Object.freeze(["finance", "exchange", "quant", "social", "ai", "developer"]);
-  function createCentralBrowserSessionRegistry(productRegistry) {
+  var ECOSYSTEM_ADOPTED = Object.freeze([...ADOPTED, "calendar", "cloud", "docs", "mail", "shop", "video", "creator-studio"]);
+  function createCentralBrowserSessionRegistry(productRegistry, options = {}) {
+    exactFields(options, Object.hasOwn(options, "ecosystem") ? ["ecosystem"] : [], "Central adoption configuration");
+    if (Object.hasOwn(options, "ecosystem") && typeof options.ecosystem !== "boolean") fail2("SSO_REGISTRY_INVALID");
     const registry = parseProductSessionRegistry(productRegistry);
-    return Object.freeze(ADOPTED.map((productId) => {
+    return Object.freeze((options.ecosystem === true ? ECOSYSTEM_ADOPTED : ADOPTED).map((productId) => {
       const product = registry.products.find((value) => value.productId === productId);
       if (!product) fail2("SSO_REGISTRY_INVALID");
       return Object.freeze({
@@ -25901,7 +25915,7 @@ ${item.productId}`));
   function fail2(code2) {
     throw new WalletAuthError(code2, "Central browser client is not exactly registered");
   }
-  var PROFILE_PRODUCTS = Object.freeze([["finance", "exchange", "quant"], ["finance", "exchange", "quant", "social", "ai"], ["finance", "exchange", "quant", "social", "ai", "developer"]]);
+  var PROFILE_PRODUCTS = Object.freeze([["finance", "exchange", "quant"], ["finance", "exchange", "quant", "social", "ai"], ["finance", "exchange", "quant", "social", "ai", "developer"], [...ECOSYSTEM_ADOPTED]]);
   function centralBrowserProfiles(registry) {
     return PROFILE_PRODUCTS.filter((ids) => ids.every((id) => registry.some((c4) => c4.productId === id))).map((ids) => ({ id: ids.length, clients: ids.map((id) => {
       const c4 = registry.find((c5) => c5.productId === id);
@@ -26530,8 +26544,17 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.ai",
         webOrigin: "https://assistant.ynxweb4.com",
         nativeCallback: "ynxai://wallet-auth/callback",
-        legacyCallbacks: ["ynxai://wallet-auth/callback"],
-        scopes: ["ai:actions", "ai:attachments", "ai:conversations", "ai:data-control", "ai:generate", "ai:permissions"],
+        legacyCallbacks: [
+          "ynxai://wallet-auth/callback"
+        ],
+        scopes: [
+          "ai:actions",
+          "ai:attachments",
+          "ai:conversations",
+          "ai:data-control",
+          "ai:generate",
+          "ai:permissions"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 240
       },
@@ -26542,8 +26565,14 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.calendar",
         webOrigin: "https://calendar.ynxweb4.com",
         nativeCallback: "ynxcalendar://wallet-auth/callback",
-        legacyCallbacks: ["ynxcalendar", "ynxcalendar://wallet-auth/callback"],
-        scopes: ["calendar:account", "calendar:recover"],
+        legacyCallbacks: [
+          "ynxcalendar",
+          "ynxcalendar://wallet-auth/callback"
+        ],
+        scopes: [
+          "calendar:account",
+          "calendar:recover"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 240
       },
@@ -26554,8 +26583,18 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.card",
         webOrigin: "https://card.ynxweb4.com",
         nativeCallback: "ynxcard://wallet-auth/callback",
-        legacyCallbacks: ["ynxcard", "ynxcard://wallet-auth/callback"],
-        scopes: ["account:read", "card:application:write", "card:controls:write", "card:dispute:write", "card:simulation:write", "card:topup:write"],
+        legacyCallbacks: [
+          "ynxcard",
+          "ynxcard://wallet-auth/callback"
+        ],
+        scopes: [
+          "account:read",
+          "card:application:write",
+          "card:controls:write",
+          "card:dispute:write",
+          "card:simulation:write",
+          "card:topup:write"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 180
       },
@@ -26565,10 +26604,15 @@ ${item.productId}`));
         displayName: "YNX Cloud",
         applicationId: "com.ynxweb4.cloud",
         webOrigin: "https://web4.ynxweb4.com",
-        platforms: ["web"],
+        platforms: [
+          "web"
+        ],
         nativeCallback: null,
         legacyCallbacks: [],
-        scopes: ["files.read", "files.write"],
+        scopes: [
+          "files.read",
+          "files.write"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 300
       },
@@ -26579,8 +26623,15 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.creator-studio",
         webOrigin: "https://creator.ynxweb4.com",
         nativeCallback: "ynxcreator://wallet-auth/callback",
-        legacyCallbacks: ["ynxcreator", "ynxcreator://wallet-auth/callback"],
-        scopes: ["creator:account", "creator:publish", "creator:revenue"],
+        legacyCallbacks: [
+          "ynxcreator",
+          "ynxcreator://wallet-auth/callback"
+        ],
+        scopes: [
+          "creator:account",
+          "creator:publish",
+          "creator:revenue"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 240
       },
@@ -26591,8 +26642,14 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.developer.testnetpreview",
         webOrigin: "https://developer.ynxweb4.com",
         nativeCallback: "ynxdeveloper://wallet-auth/callback",
-        legacyCallbacks: ["ynxdeveloper", "ynxdeveloper://wallet-auth/callback"],
-        scopes: ["account:read", "developer:deploy"],
+        legacyCallbacks: [
+          "ynxdeveloper",
+          "ynxdeveloper://wallet-auth/callback"
+        ],
+        scopes: [
+          "account:read",
+          "developer:deploy"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 180
       },
@@ -26603,8 +26660,15 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.dex",
         webOrigin: "https://dex.ynxweb4.com",
         nativeCallback: "ynxdex://wallet-auth/callback",
-        legacyCallbacks: ["ynxdex", "ynxdex://wallet-auth/callback"],
-        scopes: ["dex:account", "dex:orders", "dex:trade"],
+        legacyCallbacks: [
+          "ynxdex",
+          "ynxdex://wallet-auth/callback"
+        ],
+        scopes: [
+          "dex:account",
+          "dex:orders",
+          "dex:trade"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 180
       },
@@ -26615,8 +26679,15 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.docs",
         webOrigin: "https://docs.ynxweb4.com",
         nativeCallback: "ynxdocs://wallet-auth/callback",
-        legacyCallbacks: ["ynxdocs://wallet-auth/callback"],
-        scopes: ["docs.read", "docs.write", "files.read", "files.write"],
+        legacyCallbacks: [
+          "ynxdocs://wallet-auth/callback"
+        ],
+        scopes: [
+          "docs.read",
+          "docs.write",
+          "files.read",
+          "files.write"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 300
       },
@@ -26627,8 +26698,17 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.exchange",
         webOrigin: "https://exchange.ynxweb4.com",
         nativeCallback: "ynxexchange://wallet-auth/callback",
-        legacyCallbacks: ["ynxexchange", "ynxexchange://wallet-auth/callback"],
-        scopes: ["exchange:ai", "exchange:deposit", "exchange:read", "exchange:trade", "exchange:withdrawal-review"],
+        legacyCallbacks: [
+          "ynxexchange",
+          "ynxexchange://wallet-auth/callback"
+        ],
+        scopes: [
+          "exchange:ai",
+          "exchange:deposit",
+          "exchange:read",
+          "exchange:trade",
+          "exchange:withdrawal-review"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 180
       },
@@ -26639,10 +26719,60 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.finance",
         webOrigin: "https://finance.ynxweb4.com",
         nativeCallback: "ynxfinance://wallet-auth/callback",
-        legacyCallbacks: ["ynxfinance", "ynxfinance://wallet-auth/callback"],
-        scopes: ["finance.ai.draft", "finance.pay.read", "finance.portfolio.read", "finance.profile.write"],
+        legacyCallbacks: [
+          "ynxfinance",
+          "ynxfinance://wallet-auth/callback"
+        ],
+        scopes: [
+          "finance.ai.draft",
+          "finance.pay.read",
+          "finance.portfolio.read",
+          "finance.profile.write"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 240
+      },
+      {
+        productId: "mail",
+        clientId: "ynx-mail-v1",
+        displayName: "YNX Mail",
+        applicationId: "com.ynxweb4.mail",
+        webOrigin: "https://mail.ynxweb4.com",
+        nativeCallback: "ynxmail://wallet-auth/callback",
+        legacyCallbacks: [
+          "ynxmail://wallet-auth/callback"
+        ],
+        scopes: [
+          "mail:account",
+          "mail:recover"
+        ],
+        evmCompatible: false,
+        sessionDurationSeconds: 240
+      },
+      {
+        productId: "music",
+        clientId: "ynx-music-v1",
+        displayName: "YNX Music",
+        applicationId: "com.ynxweb4.music",
+        webOrigin: "https://music.ynxweb4.com",
+        platforms: [
+          "android",
+          "ios",
+          "macos",
+          "web"
+        ],
+        nativeCallback: "ynxmusic://auth/callback",
+        legacyCallbacks: [
+          "ynxmusic://auth/callback"
+        ],
+        scopes: [
+          "music.creator",
+          "music.library",
+          "music.playback",
+          "music.profile"
+        ],
+        evmCompatible: false,
+        sessionDurationSeconds: 300
       },
       {
         productId: "pay",
@@ -26651,10 +26781,43 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.pay",
         webOrigin: "https://pay.ynxweb4.com",
         nativeCallback: "ynxpay://wallet-auth/callback",
-        legacyCallbacks: ["ynxpay", "ynxpay://wallet-auth/callback"],
-        scopes: ["account:read", "pay:case:create", "pay:settlement:submit"],
+        legacyCallbacks: [
+          "ynxpay",
+          "ynxpay://wallet-auth/callback"
+        ],
+        scopes: [
+          "account:read",
+          "pay:case:create",
+          "pay:settlement:submit"
+        ],
         evmCompatible: true,
-        sessionDurationSeconds: 180
+        sessionDurationSeconds: 180,
+        platforms: [
+          "android",
+          "ios",
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        productId: "pay-merchant",
+        clientId: "ynx-merchant-console-v1",
+        displayName: "YNX Merchant Console",
+        applicationId: "com.ynxweb4.merchant-console",
+        webOrigin: "https://pay.ynxweb4.com",
+        webCallback: "https://pay.ynxweb4.com/merchant/wallet-auth/callback",
+        platforms: [
+          "web"
+        ],
+        nativeCallback: null,
+        legacyCallbacks: [],
+        scopes: [
+          "account:read",
+          "merchant:session:create"
+        ],
+        evmCompatible: true,
+        sessionDurationSeconds: 240
       },
       {
         productId: "quant",
@@ -26663,8 +26826,18 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.quant",
         webOrigin: "https://quant.ynxweb4.com",
         nativeCallback: "ynxquant://wallet-auth/callback",
-        legacyCallbacks: ["ynxquant", "ynxquant://wallet-auth/callback"],
-        scopes: ["quant:account", "quant:mandate:create", "quant:mandate:execute", "quant:mandate:revoke", "quant:paper:workspace", "quant:records:read"],
+        legacyCallbacks: [
+          "ynxquant",
+          "ynxquant://wallet-auth/callback"
+        ],
+        scopes: [
+          "quant:account",
+          "quant:mandate:create",
+          "quant:mandate:execute",
+          "quant:mandate:revoke",
+          "quant:paper:workspace",
+          "quant:records:read"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 180
       },
@@ -26675,8 +26848,16 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.shop",
         webOrigin: "https://shop.ynxweb4.com",
         nativeCallback: "ynxshop://wallet-auth/callback",
-        legacyCallbacks: ["ynxshop", "ynxshop://wallet-auth/callback"],
-        scopes: ["account:read", "shop:orders:write", "shop:profile:write"],
+        legacyCallbacks: [
+          "ynxshop",
+          "ynxshop://wallet-auth/callback"
+        ],
+        scopes: [
+          "account:read",
+          "shop:orders:write",
+          "shop:profile:write",
+          "shop:seller:operate"
+        ],
         evmCompatible: true,
         sessionDurationSeconds: 240
       },
@@ -26687,8 +26868,19 @@ ${item.productId}`));
         applicationId: "com.ynx.social",
         webOrigin: "https://social.ynxweb4.com",
         nativeCallback: "ynx-social://com.ynx.social",
-        legacyCallbacks: ["ynx-social", "ynx-social://com.ynx.social"],
-        scopes: ["account:read", "profile:link", "social.contacts", "social.messaging", "social.profile"],
+        legacyCallbacks: [
+          "ynx-social",
+          "ynx-social://com.ynx.social"
+        ],
+        scopes: [
+          "account:read",
+          "profile:link",
+          "social.ai",
+          "social.contacts",
+          "social.feed",
+          "social.messaging",
+          "social.profile"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 240
       },
@@ -26699,8 +26891,15 @@ ${item.productId}`));
         applicationId: "com.ynxweb4.video",
         webOrigin: "https://video.ynxweb4.com",
         nativeCallback: "ynxvideo://wallet-auth/callback",
-        legacyCallbacks: ["ynxvideo", "ynxvideo://wallet-auth/callback"],
-        scopes: ["video:account", "video:library", "video:playback"],
+        legacyCallbacks: [
+          "ynxvideo",
+          "ynxvideo://wallet-auth/callback"
+        ],
+        scopes: [
+          "video:account",
+          "video:library",
+          "video:playback"
+        ],
         evmCompatible: false,
         sessionDurationSeconds: 300
       }
@@ -26800,21 +26999,33 @@ ${item.productId}`));
 
   // src/walletconnect-dapp-connection.js
   var YNX_PAIR_PROJECT_ID = "41857128a14a593ca4e4a7cb7c838d71";
-  var ORIGINS = /* @__PURE__ */ new Set(["https://finance.ynxweb4.com", "https://exchange.ynxweb4.com", "https://quant.ynxweb4.com", "https://wallet-auth.ynxweb4.com", "https://social.ynxweb4.com", "https://assistant.ynxweb4.com"]);
-  var METHODS = /* @__PURE__ */ new Set(["personal_sign", "ynx_requestProductSessionV2", "ynx_requestCentralBrowserSignIn"]);
+  var LEGACY_METHODS = Object.freeze(["personal_sign", "ynx_requestProductSessionV2", "ynx_requestCentralBrowserSignIn"]);
+  var PRIVATE_METHODS = Object.freeze(["ynx_requestProductSessionV2"]);
+  var IDENTITY_METHODS = Object.freeze(["ynx_requestProductSessionV2", "ynx_requestCentralBrowserSignIn"]);
+  var ADDRESS_ORIGIN = "https://wallet.ynxweb4.com";
+  var ORIGIN_METHODS = new Map([
+    [ADDRESS_ORIGIN, Object.freeze([])],
+    ...["finance", "exchange", "quant", "wallet-auth"].map((host) => [`https://${host}.ynxweb4.com`, LEGACY_METHODS]),
+    ...["social", "assistant", "video", "creator"].map((host) => [`https://${host}.ynxweb4.com`, PRIVATE_METHODS]),
+    ...["web4", "docs", "calendar", "mail", "developer", "shop"].map((host) => [`https://${host}.ynxweb4.com`, IDENTITY_METHODS]),
+    ...["music", "pay", "card"].map((host) => [`https://${host}.ynxweb4.com`, PRIVATE_METHODS])
+  ]);
+  var READ_METHODS = /* @__PURE__ */ new Set(["eth_accounts", "eth_requestAccounts", "eth_chainId"]);
   var fail5 = (code2) => {
     throw Object.assign(new Error(code2), { code: code2 });
   };
   var reason = { code: 6e3, message: "User disconnected" };
   var clients = /* @__PURE__ */ new Map();
   var records = /* @__PURE__ */ new WeakMap();
+  var ownerRecords = /* @__PURE__ */ new WeakMap();
   async function officialClient(options, owner) {
     let record2 = clients.get(options.storageOptions.database);
     if (!record2) {
-      record2 = { owners: /* @__PURE__ */ new Set(), leases: /* @__PURE__ */ new Set(), client: null, core: null, count: null, candidate: false, paused: false, promise: null };
+      record2 = { owners: /* @__PURE__ */ new Set(), leases: /* @__PURE__ */ new Set(), client: null, core: null, count: null, candidate: false, paused: false, promise: null, constructionStarted: false, state: "initializing", failure: void 0 };
       record2.promise = (async () => {
         const [{ default: SignClient }, { Core, RELAYER_EVENTS }] = await Promise.all([Promise.resolve().then(() => (init_dist9(), dist_exports2)), Promise.resolve().then(() => (init_dist8(), dist_exports))]);
         const before = globalThis._walletConnectCore_, count = globalThis._walletConnectCore__count;
+        record2.constructionStarted = true;
         const core = new Core(options);
         record2.core = core;
         record2.count = globalThis._walletConnectCore__count;
@@ -26827,14 +27038,18 @@ ${item.productId}`));
           if (record2.paused && flight && exclusive(record2, flight)) void core.relayer.transportClose().catch(() => {
           });
         });
+        record2.state = "ready";
         return client;
       })();
       clients.set(options.storageOptions.database, record2);
-      record2.promise.catch(() => {
-        if (clients.get(options.storageOptions.database) === record2) clients.delete(options.storageOptions.database);
+      record2.promise.catch((error) => {
+        record2.failure = error;
+        record2.state = "failed";
+        if (!record2.constructionStarted && clients.get(options.storageOptions.database) === record2) clients.delete(options.storageOptions.database);
       });
     }
     record2.owners.add(owner);
+    ownerRecords.set(owner, record2);
     return record2.promise;
   }
   function exclusive(record2, flight) {
@@ -26855,6 +27070,15 @@ ${item.productId}`));
     }
   }
   var corePairings = (client) => client.core.pairing.pairings.getAll();
+  function observationCode(error) {
+    try {
+      const code2 = error !== null && (typeof error === "object" || typeof error === "function") ? Object.getOwnPropertyDescriptor(error, "code")?.value : void 0;
+      if ([4001, 5e3, 5001, 5002, 5003].includes(code2) || code2 === "USER_REJECTED") return "USER_REJECTED";
+      if (typeof code2 === "string" && (/^(?:YNX_PAIR_(?:INITIALIZATION|RELAY|APPROVAL|REQUEST|CLEANUP)_(?:TIMEOUT|UNAVAILABLE))$/.test(code2) || ["YNX_PAIR_TIMEOUT", "YNX_PAIR_CANCELLED", "YNX_PAIR_CONFIGURATION_INVALID", "YNX_PAIR_SESSION_EXPIRED", "YNX_PAIR_PEER_INVALID", "YNX_PAIR_NAMESPACE_INVALID", "YNX_PAIR_CHAIN_INVALID", "YNX_PAIR_SESSION_SELECTION_REQUIRED", "YNX_PAIR_METHOD_NOT_APPROVED", "YNX_PAIR_CONTEXT_CHANGED", "YNX_PAIR_TRANSPORT_DRAINING", "YNX_PAIR_CLEANUP_UNCONFIRMED"].includes(code2))) return code2;
+    } catch {
+    }
+    return "UNCLASSIFIED";
+  }
   var WalletConnectDAppConnection = class {
     #origin;
     #methods;
@@ -26872,8 +27096,15 @@ ${item.productId}`));
     #flight = null;
     #draining = null;
     #restoring = 0;
+    #cancelledAttempt = 0;
+    #connectionState = "not-started";
+    #initializationState = "not-started";
+    #lastStage = "idle";
+    #cleanupObservation = "unobserved";
+    #firstCauseRecorded = false;
+    #firstCauseCode = null;
     constructor({ origin, methods, clientFactory, deadlineMs = 3e4, now = () => Date.now() } = {}) {
-      if (!ORIGINS.has(origin) || !Array.isArray(methods) || !methods.length || new Set(methods).size !== methods.length || methods.some((method) => !METHODS.has(method) || !WALLETCONNECT_SESSION_METHODS.includes(method) || ["https://social.ynxweb4.com", "https://assistant.ynxweb4.com"].includes(origin) && method !== "ynx_requestProductSessionV2")) fail5("YNX_PAIR_CONFIGURATION_INVALID");
+      if (!ORIGIN_METHODS.has(origin) || !Array.isArray(methods) || !methods.length && origin !== ADDRESS_ORIGIN || new Set(methods).size !== methods.length || methods.some((method) => !ORIGIN_METHODS.get(origin).includes(method) || !WALLETCONNECT_SESSION_METHODS.includes(method))) fail5("YNX_PAIR_CONFIGURATION_INVALID");
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 12e4) fail5("YNX_PAIR_CONFIGURATION_INVALID");
       this.#origin = origin;
       this.#methods = [...methods];
@@ -26892,7 +27123,29 @@ ${item.productId}`));
       for (const listener of this.#listeners.get(event) ?? []) listener(value);
     }
     #unconfirmed(reason2, attempt) {
-      this.#emit("cancelUnconfirmed", { reason: reason2, attempt, current: attempt === this.#attempt });
+      this.#cleanupObservation = "unknown";
+      this.#emit("cancelUnconfirmed", { reason: reason2, attempt, current: attempt === this.#attempt, userCancelled: attempt === this.#cancelledAttempt });
+    }
+    #initializationCleanupDebt(attempt = this.#attempt) {
+      const record2 = ownerRecords.get(this);
+      if (!record2?.constructionStarted || record2.state === "ready") return;
+      const debt = Object.assign(new Error("YNX_PAIR_CLEANUP_UNCONFIRMED"), { code: "YNX_PAIR_CLEANUP_UNCONFIRMED", stage: "cleanup", cause: record2.failure });
+      try {
+        this.#unconfirmed("initialization-unresolved", attempt);
+      } catch (error) {
+        debt.notificationCause = error;
+      }
+      return debt;
+    }
+    #observeFirstCause(error) {
+      if (!this.#firstCauseRecorded) {
+        this.#firstCauseRecorded = true;
+        this.#firstCauseCode = observationCode(error);
+      }
+    }
+    /** Local state only. No Core/store reads and no remote cleanup proof. */
+    cleanupSnapshot() {
+      return Object.freeze({ scope: "local-only", attempt: this.#attempt, stage: this.#flight?.stage ?? this.#lastStage, connection: this.#connectionState, initialization: this.#initializationState, inFlight: this.#connectionState === "pending" || !!this.#pending || !!this.#draining || this.#initializationState === "pending" || this.#restoring > 0, draining: !!this.#draining, cancelled: this.#attempt > 0 && this.#cancelledAttempt === this.#attempt, cleanup: this.#cleanupObservation, firstCause: Object.freeze({ present: this.#firstCauseRecorded, code: this.#firstCauseCode }), remoteCleanup: "not-proven", remoteCleanupUnconfirmed: true });
     }
     async #wait(work, { stage = "request", flight, deadline = this.#deadline } = {}) {
       let timer;
@@ -26916,13 +27169,19 @@ ${item.productId}`));
       if (!this.#initializing) {
         const task = Promise.resolve().then(() => this.#factory({ projectId: YNX_PAIR_PROJECT_ID, metadata: { name: "YNX browser connection", description: "Explicit YNX Wallet connection and separate request approval", url: this.#origin, icons: [] }, logger: "silent", storageOptions: { database: `ynx-pair-${new URL(this.#origin).hostname}` } }));
         this.#initializing = task;
-        task.catch(() => {
+        this.#initializationState = "pending";
+        task.then(() => {
+          this.#initializationState = "fulfilled";
+        }, (error) => {
+          this.#initializationState = "rejected";
+          this.#observeFirstCause(error);
           if (this.#initializing === task) this.#initializing = null;
         });
       }
       if (flight) this.#initializing.then((client2) => {
         if (flight.terminated && !this.#flight) void this.#pause(client2, flight);
       }, () => {
+        if (flight.terminated) this.#initializationCleanupDebt(flight.attempt);
       });
       const client = await this.#wait(this.#initializing, { stage: "initialization", flight });
       if (!flight && !this.#restoring) {
@@ -26984,7 +27243,8 @@ ${item.productId}`));
       const namespaces = session.namespaces;
       if (!namespaces || Object.keys(namespaces).join(",") !== "eip155") fail5("YNX_PAIR_NAMESPACE_INVALID");
       const value = namespaces.eip155;
-      if (!Array.isArray(value.accounts) || value.accounts.length !== 1 || !/^eip155:6423:0x[0-9a-fA-F]{40}$/.test(value.accounts[0]) || !Array.isArray(value.methods) || this.#methods.some((method) => !value.methods.includes(method)) || value.methods.some((method) => !WALLETCONNECT_SESSION_METHODS.includes(method))) fail5("YNX_PAIR_NAMESPACE_INVALID");
+      if (this.#origin === ADDRESS_ORIGIN && (!Array.isArray(value.methods) || value.methods.length !== 0)) fail5("YNX_PAIR_NAMESPACE_INVALID");
+      if (!Array.isArray(value.accounts) || value.accounts.length !== 1 || !/^eip155:6423:0x[0-9a-fA-F]{40}$/.test(value.accounts[0]) || !Array.isArray(value.methods) || this.#methods.some((method) => !value.methods.includes(method)) || value.methods.some((method) => !WALLETCONNECT_SESSION_METHODS.includes(method) || !ORIGIN_METHODS.get(this.#origin).includes(method) && !READ_METHODS.has(method))) fail5("YNX_PAIR_NAMESPACE_INVALID");
       if (value.chains && (!Array.isArray(value.chains) || value.chains.length !== 1 || value.chains[0] !== WALLETCONNECT_CHAIN)) fail5("YNX_PAIR_CHAIN_INVALID");
       return session;
     }
@@ -27008,6 +27268,7 @@ ${item.productId}`));
       if (this.#pending) return this.#pending;
       if (this.#draining) return Promise.reject(Object.assign(new Error("YNX_PAIR_TRANSPORT_DRAINING"), { code: "YNX_PAIR_TRANSPORT_DRAINING", stage: "relay" }));
       const epoch = this.#epoch, attempt = ++this.#attempt;
+      this.#connectionState = "pending";
       const flight = { attempt, origin: this.#origin, stage: "initialization", cancelled: null, cancel: null, terminated: false, idle: () => this.#restoring === 0 && (!this.#flight || this.#flight === flight) };
       flight.cancelled = new Promise((_3, reject) => {
         flight.cancel = () => reject(Object.assign(new Error("YNX_PAIR_CANCELLED"), { code: "YNX_PAIR_CANCELLED", stage: flight.stage }));
@@ -27017,6 +27278,7 @@ ${item.productId}`));
       this.#flight = flight;
       const stage = (value) => {
         flight.stage = value;
+        if (attempt === this.#attempt) this.#lastStage = value;
         if (epoch === this.#epoch) this.#emit("stage", { stage: value, attempt });
       };
       const task = (async () => {
@@ -27097,19 +27359,27 @@ ${item.productId}`));
         this.#emit("connect", { chainId: "0x1917" });
         return this.provider();
       })().catch(async (error) => {
+        this.#observeFirstCause(error);
         flight.terminated = true;
         if (epoch === this.#epoch) this.#epoch++;
         await this.#cancelPairing(epoch);
+        let cleanupError;
         if (this.#client) await this.#pause(this.#client, flight);
+        else cleanupError = this.#initializationCleanupDebt(attempt);
         if (!String(error?.code ?? "").startsWith("YNX_PAIR_")) {
           const code2 = [4001, 5e3, 5001, 5002, 5003].includes(Number(error?.code)) || error?.code === "USER_REJECTED" ? "USER_REJECTED" : `YNX_PAIR_${flight.stage.toUpperCase()}_UNAVAILABLE`;
-          throw Object.assign(new Error(code2), { code: code2, stage: flight.stage });
+          throw Object.assign(new Error(code2), { code: code2, stage: flight.stage, cause: error, ...cleanupError ? { cleanupError } : {} });
         }
         throw error;
       }).finally(() => {
         if (this.#pending === task) this.#pending = null;
         if (this.#flight === flight) this.#flight = null;
         if (this.#draining?.flight !== flight && !flight.record?.paused) flight.record?.leases.delete(flight);
+      });
+      task.then(() => {
+        if (attempt === this.#attempt) this.#connectionState = "fulfilled";
+      }, () => {
+        if (attempt === this.#attempt) this.#connectionState = "rejected";
       });
       this.#pending = task;
       return task;
@@ -27122,6 +27392,7 @@ ${item.productId}`));
       }
       if (!exclusive(record2, flight)) {
         if (this.#draining?.flight !== flight) record2?.leases.delete(flight);
+        if (this.#cleanupObservation !== "unknown") this.#cleanupObservation = "shared-preserved";
         this.#emit("transportCleanup", { attempt: flight.attempt, current: flight.attempt === this.#attempt, status: "shared-preserved", inFlight: this.#draining?.flight === flight });
         return;
       }
@@ -27129,6 +27400,7 @@ ${item.productId}`));
       record2.pauseFlight = flight;
       try {
         await this.#wait(record2.core.relayer.transportClose(), { stage: "cleanup", deadline: Math.min(this.#deadline, 1500) });
+        if (this.#cleanupObservation !== "unknown") this.#cleanupObservation = "transport-paused";
         this.#emit("transportCleanup", { attempt: flight.attempt, current: flight.attempt === this.#attempt, status: "transport-paused", inFlight: this.#draining?.flight === flight });
       } catch {
         this.#unconfirmed("transport-unavailable", flight.attempt);
@@ -27156,10 +27428,13 @@ ${item.productId}`));
       }
     }
     async cancel() {
+      this.#cancelledAttempt = this.#attempt;
       const epoch = this.#epoch++;
       this.#flight?.cancel();
       this.#pending = null;
       await this.#cancelPairing(epoch);
+      const debt = this.#initializationCleanupDebt();
+      if (debt) throw debt;
     }
     async disconnect() {
       this.#epoch++;
@@ -27167,6 +27442,8 @@ ${item.productId}`));
       this.#session = null;
       await this.#cancelPairing();
       if (session) await this.#wait(this.#client.disconnect({ topic: session.topic, reason }));
+      const debt = this.#initializationCleanupDebt();
+      if (debt) throw debt;
       this.#emit("disconnect", { code: 4900, message: "PAIR_EXPLICIT_DISCONNECT", reason: "permission-revoked" });
     }
     provider() {
@@ -27188,7 +27465,7 @@ ${item.productId}`));
   // src/central-browser-session-browser.js
   var import_qrcode = __toESM(require_browser2(), 1);
 
-  // ../../apps/wallet-web/vendor/product-session-registry-123016847.json
+  // src/hosted-adapter.js
   var product_session_registry_123016847_default = {
     schemaVersion: 2,
     chainId: "ynx_6423-1",
@@ -27381,8 +27658,14 @@ ${item.productId}`));
       }
     ]
   };
-
-  // ../../apps/wallet-web/src/hosted-protocol.js
+  var PRODUCT_SESSION_PLATFORMS2 = Object.freeze(["android", "ios", "linux", "macos", "web", "windows"]);
+  var CENTRAL_BROWSER_ISSUER2 = "https://wallet-auth.ynxweb4.com";
+  var ADOPTED2 = Object.freeze(["finance", "exchange", "quant", "social", "ai", "developer"]);
+  var ECOSYSTEM_ADOPTED2 = Object.freeze([...ADOPTED2, "calendar", "cloud", "docs", "mail", "shop", "video", "creator-studio"]);
+  var PROFILE_PRODUCTS2 = Object.freeze([["finance", "exchange", "quant"], ["finance", "exchange", "quant", "social", "ai"], ["finance", "exchange", "quant", "social", "ai", "developer"], [...ECOSYSTEM_ADOPTED2]]);
+  var CENTRAL_BROWSER_RPC_METHOD2 = "ynx_requestCentralBrowserSignIn";
+  var HOSTED_CARD_APPROVAL_METHOD = "ynx_requestCardApplicationApproval";
+  var HOSTED_CARD_APPROVAL_CAPABILITY = Object.freeze({ method: HOSTED_CARD_APPROVAL_METHOD, versions: Object.freeze(["1", "2"]) });
   var HOSTED_PROTOCOL = "ynx-hosted-wallet/v1";
   var HOSTED_WALLET_ORIGIN = "https://wallet.ynxweb4.com";
   var HOSTED_WALLET_PATH = "/hosted/";
@@ -27395,12 +27678,14 @@ ${item.productId}`));
   }
   function registeredProduct(origin) {
     if (typeof origin !== "string" || !/^https:\/\/[a-z0-9.-]+$/u.test(origin)) return null;
-    if (origin === CENTRAL_BROWSER_ISSUER) return Object.freeze({ productId: "central-browser-identity", webOrigin: origin, evmCompatible: true });
-    return product_session_registry_123016847_default.products.find((product) => product.webOrigin === origin && (product.evmCompatible === true || product.productId === "social" && product.clientId === "ynx-social-v1" && product.applicationId === "com.ynx.social" && origin === "https://social.ynxweb4.com" && product.evmCompatible === false || product.productId === "ai" && product.clientId === "ynx-ai-v1" && product.applicationId === "com.ynxweb4.ai" && origin === "https://assistant.ynxweb4.com" && product.evmCompatible === false)) ?? null;
+    if (origin === CENTRAL_BROWSER_ISSUER2) return Object.freeze({ productId: "central-browser-identity", webOrigin: origin, evmCompatible: true });
+    return product_session_registry_123016847_default.products.find((product) => product.webOrigin === origin && (product.evmCompatible === true || product.productId === "card" && product.clientId === "ynx-card-v1" && product.applicationId === "com.ynxweb4.card" && origin === "https://card.ynxweb4.com" || product.productId === "social" && product.clientId === "ynx-social-v1" && product.applicationId === "com.ynx.social" && origin === "https://social.ynxweb4.com" && product.evmCompatible === false || product.productId === "ai" && product.clientId === "ynx-ai-v1" && product.applicationId === "com.ynxweb4.ai" && origin === "https://assistant.ynxweb4.com" && product.evmCompatible === false || product.productId === "video" && product.clientId === "ynx-video-mobile-v1" && product.applicationId === "com.ynxweb4.video" && origin === "https://video.ynxweb4.com" && product.evmCompatible === false || product.productId === "creator-studio" && product.clientId === "ynx-creator-studio-web-v1" && product.applicationId === "com.ynxweb4.creator-studio" && origin === "https://creator.ynxweb4.com" && product.evmCompatible === false)) ?? null;
   }
   function assertHostedMethodAllowed(origin, method) {
-    if (["https://social.ynxweb4.com", "https://assistant.ynxweb4.com"].includes(origin) && !["ynx_requestProductSessionV2", "eth_requestAccounts", "eth_accounts", "eth_chainId", "wallet_disconnect", "wallet_revokePermissions", "wallet_addEthereumChain", "wallet_switchEthereumChain"].includes(method)) fail6(origin === "https://social.ynxweb4.com" ? "HOSTED_SOCIAL_PRIVATE_ONLY" : "HOSTED_AI_PRIVATE_ONLY");
-    if (origin === CENTRAL_BROWSER_ISSUER && ![CENTRAL_BROWSER_RPC_METHOD, "eth_requestAccounts", "eth_accounts", "eth_chainId", "wallet_disconnect", "wallet_revokePermissions", "wallet_addEthereumChain", "wallet_switchEthereumChain"].includes(method)) fail6("HOSTED_IDENTITY_ONLY");
+    if (method === HOSTED_CARD_APPROVAL_METHOD && origin !== "https://card.ynxweb4.com") fail6("HOSTED_CARD_ORIGIN_MISMATCH");
+    if (origin === "https://card.ynxweb4.com" && ![HOSTED_CARD_APPROVAL_METHOD, "ynx_requestProductSessionV2", "eth_requestAccounts", "eth_accounts", "eth_chainId", "wallet_disconnect", "wallet_revokePermissions", "wallet_addEthereumChain", "wallet_switchEthereumChain"].includes(method)) fail6("HOSTED_CARD_PRIVATE_ONLY");
+    if (["https://social.ynxweb4.com", "https://assistant.ynxweb4.com", "https://video.ynxweb4.com", "https://creator.ynxweb4.com"].includes(origin) && !["ynx_requestProductSessionV2", "eth_requestAccounts", "eth_accounts", "eth_chainId", "wallet_disconnect", "wallet_revokePermissions", "wallet_addEthereumChain", "wallet_switchEthereumChain"].includes(method)) fail6(origin === "https://social.ynxweb4.com" ? "HOSTED_SOCIAL_PRIVATE_ONLY" : origin === "https://assistant.ynxweb4.com" ? "HOSTED_AI_PRIVATE_ONLY" : "HOSTED_NATIVE_PRIVATE_ONLY");
+    if (origin === CENTRAL_BROWSER_ISSUER2 && ![CENTRAL_BROWSER_RPC_METHOD2, "eth_requestAccounts", "eth_accounts", "eth_chainId", "wallet_disconnect", "wallet_revokePermissions", "wallet_addEthereumChain", "wallet_switchEthereumChain"].includes(method)) fail6("HOSTED_IDENTITY_ONLY");
   }
   function randomHostedId(cryptoProvider = globalThis.crypto) {
     if (!cryptoProvider?.getRandomValues) fail6("HOSTED_CRYPTO_UNAVAILABLE");
@@ -27416,8 +27701,6 @@ ${item.productId}`));
     if (now >= request.expiresAt) fail6("HOSTED_REQUEST_EXPIRED");
     return { protocol: HOSTED_PROTOCOL, requestId: request.requestId, nonce: request.nonce, messageId: randomHostedId(), expiresAt: Math.min(request.expiresAt, now + 3e4), type, ...extra };
   }
-
-  // ../../apps/wallet-web/src/extension-chain-params.js
   var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   var ownKeys = (value, allowed) => record(value) && Object.keys(value).every((key) => allowed.includes(key));
   var trustedSubset = (value, allowed) => Array.isArray(value) && value.length > 0 && value.length <= allowed.length && new Set(value).size === value.length && value.every((url) => typeof url === "string" && allowed.includes(url));
@@ -27435,8 +27718,6 @@ ${item.productId}`));
     if (!valid) throw Object.assign(new Error("Rejected non-canonical YNX Testnet chain parameters."), { code: "INVALID_CHAIN_PARAMS" });
     return true;
   }
-
-  // ../../apps/wallet-web/src/hosted-adapter.js
   function failure(code2) {
     return Object.assign(new Error(code2), { code: code2 });
   }
@@ -27444,6 +27725,7 @@ ${item.productId}`));
   function createHostedWalletAdapter({ window: browserWindow = globalThis.window, walletOrigin = HOSTED_WALLET_ORIGIN } = {}) {
     const origin = browserWindow.location.origin;
     if (!registeredProduct(origin) || walletOrigin !== HOSTED_WALLET_ORIGIN) throw failure("HOSTED_ORIGIN_UNREGISTERED");
+    let cardApprovalSupported = false;
     let popup = null, request = null, account = null, connected = false, monitor = null, lastPong = 0, closing = false, helloId = null, grant = null, reservation = null;
     const hintKey = "ynx-hosted-selection-v1";
     const hintStorage = browserWindow.localStorage ?? browserWindow.sessionStorage;
@@ -27479,6 +27761,7 @@ ${item.productId}`));
       closing = true;
       if (monitor) browserWindow.clearInterval(monitor);
       const transportOnly = ["HOSTED_POPUP_CLOSED", "HOSTED_REQUEST_EXPIRED_OR_RELOADED"].includes(code2);
+      cardApprovalSupported = false;
       monitor = null;
       connected = false;
       request = null;
@@ -27523,6 +27806,8 @@ ${item.productId}`));
         const previousAccount = account;
         grant = data.grant ? { ...data.grant } : null;
         remember();
+        const cardCapability = data.capabilities?.cardApplicationApproval;
+        cardApprovalSupported = origin === "https://card.ynxweb4.com" && Boolean(data.grant) && cardCapability?.method === HOSTED_CARD_APPROVAL_METHOD && Array.isArray(cardCapability.versions) && cardCapability.versions.length === 2 && cardCapability.versions[0] === "1" && cardCapability.versions[1] === "2" && Object.keys(cardCapability).sort().join(",") === "method,versions";
         account = data.account;
         connected = true;
         lastPong = Date.now();
@@ -27602,6 +27887,7 @@ ${item.productId}`));
         await (reservation ?? connect());
       }
       if (!live()) throw failure("HOSTED_DISCONNECTED");
+      if (method === HOSTED_CARD_APPROVAL_METHOD && !cardApprovalSupported) throw failure("HOSTED_CARD_APPROVAL_UNSUPPORTED");
       if ([...pending.keys()].some((key) => key !== "connect")) throw failure("HOSTED_REQUEST_PENDING");
       const envelope = hostedEnvelope(request, "request", { method, params });
       return new Promise((resolve, reject) => {
@@ -27662,6 +27948,9 @@ ${item.productId}`));
         listeners.get(name2).add(callback2);
       },
       removeListener: (name2, callback2) => listeners.get(name2)?.delete(callback2),
+      get supportsCardApplicationApproval() {
+        return live() && cardApprovalSupported;
+      },
       get connected() {
         return live();
       },
@@ -27838,7 +28127,7 @@ ${item.productId}`));
       revision++;
       approve.disabled = true;
       clearPairQR();
-      if (pair) void pair.cancel();
+      if (pair) void cancelPair();
       retireHosted();
     });
     let providers = [], selected = null, pending = null, revision = 0, cancelled = false, hosted = null, hostedPending = null, hostedProvider = null;
@@ -27852,7 +28141,7 @@ ${item.productId}`));
       status.textContent = t(value);
     };
     const failure2 = (error, phase) => {
-      const known = /* @__PURE__ */ new Set(["YNX_PAIR_TIMEOUT", "YNX_PAIR_CANCELLED", "YNX_PAIR_CONFIGURATION_INVALID", "YNX_PAIR_SESSION_EXPIRED", "YNX_PAIR_PEER_INVALID", "YNX_PAIR_NAMESPACE_INVALID", "YNX_PAIR_CHAIN_INVALID", "YNX_PAIR_SESSION_SELECTION_REQUIRED", "YNX_PAIR_METHOD_NOT_APPROVED", "YNX_PAIR_CONTEXT_CHANGED", "SSO_CLIENTS_MISMATCH", "SSO_PROFILE_REPLAY", "SSO_CONTEXT_CHANGED", "SSO_CHALLENGE_EXPIRED", "SSO_REQUEST_TIMEOUT", "SSO_CSRF_MISMATCH", "SSO_TRANSACTION_EXPIRED", "SSO_LOGIN_REQUIRED", "SSO_REQUEST_FAILED", "PROVIDER_WRONG_CHAIN", "HOSTED_POPUP_BLOCKED", "HOSTED_POPUP_CLOSED", "HOSTED_REQUEST_TIMEOUT", "HOSTED_REQUEST_EXPIRED_OR_RELOADED", "HOSTED_DISCONNECTED", "HOSTED_ORIGIN_UNREGISTERED", "HOSTED_METHOD_INVALID", "HOSTED_REQUEST_FAILED"]);
+      const known = /* @__PURE__ */ new Set(["YNX_PAIR_TIMEOUT", "YNX_PAIR_CLEANUP_UNCONFIRMED", "YNX_PAIR_CANCELLED", "YNX_PAIR_CONFIGURATION_INVALID", "YNX_PAIR_SESSION_EXPIRED", "YNX_PAIR_PEER_INVALID", "YNX_PAIR_NAMESPACE_INVALID", "YNX_PAIR_CHAIN_INVALID", "YNX_PAIR_SESSION_SELECTION_REQUIRED", "YNX_PAIR_METHOD_NOT_APPROVED", "YNX_PAIR_CONTEXT_CHANGED", "SSO_CLIENTS_MISMATCH", "SSO_PROFILE_REPLAY", "SSO_CONTEXT_CHANGED", "SSO_CHALLENGE_EXPIRED", "SSO_REQUEST_TIMEOUT", "SSO_CSRF_MISMATCH", "SSO_TRANSACTION_EXPIRED", "SSO_LOGIN_REQUIRED", "SSO_REQUEST_FAILED", "PROVIDER_WRONG_CHAIN", "HOSTED_POPUP_BLOCKED", "HOSTED_POPUP_CLOSED", "HOSTED_REQUEST_TIMEOUT", "HOSTED_REQUEST_EXPIRED_OR_RELOADED", "HOSTED_DISCONNECTED", "HOSTED_ORIGIN_UNREGISTERED", "HOSTED_METHOD_INVALID", "HOSTED_REQUEST_FAILED"]);
       const raw = typeof error?.code === "string" ? error.code : typeof error?.message === "string" ? error.message : "";
       for (const stage of ["INITIALIZATION", "RELAY", "APPROVAL", "REQUEST", "CLEANUP"]) for (const suffix of ["TIMEOUT", "UNAVAILABLE"]) known.add(`YNX_PAIR_${stage}_${suffix}`);
       known.add("YNX_PAIR_TRANSPORT_DRAINING");
@@ -27881,7 +28170,25 @@ ${item.productId}`));
     pairOpen.hidden = true;
     pairRegion.append(pairLabel, pairCanvas, pairOpen);
     picker.after(pairButton, pairRegion);
-    let pair = null, pairPending = null, pairProvider = null;
+    let pair = null, pairPending = null, pairProvider = null, pairCleanupBlocked = false;
+    const pairCleanupStatus = document.createElement("p");
+    pairCleanupStatus.id = "pair-cleanup-status";
+    pairCleanupStatus.hidden = true;
+    pairRegion.after(pairCleanupStatus);
+    const pairCleanupUnknown = () => {
+      pairCleanupBlocked = true;
+      pairButton.disabled = true;
+      status.dataset.pairCleanup = "unconfirmed";
+      pairCleanupStatus.hidden = false;
+      pairCleanupStatus.textContent = t("Mobile Wallet cleanup is not confirmed. This page will not retry that connection. You can choose another wallet or return without using this approval.");
+    };
+    const cancelPair = async () => {
+      try {
+        await pair?.cancel();
+      } catch {
+        pairCleanupUnknown();
+      }
+    };
     const clearPairQR = () => {
       pairRegion.hidden = true;
       pairCanvas.width = pairCanvas.height = 0;
@@ -27954,6 +28261,7 @@ ${item.productId}`));
         message("Finish or cancel your current request before opening another connection.");
         return;
       }
+      if (pairCleanupBlocked) return;
       const epoch = ++revision;
       selected = null;
       approve.disabled = true;
@@ -27961,12 +28269,15 @@ ${item.productId}`));
       pairButton.setAttribute("aria-busy", "true");
       clearPairQR();
       message("Opening a mobile Wallet connection. No sign-in signature has been requested.");
-      pair ??= new WalletConnectDAppConnection({ origin: location.origin, methods: ["ynx_requestCentralBrowserSignIn"], deadlineMs: Math.max(1, Math.min(3e4, Date.parse(challenge.expiresAt) - Date.now())) });
+      if (!pair) {
+        pair = new WalletConnectDAppConnection({ origin: location.origin, methods: ["ynx_requestCentralBrowserSignIn"], deadlineMs: Math.max(1, Math.min(3e4, Date.parse(challenge.expiresAt) - Date.now())) });
+        pair.on("cancelUnconfirmed", pairCleanupUnknown);
+      }
       const pairStage = (event) => {
         if (epoch === revision && !cancelled) status.dataset.phase = event.stage === "initialization" ? "pair-initialize" : event.stage === "approval" ? "pair-approval" : "pair-connect";
       };
       pair.on("stage", pairStage);
-      pairPending = (async () => {
+      const task = (async () => {
         status.dataset.phase = "pair-initialize";
         delete status.dataset.errorCode;
         const provider = await pair.connect({ restore: true, onURI: (uri) => {
@@ -27983,7 +28294,7 @@ ${item.productId}`));
           message("Scan this temporary QR in YNX Wallet and approve the connection.");
         } });
         if (epoch !== revision || cancelled) {
-          await pair.cancel();
+          await cancelPair();
           throw new Error("SSO_CONTEXT_CHANGED");
         }
         clearPairQR();
@@ -27993,19 +28304,21 @@ ${item.productId}`));
         approve.disabled = false;
         message("Mobile Wallet connected. Continue to review browser sign-in on the same Wallet session.");
       })().catch((error) => {
+        if (error?.cleanupError?.code === "YNX_PAIR_CLEANUP_UNCONFIRMED" || error?.code === "YNX_PAIR_CLEANUP_UNCONFIRMED") pairCleanupUnknown();
         if (epoch === revision && !cancelled) {
           clearPairQR();
           const code2 = failure2(error, status.dataset.phase);
-          message(code2 === "YNX_PAIR_TRANSPORT_DRAINING" ? "The previous network attempt is still finishing. Choose another wallet, or retry after it ends." : /^YNX_PAIR_(RELAY|INITIALIZATION)_/.test(code2) ? "The connection service could not be reached. Check your network, then retry or choose another wallet. No browser sign-in was granted." : "Mobile connection did not finish. Retry or cancel; no browser sign-in was granted.");
+          message(pairCleanupBlocked ? "Mobile connection did not finish. Its cleanup is not confirmed. Choose another wallet or return without using this approval." : code2 === "YNX_PAIR_TRANSPORT_DRAINING" ? "The previous network attempt is still finishing. Choose another wallet, or retry after it ends." : /^YNX_PAIR_(RELAY|INITIALIZATION)_/.test(code2) ? "The connection service could not be reached. Check your network, then retry or choose another wallet. No browser sign-in was granted." : "Mobile connection did not finish. Retry or cancel; no browser sign-in was granted.");
         }
       }).finally(() => {
         pair.removeListener?.("stage", pairStage);
-        if (epoch === revision) {
+        if (pairPending === task) {
           pairPending = null;
-          pairButton.disabled = cancelled;
+          pairButton.disabled = cancelled || pairCleanupBlocked;
           pairButton.removeAttribute("aria-busy");
         }
       });
+      pairPending = task;
     });
     const request = async (path, input) => {
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 1e4);
@@ -28119,10 +28432,10 @@ ${item.productId}`));
       revision++;
       if (pairPending) {
         pairPending = null;
-        pairButton.disabled = cancelled;
+        pairButton.disabled = cancelled || pairCleanupBlocked;
         pairButton.removeAttribute("aria-busy");
         clearPairQR();
-        void pair.cancel();
+        void cancelPair();
       }
       if (hosted) retireHosted();
       approve.disabled = !selected || cancelled;
@@ -28250,13 +28563,17 @@ ${item.productId}`));
       cancel.disabled = true;
       message("Cancelling this sign-in request\u2026");
       clearPairQR();
-      if (pair) void pair.cancel();
+      if (pair) void cancelPair();
       retireHosted();
       try {
         const result = await request("cancel", { challengeId: challenge.challengeId });
         const redirect = new URL(result.redirectUri);
         if (redirect.origin !== challenge.initiator.origin || redirect.pathname !== new URL(challenge.initiator.redirectUri).pathname || redirect.searchParams.get("state") !== challenge.initiator.state || redirect.searchParams.get("error") !== "access_denied") throw new Error("SSO_REDIRECT_INVALID");
-        location.assign(redirect.href);
+        if (context.mode === "oidc") {
+          const target = new URL(context.oidcCancelRedirect);
+          if (target.protocol !== "https:" || target.username || target.password || target.hash || !target.pathname.endsWith("/_synapse/client/oidc/callback") || target.searchParams.get("error") !== "access_denied") throw new Error("SSO_REDIRECT_INVALID");
+          location.assign(target.href);
+        } else location.assign(redirect.href);
       } catch (error) {
         const code2 = failure2(error, "server-cancel");
         safeReturn.hidden = false;

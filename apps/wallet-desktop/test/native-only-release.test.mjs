@@ -65,6 +65,9 @@ test('PUBLIC after-pack validation refuses execution files and mismatched releas
  const originalJson=entries.indexOf('/src/features/cross-chain/cctp-original-json.mjs');entries.splice(originalJson,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/);entries.splice(originalJson,0,'/src/features/cross-chain/cctp-original-json.mjs');
  for(const dependency of ['/src/features/cross-chain/cctp-binding.mjs','/src/features/cross-chain/cctp-record.mjs','/src/features/cross-chain/cctp-wire.mjs','/src/features/cross-chain/cctp-reader.mjs','/src/private-file-observation.mjs','/src/multichain-config.mjs','/src/multichain-journal.mjs','/src/multichain-evm.mjs']){const index=entries.indexOf(dependency);entries.splice(index,1);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_RECOVERY_FILE_MISSING/,dependency);entries.splice(index,0,dependency)}
  entries.push('/src/features/cross-chain/cctp-flow.mjs');assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
+ for(const extra of ['/src/multichain-family-tron-submit.mjs','/node_modules/bitcoinjs-lib/index.js','/src/multichain-ui.mjs']){
+  entries.push(extra);assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
+ }
  entries.push('/src/preload.cjs');assert.throws(()=>verifyNativeOnlyArchive(asar,'PUBLIC',dev),/NATIVE_ONLY_EXECUTION_FILE_PACKAGED/);entries.pop();
  assert.throws(()=>verifyNativeOnlyArchive({...asar,extractFile:()=>Buffer.from(native+'changed')},'PUBLIC',dev),/NATIVE_ONLY_PRELOAD_INVALID/);
 });
@@ -98,4 +101,18 @@ test('PUBLIC readonly original journal neither creates missing files nor follows
  const contents=JSON.stringify({version:1,records:[]});await fs.writeFile(file,contents);assert.deepEqual(await journal.list('network','account'),[]);
  await fs.symlink(file,link);await assert.rejects(new CctpReadonlyJournal({filePath:link}).list('network','account'));
  assert.equal(await fs.readFile(file,'utf8'),contents);assert.equal(typeof journal.transition,'undefined');
+});
+
+test('packaged bridge cannot start another network or submit a legacy transaction',async()=>{
+ const source=await readFile(new URL('../src/preload-native.cjs',import.meta.url),'utf8');
+ let exposed;
+ runBridge();
+ function runBridge(){vm.runInNewContext(source,{require:()=>({ipcRenderer:{on(){}},contextBridge:{exposeInMainWorld(_name,api){exposed=api}}})})}
+ assert.deepEqual(Object.keys(exposed).filter(name=>/^(?:family|multichain)/i.test(name)),[]);
+ for(const name of ['crossChainHistory','crossChainObserve','receiveCode','paymentRecipient','onPayInvoiceLink'])assert.equal(typeof exposed[name],'function',name);
+ const metadata=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+ for(const name of ['bitcoinjs-lib','tiny-secp256k1','tronweb','ecpair'])assert.equal(metadata.dependencies[name],undefined);
+ for(const name of ['multichain-family-bitcoin-transfer','multichain-family-tron-submit','multichain-ui','multichain-bitcoin','multichain-tron']){
+   assert.equal(isNativeOnlyExcludedRuntime('apps/wallet-desktop/src/'+name+'.mjs'),true);
+ }
 });

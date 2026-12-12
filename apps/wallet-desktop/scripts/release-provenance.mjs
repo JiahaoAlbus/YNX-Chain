@@ -280,6 +280,7 @@ const publicRelocationRows = plan => plan.map(({source,output,...row})=>row);
 // development execution entrypoints. Historical validators/readers remain
 // in the runtime inventory and continue to be checked byte for byte.
 export function isNativeOnlyExcludedRuntime(name){
+  if(/^apps\/wallet-desktop\/src\/multichain-(?:family-[^/]+|bitcoin[^/]*|tron[^/]*|ui|evm-presets)\.mjs$/.test(name))return true;
   if(name==='apps/wallet-desktop/src/preload.cjs')return true;
   const prefix='apps/wallet-desktop/src/features/cross-chain/';if(!name.startsWith(prefix))return false;
   const leaf=name.slice(prefix.length);
@@ -288,7 +289,7 @@ export function isNativeOnlyExcludedRuntime(name){
 export function assertNativeOnlyPackageProfile(metadata,profile){
   const expected={version:'ynx-wallet-native-only-release-v1',sourceStatus:'candidate-not-packaged-or-installed',crossChainExecution:false,crossChainUserNavigation:false,originalHistory:'account-bound-stored-data-read-only',originalObservation:'account-bound-configured-rpc-read-only-not-independent-finality',unknownRetryAuthorized:false,missingHistoryIsProofOfAbsence:false,missingHistoryBlocksNetworkMutation:true,existingProfileFilesPreserved:true};
   if(!isDeepStrictEqual(profile,expected)||!Array.isArray(metadata?.build?.files))throw Error('NATIVE_ONLY_RELEASE_PROFILE_INVALID');
-  for(const rule of ['src/**','!src/preload.cjs','!src/features/cross-chain/cctp-action.mjs','!src/features/cross-chain/cctp-flow.mjs','!src/features/cross-chain/cctp-ui.mjs','!src/features/cross-chain/*.test.mjs','!src/features/cross-chain/*.patch','!src/features/cross-chain/*.md'])if(metadata.build.files.filter(value=>value===rule).length!==1)throw Error('NATIVE_ONLY_RELEASE_PROFILE_INVALID');
+  for(const rule of ['src/**','!src/preload.cjs','!src/multichain-family-*.mjs','!src/multichain-bitcoin*.mjs','!src/multichain-tron*.mjs','!src/multichain-ui.mjs','!src/multichain-evm-presets.mjs','!src/features/cross-chain/cctp-action.mjs','!src/features/cross-chain/cctp-flow.mjs','!src/features/cross-chain/cctp-ui.mjs','!src/features/cross-chain/*.test.mjs','!src/features/cross-chain/*.patch','!src/features/cross-chain/*.md'])if(metadata.build.files.filter(value=>value===rule).length!==1)throw Error('NATIVE_ONLY_RELEASE_PROFILE_INVALID');
 }
 function runtimeSourceVerificationInputs(root,sourceCommit,product,nativeInputs,nativeBuildEvidenceAssets){
   const metadata=JSON.parse(git(root,'show',`${sourceCommit}:apps/wallet-desktop/package.json`));

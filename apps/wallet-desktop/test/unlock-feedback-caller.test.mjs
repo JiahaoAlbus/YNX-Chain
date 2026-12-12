@@ -15,7 +15,7 @@ function fixture(){
  const get=id=>{id=id.replace(/^#/,'');if(!nodes.has(id))nodes.set(id,new Node(id));return nodes.get(id)};
  doc={addEventListener:(e,fn)=>{const list=events.get(e)??[];list.push(fn);events.set(e,list)},querySelector:get,querySelectorAll:selector=>selector==='[data-custody-cancel]'?[get('cancel-custody')]:selector.includes('#password-sheet input')?['local-password','local-confirm'].map(get):selector.includes('#password-form input')?['local-password','local-confirm','submit-password'].map(get):selector.startsWith('#create-account,')?[get('create-account'),get('add-account'),get('prepare-transfer'),...get('account-list').children]:selector==='dialog[open]'?[...nodes.values()].filter(n=>n.open):[],createElement:()=>new Node()};
  const api={balance:()=>{const d=deferred();balances.push({account:state.account,...d});return d.promise},transactionHistory:()=>{const d=deferred();historyRequests.push({account:state.account,...d});return d.promise}};
- context={document:doc,window:{ynxWallet:api},accountState:null,activeAccount:null,accountViewRevision:0,balanceRevision:0,securityViewRevision:0,keyState:{...state},familyUI:{invalidate(){}},multichainUI:{render(){}},
+ context={setTimeout,clearTimeout,document:doc,window:{ynxWallet:api},originalRecoveryUI:null,cctpUI:null,desktopUI:null,desktopHistoryUI:null,transferReviewSummaryUI:null,nativePayProductUI:null,aiTaskReviewObserver:{invalidate(){}},accountSecurityIntent:0,deviceRegistrationUI:null,ideIdentityUI:null,projectControlUI:null,renderDeviceCreationStatus(){},refreshDeviceCreationStatus(){},accountStatusObserved:false,accountState:null,activeAccount:null,accountViewRevision:0,balanceRevision:0,securityViewRevision:0,keyState:{...state},familyUI:{invalidate(){}},multichainUI:{render(){}},
  clearTransactionResolution(){},invalidateWalletConnectSessions(){},clearInvoiceInput(){},contractUI:{clear(){}},invalidatePaymentInput(){},receiveShareUI:{invalidate(){}},receiveCodeUI:{clear(){},refresh(){}},passwordUI:{render(){},cancel(){}},mnemonicUI:{invalidate(){},render(){}},refreshTransactions(){},setView(){},nativeAccountLabel:v=>v,transferReview:null,renderPermissionError:()=>false,setWalletCopy,
  errorText:r=>r?.error?.message??'PUBLIC read unavailable',approvalQueue:{clear(){},suspend(){}},authorizationChoices:new Map(),presentApproval(){},
  // A public-view observer spy, NOT a substitute admission/authorization grant.
@@ -25,11 +25,16 @@ function fixture(){
  const section=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a);assert(a>=0&&b>a);return text.slice(a,b)};
  vm.runInNewContext(renderer.match(/^function copyUI\([^\n]+/m)[0]+'\n'+renderer.match(/^function showAccountError\([^\n]+/m)[0]+'\n'+
  section(renderer,'function renderAccount(payload)','createAccount.addEventListener')+
- section(renderer,'function clearAssetBalance()','document.querySelector("#refresh-balance")')+
- section(renderer,'function renderKeyDetail()','passwordUI = createPasswordVaultUI'),context);
+ section(renderer,'function clearAssetBalance()','setInterval(() => { if (!balanceFlight')+
+ section(renderer,'function renderKeyDetail()','passwordUI = createPasswordVaultUI')+section(renderer,'function reconcileAccountView(','function setView('),context);
  const keyAccess=new DesktopKeyLifecycle({focused:()=>true,authorizer:{inProcess:true,method:'PUBLIC-controlled-authorizer',available:()=>true,authenticate:()=>{const d=deferred();requests.push(d);return d.promise},invalidate(){}},schedule:()=>({unref(){}}),unschedule(){}});
  keyAccess.setAccount(A);Object.assign(state,keyAccess.status());context.keyState={...state};
- keyAccess.subscribe(next=>{Object.assign(state,next);context.renderKeyState({...next})});
+ let transit = null;
+ keyAccess.subscribe(next=>{
+   Object.assign(state,next);
+   if(transit && !next.authenticating) transit.push({...next});
+   else context.renderKeyState({...next});
+ });
  const notify=()=>context.renderKeyState({...state});
 
  Object.assign(context,{accountChangeInProgress:false,walletConnectProposalActions:new Set(),keyAccess,authorizationController:{pending:null,cancel:()=>false},nativeWallet:{clear(){}},walletConnectInbox:{pending:()=>[]},walletConnectProposalAccounts:new Map(),walletConnectRequests:new Map(),walletConnect:{sessions:()=>[]},walletAuthority:{selectAccount:account=>{const d=deferred();requests.push({account,...d});return d.promise},expire(){}},
@@ -44,7 +49,7 @@ function fixture(){
  context.passwordUI=context.createPasswordVaultUI({api,document:doc,getKeyState:()=>context.keyState,getAccountStatus:()=>context.accountState,renderAccount:context.renderAccount});
  context.renderAccount({ok:true,value:publicStatus(A)});
  const choose=account=>get('account-list').children.find(n=>n.dataset.account===account).emit('click'),button=account=>get('account-list').children.find(n=>n.dataset.account===account),fail=i=>requests[i].reject(Object.assign(Error('PUBLIC selection failed'),{code:'PUBLIC_SELECT_FAILED'}));
- return {context,get,state,requests,balances,historyRequests,historyViews,audit,api,choose,button,fail,keyAccess,statusReads:()=>statusReads,holdReply:()=>{replyGate=deferred();return replyGate},begin:()=>{get('unlock-wallet').click();get('local-password').value='PUBLIC_UI_ONLY_NOT_CREDENTIAL';return {pending:get('password-form').emit('submit')}},selectCalls:()=>selectCalls,mapReply:fn=>replyMap=fn,
+ return {delayFinal:()=>{transit=[];return ()=>{const queued=transit;transit=null;for(const next of queued)context.renderKeyState(next)}},context,get,state,requests,balances,historyRequests,historyViews,audit,api,choose,button,fail,keyAccess,statusReads:()=>statusReads,holdReply:()=>{replyGate=deferred();return replyGate},begin:()=>{get('unlock-wallet').click();get('local-password').value='PUBLIC_UI_ONLY_NOT_CREDENTIAL';return {pending:get('password-form').emit('submit')}},selectCalls:()=>selectCalls,mapReply:fn=>replyMap=fn,
  change:value=>{Object.assign(state,value);notify()},publish:account=>context.renderAccount({ok:true,value:publicStatus(account)})};
 }
 test('R60 ordinary real-lifecycle failed unlock reports failure and allows a fresh explicit retry',async()=>{const f=fixture(),{pending}=f.begin();await tick();assert.equal(f.requests.length,1);f.requests[0].reject(Error('PUBLIC authorizer denied'));await pending;assert.equal(f.state.locked,true);assert.match(f.get('unlock-result').textContent,/authentication was cancelled or failed/);assert.equal(f.get('local-password').value,'');assert.equal(f.get('unlock-wallet').disabled,false);const next=f.begin();await tick();assert.equal(f.requests.length,2);f.requests[1].resolve({});await next.pending;assert.equal(f.state.locked,false);assert.equal(f.get('password-sheet').open,false);assert.match(f.get('unlock-result').textContent,/Wallet unlocked/)});
@@ -56,6 +61,25 @@ test('R60 explicit close and new unlock form retain their own draft and notice',
 test('R60 duplicate submit while authenticating never starts second authorizer',async()=>{const f=fixture(),{pending}=f.begin();await tick();await f.get('password-form').emit('submit');assert.equal(f.requests.length,1);assert.equal(f.selectCalls(),1);f.requests[0].reject(Error('PUBLIC denied'));await pending;assert.equal(f.get('local-password').value,'')});
 
 test('R60 manual lock during real authorizer wait retires old failure without relocking new view',async()=>{const f=fixture(),{pending}=f.begin();await tick();f.keyAccess.lock('manual');f.get('unlock-result').textContent='PUBLIC manual cancellation notice';f.requests[0].reject(Error('PUBLIC late denied'));await pending;assert.equal(f.state.locked,true);assert.equal(f.state.lockReason,'manual');assert.equal(f.get('unlock-result').textContent,'PUBLIC manual cancellation notice');assert.equal(f.statusReads(),0)});
-test('R60 original successful unlock may reconcile its protected selected-account result',async()=>{const f=fixture(),{pending}=f.begin();await tick();f.requests[0].resolve({account:B,commit:()=>f.audit.push({kind:'PUBLIC candidate commit, no custody'})});await pending;assert.equal(f.state.account,B);assert.equal(f.context.activeAccount,B);assert.equal(f.state.locked,false);assert.equal(f.statusReads(),1);assert.match(f.get('unlock-result').textContent,/Wallet unlocked/);assert.equal(f.audit.filter(a=>a.kind==='PUBLIC candidate commit, no custody').length,1)});
+test('R60 original successful unlock may reconcile its protected selected-account result',async()=>{const f=fixture(),{pending}=f.begin();await tick();f.requests[0].resolve({account:B,commit:()=>f.audit.push({kind:'PUBLIC candidate commit, no custody'})});await pending;assert.equal(f.state.account,B);await tick();assert.equal(f.context.activeAccount,B);assert.equal(f.state.locked,false);assert.equal(f.statusReads(),1);assert.match(f.get('unlock-result').textContent,/Wallet unlocked/);assert.equal(f.audit.filter(a=>a.kind==='PUBLIC candidate commit, no custody').length,1)});
 test('R60 original Main refusal before authentication remains visible and explicitly retryable',async()=>{const f=fixture();f.context.accountChangeInProgress=true;const first=f.begin();await first.pending;assert.equal(f.requests.length,0);assert.match(f.get('unlock-result').textContent,/Finish the current account action first/);f.context.accountChangeInProgress=false;const next=f.begin();await tick();assert.equal(f.requests.length,1);f.requests[0].resolve({});await next.pending;assert.equal(f.state.locked,false);assert.match(f.get('unlock-result').textContent,/Wallet unlocked/)});
 
+
+test('successful IPC before the final security event dismisses only its own dialog', async () => {
+  const f = fixture();
+  const deliver = f.delayFinal();
+  const {pending} = f.begin();
+  await tick();
+  f.requests[0].resolve({});
+  await tick();
+  const current = {...f.state};
+  await pending;
+  assert.equal(f.get('password-sheet').open, true);
+  assert.equal(f.get('local-password').value, '');
+  deliver();
+  assert.equal(f.get('password-sheet').open, false);
+  assert.match(f.get('unlock-result').textContent, /Wallet unlocked/);
+  assert.equal(f.statusReads(), 1);
+  f.change(current);
+  assert.equal(f.statusReads(), 1);
+});

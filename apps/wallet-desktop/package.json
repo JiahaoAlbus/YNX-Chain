@@ -32,15 +32,15 @@
     "@ynx-chain/wallet-auth": "file:../../packages/wallet-auth",
     "ethers": "6.17.0",
     "jsqr": "1.4.0",
-    "qrcode": "1.5.4",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "electron": "42.10.0",
+    "electron-builder": "26.15.3",
     "bitcoinjs-lib": "7.0.1",
     "tiny-secp256k1": "2.2.3",
     "tronweb": "6.5.1",
     "ecpair": "3.0.1"
-  },
-  "devDependencies": {
-    "electron": "42.10.0",
-    "electron-builder": "26.15.3"
   },
   "overrides": {
     "plist@3.1.0": {
@@ -78,6 +78,11 @@
     "files": [
       "src/**",
       "!src/preload.cjs",
+      "!src/multichain-family-*.mjs",
+      "!src/multichain-bitcoin*.mjs",
+      "!src/multichain-tron*.mjs",
+      "!src/multichain-ui.mjs",
+      "!src/multichain-evm-presets.mjs",
       "!src/features/cross-chain/cctp-action.mjs",
       "!src/features/cross-chain/cctp-flow.mjs",
       "!src/features/cross-chain/cctp-ui.mjs",

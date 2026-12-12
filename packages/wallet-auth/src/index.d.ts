@@ -1,3 +1,5 @@
+import type {ProductSessionAccountAuthorization,ProductSessionAccountContext,VerifiedPQProductSessionApproval,VerifiedPQProductSessionCompletion} from "./product-session-pq-approval.js";
+export type {ProductSessionAccountAuthorization,ProductSessionAccountContext,VerifiedPQProductSessionApproval,VerifiedPQProductSessionCompletion} from "./product-session-pq-approval.js";
 export type ProductBinding = Readonly<{requestingProduct:string;bundleId:string;origins:readonly string[];callbacks:readonly string[];scopes:readonly string[];maxScopes?:number}>;
 export type ProductDeviceAlgorithm = "p256-sha256";
 export type AuthorizationRequest = Readonly<{version:"2";nonce:string;chainId:"ynx_6423-1";requestingProduct:string;productClientId:string;bundleId:string;productDeviceAlgorithm:ProductDeviceAlgorithm;productDeviceKey:string;origin:string;callback:string;scopes:readonly string[];purpose:string;issuedAt:string;expiresAt:string}>;
@@ -144,20 +146,30 @@ export declare function createApplicationActionReturnURL(registry:unknown,reques
 export declare function parseApplicationActionReturnURL(registry:unknown,url:string,request:ApplicationActionRequest,at?:Date):ApplicationActionResult;
 export type CardApplicationDetails = Readonly<{nickname:string;useCase:string;limitWei:string;riskAccepted:true;termsVersion:"card-testnet-v1"}>;
 export type CardApplicationChallenge = Readonly<{id:string;applicationId:string;owner:string;chainId:"0x1917";purpose:"create-testnet-card";payloadHash:string;nonce:string;issuedAt:string;expiresAt:string}>;
-export type SignedCardApplicationApproval = Readonly<{version:"1";productId:"card";challenge:CardApplicationChallenge;details:CardApplicationDetails;account:string;accountPublicKey:string;issuedAt:string;expiresAt:string;signature:string}>;
+export type CardProviderDetails = Readonly<{productCardId:string;principalOwner:string;provider:string;programId:string;environment:"TEST";externalAccountBindingHash:string;appChain:"ynx_6423-1";fundingNetwork:string;fundingAssetId:string;tokenContract:string|null;decimals:number;testSpendingLimitMinor:string;cardAccountCurrency:string;minorUnitDigits:number;termsVersion:string;termsHash:string;riskVersion:string;riskHash:string;feeDisclosureVersion:string;feeDisclosureText:string;feeDisclosureHash:string;idempotencyKey:string}>;
+export type CardProviderChallenge = Readonly<{id:string;applicationId:string;owner:string;chainId:"0x1917";purpose:"create-provider-test-card";payloadHash:string;requestBindingHash:string;nonce:string;issuedAt:string;expiresAt:string}>;
+export type SignedCardApplicationApproval = Readonly<{version:"1";productId:"card";challenge:CardApplicationChallenge;details:CardApplicationDetails;account:string;accountPublicKey:string;issuedAt:string;expiresAt:string;signature:string}>|Readonly<{version:"2";productId:"card";challenge:CardProviderChallenge;details:CardProviderDetails;account:string;accountPublicKey:string;issuedAt:string;expiresAt:string;signature:string}>;
 export declare const CARD_APPLICATION_APPROVAL_DOMAIN:"YNX_CARD_APPLICATION_APPROVAL_V1";
-export declare function createSignedCardApplicationApproval(input:Readonly<{accountSecret:string;challenge:CardApplicationChallenge;details:CardApplicationDetails}>,at?:Date):SignedCardApplicationApproval;
+export declare const CARD_PROVIDER_APPROVAL_DOMAIN:"YNX_CARD_PROVIDER_APPROVAL_V2";
+export declare const CARD_PROVIDER_DETAILS_FIELDS:readonly string[];
+export declare function createSignedCardApplicationApproval(input:Readonly<{accountSecret:string;challenge:CardApplicationChallenge;details:CardApplicationDetails}>,at?:Date):Extract<SignedCardApplicationApproval,{version:"1"}>;
+export declare function createSignedCardApplicationApproval(input:Readonly<{accountSecret:string;challenge:CardProviderChallenge;details:CardProviderDetails}>,at?:Date):Extract<SignedCardApplicationApproval,{version:"2"}>;
+export declare function createSignedCardApplicationApproval(input:Readonly<{accountSecret:string;challenge:CardApplicationChallenge|CardProviderChallenge;details:CardApplicationDetails|CardProviderDetails}>,at?:Date):SignedCardApplicationApproval;
 export declare function parseSignedCardApplicationApproval(input:unknown):SignedCardApplicationApproval;
 /** The expected account must come from the authenticated session; challenge and details are current server records. */
-export declare function verifySignedCardApplicationApproval(input:unknown,expected:Readonly<{challenge:CardApplicationChallenge;details:CardApplicationDetails;account:string}>,at?:Date):SignedCardApplicationApproval;
+export declare function verifySignedCardApplicationApproval(input:unknown,expected:Readonly<{challenge:CardApplicationChallenge|CardProviderChallenge;details:CardApplicationDetails|CardProviderDetails;account:string}>,at?:Date):SignedCardApplicationApproval;
 export declare function cardApplicationDetailsHash(details:CardApplicationDetails):string;
+export declare function cardProviderDetailsHash(details:CardProviderDetails):string;
 export declare function cardApplicationApprovalId(input:unknown):string;
-export type CardApplicationApprovalRequest = Readonly<{version:"1";chainId:"ynx_6423-1";productId:"card";platform:ProductSessionPlatform;applicationId:string;origin:string;callback:string;account:string;challenge:CardApplicationChallenge;details:CardApplicationDetails;requestId:string;state:string;issuedAt:string;expiresAt:string}>;
+export type CardApplicationApprovalRequest = Readonly<{version:"1";chainId:"ynx_6423-1";productId:"card";platform:ProductSessionPlatform;applicationId:string;origin:string;callback:string;account:string;challenge:CardApplicationChallenge;details:CardApplicationDetails;requestId:string;state:string;issuedAt:string;expiresAt:string}>|Readonly<{version:"2";chainId:"ynx_6423-1";productId:"card";platform:ProductSessionPlatform;applicationId:string;origin:string;callback:string;account:string;challenge:CardProviderChallenge;details:CardProviderDetails;requestId:string;state:string;issuedAt:string;expiresAt:string}>;
 export type CardApplicationApprovalDecision = Readonly<{status:"approved";approval:SignedCardApplicationApproval}|{status:"rejected";reason:"USER_REJECTED"}>;
-export type CardApplicationApprovalResult = CardApplicationApprovalDecision & Readonly<{kind:"card-application-approval";version:"1";requestDigest:string;state:string}>;
-export declare function createCardApplicationApprovalRequest(registry:unknown,input:Readonly<{productId:"card";platform:ProductSessionPlatform;account:string;challenge:CardApplicationChallenge;details:CardApplicationDetails;requestId:string;state:string}>,at?:Date):CardApplicationApprovalRequest;
+export type CardApplicationApprovalResult = CardApplicationApprovalDecision & Readonly<{kind:"card-application-approval";version:"1"|"2";requestDigest:string;state:string}>;
+export declare function createCardApplicationApprovalRequest(registry:unknown,input:Readonly<{productId:"card";platform:ProductSessionPlatform;account:string;challenge:CardApplicationChallenge;details:CardApplicationDetails;requestId:string;state:string}>,at?:Date):Extract<CardApplicationApprovalRequest,{version:"1"}>;
+export declare function createCardApplicationApprovalRequest(registry:unknown,input:Readonly<{productId:"card";platform:ProductSessionPlatform;account:string;challenge:CardProviderChallenge|Omit<CardProviderChallenge,"requestBindingHash">;details:CardProviderDetails;requestId:string;state:string}>,at?:Date):Extract<CardApplicationApprovalRequest,{version:"2"}>;
+export declare function createCardApplicationApprovalRequest(registry:unknown,input:Readonly<{productId:"card";platform:ProductSessionPlatform;account:string;challenge:CardApplicationChallenge|CardProviderChallenge|Omit<CardProviderChallenge,"requestBindingHash">;details:CardApplicationDetails|CardProviderDetails;requestId:string;state:string}>,at?:Date):CardApplicationApprovalRequest;
 export declare function parseCardApplicationApprovalRequest(registry:unknown,input:unknown,at?:Date):CardApplicationApprovalRequest;
 export declare function cardApplicationApprovalRequestDigest(request:CardApplicationApprovalRequest):string;
+export declare function cardProviderRequestBindingHash(request:CardApplicationApprovalRequest):string;
 export declare function encodeCardApplicationApprovalWalletURL(registry:unknown,request:CardApplicationApprovalRequest,at?:Date):string;
 export declare function parseCardApplicationApprovalWalletURL(registry:unknown,url:string,at?:Date):CardApplicationApprovalRequest;
 export declare function createCardApplicationApprovalReturnURL(registry:unknown,request:CardApplicationApprovalRequest,decision:CardApplicationApprovalDecision,at?:Date):string;
@@ -283,10 +295,31 @@ export declare function finalizeWalletConnectRequestReview(review:WalletConnectR
 export declare class WalletConnectRequestReplayStore {constructor(snapshot?:readonly Readonly<{key:string;requestDigest:string;expiresAt:string;status:"reserved"|"consumed"}>[]);reserve(review:WalletConnectRequestReview,at?:Date):void;consume(review:WalletConnectRequestReview,at?:Date):void;prune(at?:Date):void;snapshot():readonly Readonly<{key:string;requestDigest:string;expiresAt:string;status:"reserved"|"consumed"}>[];}
 export declare function walletConnectRejection(error:unknown):Readonly<{code:number;message:string}>;
 export declare function decodeProductSessionGatewayProofHeaderV2(value:unknown):Readonly<Record<string,unknown>>;
+export interface ProductSessionGatewayFetchAdapter {
+  /** Three existing Auth routes only. Persist the original intent before
+   * transport. A durable response is DATA, never a connected/current grant.
+   * Uncertain delivery retains operationId and forbids automatic replay. */
+  pairDeviceV4(input:ProductSessionDeviceV4TransportInput):Promise<ProductSessionDeviceV4TransportResult>;
+  challengeDeviceV4(input:ProductSessionDeviceV4TransportInput):Promise<ProductSessionDeviceV4TransportResult>;
+  completeDeviceV4(input:ProductSessionDeviceV4TransportInput):Promise<ProductSessionDeviceV4TransportResult>;
+  publishReturn(input:Readonly<{requestId:string;request:unknown;approval:unknown}>):Promise<Readonly<{reference:string;nonce:string;state:string;expiresAt:string}>>;
+  returnChallenge(input:Readonly<{requestId:string;reference:string;request:unknown}>):Promise<Readonly<Record<string,unknown>>>;
+  completeReturn(input:Readonly<{requestId:string;reference:string;request:unknown;completion:unknown}>):Promise<Readonly<Record<string,unknown>>>;
+  returnOutcome(input:Readonly<{requestId:string;reference:string;request:unknown;completion:unknown}>):Promise<Readonly<Record<string,unknown>>>;
+  publicationOutcome(input:Readonly<{requestId:string;publicationRequestId:string;request:unknown;approval:unknown}>):Promise<ProductSessionPublicationOutcome>;
+}
+export type ProductSessionDeviceV4TransportInput=Readonly<{originalBody:string;abortContext:Readonly<{signal:AbortSignal}>}>;
+export type ProductSessionDeviceV4TransportResult=Readonly<{original:string;durable:true;sourceAdmission:false;nativeAdmission:false}>;
+export type ProductSessionPublicationOutcome=Readonly<{state:'not_found';retryAuthorized:false}>|Readonly<{state:'pending'|'completed';reference:string;expiresAt:string;requestDigest:string;account:string;approvalDigest:string;retryAuthorized:false}>;
 export declare function encodeProductSessionGatewayProofHeaderV2(value:unknown):string;
 export declare const PRODUCT_SESSION_GATEWAY_HTTP_MAX_BODY_BYTES:1048576;
 export type ProductSessionPlatform="android"|"ios"|"linux"|"macos"|"web"|"windows";
-export type ProductSessionV2=Readonly<{version:"2";sessionBinding:string;chainId:"ynx_6423-1";productId:string;clientId:string;platform:ProductSessionPlatform;applicationId:string;bundleId:string|null;packageId:string|null;origin:string;callback:string;account:string;deviceId:string;deviceAlgorithm:"p256-sha256";deviceKey:string;deviceBinding:string;nonce:string;state:string;scopes:readonly string[];requestDigest:string;approvalDigest:string;issuedAt:string;expiresAt:string}>;
+export type FinanceFiniteServiceConsent=Readonly<{profile:"finance-private-finite-v1";issuedAt:string;expiresAt:string;durationSeconds:number}>;
+export type ProductSessionV2=Readonly<{version:"2";sessionBinding:string;chainId:"ynx_6423-1";productId:string;clientId:string;platform:ProductSessionPlatform;applicationId:string;bundleId:string|null;packageId:string|null;origin:string;callback:string;account:string;deviceId:string;deviceAlgorithm:"p256-sha256";deviceKey:string;deviceBinding:string;nonce:string;state:string;scopes:readonly string[];requestDigest:string;approvalDigest:string;issuedAt:string;expiresAt:string;serviceConsent?:FinanceFiniteServiceConsent}>;
+export type ProductSessionV3=Readonly<Omit<ProductSessionV2,"version">&{version:"3";accountAuthorization:ProductSessionAccountAuthorization}>;
+export type ProductSessionRequestV4=Readonly<{version:'4';chainId:'ynx_6423-1';productId:string;clientId:string;platform:ProductSessionPlatform;applicationId:string;bundleId:string|null;packageId:string|null;origin:string;callback:string;deviceId:string;deviceAlgorithm:'ML-DSA-87+SHA3-512/AND/SLH-DSA-SHA2-256f+SHA-512';deviceRegistrationId:string;deviceRegistrationRevision:string;deviceRegistrationDigest:string;nonce:string;state:string;scopes:readonly string[];purpose:string;issuedAt:string;expiresAt:string}>;
+export type ProductSessionV4=Readonly<Omit<ProductSessionV2,'version'|'deviceKey'|'deviceBinding'|'deviceAlgorithm'>&{version:'4';deviceAlgorithm:'ML-DSA-87+SHA3-512/AND/SLH-DSA-SHA2-256f+SHA-512';deviceRegistrationId:string;deviceRegistrationRevision:string;deviceRegistrationDigest:string;accountAuthorization:ProductSessionAccountAuthorization}>;
+export type ProductSession=ProductSessionV2|ProductSessionV3|ProductSessionV4;
 export declare const PRODUCT_SESSION_REGISTRY_VERSION:2;
 export declare const PRODUCT_SESSION_PROTOCOL_VERSION:"2";
 export declare const PRODUCT_SESSION_AUTHORITY_SCHEMA_VERSION:2;
@@ -295,21 +328,27 @@ export declare const WALLET_ROUTE_STATUS:Readonly<Record<string,string>>;
 export declare const PRODUCT_SESSION_CLIENT_STATE:Readonly<Record<string,string>>;
 export declare function parseProductSessionRegistry(input:unknown):Readonly<Record<string,unknown>>;
 export declare function migrateProductSessionRegistryV1(input:unknown):Readonly<Record<string,unknown>>;
+export type PrivateBusinessRegistration=Readonly<{productId:string;platform:ProductSessionPlatform;keyId:string;allowedScopes:readonly string[]}>;
+export type PrivateBusinessBackendBinding=Readonly<{backendClientId:string;keyId:string;chainId:"ynx_6423-1";productId:string;clientId:string;platform:ProductSessionPlatform;applicationId:string;bundleId:string|null;packageId:string|null;origin:string;callback:string;allowedScopes:readonly string[]}>;
+export declare function parsePrivateBusinessRegistrations(registry:unknown,inputs:readonly PrivateBusinessRegistration[]):readonly PrivateBusinessBackendBinding[];
 export declare function productPlatformBinding(registry:unknown,productId:string,platform:ProductSessionPlatform):Readonly<Record<string,unknown>>;
 export declare function migrateLegacyCallback(registry:unknown,legacyValue:string,context:{productId:string;platform:ProductSessionPlatform}):Readonly<Record<string,unknown>>;
 export declare function migrateLegacyProductSessionRequest(registry:unknown,legacy:unknown,context:{productId:string;platform:ProductSessionPlatform;deviceId:string;state:string},at?:Date):Readonly<Record<string,unknown>>;
-export declare function createProductSessionRequest(registry:unknown,input:Readonly<{productId:string;platform:ProductSessionPlatform;deviceId:string;deviceKey:string;scopes:readonly string[];purpose:string;nonce:string;state:string}>,at?:Date):Readonly<Record<string,unknown>>;
+export declare function createProductSessionRequest(registry:unknown,input:Readonly<Pick<ProductSessionRequestV4,'productId'|'platform'|'deviceId'|'deviceAlgorithm'|'deviceRegistrationId'|'deviceRegistrationRevision'|'deviceRegistrationDigest'|'scopes'|'purpose'|'nonce'|'state'>>,at?:Date):ProductSessionRequestV4;
+export declare function createProductSessionRequest(registry:unknown,input:Readonly<{productId:string;platform:ProductSessionPlatform;deviceId:string;deviceKey:string;scopes:readonly string[];purpose:string;nonce:string;state:string;finiteServiceSeconds?:number}>,at?:Date):Readonly<Record<string,unknown>>;
 export declare function parseProductSessionRequest(registry:unknown,input:unknown,at?:Date):Readonly<Record<string,unknown>>;
 export declare function productSessionRequestDigest(registry:unknown,request:unknown,at?:Date):string;
-export declare function signProductSessionApproval(registry:unknown,request:unknown,input:{accountSecret:string;scopes:readonly string[];expiresAt:string},at?:Date):Readonly<Record<string,unknown>>;
-export declare function parseProductSessionApproval(registry:unknown,request:unknown,input:unknown,at?:Date):Readonly<Record<string,unknown>>;
-export declare function createProductSessionChallenge(registry:unknown,request:unknown,approval:unknown,input:{challenge:string},at?:Date):Readonly<Record<string,unknown>>;
+export declare function signProductSessionApproval(registry:unknown,request:unknown,input:{accountSecret:string;scopes:readonly string[];expiresAt:string;approvedServiceConsent?:FinanceFiniteServiceConsent},at?:Date):Readonly<Record<string,unknown>>;
+export declare function parseProductSessionApproval(registry:unknown,request:unknown,input:unknown,at?:Date,verifiedPQApproval?:VerifiedPQProductSessionApproval|null):Readonly<Record<string,unknown>>;
+export declare function createProductSessionChallenge(registry:unknown,request:unknown,approval:unknown,input:{challenge:string},at?:Date,verifiedPQApproval?:VerifiedPQProductSessionApproval|null,verificationAt?:Date):Readonly<Record<string,unknown>>;
 export declare function parseProductSessionChallenge(input:unknown):Readonly<Record<string,unknown>>;
 export declare function signProductSessionChallenge(challenge:unknown,deviceSecret:string):Readonly<Record<string,unknown>>;
 export type ProductSessionPlatformSigner=(input:Readonly<{purpose:"challenge"|"http-proof";algorithm:"p256-sha256";deviceKey:string;payload:string}>)=>string|Promise<string>;
 export declare function signProductSessionChallengeWith(challenge:unknown,signer:ProductSessionPlatformSigner):Promise<Readonly<Record<string,unknown>>>;
-export declare function parseProductSession(input:unknown):ProductSessionV2;
-export declare class ProductSessionAuthority{constructor(registry:unknown,snapshot?:unknown);issueChallenge(input:{request:unknown;approval:unknown;challenge:string},at?:Date):Readonly<Record<string,unknown>>;complete(input:{request:unknown;approval:unknown;completion:unknown},at?:Date):ProductSessionV2;introspect(sessionBinding:string,context:Readonly<Record<string,unknown>>,at?:Date):Readonly<{active:true;session:ProductSessionV2}>;revokeSession(sessionBinding:string):string;revokeDevice(deviceBinding:string):string;revokeAccount(account:string,at?:Date):Readonly<{account:string;before:string}>;snapshot():Readonly<Record<string,unknown>>;}
+export declare function parseProductSession(input:unknown):ProductSession;
+/** Pure binding digest only, never an issuer or active registration. */
+export declare function deriveProductSessionBindingV4Data(input:Omit<ProductSessionV4,'sessionBinding'>):string;
+export declare class ProductSessionAuthority{constructor(registry:unknown,snapshot?:unknown,accountContext?:ProductSessionAccountContext|null);issueChallenge(input:{request:unknown;approval:unknown;challenge:string},at?:Date):Readonly<Record<string,unknown>>;complete(input:{request:unknown;approval:unknown;completion:unknown},at?:Date):ProductSession;introspect(sessionBinding:string,context:Readonly<Record<string,unknown>>,at?:Date):Readonly<{active:true;session:ProductSession}>;revokeSession(sessionBinding:string):string;revokeDevice(deviceBinding:string):string;revokeAccount(account:string,at?:Date):Readonly<{account:string;before:string}>;snapshot():Readonly<Record<string,unknown>>;}
 export declare function walletConnectionChoices(registry:unknown,productId:string,availability:{ynxWalletInstalled:boolean;metaMaskAvailable:boolean}):readonly Readonly<Record<string,unknown>>[];
 export declare const METAMASK_EVM_CONNECTION_STATUS:Readonly<{CONNECTED:"connected-evm"}>;
 export declare const METAMASK_EVM_CHAIN_ID:6423;
@@ -335,32 +374,44 @@ export declare function parseProductSessionWalletURL(registry:unknown,url:string
 export declare function prepareWalletOpen(registry:unknown,request:unknown,environment:{networkAvailable:boolean;walletInstalled:boolean;schemeRegistered:boolean},at?:Date):Readonly<Record<string,unknown>>;
 export declare function prepareWalletAttempt(registry:unknown,request:unknown,at?:Date):Readonly<Record<string,unknown>>;
 export type ProductSessionIntrospectionProof=Readonly<{proof:Readonly<Record<string,unknown>>;proofHeader:string;requestId:string;body:string}>;
-export interface RecoverableProductSessionClient { beginExplicit():Promise<Readonly<Record<string,unknown>>>; createIntrospectionProof(requiredScopes:readonly string[]):Promise<ProductSessionIntrospectionProof>; }
+export type SocialAudienceProof=Readonly<{introspection:ProductSessionIntrospectionProof;proof:Readonly<Record<string,unknown>>;proofHeader:string;body:string}>;
+export type SocialAudienceProofInput=Readonly<{path:"/social/v3/matrix/audience/resolve"|"/social/v3/matrix/audience/authorize";body:string}>;
+export type ProductBusinessProofInput=Readonly<{method:"GET"|"POST"|"PUT"|"PATCH"|"DELETE";path:string;body:string|Uint8Array;requiredScopes:readonly string[]}>;
+export type ProductBusinessCommitmentInput=Readonly<{method:ProductBusinessProofInput["method"];path:string;bodyDigest:string;bodyBytes:number;requiredScopes:readonly string[]}>;
+/** GET proof only. It does not restore or claim a Connected session, and the
+ * native owner separately enforces its fresh read consent/Source/current. */
+export type ProductBusinessReadInput=Readonly<{method:'GET';path:string;body:'';requiredScopes:readonly string[]}>;
+export type ProductBusinessReadProof=Readonly<{proof:Readonly<Record<string,unknown>>;proofHeader:string;body:''}>;
+export type ProductBusinessReadClient=Readonly<{capabilities:Readonly<{kind:'existing-native-business-read';identityGrant:false;nativeAdmission:false;connected:false;newSession:false}>;createBusinessProof(input:ProductBusinessReadInput):Promise<ProductBusinessReadProof>;close():void}>;
+export type ProductBusinessProof=Readonly<{introspection:ProductSessionIntrospectionProof;proof:Readonly<Record<string,unknown>>;proofHeader:string;body:string|Uint8Array|null;commitment?:Readonly<{bodyDigest:string;bodyBytes:number}>}>;
+export interface RecoverableProductSessionClient { openExistingBusinessRead():Promise<ProductBusinessReadClient|import('./product-session-device-v4.js').ProductSessionBusinessReadClientV4>; createBusinessProof(input:ProductBusinessProofInput):Promise<ProductBusinessProof>;createBusinessProofCommitment(input:ProductBusinessCommitmentInput):Promise<ProductBusinessProof>; createSocialAudienceProof(input:SocialAudienceProofInput):Promise<SocialAudienceProof>; beginExplicit():Promise<Readonly<Record<string,unknown>>>; createIntrospectionProof(requiredScopes:readonly string[]):Promise<ProductSessionIntrospectionProof>; }
 export declare class ProductSessionServerAuthorizer {
   constructor(config:Readonly<{registry:unknown;productId:string;platform:ProductSessionPlatform;endpoint:string;fetch:(url:string,init:Readonly<Record<string,unknown>>)=>Promise<unknown>;timeoutMs:number;clock?:()=>Date}>);
-  authorize(input:Readonly<{proofHeader:string;origin:string|null;method:"GET"|"POST"|"PUT"|"PATCH"|"DELETE";path:string;requiredScopes:readonly string[]}>):Promise<ProductSessionV2>;
+  authorize(input:Readonly<{proofHeader:string;origin:string|null;method:"GET"|"POST"|"PUT"|"PATCH"|"DELETE";path:string;requiredScopes:readonly string[]}>):Promise<ProductSession>;
 }
-export declare function createProductSessionReturnURL(registry:unknown,request:unknown,result:Readonly<Record<string,unknown>>,at?:Date):string;
-export declare function parseProductSessionReturnURL(registry:unknown,request:unknown,url:string,at?:Date):Readonly<Record<string,unknown>>;
+export declare function createProductSessionReturnURL(registry:unknown,request:unknown,result:Readonly<Record<string,unknown>>,at?:Date,verifiedPQApproval?:VerifiedPQProductSessionApproval|null):string;
+/** Small locator only. Full approval remains in the original Auth snapshot. */
+export declare function createProductSessionReferenceReturnURL(registry:unknown,request:unknown,publication:Readonly<{reference:string;nonce:string;state:string;expiresAt:string}>,at?:Date):string;
+export declare function parseProductSessionReturnURL(registry:unknown,request:unknown,url:string,at?:Date,verifiedPQApproval?:VerifiedPQProductSessionApproval|null):Readonly<Record<string,unknown>>;
 export declare function canonicalReturnTarget(registry:unknown,productId:string,platform:ProductSessionPlatform):Readonly<Record<string,unknown>>;
 export declare class RecoverableProductSessionClient{constructor(config:Readonly<Record<string,unknown>>);readonly current:Readonly<Record<string,unknown>>;readonly storageKey:string;readonly connectionBinding:Readonly<{productId:string;platform:ProductSessionPlatform;applicationId:string}>;detectWalletEnvironment():Promise<Readonly<{walletInstalled:boolean;schemeRegistered:boolean}>>;beginDetected(automatic?:boolean):Promise<Readonly<Record<string,unknown>>>;retryDetected():Promise<Readonly<Record<string,unknown>>>;restore(networkAvailable?:boolean):Promise<Readonly<Record<string,unknown>>>;begin(environment:{walletInstalled:boolean;schemeRegistered:boolean},automatic?:boolean):Promise<Readonly<Record<string,unknown>>>;handleReturn(url:string):Promise<Readonly<Record<string,unknown>>>;retry(environment:{walletInstalled:boolean;schemeRegistered:boolean}):Promise<Readonly<Record<string,unknown>>>;connectionChoices(availability:{ynxWalletInstalled:boolean;metaMaskAvailable:boolean}):readonly Readonly<Record<string,unknown>>[];setNetworkAvailable(available:boolean):Readonly<Record<string,unknown>>;enterGuest():Readonly<Record<string,unknown>>;disconnect():Promise<Readonly<Record<string,unknown>>>;}
 export declare const WALLET_CONNECTION_COORDINATOR_STATUS:Readonly<{OPTIONS_READY:"options-ready";SESSION_STATE:"session-state";WALLET_OPENED:"wallet-opened";WALLET_OPEN_FAILED:"wallet-open-failed";YNX_WALLET_PREFERRED:"ynx-wallet-preferred";EVM_CONNECTED:"evm-connected";EVM_UNAVAILABLE:"evm-unavailable"}>;
 export declare class WalletConnectionCoordinator{constructor(config:Readonly<{registry:unknown;productId:string;sessionClient:RecoverableProductSessionClient;scope:unknown;discoveryWaitMs:number;openWallet:(input:Readonly<{url:string;request:Readonly<Record<string,unknown>>;requestId:string;automatic:boolean;productId:string;platform:ProductSessionPlatform}>)=>Readonly<{opened:true}|{opened:false;code:string}>|Promise<Readonly<{opened:true}|{opened:false;code:string}>>;openTimeoutMs:number}>);readonly current:Readonly<Record<string,unknown>>;readonly storageKey:string;readonly connectionBinding:Readonly<{productId:string;platform:ProductSessionPlatform;applicationId:string}>;options():Promise<Readonly<Record<string,unknown>>>;restore(networkAvailable?:boolean):Promise<Readonly<Record<string,unknown>>>;beginYNX():Promise<Readonly<Record<string,unknown>>>;retryYNX():Promise<Readonly<Record<string,unknown>>>;handleReturn(url:string):Promise<Readonly<Record<string,unknown>>>;connectMetaMask():Promise<Readonly<Record<string,unknown>>>;setNetworkAvailable(available:boolean):Readonly<Record<string,unknown>>;enterGuest():Readonly<Record<string,unknown>>;disconnect():Promise<Readonly<Record<string,unknown>>>;}
-export declare function createProductSessionProofV2(session:ProductSessionV2,input:Readonly<{method:string;path:string;bodyDigest:string;nonce:string;issuedAt:string;expiresAt:string}>,deviceSecret:string):Readonly<Record<string,unknown>>;
-export declare function createProductSessionProofV2With(session:ProductSessionV2,input:Readonly<{method:string;path:string;bodyDigest:string;nonce:string;issuedAt:string;expiresAt:string}>,signer:ProductSessionPlatformSigner):Promise<Readonly<Record<string,unknown>>>;
+export declare function createProductSessionProofV2(session:ProductSessionV2|ProductSessionV3,input:Readonly<{method:string;path:string;bodyDigest:string;nonce:string;issuedAt:string;expiresAt:string}>,deviceSecret:string):Readonly<Record<string,unknown>>;
+export declare function createProductSessionProofV2With(session:ProductSessionV2|ProductSessionV3,input:Readonly<{method:string;path:string;bodyDigest:string;nonce:string;issuedAt:string;expiresAt:string}>,signer:ProductSessionPlatformSigner):Promise<Readonly<Record<string,unknown>>>;
 export declare function parseProductSessionProofV2(input:unknown):Readonly<Record<string,unknown>>;
-export declare function verifyProductSessionProofV2(proof:unknown,session:ProductSessionV2,request:Readonly<{method:string;path:string;bodyDigest:string}>,at?:Date):Readonly<Record<string,unknown>>;
+export declare function verifyProductSessionProofV2(proof:unknown,session:ProductSession,request:Readonly<{method:string;path:string;bodyDigest:string}>,at?:Date):Readonly<Record<string,unknown>>;
 export declare function productSessionProofV2SignBytes(input:unknown):string;
 export declare function productSessionProofV2Digest(input:unknown):string;
 export declare const PRODUCT_SESSION_GATEWAY_SCHEMA_VERSION:2;
-export declare class ProductSessionGatewayKernel{constructor(registry:unknown,tokenFactory:()=>string,snapshot?:unknown);dispatch(input:Readonly<{requestId:string;method:string;path:string;body:Readonly<Record<string,unknown>>;proof:Readonly<Record<string,unknown>>|null;walletControlProof?:WalletSessionControlProof|null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;snapshot():Readonly<Record<string,unknown>>;}
+export declare class ProductSessionGatewayKernel{constructor(registry:unknown,tokenFactory:()=>string,snapshot?:unknown,capacityPolicy?:unknown,accountContext?:ProductSessionAccountContext|null);dispatch(input:Readonly<{requestId:string;method:string;path:string;body:Readonly<Record<string,unknown>>;proof:Readonly<Record<string,unknown>>|null;walletControlProof?:WalletSessionControlProof|null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;dispatchOriginalReferenceOutcome(input:Readonly<{requestId:string;method:string;path:string;body:Readonly<Record<string,unknown>>;proof:null;walletControlProof?:null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;snapshot():Readonly<Record<string,unknown>>;}
 export declare function parseProductSessionGatewaySnapshot(input:unknown):Readonly<Record<string,unknown>>;
 export declare function migrateProductSessionGatewaySnapshotV1(input:unknown):Readonly<Record<string,unknown>>;
 export declare const PRODUCT_SESSION_GATEWAY_PROOF_HEADER_V2:"x-ynx-product-session-proof-v2";
 export declare class ProductSessionGatewayFetchAdapter{constructor(config:Readonly<{endpoint:string;fetch:(url:string,init:Readonly<Record<string,unknown>>)=>Promise<unknown>;walletInstalled:()=>boolean|Promise<boolean>;schemeRegistered:()=>boolean|Promise<boolean>;timeoutMs:number}>);currentTime(input:Readonly<{requestId:string}>):Promise<Date>;walletInstalled():Promise<boolean>;schemeRegistered():Promise<boolean>;challenge(input:Readonly<Record<string,unknown>>):Promise<Readonly<Record<string,unknown>>>;complete(input:Readonly<Record<string,unknown>>):Promise<Readonly<Record<string,unknown>>>;introspect(input:Readonly<Record<string,unknown>>):Promise<Readonly<Record<string,unknown>>>;revoke(input:Readonly<Record<string,unknown>>):Promise<Readonly<Record<string,unknown>>>;}
 export declare function decodeProductSessionGatewayProofHeaderV2(value:unknown):Readonly<Record<string,unknown>>;
 export declare function encodeProductSessionGatewayProofHeaderV2(value:unknown):string;
-export declare class ProductSessionGatewayHttpHandler{constructor(registry:unknown,tokenFactory:()=>string,snapshot?:unknown);handle(input:Readonly<{requestId:string;method:string;path:string;contentType:string;body:string;proofHeader:string|null;walletControlProofHeader?:string|null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;snapshot():Readonly<Record<string,unknown>>;}
+export declare class ProductSessionGatewayHttpHandler{constructor(registry:unknown,tokenFactory:()=>string,snapshot?:unknown,capacityPolicy?:unknown,accountContext?:ProductSessionAccountContext|null);handle(input:Readonly<{requestId:string;method:string;path:string;contentType:string;body:string;proofHeader:string|null;walletControlProofHeader?:string|null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;handleOriginalReferenceOutcome(input:Readonly<{requestId:string;method:string;path:string;contentType:string;body:string;proofHeader:null;walletControlProofHeader?:null;networkAvailable:boolean}>,at?:Date):Readonly<{status:number;headers:Readonly<Record<string,string>>;body:string}>;snapshot():Readonly<Record<string,unknown>>;}
 export declare function createSignedIntent(input:Readonly<Record<string,unknown>&{accountSecret:string}>):Readonly<Record<string,unknown>>;
 export declare function parseSignedIntent(input:unknown):Readonly<Record<string,unknown>>;
 export declare function signedIntentDigest(input:unknown):string;
@@ -430,9 +481,9 @@ export declare function gatewayStateDigest(snapshot:unknown):string;
 export declare const BROWSER_PRODUCT_SESSION_SECURITY_LEVEL:"webcrypto-nonextractable";
 export type BrowserProductSessionStorage=Readonly<{securityLevel:"webcrypto-nonextractable";get(key:string):Promise<string|null>;set(key:string,value:string):Promise<void>;remove(key:string):Promise<void>}>;
 export type BrowserProductSessionDevice=Readonly<{id:string;key:string;scopes:readonly string[];purpose:string;sign:ProductSessionPlatformSigner}>;
-export type BrowserProductSessionCapabilities=Readonly<{securityLevel:"webcrypto-nonextractable";privateKeyExtractable:false;persistedCryptoKey:true;osProtected:false;hardwareBacked:false;origin:string;productId:string;scopes:readonly string[]}>;
-export type BrowserProductSessionAdapter=Readonly<{client:RecoverableProductSessionClient;device:BrowserProductSessionDevice;storage:BrowserProductSessionStorage;capabilities:BrowserProductSessionCapabilities;createIntrospectionProof(requiredScopes:readonly string[]):Promise<Readonly<{proof:Readonly<Record<string,unknown>>;proofHeader:string;requestId:string;body:string}>>;close():void}>;
-export declare function createBrowserProductSessionClient(config:Readonly<{registry:unknown;productId:string;scopes:readonly string[];purpose:string;gateway:ProductSessionGatewayFetchAdapter;environment?:Readonly<{isSecureContext:boolean;location:Readonly<{origin:string}>;crypto:unknown;indexedDB:unknown}>;clock?:()=>Date}>):Promise<BrowserProductSessionAdapter>;
+export type BrowserProductSessionCapabilities=Readonly<{securityLevel:"webcrypto-nonextractable";privateKeyExtractable:false;persistedCryptoKey:true;osProtected:false;hardwareBacked:false;durableRevocationCompletion:true;origin:string;productId:string;scopes:readonly string[]}>;
+export type BrowserProductSessionAdapter=Readonly<{client:RecoverableProductSessionClient;device:BrowserProductSessionDevice;storage:BrowserProductSessionStorage;capabilities:BrowserProductSessionCapabilities;createBusinessProof(input:ProductBusinessProofInput):Promise<ProductBusinessProof>;createBusinessProofCommitment(input:ProductBusinessCommitmentInput):Promise<ProductBusinessProof>;createSocialAudienceProof(input:SocialAudienceProofInput):Promise<SocialAudienceProof>;createIntrospectionProof(requiredScopes:readonly string[]):Promise<Readonly<{proof:Readonly<Record<string,unknown>>;proofHeader:string;requestId:string;body:string}>>;close():void}>;
+export declare function createBrowserProductSessionClient(config:Readonly<{registry:unknown;productId:string;scopes:readonly string[];purpose:string;gateway:ProductSessionGatewayFetchAdapter;finiteServiceSeconds?:number;environment?:Readonly<{isSecureContext:boolean;location:Readonly<{origin:string}>;crypto:unknown;indexedDB:unknown}>;clock?:()=>Date}>):Promise<BrowserProductSessionAdapter>;
 
 export type WalletSessionControlIntentPath="/v2/product-sessions/wallet/sessions/revoke-all"|"/v2/product-sessions/wallet/devices/revoke";
 export type WalletSessionControlPath="/v2/product-sessions/wallet/sessions"|"/v2/product-sessions/wallet/sessions/revoke"|WalletSessionControlIntentPath;
@@ -576,3 +627,42 @@ export declare function createFinanceEvmOrderUnusedRevocation(challenge:unknown,
 export declare function verifyAndConsumeFinanceEvmOrderUnusedRevocation(input:unknown,serverChallenge:unknown,authority:Readonly<{subjectId:string;account:string;brokerAccountId:string;sessionBinding:string;revoked:boolean}>,revoke:(input:Readonly<{approvalId:string;challengeId:string;requestId:string;subjectId:string;orderHash:string;nonce:string;asOf:string}>)=>Promise<boolean>,at:Date,verifyContractSignature?:FinanceEvmContractVerifier):Promise<Readonly<{revoked:true;approvalId:string;challengeId:string}>>;
 export { createApplicationActionLauncher } from "./application-action-launcher.js";
 export type { ApplicationActionLauncher, ApplicationActionLaunchTarget } from "./application-action-launcher.js";
+
+export type PayPaymentIntent = Readonly<{version:"1";intentType:"pay.ynxt.transfer";requestId:string;chainId:"ynx_6423-1";productClientId:"ynx-pay-v1";bundleId:"com.ynxweb4.pay";sessionBinding:string;invoiceId:string;centralInvoiceId:string;merchantId:string;merchantName:string;payoutAddress:string;amount:number;asset:"YNXT";fee:1;total:number;quoteIssuedAt:string;quoteExpiresAt:string;invoiceSignature:string;callback:"ynxpay://payment-result"}>;
+export type PayPaymentResult = Readonly<{version:"1";intentDigest:string;requestId:string;invoiceId:string;chainId:"ynx_6423-1";account:string;accountPublicKey:string;transactionHash:string;issuedAt:string;walletSignature:string}>;
+export declare const PAY_PAYMENT_INTENT_DOMAIN:"YNX_PAY_SIGNED_INTENT_V1";
+export declare const PAY_PAYMENT_RESULT_DOMAIN:"YNX_PAY_WALLET_RESULT_V1";
+export declare function parsePayPaymentIntent(value:unknown,now?:Date):PayPaymentIntent;
+export declare function payPaymentIntentDigest(intent:PayPaymentIntent):string;
+/** Signing primitive only. Caller must verify pinned invoice and explicit consent through its guarded key-access lease. No broadcast or settlement is claimed. */
+export declare function createSignedPayPaymentResult(input:Readonly<{accountSecret:string;intent:PayPaymentIntent;transferPayload:string;issuedAt:string}>,now?:Date):PayPaymentResult;
+export declare function verifyPayPaymentResult(value:unknown,intent:PayPaymentIntent,account:string,now?:Date):PayPaymentResult;
+
+export declare function createPayInvoiceSignerPolicy(config:unknown):Readonly<{resolve(input:Readonly<{signatureKeyId:string;signingPublicKey:string;signatureAlgorithm:string;merchantId:string}>):Readonly<{keyId:string;publicKey:string;algorithm:"ed25519"}>}>;
+
+/** Local durable evidence of an exact SDK authority decision; not a server signature or renewed grant. */
+export type ProductSessionRevocationCompletion=Readonly<{version:1;intentId:string;scope:string;targetDigest:string|null;sessionBinding:string|null;outcome:"server-revoked"|"authority-expired"|"local-only"}>;
+export interface RecoverableProductSessionClient {
+ getRevocationCompletions():Promise<readonly ProductSessionRevocationCompletion[]>;
+ getRevocationCompletion(intentId:string):Promise<ProductSessionRevocationCompletion|null>;
+ /** Call only after committing the corresponding consumer journal. */
+ acknowledgeRevocationCompletion(receipt:ProductSessionRevocationCompletion):Promise<void>;
+}
+
+/** Public connection entrance to existing protected completion readback. No state cleanup before the consumer journal is committed. */
+export interface WalletConnectionCoordinator {
+ getRevocationCompletions():Promise<readonly ProductSessionRevocationCompletion[]>;
+ getRevocationCompletion(intentId:string):Promise<ProductSessionRevocationCompletion|null>;
+ acknowledgeRevocationCompletion(receipt:ProductSessionRevocationCompletion):Promise<void>;
+}
+
+export type { ProductWalletConnectionConfiguration, ProductWalletProtectedStorage } from './product-wallet-connection.js';
+
+export type { OriginalWalletServiceResponse, OriginalWalletServiceOperation } from './original-wallet-service-private-client.js';
+
+/** Completion-only helpers never issue a session or consume a nonce. */
+export declare function createProductSessionCompletionChallenge(registry:unknown,raw:string,verification:VerifiedPQProductSessionCompletion,at?:Date):Readonly<Record<string,unknown>>;
+export declare function deriveProductSessionCompletionTarget(registry:unknown,raw:string,verification:VerifiedPQProductSessionCompletion,at?:Date):ProductSession;
+export declare function inspectProductSessionReturnEnvelope(registry:unknown,request:unknown,url:string,at?:Date):Readonly<Record<string,unknown>>;
+
+export declare function deriveProductSessionV4TargetData(registry:unknown,request:ProductSessionRequestV4,approval:unknown,challenge:unknown):Readonly<{session:ProductSessionV4;dataOnly:true;registered:false;authorized:false;nativeAdmission:false}>;

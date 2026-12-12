@@ -4,7 +4,7 @@ import {stageDesktopC6ApprovedHelper} from './desktop-native49-c6-helper.mjs';
 import {createRequire} from "node:module";
 import {desktopPackageNativeComponent,desktopPackageNativeOptions} from "./desktop-package-native-selection.mjs";
 import { writeFile,readFile } from "node:fs/promises";
-import { desktopReleaseIdentity, relocateDesktopPackage as assembleCanonicalDesktopPackage, desktopAsarHeaderIntegrity } from "./release-provenance.mjs";
+import { isNativeOnlyExcludedRuntime, desktopReleaseIdentity, relocateDesktopPackage as assembleCanonicalDesktopPackage, desktopAsarHeaderIntegrity } from "./release-provenance.mjs";
 import { buildPublicWalletConnectConfig, WALLETCONNECT_PUBLIC_CONFIG_FILE } from "../src/walletconnect-public-config.mjs";
 import {installPackagedPQVerifierAssets} from './packaged-proof-verifier.mjs';
 import {originalPQVerifierReceipt} from '../src/wallet-pq-runtime-component.mjs';
@@ -19,12 +19,15 @@ export function updatedMacAsarIntegrity(existing, relocated) {
 
 export function verifyNativeOnlyArchive(asar,archive,developmentPreload){
   const entries=new Set(asar.listPackage(archive).map(name=>name.replace(/^\/+/,'')));
+  for(const file of entries){
+    if(isNativeOnlyExcludedRuntime('apps/wallet-desktop/'+file)||/(?:^|\/)node_modules\/(?:bitcoinjs-lib|tiny-secp256k1|tronweb|ecpair)\//.test(file))throw Error('NATIVE_ONLY_EXECUTION_FILE_PACKAGED');
+  }
   for(const file of ['src/preload.cjs','src/features/cross-chain/cctp-action.mjs','src/features/cross-chain/cctp-flow.mjs','src/features/cross-chain/cctp-ui.mjs'])if(entries.has(file))throw Error('NATIVE_ONLY_EXECUTION_FILE_PACKAGED');
   for(const file of ['src/preload-native.cjs','src/features/cross-chain/cctp-history.mjs','src/features/cross-chain/cctp-original-json.mjs','src/features/cross-chain/cctp-readonly-journal.mjs','src/features/cross-chain/cctp-readonly-recovery.mjs','src/features/cross-chain/cctp-binding.mjs','src/features/cross-chain/cctp-record.mjs','src/features/cross-chain/cctp-wire.mjs','src/features/cross-chain/cctp-reader.mjs','src/private-file-observation.mjs','src/multichain-config.mjs','src/multichain-journal.mjs','src/multichain-evm.mjs'])if(!entries.has(file))throw Error('NATIVE_ONLY_RECOVERY_FILE_MISSING');
   const begin='  // BEGIN DEVELOPMENT CROSS-CHAIN API\n',end='  // END DEVELOPMENT CROSS-CHAIN API\n',start=developmentPreload.indexOf(begin),finish=developmentPreload.indexOf(end,start);
   if(start<0||finish<start||developmentPreload.indexOf(begin,start+1)!==-1||developmentPreload.indexOf(end,finish+1)!==-1)throw Error('NATIVE_ONLY_PRELOAD_MARKERS_INVALID');
   const expected=developmentPreload.slice(0,start)+developmentPreload.slice(finish+end.length),actual=asar.extractFile(archive,'src/preload-native.cjs').toString('utf8');
-  if(actual!==expected||/wallet:cross-chain-(?:quote|start|prepare|confirm|cancel|check|routes|preflight)['"]/.test(actual))throw Error('NATIVE_ONLY_PRELOAD_INVALID');
+  if(actual!==expected||/wallet:(?:family|multichain)-/.test(actual)||/wallet:cross-chain-(?:quote|start|prepare|confirm|cancel|check|routes|preflight)['"]/.test(actual))throw Error('NATIVE_ONLY_PRELOAD_INVALID');
 }
 
 export function hardenMacInfoPlist(appOutDir, productFilename, version, minimumSystemVersion="13.0") {

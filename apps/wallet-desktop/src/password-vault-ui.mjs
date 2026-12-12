@@ -33,7 +33,7 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
   }
   // Public status is a view read, not permission to erase a later user draft.
   // Capture only event occurrence; never inspect input/credential contents.
-  let publicViewRevision=0;
+  let publicViewRevision=0, pendingUnlock=null;
   for(const type of ['click','keydown','input','change'])doc.addEventListener?.(type,()=>{publicViewRevision++},true);
   const recoveryFile=createRecoveryFileInput({document:doc,getContext:()=>({open:recoverySheet.open,generation,revision:getKeyState().revision,locked:getKeyState().locked,authenticating:getKeyState().authenticating,busy,account:$("#recovery-account").value,kind:$("#recovery-kind").value,mode:$("#recovery-password-mode").value})});
   const message = result => result?.error?.message ?? "Wallet could not complete this operation. It remains locked.";
@@ -45,11 +45,25 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
     try { const status = await readPublicAccountStatus(); if (live() && accept(status)) renderAccount(status); }
     catch(error) { if (live() && acceptError()) {const code=['ACCOUNT_STATUS_BUSY','ACCOUNT_STATUS_TIMEOUT'].includes(error?.code)?error.code:'ACCOUNT_STATUS_UNAVAILABLE';renderAccount({ok:false,error:{code,message:'Wallet account status is unavailable. Try again.'}});} }
   }
-  function cancel({ explicit = false } = {}) { if (explicit) viewIntent++; generation++; previewId = null; reviewedRecovery = null; busy = false; clear(); passwordSheet.close(); recoverySheet.close(); }
+  function cancel({ explicit = false } = {}) { pendingUnlock=null; if (explicit) viewIntent++; generation++; previewId = null; reviewedRecovery = null; busy = false; clear(); passwordSheet.close(); recoverySheet.close(); }
   const sameRecoverySecurity=(owner,state)=>state?.locked===true&&state.authenticating!==true&&state.revision===owner.revision&&state.account===owner.account;
   function render() {
     const status = getAccountStatus(), state = getKeyState();
     if(reviewedRecovery&&(status!==reviewedRecovery.statusOwner||!sameRecoverySecurity(reviewedRecovery.securityOwner,state))){previewId=null;reviewedRecovery=null;$("#recovery-review").hidden=true;$("#recovery-form").hidden=false;setWalletCopy($("#recovery-result"),"Recovery did not finish. Check the current Wallet before retrying.");}
+    // Electron may deliver the invoke reply before the security notification.
+    // The reply alone cannot unlock, publish an account or dismiss a newer form.
+    if (pendingUnlock && !state.authenticating) {
+      const reply = pendingUnlock;
+      pendingUnlock = null;
+      if (reply.token === generation && reply.intent === viewIntent && passwordSheet.open &&
+          !state.locked && state.account === reply.account && state.revision === reply.revision) {
+        passwordSheet.close();
+        if (reply.view === publicViewRevision && reply.status === status) {
+          setWalletCopy($("#unlock-result"),"Wallet unlocked. Review each request before approving.");
+          void refreshPublicStatus();
+        }
+      }
+    }
     const owner=pendingRecoveryFeedback;
     if(owner&&owner.intent===viewIntent&&status!==owner.beforeStatus&&status!==owner.publishedStatus){
       // Bind only the first public projection of this exact completed custody.
@@ -83,7 +97,7 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
   }
   $("#unlock-wallet").addEventListener("click", () => {
     if (busy) return;
-    viewIntent++; generation++; clear();
+    pendingUnlock=null; viewIntent++; generation++; clear();
     const status = getAccountStatus(); mode = status?.passwordConfigured ? "unlock" : status?.initialized ? "migrate" : "setup";
     setWalletCopy($("#password-title"),mode === "unlock" ? "Unlock Wallet" : "Protect your Wallet");
     setWalletCopy($("#password-explanation"),mode === "unlock" ? "Enter the local password that encrypts this Wallet. It locks after two minutes, when you leave the app, or when you switch accounts." : "Choose a password of 12 to 256 characters. It encrypts your Wallet on this device. Keep your account backups safe; this password cannot be reset by YNX.");
@@ -94,7 +108,7 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
     $("#password-result").textContent = ""; $("#unlock-result").textContent = ""; setBusy(false); passwordSheet.showModal(); $("#local-password").focus();
   });
   $("#password-form").addEventListener("submit", async event => {
-    event.preventDefault(); if (busy) return;
+    event.preventDefault(); if (busy || pendingUnlock) return;
     const token = generation, intent = viewIntent, operation = mode;
     const feedbackOwner=operation==="unlock"?{view:publicViewRevision,status:getAccountStatus(),state:{...getKeyState()}}:null;
     let result=null;
@@ -120,6 +134,17 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
     clear(); setBusy(true);
     try {
       result = operation === "unlock" ? await api.unlock({ password }) : await api.setupPassword({ password, confirmation, migrateLegacy: operation === "migrate" });
+      if (feedbackOwner && result?.ok === true && result.value?.locked === false &&
+          token === generation && intent === viewIntent && passwordSheet.open) {
+        const state = getKeyState();
+        if (state.locked && state.account === feedbackOwner.state.account &&
+            state.account === result.value.account && Number.isSafeInteger(state.revision) &&
+            state.revision === feedbackOwner.state.revision && state.revision === result.value.revision) {
+          pendingUnlock = {token, intent, view:feedbackOwner.view, status:feedbackOwner.status,
+                           account:state.account, revision:state.revision};
+          return;
+        }
+      }
       if (!ownsFeedback()) return;
       // A successful state change may itself invalidate the UI generation; no old
       // finally may clear credentials entered in a newly opened dialog.
@@ -128,7 +153,7 @@ export function createPasswordVaultUI({ api, getKeyState, getAccountStatus, rend
         setWalletCopy($("#unlock-result"),operation === "unlock" ? getKeyState().locked ? "The unlock attempt finished, but Wallet is now locked." : "Wallet unlocked. Review each request before approving." : "Password protection is saved. Unlock with your local password to continue.");
       } else { if (token === generation) showError($("#password-result"),result); showError($("#unlock-result"),result); }
     } catch { if (token === generation&&ownsFeedback()) setWalletCopy($("#password-result"),"Wallet did not finish. Reopen the current Wallet before continuing."); }
-    finally { password = null; confirmation = null; const refresh=ownsFeedback(); if (token === generation) setBusy(false); if (refresh) void refreshPublicStatus(); }
+    finally { password = null; confirmation = null; const refresh=!pendingUnlock&&ownsFeedback(); if (token === generation) setBusy(false); if (refresh) void refreshPublicStatus(); }
   });
   $("#recover-wallet").addEventListener("click", async () => {
     if (busy) return;

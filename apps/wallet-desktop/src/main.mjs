@@ -28,20 +28,9 @@ import {MultiConfigStore} from './multichain-config.mjs';
 import {MultiJournal} from './multichain-journal.mjs';
 import {EVMAdapter} from './multichain-evm.mjs';
 import {MultichainService,installMultichainIPC} from './multichain-service.mjs';
-import {createMnemonicFamilyAccounts} from './multichain-family-accounts.mjs';
 import {validateMnemonicImport} from './mnemonic-account.mjs';
 import {validatePrivateKeyImport} from './wallet-import-private-key.mjs';
-import {createTronReceiveCode} from './multichain-tron-receive.mjs';
-import {FamilyNetworks} from './multichain-family-networks.mjs';
-import {FamilyRead} from './multichain-family-read.mjs';
-import {FamilyTokens} from './multichain-family-tokens.mjs';
-import {FamilyRecovery} from './multichain-family-recovery.mjs';
-import {FamilyBitcoinTransfer} from './multichain-family-bitcoin-transfer.mjs';
-import {FamilyTronTransfer} from './multichain-family-tron-transfer.mjs';
-import {FamilyTronSubmission} from './multichain-family-tron-submit.mjs';
-import {FamilyOperationGate} from './multichain-family-operation-gate.mjs';
-import {FamilyBitcoinSubmission} from './multichain-family-bitcoin-submit.mjs';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, session, shell } from "electron";
 import {configureWalletRuntimeBranding} from "./wallet-runtime-branding.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {AsyncLocalStorage} from 'node:async_hooks';
@@ -130,10 +119,25 @@ function handleWalletIPC(channel, handler) {
   ipcMain.handle(channel, async (event, ...args) => {
     try { assertWalletIPC(event, mainWindow?.webContents, pathToFileURL(path.join(directory, "index.html")).href); }
     catch (error) { return safeIPC(() => { throw error; }); }
+    if (localAccountQA && !accountChannels.has(channel)) {
+      return {ok:false, error:{code:"LOCAL_ACCOUNT_QA",message:"Local account test only. Network operations and approvals are disabled."}};
+    }
     return handler(event, ...args);
   });
 }
+// Only explicit developer maintenance can load the old network tools.
+// A packaged Wallet ignores this flag, including protocol activation argv.
+const localAccountQA = !app.isPackaged && process.env.YNX_WALLET_LOCAL_ACCOUNT_QA === "1";
+const accountChannels = new Set([
+  'app-info','status','security-status','account-status','password-setup','unlock','lock',
+  'prepare-mnemonic-account','commit-mnemonic-account','cancel-mnemonic-account',
+  'create-account','add-account','import-account','select-account','receive-code',
+  'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
+  'cross-chain-original-history','walletconnect-status'
+].map(name => 'wallet:'+name));
+const nativeOnly = app.isPackaged || localAccountQA || process.env.YNX_WALLET_LEGACY_DEVELOPMENT !== '1';
 const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
+if (localAccountQA && !isolatedProfile) throw Error("QA_ISOLATED_PROFILE_REQUIRED");
 if (isolatedProfile) {
   if (!path.isAbsolute(isolatedProfile)) throw new Error("YNX_WALLET_PROFILE_PATH must be an absolute path");
   app.setPath("userData", isolatedProfile);
@@ -491,6 +495,8 @@ handleWalletIPC('wallet:ide-project-control-proof',(_event,...args)=>sensitiveIP
 handleWalletIPC('wallet:ide-project-control-save',()=>sensitiveIPC(()=>originalProjectControl.saveOriginalResult(()=>keyAccess.current())));
 handleWalletIPC('wallet:ide-project-control-close',()=>safeIPC(()=>originalProjectControl.closeReview()));
 handleWalletIPC('wallet:ide-project-control-retire',()=>safeIPC(()=>{originalProjectControl.retire();return originalProjectControl.status();}));
+if(!nativeOnly){
+  const {createTronReceiveCode}=await import('./multichain-tron-receive.mjs');
 handleWalletIPC('wallet:family-account', (_event, input) => sensitiveIPC(() => {
   if (!familyAccounts) throw new Error('Wallet is starting.');
   return familyAccounts.account(input);
@@ -520,6 +526,7 @@ handleWalletIPC('wallet:family-btc-submit-review', (_event, input) => sensitiveI
 handleWalletIPC('wallet:family-btc-submit-cancel', (_event, input) => safeIPC(() => familyBitcoinSubmission.cancel(input)));
 handleWalletIPC('wallet:family-btc-submit', (_event, input) => sensitiveIPC(() => familyBitcoinSubmission.send(input,keyAccess.current())));
 installMultichainIPC({handle:handleWalletIPC,safe:safeIPC,sensitive:sensitiveIPC,getGuard:()=>keyAccess.current(),service:new Proxy({}, {get:(_target,name)=>(...args)=>{if(!multichain)throw new Error('Wallet is starting.');return multichain[name](...args)}})});
+}
 const readNativeContract = createNativeContractService({
   client: new NativeContractClient(CANONICAL_RPC_URL, net.fetch.bind(net)),
   getContext: () => ({...keyAccess.status(), focused: mainWindow?.isFocused() === true, changing: accountChangeInProgress}),
@@ -594,6 +601,7 @@ function queueStartupProtocolUrl(url) {
 }
 
 async function rpcStatus() {
+  if (localAccountQA) return {available:false,chainId:null,endpoint:null,errorCode:"LOCAL_ACCOUNT_QA",signingEnabled:false};
   return probeYNXTestnetRPC({ rpcUrl: configuredRpcUrl, expectedChainId: YNX_TESTNET_CHAIN_QUANTITY, fetchImpl: net.fetch.bind(net) });
 }
 
@@ -991,11 +999,12 @@ handleWalletIPC("wallet:receive-compatibility-code", (_event, expectedAccount) =
 handleWalletIPC("wallet:resolve-receiving-address", (_event, input) => safeIPC(() => resolveReceivingAddress(input, () => walletAuthority.accountStatus())));
 handleWalletIPC("wallet:receive-code", (_event, expectedAccount) => typeof expectedAccount==='string'
   ? safeIPC(() => createReceiveCode(expectedAccount, () => walletAuthority.accountStatus()))
-  : sensitiveIPC(() => {if(Object.getOwnPropertyDescriptor(expectedAccount??{},'family')?.value==='evm'){if(!multichain)throw new Error('Wallet is starting.');return createEVMReceiveCode(expectedAccount,{readSnapshot:()=>multichain.snapshot(),getContext:()=>({...keyAccess.status(),networkEpoch:multichain.epoch})});}if(!familyAccounts||!familyRead)throw new Error('Wallet is starting.');return createBitcoinReceiveCode(expectedAccount,{readAccount:value=>familyAccounts.account(value),readNetworks:()=>familyRead.snapshot(),getContext:()=>familyRead.getContext()});}));
+  : sensitiveIPC(() => {if(nativeOnly)throw Error('YNX_NATIVE_ADDRESS_REQUIRED');if(Object.getOwnPropertyDescriptor(expectedAccount??{},'family')?.value==='evm'){if(!multichain)throw new Error('Wallet is starting.');return createEVMReceiveCode(expectedAccount,{readSnapshot:()=>multichain.snapshot(),getContext:()=>({...keyAccess.status(),networkEpoch:multichain.epoch})});}if(!familyAccounts||!familyRead)throw new Error('Wallet is starting.');return createBitcoinReceiveCode(expectedAccount,{readAccount:value=>familyAccounts.account(value),readNetworks:()=>familyRead.snapshot(),getContext:()=>familyRead.getContext()});}));
 handleWalletIPC("wallet:payment-recipient", (_event, input) => safeIPC(() => parsePaymentRecipient(input)));
 handleWalletIPC("wallet:payment-qr", (_event, input) => safeIPC(() => {
   if (!(input?.bytes instanceof ArrayBuffer) || input.bytes.byteLength > 10 * 1024 * 1024) throw new Error("Invalid QR image");
   const image={ bytes: Buffer.from(input.bytes), mimeType: input.mimeType, createImage: bytes => nativeImage.createFromBuffer(bytes) };
+  if(nativeOnly&&['bitcoin','tron','evm'].includes(input.target))throw Error('YNX_NATIVE_ADDRESS_REQUIRED');
   if(input.target==='bitcoin'||input.target==='tron'){
     if(!familyRead||!familyRecovery)throw Error('Wallet is starting.');
     return familyRead.gate.run(()=>decodeFamilyRecipientQR(image,{expected:{family:input.target,account:input.account,revision:input.revision,network:input.network,configRevision:input.configRevision},readNetworks:()=>familyRead.snapshot(),getContext:()=>familyRead.getContext(),getSecurity:()=>keyAccess.status(),readRecords:()=>familyRecovery.list({family:input.target,network:input.network})}));
@@ -1136,6 +1145,7 @@ handleWalletIPC("wallet:provider-action", (event, id, action) => sensitiveIPC(as
 } }));
 
 async function handleCallback(rawValue) {
+  if (typeof localAccountQA !== 'undefined' && localAccountQA) return;
   const payInvoice = parsePayInvoiceActivation(rawValue);
   if (payInvoice) {
     if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); mainWindow.webContents.send('wallet:pay-invoice-link', payInvoice); }
@@ -1252,6 +1262,10 @@ app.on("second-instance", (_event, argv) => {
 });
 
 if (singleInstanceLock) app.whenReady().then(async () => {
+  if (localAccountQA) {
+    session.defaultSession.webRequest.onBeforeRequest({urls:["http://*/*","https://*/*","ws://*/*","wss://*/*"]},
+      (_request, done) => done({cancel:true}));
+  }
   try{
     const attempt=originalMainNamespaceStartup.start();
     await originalMainNamespaceStartup.settle(attempt);
@@ -1277,6 +1291,17 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   originalDeviceFinalization=createOriginalDeviceFinalizationController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});
   const originalIdentityStartup=initializeOriginalAuthIdentityStartup(passwordVault);
   if(!originalIdentityStartup.implementingModuleAvailable)console.warn('AUTH_IDENTITY_NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED');
+  if(!nativeOnly){
+    const {createMnemonicFamilyAccounts}=await import('./multichain-family-accounts.mjs');
+    const {FamilyNetworks}=await import('./multichain-family-networks.mjs');
+    const {FamilyRead}=await import('./multichain-family-read.mjs');
+    const {FamilyTokens}=await import('./multichain-family-tokens.mjs');
+    const {FamilyRecovery}=await import('./multichain-family-recovery.mjs');
+    const {FamilyBitcoinTransfer}=await import('./multichain-family-bitcoin-transfer.mjs');
+    const {FamilyTronTransfer}=await import('./multichain-family-tron-transfer.mjs');
+    const {FamilyTronSubmission}=await import('./multichain-family-tron-submit.mjs');
+    const {FamilyOperationGate}=await import('./multichain-family-operation-gate.mjs');
+    const {FamilyBitcoinSubmission}=await import('./multichain-family-bitcoin-submit.mjs');
   familyAccounts = createMnemonicFamilyAccounts({
     vault: passwordVault,
     getContext: async () => ({ account: (await passwordVault.status()).account, ...keyAccess.status() }),
@@ -1289,6 +1314,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   familyTronTransfer = new FamilyTronTransfer({networks:familyRead.networks,tokens:familyRead.tokens,accounts:familyAccounts,journal:familyRecovery.journal,getContext:familyContext,withMnemonic:(action,permission)=>passwordVault.withMnemonic(action,permission),getGuard:()=>keyAccess.current(),gate:familyOperationGate});
   familyTronSubmission = new FamilyTronSubmission({networks:familyRead.networks,journal:familyRecovery.journal,getContext:familyContext,gate:familyOperationGate});
   familyBitcoinSubmission = new FamilyBitcoinSubmission({networks:familyRead.networks,journal:familyRecovery.journal,getContext:familyContext,gate:familyOperationGate});
+  }
   keyAccess.authorizer = passwordVault.authorizer();
   pqKeyPreparation = createPQKeyPreparationEntry({lifecycle:keyAccess,vault:passwordVault,sdk:Object.freeze({...pqKeySDK,...pqContractSDK}),networkId:PQ_CANONICAL_NETWORK_ID,id:randomUUID});
   pqBackupActions=createPQBackupActions({lifecycle:keyAccess,vault:passwordVault,sdk:Object.freeze({...pqKeySDK,...pqContractSDK}),networkId:PQ_CANONICAL_NETWORK_ID,files:new PQBackupFile(),
@@ -1360,14 +1386,14 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   // register the unfinished cross-chain execution path. Development keeps the
   // original source path for controlled work and maintenance.
   const cctpFile=path.join(userData,'cross-chain-cctp-v1.json');let cctpStore,cctpAdapter,cctpModules;
-  if(app.isPackaged){cctpStore=new CctpHistory({filePath:cctpFile});cctpAdapter=new EVMAdapter();}
+  if(nativeOnly){cctpStore=new CctpHistory({filePath:cctpFile});cctpAdapter=new EVMAdapter();}
   else{
     const [{CctpEVMAdapter},{CctpStore,CctpFlow,installCctpIPC}]=await Promise.all([import('./features/cross-chain/cctp-action.mjs'),import('./features/cross-chain/cctp-flow.mjs')]);
     cctpStore=new CctpStore({filePath:cctpFile});cctpAdapter=new CctpEVMAdapter();cctpModules={CctpFlow,installCctpIPC};
   }
   const multiJournal=new MultiJournal({filePath:path.join(userData,'multichain-transactions-v1.json')});
-  multichain=new MultichainService({config:new MultiConfigStore({filePath:path.join(userData,'multichain-config-v1.json')}),journal:multiJournal,adapter:cctpAdapter,getContext:async()=>({account:(await walletAuthority.accountStatus()).account,...keyAccess.status()}),withSecret:action=>passwordVault.withSecret(action),pendingRouteNetwork:id=>cctpStore.pendingNetwork(id),withRouteNetworkMutation:(id,action)=>cctpStore.withNetworkMutation(id,action),onInvalidate:()=>mainWindow?.webContents.send('wallet:cross-chain-context-changed'),allowCctp:!app.isPackaged});
-  const cctpRead=new CctpReadonlyRecovery({store:cctpStore,wallet:{context:()=>multichain.context(),assert:context=>multichain.assert(context)},reader:new CctpReader({evm:cctpAdapter}),journal:app.isPackaged?new CctpReadonlyJournal({filePath:path.join(userData,'multichain-transactions-v1.json')}):multiJournal});
+  multichain=new MultichainService({config:new MultiConfigStore({filePath:path.join(userData,'multichain-config-v1.json')}),journal:multiJournal,adapter:cctpAdapter,getContext:async()=>({account:(await walletAuthority.accountStatus()).account,...keyAccess.status()}),withSecret:nativeOnly?undefined:action=>passwordVault.withSecret(action),pendingRouteNetwork:id=>cctpStore.pendingNetwork(id),withRouteNetworkMutation:(id,action)=>cctpStore.withNetworkMutation(id,action),onInvalidate:()=>mainWindow?.webContents.send('wallet:cross-chain-context-changed'),allowCctp:!nativeOnly});
+  const cctpRead=new CctpReadonlyRecovery({store:cctpStore,wallet:{context:()=>multichain.context(),assert:context=>multichain.assert(context)},reader:new CctpReader({evm:cctpAdapter}),journal:nativeOnly?new CctpReadonlyJournal({filePath:path.join(userData,'multichain-transactions-v1.json')}):multiJournal});
   handleWalletIPC('wallet:cross-chain-original-history',()=>safeIPC(()=>cctpRead.history()));
   handleWalletIPC('wallet:cross-chain-original-observe',(_event,input)=>safeIPC(()=>cctpRead.observe(input)));
   if(cctpModules){const {CctpFlow,installCctpIPC}=cctpModules;
@@ -1376,7 +1402,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     installCctpIPC({handle:handleWalletIPC,safe:safeIPC,sensitive:sensitiveIPC,flow:cctpFlow,getGuard:()=>keyAccess.current()});
   }
   let pairConfig, pairConfigurationError = null;
-  try { pairConfig = await loadPublicWalletConnectConfig({ resourcesPath: process.resourcesPath }); }
+  try { if (!localAccountQA) pairConfig = await loadPublicWalletConnectConfig({ resourcesPath: process.resourcesPath }); }
   catch { pairConfigurationError = "WALLETCONNECT_CONFIG_INVALID"; }
   walletConnect = new WalletConnectTransport({
     projectId: pairConfig?.projectId,
@@ -1384,7 +1410,8 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     configurationError: pairConfigurationError,
     metadata: { name: "YNX Wallet", description: "YNX Testnet self-custody Wallet", url: "https://wallet.ynxweb4.com", icons: ["https://www.ynxweb4.com/ynx-icon-512.png"], redirect: { native: "ynxwallet://wc" } }
   });
-  const branding=configureWalletRuntimeBranding({app,Menu,nativeImage,directory});
+  const brand=configureWalletRuntimeBranding({app,Menu,nativeImage,directory});
+  const branding=localAccountQA ? {...brand,title:brand.title+' · 离线账户测试，勿用真实密钥 / Test accounts only'} : brand;
   walletWindowTitle=branding.title;
   // Approved desktop design targets 1440 × 900. Keep the initial window
   // inside the real display work area, including smaller laptop screens.
@@ -1399,7 +1426,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     backgroundColor: "#ffffff",
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 18 } } : {}),
     webPreferences: {
-      preload: path.join(directory, app.isPackaged?"preload-native.cjs":"preload.cjs"),
+      preload: path.join(directory, nativeOnly?"preload-native.cjs":"preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true

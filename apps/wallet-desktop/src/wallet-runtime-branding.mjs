@@ -4,7 +4,7 @@ import {readFileSync,readdirSync} from "node:fs";
 /** QA identity for public owned app files, not a commit or dependency/release attestation. */
 export function readWalletQASourceFingerprint(directory){
   const files=readdirSync(directory,{withFileTypes:true}).filter(entry=>entry.isFile()&&/\.(?:mjs|cjs|js|html|css)$/.test(entry.name)).map(entry=>entry.name).sort();
-  if(!["main.mjs","renderer.js","preload.cjs","index.html","styles.css"].every(name=>files.includes(name)))throw Error("QA_SOURCE_UNAVAILABLE");
+  if(!["main.mjs","renderer.js",files.includes("preload-native.cjs")?"preload-native.cjs":"preload.cjs","index.html","styles.css"].every(name=>files.includes(name)))throw Error("QA_SOURCE_UNAVAILABLE");
   const hash=createHash("sha256");
   for(const name of ["../package.json",...files]){
     const bytes=readFileSync(path.join(directory,name));
