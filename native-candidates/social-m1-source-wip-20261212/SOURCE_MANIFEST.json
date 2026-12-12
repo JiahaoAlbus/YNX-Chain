@@ -1,0 +1,162 @@
+{
+  "state": "INCOMPLETE_MIXED_SUCCESSOR_WIP_NOT_INDEPENDENTLY_BUILDABLE",
+  "baseManifestSha256": "9b0c8ce72cf4a049e5e9f3542ed7caa44d8a4939e62cfeb0bb17cf1097ba2eb3",
+  "files": [
+    {
+      "path": "source/native/rust/ynx-native-operation/src/message_evidence/prekey_request_metadata.rs",
+      "baselineSha256": "cf82fc11919b5ec8a93532b16a8afec5f8517c34467c9abaaf7a1ac5af25ada0",
+      "sha256": "7907e7876dcac9449277eadef99e141f8bb1b49c0a065798610e4a0a5b3cb499",
+      "bytes": 10705
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/prekey_jni_exports.rs",
+      "baselineSha256": "4eca579c48a5dc0b106901b191c753be1d9ac73b796a15d510b642c084edc858",
+      "sha256": "20baad95231c2022175ffd97921f64cda30763e409f0ffcd555e487fe9822733",
+      "bytes": 5188
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/prekey_server_original_ffi.rs",
+      "baselineSha256": "5bb322ad3045fc7a941ba66afe673e633a23618f91ebeddf4fa7033f1383ea16",
+      "sha256": "bfe609c78596e5a41dac7e1d507af25626ae2cb268287bc4d4da701bd7f0c516",
+      "bytes": 21837
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/prekey_server_original_ffi/member_data.rs",
+      "baselineSha256": "805254bdf47fc3b30ef3b3199d9dc677d5eaf66579d1b05c9db44ba317c8d2be",
+      "sha256": "7fff5252ef240197e3e6979c58953afc6f031aaa115661016a21dff02c758afd",
+      "bytes": 2900
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/prekey_server_original_ffi/query_original.rs",
+      "baselineSha256": "bfff8b097b815af8f689e99538f2ce9398c99752e1ef71acf495ba38a5422a17",
+      "sha256": "4eed46d383c7c79aea0175571c79c6369631a70a625aaf01fac350e908958baf",
+      "bytes": 16423
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/private_custodian_ffi/cold_install.rs",
+      "baselineSha256": "3d5b5ad5202c8e88dcad3f6f82c74c0741f78d8c417542dedadd4c19e3e6c55a",
+      "sha256": "edf910c913e6bd4925c164273b2624c7ef8106c1307d4056ca4adba8f6bb5da1",
+      "bytes": 15613
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/private_custodian_ffi/contact_request_proof.rs",
+      "baselineSha256": "a8e8c9f2e879deae1024d25c8b208c9818d1c2afeb3c10e11187ae024cfd973d",
+      "sha256": "ec42389b0946b7e34cb6d2fe0e0eb4ee38acd0733eee8531424d964020366fc1",
+      "bytes": 12985
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/private_custodian_ffi/initial_prekey_cold.rs",
+      "baselineSha256": "e35f4bd94ea7cc9b16a89744205d58b8882923bf4e533a00cd446d9e26c129df",
+      "sha256": "e59c3d3518814ac6eb0b77a33e35dc7c7cb74a21f25b81d04787bcc0279caaa5",
+      "bytes": 8096
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/private_custodian_ffi/predevice_port/initial_prekeys.rs",
+      "baselineSha256": "66cbdc1bf47af202a5b9292246528bd13886b97de98311f3f20b7e18a2d5365f",
+      "sha256": "2f87b831341d8f1d034db286a909a0e3789aab39a4629d1ab00893957daf4dc5",
+      "bytes": 30371
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni.rs",
+      "baselineSha256": "6cbfa8c72872f78afd9b0be58990e39b112dbc6afe692519d52d10c6dce9aa8a",
+      "sha256": "9e60d001d882b93171c5b5008b5674051566a405554cba976acdec5a98a4eca4",
+      "bytes": 75136
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/cold_install.rs",
+      "baselineSha256": "04e2ff5ea27b3cf008fe93a44fadd1ad627a1d55bc6a7466537718406bbd8564",
+      "sha256": "d46fc79165d1116161cc0faa467de132cc4e9d69e7f3b76101022461810aaba2",
+      "bytes": 27237
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/cold_install/message_bridge.rs",
+      "baselineSha256": "67f7483b9903250c39bebc0d9839eaa44aaeb1ce95bac31e3f4f32c8badefe62",
+      "sha256": "b5722de92e4534ab61f12b80a53e27af37548c2f1d7dfca33efe3dfb02a6ceb3",
+      "bytes": 5679
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/product_device_revocation_dialog.rs",
+      "baselineSha256": "94455882df1763309fb2f573c72277ee3637b9c081313670eac59b4d8e41ef8f",
+      "sha256": "f824415c6587288c33b59d0b9ff884cfa06d44da012c2d4747c45ab336983d3d",
+      "bytes": 17010
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/product_ports.rs",
+      "baselineSha256": "fdb2cfb037b50f84a89bbc825b5330e97f21633402dc84c5e59c878a59c375d4",
+      "sha256": "80f4163e25af5507b3a649e1d68e5fbc8e06efa89db770ec2b29e02007435f3d",
+      "bytes": 46806
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/product_prekey_request_capture.rs",
+      "baselineSha256": "00cb12ed07710245eb343ead42f886b2f53cdb766a3c32650c640a02e2bb7f14",
+      "sha256": "3be7bfc63198a2722923ef39d0cad7e8e40501214eeb7ed34cb5ec74a3fbdbeb",
+      "bytes": 30381
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/product_jni/product_source.rs",
+      "baselineSha256": "b0d57f4bb2f682cccfdc59f5df226af72efc50b81d5f1259dd0eface9b7c1f2b",
+      "sha256": "85c799f77ac37d377bcea5a6ed342e8b15386e890cab72441f1d6fe1eb7cbe7c",
+      "bytes": 25772
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/contact_purpose/producer.rs",
+      "baselineSha256": "20eef96d747deb22a58592fb729b059c549bfeaf13f89067222792cad5320fbb",
+      "sha256": "09c0796b379634eeae4833dfd3bc4e609d33a55353f4de9136dfbff97b2b9243",
+      "bytes": 18596
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/contact_purpose/producer/callback_v2.rs",
+      "baselineSha256": null,
+      "sha256": "fdd01446705f58a5a81efaaf532122da79d08e4e89f5d875a03088edb066ae1d",
+      "bytes": 4019
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/contact_purpose/producer/capture.rs",
+      "baselineSha256": "0b09b0f5d4ac6a68aa4a32be51e561cb1d69d18ed3788909ecacd1b53ef6c7ff",
+      "sha256": "1b98a13c8b5ef8b79a9680894b87f8bdf6d1b2f6e1a94d7d325bc1a9102132ff",
+      "bytes": 1931
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/contact_purpose/producer/worker_entry.rs",
+      "baselineSha256": null,
+      "sha256": "b70dcb9278257351ce4bc8748b0a7bfa21484d2ae7eec9f184341d1b6bb1c2a2",
+      "bytes": 4436
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/contact_purpose/producer/worker_v2.rs",
+      "baselineSha256": null,
+      "sha256": "30b4574bf93dd823b78c7d6f46869eae5ed40226da2e50ad1ff1e9c4155f868b",
+      "bytes": 6832
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_evidence/prekey_request/server_member_originals.rs",
+      "baselineSha256": "efee9829b27d9cc574b74e1a3101494e575e8146677dbaa28c2fa042b7e41749",
+      "sha256": "3ef92c282ec3a406429915f01928051042a7ed8ea49c49c4e4f8abb0e40812b5",
+      "bytes": 13491
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_infrastructure/contact_custody.rs",
+      "baselineSha256": "ea3a259bd3d36b951371ce89b73ad7990968267f385574c72329afccd0fa85eb",
+      "sha256": "57eb0b52ffdf23d5c6afe6c357b18cba302567455de0aebdf9eb3f8455a41e46",
+      "bytes": 13756
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/source_infrastructure/contact_pair.rs",
+      "baselineSha256": "9746d3eceff7126ef2dd4c679ecae5ae98dc55399c9311e9ae733ac3e192c1a3",
+      "sha256": "cea0a6ae220fb91a18eef52d9952260473f8a9d729fefd0fc32d837c715033a1",
+      "bytes": 11441
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/staging/platform/abi5/linked.rs",
+      "baselineSha256": "2f5fff29cd24d5375ea098aa89d25dafbdb63c28caa77457434665e494a53c84",
+      "sha256": "221ec82aed7ce9e9c2351a7fec2cdf26feabacbd4e6766671cd2612de296cd4f",
+      "bytes": 64967
+    },
+    {
+      "path": "source/native/rust/ynx-native-operation/src/staging/platform/abi5/model_a_owner.rs",
+      "baselineSha256": "4cada5ebb66ae812418cb71e8de73b80fb82706db90f7e237608057ee5dfe84c",
+      "sha256": "a3c540a5d128480dffea7a0639602c1e9dc6271ff10ca706991ede71d1880162",
+      "bytes": 66065
+    }
+  ]
+}
