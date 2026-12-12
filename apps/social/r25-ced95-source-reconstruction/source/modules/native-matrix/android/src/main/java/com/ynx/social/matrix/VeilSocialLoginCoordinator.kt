@@ -478,7 +478,7 @@ class VeilSocialLoginCoordinator private constructor(
                     synchronized(gate) { needsOriginalRecovery = false }
                     "AWAIT_CALLBACK" // no browser launch, account or device grant
                 }
-                else -> project(recovered, VeilLoginFailureDiagnostic.Operation.LOGIN_WORKER)
+                else -> project(recovered, VeilLoginFailureDiagnostic.Operation.ORIGINAL)
             }
         }
         snapshot()
@@ -506,7 +506,7 @@ class VeilSocialLoginCoordinator private constructor(
                         if (allowed() && browser.open(activity, recovered.browser)) "AUTHORIZATION_OPENED"
                         else if (allowed()) "REVIEW_REQUIRED" else "CANCELLED"
                     }
-                    else -> project(recovered, VeilLoginFailureDiagnostic.Operation.LOGIN_WORKER)
+                    else -> project(recovered, VeilLoginFailureDiagnostic.Operation.ORIGINAL)
                 }
             }
             return@synchronized snapshot()

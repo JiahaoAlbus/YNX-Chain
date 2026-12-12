@@ -74,7 +74,8 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
             internal fun originalCopy(): ByteArray = bytes.copyOf()
             override fun toString() = "RuntimeCoreOriginals[unverified public transport]"
         }
-        data class Refused(val reason: Failure, val httpStatus: Int = 0, val remoteOutcomeUnknown: Boolean = false) : Outcome()
+        data class Refused(val reason: Failure, val httpStatus: Int = 0, val remoteOutcomeUnknown: Boolean = false,
+            val businessError: VeilLoginBusinessError? = null) : Outcome()
     }
     /** Native-only launch object: never serialize/forward this through JS. */
     class BrowserHandoff internal constructor(private val owner: VeilSocialLoginClient, private val url: String) {
@@ -298,8 +299,24 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
         launch(url)
         return true
     }
-    private class Refusal(val reason: Failure) : Exception()
+    private class Refusal(val reason: Failure, val businessError: VeilLoginBusinessError? = null) : Exception()
     private fun refuse(reason: Failure): Nothing = throw Refusal(reason)
+
+    private fun httpRefusal(operation: String, response: okhttp3.Response): Nothing {
+        if (!VeilLoginBusinessError.supports(operation)) refuse(Failure.HTTP_REFUSED)
+        val detail = try {
+            val body = response.body
+            val encoding = response.headers.values("Content-Encoding")
+            if (body != null && jsonMime(response.headers.values("Content-Type")) &&
+                (encoding.isEmpty() || encoding.singleOrNull()?.equals("identity", true) == true)) {
+                VeilLoginBusinessError.match(operation, profile, response.code, body)
+            } else null
+        } catch (_: Exception) {
+            // Failure to read optional detail must never replace the original HTTP refusal.
+            null
+        }
+        throw Refusal(Failure.HTTP_REFUSED, detail)
+    }
 
     private fun transact(operation: String, selected: Intent? = null, callback: String? = null, handoff: BrowserHandoff? = null,
         firstDeviceOriginal: VeilCryptoEngineOwner.FirstDeviceIntent? = null,
@@ -494,7 +511,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     Outcome.CallbackBound
                 } else {
                     if (code in 300..399) refuse(Failure.REDIRECT_REFUSED)
-                    if (code != 200) refuse(Failure.HTTP_REFUSED)
+                    if (code != 200) httpRefusal(operation, response)
                     val mime = response.headers.values("Content-Type")
                     if (operation == "first-device-runtime-core") {
                         if (mime != listOf(RUNTIME_CORE_MIME)) refuse(Failure.INVALID_RESPONSE)
@@ -665,7 +682,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                 is InterruptedIOException -> Failure.TIMEOUT
                 else -> Failure.NO_RESPONSE
             }
-            return Outcome.Refused(reason, code, submitted)
+            return Outcome.Refused(reason, code, submitted, (e as? Refusal)?.businessError)
         } finally {
             synchronized(gate) { active = null; busy = false; if (closed) erase() }
         }

@@ -272,3 +272,43 @@ test('startup TLS refusal is shown only for known pre-submission failure and a l
     assert.deepEqual(ui.calls, ['begin:A']);
   }
 });
+
+test('only expanded technical details reveal the public login code without another operation', async () => {
+  const first = {state: 'CLIENT_REFUSED', operation: 'START', reason: 'HTTP_REFUSED', httpStatus: 400,
+    remoteOutcomeUnknown: true, exception: 'NONE', businessError: 'INVALID_LOGIN_INTENT'};
+  let diagnostic: unknown = {state: 'NOT_RECORDED', operation: 'NONE', reason: 'NONE', httpStatus: 0,
+    remoteOutcomeUnknown: false, exception: 'NONE'};
+  const ui = panel({initialStatus: 'OBSERVATION_PENDING', diagnostic: async () => diagnostic});
+  await ui.tick();
+  ui.control('Create account').props.onPress(); await ui.tick();
+  diagnostic = first;
+  ui.original(retainedProgress('REVIEW_REQUIRED')); await ui.advance();
+  const text = () => ui.all().filter(n => n.type === 'Text').flatMap(n => n.props.children).join(' ');
+  const details = () => ui.all().find(n => n.type === 'Pressable' &&
+    n.props.children.some((c: any) => c?.props?.children.includes('Technical details')));
+  assert.ok(!text().includes(first.businessError));
+  const reads = ui.reads();
+  details().props.onPress(); await ui.tick();
+  assert.ok(text().includes(first.businessError));
+  assert.ok(text().includes('HTTP_REFUSED'));
+  assert.ok(text().includes('Remote outcome unknown'));
+  assert.equal(ui.gate.getSnapshot().status, 'REVIEW_REQUIRED');
+  assert.equal(ui.gate.getSnapshot().failureDiagnostic?.remoteOutcomeUnknown, true);
+  details().props.onPress(); await ui.tick();
+  assert.ok(!text().includes(first.businessError));
+  assert.equal(ui.reads(), reads);
+  assert.deepEqual(ui.calls, ['begin:A']);
+});
+
+test('restoring a retained case reads only its in-process failure and keeps the original intent', async () => {
+  const ui = panel({original: retainedProgress('REVIEW_REQUIRED', 'B'), diagnostic: async () => ({
+    state: 'CLIENT_REFUSED', operation: 'ORIGINAL', reason: 'HTTP_REFUSED', httpStatus: 409,
+    remoteOutcomeUnknown: true, exception: 'NONE', businessError: 'LOGIN_ATTEMPT_REQUIRES_RESOLUTION',
+  })});
+  await ui.tick();
+  assert.equal(ui.gate.getSnapshot().intent, 'existingIdentityAddDevice');
+  assert.equal(ui.gate.getSnapshot().failureDiagnostic?.operation, 'ORIGINAL');
+  assert.equal(ui.gate.getSnapshot().failureDiagnostic?.businessError, 'LOGIN_ATTEMPT_REQUIRES_RESOLUTION');
+  assert.equal(ui.reads(), 1);
+  assert.deepEqual(ui.calls, []);
+});

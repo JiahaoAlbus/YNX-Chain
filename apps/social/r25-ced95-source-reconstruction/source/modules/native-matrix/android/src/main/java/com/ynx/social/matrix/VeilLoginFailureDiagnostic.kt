@@ -2,12 +2,21 @@ package com.ynx.social.matrix
 
 /** A first-cause observation, not a retry capability or a remote outcome verdict. */
 internal class VeilLoginFailureDiagnostic {
-    enum class Operation { START, CALLBACK, REDEEM, ACCOUNT_OBSERVE, CANCEL, LOGIN_WORKER }
+    enum class Operation { START, ORIGINAL, CALLBACK, REDEEM, ACCOUNT_OBSERVE, CANCEL, LOGIN_WORKER }
     private var first: Map<String, Any>? = null
     @Synchronized fun refused(value: VeilSocialLoginClient.Outcome.Refused, operation: Operation) {
-        if (first == null) first = mapOf("state" to "CLIENT_REFUSED", "operation" to operation.name,
-            "reason" to value.reason.name, "httpStatus" to value.httpStatus,
-            "remoteOutcomeUnknown" to value.remoteOutcomeUnknown, "exception" to "NONE")
+        if (first != null) return
+        first = buildMap {
+            put("state", "CLIENT_REFUSED")
+            put("operation", operation.name)
+            put("reason", value.reason.name)
+            put("httpStatus", value.httpStatus)
+            put("remoteOutcomeUnknown", value.remoteOutcomeUnknown)
+            put("exception", "NONE")
+            val detail = value.businessError
+            if (detail != null && value.reason == VeilSocialLoginClient.Failure.HTTP_REFUSED &&
+                value.remoteOutcomeUnknown && value.httpStatus == detail.httpStatus) put("businessError", detail.name)
+        }
     }
     @Synchronized fun exception(value: Exception) {
         if (first != null) return
