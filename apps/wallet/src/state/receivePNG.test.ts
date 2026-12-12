@@ -29,3 +29,20 @@ test('render timeout does not open native picker, including late callback',async
 test('App renders a quiet zone and exposes Android export only when native module exists',()=>{const app=readFileSync(process.env.PUBLIC_WALLET_APP_SOURCE??new URL('../../App.tsx',import.meta.url),'utf8');assert.match(app,/getRef=\{[^}]+\}/);assert.match(app,/quietZone=\{16\}/);assert.match(app,/Platform\.OS===\"android\"&&receivePNGAvailable\(\)/);assert.match(app,/exportReceivePNG\(account\.account/)});
 test('all supported locales have explicit save/cancel/unconfirmed feedback',()=>{for(const locale of SUPPORTED_LOCALES)for(const key of ['save','saving','saved','cancelled','failed'] as const)assert.ok(receivePNGCopy(locale,key).length>3)});
 test('native source uses user-selected documents only, separate cancellation, bounded PNG, no write replay',()=>{const source=readFileSync(new URL('../../modules/ynx-receive-png/android/src/main/java/com/ynxweb4/receivepng/YnxReceivePngModule.kt',import.meta.url),'utf8'),manifest=readFileSync(new URL('../../modules/ynx-receive-png/android/src/main/AndroidManifest.xml',import.meta.url),'utf8');assert.match(source,/Intent\.ACTION_CREATE_DOCUMENT/);assert.match(source,/Activity\.RESULT_CANCELED/);assert.match(source,/compareAndSet\(false, true\)/);assert.match(source,/bytes\.size > 524288/);assert.match(source,/bounds\.outWidth !in 64\.\.2048/);assert.match(source,/openOutputStream\(uri, "w"\)/);assert.doesNotMatch(source,/takePersistableUriPermission|SecureStore|startActivityForResult|grantUriPermission|repeat\(/);assert.doesNotMatch(manifest,/uses-permission/)});
+
+test('Android Metro resolves the real PNG bridge while non-native consumers keep the unavailable resolver',()=>{
+ const {resolve}=require('metro-resolver');
+ const {fileURLToPath}=require('node:url');
+ const {existsSync}=require('node:fs');
+ const originModulePath=fileURLToPath(new URL('../../modules/ynx-receive-png/index.ts',import.meta.url));
+ const specifier=readFileSync(originModulePath,'utf8').match(/from ['"](\.\/nativeModuleResolver[^'"]*)['"]/u)?.[1];
+ assert.ok(specifier);
+ const context={
+   originModulePath,sourceExts:['js','ts'],assetExts:new Set(),getPackageForModule:()=>null,
+   fileSystemLookup:(path:string)=>existsSync(path)?{exists:true,type:'f',realPath:path}:{exists:false},
+ };
+ const android=resolve({...context,preferNativePlatform:true},specifier,'android');
+ const web=resolve({...context,preferNativePlatform:false},specifier,'web');
+ assert.match(android.filePath,/nativeModuleResolver\.native\.js$/);
+ assert.match(web.filePath,/nativeModuleResolver\.js$/);
+});

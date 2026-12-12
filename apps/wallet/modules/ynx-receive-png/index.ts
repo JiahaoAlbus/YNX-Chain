@@ -1,4 +1,4 @@
-import {resolveNativeModule} from './nativeModuleResolver.js';
+import {resolveNativeModule} from './nativeModuleResolver';
 import type {ReceivePNGResult} from '../../src/state/receivePNG';
 type PublicPNGModule={savePng(base64:string,filename:string):Promise<ReceivePNGResult>};
 function native():PublicPNGModule|null{const value=resolveNativeModule('YnxReceivePng');return value&&typeof (value as Partial<PublicPNGModule>).savePng==='function'?value as PublicPNGModule:null}
