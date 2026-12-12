@@ -51,8 +51,8 @@ export function createSSEParser(callbacks:StreamCallbacks){
 }
 export function streamGeneration(session:Session,conversationId:string,body:Record<string,unknown>,callbacks:StreamCallbacks){
   const xhr=new XMLHttpRequest();let cursor=0;const parser=createSSEParser(callbacks);
-  const parse=()=>{parser.push(xhr.responseText.slice(cursor));cursor=xhr.responseText.length;};
+  const parse=()=>{if(xhr.status<200||xhr.status>=300)return;parser.push(xhr.responseText.slice(cursor));cursor=xhr.responseText.length;};
   xhr.open("POST",`${API_BASE}/api/conversations/${encodeURIComponent(conversationId)}/generate`);
-  xhr.setRequestHeader("Authorization",`Bearer ${session.token}`);xhr.setRequestHeader("X-YNX-Device-ID",session.deviceId);xhr.setRequestHeader("Content-Type","application/json");xhr.onprogress=parse;xhr.onload=()=>{parse();const terminal=parser.finish();if(!terminal&&xhr.status>=400)callbacks.onError(Object.assign(new Error(xhr.responseText||`HTTP_${xhr.status}`),{status:xhr.status}));else if(!terminal)callbacks.onError(new Error("STREAM_ENDED_WITHOUT_TERMINAL_EVENT"));};xhr.onerror=()=>{if(!parser.isTerminal())callbacks.onError(new Error("OFFLINE"));};xhr.ontimeout=()=>{if(!parser.isTerminal())callbacks.onError(new Error("TIMEOUT"));};xhr.timeout=50000;xhr.send(JSON.stringify(body));
+  xhr.setRequestHeader("Authorization",`Bearer ${session.token}`);xhr.setRequestHeader("X-YNX-Device-ID",session.deviceId);xhr.setRequestHeader("Content-Type","application/json");xhr.onprogress=parse;xhr.onload=()=>{if(xhr.status<200||xhr.status>=300){callbacks.onError(Object.assign(new Error(`HTTP_${xhr.status}`),{status:xhr.status}));return;}parse();const terminal=parser.finish();if(!terminal)callbacks.onError(new Error("STREAM_ENDED_WITHOUT_TERMINAL_EVENT"));};xhr.onerror=()=>{if(!parser.isTerminal())callbacks.onError(new Error("OFFLINE"));};xhr.ontimeout=()=>{if(!parser.isTerminal())callbacks.onError(new Error("TIMEOUT"));};xhr.timeout=50000;xhr.send(JSON.stringify(body));
   return {abort:()=>xhr.abort()};
 }
