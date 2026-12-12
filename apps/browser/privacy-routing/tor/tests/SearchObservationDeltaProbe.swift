@@ -22,10 +22,7 @@ struct WKNavigationAction {
 }
 enum WKNavigationActionPolicy { case allow, cancel, download }
 enum WKContentWorld { case defaultClient }
-enum FixtureMode { case tor }
-enum BrowserOmnibox {
-    static func isSameOriginBlobDownload(_ url: URL, documentURL: URL?, allowTorOnion: Bool) -> Bool { false }
-}
+enum FixtureMode { case tor, nym }
 @MainActor final class WKWebView {
     var url: URL?
     var callbacks: [(Any?, Error?) -> Void] = []
@@ -169,6 +166,20 @@ enum BrowserOmnibox {
                 return
             }
             try check(old.checks.isEmpty, "same-url-old-document-callback-discarded")
+            let onion = try BrowserSearchProvider.duckOnion.searchURL("PUBLIC-offline-fixture")
+            let torOnion = ActualSearchObservation(url: onion)
+            torOnion.inspectFixture(onion)
+            try check(torOnion.web!.callbacks.count == 1, "tor-onion-result-document-inspected")
+            torOnion.web!.callbacks.removeFirst()(["challenge": false, "results": 2], nil)
+            try check(torOnion.checks.last?.state == .ready, "tor-onion-visible-results-observed")
+            for (mode, target) in [(FixtureMode.nym, onion),
+                    (.tor, URL(string: "https://\(BrowserSearchProvider.duckOnionHost).example.invalid/?q=fixture")!)] {
+                let untrusted = ActualSearchObservation(url: target)
+                untrusted.mode = mode
+                untrusted.inspectFixture(target)
+                try check(untrusted.web!.callbacks.isEmpty && untrusted.checks.isEmpty,
+                          "nym-or-lookalike-onion-document-never-inspected")
+            }
             let failedInspection = ActualSearchObservation(url: url)
             failedInspection.inspectFixture(url)
             failedInspection.web!.callbacks.removeFirst()(nil, FixtureFailure.revoked)

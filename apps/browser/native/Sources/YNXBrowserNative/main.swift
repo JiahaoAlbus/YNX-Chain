@@ -49,6 +49,12 @@ final class LibraryDocumentView: NSView {
         super.init()
     }
     private let address = BrowserAddressField()
+    private let searchEngineButton = NSButton()
+    private struct SearchEngineChoice {
+        let tab: UUID
+        let provider: BrowserSearchProvider
+    }
+    private var nextAddressSearch: SearchEngineChoice?
     private var addressFeedback: (previous: String, hint: String)?
     private let security = NSTextField(labelWithString: "Search the web or enter an HTTP(S) address")
     private let tabStrip = NSStackView()
@@ -121,23 +127,41 @@ final class LibraryDocumentView: NSView {
     private var pageSelectionTaskID: String { selectedPageTaskID ?? localPageSetID }
     private var selectedSources: [BrowserPageSource] = []
     private var selectionReviewGeneration: UInt64 = 0
-    private var searchProvider: BrowserSearchProvider {
-        guard let data = defaults.data(forKey: "ordinarySearchProvider"),
+    private func savedProvider(forKey key: String) -> BrowserSearchProvider? {
+        guard let data = defaults.data(forKey: key),
               let saved = try? JSONDecoder().decode(BrowserSearchProvider.self, from: data),
-              let checked = try? BrowserSearchProvider(name: saved.name, template: saved.template) else { return .duckDuckGo }
+              let checked = try? BrowserSearchProvider(name: saved.name, template: saved.template) else { return nil }
         return checked
     }
+    private var searchProvider: BrowserSearchProvider { savedProvider(forKey: "ordinarySearchProvider") ?? .duckDuckGo }
+    private var standardSearchProviders: [BrowserSearchProvider] { BrowserSearchProvider.builtins(for: .standard) }
+    private func searchName(_ provider: BrowserSearchProvider) -> String {
+        standardSearchProviders.first(where: { $0.template == provider.template })?.name ?? provider.destinationHost
+    }
+    private var addressSearchProvider: BrowserSearchProvider? {
+        guard let choice = nextAddressSearch, activeID == choice.tab else { return nil }
+        return choice.provider
+    }
+    // A remembered destination is not consent to send text to a replacement
+    // process after a restart. Confirmation is deliberately window-local.
     private var localSearchPort: UInt16?
+    private var pendingLocalPort: UInt16? {
+        guard !isPrivateWindow, let port = UInt16(exactly: defaults.integer(forKey: "ordinaryLocalSearchPort")), port > 0 else { return nil }
+        return port
+    }
+    private var effectiveLocalPort: UInt16? { localSearchPort ?? pendingLocalPort }
     private var searchDestination: String {
-        if let port = localSearchPort { return "127.0.0.1:\(port)" }
+        if let port = effectiveLocalPort { return "127.0.0.1:\(port)" }
         return searchProvider.destinationHost
     }
     private var providerDisplayName: String {
-        if localSearchPort != nil { return "YNX Search" }
-        return searchProvider.destinationHost == "duckduckgo.com" ? "DuckDuckGo" : searchProvider.destinationHost
+        if effectiveLocalPort != nil { return "YNX Search" }
+        return searchName(searchProvider)
     }
-    private func resolveOrdinaryInput(_ input: String) throws -> (url: URL, isSearch: Bool) {
-        try BrowserOmnibox.resolveAddressBarInput(input, provider: searchProvider, localSearchPort: localSearchPort)
+    private func resolveOrdinaryInput(_ input: String, provider: BrowserSearchProvider? = nil) throws -> (url: URL, isSearch: Bool) {
+        guard !BrowserOmnibox.isOnionInput(input) else { throw BrowserOmniboxError.invalidURL }
+        return try BrowserOmnibox.resolveAddressBarInput(input, provider: provider ?? searchProvider,
+                                                         localSearchPort: provider == nil ? effectiveLocalPort : nil)
     }
     private var appearanceMode: String { environment["YNX_BROWSER_APPEARANCE"] ?? defaults.string(forKey: "appearanceMode") ?? "light" }
     private let defaultWindowSize = NSSize(width: 1440, height: 900)
@@ -296,6 +320,7 @@ final class LibraryDocumentView: NSView {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        clearNextAddressSearch()
         pageFinder.dismiss()
     }
 
@@ -500,10 +525,19 @@ final class LibraryDocumentView: NSView {
         address.isBordered = false; address.isBezeled = false; address.drawsBackground = false
         address.textColor = BrowserChromeTheme.text; address.font = .systemFont(ofSize: 14); address.focusRingType = .none
         address.setAccessibilityLabel("Address or DuckDuckGo search query")
-        let searchIcon = NSImageView(image: BrowserChromeTheme.symbol("magnifyingglass", size: 17)); searchIcon.contentTintColor = BrowserChromeTheme.secondary
+        searchEngineButton.target = self
+        searchEngineButton.action = #selector(showSearchEngineMenu(_:))
+        searchEngineButton.isBordered = false
+        searchEngineButton.refusesFirstResponder = true
+        searchEngineButton.font = .systemFont(ofSize: 11, weight: .medium)
+        searchEngineButton.contentTintColor = BrowserChromeTheme.secondary
+        searchEngineButton.image = BrowserChromeTheme.symbol("chevron.down", size: 9)
+        searchEngineButton.imagePosition = .imageTrailing
+        searchEngineButton.lineBreakMode = .byTruncatingTail
+        searchEngineButton.setContentHuggingPriority(.required, for: .horizontal)
         let addressBox = BrowserChromeSurface(cornerRadius: 21); BrowserChromeTheme.paint(addressBox, background: BrowserChromeTheme.elevated)
-        for child in [searchIcon, address, siteInfo] { child.translatesAutoresizingMaskIntoConstraints = false; addressBox.addSubview(child) }
-        NSLayoutConstraint.activate([addressBox.heightAnchor.constraint(equalToConstant: 42), searchIcon.leadingAnchor.constraint(equalTo: addressBox.leadingAnchor, constant: 16), searchIcon.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor), searchIcon.widthAnchor.constraint(equalToConstant: 18), address.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 12), address.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor), address.trailingAnchor.constraint(equalTo: siteInfo.leadingAnchor, constant: -8), siteInfo.trailingAnchor.constraint(equalTo: addressBox.trailingAnchor, constant: -9), siteInfo.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor)])
+        for child in [searchEngineButton, address, siteInfo] { child.translatesAutoresizingMaskIntoConstraints = false; addressBox.addSubview(child) }
+        NSLayoutConstraint.activate([addressBox.heightAnchor.constraint(equalToConstant: 42), searchEngineButton.leadingAnchor.constraint(equalTo: addressBox.leadingAnchor, constant: 12), searchEngineButton.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor), searchEngineButton.widthAnchor.constraint(lessThanOrEqualToConstant: 108), address.leadingAnchor.constraint(equalTo: searchEngineButton.trailingAnchor, constant: 8), address.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor), address.trailingAnchor.constraint(equalTo: siteInfo.leadingAnchor, constant: -8), siteInfo.trailingAnchor.constraint(equalTo: addressBox.trailingAnchor, constant: -9), siteInfo.centerYAnchor.constraint(equalTo: addressBox.centerYAnchor)])
         let route = NSPopUpButton(frame: .zero, pullsDown: true); route.addItem(withTitle: "Standard"); route.isBordered = false; route.font = .systemFont(ofSize: 13, weight: .medium)
         for (title, action) in [("Standard · Direct", #selector(showOrdinaryWindow)), ("Open Tor Window…", #selector(newTorRouteWindow)), ("Open Nym Window…", #selector(newNymRouteWindow))] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -783,6 +817,7 @@ final class LibraryDocumentView: NSView {
     }
     private func activate(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
+        if activeID != id { clearNextAddressSearch() }
         activeID = id; showingLibrary = false; renderActivePage(); refreshChrome()
         revealActiveTab()
         persistTabs()
@@ -927,10 +962,26 @@ final class LibraryDocumentView: NSView {
         persistTabs()
         if activeID == id { renderActivePage(); refreshChrome() }
     }
-    @discardableResult private func navigate(_ input: String) -> Bool {
+    @discardableResult private func navigate(_ input: String, provider: BrowserSearchProvider? = nil) -> Bool {
         guard window.isKeyWindow, activeID != nil else { return false }
+        if BrowserOmnibox.isOnionInput(input) {
+            offerTorForOnion(input)
+            return false
+        }
         do {
-            let target = try resolveOrdinaryInput(input)
+            let target = try resolveOrdinaryInput(input, provider: provider)
+            if target.isSearch, provider == nil, localSearchPort == nil, let port = pendingLocalPort {
+                let original = activeID
+                let confirmation = NSAlert()
+                confirmation.messageText = "Use YNX Search on this Mac?"
+                confirmation.informativeText = "Confirm your local service is running at 127.0.0.1:\(port). The process may have changed since your last session. Cancel keeps this query local and unsent."
+                confirmation.addButton(withTitle: "Use YNX Search")
+                confirmation.addButton(withTitle: "Cancel")
+                guard confirmation.runModal() == .alertFirstButtonReturn, window.isKeyWindow,
+                      original == activeID, port == pendingLocalPort, target.url.port == Int(port),
+                      BrowserOmnibox.requiresLocalSearchConfirmation(target.url) else { return false }
+                localSearchPort = port
+            }
             beginOrdinarySessionActivity(); navigateTab(target.url)
             return true
         } catch {
@@ -973,7 +1024,12 @@ final class LibraryDocumentView: NSView {
         activeNavigationIDs[id] = requestedNavigation.map(ObjectIdentifier.init)
     }
     @objc private func submitAddress() {
-        guard navigate(address.stringValue) else { return }
+        submitAddressText(address.stringValue)
+    }
+    private func submitAddressText(_ input: String) {
+        let provider = addressSearchProvider
+        clearNextAddressSearch()
+        guard navigate(input, provider: provider) else { return }
         if let view = activeWebView(), view.window === window { window.makeFirstResponder(view) }
         else { window.makeFirstResponder(nil) }
     }
@@ -1010,6 +1066,7 @@ final class LibraryDocumentView: NSView {
         homeOverlayTabIDs.removeAll()
     }
     func windowWillClose(_ notification: Notification) {
+        nextAddressSearch = nil
         let root = coordinator ?? self
         guard !root.terminatingApp else { return }
         closedWindow = true; closeOwnedDownloads(); selectionReviewGeneration &+= 1; pageSelections.removeAll(); selectedSources.removeAll()
@@ -1033,10 +1090,101 @@ final class LibraryDocumentView: NSView {
             }
         }
     }
+    private func validTorOnion(_ input: String) -> Bool {
+        guard let url = try? PrivacyRouteWebTarget.resolveAddressInput(input, mode: .tor) else { return false }
+        return url.host?.lowercased().hasSuffix(".onion") == true
+    }
+    private func offerTorForOnion(_ input: String) {
+        guard let tab = activeID, validTorOnion(input) else {
+            showAddressFeedback("Invalid onion address. Enter a complete Tor v3 address.")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Open a Tor window?"
+        alert.informativeText = "Enter this address again in the Tor window. The window must establish its protected route before browsing."
+        alert.addButton(withTitle: "Open Tor Window")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, activeID == tab, !closedWindow else { return }
+        openRoutedWindow(mode: .tor)
+    }
+
+    private func clearNextAddressSearch() {
+        guard nextAddressSearch != nil else { return }
+        nextAddressSearch = nil
+        refreshSearchPresentation()
+    }
+    @objc private func cancelNextAddressSearch() { clearNextAddressSearch() }
+
+    @objc private func showSearchEngineMenu(_ sender: NSButton) {
+        guard window.isKeyWindow, let tab = activeID else { return }
+        let menu = NSMenu()
+        var choices = standardSearchProviders
+        for provider in [searchProvider, savedProvider(forKey: "ordinaryCustomSearchProvider")].compactMap({ $0 }) {
+            if !choices.contains(where: { $0.template == provider.template }) { choices.append(provider) }
+        }
+        for (title, action) in [("For This Search", #selector(useEngineOnce(_:))), ("Set Default", #selector(useDefaultEngine(_:)))] {
+            let submenu = NSMenu(title: title)
+            let parent = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            parent.submenu = submenu
+            for provider in choices {
+                let item = submenu.addItem(withTitle: searchName(provider), action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = SearchEngineChoice(tab: tab, provider: provider)
+                let selected = action == #selector(useEngineOnce(_:)) ? addressSearchProvider : searchProvider
+                item.state = selected?.template == provider.template && (action == #selector(useEngineOnce(_:)) || effectiveLocalPort == nil) ? .on : .off
+            }
+        }
+        if addressSearchProvider != nil {
+            menu.addItem(withTitle: "Cancel One-Time Choice", action: #selector(cancelNextAddressSearch), keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Custom Search Template…", action: #selector(setSearchProvider), keyEquivalent: "").target = self
+        if !isPrivateWindow {
+            let local = menu.addItem(withTitle: "YNX Search on This Mac…", action: #selector(chooseLocalSearch), keyEquivalent: "")
+            local.target = self
+            local.state = effectiveLocalPort == nil ? .off : .on
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+    }
+
+    @objc private func useEngineOnce(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab, window.isKeyWindow else { return }
+        if address.currentEditor() == nil {
+            guard window.makeFirstResponder(address) else { return }
+            address.selectText(nil)
+            guard address.currentEditor() != nil else { return }
+        }
+        nextAddressSearch = choice
+        refreshSearchPresentation()
+        showAddressFeedback("Next address-bar search uses \(searchName(choice.provider)).")
+    }
+    @objc private func useDefaultEngine(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab, window.isKeyWindow else { return }
+        do { try saveDefaultSearchProvider(choice.provider) }
+        catch { showBoundary(title: "Search settings", message: "The search provider could not be saved.") }
+    }
+    private func saveDefaultSearchProvider(_ provider: BrowserSearchProvider) throws {
+        guard BrowserOmnibox.isNavigable(try provider.searchURL("test")) else { throw BrowserOmniboxError.invalidProvider }
+        let builtins = standardSearchProviders
+        let previous = searchProvider
+        let custom = [provider, previous].first { candidate in !builtins.contains { $0.template == candidate.template } }
+        let encoded = try JSONEncoder().encode(provider)
+        if let custom { defaults.set(try JSONEncoder().encode(custom), forKey: "ordinaryCustomSearchProvider") }
+        defaults.set(encoded, forKey: "ordinarySearchProvider")
+        nextAddressSearch = nil
+        defaults.removeObject(forKey: "ordinaryLocalSearchPort")
+        localSearchPort = nil
+        let root = coordinator ?? self
+        for controller in [root] + root.ownedWindows { controller.refreshSearchPresentation() }
+        security.stringValue = "Search destination: \(provider.destinationHost)"
+    }
     @objc private func setSearchProvider() {
         let alert = NSAlert(); alert.messageText = "Search Provider"
         alert.informativeText = "Ordinary searches send your words to this HTTPS provider. Use one {query} query value. Bookmarks and history are never added to searches."
-        let field = NSTextField(string: searchProvider.template); field.frame = NSRect(x: 0, y: 0, width: 480, height: 24); alert.accessoryView = field
+        let current = searchProvider
+        let usingBuiltin = standardSearchProviders.contains { $0.template == current.template }
+        let template = usingBuiltin ? savedProvider(forKey: "ordinaryCustomSearchProvider")?.template ?? current.template : current.template
+        let field = NSTextField(string: template); field.frame = NSRect(x: 0, y: 0, width: 480, height: 24); alert.accessoryView = field
         alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Use DuckDuckGo")
         if !isPrivateWindow {
             alert.addButton(withTitle: "YNX Search on This Mac…")
@@ -1053,22 +1201,25 @@ final class LibraryDocumentView: NSView {
         }
         do {
             let provider = result == .alertThirdButtonReturn ? BrowserSearchProvider.duckDuckGo : try BrowserSearchProvider(name: "Custom", template: field.stringValue)
-            defaults.set(try JSONEncoder().encode(provider), forKey: "ordinarySearchProvider")
-            localSearchPort = nil
-            let root = coordinator ?? self
-            for controller in [root] + root.ownedWindows { controller.refreshSearchPresentation() }
-            security.stringValue = "Search destination: \(provider.destinationHost)"
+            try saveDefaultSearchProvider(provider)
         } catch { showBoundary(title: "Invalid search provider", message: "Use an HTTPS URL with exactly one query parameter whose full value is {query}. Credentials and fragments are not allowed.") }
     }
+    @objc private func chooseLocalSearch() { selectLocalSearch() }
     private func selectLocalSearch() {
         guard !isPrivateWindow else { return }
         let alert = NSAlert()
         alert.messageText = "YNX Search on This Mac"
         alert.informativeText = "Start your YNX Search service and enter its port. Searches in this window will go to 127.0.0.1 until you close the window or change providers."
-        let field = NSTextField(string: String(localSearchPort ?? BrowserOmnibox.localSearchDefaultPort))
+        let field = NSTextField(string: String(effectiveLocalPort ?? BrowserOmnibox.localSearchDefaultPort))
         field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
         field.setAccessibilityLabel("YNX Search port")
-        alert.accessoryView = field
+        let remember = NSButton(checkboxWithTitle: "Use by default and confirm on first search in each new window", target: nil, action: nil)
+        remember.state = pendingLocalPort == nil ? .off : .on
+        let controls = NSStackView(views: [field, remember])
+        controls.orientation = .vertical; controls.alignment = .leading
+        controls.frame = NSRect(x: 0, y: 0, width: 454, height: 60)
+        field.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        alert.accessoryView = controls
         alert.addButton(withTitle: "Use YNX Search")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -1076,14 +1227,23 @@ final class LibraryDocumentView: NSView {
             showBoundary(title: "Invalid port", message: "Enter a port from 1 to 65535.")
             return
         }
+        nextAddressSearch = nil
         localSearchPort = port
-        refreshSearchPresentation()
+        if remember.state == .on { defaults.set(Int(port), forKey: "ordinaryLocalSearchPort") }
+        else { defaults.removeObject(forKey: "ordinaryLocalSearchPort") }
+        let root = coordinator ?? self
+        for controller in [root] + root.ownedWindows { controller.refreshSearchPresentation() }
         security.stringValue = "YNX Search · \(searchDestination)"
     }
     private func refreshSearchPresentation() {
-        let label = "Search \(providerDisplayName) or enter URL"
+        let name = addressSearchProvider.map(searchName) ?? providerDisplayName
+        let label = "Search \(name) or enter URL"
+        searchEngineButton.title = name
+        let engineLabel = addressSearchProvider == nil ? "Search engine: \(name)" : "One-time search engine: \(name)"
+        searchEngineButton.setAccessibilityLabel(engineLabel)
+        searchEngineButton.toolTip = engineLabel
         address.placeholderAttributedString = NSAttributedString(string: label, attributes: [.foregroundColor: BrowserChromeTheme.muted])
-        address.setAccessibilityLabel("Address or \(providerDisplayName) search query")
+        address.setAccessibilityLabel("Address or \(name) search query")
         for view in homeViews.values { view.updateSearchProvider(name: providerDisplayName, host: searchDestination) }
     }
     @objc private func useLightTheme() { setAppearance("light") }
@@ -1245,6 +1405,7 @@ final class LibraryDocumentView: NSView {
     }
     func controlTextDidEndEditing(_ obj: Notification) {
         guard obj.object as? NSTextField === address else { return }
+        clearNextAddressSearch()
         if let feedback = addressFeedback, security.stringValue == feedback.hint {
             security.stringValue = feedback.previous
         }
@@ -1254,7 +1415,9 @@ final class LibraryDocumentView: NSView {
         guard let field = obj.object as? NSTextField, field === address else { return }
         if field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             showAddressFeedback("Enter a website address or search terms.")
-        } else if let target = try? resolveOrdinaryInput(field.stringValue) {
+        } else if BrowserOmnibox.isOnionInput(field.stringValue) {
+            showAddressFeedback(validTorOnion(field.stringValue) ? "Press Return for Tor window options." : "Enter a complete Tor v3 address.")
+        } else if let target = try? resolveOrdinaryInput(field.stringValue, provider: addressSearchProvider) {
             let host = target.url.host ?? ""
             showAddressFeedback(target.isSearch ? "Press Return to search \(host)." : "Press Return to open \(host).")
         } else {
@@ -1264,9 +1427,25 @@ final class LibraryDocumentView: NSView {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         // AppKit ends editing on Return. Keep a rejected draft in its original
         // editor so the user can correct it; let the input method commit first.
-        guard control === address, command == #selector(NSResponder.insertNewline(_:)),
-              !textView.hasMarkedText(),
-              (try? resolveOrdinaryInput(textView.string)) == nil else { return false }
+        guard control === address, !textView.hasMarkedText() else { return false }
+        if command == #selector(NSResponder.cancelOperation(_:)) {
+            clearNextAddressSearch()
+            return false
+        }
+        guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
+        if BrowserOmnibox.isOnionInput(textView.string) {
+            clearNextAddressSearch()
+            offerTorForOnion(textView.string)
+            return true
+        }
+        let provider = addressSearchProvider
+        if (try? resolveOrdinaryInput(textView.string, provider: provider)) != nil {
+            if provider != nil {
+                submitAddressText(textView.string)
+                return true
+            }
+            return false
+        }
         showAddressFeedback("Address rejected. Enter an HTTP(S) address or search terms.")
         return true
     }

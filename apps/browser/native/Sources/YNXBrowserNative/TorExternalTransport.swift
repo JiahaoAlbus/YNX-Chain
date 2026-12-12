@@ -5,14 +5,40 @@ import YNXBrowserCore
 
 enum TorTransportFailure: String, Error { case invalidBridgePeer, protocolRejected, outputLimit, unsafeState, alreadyRunning, protectionUnavailable, processExited, startupTimedOut }
 
+/// Explicit PT egress choice. A loopback address identifies a socket, not its
+/// owner or permission to use it. The system filter must grant the exact edge.
+enum TorTransportUpstream {
+    case bridgePeers
+    case loopbackSOCKS5(PrivacyRouteEndpoint)
+
+    var proxyPort: UInt16? {
+        if case .loopbackSOCKS5(let endpoint) = self { return endpoint.port }
+        return nil
+    }
+
+    func bind(to environment: inout [String: String]) throws {
+        guard environment["TOR_PT_PROXY"] == nil else { throw TorTransportFailure.unsafeState }
+        if let port = proxyPort {
+            guard port >= 1024 else { throw TorTransportFailure.protectionUnavailable }
+            environment["TOR_PT_PROXY"] = "socks5://127.0.0.1:\(port)"
+        }
+    }
+}
+
 /// Official PT startup protocol only. A listener/partial CMETHOD is never a Tor circuit-ready signal.
 struct TorTransportProtocolParser {
-    private enum Phase { case version, method, done, complete, failed }
+    private enum Phase { case version, proxy, method, done, complete, failed }
     private var phase: Phase = .version
     private var pending = Data()
     private var total = 0
     private var endpointPort: UInt16?
     private(set) var completionMarkerSHA256: String?
+    private let requiresProxyAcknowledgement: Bool
+
+    init(requiresProxyAcknowledgement: Bool = false) {
+        self.requiresProxyAcknowledgement = requiresProxyAcknowledgement
+    }
+
     mutating func consume(_ bytes: Data) throws {
         guard phase != .failed else { throw TorTransportFailure.protocolRejected }
         total += bytes.count
@@ -28,6 +54,9 @@ struct TorTransportProtocolParser {
             switch phase {
             case .version:
                 guard text == "VERSION 1" else { phase = .failed; throw TorTransportFailure.protocolRejected }
+                phase = requiresProxyAcknowledgement ? .proxy : .method
+            case .proxy:
+                guard text == "PROXY DONE" else { phase = .failed; throw TorTransportFailure.protocolRejected }
                 phase = .method
             case .method:
                 guard fields.count == 4, fields[0] == "CMETHOD", fields[1] == "obfs4", fields[2] == "socks5", fields[3].hasPrefix("127.0.0.1:"),
@@ -95,14 +124,14 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
     private var bootstrapMarkerSHA256: String?
     private var gate: OwnedBackendStartGate?
     private var identity: PreparedBackendIdentity?
-    private var sourceBridge: ArtiProcessAdapter.BridgeConfiguration?
+    private var sourceBridge: (configuration: ArtiProcessAdapter.BridgeConfiguration, upstream: TorTransportUpstream)?
     private var generation = UUID()
     private var ownershipFD: Int32 = -1
     private var freshControlLease: (@MainActor () throws -> ProtectionLeaseView)?
 
     /// Must follow actual Root deny preparation. Returns this independently suspended incarnation
     /// for the parent's complete initial backend graph; it never registers Arti implicitly.
-    func prepare(backend: BundledTorBackend.PreparedBackend, preparation: RoutedRootPreparation,
+    func prepare(backend: BundledTorBackend.PreparedBackend, upstream: TorTransportUpstream, preparation: RoutedRootPreparation,
                  helperExecutable: URL, helperSHA256: String, codeRequirement: String,
                  onGateCreated: @MainActor (OwnedBackendStartGate) -> Void) async throws -> PreparedBackendIdentity {
         try Task.checkCancellation()
@@ -122,11 +151,13 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
         onGateCreated(owned)
         do {
             cleanupStatus = .unconfirmed
+            var environment = Self.environment(directory: directory)
+            try upstream.bind(to: &environment)
             let specification = BackendStartSpecification(executable: backend.bridge.transport, executableSHA256: backend.bridge.transportSHA256,
-                codeRequirement: codeRequirement, arguments: [], environment: Self.environment(directory: directory), keepStandardInputOpen: true, output: .standardOutput, outputPolicy: .discardAfterBootstrap)
+                codeRequirement: codeRequirement, arguments: [], environment: environment, keepStandardInputOpen: true, output: .standardOutput, outputPolicy: .discardAfterBootstrap)
             let prepared = try await owned.prepare(specification: specification)
             guard generation == expected, gate === owned else { throw TorTransportFailure.processExited }
-            identity = prepared; sourceBridge = backend.bridge; entryPeers = peers; state = .suspended
+            identity = prepared; sourceBridge = (backend.bridge, upstream); entryPeers = peers; state = .suspended
             return prepared
         } catch {
             if gate === owned { await stop(); if gate == nil && state == .stopped { state = .failed } }
@@ -139,7 +170,7 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
     /// ACK is checked by the gate against this PT's actual audit token before it can resume.
     /// The returned configuration still needs a second graph ACK before Arti may resume.
     func resume(after acknowledgement: BackendGraphAcknowledgement, lease: @escaping @MainActor () throws -> ProtectionLeaseView) async throws -> ArtiProcessAdapter.BridgeConfiguration {
-        guard state == .suspended, let gate, identity != nil, let bridge = sourceBridge else { throw TorTransportFailure.protectionUnavailable }
+        guard state == .suspended, let gate, identity != nil, let sourceBridge else { throw TorTransportFailure.protectionUnavailable }
         let expected = generation
         do {
             // A snapshot has no deadline. Fetch through the parent's live client at actual use.
@@ -148,7 +179,7 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
             guard generation == expected, self.gate === gate, state == .suspended else { throw TorTransportFailure.processExited }
             freshControlLease = lease
             state = .starting
-            var parser = TorTransportProtocolParser()
+            var parser = TorTransportProtocolParser(requiresProxyAcknowledgement: sourceBridge.upstream.proxyPort != nil)
             let output = gate.backendOutput
             let descriptor = output.fileDescriptor
             let flags = fcntl(descriptor, F_GETFL)
@@ -168,9 +199,10 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
                 if count > 0 { try parser.consume(Data(buffer.prefix(count))) }
                 else if count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR { throw TorTransportFailure.protocolRejected }
                 if let port = parser.completedPort, let marker = parser.completionMarkerSHA256 {
+                    guard port != sourceBridge.upstream.proxyPort else { throw TorTransportFailure.protocolRejected }
                     bootstrapMarkerSHA256 = marker
                     state = .protocolAvailable(port)
-                    var external = bridge; external.externalProxyPort = port
+                    var external = sourceBridge.configuration; external.externalProxyPort = port
                     return external
                 }
                 try await Task.sleep(for: .milliseconds(25))

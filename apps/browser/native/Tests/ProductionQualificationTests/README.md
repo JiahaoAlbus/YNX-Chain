@@ -113,3 +113,52 @@ An external service, peer identity, owner key, device attestation and real
 release evidence are still missing. Local tests cover denials and structural
 checks only. No synthetic peer, key, certificate or successful approval is
 provided by this package.
+
+## Historical verification commands (before live intake)
+
+
+```sh
+/usr/bin/python3 apps/browser/native/Tests/ProductionQualificationTests/test-intake.py \
+  --output "$RUNNER_TEMP/ynx-production-qualification"
+```
+
+The driver freezes current Core and Native source to external scratch. It builds
+the probe, typechecks the full normal and QA Native targets against their matching
+Core modules, and verifies the private-constructor compiler rejection. Actual
+normal factories reject NoTeam, and the shared-window path preserves both modes'
+first refusal with zero provider calls. The probe also verifies independent
+readiness and search states. Expiry/wrong-build/revocation
+groups are explicitly DATA-only and never construct a qualification. Qualified
+positive, signed NE/capture/whole-window results remain NOT_RUN. No keys,
+signing, inventory, GUI, vendor, network or system configuration action occurs.
+Parent-owned upstream source changes are recorded separately from C-owned drift;
+only the frozen source snapshot is the subject of the compile result.
+
+Apple primary references checked for this implementation:
+
+- https://developer.apple.com/documentation/security/secstaticcodecheckvalidity(_:_:_:)
+- https://developer.apple.com/documentation/security/seccodecheckvalidity(_:_:_:)
+- https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements
+- https://developer.apple.com/documentation/xcode/configuring-network-extensions
+- https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension
+- https://developer.apple.com/documentation/systemextensions
+
+Signature validity establishes code/resource identity under a requirement. It
+does not establish observed all-flow isolation or original release approval.
+No NE preference or system-extension setting is read or changed by this intake.
+# Continuous-expiry delta (2026-11-08)
+
+`test-continuous-expiry.py --output /absolute/fresh-external-output` compiles the
+verbatim production DATA continuity type and runs only the new expiry boundaries.
+The private qualification constructor, current checks and expiry sleeper now use
+one `ContinuousClock.Instant` domain. Handler registration calls fresh current
+before adopting the handler; local expiry tasks are cancelled on deinit.
+
+The test's advanced instants model time spent asleep deterministically. It does
+not put the system to sleep, manufacture a qualification or test signed NE.
+Optional `--previous-source` requires exact original `8cc2d8a5...69a601` bytes and
+demonstrates the old uptime reducer counterexample; absent old bytes are explicitly
+not a legacy RED. `--typecheck-core` checks the affected current normal/QA Core
+snapshot with the direct frontend and does not build an application or provider.
+The prior eight groups are not run by this command. Their fixture only changes
+literal numeric times to explicit synthetic instants for source compatibility.

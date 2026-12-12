@@ -129,6 +129,9 @@ def main():
     out = args.output.absolute()
     out.mkdir(mode=0o700, exist_ok=False)
     source = args.page_source or HERE.parents[2] / "native/Sources/YNXBrowserNative/RoutedBrowserPage.swift"
+    omnibox = HERE.parents[2] / "native/Sources/YNXBrowserCore/Omnibox.swift"
+    omnibox_raw = omnibox.read_bytes()
+    (out / omnibox.name).write_bytes(omnibox_raw)
     raw = source.read_bytes()
     text = raw.decode()
     fixture_raw = FIXTURE.read_bytes()
@@ -153,7 +156,7 @@ def main():
             env = dict(os.environ, TMPDIR=str(Path(alias) / "tmp") + "/", PYTHONDONTWRITEBYTECODE="1")
             run_step("compile", [
                 compiler, "-swift-version", "6", "-sdk", sdk, "-parse-as-library",
-                "-module-cache-path", str(out / "cache"), str(out / "Probe.swift"),
+                "-module-cache-path", str(out / "cache"), str(out / "Probe.swift"), str(out / omnibox.name),
                 "-o", str(out / "probe"),
             ], 30, out, env, steps)
             run_step("probe", [str(out / "probe"), str(server.server_port)], 25, out, env, steps)
@@ -168,6 +171,8 @@ def main():
         thread.join(timeout=2)
         receipt = {
             "source": str(source), "sourceSHA256": hashlib.sha256(raw).hexdigest(),
+            "omniboxSHA256": hashlib.sha256(omnibox_raw).hexdigest(),
+            "omniboxUnchanged": omnibox.read_bytes() == omnibox_raw,
             "runnerSHA256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "fixturePath": str(FIXTURE), "fixtureSHA256": hashlib.sha256(fixture_raw).hexdigest(),
             "steps": steps, "firstFailure": failure, "probe": result, "localRequests": requests,
@@ -179,7 +184,7 @@ def main():
         (out / "RESULT.json").write_text(json.dumps(receipt, indent=2) + "\n")
     passed = bool(
         result and result.get("passed") and failure is None
-        and receipt["selectedMethodsUnchanged"] and receipt["fixtureUnchanged"]
+        and receipt["selectedMethodsUnchanged"] and receipt["fixtureUnchanged"] and receipt["omniboxUnchanged"]
     )
     print(json.dumps({"passed": passed, "firstFailure": failure, "result": str(out / "RESULT.json")}))
     return 0 if passed else 1

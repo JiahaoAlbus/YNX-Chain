@@ -81,6 +81,9 @@ import CryptoKit
     private weak var window: NSWindow?
     private let mode: PrivacyRouteMode
     private let address = NSTextField()
+    private let engineControl = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var oneShot: BrowserSearchProvider?
+    private var preferences: RoutedSearchPreferences { .init(mode: mode) }
     private let status = NSTextField(labelWithString: "")
     private let checkResultsButton = NSButton(title: "检查搜索结果", target: nil, action: nil)
     private var blocked = false
@@ -176,14 +179,15 @@ import CryptoKit
         let root = NSStackView(); root.orientation = .vertical; root.spacing = 0
         self.view = root
         super.init()
-        address.placeholderString = "DuckDuckGo 搜索或 HTTPS 网址"; address.font = .systemFont(ofSize: 14)
+        address.font = .systemFont(ofSize: 14)
         address.target = self; address.action = #selector(go)
         // Synthetic qualification has only its reviewed bootstrap, never an ordinary URL input.
         address.isEnabled = session is PrivacyRouteSession
-        address.setAccessibilityLabel("\(mode.rawValue) 地址或 DuckDuckGo 查询")
+        engineControl.isEnabled = address.isEnabled
+        updateEngineMenu()
         let reloadControl = button("arrow.clockwise", "重新载入", #selector(reloadOrStop))
         reloadButton = reloadControl
-        let bar = NSStackView(views: [button("chevron.left", "后退", #selector(back)), button("chevron.right", "前进", #selector(forward)), reloadControl, address])
+        let bar = NSStackView(views: [button("chevron.left", "后退", #selector(back)), button("chevron.right", "前进", #selector(forward)), reloadControl, engineControl, address])
         bar.spacing = 10; bar.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         let separator = NSBox(); separator.boxType = .separator
         status.font = .systemFont(ofSize: 12); status.maximumNumberOfLines = 2
@@ -225,7 +229,87 @@ import CryptoKit
         reloadButton?.setAccessibilityLabel(label)
         reloadButton?.isEnabled = !blocked && web != nil
     }
-    func openHome() { load("https://duckduckgo.com/", retryableAddressGET: true) }
+    private func updateEngineMenu() {
+        let selected = preferences.preferred
+        let effective = oneShot ?? selected
+        let label = effective.name == "Custom" ? effective.destinationHost : effective.name
+        address.placeholderString = "\(label) 搜索或网址"
+        address.setAccessibilityLabel("\(mode.rawValue) 地址或 \(label) 查询")
+        engineControl.setAccessibilityLabel("搜索引擎 · \(label)")
+        engineControl.toolTip = effective.destinationHost
+        engineControl.removeAllItems()
+        engineControl.addItem(withTitle: (oneShot == nil ? "" : "本次 · ") + String(label.prefix(22)))
+        guard let menu = engineControl.menu else { return }
+        var engines = BrowserSearchProvider.builtins(for: .init(mode))
+        if let custom = preferences.custom { engines.append(custom) }
+        for save in [false, true] {
+            let section = NSMenuItem(title: save ? "设为此模式默认" : "仅下次搜索", action: nil, keyEquivalent: "")
+            section.isEnabled = false
+            menu.addItem(section)
+            for engine in engines {
+                let text = engine.name == "Custom" ? engine.destinationHost : engine.name
+                let item = NSMenuItem(title: text, action: #selector(selectEngine(_:)), keyEquivalent: "")
+                item.target = self; item.tag = save ? 1 : 0; item.representedObject = engine
+                item.state = (save ? selected : oneShot) == engine ? .on : .off
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+        if oneShot != nil { menu.addItem(withTitle: "取消临时选择", action: #selector(resetChoice), keyEquivalent: "").target = self }
+        menu.addItem(withTitle: "自定义搜索引擎…", action: #selector(customEngine), keyEquivalent: "").target = self
+    }
+    @objc private func resetChoice() {
+        oneShot = nil
+        updateEngineMenu()
+    }
+    @objc private func selectEngine(_ sender: NSMenuItem) {
+        guard !blocked, engineControl.isEnabled, let engine = sender.representedObject as? BrowserSearchProvider else { return }
+        if sender.tag == 1 {
+            do { try preferences.save(engine) }
+            catch { status.stringValue = "引擎与当前路线不兼容，已保留原设置。"; return }
+            oneShot = nil
+        } else { oneShot = engine }
+        updateEngineMenu()
+        window?.makeFirstResponder(address)
+    }
+    @objc private func customEngine() {
+        guard !blocked, engineControl.isEnabled, let window, window.attachedSheet == nil else { return }
+        let panel = NSAlert()
+        panel.messageText = "自定义 \(mode.rawValue) 搜索"
+        panel.informativeText = "输入受信任的 HTTPS 模板，以 {query} 表示搜索词。只保存到当前模式。"
+        let field = NSTextField(string: preferences.custom?.template ?? "")
+        field.placeholderString = "https://example.org/search?q={query}"
+        field.frame = NSRect(x: 0, y: 0, width: 390, height: 24)
+        panel.accessoryView = field
+        panel.addButton(withTitle: "设为默认"); panel.addButton(withTitle: "取消")
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, !self.blocked, result == .alertFirstButtonReturn else { return }
+            do {
+                try self.preferences.save(.init(name: "Custom", template: field.stringValue))
+                self.resetChoice()
+            } catch { self.status.stringValue = "模板无效，或目标不符合此路线的访问规则。原设置已保留。" }
+        }
+    }
+    private func offerTorWindow() {
+        guard let window, window.attachedSheet == nil else { return }
+        let panel = NSAlert()
+        panel.messageText = "此地址需要 Tor"
+        panel.informativeText = "独立 Nym 不解析 onion 地址。可以打开新的 Tor 窗口，连接后请重新输入地址。"
+        panel.addButton(withTitle: "打开 Tor 窗口"); panel.addButton(withTitle: "取消")
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, !self.blocked, result == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.blocked else { return }
+                do throws(BrowserRoutedLaunchError) { try await BrowserRoutedApplicationLauncher.launchTorFromNym() }
+                catch { if !self.blocked { self.status.stringValue = error.diagnosis } }
+            }
+        }
+    }
+    func openHome() {
+        guard var parts = URLComponents(string: preferences.preferred.template) else { return }
+        parts.path = "/"; parts.query = nil
+        if let home = parts.url { load(home.absoluteString, retryableAddressGET: true) }
+    }
     var canFocusAddress: Bool {
         guard !blocked, let session = session as? PrivacyRouteSession,
               session.state == .connected, session.endpoint != nil,
@@ -297,6 +381,7 @@ import CryptoKit
             _ = address.abortEditing()
         }
         address.stringValue = ""
+        oneShot = nil; engineControl.isEnabled = false
         address.isEnabled = false
     }
     @objc private func requestReconnect() {
@@ -355,7 +440,12 @@ import CryptoKit
         addressGETRetry.clear()
         do {
             guard let web else { throw PrivacyRouteError.blocked }
-            let url = try PrivacyRouteWebTarget.resolveAddressInput(input, mode: mode)
+            if mode == .nym, BrowserOmnibox.isOnionInput(input),
+               (try? PrivacyRouteWebTarget.resolveAddressInput(input, mode: .tor)) != nil {
+                offerTorWindow()
+                return
+            }
+            let url = try PrivacyRouteWebTarget.resolveAddressInput(input, mode: mode, provider: oneShot ?? preferences.preferred)
             try navigate(URLRequest(url: url), in: web, retryableAddressGET: retryableAddressGET)
         } catch {
             guard !blocked else { return }
@@ -363,7 +453,10 @@ import CryptoKit
             status.stringValue = "当前隐私路线不可用，或网址不受支持。\(protocols)不会直连。"
         }
     }
-    @objc private func go() { load(address.stringValue, retryableAddressGET: true) }
+    @objc private func go() {
+        defer { if oneShot != nil { resetChoice() } }
+        load(address.stringValue, retryableAddressGET: true)
+    }
     @objc private func back() {
         addressGETRetry.clear()
         do {
@@ -576,6 +669,12 @@ import CryptoKit
         if let url = requestedURL ?? web?.url, isSearchWebsite(url) {
             recordSearchAvailability(.init(state: .failed, reason: "Search website navigation failed; no alternative route or provider was selected"))
         }
+        if (requestedURL ?? web?.url)?.host?.lowercased() == BrowserSearchProvider.duckOnionHost {
+            status.stringValue = addressGETRetry.canRetry
+                ? "DuckDuckGo onion 未能连接。请点重新载入重试，或手动选择其他引擎。仍使用 Tor。"
+                : "DuckDuckGo onion 未能连接。请重新输入或选择其他引擎。未自动重发或切换路线。"
+            return
+        }
         status.stringValue = addressGETRetry.canRetry
             ? "网页未能载入。可点重新载入以重试刚输入的地址；不会直连或切换搜索引擎。"
             : "网页未能载入。可重新输入网址；未重发原请求，不会直连或切换搜索引擎。"
@@ -625,7 +724,8 @@ import CryptoKit
     private func isSearchWebsite(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
-        return host == "duckduckgo.com" || host.hasSuffix(".duckduckgo.com")
+        return host == "duckduckgo.com" || host.hasSuffix(".duckduckgo.com") ||
+            (mode == .tor && host == BrowserSearchProvider.duckOnionHost)
     }
     private func isSearchResultEndpoint(_ url: URL) -> Bool {
         isSearchWebsite(url) && ["/", "/html", "/html/", "/lite", "/lite/"].contains(url.path)
@@ -693,7 +793,7 @@ import CryptoKit
         // DuckDuckGo can serve its refusal document with HTTP 200. Preserve the
         // observed status separately from the error number in the document path.
         let refusal = siteResponseStatus.flatMap { code -> String? in
-            guard let host = url.host?.lowercased(), ["duckduckgo.com", "html.duckduckgo.com"].contains(host),
+            guard let host = url.host?.lowercased(), ["duckduckgo.com", "html.duckduckgo.com", BrowserSearchProvider.duckOnionHost].contains(host),
                   url.path == "/static-pages/home-error/418.html",
                   code == 200 || (400...499).contains(code) else { return nil }
             return "DuckDuckGo 返回了拒绝访问页面（HTTP \(code)）。当前路线保持不变。"

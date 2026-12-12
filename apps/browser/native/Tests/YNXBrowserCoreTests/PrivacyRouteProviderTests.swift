@@ -36,7 +36,7 @@ import Foundation
             }
             let query = "public words。other"
             let search = try PrivacyRouteWebTarget.resolveAddressInput(query, mode: mode)
-            #expect(search.host == "duckduckgo.com")
+            #expect(search.host == (mode == .tor ? BrowserSearchProvider.duckOnionHost : "duckduckgo.com"))
             #expect(URLComponents(url: search, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "q" })?.value == query)
         }
     }

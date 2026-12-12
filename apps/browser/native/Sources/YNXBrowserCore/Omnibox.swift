@@ -9,6 +9,24 @@ public struct BrowserSearchProvider: Codable, Equatable, Sendable {
     public let template: String
     public static let duckDuckGo = try! BrowserSearchProvider(name: "DuckDuckGo", template: "https://duckduckgo.com/?q={query}")
 
+
+    public enum Scope: String, Sendable {
+        case standard, tor, nym, nymTor
+        // A preference namespace does not confer network capability.
+        public var torSearch: Bool { self == .tor || self == .nymTor }
+    }
+    // DuckDuckGo publishes this v3 hostname in its own help source:
+    // https://raw.githubusercontent.com/duckduckgo/duckduckgo-help-pages/master/_docs/privacy/no-tracking.md
+    public static let duckOnionHost = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion"
+    public static let duckOnion = try! Self(name: "DuckDuckGo · onion", template: "https://\(duckOnionHost)/?q={query}")
+    public static let bing = try! Self(name: "Bing", template: "https://www.bing.com/search?q={query}")
+    public static let google = try! Self(name: "Google", template: "https://www.google.com/search?q={query}")
+    public static let yandex = try! Self(name: "Yandex", template: "https://yandex.com/search/?text={query}")
+
+    public static func builtins(for scope: Scope) -> [Self] {
+        (scope.torSearch ? [.duckOnion] : []) + [.duckDuckGo, .bing, .google, .yandex]
+    }
+
     public init(name: String, template: String) throws {
         let token = "{query}"
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -84,6 +102,15 @@ public enum BrowserOmnibox {
         try resolve(input, provider: provider, allowTorOnion: allowTorOnion, recognizeBareAddress: false).url
     }
 
+    /// Local classification only, including onion authorities pasted into text.
+    /// Never send a private hostname to suggestions, local search or a third party.
+    public static func isOnionInput(_ input: String) -> Bool {
+        // Tolerate a stray '%' elsewhere in pasted text without missing an encoded separator.
+        let normalized = input.replacingOccurrences(of: #"%(?![0-9A-Fa-f]{2})"#, with: "%25", options: .regularExpression)
+        let text = (normalized.removingPercentEncoding ?? input).precomposedStringWithCompatibilityMapping
+        return text.range(of: #"[.。．｡]onion(?=$|[^A-Za-z0-9_-])"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     private static func resolve(_ input: String, provider: BrowserSearchProvider, allowTorOnion: Bool,
                                 recognizeBareAddress: Bool, localSearchPort: UInt16? = nil) throws -> (url: URL, isSearch: Bool) {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -108,6 +135,7 @@ public enum BrowserOmnibox {
                   isNavigable(url, allowTorOnion: true) else { throw BrowserOmniboxError.invalidURL }
             return (url, false)
         }
+        guard !isOnionInput(value) else { throw BrowserOmniboxError.invalidURL }
         if recognizeBareAddress {
             let hasAuthorityPrefix = value.hasPrefix("//")
             let address = hasAuthorityPrefix ? value.dropFirst(2) : value[...]
@@ -164,7 +192,7 @@ public enum BrowserOmnibox {
             return (url, true)
         }
         let search = try provider.searchURL(value)
-        guard isNavigable(search) else { throw BrowserOmniboxError.invalidProvider }
+        guard isNavigable(search, allowTorOnion: allowTorOnion) else { throw BrowserOmniboxError.invalidProvider }
         return (search, true)
     }
 

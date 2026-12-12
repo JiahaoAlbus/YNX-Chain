@@ -28,11 +28,20 @@ public enum PrivacyRouteWebTarget {
     }
 
     public static func resolveAddressInput(_ value: String, mode: PrivacyRouteMode,
-                                           provider: BrowserSearchProvider = .duckDuckGo) throws -> URL {
+                                           provider: BrowserSearchProvider? = nil) throws -> URL {
         let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, !input.hasPrefix("//"),
               input.rangeOfCharacter(from: .controlCharacters) == nil,
               !input.contains("\\") else { throw BrowserOmniboxError.invalidURL }
+        if BrowserOmnibox.isOnionInput(input) {
+            guard mode == .tor,
+                  !input.contains(where: \.isWhitespace),
+                  let target = BrowserOmnibox.webURLPreservingEscapes(
+                    input.range(of: #"^https?://"#, options: [.caseInsensitive, .regularExpression]) == nil ? "http://" + input : input),
+                  BrowserOmnibox.isOnionHost(target.host), allows(target, mode: mode)
+            else { throw BrowserOmniboxError.invalidURL }
+            return target
+        }
         let hostPattern = #"^(?:\[[0-9A-Fa-f:.]+\]|[^\s/?#:@\[\]]+[.。．｡][^\s/?#:@\[\]]*|localhost)(?::[^\s/?#]*)?(?:[/?#][^\s]*)?$"#
         let authority = input.prefix { !"/?#".contains($0) }
         let numericHost = authority.prefix { $0 != ":" }
@@ -58,7 +67,8 @@ public enum PrivacyRouteWebTarget {
                   let url = BrowserOmnibox.webURLPreservingEscapes(input) else { throw BrowserOmniboxError.invalidURL }
             explicitInput = url.absoluteString
         }
-        let resolved = try BrowserOmnibox.resolveOmnibox(explicitInput, provider: provider, allowTorOnion: mode == .tor)
+        let engine = provider ?? (mode == .tor ? .duckOnion : .duckDuckGo)
+        let resolved = try BrowserOmnibox.resolveOmnibox(explicitInput, provider: engine, allowTorOnion: mode == .tor)
         guard let target = publicWebURL(resolved, mode: mode) else { throw BrowserOmniboxError.invalidURL }
         return target
     }
@@ -365,9 +375,45 @@ public struct RoutedPlatformIsolationAdmission: Sendable {
               browserBindingGeneration == generation else { throw PrivacyRouteError.blocked }
         guard PrivacyRouteWebTarget.allows(url, mode: mode) else { throw PrivacyRouteError.unsafeTarget }
     }
-    public func resolveOmnibox(_ input: String, provider: BrowserSearchProvider = .duckDuckGo) throws -> URL {
+    public func resolveOmnibox(_ input: String, provider: BrowserSearchProvider? = nil) throws -> URL {
         let url = try PrivacyRouteWebTarget.resolveAddressInput(input, mode: mode, provider: provider)
         try authorize(url); return url
     }
     public func restoreBrowserSession() -> [BrowserSessionTab] { [] }
+}
+
+public extension BrowserSearchProvider.Scope {
+    init(_ mode: PrivacyRouteMode) { self = mode == .tor ? .tor : .nym }
+}
+
+/// Only configuration is persisted. Queries, one-time choices and target URLs are transient.
+public struct RoutedSearchPreferences {
+    private let mode: PrivacyRouteMode
+    private let defaults: UserDefaults
+    public init(mode: PrivacyRouteMode, defaults: UserDefaults = .standard) {
+        self.mode = mode
+        self.defaults = defaults
+    }
+    private var key: String { "YNX.search.v1." + BrowserSearchProvider.Scope(mode).rawValue }
+    private func read(_ name: String) -> BrowserSearchProvider? {
+        guard let data = defaults.data(forKey: name),
+              let value = try? JSONDecoder().decode(BrowserSearchProvider.self, from: data),
+              accepts(value) else { return nil }
+        return value
+    }
+    private func accepts(_ value: BrowserSearchProvider) -> Bool {
+        guard let url = try? value.searchURL("test") else { return false }
+        return PrivacyRouteWebTarget.allows(url, mode: mode) &&
+            (value.name == "Custom" || BrowserSearchProvider.builtins(for: .init(mode)).contains(value))
+    }
+    public var custom: BrowserSearchProvider? { read(key + ".custom") }
+    public var preferred: BrowserSearchProvider {
+        read(key) ?? (mode == .tor ? .duckOnion : .duckDuckGo)
+    }
+    public func save(_ engine: BrowserSearchProvider) throws {
+        guard accepts(engine) else { throw BrowserOmniboxError.invalidProvider }
+        let data = try JSONEncoder().encode(engine)
+        if engine.name == "Custom" { defaults.set(data, forKey: key + ".custom") }
+        defaults.set(data, forKey: key)
+    }
 }

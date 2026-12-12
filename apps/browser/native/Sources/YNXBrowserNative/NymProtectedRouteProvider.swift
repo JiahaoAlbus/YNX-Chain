@@ -285,6 +285,112 @@ struct NymProtectedGraph {
     }
 }
 
+/// A Nym-side observation for a separately authorized Tor transport. The receiver must
+/// bind its own PT to this exact listener in its filter before resuming that process.
+struct NymTorUpstreamBinding: Equatable {
+    let endpoint: PrivacyRouteEndpoint
+    let runID: String
+    let epoch: UUID
+    let providerGeneration: String
+    let graphRevision: UInt64
+    let rootAuditTokenSHA256: String
+    let processAuditTokenSHA256: String
+    let runtimeSHA256: String
+    let pid: Int32
+    let pidVersion: Int32
+    let socketGeneration: UInt64
+}
+
+@MainActor final class NymTorUpstreamLease {
+    private weak var owner: NymProtectedRouteProvider?
+    private let original: NymTorUpstreamBinding
+    private var onRevoked: (@MainActor () -> Void)?
+
+    fileprivate init(owner: NymProtectedRouteProvider, binding: NymTorUpstreamBinding,
+                     onRevoked: @escaping @MainActor () -> Void) {
+        self.owner = owner
+        original = binding
+        self.onRevoked = onRevoked
+    }
+
+    func requireCurrent() throws -> NymTorUpstreamBinding {
+        do {
+            guard let owner, owner.torUpstreamLease === self,
+                  try owner.currentTorBinding() == original else { throw PrivacyRouteError.stale }
+            return original
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func close() {
+        let revoke = onRevoked
+        onRevoked = nil
+        if let owner, owner.torUpstreamLease === self { owner.torUpstreamLease = nil }
+        owner = nil
+        revoke?()
+    }
+}
+
+/// Read the actual live TCP listener without opening a connection. The complete audit
+/// token fences PID reuse, and the kernel socket generation fences same-process rebind.
+enum NymTorListenerObservation {
+    static func generation(pin: NymProtectedGraph.Pin, port: UInt16) throws -> UInt64 {
+        let hex = Array(pin.auditTokenHex.utf8)
+        guard pin.pid > 1, pin.pidVersion > 0, port >= 1024, hex.count == 64 else {
+            throw NymProtectedFailure.identityRejected
+        }
+        var token = audit_token_t()
+        try withUnsafeMutableBytes(of: &token) { bytes in
+            guard bytes.count == 32 else { throw NymProtectedFailure.identityRejected }
+            for index in bytes.indices {
+                let offset = index * 2
+                guard let byte = UInt8(String(decoding: hex[offset..<(offset + 2)], as: UTF8.self), radix: 16)
+                    else { throw NymProtectedFailure.identityRejected }
+                bytes[index] = byte
+            }
+        }
+        guard token.val.5 == UInt32(pin.pid), token.val.7 == UInt32(pin.pidVersion) else {
+            throw NymProtectedFailure.identityRejected
+        }
+        func requireProcess() throws {
+            var path = [CChar](repeating: 0, count: 4096)
+            let length = proc_pidpath_audittoken(&token, &path, UInt32(path.count))
+            guard length > 0, path.withUnsafeBufferPointer({ String(cString: $0.baseAddress!) }) == pin.path
+                else { throw NymProtectedFailure.identityRejected }
+        }
+        try requireProcess()
+        let stride = Int32(MemoryLayout<proc_fdinfo>.stride)
+        let count = proc_pidinfo(pin.pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard count > 0, count <= 16384 * stride, count % stride == 0 else { throw PrivacyRouteError.stale }
+        // Reserve one extra slot so a growing table cannot be silently accepted as complete.
+        var fds = [proc_fdinfo](repeating: .init(), count: Int(count / stride) + 1)
+        let capacity = Int32(fds.count) * stride
+        let actual = fds.withUnsafeMutableBytes { proc_pidinfo(pin.pid, PROC_PIDLISTFDS, 0, $0.baseAddress, capacity) }
+        guard actual > 0, actual < capacity, actual % stride == 0 else { throw PrivacyRouteError.stale }
+        var found: UInt64?
+        for fd in fds.prefix(Int(actual / stride)) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
+            var socket = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(pin.pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &socket, size) == size,
+                  socket.psi.soi_family == AF_INET, socket.psi.soi_kind == SOCKINFO_TCP,
+                  socket.psi.soi_protocol == IPPROTO_TCP,
+                  socket.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN else { continue }
+            let local = socket.psi.soi_proto.pri_tcp.tcpsi_ini
+            guard UInt16(truncatingIfNeeded: local.insi_lport).bigEndian == port,
+                  local.insi_vflag & UInt8(INI_IPV4) != 0,
+                  local.insi_laddr.ina_46.i46a_addr4.s_addr == UInt32(INADDR_LOOPBACK).bigEndian else { continue }
+            let value = local.insi_gencnt
+            guard value != 0, found == nil || found == value else { throw PrivacyRouteError.stale }
+            found = value
+        }
+        try requireProcess()
+        guard let found else { throw PrivacyRouteError.stale }
+        return found
+    }
+}
+
 /// The mode app's only vendor lifecycle is OwnedBackendStartGate. There is no Process/curl or
 /// NymRouteAdapter.start here. NoTeam/platform refusal precedes plan callbacks, filesystem,
 /// control-plane acquisition, key provisioning, XPC and owned child creation.
@@ -292,7 +398,16 @@ struct NymProtectedGraph {
     let mode: PrivacyRouteMode = .nym
     enum Phase { case idle, starting, backendReady, connected, blocked }
     enum Cleanup { case notStarted, reaped, unknown }
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        didSet {
+            if oldValue == .connected, phase != .connected {
+                torListener = nil
+                torUpstreamLease?.close()
+            }
+        }
+    }
+    private var torListener: (pin: NymProtectedGraph.Pin, graph: BackendGraphAcknowledgement, socketGeneration: UInt64)?
+    fileprivate var torUpstreamLease: NymTorUpstreamLease?
     private(set) var cleanup: Cleanup = .notStarted
     private(set) var firstFailure: NymProtectedFailure?
     private(set) var firstQualificationFailure: RoutedQualificationFailure?
@@ -509,6 +624,9 @@ struct NymProtectedGraph {
             vendorOutputDiscardAcknowledgement = discard
             // The provider checks actual listening ownership while acknowledging this edge. The
             // official marker alone is not proof that any HTTP request traversed the Mixnet.
+            // Capture before graph review so a later same-process rebind cannot inherit the proof.
+            // Missing kernel visibility leaves standalone Nym on its original proof path.
+            let socketAtReview = normalProofBinding == nil ? nil : try? NymTorListenerObservation.generation(pin: graph.nym, port: plan.port)
             let proofAck = try await protection.updateBootstrapGraph(review: graph.encoded(listenerVerified: true)); try require(expected)
             operationStage = .proof
             if let normalProofBinding {
@@ -544,6 +662,7 @@ struct NymProtectedGraph {
             try await protection.connectReadyBackend(provider: self, explicitUserAction: userAction)
             #endif
             try require(expected)
+            if let socketAtReview { torListener = (graph.nym, proofAck, socketAtReview) }
             phase = .connected; operationStage = .connected; installWatchdog(expected)
             return try PrivacyRouteEndpoint(port: plan.port)
         } catch {
@@ -552,6 +671,49 @@ struct NymProtectedGraph {
             protection?.close(); preparation?.close(); throw error
         }
     }
+    func acquireTorUpstream(onRevoked: @escaping @MainActor () -> Void) async throws -> NymTorUpstreamLease {
+        try Task.checkCancellation()
+        guard phase == .connected, normalProofRegistration != nil, torListener != nil else { throw PrivacyRouteError.blocked }
+        guard torUpstreamLease == nil else { throw NymProtectedFailure.ownershipConflict }
+        let expected = generation
+        try await requireNormalProofRegistration()
+        try Task.checkCancellation()
+        guard generation == expected, phase == .connected else { throw PrivacyRouteError.stale }
+        guard torUpstreamLease == nil else { throw NymProtectedFailure.ownershipConflict }
+        let lease = try NymTorUpstreamLease(owner: self, binding: currentTorBinding(), onRevoked: onRevoked)
+        torUpstreamLease = lease
+        return lease
+    }
+
+    fileprivate func currentTorBinding() throws -> NymTorUpstreamBinding {
+        guard phase == .connected, normalProofRegistration != nil, let listener = torListener,
+              let protection, let preparation, let vendor, let proofGate,
+              vendor.observedExit == nil, proofGate.observedExit == nil,
+              let discard = vendorOutputDiscardAcknowledgement, let deadline = selectionDeadline,
+              Date() < deadline else { throw PrivacyRouteError.stale }
+        try protection.authorizeNewRequest()
+        try preparation.requireValidPreparation()
+        let lease = try protection.bootstrapControlLease
+        let graph = listener.graph
+        let pin = listener.pin
+        guard graph.mode == .nym, graph.runID == preparation.configuration.runID,
+              graph.epoch == preparation.configuration.epoch.uuidString,
+              graph.rootAuditTokenSHA256 == preparation.receipt?.rootAuditTokenSHA256,
+              graph.providerGeneration == lease.providerGeneration, lease.phase == .routeEntryConnected,
+              graph.graphRevision > 0, graph.backendAuditTokenSHA256.contains(discard.backendTokenSHA256),
+              discard.runID == graph.runID, discard.epoch == graph.epoch, discard.providerGeneration == graph.providerGeneration,
+              discard.pid == pin.pid, vendor.prepared?.pid == pin.pid,
+              pin.sha256 == BundledNymSupply.runtimeSHA256, pin.requirement == BundledNymSupply.runtimeRequirement
+              else { throw PrivacyRouteError.stale }
+        let socket = try NymTorListenerObservation.generation(pin: pin, port: port)
+        guard socket == listener.socketGeneration else { throw PrivacyRouteError.stale }
+        return try .init(endpoint: PrivacyRouteEndpoint(port: port), runID: graph.runID,
+                         epoch: preparation.configuration.epoch, providerGeneration: graph.providerGeneration,
+                         graphRevision: graph.graphRevision, rootAuditTokenSHA256: graph.rootAuditTokenSHA256,
+                         processAuditTokenSHA256: discard.backendTokenSHA256, runtimeSHA256: pin.sha256,
+                         pid: pin.pid, pidVersion: pin.pidVersion, socketGeneration: socket)
+    }
+
     func status() async -> PrivacyRouteStatus {
         guard [.backendReady, .connected].contains(phase), let protection, let vendor, let proofGate, let preparation, let vendorOutputDiscardAcknowledgement else { return phase == .starting ? .connecting : .blocked(firstFailure?.rawValue ?? lastFailure?.rawValue ?? "Nym has not completed protected bootstrap and HTTPS proof") }
         let before = generation, beforePhase = phase
@@ -858,6 +1020,8 @@ struct NymProtectedGraph {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let self, self.generation == expected, self.phase == .connected else { return }
                 if await self.status() != .connected { return }
+                // Socket replacement withdraws the dependent PT even if the Nym process survives.
+                if let upstream = self.torUpstreamLease { _ = try? upstream.requireCurrent() }
             }
         }
     }

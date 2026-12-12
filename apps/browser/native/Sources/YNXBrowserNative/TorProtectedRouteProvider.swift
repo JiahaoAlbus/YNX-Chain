@@ -215,7 +215,7 @@ struct TorProtectedBackendGraph {
     /// Initial graph has no Arti destination or PT listener edge. Only the exact bridge peers
     /// are potential PT egress; later updates add one owned loopback edge and no remote peer.
     func encoded(externalPort: UInt16? = nil) throws -> Data {
-        if let externalPort, externalPort < 1024 { throw TorCoordinatorFailure.invalidEndpoint }
+        if let externalPort, externalPort < 1024 || externalPort == entryPort { throw TorCoordinatorFailure.invalidEndpoint }
         let edge = externalPort.map { Endpoint(host: "127.0.0.1", port: $0, transport: IPPROTO_TCP) }
         let review = Review(entryOwner: arti, entries: [.init(host: "127.0.0.1", port: entryPort, transport: IPPROTO_TCP)], backends: [
             .init(role: "arti", process: arti, responsibleAppTokens: [rootToken, arti.auditTokenHex], destinations: edge.map { [$0] } ?? [], listeningEntries: []),
@@ -350,7 +350,7 @@ struct TorProtectedBackendGraph {
             let rootToken = try RoutedOwnAuditToken.copy()
             guard Self.hash(rootToken) == preparedRoot.receipt?.rootAuditTokenSHA256 else { throw TorCoordinatorFailure.identityRejected }
             let rootHex = rootToken.map { String(format: "%02x", $0) }.joined()
-            let ptIdentity = try await transport.prepare(backend: backend, preparation: preparedRoot, helperExecutable: helper, helperSHA256: helperHash,
+            let ptIdentity = try await transport.prepare(backend: backend, upstream: .bridgePeers, preparation: preparedRoot, helperExecutable: helper, helperSHA256: helperHash,
                 codeRequirement: Self.transportRequirement, onGateCreated: { protection.trackBackendGate($0) })
             try requireGeneration(expected)
             let configURL = backend.directory.appendingPathComponent("protected-" + expected.uuidString.lowercased() + ".toml")
@@ -372,7 +372,7 @@ struct TorProtectedBackendGraph {
             let external = try await transport.resume(after: firstAck, lease: { try protection.bootstrapControlLease })
             try requireGeneration(expected)
             guard let externalPort = external.externalProxyPort, externalPort >= 1024 else { throw TorCoordinatorFailure.invalidEndpoint }
-            let config = try ArtiProcessAdapter.configuration(port: entryPort, sessionDirectory: backend.directory, deferBootstrap: false, bridge: external)
+            let config = try Self.clientConfiguration(entryPort: entryPort, sessionDirectory: backend.directory, bridge: external)
             try Self.writeFreshConfiguration(config, to: configURL)
             // NE verifies that the declared loopback listener belongs to this live PT token.
             let secondAck = try await protection.updateBootstrapGraph(review: graph.encoded(externalPort: externalPort))
@@ -629,6 +629,16 @@ struct TorProtectedBackendGraph {
         if let acceptanceAuthority { return try supply.prepareSyntheticTrialProfile(authority: acceptanceAuthority, applicationSupport: applicationSupport) }
         #endif
         return try supply.prepareProfile(applicationSupport: applicationSupport, bridgeSource: bridgeSource)
+    }
+
+    static func clientConfiguration(entryPort: UInt16, sessionDirectory: URL, bridge: ArtiProcessAdapter.BridgeConfiguration) throws -> String {
+        guard entryPort >= 1024, let ptPort = bridge.externalProxyPort, ptPort >= 1024, ptPort != entryPort else {
+            throw TorCoordinatorFailure.invalidEndpoint
+        }
+        let base = try ArtiProcessAdapter.configuration(port: entryPort, sessionDirectory: sessionDirectory,
+                                                        deferBootstrap: false, bridge: bridge)
+        // These are client policy keys in the bundled Arti 2.7.0 / arti-client 0.47.0.
+        return base + "\n[address_filter]\nallow_onion_addrs = true\nallow_local_addrs = false\nallow_resolving_local_addrs = false\n"
     }
 
     private func beginPreparation(protection: BrowserRouteProtection) async throws -> RoutedRootPreparation {

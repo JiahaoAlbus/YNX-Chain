@@ -5,11 +5,6 @@ import WebKit
 enum PrivacyRouteMode: String { case tor, nym }
 enum PrivacyRouteError: Error { case unsafeTarget, blocked }
 @MainActor final class PrivacyRouteSession {}
-enum BrowserOmnibox {
-  static func isSameOriginBlobDownload(_ url: URL, documentURL: URL?, allowTorOnion: Bool) -> Bool {
-    false
-  }
-}
 @MainActor final class Text {
   var writes = 0
   var stringValue = "" { didSet { writes += 1 } }

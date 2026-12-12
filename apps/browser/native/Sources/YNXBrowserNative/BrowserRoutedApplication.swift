@@ -29,11 +29,21 @@ enum BrowserRoutedLaunchError: Error {
 @MainActor enum BrowserRoutedApplicationLauncher {
     private static var opening: Set<PrivacyRouteMode> = []
 
-    static func launch(_ mode: PrivacyRouteMode) async throws(BrowserRoutedLaunchError) {
+    /// A user-initiated mode switch never forwards a URL, query, or tab.
+    static func launchTorFromNym() async throws(BrowserRoutedLaunchError) {
+        let me = Bundle.main.bundleURL.standardizedFileURL
+        let root = me.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let browser = Bundle(url: root), browser.bundleIdentifier == "com.ynxweb4.browser.macos",
+              (try? BrowserRoutedPackage.verifiedApplication(.nym, in: browser)) == me else {
+            throw .unverifiedPackage
+        }
+        try await launch(.tor, parent: browser)
+    }
+    static func launch(_ mode: PrivacyRouteMode, parent: Bundle = .main) async throws(BrowserRoutedLaunchError) {
         guard opening.insert(mode).inserted else { return }
         defer { opening.remove(mode) }
         let application: URL
-        do { application = try BrowserRoutedPackage.verifiedApplication(mode, in: .main) }
+        do { application = try BrowserRoutedPackage.verifiedApplication(mode, in: parent) }
         catch let error as BrowserRoutedLaunchError { throw error }
         catch { throw .unverifiedPackage }
         let configuration = NSWorkspace.OpenConfiguration()

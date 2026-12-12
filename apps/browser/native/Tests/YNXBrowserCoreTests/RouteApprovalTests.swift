@@ -74,7 +74,7 @@ import Testing
                 #expect(throws: (any Error).self) { try PrivacyRouteWebTarget.resolveAddressInput(raw, mode: mode) }
             }
             let query = try PrivacyRouteWebTarget.resolveAddressInput("privacy routing", mode: mode)
-            #expect(query.host == "duckduckgo.com")
+            #expect(query.host == (mode == .tor ? BrowserSearchProvider.duckOnionHost : "duckduckgo.com"))
         }
     }
 }

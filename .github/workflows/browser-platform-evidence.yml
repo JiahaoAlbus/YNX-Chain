@@ -169,6 +169,7 @@ jobs:
           /usr/bin/python3 apps/browser/privacy-routing/tor/tests/test_stale_transport_poll.py "$RUNNER_TEMP/ynx-tor-stale-poll-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           /usr/bin/python3 apps/browser/privacy-routing/tor/tests/test_stale_transport_poll.py "$RUNNER_TEMP/ynx-tor-disconnect-fence" --disconnect-fence-only
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_tor_path_exit_cause.py "$RUNNER_TEMP/ynx-tor-path-exit-cause"
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_onion_upstream_contract.py --scratch-parent "$RUNNER_TEMP"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_tor_backend_liveness.py "$RUNNER_TEMP/ynx-tor-backend-liveness"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_managed_arti_start_ownership.py "$RUNNER_TEMP/p05-managed-arti-start-ownership"
           /bin/sh apps/browser/privacy-routing/tor/tests/test-production-startup-module.sh "$RUNNER_TEMP/ynx-tor-production-startup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -188,6 +189,7 @@ jobs:
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_routed_explicit_download.py --output "$RUNNER_TEMP/routed-explicit-download"
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_routed_explicit_download.py --response-attachment --output "$RUNNER_TEMP/routed-response-download"
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_reader_fifo.py --output "$RUNNER_TEMP/nym-profile-reader"
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_tor_upstream_lease.py
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserChromeComponents.swift apps/browser/test/AddressFieldEditingProbe.swift -o "$RUNNER_TEMP/ynx-address-editing"
           "$RUNNER_TEMP/ynx-address-editing"
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserPageFinder.swift apps/browser/test/PageFindProbe.swift -o "$RUNNER_TEMP/ynx-page-find"
@@ -286,7 +288,7 @@ jobs:
           /usr/bin/python3 apps/browser/native/Tests/BackendStartupQualificationTests/test-startup-adapter.py --output "$RUNNER_TEMP/ynx-startup-qualification"
           /usr/bin/python3 apps/browser/native-ipc-tests/run-public-ipc.py "$RUNNER_TEMP/ynx-public-page-ipc"
           /usr/bin/python3 apps/browser/native-ipc-tests/run-public-ipc.py "$RUNNER_TEMP/ynx-public-page-consumer" --consumer-delta --reuse-core "$RUNNER_TEMP/ynx-public-page-ipc"
-          swift test --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-core" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --filter 'PrivacySyntheticTrial|PrivacyRouteRequestAuthorizing|BrowserSearchProviderValidationDeltaTests|RouteApprovalTests|ReviewedRouteFilterSetupTests|OwnedBackendExitObservationTests|lateReplyCannotRenewOrConnectAfterLeaseExpiry'
+          swift test --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-core" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --filter 'PrivacySyntheticTrial|PrivacyRouteRequestAuthorizing|RouteEngineChoiceTests|BrowserSearchProviderValidationDeltaTests|RouteApprovalTests|ReviewedRouteFilterSetupTests|OwnedBackendExitObservationTests|lateReplyCannotRenewOrConnectAfterLeaseExpiry'
           swift build --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-native" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE
           qa_core_products=$(swift build --package-path apps/browser/native --scratch-path "$RUNNER_TEMP/ynx-synthetic-native" --jobs 1 -Xswiftc -DYNX_PRIVACY_ACCEPTANCE --show-bin-path)
           mkdir -p "$RUNNER_TEMP/ynx-policy-fatal-module-cache"

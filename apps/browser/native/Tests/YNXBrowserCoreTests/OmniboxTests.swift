@@ -8,7 +8,7 @@ final class OmniboxTests: XCTestCase {
             XCTAssertEqual(page.absoluteString, "https://example.org:8443/article?edition=2#part")
             let query = "浏览器 隐私 & DNS"
             let search = try PrivacyRouteWebTarget.resolveAddressInput(query, mode: mode)
-            XCTAssertEqual(search.host, "duckduckgo.com")
+            XCTAssertEqual(search.host, mode == .tor ? BrowserSearchProvider.duckOnionHost : "duckduckgo.com")
             XCTAssertEqual(URLComponents(url: search, resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "q", value: query)])
             for unsupported in ["localhost:8443", "127.0.0.1:8080", "router.local/settings", "example.org:65536", "//example.org/path"] {
                 XCTAssertThrowsError(try PrivacyRouteWebTarget.resolveAddressInput(unsupported, mode: mode), unsupported)
@@ -50,6 +50,54 @@ final class OmniboxTests: XCTestCase {
         XCTAssertEqual(URLComponents(url: try BrowserOmnibox.resolveOmnibox("a&b", provider: provider), resolvingAgainstBaseURL: false)?.queryItems?.last?.value, "a&b")
         for template in ["http://example.org/?q={query}", "javascript:{query}", "https://u:p@example.org/?q={query}", "https://example.org/{query}", "https://example.org/?q={query}{query}", "https://example.org/?q=prefix{query}", "https://example.org/?q={query}#fragment", "https://example.org:65536/?q={query}", "https://example.org/?q=YNXQUERYPLACEHOLDER&{query}=fixed"] {
             XCTAssertThrowsError(try BrowserSearchProvider(name: "Invalid", template: template), template)
+        }
+    }
+}
+
+final class RouteEngineChoiceTests: XCTestCase {
+    func testPersistOnlyExplicitSettingsAndKeepRoutesIndependent() throws {
+        let name = "test.ynx.search." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let tor = RoutedSearchPreferences(mode: .tor, defaults: defaults)
+        let nym = RoutedSearchPreferences(mode: .nym, defaults: defaults)
+        XCTAssertEqual(tor.preferred, .duckOnion)
+        XCTAssertEqual(nym.preferred, .duckDuckGo)
+        XCTAssertNil(defaults.persistentDomain(forName: name)?.keys.first)
+        try tor.save(.google)
+        try nym.save(.yandex)
+        XCTAssertThrowsError(try nym.save(.duckOnion))
+        XCTAssertThrowsError(try tor.save(BrowserSearchProvider(name: "Custom", template: "https://127.0.0.1/?q={query}")))
+        let one = try PrivacyRouteWebTarget.resolveAddressInput("中文 A +&%?", mode: .tor, provider: .bing)
+        XCTAssertEqual(one.absoluteString, "https://www.bing.com/search?q=%E4%B8%AD%E6%96%87%20A%20%2B%26%25%3F")
+        XCTAssertEqual(RoutedSearchPreferences(mode: .tor, defaults: defaults).preferred, .google)
+        XCTAssertEqual(RoutedSearchPreferences(mode: .nym, defaults: defaults).preferred, .yandex)
+        let custom = try BrowserSearchProvider(name: "Custom", template: "https://example.org/search?word={query}")
+        try tor.save(custom)
+        try tor.save(.duckOnion)
+        XCTAssertEqual(tor.custom, custom)
+        XCTAssertNil(nym.custom)
+    }
+
+    func testOnionRoutingAndNoDisclosure() throws {
+        let host = BrowserSearchProvider.duckOnionHost
+        XCTAssertEqual(host, "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion")
+        for input in [host, "https://" + host + "/file", host + ":80/page"] {
+            let address = try PrivacyRouteWebTarget.resolveAddressInput(input, mode: .tor, provider: .google)
+            XCTAssertEqual(address.host, host)
+            XCTAssertNil(address.query)
+            XCTAssertThrowsError(try PrivacyRouteWebTarget.resolveAddressInput(input, mode: .nym, provider: .google))
+        }
+        for input in ["info " + host, "https://" + host, "site:" + host + " abc", "bad%2Eonion", host + " private", "a。ONION/"] {
+            XCTAssertThrowsError(try BrowserOmnibox.resolveAddressBarInput(input, provider: .yandex))
+            XCTAssertThrowsError(try BrowserOmnibox.resolveAddressBarInput(input, localSearchPort: 4318))
+        }
+        XCTAssertThrowsError(try PrivacyRouteWebTarget.resolveAddressInput("bad.onion", mode: .tor))
+        XCTAssertThrowsError(try PrivacyRouteWebTarget.resolveAddressInput("private", mode: .nym, provider: .duckOnion))
+        for engine in BrowserSearchProvider.builtins(for: .standard) {
+            let text = "中文 + ? = & % # /"
+            let result = try BrowserOmnibox.resolveAddressBarInput(text, provider: engine)
+            XCTAssertEqual(URLComponents(url: result.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, text)
         }
     }
 }
