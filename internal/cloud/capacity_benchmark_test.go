@@ -18,7 +18,9 @@ func syntheticMetadataService(n int) *Service {
 		id := fmt.Sprintf("obj_%07d", i)
 		state.Objects[id] = Object{ID: id, Owner: owner, Kind: KindFile, Name: id + ".bin", Size: 1024, Hash: "0000000000000000000000000000000000000000000000000000000000000000", Version: 1, CreatedAt: now, UpdatedAt: now}
 	}
-	return &Service{cfg: Config{Now: func() time.Time { return now }, QuotaBytes: 1 << 60}, state: state, cancels: map[string]context.CancelFunc{}}
+	s := &Service{cfg: Config{Now: func() time.Time { return now }, QuotaBytes: 1 << 60}, state: state, cancels: map[string]context.CancelFunc{}}
+	s.self = s
+	return s
 }
 
 func benchmarkMetadataService(b *testing.B, n int) *Service {

@@ -40,6 +40,14 @@ func publicIDEConfigFile(t *testing.T, raw []byte) string {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// macOS TempDir may spell /private/var as /var. The production reader
+	// intentionally rejects symlinked parent spellings; give this valid-input
+	// fixture its real canonical directory instead of weakening that check.
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = canonical
 	file := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(file, raw, 0600); err != nil {
 		t.Fatal(err)

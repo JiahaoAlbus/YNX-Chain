@@ -82,9 +82,10 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		authority, ok := d.authority.(IDEProjectRuntimeAuthority)
-		if !ok {
-			productReadFailure(w, 503, "IDE_RUNTIME_AUTHORITY_UNAVAILABLE")
+		// Project runtime requests have no finite-GET request-child custody.
+		// Refuse Auth's finite selector before any runtime Principal call.
+		if isOriginalIDEFiniteAdmissionAttempt(r) {
+			productReadFailure(w, 403, "IDE_RUNTIME_ACCESS_DENIED")
 			return
 		}
 		if d.authority.AssertCurrent(r.Context()) != nil {
@@ -96,22 +97,27 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		var authority IDEProjectRuntimeAuthority
+		if op.ManifestVersion == "2" {
+			// Use the same exact concrete original adapter that was checked;
+			// never call methods overridden by an embedding outer authority.
+			authority, ok = originalIDEV2RuntimeAuthority(d)
+			if !ok {
+				productReadFailure(w, 503, "IDE_RUNTIME_AUTHORITY_UNAVAILABLE")
+				return
+			}
+		} else {
+			authority, ok = d.authority.(IDEProjectRuntimeAuthority)
+		}
+		if !ok {
+			productReadFailure(w, 503, "IDE_RUNTIME_AUTHORITY_UNAVAILABLE")
+			return
+		}
 		if op.State != "running" || op.RuntimeKind != "node-http-project" {
 			productReadFailure(w, 410, "IDE_PROJECT_NOT_RUNNING")
 			return
 		}
-		current := func() error {
-			if err := r.Context().Err(); err != nil {
-				return err
-			}
-			if err := d.authority.AssertCurrent(r.Context()); err != nil {
-				return err
-			}
-			if err := authority.AssertProjectRuntimeOrigin(r.Context(), origin); err != nil {
-				return err
-			}
-			return authority.AuthorizeProjectRuntime(r.Context(), r, op, origin)
-		}
+		current := d.originalProjectRuntimeFence(r, op, origin, executor, authority)
 		if current() != nil {
 			productReadFailure(w, 403, "IDE_RUNTIME_ACCESS_DENIED")
 			return
@@ -134,11 +140,13 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 			return
 		}
 		response, err := executor.RoundTripProject(r.Context(), op, request)
+		if response != nil && response.Body != nil {
+			defer response.Body.Close()
+		}
 		if err != nil || response == nil || response.Body == nil || response.StatusCode < 200 || response.StatusCode >= 600 {
 			productReadFailure(w, 502, "IDE_RUNTIME_UPSTREAM_UNAVAILABLE")
 			return
 		}
-		defer response.Body.Close()
 		body, err := readIDEArtifactBounded(r.Context(), response.Body, MaxUploadBytes)
 		if err != nil {
 			productReadFailure(w, 502, "IDE_RUNTIME_RESPONSE_REJECTED")

@@ -40,16 +40,27 @@ type LifecycleObjectStore interface {
 	Transition(context.Context, StorageTransitionRequest) (StorageTransitionResult, error)
 }
 
-type LocalObjectStore struct{ Root string }
+type LocalObjectStore struct {
+	Root          string
+	directorySync func(string) error
+}
 
 func (s LocalObjectStore) Put(_ context.Context, hash string, body []byte) (string, error) {
-	return writeBlob(s.Root, hash, body)
+	syncDirectory := s.directorySync
+	if syncDirectory == nil {
+		syncDirectory = syncObjectDirectory
+	}
+	return writeObjectBlob(s.Root, "", hash, body, syncDirectory)
 }
 func (s LocalObjectStore) PutScoped(_ context.Context, scope, hash string, body []byte) (string, error) {
 	if !validObjectScope(scope) {
 		return "", ErrInvalid
 	}
-	return writeScopedBlob(s.Root, scope, hash, body)
+	syncDirectory := s.directorySync
+	if syncDirectory == nil {
+		syncDirectory = syncObjectDirectory
+	}
+	return writeObjectBlob(s.Root, scope, hash, body, syncDirectory)
 }
 func (s LocalObjectStore) Get(_ context.Context, ref, hash string) ([]byte, error) {
 	return readBlob(ref, hash)
@@ -79,6 +90,14 @@ func (s RemoteObjectStore) client() *http.Client {
 	}
 	return &http.Client{Timeout: 20 * time.Second}
 }
+
+// A provider redirect cannot authorize entering the same original operation at
+// another URL. Copy the client so this policy does not mutate shared callers.
+func (s RemoteObjectStore) mutationClient() *http.Client {
+	client := *s.client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
 func (s RemoteObjectStore) Put(ctx context.Context, hash string, body []byte) (string, error) {
 	return s.put(ctx, "", hash, body)
 }
@@ -98,7 +117,7 @@ func (s RemoteObjectStore) put(ctx context.Context, scope, hash string, body []b
 	if scope != "" {
 		req.Header.Set("X-YNX-Object-Scope", scope)
 	}
-	resp, err := s.client().Do(req)
+	resp, err := s.mutationClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -133,8 +152,8 @@ func (s RemoteObjectStore) Get(ctx context.Context, ref, hash string) ([]byte, e
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("object store get returned %d", resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxUploadBytes+1))
-	if err != nil || len(b) > MaxUploadBytes {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxMultipartBytes+1))
+	if err != nil || len(b) > MaxMultipartBytes {
 		return nil, errors.New("object store response exceeds bound")
 	}
 	if hashBytes(b) != hash {
@@ -150,7 +169,7 @@ func (s RemoteObjectStore) Delete(ctx context.Context, ref, hash string) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("X-Content-SHA256", hash)
-	resp, err := s.client().Do(req)
+	resp, err := s.mutationClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -172,7 +191,7 @@ func (s RemoteObjectStore) Presign(ctx context.Context, in DirectUploadRequest) 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.BaseURL, "/")+"/uploads/presign", bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client().Do(req)
+	resp, err := s.mutationClient().Do(req)
 	if err != nil {
 		return DirectUploadPlan{}, err
 	}
@@ -209,7 +228,7 @@ func (s RemoteObjectStore) VerifyDirect(ctx context.Context, ref, hash string, s
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.BaseURL, "/")+"/uploads/verify", bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client().Do(req)
+	resp, err := s.mutationClient().Do(req)
 	if err != nil {
 		return DirectUploadVerification{}, err
 	}
@@ -241,7 +260,7 @@ func (s RemoteObjectStore) Transition(ctx context.Context, in StorageTransitionR
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client().Do(req)
+	resp, err := s.mutationClient().Do(req)
 	if err != nil {
 		return StorageTransitionResult{}, err
 	}

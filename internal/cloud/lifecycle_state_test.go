@@ -23,6 +23,9 @@ func TestLifecycleStateRejectsInvalidVersionClassWithValidIntegrity(t *testing.T
 	versions[0].StorageClass = StorageClass("unknown-tier")
 	state.Versions[object.ID] = versions
 	state.Objects[object.ID] = Object{ID: object.ID, Product: object.Product, Owner: object.Owner, Kind: object.Kind, Name: object.Name, Size: object.Size, Hash: object.Hash, Version: object.Version, CreatedAt: object.CreatedAt, UpdatedAt: object.UpdatedAt, ScanStatus: object.ScanStatus, StorageClass: StorageClass("unknown-tier"), StorageClassVersion: 1, StorageReadMode: StorageReadImmediate}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveState(cfg.StatePath, &state); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +53,9 @@ func TestLifecycleStateRejectsPendingTransitionWithCompletionEvidence(t *testing
 	state := service.state
 	transition.Status = "pending"
 	state.StorageTransitions[transition.ID] = transition
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveState(cfg.StatePath, &state); err != nil {
 		t.Fatal(err)
 	}

@@ -36,6 +36,10 @@ type IDEDeploymentArtifact struct {
 }
 
 func (a *IDEDeploymentArtifact) Binding() IDEArtifactBinding { return a.binding }
+
+// Actual held-byte observation only. This does not add fields to the original
+// signed manifest or replace the original publication verifier.
+func (a *IDEDeploymentArtifact) ContentBinding() ObjectBinding { return bindObjectBytes(a.content) }
 func (a *IDEDeploymentArtifact) ManifestBytes() []byte {
 	return append([]byte(nil), a.manifest...)
 }

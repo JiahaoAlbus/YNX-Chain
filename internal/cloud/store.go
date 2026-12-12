@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const CurrentStateSchemaVersion = 7
+const CurrentStateSchemaVersion = 9
 
 func newState() persistentState {
 	return persistentState{SchemaVersion: CurrentStateSchemaVersion, Objects: map[string]Object{}, Versions: map[string][]Version{}, Grants: map[string]Grant{}, Links: map[string]ShareLink{}, AccessRequests: map[string]AccessRequest{}, Comments: map[string][]Comment{}, Presence: map[string]Presence{}, AIJobs: map[string]AIJob{}, Sessions: map[string]Session{}, WalletChallenges: map[string]PendingWalletChallenge{}, Nonces: map[string]time.Time{}, Audit: []AuditEvent{}, MultipartUploads: map[string]MultipartUpload{}, BlobDeletions: map[string]BlobDeletion{}, DirectUploads: map[string]DirectUpload{}, StorageTransitions: map[string]StorageTransition{}, Usage: map[string]UsageCounters{}, DataErasures: map[string]DataErasureReceipt{}}
@@ -38,6 +38,21 @@ func loadState(path string) (persistentState, error) {
 		return persistentState{}, errors.New("cloud state integrity verification failed")
 	}
 	if state.SchemaVersion < CurrentStateSchemaVersion {
+		// Never rewrite a snapshot while its original commit journal is pending.
+		// The older owner must reconcile that exact commit before migration.
+		journal, journalErr := openObjectIntent(path+".object-commit", false)
+		if journalErr == nil {
+			intent, readErr := readObjectIntent(journal)
+			closeErr := journal.Close()
+			if readErr != nil || closeErr != nil {
+				return persistentState{}, errors.Join(errObjectCommitUnknown, readErr, closeErr)
+			}
+			if intent.State != "clear" {
+				return persistentState{}, errObjectCommitUnknown
+			}
+		} else if !errors.Is(journalErr, os.ErrNotExist) {
+			return persistentState{}, errors.Join(errObjectCommitUnknown, journalErr)
+		}
 		from := state.SchemaVersion
 		if err := writeMigrationBackup(path, b, from); err != nil {
 			return persistentState{}, fmt.Errorf("backup v%d state before migration: %w", from, err)
@@ -143,9 +158,19 @@ func migrateObjectProducts(state *persistentState) {
 	}
 }
 
-func RollbackStateToV1(source, destination string) error {
+func rollbackStateToV1Legacy(source, destination string) error {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(destination) == "" || source == destination {
 		return errors.New("distinct source and destination are required")
+	}
+	journal, journalErr := openObjectIntent(source+".object-commit", false)
+	if journalErr == nil {
+		intent, readErr := readObjectIntent(journal)
+		closeErr := journal.Close()
+		if readErr != nil || closeErr != nil || intent.State != "clear" {
+			return errors.Join(errObjectCommitUnknown, readErr, closeErr)
+		}
+	} else if !errors.Is(journalErr, os.ErrNotExist) {
+		return errors.Join(errObjectCommitUnknown, journalErr)
 	}
 	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
@@ -270,7 +295,70 @@ type persistentStateV2 struct {
 	IntegrityHash    string                            `json:"integrityHash"`
 }
 
-func writeLegacyState(destination string, target int, state persistentState) error {
+func marshalLegacyState(target int, state persistentState) ([]byte, error) {
+	for key := range state.ObjectOperations {
+		if strings.HasPrefix(key, "multipart:") {
+			return nil, errors.New("legacy schema cannot retain multipart completion binding")
+		}
+	}
+	if len(state.ObjectOperations) != 0 {
+		return nil, errors.New("legacy schema cannot retain original object operations")
+	}
+	if len(state.LinkTokenHashes) != 0 {
+		return nil, errors.New("legacy schema cannot retain share capability bindings")
+	}
+	for _, object := range state.Objects {
+		var legacyRevision uint64
+		if object.Version > 0 {
+			legacyRevision = uint64(object.Version)
+		}
+		if objectRevision(object) != legacyRevision {
+			return nil, errors.New("legacy schema cannot retain object revision")
+		}
+	}
+	if len(state.StorageTransitions) != 0 {
+		return nil, errors.New("legacy schema cannot retain storage transition evidence")
+	}
+	if len(state.DataErasures) != 0 {
+		return nil, errors.New("legacy schema cannot retain data erasure receipts")
+	}
+	if len(state.DirectOperations) != 0 {
+		return nil, errors.New("legacy schema cannot retain direct initiation identities")
+	}
+	for _, upload := range state.MultipartUploads {
+		if upload.Status == "completing" {
+			return nil, errors.New("legacy schema cannot retain unknown multipart completion")
+		}
+	}
+	for _, upload := range state.MultipartUploads {
+		for _, part := range upload.Parts {
+			if part.OriginalRequestID != "" {
+				return nil, errors.New("legacy schema cannot retain original multipart part binding")
+			}
+		}
+	}
+	for _, upload := range state.DirectUploads {
+		if upload.ObjectID != "" {
+			return nil, errors.New("legacy schema cannot retain direct upload object binding")
+		}
+		if upload.Status == "verifying" || upload.Status == "cancel-pending-provider-delete" {
+			return nil, errors.New("legacy schema cannot retain unknown direct upload provider operation")
+		}
+		if upload.Status == "canceled" {
+			return nil, errors.New("legacy schema cannot safely retain canceled direct upload")
+		}
+	}
+	if len(state.Usage) != 0 {
+		return nil, errors.New("legacy schema cannot retain usage history")
+	}
+	for _, deletion := range state.BlobDeletions {
+		if deletion.OriginalObjectID != "" {
+			return nil, errors.New("legacy schema cannot retain original deletion object binding")
+		}
+		if deletion.Status == "provider-unknown" {
+			return nil, errors.New("legacy writer cannot preserve unknown provider deletion without replay")
+		}
+	}
 	legacy := persistentStateV2{SchemaVersion: target, Objects: map[string]objectStateV2{}, Versions: state.Versions, Grants: state.Grants, Links: state.Links, AccessRequests: state.AccessRequests, Comments: state.Comments, Presence: state.Presence, AIJobs: map[string]aiJobStateV2{}, Sessions: state.Sessions, WalletChallenges: state.WalletChallenges, Nonces: state.Nonces, Audit: state.Audit, MultipartUploads: map[string]multipartStateV2{}, BlobDeletions: map[string]blobDeletionStateV2{}, DirectUploads: map[string]directStateV2{}}
 	for id, o := range state.Objects {
 		legacy.Objects[id] = objectStateV2{ID: o.ID, Owner: o.Owner, ParentID: o.ParentID, Kind: o.Kind, Name: o.Name, MIME: o.MIME, Size: o.Size, Hash: o.Hash, Version: o.Version, Starred: o.Starred, TrashedAt: o.TrashedAt, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt, Encryption: o.Encryption, ScanStatus: o.ScanStatus, Artifact: o.Artifact}
@@ -289,11 +377,15 @@ func writeLegacyState(destination string, target int, state persistentState) err
 	}
 	compact, err := json.Marshal(legacy)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sum := sha256.Sum256(compact)
 	legacy.IntegrityHash = hex.EncodeToString(sum[:])
-	body, err := json.MarshalIndent(legacy, "", "  ")
+	return json.MarshalIndent(legacy, "", "  ")
+}
+
+func writeLegacyState(destination string, target int, state persistentState) error {
+	body, err := marshalLegacyState(target, state)
 	if err != nil {
 		return err
 	}
@@ -357,6 +449,12 @@ func verifyStoredState(raw []byte, state persistentState) bool {
 }
 
 func normalize(s *persistentState) {
+	if s.LinkTokenHashes == nil {
+		s.LinkTokenHashes = map[string]string{}
+	}
+	if s.ObjectOperations == nil {
+		s.ObjectOperations = map[string]objectCreateOperation{}
+	}
 	if s.Objects == nil {
 		s.Objects = map[string]Object{}
 	}
@@ -453,6 +551,29 @@ func stateIntegrity(s persistentState) (string, error) {
 }
 
 func saveState(path string, s *persistentState) error {
+	return saveStateWithDirectorySync(path, s, syncObjectDirectory)
+}
+
+// saveStateWithOwner serializes the same schema and integrity hash as the
+// normal store while publishing through the held data-directory descriptor.
+// Callers must hold the original journal transaction across this operation.
+func saveStateWithOwner(owner *cloudDataOwner, name string, s *persistentState, syncAfterRename func() error) error {
+	if owner == nil || s == nil {
+		return ErrInvalid
+	}
+	h, err := stateIntegrity(*s)
+	if err != nil {
+		return err
+	}
+	s.IntegrityHash = h
+	body, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return owner.replaceOriginalFile(name, body, syncAfterRename)
+}
+
+func saveStateWithDirectorySync(path string, s *persistentState, syncDirectory func(string) error) error {
 	h, err := stateIntegrity(*s)
 	if err != nil {
 		return err
@@ -490,7 +611,10 @@ func saveState(path string, s *persistentState) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	if err := syncDirectory(dir); err != nil {
+		return errors.Join(errObjectCommitUnknown, err)
+	}
+	return nil
 }
 
 func writeBlob(root, hash string, content []byte) (string, error) {
@@ -498,43 +622,110 @@ func writeBlob(root, hash string, content []byte) (string, error) {
 }
 
 func writeScopedBlob(root, scope, hash string, content []byte) (string, error) {
-	return writeBlobInRoot(filepath.Join(root, "scoped", scope), hash, content)
+	return writeObjectBlob(root, scope, hash, content, syncObjectDirectory)
+}
+func writeBlobInRoot(root, hash string, content []byte) (string, error) {
+	return writeObjectBlob(root, "", hash, content, syncObjectDirectory)
 }
 
-func writeBlobInRoot(root, hash string, content []byte) (string, error) {
-	if len(hash) != 64 || hash != strings.ToLower(hash) {
+// The configured root has an existing parent (the service state directory by
+// default). Every new directory entry below that boundary is synced, including
+// on retries, before a blob is allowed to back a version. No ancestor is guessed.
+func makeObjectBlobDirectory(root, scope, hash string, syncDirectory func(string) error) (string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(root)
+	info, err := os.Lstat(parent)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("object root requires an existing directory parent")
+	}
+	dirs := []string{root}
+	if scope != "" {
+		if !validObjectScope(scope) {
+			return "", ErrInvalid
+		}
+		dirs = append(dirs, filepath.Join(root, "scoped"), filepath.Join(root, "scoped", scope))
+	}
+	leaf := filepath.Join(dirs[len(dirs)-1], hash[:2])
+	dirs = append(dirs, leaf)
+	for _, dir := range dirs {
+		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", ErrDenied
+		}
+		// Even an existing entry may be the residue of an earlier failed sync.
+		if err := syncDirectory(filepath.Dir(dir)); err != nil {
+			return "", err
+		}
+	}
+	return leaf, nil
+}
+func writeObjectBlob(root, scope, hash string, content []byte, syncDirectory func(string) error) (string, error) {
+	if syncDirectory == nil || len(hash) != 64 || hash != strings.ToLower(hash) || hashBytes(content) != hash {
 		return "", ErrInvalid
 	}
 	if _, err := hex.DecodeString(hash); err != nil {
 		return "", ErrInvalid
 	}
-	dir := filepath.Join(root, hash[:2])
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, hash)
-	if existing, err := os.ReadFile(path); err == nil {
-		h := sha256.Sum256(existing)
-		if hex.EncodeToString(h[:]) != hash {
-			return "", errors.New("existing object integrity mismatch")
-		}
-		return path, nil
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	dir, err := makeObjectBlobDirectory(root, scope, hash, syncDirectory)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.Write(content); err != nil {
-		f.Close()
-		os.Remove(path)
+	path := filepath.Join(dir, hash)
+	existing := func() (string, error) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if hashBytes(b) != hash || !bytes.Equal(b, content) {
+			return "", errors.New("existing object integrity mismatch")
+		}
+		// Content verification is not durability. Complete the original publication.
+		if err = syncDirectory(dir); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return existing()
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(path)
+	f, err := os.CreateTemp(dir, ".cloud-blob-*")
+	if err != nil {
 		return "", err
 	}
-	return path, f.Close()
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0600); err != nil {
+		f.Close()
+		return "", err
+	}
+	if _, err = f.Write(content); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err = f.Close(); err != nil {
+		return "", err
+	}
+	if err = os.Link(tmp, path); errors.Is(err, os.ErrExist) {
+		return existing()
+	} else if err != nil {
+		return "", err
+	}
+	if err = syncDirectory(dir); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func validLocalBlobRef(root, ref, hash string) (string, error) {

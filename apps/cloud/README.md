@@ -36,9 +36,13 @@ product session, exposes typed Cloud/Docs operations, reports request/error IDs,
 and retries only idempotent requests on explicit rate-limit or backpressure
 responses. It does not create or persist Wallet credentials.
 
-Client-side encryption is an API boundary: ciphertext may be stored with
-`AES-256-GCM` metadata, while the user-held recovery package and key never enter
-the service. The default scanner is a bounded policy interface and EICAR guard,
+Client-side encryption is an optional SDK/API boundary. The ordinary Web and
+mobile upload flows do not encrypt content on the client; the service can read
+those uploads, and their offline queues store file content locally without
+client-side encryption. An encryption metadata flag alone does not prove that
+content was encrypted or that its key is absent from the service. SDK callers
+must independently manage keys, recovery packages, and verified rotation; the
+ordinary Web and mobile flows do not provide these workflows. The default scanner is a bounded policy interface and EICAR guard,
 not a production antivirus claim.
 
 Bounded resumable multipart API:

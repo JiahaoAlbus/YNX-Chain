@@ -1,0 +1,116 @@
+# IDE original deployment integration: owner handoff
+
+This describes the current Cloud source, not an admission or an installed
+release. It contains field names and callable interfaces only. Private config,
+connections, credentials, proofs, E11 Member and original receipts stay with
+their actual owners; do not put values in this document or test evidence.
+
+## Inputs selected by the normal Cloud process
+
+`apps/cloud/cmd/ynx-cloudd/main.go` accepts both
+`-ide-auth-source-config` and `-ide-deployment-config`; the former requires the
+latter and cannot replace an already supplied in-process original owner. The
+files are absolute canonical paths, in an effective-user-owned `0700` directory,
+with a regular, single-link effective-user-owned `0600` file; symlink and changed
+inode/content observations fail closed. They are not command-line credentials.
+The deployment-config parser requires every field exactly once:
+
+- `catalog`: `connectionUrl`, `maxOpen`, `maxIdle`, `connectTimeoutSeconds`,
+  `maxIdleSeconds`, `maxLifetimeSeconds`.
+- `runtime`: `binary`, `socket`, `storageRoot`, `resourceId`,
+  `targetEnvironment`, `imageDigest`, `serverOrigin`, `runtimeOrigin`,
+  `httpPort`, `maxSeconds`.
+
+The Source file parser requires `version` equal to
+`YNX-IDE-AUTH-SOURCE-STARTUP/v1`, `authPostgres` with the same six catalog
+fields, and `source.release` plus `source.verifier.node` file pins (each
+`path`, `bytes`, `sha256`), `source.verifier.sdkRoot`, and
+`source.verifier.sdkFiles` (a bounded list of relative file pins). This is a
+schema, not permission to synthesize a release or inventory. Connection URLs
+can contain secrets and must never be returned in handoffs. Auth connection
+requires the original existing Postgres, explicit port and `sslmode=verify-full`;
+constructors additionally validate their original requirements.
+
+The actual original source must implement `developerauthority.OriginalSource`,
+`OriginalPublicationSource`, and `OriginalPublicationSelector`; see
+`internal/developerauthority/catalog.go` and `publication.go`. Current principal,
+project access, registered publisher, exact artifact approval and resource
+approval are independently checked and rechecked. Catalog and concrete Source
+must be the same owners, including the V2 and finite-read owner. Source/DB data
+are not acquired from a renderer, HTTP body or this document.
+
+`-ide-v2-data-node` and `-ide-v2-data-bridge` select the actual matching Node
+and Cloud V2 DATA bridge as a pair, after Source startup; DATA parsing is not
+issuer/Source authority. `-require-ide-deployment` requests fail-closed startup
+and additionally requires the original V4 receiver and V2 authority; consult
+`IDE_DEPLOYMENT_GET_WIRE.md` for the matching LINK/Auth listener and physical
+child lifetime. Merely providing file paths or a schema is not sufficient.
+
+The runtime owner supplies an already authorized OCI binary, local Unix socket,
+private state directory, exact already-present `sha256:` image, target resource
+and origin. No image pull or runtime activation follows from configuration.
+`OCI_RESOURCE_PREFLIGHT.md` describes the independent, read-only preflight;
+its success does not establish approval, deployment or application readiness.
+
+## IDE caller interface
+
+The existing Cloud `CloudDeploymentV2Client` in
+`apps/cloud/client/deployment-v2-client.mjs` accepts the exact manifest object,
+actual artifact bytes and `{requestId, expectedSlotRevision, rollbackTo}` via
+`prepare`. `callerActualDATA(prepared)` exposes caller-selected payload,
+artifact and E3 binding DATA for the original Auth owner to compare with its
+independently selected expected values. Those caller bytes do not supply E11
+approval, a signer, issuer, holder or current authorization.
+
+The same prepared object receives the original E11 result through
+`captureOriginalE11Result`; `submitOriginalE11` requires its retained final
+result and uses the original Native transport. `captureMultipartOriginal`
+preserves one exact serialization: `manifest`, raw E11 `approval` Member,
+then `artifact`; the server requires the original `Idempotency-Key` and
+`X-Expected-Deployment-Revision`. The independently authenticated server
+Source still authorizes the actual request and resource. A result, signature or
+approval must not be copied into logs or invented to pass this API.
+
+For an admitted existing Node caller, `openOriginalCloudDeploymentV2Launcher`
+accepts the original Cloud SDK client and returns an owner even on acquisition
+failure; its fixed Auth runtime-image and Native factories retain their own
+partials. The owner provides `submitOriginalE11`, `runOriginalCommand`,
+`retire`, `close`, and cleanup continuation. Parent owners remain until actual
+child drain. The original caller must retain its own request/receipt and current
+proof context; `statusDATA` is diagnostic DATA, not a grant.
+
+After an entered request or a lost response, preserve the same original
+selection and receipt. `lookupOriginal(selection, options)`,
+`runtime(selection, options)`, `logs(selection, options)` and
+`inspect(selection, options)` use the original read path. The underlying
+routes are `GET /api/v1/ide/deployments/{request}`, `/runtime`, `/logs`, and
+`/usage/records`; their exact V4 per-request receiver/context, canonical
+request target and current authorization remain required. They do not replay
+POST, create a new approval or prove public DNS/readiness. See
+`IDE_DEPLOYMENT_GET_WIRE.md` and `deployment-workflow.mjs` for receipt and
+cleanup behavior. Missing observation or an UNKNOWN first effect is not
+permission to submit again.
+
+## Requests to original owners
+
+- **IDE**: exact selected V2 manifest and artifact through the actual caller,
+  stable request ID, expected deployment slot revision, intended original
+  environment and any independently selected rollback target; no approval
+  material in chat or logs.
+- **Auth/Source**: the actual same-source publication/current and V2 owners,
+  original catalog registration/current and protected publisher/resource
+  approval, plus independently selected E11/E3 inputs and their original
+  callable same-process holder. Supply only non-sensitive source/version
+  references and callable contract for review; the real owner retains proofs.
+- **LINK/Auth + SDK**: matching admitted protected listener/receiver, original
+  V4 request-scoped read and Native binary transport, including physical
+  join/close and the actual SDK read-context caller. PUBLIC fixture success is
+  not an admitted listener or independent receiver.
+- **Runtime owner**: authorized existing Linux OCI daemon/socket, exact installed
+  image digest and resource/environment/origin selection, with current resource
+  approval. A preflight result is availability only.
+
+At this writing the source defines these contracts; this document does not
+assert that the real per-environment owners, private files, issuers, signed E11,
+receiver or OCI target have been supplied. Without them the affected normal
+runtime remains unavailable; unrelated Cloud operations retain their own gates.

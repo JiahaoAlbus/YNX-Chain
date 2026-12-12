@@ -130,6 +130,9 @@ func TestStorageLifecycleHotColdArchiveAndRestore(t *testing.T) {
 		t.Fatalf("transition history: %#v %v", transitions, err)
 	}
 
+	if err = service.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -163,21 +166,11 @@ func TestStorageLifecycleFailureRetryAndBinding(t *testing.T) {
 		t.Fatalf("cross-product lifecycle retry accepted: %v", err)
 	}
 	store.setFailure(false)
-	completed, err := service.RetryStorageTransition(context.Background(), owner, "cloud", failed.ID)
-	if err != nil || completed.Status != "completed" || completed.Attempts != 2 {
-		t.Fatalf("retry transition: %#v %v", completed, err)
+	if _, err := service.RetryStorageTransition(context.Background(), owner, "cloud", failed.ID); !errors.Is(err, ErrStorageTransitionUnknown) {
+		t.Fatalf("unknown transition replay admitted: %v", err)
 	}
-
-	store.mu.Lock()
-	store.mismatch = true
-	store.mu.Unlock()
-	bad, err := service.TransitionStorageClass(context.Background(), owner, "cloud", object.ID, StorageClassArchive)
-	if err == nil || bad.Status != "failed" {
-		t.Fatalf("mismatched provider result accepted: %#v %v", bad, err)
-	}
-	current, _ = service.Get(owner, object.ID)
-	if current.StorageClass != StorageClassCold {
-		t.Fatalf("binding failure mutated object class: %#v", current)
+	if _, err := service.TransitionStorageClass(context.Background(), owner, "cloud", object.ID, StorageClassArchive); err == nil {
+		t.Fatal("unknown original allowed a replacement transition")
 	}
 	if _, err := service.SetTrash(owner, object.ID, true); err != nil {
 		t.Fatal(err)
@@ -189,14 +182,10 @@ func TestStorageLifecycleFailureRetryAndBinding(t *testing.T) {
 		t.Fatalf("failed lifecycle allowed product erasure: %v", err)
 	}
 	store.mu.Lock()
-	store.mismatch = false
+	calls := len(store.calls)
 	store.mu.Unlock()
-	resolved, err := service.RetryStorageTransition(context.Background(), owner, "cloud", bad.ID)
-	if err != nil || resolved.Status != "completed" {
-		t.Fatalf("failed lifecycle resolution: %#v %v", resolved, err)
-	}
-	if err := service.DeleteObject(owner, object.ID); err != nil {
-		t.Fatalf("resolved lifecycle blocked deletion: %v", err)
+	if calls != 1 {
+		t.Fatalf("unknown transition entered provider %d times", calls)
 	}
 }
 
@@ -346,8 +335,11 @@ func TestStorageLifecycleUnsupportedAndAuthorization(t *testing.T) {
 		t.Fatalf("cross-product lifecycle transition accepted: %v", err)
 	}
 	transition, err := service.TransitionStorageClass(context.Background(), owner, "cloud", object.ID, StorageClassCold)
-	if err == nil || transition.Status != "failed" || !errors.Is(err, ErrArchiveRestoreRequired) && err.Error() != "storage lifecycle provider unavailable" {
+	if err == nil || transition.ID != "" || !strings.Contains(err.Error(), "storage lifecycle provider unavailable") {
 		t.Fatalf("unsupported lifecycle truth: %#v %v", transition, err)
+	}
+	if existing, err := service.StorageTransitions(owner, "cloud", object.ID); err != nil || len(existing) != 0 {
+		t.Fatalf("missing provider created transition: %#v %v", existing, err)
 	}
 	if _, err := service.TransitionStorageClass(context.Background(), viewer, "cloud", object.ID, StorageClassArchive); !errors.Is(err, ErrDenied) {
 		t.Fatalf("non-owner lifecycle change accepted: %v", err)
@@ -407,40 +399,36 @@ func TestStorageLifecycleWorkerRecoversPendingAfterRestart(t *testing.T) {
 	}
 	orphan := persistPendingTransitionForTest(t, service, object, StorageClassCold)
 
+	if err = service.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := restarted.RecoverPendingStorageTransitions(context.Background(), 1)
-	if err != nil || result.Claimed != 1 || result.Completed != 1 || result.Failed != 0 || len(result.TransitionIDs) != 1 || result.TransitionIDs[0] != orphan.ID {
+	if !errors.Is(err, ErrStorageTransitionUnknown) || result.Claimed != 0 || result.Completed != 0 {
 		t.Fatalf("pending recovery result: %#v %v", result, err)
 	}
 	transitions, err := restarted.StorageTransitions(owner, "cloud", object.ID)
-	if err != nil || len(transitions) != 1 || transitions[0].Status != "completed" || transitions[0].Attempts != 2 {
+	if err != nil || len(transitions) != 1 || transitions[0].ID != orphan.ID || transitions[0].Status != "pending" || transitions[0].Attempts != 1 {
 		t.Fatalf("pending recovery truth: %#v %v", transitions, err)
 	}
 	recoveredObject, err := restarted.Get(owner, object.ID)
-	if err != nil || recoveredObject.StorageClass != StorageClassCold || recoveredObject.StorageClassVersion != 2 {
+	if err != nil || recoveredObject.StorageClass != StorageClassHot || recoveredObject.StorageClassVersion != 1 {
 		t.Fatalf("pending recovery object: %#v %v", recoveredObject, err)
 	}
-	foundAudit := false
-	for _, event := range restarted.state.Audit {
-		if event.Action == "storage.transition.recovered" && event.ObjectID == object.ID {
-			foundAudit = true
-			break
-		}
-	}
-	if !foundAudit {
-		t.Fatal("pending recovery audit event missing")
-	}
 
+	if err = restarted.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restartedAgain, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	empty, err := restartedAgain.RecoverPendingStorageTransitions(context.Background(), 8)
-	if err != nil || empty.Claimed != 0 {
-		t.Fatalf("completed transition was reclaimed after restart: %#v %v", empty, err)
+	if !errors.Is(err, ErrStorageTransitionUnknown) || empty.Claimed != 0 {
+		t.Fatalf("unknown transition was reclaimed after restart: %#v %v", empty, err)
 	}
 }
 
@@ -492,21 +480,21 @@ func TestStorageLifecycleWorkerFailureDoesNotHotLoop(t *testing.T) {
 	}
 	orphan := persistPendingTransitionForTest(t, service, object, StorageClassArchive)
 	result, err := service.RecoverPendingStorageTransitions(context.Background(), 8)
-	if err != nil || result.Claimed != 1 || result.Completed != 0 || result.Failed != 1 {
+	if !errors.Is(err, ErrStorageTransitionUnknown) || result.Claimed != 0 || result.Completed != 0 || result.Failed != 0 {
 		t.Fatalf("worker failure truth: %#v %v", result, err)
 	}
 	transitions, err := service.StorageTransitions(owner, "cloud", object.ID)
-	if err != nil || len(transitions) != 1 || transitions[0].ID != orphan.ID || transitions[0].Status != "failed" || transitions[0].Attempts != 2 {
+	if err != nil || len(transitions) != 1 || transitions[0].ID != orphan.ID || transitions[0].Status != "pending" || transitions[0].Attempts != 1 {
 		t.Fatalf("worker failed transition: %#v %v", transitions, err)
 	}
 	second, err := service.RecoverPendingStorageTransitions(context.Background(), 8)
-	if err != nil || second.Claimed != 0 {
+	if !errors.Is(err, ErrStorageTransitionUnknown) || second.Claimed != 0 {
 		t.Fatalf("failed transition hot-looped: %#v %v", second, err)
 	}
 	store.mu.Lock()
 	calls := len(store.calls)
 	store.mu.Unlock()
-	if calls != 1 {
+	if calls != 0 {
 		t.Fatalf("failed transition executed %d provider calls", calls)
 	}
 }
@@ -525,26 +513,24 @@ func TestStorageLifecycleWorkerCancellationRemainsRecoverable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := persistPendingTransitionForTest(t, service, object, StorageClassCold)
-
-	type workerOutcome struct {
-		result StorageTransitionWorkerResult
-		err    error
+	type transitionOutcome struct {
+		transition StorageTransition
+		err        error
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	outcomes := make(chan workerOutcome, 1)
+	outcomes := make(chan transitionOutcome, 1)
 	go func() {
-		result, workerErr := service.RecoverPendingStorageTransitions(ctx, 1)
-		outcomes <- workerOutcome{result: result, err: workerErr}
+		result, transitionErr := service.TransitionStorageClass(ctx, owner, "cloud", object.ID, StorageClassCold)
+		outcomes <- transitionOutcome{transition: result, err: transitionErr}
 	}()
 	<-started
 	cancel()
 	outcome := <-outcomes
-	if !errors.Is(outcome.err, context.Canceled) || outcome.result.Claimed != 1 || outcome.result.Completed != 0 || outcome.result.Failed != 0 || outcome.result.Interrupted != 1 {
-		t.Fatalf("canceled worker result: %#v %v", outcome.result, outcome.err)
+	if !errors.Is(outcome.err, context.Canceled) || outcome.transition.ID == "" {
+		t.Fatalf("canceled transition: %#v %v", outcome.transition, outcome.err)
 	}
 	transitions, err := service.StorageTransitions(owner, "cloud", object.ID)
-	if err != nil || len(transitions) != 1 || transitions[0].ID != pending.ID || transitions[0].Status != "pending" || transitions[0].Attempts != 2 || !strings.Contains(transitions[0].LastError, "recovery pending") {
+	if err != nil || len(transitions) != 1 || transitions[0].ID != outcome.transition.ID || transitions[0].Status != "pending" || transitions[0].Attempts != 1 || !strings.Contains(transitions[0].LastError, "unknown") {
 		t.Fatalf("canceled worker transition truth: %#v %v", transitions, err)
 	}
 	foundAudit := false
@@ -559,16 +545,19 @@ func TestStorageLifecycleWorkerCancellationRemainsRecoverable(t *testing.T) {
 	}
 
 	close(release)
+	if err = service.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := restarted.RecoverPendingStorageTransitions(context.Background(), 1)
-	if err != nil || recovered.Claimed != 1 || recovered.Completed != 1 || recovered.Failed != 0 || recovered.Interrupted != 0 {
+	if !errors.Is(err, ErrStorageTransitionUnknown) || recovered.Claimed != 0 || recovered.Completed != 0 {
 		t.Fatalf("interrupted transition restart recovery: %#v %v", recovered, err)
 	}
 	transitions, err = restarted.StorageTransitions(owner, "cloud", object.ID)
-	if err != nil || len(transitions) != 1 || transitions[0].Status != "completed" || transitions[0].Attempts != 3 {
+	if err != nil || len(transitions) != 1 || transitions[0].Status != "pending" || transitions[0].Attempts != 1 {
 		t.Fatalf("interrupted transition final truth: %#v %v", transitions, err)
 	}
 }

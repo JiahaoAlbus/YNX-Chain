@@ -1,0 +1,168 @@
+{
+  "package": "@ynx-chain/open-protocol",
+  "version": "0.0.0-dev.4",
+  "sourceCommit": "a7bfd7800a1e1f30f7bcb358ccb069249a545c1d",
+  "sourceTree": "4b6711921dcfbc33dfd671c72f916ba1506c276b",
+  "publicSubpath": "@ynx-chain/open-protocol/deployment-v2",
+  "archive": "vendor/ynx-chain-open-protocol-0.0.0-dev.4.tgz",
+  "archiveBytes": 52065,
+  "archiveSHA256": "bce32fba92e8d0da88ef3776e7c0b22b69b0241b0790c7b2723c85787bc0f082",
+  "class": "immutable upstream package dependency; DATA only; no Source/signature/runtime authority",
+  "originalAuth": {
+    "sourceCommit": "737ae6c46f6353c0c3e9330ae3a421bcfa483e91",
+    "publicExport": "@ynx-chain/wallet-auth/original-ide-deployment-v2",
+    "publicResultType": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-deployment-v2-normal-core-20261031/source/packages/wallet-auth/native/original-ide-deployment-v2.d.mts",
+      "bytes": 1449,
+      "sha256": "1eb32193c154e69b36db9294ef8d4773bae5a02a09d2cf8178003e00e3767e23"
+    },
+    "formalCore": {
+      "path": "/Volumes/西部数据/YNX-large-work/protocol/core-e11-native-928-20261031-r1/macos-arm64/delivery/libynx_artifact_release.a",
+      "bytes": 11358000,
+      "sha256": "7eafad13541e632f8560dd578cc409bea319c2b312135d497566cca2804057c0"
+    },
+    "consumption": "public result DATA from original Native owner; no signer acquisition by Cloud; no hot replacement of sealed packages",
+    "actualSourceAdmission": false,
+    "normalAuthAdapterMatchingBuild": true,
+    "historicalSignerInputs": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-deployment-v2-normal-core-20261031/FINAL_MATCHING_INPUTS.json",
+      "bytes": 7800,
+      "sha256": "e0cf0a0720fd1c2907f8774e145f76cf67ee750e3037977b23bce7221bf3ce66"
+    },
+    "matchingInputs": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-deployment-v2-authority-intake-20261031/FINAL_MATCHING_INPUTS.json",
+      "bytes": 43308,
+      "sha256": "0504c3fd16b7610af5de60d2b5a1b52dce38f7cc0744cb2ec5b0e28dba60e52e"
+    },
+    "executionSource": {
+      "path": "/Volumes/西部数据/YNX-large-work/auth-owned-r258/deployment-v2-authority-source/HANDOFF.json",
+      "bytes": 8218,
+      "sha256": "08f76be53b2bd646540dc115d26b98d216710184b9e4c9e3c340b8c8e8b52137"
+    },
+    "binaryHTTPSource": {
+      "path": "/Volumes/西部数据/YNX-large-work/auth-owned-r258/binary-http-authority-source/HANDOFF.json",
+      "bytes": 6385,
+      "sha256": "158f32f0d0ccdaea403e7f746984687a4221ec7b44926999ab7e27ce1997a1d9"
+    },
+    "normalGoInstall": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/auth-binary-v5-normal-intake-20261101/NORMAL_INSTALL_MANIFEST.json",
+      "bytes": 82476,
+      "sha256": "33288016e88216610572b474e16d97abb153c58824a2372420bd4679ec8be3b9"
+    },
+    "normalSourceClosure": {
+      "path": "/Volumes/西部数据/YNX-large-work/auth-owned-r258/cloud-ide-auth-normal-closure-successor/HANDOFF.json",
+      "bytes": 2482,
+      "sha256": "8107812a583581242f72b41ef16c165535d6d0c51087c49109166829c7fdfc4f",
+      "factory": "OpenOriginalDeploymentV2AuthorityForSource(ctx,*Catalog,*OriginalIDEPublicationSourceOwner)",
+      "sourceLeavesVerified": 100,
+      "consumerSameOwnerGuardApplied": true,
+      "requiredTags": [
+        "cloud_auth_v2",
+        "cloud_http_v5"
+      ],
+      "SourceAdmission": false,
+      "realApprovalIssued": false,
+      "publicDeployment": false
+    }
+  },
+  "wholeMultipartProofV5": {
+    "contract": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/http-binary-request-contract-20261031/HTTP_PROOF_V5_CONTRACT_FINAL_PATH.json",
+      "bytes": 5727,
+      "sha256": "fe65fd123237264c79cdfb4111b9a8eeffc9d0aab9be167d2970ad8d0d32dc59"
+    },
+    "headerName": "x-ynx-product-session-proof-v5",
+    "wholeBodyLimit": 68288512,
+    "originalHookData": [
+      "bodyOriginal",
+      "contentType"
+    ],
+    "nativeFactorySupplied": true,
+    "SourceAdmission": false,
+    "legacyFallback": false,
+    "initialContract": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/http-binary-request-contract-20261031/HTTP_PROOF_V5_CONTRACT.json",
+      "bytes": 4893,
+      "sha256": "75bb8fae62b74607981f5812bf52f5cb605c7789350e2df0a4b69fb71e2a481f"
+    },
+    "actualFinalPath": "/api/v1/ide/deployments",
+    "normalTransportPeer": "actual sole SDK zero-argument openOriginalHTTPBinaryClientV5 factory; it owns prepare/proof/submit. Cloud adds no extra JS POST. Factory CODE supplied, qualified Native image/Source admission is separate.",
+    "NativeAdmission": false
+  },
+  "v2Readback": {
+    "methods": [
+      "lookupOriginal",
+      "logs",
+      "usage",
+      "billOriginal"
+    ],
+    "billing": "GET original sealed bill only; no prepare/sign/payment API",
+    "identity": "exact original full manifest and five-field project Ref plus independent Catalog projection; no projection guessed from Ref.ID",
+    "NativeAcquisitionForRead": false,
+    "SourceAdmission": false
+  },
+  "currentProductionSDK": {
+    "sourceCommit": "0777b886b18a4e7a61ace52298ef7ca11a5ee2a9",
+    "supplierHandoff": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-ide-cloud-lookup-typed-normal-publication-20261107/hosted-final/HANDOFF.json",
+      "bytes": 1878,
+      "sha256": "68bb2ed6295058572fead01bb32f9b2d2599677d6ab046ad51f29940339b5065"
+    },
+    "packageBytes": 9378845,
+    "packageSHA256": "b71c91758c1bea691ef13cd7e8d83bf178e429e7b476af721442edf889a9ac53",
+    "productionLock": "profiles/cloud-sdk-typed390-production-lock.json",
+    "productionLockSHA256": "8e5423f7e188793cb04b4f102be664ea2d73374b3576d9ebf33a9edda1c02b1e",
+    "lookupType": "OriginalIDECloudProjectLookupDATA via original-ide-admission",
+    "headerProducerType": "getDeploymentRequestHeaders():never",
+    "finiteGETContractSupplied": true,
+    "finiteGETReceiverAccepted": false,
+    "sourceOwnedTLSSenderSupplied": false,
+    "RootAdmission": false,
+    "SourceAdmission": false,
+    "NativeAdmission": false,
+    "publicDeployment": false
+  },
+  "historicalProductionSDK": {
+    "sourceCommit": "795991c5f2877b4abe7b555b34f0b8ffec7eea13",
+    "supplierHandoff": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-wallet-ide-normal-connection-published-20261101/current-normal-successor/runtime-dependencies-successor/published-successor/hosted-final/HANDOFF.json",
+      "bytes": 1918,
+      "sha256": "776f2cdcb0115168158173156a4d642f57579f1c5d5bb2cad0e146008e062615"
+    },
+    "packageBytes": 9315614,
+    "packageSHA256": "b6b5183fc986afc4b8de59b24c671c40d08a2157376ebcac007d690dd6ddf83d",
+    "productionLock": "profiles/cloud-sdk795-production-lock.json",
+    "productionLockSHA256": "65a292e59c914e242e07ca3fc7d65a5225d16553741161bcfec20de30a4d5672",
+    "dependencyClosureSupplied": true,
+    "launchEntry": "openOriginalCloudDeploymentV2Launcher",
+    "admissionFactory": "@ynx-chain/wallet-auth/auth-runtime-image-source::acquireOriginalAuthRuntimeImageAdmissionV1",
+    "dedicatedCloudLifetime": true,
+    "embeddedIDEUsesExistingParent": true,
+    "reviewedRuntimeSourceSupplied": false,
+    "SourceAdmission": false,
+    "NativeAdmission": false,
+    "realApprovalIssued": false,
+    "publicDeployment": false
+  },
+  "historicalD8ProductionSDK": {
+    "sourceCommit": "d8d4ecfb7a3c5ed492727e63f5859dc13f20bd2c",
+    "supplierHandoff": {
+      "path": "/Volumes/西部数据/YNX-large-work/wallet-auth-owned-ci-20261026/sdk49-network-publisher-main-native-callee-successor-20261102/hosted-final/HANDOFF.json",
+      "bytes": 3061,
+      "sha256": "e1e22983b2cec73b97643dd6068a17b273b23d6c611b81f46d709867b0636fdd"
+    },
+    "packageBytes": 9377888,
+    "packageSHA256": "8be01173ed3e576c594372f92e5e58714bd0082df96820c85702b1b751b07131",
+    "productionLock": "profiles/cloud-sdk-d8-production-lock.json",
+    "productionLockSHA256": "8a44f95d67f3f50ffffe6e8c6af611388bd657524f87afe5d684b5a30ed70fa6",
+    "privateSameParentFactory": "retainOriginalIDECloudGETForCurrentParent",
+    "headerProducerType": "getDeploymentRequestHeaders():never",
+    "lookupTypeCurrent": "unknown; original SDK typed successor in progress",
+    "independentCloudEntry": "openOriginalCloudDeploymentV2Launcher",
+    "cleanupContinuation": "continueClose() after original close",
+    "GETProofProduced": false,
+    "SourceAdmission": false,
+    "NativeAdmission": false,
+    "publicDeployment": false
+  }
+}

@@ -1,10 +1,11 @@
+import {encodeBase64,decodeBase64} from "./base64.ts";
 import {p256} from "@noble/curves/nist.js";
 
 export const binding={requestingProduct:"cloud",productClientId:"ynx-cloud-mobile-v1",bundleId:"com.ynxweb4.cloud",callback:"ynxcloud://wallet-auth/callback",scopes:["ai.use","audit.read","files.read","files.write","permissions.manage"]} as const;
 
 const encoder=new TextEncoder();
-const b64url=(bytes:Uint8Array)=>{let value="";for(const byte of bytes)value+=String.fromCharCode(byte);return btoa(value).replaceAll("+","-").replaceAll("/","_").replaceAll("=","")};
-const decode=(value:string)=>Uint8Array.from(atob(value.replaceAll("-","+").replaceAll("_","/")+"===".slice((value.length+3)%4)),x=>x.charCodeAt(0));
+const b64url=(bytes:Uint8Array)=>encodeBase64(bytes).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+const decode=(value:string)=>decodeBase64(value.replaceAll("-","+").replaceAll("_","/")+"===".slice((value.length+3)%4));
 export const canonicalJSON=(value:unknown):string=>Array.isArray(value)?`[${value.map(canonicalJSON).join(",")}]`:value!==null&&typeof value==="object"?`{${Object.keys(value as Record<string,unknown>).sort().map(key=>`${JSON.stringify(key)}:${canonicalJSON((value as Record<string,unknown>)[key])}`).join(",")}}`:JSON.stringify(value);
 
 export function authorizationRequest(key:string,nonce:string,now=new Date(),options?:{scopes?:string[];purpose?:string}){

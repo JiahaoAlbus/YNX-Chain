@@ -1,0 +1,12 @@
+package cloud
+
+import("bytes";"context";"encoding/json";"encoding/base64";"image";"image/color";"image/png";"net/http";"net/http/httptest";"os/exec";"path/filepath";"sync/atomic";"testing";"time")
+
+func TestP04MobilePNGPreviewHTTP(t *testing.T){
+ s:=testService(t,nil);defer s.Close();ctx:=context.Background();token,_,err:=s.CreateSession(ctx,testWalletEnvelope(t,s,"cloud","PUBLIC_PNG_PREVIEW",[]string{"files.read","files.write"}));if err!=nil{t.Fatal(err)}
+ indexed:=image.NewPaletted(image.Rect(0,0,1,1),color.Palette{color.RGBA{R:255,A:255},color.NRGBA{G:255,A:128}});indexed.SetColorIndex(0,0,1);var first bytes.Buffer;if err:=png.Encode(&first,indexed);err!=nil{t.Fatal(err)}
+ f,err:=s.Create(ctx,owner,CreateObjectRequest{Kind:KindFile,Name:"PUBLIC.png",MIME:"image/png",Content:first.Bytes()});if err!=nil{t.Fatal(err)};high:=image.NewNRGBA64(image.Rect(0,0,1,1));high.SetNRGBA64(0,0,color.NRGBA64{R:0x8001,G:0x1234,B:0x0234,A:0xffff});var second bytes.Buffer;if err:=png.Encode(&second,high);err!=nil{t.Fatal(err)};_,err=s.PutObjectVersion(ctx,owner,f.ID,1,bytes.NewReader(second.Bytes()),nil);if err!=nil{t.Fatal(err)};adam7,err:=base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAFoEvQfAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");if err!=nil{t.Fatal(err)};_,err=s.PutObjectVersion(ctx,owner,f.ID,2,bytes.NewReader(adam7),nil);if err!=nil{t.Fatal(err)}
+ large,err:=s.Create(ctx,owner,CreateObjectRequest{Kind:KindFile,Name:"PUBLIC.bin",MIME:"application/octet-stream",Content:bytes.Repeat([]byte{65},4097)});if err!=nil{t.Fatal(err)}
+ handler:=NewServerWithLimits(s,ServerLimits{MaxConcurrent:8,RequestsPerMinute:1000}).Handler();var writes atomic.Int32;srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{writes.Add(1);http.Error(w,"read only",405);return};handler.ServeHTTP(w,r)}));defer srv.Close()
+ root,err:=filepath.Abs("../..");if err!=nil{t.Fatal(err)};input,_:=json.Marshal(map[string]string{"base":srv.URL+"/api/v1","token":token,"id":f.ID,"largeID":large.ID,"root":root});runctx,cancel:=context.WithTimeout(ctx,120*time.Second);defer cancel();cmd:=exec.CommandContext(runctx,"node",filepath.Join(root,"apps/cloud/mobile/tests/png-preview-http.mjs"));cmd.Stdin=bytes.NewReader(input);out,err:=cmd.CombinedOutput();if err!=nil||bytes.Contains(out,[]byte(token)){t.Fatalf("PUBLIC PNG preview failed: %s",bytes.ReplaceAll(out,[]byte(token),[]byte("[redacted]")))};if writes.Load()!=0{t.Fatal("PNG preview attempted write")};t.Log(string(out))
+}

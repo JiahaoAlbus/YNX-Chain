@@ -38,13 +38,24 @@ Start the service on the new restore directory, verify `/health`, sign in throug
 - Wallet verifier unavailable: no new session; existing unexpired sessions remain bounded to their exact grants.
 - AI provider unavailable, 429, timeout, empty, cancel, or interruption: job records an honest failure; source content and permissions remain unchanged.
 - Scanner unavailable/rejects: upload fails; no metadata commit.
+- File creation retains its selected bytes, and the scanner receives a separate
+  bounded copy. A synchronous scanner change to that copy is rejected before
+  publication; the scanner's own rejection remains the first error. Scanners
+  must finish using their supplied buffer before returning. The extra copies
+  increase peak memory for bounded uploads; this is not a large-file capacity
+  benchmark or a provider-side scan guarantee.
+- Multipart part and completion calls reject a nil or already canceled context
+  and check cancellation again after waiting for the service lock, before
+  entering their storage or snapshot work. Cancellation after an operation has
+  entered does not prove that its effect was absent; retain the original
+  operation and reconcile UNKNOWN under the existing contract.
 - State or blob hash mismatch: service fails closed; restore the last verified backup into a new directory.
 - Quota exceeded: upload/save fails before commit; user may delete or export data.
 - Physical deletion pending: inspect the owner-visible deletion record, restore provider health/credentials, invoke the authenticated retry endpoint, and retain the audit event. Do not tell the user that bytes were erased until status is `completed`; provider media-sanitization evidence remains a separate requirement.
 - Product-account erasure: require a fresh canonical session containing only the scopes needed to export and `data.delete`; verify the portable export first if requested; require the exact product-bound confirmation. A 200 receipt proves known provider attempts completed, while 202 proves only logical erasure and retains restricted owner authorization until retry completes. The hashed receipt deliberately remains; opaque nonce digests expire under the security policy. External backups, replicas, and provider sanitization require separate evidence.
 - Retention: ephemeral artifacts require a future `retentionEndsAt`; legal holds cannot declare automatic expiry; any active retention timestamp blocks permanent deletion until the exact UTC time. Trash and export remain available during retention.
 - Direct upload unavailable/CSP blocked: set `YNX_DIRECT_UPLOAD_ORIGIN` to the exact trusted scheme and host used in Provider signed URLs (no path/query), restart, inspect restricted health, and verify the returned plan origin. Never use a wildcard CSP or place Provider credentials in client upload headers.
-- Storage lifecycle failure: a missing provider capability, transport failure or response-binding mismatch records `failed` and preserves the prior immutable version class. Keep the object and transition evidence; do not permanently delete the object or erase the product account until an authenticated retry for the same account and product completes. An archive version remains `restore-required` until a provider-bound transition returns it to an immediate-read class.
+- Storage lifecycle failure: missing provider capability or pre-admission cancellation creates no transition. If provider entry may have occurred, preserve the original pending/failed record as UNKNOWN; do not resubmit it or infer non-entry from a transport failure, cancellation, or response mismatch. The current provider adapter has no original-operation readback or non-entry proof. Keep the object and transition evidence; unresolved records block permanent deletion and product-account erasure. An archive version remains `restore-required` until a bound provider result establishes an immediate-read class.
 - Schema migration: stop writers, take a verified recovery backup, start the new binary once, retain the exact versioned migration backup, inspect restricted health for schema 7, verify `/api/v1/usage` does not invent unobserved historical traffic or storage time, verify the erasure receipt map starts empty for v5 input, verify v6 versions normalize to bounded `hot`/`immediate` compatibility without invented provider evidence, verify metadata-only legacy objects remain without lifecycle state, and run smoke. For rollback, stop writers and use `-rollback-state-v1` with a new destination; never replace current state in place. Validate the rollback with the previous binary before cutover.
 - Conflict: Docs returns 409 with current version/content; user chooses keep-local-as-new-document or use-server.
 

@@ -272,6 +272,8 @@ func TestPublicAndRestrictedHealthObservability(t *testing.T) {
 
 func TestReadinessFailsClosedOnCorruptTelemetry(t *testing.T) {
 	s := testService(t, nil)
+	// Create the bound telemetry namespace before injecting corruption.
+	_ = NewServer(s)
 	envelope := testWalletEnvelope(t, s, "cloud", "corrupt-telemetry", []string{"audit.read"})
 	token, _, err := s.CreateSession(context.Background(), envelope)
 	if err != nil {

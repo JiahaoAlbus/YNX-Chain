@@ -1,0 +1,69 @@
+services:
+  ynx-cloudd:
+    build:
+      target: native
+      platforms: [linux/amd64]
+      args:
+        CLOUD_NATIVE_GO_BASE: "${YNX_CLOUD_NATIVE_GO_BASE:?Set the pinned Go 1.26.11 Linux base}"
+        CLOUD_NATIVE_RUNTIME_BASE: "${YNX_CLOUD_NATIVE_RUNTIME_BASE:?Set the pinned Debian Linux base}"
+      additional_contexts:
+        cloud_release_source: "${YNX_CLOUD_NATIVE_SOURCE_DIR:?Set the verified Cloud/Auth/LINK source directory}"
+    environment:
+      YNX_RELEASE_COMMIT: "${YNX_CLOUD_RELEASE_COMMIT:?Set the Cloud source commit}"
+    command:
+      - -data
+      - /var/lib/ynx-cloud
+      - -cloud-ui
+      - /opt/ynx/cloud-web
+      - -docs-ui
+      - /opt/ynx/docs-web
+      - -ide-auth-source-config
+      - "${YNX_CLOUD_IDE_AUTH_CONFIG:?Set the original Auth configuration path}"
+      - -ide-deployment-config
+      - "${YNX_CLOUD_IDE_RUNTIME_CONFIG:?Set the original runtime configuration path}"
+      - -ide-v2-data-node
+      - "${YNX_CLOUD_IDE_V2_NODE:?Set the installed Node path}"
+      - -ide-v2-data-bridge
+      - "${YNX_CLOUD_IDE_V2_BRIDGE:?Set the installed Cloud DATA bridge path}"
+      - -file-session-v2-node
+      - "${YNX_CLOUD_FILE_V2_NODE:-}"
+      - -file-session-v2-bridge
+      - "${YNX_CLOUD_FILE_V2_BRIDGE:-}"
+      - -file-session-v2-authority
+      - "${YNX_CLOUD_FILE_V2_AUTHORITY:-}"
+      - -file-session-v2-endpoint
+      - "${YNX_CLOUD_FILE_V2_ENDPOINT:-}"
+    volumes:
+      - type: bind
+        source: "${YNX_CLOUD_PROTECTED_DIR:?Set the protected input directory}"
+        target: "${YNX_CLOUD_PROTECTED_DIR:?Set the protected input directory}"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${YNX_CLOUD_CLIENT_DIR:?Set the installed client directory}"
+        target: "${YNX_CLOUD_CLIENT_DIR:?Set the installed client directory}"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${YNX_CLOUD_OCI_BINARY:?Set the reviewed OCI executable path}"
+        target: "${YNX_CLOUD_OCI_BINARY:?Set the reviewed OCI executable path}"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${YNX_CLOUD_OCI_SOCKET:?Set the reviewed OCI socket path}"
+        target: "${YNX_CLOUD_OCI_SOCKET:?Set the reviewed OCI socket path}"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${YNX_CLOUD_OCI_STORAGE:?Set the reviewed OCI storage directory}"
+        target: "${YNX_CLOUD_OCI_STORAGE:?Set the reviewed OCI storage directory}"
+        bind:
+          create_host_path: false
+    ports: !reset []
+    network_mode: host
+    healthcheck:
+      disable: true

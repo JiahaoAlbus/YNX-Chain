@@ -200,6 +200,9 @@ func TestMultipartResumeIntegrityCancelAndArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Restart proves upload state and part references are durable enough to resume.
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	s, err = New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +349,7 @@ func TestArtifactRetentionIsValidatedAndEnforced(t *testing.T) {
 type deleteFailStore struct{ LocalObjectStore }
 
 func (s deleteFailStore) Delete(context.Context, string, string) error {
-	return errors.New("provider unavailable")
+	return ErrProviderDeletionNotApplied
 }
 
 type toggleDeleteStore struct {
@@ -356,7 +359,7 @@ type toggleDeleteStore struct {
 
 func (s toggleDeleteStore) Delete(ctx context.Context, ref, hash string) error {
 	if *s.Fail {
-		return errors.New("provider unavailable")
+		return ErrProviderDeletionNotApplied
 	}
 	return s.LocalObjectStore.Delete(ctx, ref, hash)
 }
@@ -400,6 +403,9 @@ func TestPresignedDirectUploadRestartAndFailClosed(t *testing.T) {
 	if u.ProviderRef != "" || plan.Ref != "" || plan.URL == "" || plan.Method != "PUT" {
 		t.Fatalf("public plan redaction/binding: %#v %#v", u, plan)
 	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	s, err = New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -417,6 +423,9 @@ func TestPresignedDirectUploadRestartAndFailClosed(t *testing.T) {
 	}
 	if _, got, err := s.Content(owner, obj.ID, 0); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("content: %q %v", got, err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	local := testService(t, nil)
 	if _, _, err := local.InitiateDirectUpload(context.Background(), owner, CreateObjectRequest{Kind: KindFile, Name: "no.bin"}, 1, hashBytes([]byte("x"))); err == nil || !strings.Contains(err.Error(), "unavailable") {
@@ -464,6 +473,9 @@ func TestPhysicalDeleteReferenceCountingAndPendingTruth(t *testing.T) {
 		t.Fatalf("completed deletion evidence: %#v %v", deletions, err)
 	}
 
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	dir = t.TempDir()
 	local := LocalObjectStore{Root: filepath.Join(dir, "objects")}
 	s, err = New(Config{StatePath: filepath.Join(dir, "state.json"), ObjectDir: local.Root, ObjectStore: deleteFailStore{local}})
@@ -610,6 +622,9 @@ func TestProductDataErasureIsComprehensiveIsolatedAndTruthful(t *testing.T) {
 	if err != nil || len(deletions) != 2 || deletions[0].Status != "pending" || deletions[1].Status != "pending" {
 		t.Fatalf("provider deletion truth: %#v %v", deletions, err)
 	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, err := New(s.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -713,6 +728,9 @@ func TestRestartIntegrityQuotaAndEncryptedAIBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -752,7 +770,11 @@ func TestPermanentDeleteAndRecoveryBackupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	backup := filepath.Join(dir, "backup")
-	manifest, err := CreateRecoveryBackup(data, backup, s.cfg.ObjectStore.Boundary(), time.Now())
+	boundary := s.cfg.ObjectStore.Boundary()
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := CreateRecoveryBackup(data, backup, boundary, time.Now())
 	if err != nil || len(manifest.Files) < 2 {
 		t.Fatalf("backup: %#v %v", manifest, err)
 	}
@@ -767,6 +789,14 @@ func TestPermanentDeleteAndRecoveryBackupRoundTrip(t *testing.T) {
 	if _, body, err := reopened.Content(owner, file.ID, 1); err != nil || string(body) != "recover me" {
 		t.Fatalf("restored content %q %v", body, err)
 	}
+	if err = reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(Config{StatePath: filepath.Join(data, "state.json"), ObjectDir: filepath.Join(data, "objects"), WalletVerifier: acceptWallet{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	if _, err := s.SetTrash(owner, file.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -933,6 +963,9 @@ func TestStorageByteSecondsAreProductScopedPersistentAndTransitionExact(t *testi
 	cloudUsage, err = s.Usage(owner, "cloud")
 	if err != nil || cloudUsage.StorageBytes != 0 || cloudUsage.Counters.StorageByteSeconds != 75 {
 		t.Fatalf("post-delete byte-seconds: %#v %v", cloudUsage, err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	restarted, err := New(s.cfg)
 	if err != nil {

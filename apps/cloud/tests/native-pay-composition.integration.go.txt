@@ -1,0 +1,320 @@
+//go:build pay_pq && pay_cloud && cloud_consumer_integration
+
+// Backed into the fixed P06 test package only in the owned composition. Reuses
+// its actual temporary native fixture, registered Source adapter, private ctor,
+// HTTP producer and Store. Cloud authority/meter/price remain PUBLIC fixtures;
+// this is not an OCI, genuine Source, Native merchant signature or funds test.
+package payproduct
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/accountaddress"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/buildinfo"
+	"github.com/JiahaoAlbus/YNX-Chain/internal/cloud"
+)
+
+type cloudOwnerAuthFixture struct{ clock *atomic.Value }
+
+func (a cloudOwnerAuthFixture) AssertCurrent(context.Context) error { return nil }
+func (a cloudOwnerAuthFixture) Principal(context.Context, *http.Request) (string, error) {
+	return "PUBLIC_CLOUD_OWNER", nil
+}
+func (a cloudOwnerAuthFixture) Authorize(_ context.Context, r *http.Request, p string, m, b []byte) (cloud.IDEDeploymentPermit, error) {
+	var binding cloud.IDEArtifactBinding
+	err := json.Unmarshal(m, &binding)
+	h := sha256.Sum256(m)
+	return cloud.IDEDeploymentPermit{RequestID: r.Header.Get("Idempotency-Key"), Principal: p, PublisherID: "PUBLIC_PUBLISHER", ResourceID: "PUBLIC_RESOURCE", ManifestSHA256: hex.EncodeToString(h[:]), Binding: binding, RuntimeSeconds: 30, ResourceApprovalRef: "PUBLIC_NO_REAL_APPROVAL", ExpiresAt: a.clock.Load().(time.Time).Add(time.Hour)}, err
+}
+func (a cloudOwnerAuthFixture) Recheck(context.Context, *http.Request, cloud.IDEDeploymentPermit) error {
+	return nil
+}
+func (a cloudOwnerAuthFixture) AuthorizeRead(context.Context, *http.Request, cloud.IDEDeploymentOperation) error {
+	return nil
+}
+
+type cloudOwnerExecutorFixture struct {
+	result cloud.IDEDeploymentResult
+	at     time.Time
+}
+
+func (e *cloudOwnerExecutorFixture) ApplyExisting(_ context.Context, p cloud.IDEDeploymentPermit, _ io.Reader, c func() error) (cloud.IDEDeploymentResult, error) {
+	if err := c(); err != nil {
+		return e.result, err
+	}
+	e.result = cloud.IDEDeploymentResult{RequestID: p.RequestID, ResourceID: p.ResourceID, Binding: p.Binding, State: "running", DeploymentID: strings.Repeat("b", 64), RuntimeURL: "https://public-fixture.invalid/runtime"}
+	return e.result, nil
+}
+func (e *cloudOwnerExecutorFixture) ObserveOriginal(context.Context, cloud.IDEDeploymentOperation) (cloud.IDEDeploymentResult, error) {
+	return e.result, nil
+}
+func (e *cloudOwnerExecutorFixture) Logs(context.Context, cloud.IDEDeploymentOperation, int64) ([]byte, error) {
+	return []byte("PUBLIC fixture, not real runtime"), nil
+}
+func (e *cloudOwnerExecutorFixture) ObserveUsage(_ context.Context, op cloud.IDEDeploymentOperation) (cloud.IDEUsageSample, error) {
+	return cloud.IDEUsageSample{InstanceID: op.DeploymentID, Period: e.at.Format("2006-01-02"), SampleSeq: jsonNumber(e.at.UnixNano()), CPUNanos: "1000000", CPUms: "1", MemoryBytes: "4096", StoredBytes: jsonNumber(op.Binding.ByteSize), EgressBytes: "0", ObservedAt: e.at}, nil
+}
+func jsonNumber(n int64) string { raw, _ := json.Marshal(n); return string(raw) }
+
+type cloudOwnerPriceFixture struct {
+	clock    *atomic.Value
+	schedule cloud.IDEUsagePriceSchedule
+}
+
+func (p cloudOwnerPriceFixture) CurrentUsagePrice(_ context.Context, _ *http.Request, op cloud.IDEDeploymentOperation, a cloud.IDEUsageAggregate) (cloud.IDEUsagePricePermit, error) {
+	return cloud.IDEUsagePricePermit{Principal: "PUBLIC_CLOUD_OWNER", RequestID: op.RequestID, Period: a.Period, SampleBinding: a.SampleBinding, MaximumAtoms: "100", Until: p.clock.Load().(time.Time).Add(time.Hour), Schedule: p.schedule}, nil
+}
+func (p cloudOwnerPriceFixture) RecheckUsagePrice(context.Context, *http.Request, cloud.IDEUsagePricePermit) error {
+	return nil
+}
+
+// Independent fixture reader loads the ACTUAL sealed Cloud bill, not incoming
+// HTTP intent bytes. The supplier's concrete registered adapter still checks
+// active original merchant association and all Source binding/operations.
+type cloudOwnerJointReader struct {
+	file, merchantID string
+	f                *nativeServiceFixture
+	denied           atomic.Bool
+	denials          atomic.Int32
+}
+
+func (r *cloudOwnerJointReader) ReadInvoiceIntentSource(_ context.Context, a NativeInvoiceIntentAccess) (NativeInvoiceSourceSnapshot, error) {
+	if r.denied.Load() {
+		r.denials.Add(1)
+		return NativeInvoiceSourceSnapshot{}, ErrNativePayUnavailable
+	}
+	var record struct {
+		Bills map[string]struct {
+			Request cloud.IDEUsageInvoiceRequest `json:"request"`
+		} `json:"bills"`
+	}
+	raw, err := os.ReadFile(r.file)
+	if err != nil {
+		return NativeInvoiceSourceSnapshot{}, err
+	}
+	if json.Unmarshal(raw, &record) != nil {
+		return NativeInvoiceSourceSnapshot{}, errors.New("invalid actual Cloud sealed bill")
+	}
+	var approved NativeInvoiceProductIntent
+	found := false
+	for _, bill := range record.Bills {
+		if bill.Request.BillID == a.Intent.SourceOrder {
+			approved, err = cloudNativeIntent(bill.Request)
+			found = true
+			break
+		}
+	}
+	if !found || err != nil {
+		return NativeInvoiceSourceSnapshot{}, ErrNativePayUnavailable
+	}
+	r.f.source.grant.BoundOrderID = approved.SourceOrder
+	return NativeInvoiceSourceSnapshot{Caller: "PUBLIC_CLOUD_SERVICE_FIXTURE", Intent: approved, ProductMerchantID: r.merchantID, MerchantAccount: r.f.merchant, Terms: r.f.terms, AllowedOperations: []string{"create", "lookup", "read"}, Until: r.f.service.parent.now().Add(time.Hour), Current: func() error {
+		if r.denied.Load() {
+			return ErrNativePayUnavailable
+		}
+		return nil
+	}}, nil
+}
+
+func TestCloudOwnerFixedNativeProducerSealedBillColdRecovery(t *testing.T) {
+	f := newNativeServiceFixture(t) // Existing supplier fixture; no sign/member call.
+	dir := t.TempDir()
+	state := filepath.Join(dir, "cloud.json")
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	day := today.AddDate(0, 0, -1)
+	var clock atomic.Value
+	clock.Store(day)
+	ownerHash := sha256.Sum256([]byte("PUBLIC_CLOUD_OWNER\x00P04_fixed_native_bill_0001"))
+	usageFile := state + ".ide-deployments/" + hex.EncodeToString(ownerHash[:]) + ".json.usage"
+	payout, err := accountaddressForCloud(f.merchant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onboard, err := f.service.parent.Onboard(OnboardInput{DisplayName: "Cloud native producer fixture", PayoutAddress: payout, IdempotencyKey: "cloud-fixed-native-merchant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &cloudOwnerJointReader{file: usageFile, merchantID: onboard.Merchant.ID, f: f}
+	makePay := func() *Server {
+		source, err := NewRegisteredNativeInvoiceIntentSource(f.service.parent, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, _, err := NewPrivateNativePayServer(f.service.parent, f.service.cfg, source, buildinfo.Info{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server
+	}
+	var payServer atomic.Pointer[Server]
+	payServer.Store(makePay())
+	var lost atomic.Bool
+	lost.Store(true)
+	var creates atomic.Int32
+	var falsePaid atomic.Bool
+	var falsePaidReplies atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v5/pay/invoice-intents/lookup" && falsePaid.Load() {
+			out := httptest.NewRecorder()
+			payServer.Load().Handler().ServeHTTP(out, r)
+			var view map[string]any
+			if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &view) != nil {
+				w.WriteHeader(out.Code)
+				w.Write(out.Body.Bytes())
+				return
+			}
+			view["state"] = "PAID" // Untrusted reply must not become settlement.
+			falsePaidReplies.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(view)
+			return
+		}
+		if r.URL.Path == "/v5/pay/invoice-intents" {
+			creates.Add(1)
+			if lost.Swap(false) {
+				out := httptest.NewRecorder()
+				payServer.Load().Handler().ServeHTTP(out, r)
+				if out.Code != 202 {
+					w.WriteHeader(out.Code)
+					w.Write(out.Body.Bytes())
+					return
+				}
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				conn.Close()
+				return
+			}
+		}
+		payServer.Load().Handler().ServeHTTP(w, r)
+	}))
+	defer remote.Close()
+	nativeClient, err := NewNativeInvoiceIntentClient(remote.URL, remote.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := NewCloudNativeInvoiceProducer(nativeClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &cloudOwnerExecutorFixture{at: day.Add(12 * time.Hour)}
+	schedule := cloud.IDEUsagePriceSchedule{ID: "PUBLIC_REGISTERED_TARIFF", Revision: "1", RegistrationRef: "PUBLIC_REGISTERED_PRICE", CurrentRef: "PUBLIC_CURRENT_PRICE", ApprovalRef: "PUBLIC_USAGE_APPROVAL", Merchant: f.merchant, Recipient: f.merchant, ResourceID: "PUBLIC_RESOURCE", ProjectID: "PUBLIC_PROJECT", Asset: cloud.IDEUsageAsset{Genesis: hex.EncodeToString(f.network), NativeChainID: "6423", AssetID: "YNXT", UnitVersion: "1"}, EffectiveFrom: day, EffectiveUntil: today, MeterRule: "cumulative-sample-end/UTC-day/ceil-total/v1", CPUNanos: cloud.IDEUsageRate{Units: "1000000", Atoms: "100"}, EgressBytes: cloud.IDEUsageRate{Units: "1", Atoms: "0"}, PeakStoredBytes: cloud.IDEUsageRate{Units: "1", Atoms: "0"}}
+	makeCloud := func() *httptest.Server {
+		service, err := cloud.New(cloud.Config{StatePath: state, ObjectDir: filepath.Join(dir, "objects"), Now: func() time.Time { return clock.Load().(time.Time) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := cloud.NewServer(service)
+		if err = server.EnableIDEDeployments(cloudOwnerAuthFixture{&clock}, executor); err != nil {
+			t.Fatal(err)
+		}
+		if err = server.EnableIDEUsageBilling(cloudOwnerPriceFixture{&clock, schedule}, producer); err != nil {
+			t.Fatal(err)
+		}
+		return httptest.NewServer(server.Handler())
+	}
+	endpoint := makeCloud()
+	defer endpoint.Close()
+	request := func(method, path string, body io.Reader, headers map[string]string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, endpoint.URL+path, body)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		res, err := endpoint.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res.StatusCode, raw
+	}
+	body := []byte("PUBLIC no actual runtime")
+	digest := sha256.Sum256(body)
+	manifest, _ := json.Marshal(cloud.IDEArtifactBinding{ProjectID: "PUBLIC_PROJECT", Version: "1", ContentDigest: hex.EncodeToString(digest[:]), PublishPurpose: "deploy", TargetEnvironment: "PUBLIC_ENV", ByteSize: int64(len(body))})
+	var encoded bytes.Buffer
+	writer := newCloudMultipart(&encoded, manifest, body)
+	status, raw := request("POST", "/api/v1/ide/deployments", &encoded, map[string]string{"Content-Type": writer, "Idempotency-Key": "P04_fixed_native_bill_0001"})
+	if status != 201 {
+		t.Fatalf("Cloud original fixture deploy: %d %s", status, raw)
+	}
+	path := "/api/v1/ide/deployments/P04_fixed_native_bill_0001"
+	status, raw = request("GET", path+"/usage", nil, nil)
+	if status != 200 {
+		t.Fatalf("actual Cloud sample store: %d %s", status, raw)
+	}
+	clock.Store(today.Add(time.Hour))
+	status, raw = request("POST", path+"/billing/"+day.Format("2006-01-02"), nil, nil)
+	var first cloud.IDEUsageBill
+	json.Unmarshal(raw, &first)
+	if status != 202 || first.State != "UNKNOWN" || creates.Load() != 1 || f.writes != 0 {
+		t.Fatalf("lost fixed producer response: %d %s", status, raw)
+	}
+	endpoint.Close()
+	oldParent := f.service.parent
+	coldStore, err := OpenStore(oldParent.store.path, oldParent.store.integrityKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldParent := *oldParent
+	coldParent.store = coldStore
+	f.service, err = NewNativePayService(&coldParent, f.service.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payServer.Store(makePay())
+	endpoint = makeCloud()
+	defer endpoint.Close()
+	// Actual supplier Source denial during cold lookup preserves the sealed
+	// UNKNOWN. Neither a new create nor an unsigned cached success is allowed.
+	reader.denied.Store(true)
+	status, raw = request("GET", path+"/billing/"+day.Format("2006-01-02"), nil, nil)
+	var held cloud.IDEUsageBill
+	if json.Unmarshal(raw, &held) != nil || status != 202 || held.State != "UNKNOWN" || held.Request != first.Request || held.InvoiceID != "" || held.Settlement != "NOT_VERIFIED" || creates.Load() != 1 || f.writes != 0 || reader.denials.Load() == 0 {
+		t.Fatalf("denied original Source was replaced: %d %s", status, raw)
+	}
+	reader.denied.Store(false)
+	falsePaid.Store(true)
+	status, raw = request("POST", path+"/billing/"+day.Format("2006-01-02"), nil, nil)
+	if json.Unmarshal(raw, &held) != nil || status != 202 || held.State != "UNKNOWN" || held.Request != first.Request || held.InvoiceID != "" || held.Settlement != "NOT_VERIFIED" || creates.Load() != 1 || f.writes != 0 || falsePaidReplies.Load() != 1 {
+		t.Fatalf("untrusted native paid reply accepted: %d %s", status, raw)
+	}
+	falsePaid.Store(false)
+	status, raw = request("GET", path+"/billing/"+day.Format("2006-01-02"), nil, nil)
+	var recovered cloud.IDEUsageBill
+	json.Unmarshal(raw, &recovered)
+	if status != 200 || recovered.State != "PREPARED" || recovered.Request != first.Request || recovered.InvoiceID != f.terms.InvoiceID || !strings.HasPrefix(recovered.OriginalOperation, "npi_") || recovered.Settlement != "NOT_VERIFIED" || creates.Load() != 1 || f.writes != 0 {
+		t.Fatalf("actual native producer cold original: %d %s", status, raw)
+	}
+	status, raw = request("POST", path+"/billing/"+day.Format("2006-01-02"), nil, nil)
+	if status != 200 || creates.Load() != 1 || f.writes != 0 {
+		t.Fatal("existing bill repeated producer/member/broadcast")
+	}
+}
+
+func accountaddressForCloud(value string) (string, error) { return accountaddress.Encode(value) }
+func newCloudMultipart(body *bytes.Buffer, manifest, artifact []byte) string {
+	writer := multipart.NewWriter(body)
+	for _, p := range []struct {
+		name string
+		body []byte
+	}{{"manifest", manifest}, {"approval", []byte("PUBLIC_NOT_REAL_APPROVAL")}, {"artifact", artifact}} {
+		part, _ := writer.CreateFormField(p.name)
+		part.Write(p.body)
+	}
+	writer.Close()
+	return writer.FormDataContentType()
+}

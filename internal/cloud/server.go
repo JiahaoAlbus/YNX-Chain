@@ -16,19 +16,24 @@ import (
 )
 
 type Server struct {
-	ideDeployments *ideDeploymentService
-	service        *Service
-	mu             sync.Mutex
-	startedAt      time.Time
-	requests       map[string]int64
-	latencyMillis  map[string]int64
-	limits         ServerLimits
-	inflight       chan struct{}
-	clients        map[string]clientWindow
-	rejections     map[string]int64
-	telemetry      telemetryState
-	telemetryOK    bool
-	telemetryErr   string
+	fileSessionV2      *OriginalCloudFileSessionV2
+	billReaderMu       sync.Mutex
+	billReader         *IDEUsageBillReader
+	billReaderRetired  bool
+	originalIDEJournal *ideDeploymentJournal
+	ideDeployments     *ideDeploymentService
+	service            *Service
+	mu                 sync.Mutex
+	startedAt          time.Time
+	requests           map[string]int64
+	latencyMillis      map[string]int64
+	limits             ServerLimits
+	inflight           chan struct{}
+	clients            map[string]clientWindow
+	rejections         map[string]int64
+	telemetry          telemetryState
+	telemetryOK        bool
+	telemetryErr       string
 }
 
 type ServerLimits struct {
@@ -44,6 +49,12 @@ func NewServer(service *Service) *Server {
 	return NewServerWithLimits(service, ServerLimits{MaxConcurrent: 128, RequestsPerMinute: 120})
 }
 func NewServerWithLimits(service *Service, limits ServerLimits) *Server {
+	if service == nil {
+		panic(ErrInvalid)
+	}
+	if service.self != service {
+		panic(ErrOriginalServiceIdentity)
+	}
 	if limits.MaxConcurrent < 1 {
 		limits.MaxConcurrent = 128
 	}
@@ -51,7 +62,13 @@ func NewServerWithLimits(service *Service, limits ServerLimits) *Server {
 		limits.RequestsPerMinute = 120
 	}
 	now := service.cfg.Now()
-	telemetry, err := loadTelemetry(service.cfg.TelemetryPath, now)
+	var telemetry telemetryState
+	var err error
+	if service.cfg.ownedTelemetry {
+		telemetry, err = service.loadOwnedTelemetry(now)
+	} else {
+		telemetry, err = loadTelemetry(service.cfg.TelemetryPath, now)
+	}
 	server := &Server{service: service, startedAt: now, requests: map[string]int64{}, latencyMillis: map[string]int64{}, limits: limits, inflight: make(chan struct{}, limits.MaxConcurrent), clients: map[string]clientWindow{}, rejections: map[string]int64{}, telemetry: telemetry, telemetryOK: err == nil}
 	if err != nil {
 		server.telemetry = newTelemetryState(now)
@@ -184,7 +201,13 @@ func (s *Server) persistTelemetryLocked() {
 	if !s.telemetryOK {
 		return
 	}
-	if err := saveTelemetry(s.service.cfg.TelemetryPath, &s.telemetry); err != nil {
+	var err error
+	if s.service.cfg.ownedTelemetry {
+		err = s.service.saveOwnedTelemetry(&s.telemetry)
+	} else {
+		err = saveTelemetry(s.service.cfg.TelemetryPath, &s.telemetry)
+	}
+	if err != nil {
 		s.telemetryOK = false
 		s.telemetryErr = "telemetry persistence failed"
 	}
@@ -216,22 +239,36 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/metrics", s.auth(s.metrics))
 	mux.HandleFunc("GET /api/v1/traces", s.auth(s.traces))
 	mux.HandleFunc("POST /api/v1/session", s.session)
+	mux.HandleFunc("GET /api/v1/session", s.currentSessionEntry)
 	mux.HandleFunc("POST /api/v1/session/challenge", s.sessionChallenge)
 	mux.HandleFunc("DELETE /api/v1/session", s.auth(s.revokeSession))
 	mux.HandleFunc("GET /api/v1/objects", s.auth(s.list))
 	mux.HandleFunc("POST /api/v1/objects", s.auth(s.create))
 	mux.HandleFunc("POST /api/v1/multipart", s.auth(s.initiateMultipart))
 	mux.HandleFunc("GET /api/v1/multipart/{upload}", s.auth(s.getMultipart))
+	mux.HandleFunc("GET /api/v1/multipart/{upload}/completion", s.auth(s.getMultipartCompletion))
 	mux.HandleFunc("PUT /api/v1/multipart/{upload}/parts/{part}", s.auth(s.putMultipartPart))
 	mux.HandleFunc("POST /api/v1/multipart/{upload}/complete", s.auth(s.completeMultipart))
 	mux.HandleFunc("DELETE /api/v1/multipart/{upload}", s.auth(s.cancelMultipart))
 	mux.HandleFunc("POST /api/v1/direct-uploads", s.auth(s.initiateDirectUpload))
-	mux.HandleFunc("GET /api/v1/direct-uploads/{upload}", s.auth(s.getDirectUpload))
+	mux.HandleFunc("GET /api/v1/direct-uploads/{upload}", originalObservationNoStore(s.auth(s.getDirectUpload)))
 	mux.HandleFunc("POST /api/v1/direct-uploads/{upload}/complete", s.auth(s.completeDirectUpload))
 	mux.HandleFunc("DELETE /api/v1/direct-uploads/{upload}", s.auth(s.cancelDirectUpload))
 	mux.HandleFunc("GET /api/v1/objects/{id}", s.auth(s.get))
+	mux.HandleFunc("GET /api/v1/object-operations/{request}", originalObservationNoStore(s.auth(s.objectOperation)))
+	mux.HandleFunc("GET /api/v1/share-request-operations/{request}", s.auth(s.originalShareRequest))
+	mux.HandleFunc("PUT /api/v1/share-request-operations/{request}", s.auth(s.originalShareRequest))
+	mux.HandleFunc("GET /api/v1/multipart-operations/{request}", s.auth(s.observeMultipartOriginal))
+	mux.HandleFunc("PUT /api/v1/multipart-operations/{request}", s.auth(s.initiateMultipartOriginal))
+	mux.HandleFunc("GET /api/v1/multipart-part-operations/{request}", s.auth(s.observeMultipartPartOriginal))
+	mux.HandleFunc("PUT /api/v1/multipart/{upload}/parts/{part}/operations/{request}", s.auth(s.putMultipartPartOriginal))
+	mux.HandleFunc("PUT /api/v1/multipart/{upload}/completion-operations/{request}", s.auth(s.completeMultipartOriginal))
+	mux.HandleFunc("PUT /api/v1/multipart/{upload}/bound-completion-operations/{request}", s.auth(s.completeMultipartBound))
 	mux.HandleFunc("DELETE /api/v1/objects/{id}", s.auth(s.deleteObject))
 	mux.HandleFunc("GET /api/v1/objects/{id}/content", s.auth(s.content))
+	mux.HandleFunc("PUT /api/v1/objects/{id}/content", s.auth(s.putObjectVersion))
+	mux.HandleFunc("PUT /api/v1/objects/{id}/access/{target}", s.auth(s.setShareAccess))
+	mux.HandleFunc("PUT /api/v1/objects/{id}/grant-operations/{request}", s.auth(s.createOriginalGrant))
 	mux.HandleFunc("PUT /api/v1/objects/{id}/document", s.auth(s.saveDocument))
 	mux.HandleFunc("GET /api/v1/objects/{id}/versions", s.auth(s.versions))
 	mux.HandleFunc("POST /api/v1/objects/{id}/versions/{version}/restore", s.auth(s.restoreVersion))
@@ -245,6 +282,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/objects/{id}/grants", s.auth(s.grant))
 	mux.HandleFunc("DELETE /api/v1/objects/{id}/grants/{grant}", s.auth(s.revokeGrant))
 	mux.HandleFunc("POST /api/v1/objects/{id}/links", s.auth(s.createLink))
+	mux.HandleFunc("POST /api/v1/objects/{id}/links/original/{request}", s.auth(s.createOriginalLink))
+	mux.HandleFunc("POST /api/v1/objects/{id}/links/original/{request}/cancel", s.auth(s.cancelOriginalLink))
 	mux.HandleFunc("GET /api/v1/objects/{id}/links", s.auth(s.links))
 	mux.HandleFunc("DELETE /api/v1/objects/{id}/links/{link}", s.auth(s.revokeLink))
 	mux.HandleFunc("GET /api/v1/shares/{token}", s.resolveLink)
@@ -252,6 +291,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/objects/{id}/access-requests", s.auth(s.requestAccess))
 	mux.HandleFunc("GET /api/v1/objects/{id}/access-requests", s.auth(s.accessRequests))
 	mux.HandleFunc("POST /api/v1/access-requests/{request}/decision", s.auth(s.decideAccess))
+	mux.HandleFunc("PUT /api/v1/access-decision-operations/{request}", s.auth(s.originalAccessDecision))
+	mux.HandleFunc("GET /api/v1/access-decision-operations/{request}", s.auth(s.originalAccessDecision))
+	mux.HandleFunc("PUT /api/v1/grant-revoke-operations/{request}", s.auth(s.originalGrantRevoke))
+	mux.HandleFunc("GET /api/v1/grant-revoke-operations/{request}", s.auth(s.originalGrantRevoke))
 	mux.HandleFunc("GET /api/v1/objects/{id}/comments", s.auth(s.comments))
 	mux.HandleFunc("POST /api/v1/objects/{id}/comments", s.auth(s.addComment))
 	mux.HandleFunc("POST /api/v1/objects/{id}/presence", s.auth(s.presence))
@@ -326,8 +369,57 @@ func (s *Server) readiness(w http.ResponseWriter, r *http.Request, a Session) {
 
 type authed func(http.ResponseWriter, *http.Request, Session)
 
+func (s *Server) checkHTTPObjectProduct(w http.ResponseWriter, r *http.Request, session Session) bool {
+	shareListing := r.Pattern == "GET /api/v1/objects/{id}/grants" || r.Pattern == "GET /api/v1/objects/{id}/links"
+	if shareListing && !requireProductScope(w, session, "permissions.manage", "sharing.manage") {
+		return false
+	}
+	err := s.service.checkObjectProduct(session.Account, r.PathValue("id"), session.Product, shareListing)
+	if errors.Is(err, errObjectCommitUnknown) {
+		if shareListing {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Share access status unavailable; original commit outcome UNKNOWN", "outcome": "UNKNOWN"})
+		} else {
+			writeServiceError(w, err)
+		}
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusForbidden, "object is outside the authenticated product boundary")
+		return false
+	}
+	return true
+}
+
+func originalObservationNoStore(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next(w, r)
+	}
+}
+
 func (s *Server) auth(next authed) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.fileSessionV2 != nil {
+			scopes := originalCloudFileV2Scopes(r.Pattern)
+			if len(scopes) == 0 {
+				writeError(w, 403, "Cloud session route is not registered for this caller")
+				return
+			}
+			session, err := s.fileSessionV2.authorize(r.Context(), r, scopes, s.service.cfg.Now)
+			if err != nil {
+				if errors.Is(err, ErrDenied) {
+					writeError(w, 401, "current Cloud Product Session v2 required")
+				} else {
+					writeError(w, 503, "original Cloud session verification unavailable; retain the original operation")
+				}
+				return
+			}
+			if id := r.PathValue("id"); id != "" && !s.checkHTTPObjectProduct(w, r, session) {
+				return
+			}
+			next(w, r, session)
+			return
+		}
 		raw := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		if raw == "" {
 			writeError(w, 401, "Sign in with YNX Wallet session required")
@@ -335,14 +427,15 @@ func (s *Server) auth(next authed) http.HandlerFunc {
 		}
 		session, err := s.service.Authenticate(raw)
 		if err != nil {
+			if errors.Is(err, errObjectCommitUnknown) {
+				writeServiceError(w, err)
+				return
+			}
 			writeError(w, 401, "session expired or revoked")
 			return
 		}
-		if id := r.PathValue("id"); id != "" && strings.HasPrefix(r.URL.Path, "/api/v1/objects/") {
-			if err := s.service.CheckObjectProduct(session.Account, id, session.Product); err != nil {
-				writeError(w, 403, "object is outside the authenticated product boundary")
-				return
-			}
+		if id := r.PathValue("id"); id != "" && strings.HasPrefix(r.URL.Path, "/api/v1/objects/") && !s.checkHTTPObjectProduct(w, r, session) {
+			return
 		}
 		next(w, r, session)
 	}
@@ -362,10 +455,26 @@ func requireProductScope(w http.ResponseWriter, s Session, cloudScope, docsScope
 	if s.Product == "docs" {
 		return requireScope(w, s, docsScope)
 	}
-	return requireScope(w, s, cloudScope)
+	if s.Product == "cloud" {
+		return requireScope(w, s, cloudScope)
+	}
+	writeError(w, http.StatusForbidden, "session product does not allow this action")
+	return false
+}
+
+func requireCloudScope(w http.ResponseWriter, s Session, scope string) bool {
+	if s.Product != "cloud" {
+		writeError(w, http.StatusForbidden, "session product does not allow this action")
+		return false
+	}
+	return requireScope(w, s, scope)
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	if s.fileSessionV2 != nil {
+		writeError(w, 410, "legacy Wallet session is retired; use original Product Session v2 gateway")
+		return
+	}
 	var envelope WalletSessionEnvelope
 	if !decode(w, r, &envelope, 64<<10) {
 		return
@@ -379,6 +488,10 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
+	if s.fileSessionV2 != nil {
+		writeError(w, 410, "legacy Wallet session is retired; use original Product Session v2 gateway")
+		return
+	}
 	var request struct {
 		AuthorizationRequest WalletAuthorizationRequest `json:"authorizationRequest"`
 		WalletApproval       WalletApproval             `json:"walletApproval"`
@@ -406,6 +519,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, a Session) {
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -415,7 +529,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, a Session) {
 		}
 		limit = parsed
 	}
-	page, err := s.service.ListPage(a.Account, ListOptions{Product: a.Product, ParentID: r.URL.Query().Get("parentId"), Query: r.URL.Query().Get("q"), View: r.URL.Query().Get("view"), Limit: limit, Cursor: r.URL.Query().Get("cursor")})
+	snapshots := r.URL.Query()["snapshot"]
+	if len(snapshots) > 1 || len(snapshots) == 1 && snapshots[0] == "" {
+		writeError(w, http.StatusBadRequest, "one nonempty list snapshot required")
+		return
+	}
+	page, err := s.service.ListPage(a.Account, ListOptions{Product: a.Product, ParentID: r.URL.Query().Get("parentId"), Query: r.URL.Query().Get("q"), View: r.URL.Query().Get("view"), Limit: limit, Cursor: r.URL.Query().Get("cursor"), Snapshot: r.URL.Query().Get("snapshot")})
 	writeResult(w, page, err)
 }
 func (s *Server) create(w http.ResponseWriter, r *http.Request, a Session) {
@@ -427,7 +546,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, a Session) {
 		return
 	}
 	req.Product = a.Product
-	obj, err := s.service.Create(r.Context(), a.Account, req)
+	var obj Object
+	var err error
+	if values := r.Header.Values("Idempotency-Key"); len(values) > 0 {
+		if len(values) != 1 || !objectRequestID.MatchString(values[0]) {
+			writeError(w, 400, "one canonical Idempotency-Key required")
+			return
+		}
+		obj, err = s.service.CreateObjectOnce(r.Context(), a.Account, values[0], req)
+	} else {
+		obj, err = s.service.Create(r.Context(), a.Account, req)
+	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -435,7 +564,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, a Session) {
 	writeJSON(w, 201, obj)
 }
 func (s *Server) initiateMultipart(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	var req struct {
@@ -455,17 +584,17 @@ func (s *Server) initiateMultipart(w http.ResponseWriter, r *http.Request, a Ses
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, 201, u)
+	writeJSON(w, 201, publicMultipartUpload(u))
 }
 func (s *Server) getMultipart(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	v, err := s.service.GetMultipart(a.Account, r.PathValue("upload"))
-	writeResult(w, v, err)
+	writeResult(w, publicMultipartUpload(v), err)
 }
 func (s *Server) putMultipartPart(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	n, err := strconv.Atoi(r.PathValue("part"))
@@ -484,10 +613,10 @@ func (s *Server) putMultipartPart(w http.ResponseWriter, r *http.Request, a Sess
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, 200, p)
+	writeJSON(w, 200, publicMultipartPart(p))
 }
 func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	var req struct {
@@ -504,7 +633,7 @@ func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, a Ses
 	writeJSON(w, 201, v)
 }
 func (s *Server) cancelMultipart(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	if err := s.service.CancelMultipart(a.Account, r.PathValue("upload")); err != nil {
@@ -514,7 +643,7 @@ func (s *Server) cancelMultipart(w http.ResponseWriter, r *http.Request, a Sessi
 	w.WriteHeader(204)
 }
 func (s *Server) initiateDirectUpload(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	var req struct {
@@ -529,22 +658,43 @@ func (s *Server) initiateDirectUpload(w http.ResponseWriter, r *http.Request, a 
 	if !decode(w, r, &req, 32<<10) {
 		return
 	}
-	u, plan, err := s.service.InitiateDirectUpload(r.Context(), a.Account, CreateObjectRequest{Product: a.Product, ParentID: req.ParentID, Kind: KindFile, Name: req.Name, MIME: req.MIME, Encryption: req.Encryption, Artifact: req.Artifact}, req.ExpectedSize, req.ExpectedHash)
+	input := CreateObjectRequest{Product: a.Product, ParentID: req.ParentID, Kind: KindFile, Name: req.Name, MIME: req.MIME, Encryption: req.Encryption, Artifact: req.Artifact}
+	var u DirectUpload
+	var plan DirectUploadPlan
+	var err error
+	requestID := r.PathValue("request")
+	if requestID != "" && r.Header.Get("Idempotency-Key") != requestID {
+		writeServiceError(w, ErrInvalid)
+		return
+	}
+	if requestID != "" {
+		u, plan, err = s.service.InitiateDirectUploadOnce(r.Context(), a.Account, requestID, input, req.ExpectedSize, req.ExpectedHash)
+	} else {
+		u, plan, err = s.service.InitiateDirectUpload(r.Context(), a.Account, input, req.ExpectedSize, req.ExpectedHash)
+	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, 201, map[string]any{"upload": u, "plan": plan})
 }
+func (s *Server) getDirectInitiation(w http.ResponseWriter, r *http.Request, a Session) {
+	if !requireCloudScope(w, a, "files.write") {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	v, err := s.service.GetDirectInitiation(a.Account, r.PathValue("request"))
+	writeResult(w, v, err)
+}
 func (s *Server) getDirectUpload(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	v, err := s.service.GetDirectUpload(a.Account, r.PathValue("upload"))
 	writeResult(w, v, err)
 }
 func (s *Server) completeDirectUpload(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	v, err := s.service.CompleteDirectUpload(r.Context(), a.Account, r.PathValue("upload"))
@@ -555,20 +705,28 @@ func (s *Server) completeDirectUpload(w http.ResponseWriter, r *http.Request, a 
 	writeJSON(w, 201, v)
 }
 func (s *Server) cancelDirectUpload(w http.ResponseWriter, r *http.Request, a Session) {
-	if a.Product != "cloud" || !requireScope(w, a, "files.write") {
+	if !requireCloudScope(w, a, "files.write") {
 		return
 	}
 	v, err := s.service.CancelDirectUpload(r.Context(), a.Account, r.PathValue("upload"))
 	writeResult(w, v, err)
 }
 func (s *Server) get(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
-	obj, err := s.service.Get(a.Account, r.PathValue("id"))
+	obj, err := s.service.get(a.Account, a.Product, r.PathValue("id"))
 	writeResult(w, obj, err)
 }
 func (s *Server) deleteObject(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.write", "documents.write") {
 		return
 	}
@@ -582,7 +740,7 @@ func (s *Server) deleteObject(w http.ResponseWriter, r *http.Request, a Session)
 		writeError(w, http.StatusBadRequest, "permanent deletion requires exact DELETE confirmation")
 		return
 	}
-	if err := s.service.DeleteObject(a.Account, r.PathValue("id")); err != nil {
+	if err := s.service.deleteObjectInProduct(a.Account, a.Product, r.PathValue("id")); err != nil {
 		var pending DeletionPendingError
 		if errors.As(err, &pending) {
 			writeJSON(w, http.StatusAccepted, map[string]any{"status": "logical-deletion-complete", "physicalDeletion": "pending", "pendingBlobs": pending.Count})
@@ -594,18 +752,30 @@ func (s *Server) deleteObject(w http.ResponseWriter, r *http.Request, a Session)
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *Server) content(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
-	version, _ := strconv.Atoi(r.URL.Query().Get("version"))
-	obj, b, err := s.service.Content(a.Account, r.PathValue("id"), version)
+	version := 0
+	if raw := r.URL.Query().Get("version"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 {
+			writeError(w, 400, "invalid version")
+			return
+		}
+		version = parsed
+	}
+	obj, b, err := s.service.getObjectVersion(r.Context(), a.Account, a.Product, r.PathValue("id"), version)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", obj.MIME)
+	setBrowserSafeContentHeaders(w, obj)
 	w.Header().Set("X-Content-SHA256", hashBytes(b))
-	w.Header().Set("Content-Disposition", `inline; filename="`+strings.ReplaceAll(obj.Name, "\"", "")+`"`)
+	setObjectBindingHeaders(w, obj)
 	counter := &payloadCountingWriter{ResponseWriter: w}
 	http.ServeContent(counter, r, obj.Name, obj.UpdatedAt, bytes.NewReader(b))
 	if counter.bytes > 0 {
@@ -622,17 +792,25 @@ func (s *Server) saveDocument(w http.ResponseWriter, r *http.Request, a Session)
 	if !decode(w, r, &req, MaxUploadBytes*2) {
 		return
 	}
-	obj, err := s.service.SaveDocument(r.Context(), a.Account, r.PathValue("id"), req)
+	obj, err := s.service.saveDocumentInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), req)
 	writeResult(w, obj, err)
 }
 func (s *Server) versions(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
-	v, err := s.service.Versions(a.Account, r.PathValue("id"))
-	writeResult(w, v, err)
+	v, err := s.service.versions(a.Account, a.Product, r.PathValue("id"))
+	writeResult(w, publicVersions(v), err)
 }
 func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.write", "documents.write") {
 		return
 	}
@@ -641,7 +819,30 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request, a Sessio
 		writeError(w, 400, "invalid version")
 		return
 	}
-	obj, e := s.service.RestoreVersion(a.Account, r.PathValue("id"), n)
+	var obj Object
+	var e error
+	if r.Header.Get("X-Expected-Revision") != "" {
+		revision, ok := objectExpectedRevision(w, r)
+		if !ok {
+			return
+		}
+		requestID, ok := objectOptionalRequest(w, r)
+		if !ok {
+			return
+		}
+		if requestID != "" {
+			obj, e = s.service.restoreObjectVersionOnceInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), n, revision, requestID)
+		} else {
+			obj, e = s.service.restoreObjectVersionInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), n, &revision)
+		}
+	} else {
+		// Preserve the existing human client. V5 callers use explicit CAS above.
+		if len(r.Header.Values("Idempotency-Key")) > 0 {
+			writeError(w, http.StatusPreconditionRequired, "original restore requires X-Expected-Revision")
+			return
+		}
+		obj, e = s.service.restoreObjectVersionInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), n, nil)
+	}
 	writeResult(w, obj, e)
 }
 func (s *Server) transitionStorageClass(w http.ResponseWriter, r *http.Request, a Session) {
@@ -656,17 +857,21 @@ func (s *Server) transitionStorageClass(w http.ResponseWriter, r *http.Request, 
 	}
 	transition, err := s.service.TransitionStorageClass(r.Context(), a.Account, a.Product, r.PathValue("id"), req.Target)
 	if err != nil {
+		if errors.Is(err, ErrStorageTransitionUnknown) && transition.ID != "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrStorageTransitionUnknown.Error(), "outcome": "UNKNOWN", "transitionId": transition.ID})
+			return
+		}
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, transition)
+	writeJSON(w, http.StatusOK, publicLifecycleTransition(transition))
 }
 func (s *Server) storageTransitions(w http.ResponseWriter, r *http.Request, a Session) {
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
 	transitions, err := s.service.StorageTransitions(a.Account, a.Product, r.URL.Query().Get("objectId"))
-	writeResult(w, transitions, err)
+	writeResult(w, publicLifecycleTransitions(transitions), err)
 }
 func (s *Server) retryStorageTransition(w http.ResponseWriter, r *http.Request, a Session) {
 	if !requireProductScope(w, a, "files.write", "documents.write") {
@@ -677,9 +882,13 @@ func (s *Server) retryStorageTransition(w http.ResponseWriter, r *http.Request, 
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, transition)
+	writeJSON(w, http.StatusOK, publicLifecycleTransition(transition))
 }
 func (s *Server) star(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.write", "documents.write") {
 		return
 	}
@@ -689,32 +898,79 @@ func (s *Server) star(w http.ResponseWriter, r *http.Request, a Session) {
 	if !decode(w, r, &req, 1024) {
 		return
 	}
-	obj, err := s.service.SetStar(a.Account, r.PathValue("id"), req.Starred)
+	obj, err := s.service.setStarInProduct(a.Account, a.Product, r.PathValue("id"), req.Starred)
 	writeResult(w, obj, err)
 }
 func (s *Server) trash(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.write", "documents.write") {
 		return
 	}
-	obj, err := s.service.SetTrash(a.Account, r.PathValue("id"), true)
+	obj, err := s.trashMutation(w, r, a, true)
+	if obj.ID == "" && err == nil {
+		return
+	}
 	writeResult(w, obj, err)
 }
 func (s *Server) restore(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.write", "documents.write") {
 		return
 	}
-	obj, err := s.service.SetTrash(a.Account, r.PathValue("id"), false)
+	obj, err := s.trashMutation(w, r, a, false)
+	if obj.ID == "" && err == nil {
+		return
+	}
 	writeResult(w, obj, err)
+}
+func (s *Server) trashMutation(w http.ResponseWriter, r *http.Request, a Session, trash bool) (Object, error) {
+	id, ok := objectOptionalRequest(w, r)
+	if !ok {
+		return Object{}, nil
+	}
+	if id != "" {
+		revision, ok := objectExpectedRevision(w, r)
+		if !ok {
+			return Object{}, nil
+		}
+		return s.service.setTrashOnceInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), trash, revision, id)
+	}
+	if r.Header.Get("X-Expected-Revision") != "" {
+		revision, ok := objectExpectedRevision(w, r)
+		if !ok {
+			return Object{}, nil
+		}
+		return s.service.setTrashInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), trash, &revision)
+	}
+	return s.service.setTrashInProduct(r.Context(), a.Account, a.Product, r.PathValue("id"), trash, nil)
 }
 
 func (s *Server) grants(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
-	g, err := s.service.Grants(a.Account, r.PathValue("id"))
+	g, err := s.service.grantsInProduct(a.Account, a.Product, r.PathValue("id"))
+	if errors.Is(err, errObjectCommitUnknown) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Share access status unavailable; original commit outcome UNKNOWN", "outcome": "UNKNOWN"})
+		return
+	}
 	writeResult(w, g, err)
 }
 func (s *Server) grant(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
@@ -726,7 +982,7 @@ func (s *Server) grant(w http.ResponseWriter, r *http.Request, a Session) {
 	if !decode(w, r, &req, 4096) {
 		return
 	}
-	g, err := s.service.Grant(a.Account, r.PathValue("id"), req.Principal, req.Role, req.ExpiresAt)
+	g, err := s.service.grantInProduct(a.Account, a.Product, r.PathValue("id"), req.Principal, req.Role, req.ExpiresAt)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -734,13 +990,21 @@ func (s *Server) grant(w http.ResponseWriter, r *http.Request, a Session) {
 	writeJSON(w, 201, g)
 }
 func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
-	g, err := s.service.RevokeGrant(a.Account, r.PathValue("id"), r.PathValue("grant"))
+	g, err := s.service.revokeGrantInProduct(a.Account, a.Product, r.PathValue("id"), r.PathValue("grant"))
 	writeResult(w, g, err)
 }
 func (s *Server) createLink(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
@@ -751,7 +1015,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request, a Session) {
 	if !decode(w, r, &req, 4096) {
 		return
 	}
-	l, token, err := s.service.CreateLink(a.Account, r.PathValue("id"), req.Role, req.ExpiresAt)
+	l, token, err := s.service.createLinkInProduct(a.Account, a.Product, r.PathValue("id"), req.Role, req.ExpiresAt)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -759,31 +1023,52 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request, a Session) {
 	writeJSON(w, 201, map[string]any{"link": l, "token": token})
 }
 func (s *Server) links(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
-	v, err := s.service.Links(a.Account, r.PathValue("id"))
+	v, err := s.service.linksInProduct(a.Account, a.Product, r.PathValue("id"))
+	if errors.Is(err, errObjectCommitUnknown) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Share access status unavailable; original commit outcome UNKNOWN", "outcome": "UNKNOWN"})
+		return
+	}
 	writeResult(w, v, err)
 }
 func (s *Server) revokeLink(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
-	l, err := s.service.RevokeLink(a.Account, r.PathValue("id"), r.PathValue("link"))
+	l, err := s.service.revokeLinkInProduct(a.Account, a.Product, r.PathValue("id"), r.PathValue("link"))
 	writeResult(w, l, err)
 }
 func (s *Server) resolveLink(w http.ResponseWriter, r *http.Request) {
 	obj, err := s.service.ResolveLink(r.PathValue("token"))
+	if errors.Is(err, errObjectCommitUnknown) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Share link status unavailable; original commit outcome UNKNOWN", "outcome": "UNKNOWN"})
+		return
+	}
 	writeResult(w, obj, err)
 }
 func (s *Server) resolveLinkContent(w http.ResponseWriter, r *http.Request) {
 	obj, b, err := s.service.ResolveLinkContent(r.PathValue("token"))
+	if errors.Is(err, errObjectCommitUnknown) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Share link status unavailable; original commit outcome UNKNOWN", "outcome": "UNKNOWN"})
+		return
+	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", obj.MIME)
+	setBrowserSafeContentHeaders(w, obj)
 	w.Header().Set("X-Content-SHA256", hashBytes(b))
+	setObjectBindingHeaders(w, obj)
 	counter := &payloadCountingWriter{ResponseWriter: w}
 	http.ServeContent(counter, r, obj.Name, obj.UpdatedAt, bytes.NewReader(b))
 	if counter.bytes > 0 {
@@ -793,6 +1078,10 @@ func (s *Server) resolveLinkContent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
@@ -803,7 +1092,7 @@ func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request, a Session
 	if !decode(w, r, &req, 4096) {
 		return
 	}
-	v, err := s.service.RequestAccess(a.Account, r.PathValue("id"), req.Role, req.Message)
+	v, err := s.service.requestAccess(a.Account, a.Product, r.PathValue("id"), req.Role, req.Message)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -811,10 +1100,14 @@ func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request, a Session
 	writeJSON(w, 201, v)
 }
 func (s *Server) accessRequests(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "permissions.manage", "sharing.manage") {
 		return
 	}
-	v, err := s.service.AccessRequests(a.Account, r.PathValue("id"))
+	v, err := s.service.accessRequests(a.Account, a.Product, r.PathValue("id"))
 	writeResult(w, v, err)
 }
 func (s *Server) decideAccess(w http.ResponseWriter, r *http.Request, a Session) {
@@ -832,10 +1125,14 @@ func (s *Server) decideAccess(w http.ResponseWriter, r *http.Request, a Session)
 }
 
 func (s *Server) comments(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
-	v, err := s.service.Comments(a.Account, r.PathValue("id"))
+	v, err := s.service.commentsInProduct(a.Account, a.Product, r.PathValue("id"))
 	writeResult(w, v, err)
 }
 func (s *Server) addComment(w http.ResponseWriter, r *http.Request, a Session) {
@@ -850,7 +1147,7 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request, a Session) {
 	if !decode(w, r, &req, 32<<10) {
 		return
 	}
-	v, err := s.service.AddComment(a.Account, r.PathValue("id"), req.Version, req.Body, req.Mentions)
+	v, err := s.service.addCommentInProduct(a.Account, a.Product, r.PathValue("id"), req.Version, req.Body, req.Mentions)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -858,6 +1155,10 @@ func (s *Server) addComment(w http.ResponseWriter, r *http.Request, a Session) {
 	writeJSON(w, 201, v)
 }
 func (s *Server) presence(w http.ResponseWriter, r *http.Request, a Session) {
+	if a.Product != "cloud" && a.Product != "docs" {
+		writeServiceError(w, ErrDenied)
+		return
+	}
 	if !requireProductScope(w, a, "files.read", "documents.read") {
 		return
 	}
@@ -867,12 +1168,24 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request, a Session) {
 	if !decode(w, r, &req, 1024) {
 		return
 	}
-	v, err := s.service.Presence(a.Account, r.PathValue("id"), req.Label)
+	v, err := s.service.presenceInProduct(a.Account, a.Product, r.PathValue("id"), req.Label)
 	writeResult(w, v, err)
 }
 func (s *Server) quota(w http.ResponseWriter, r *http.Request, a Session) {
-	used, limit := s.service.Quota(a.Account, a.Product)
-	writeJSON(w, 200, map[string]any{"usedBytes": used, "limitBytes": limit, "claim": "bounded local product quota; not unlimited storage"})
+	if !requireProductScope(w, a, "files.read", "documents.read") {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	used, limit, err := s.service.QuotaChecked(a.Account, a.Product)
+	if err != nil {
+		if errors.Is(err, errObjectCommitUnknown) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": errObjectCommitUnknown.Error(), "outcome": "UNKNOWN"})
+			return
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"usedBytes": used, "limitBytes": limit, "claim": "product usage; local account-wide limit is shared across products"})
 }
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, a Session) {
 	if !requireProductScope(w, a, "files.read", "documents.read") {
@@ -1037,9 +1350,19 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	status := 400
 	var conflict ConflictError
 	switch {
+	case errors.Is(err, ErrStorageTransitionUnknown):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrStorageTransitionUnknown.Error(), "outcome": "UNKNOWN"})
+		return
+	case errors.Is(err, errObjectCommitUnknown):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error(), "outcome": "UNKNOWN"})
+		return
 	case errors.As(err, &conflict):
 		writeJSON(w, 409, map[string]any{"error": err.Error(), "current": conflict.Current})
 		return
+	case errors.Is(err, ErrListSnapshotChanged):
+		status = http.StatusConflict
+	case errors.Is(err, errObjectOperationConflict), errors.Is(err, errObjectOperationRetired), errors.Is(err, errOriginalLinkCancelled), errors.Is(err, errDirectInitiationHeld):
+		status = http.StatusConflict
 	case errors.Is(err, ErrDenied):
 		status = 403
 	case errors.Is(err, ErrNotFound):

@@ -75,6 +75,10 @@ func loadTelemetry(path string, now time.Time) (telemetryState, error) {
 	if err != nil {
 		return telemetryState{}, err
 	}
+	return decodeTelemetry(body)
+}
+
+func decodeTelemetry(body []byte) (telemetryState, error) {
 	var state telemetryState
 	if json.Unmarshal(body, &state) != nil || state.SchemaVersion != telemetrySchemaVersion || state.IntegrityHash == "" {
 		return telemetryState{}, errors.New("telemetry schema or integrity is invalid")

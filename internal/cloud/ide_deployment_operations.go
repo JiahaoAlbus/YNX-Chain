@@ -23,23 +23,32 @@ type IDEDeploymentLog struct {
 // These are operation observations, never a permission or charging receipt.
 // UNKNOWN is intentionally durable before an executor may receive the artifact.
 type IDEDeploymentOperation struct {
-	RuntimeHandle       string             `json:"runtimeHandle,omitempty"`
-	RuntimeSeconds      int                `json:"runtimeSeconds,omitempty"`
-	ResourceApprovalRef string             `json:"resourceApprovalRef,omitempty"`
-	RuntimeKind         string             `json:"runtimeKind,omitempty"`
-	ExitCode            *int               `json:"exitCode,omitempty"`
-	RequestID           string             `json:"requestId"`
-	Binding             IDEArtifactBinding `json:"binding"`
-	ManifestSHA256      string             `json:"manifestSHA256"`
-	ApprovalSHA256      string             `json:"approvalSHA256"`
-	PublisherID         string             `json:"publisherId"`
-	ResourceID          string             `json:"resourceId"`
-	State               string             `json:"state"`
-	DeploymentID        string             `json:"deploymentId,omitempty"`
-	RuntimeURL          string             `json:"runtimeUrl,omitempty"`
-	CreatedAt           time.Time          `json:"createdAt"`
-	UpdatedAt           time.Time          `json:"updatedAt"`
-	Logs                []IDEDeploymentLog `json:"logs"`
+	CatalogProjectID     string                   `json:"catalogProjectId,omitempty"`
+	ManifestVersion      string                   `json:"manifestVersion,omitempty"`
+	ManifestBinding      *ObjectBinding           `json:"manifestBinding,omitempty"`
+	ManifestV2           *IDEDeploymentV2Manifest `json:"manifestV2,omitempty"`
+	ArtifactSHA256       string                   `json:"artifactSHA256,omitempty"`
+	ContentBinding       *ObjectBinding           `json:"contentBinding,omitempty"`
+	SlotRevision         string                   `json:"slotRevision,omitempty"`
+	ExpectedSlotRevision string                   `json:"expectedSlotRevision,omitempty"`
+	RollbackTarget       string                   `json:"rollbackTarget,omitempty"`
+	RuntimeHandle        string                   `json:"runtimeHandle,omitempty"`
+	RuntimeSeconds       int                      `json:"runtimeSeconds,omitempty"`
+	ResourceApprovalRef  string                   `json:"resourceApprovalRef,omitempty"`
+	RuntimeKind          string                   `json:"runtimeKind,omitempty"`
+	ExitCode             *int                     `json:"exitCode,omitempty"`
+	RequestID            string                   `json:"requestId"`
+	Binding              IDEArtifactBinding       `json:"binding"`
+	ManifestSHA256       string                   `json:"manifestSHA256"`
+	ApprovalSHA256       string                   `json:"approvalSHA256"`
+	PublisherID          string                   `json:"publisherId"`
+	ResourceID           string                   `json:"resourceId"`
+	State                string                   `json:"state"`
+	DeploymentID         string                   `json:"deploymentId,omitempty"`
+	RuntimeURL           string                   `json:"runtimeUrl,omitempty"`
+	CreatedAt            time.Time                `json:"createdAt"`
+	UpdatedAt            time.Time                `json:"updatedAt"`
+	Logs                 []IDEDeploymentLog       `json:"logs"`
 }
 
 type ideDeploymentRecord struct {
@@ -96,6 +105,9 @@ func (j *ideDeploymentJournal) lookup(owner, requestID string) (IDEDeploymentOpe
 		return empty, ErrInvalid
 	}
 	op := record.Operation
+	if !validIDEOperationVersion(op) {
+		return empty, ErrInvalid
+	}
 	if op.State != "unknown" && op.State != "running" && op.State != "completed" && op.State != "failed" {
 		return empty, ErrInvalid
 	}
@@ -107,7 +119,7 @@ func (j *ideDeploymentJournal) lookup(owner, requestID string) (IDEDeploymentOpe
 // All existing records return claim=false, including UNKNOWN after a restart.
 func (j *ideDeploymentJournal) begin(owner string, proposed IDEDeploymentOperation) (IDEDeploymentOperation, bool, error) {
 	var empty IDEDeploymentOperation
-	if j == nil || j.original == nil || owner == "" || !productWriteKey.MatchString(proposed.RequestID) || proposed.ManifestSHA256 == "" || proposed.ApprovalSHA256 == "" || proposed.PublisherID == "" || proposed.CreatedAt.IsZero() {
+	if j == nil || j.original == nil || owner == "" || !validIDEOperationVersion(proposed) || !productWriteKey.MatchString(proposed.RequestID) || proposed.ManifestSHA256 == "" || proposed.ApprovalSHA256 == "" || proposed.PublisherID == "" || proposed.CreatedAt.IsZero() {
 		return empty, false, ErrInvalid
 	}
 	proposed.State = "unknown"
@@ -125,6 +137,13 @@ func (j *ideDeploymentJournal) begin(owner string, proposed IDEDeploymentOperati
 		prior, err := j.lookup(owner, proposed.RequestID)
 		if err != nil {
 			return empty, false, err
+		}
+		compatible := proposed
+		if prior.ContentBinding == nil {
+			compatible.ContentBinding = nil
+		} // Legacy original returns unchanged; never upgrade its evidence or replay.
+		if !sameIDETransition(prior, compatible) {
+			return empty, false, ErrIDEDeploymentConflict
 		}
 		if prior.Binding != proposed.Binding || prior.ManifestSHA256 != proposed.ManifestSHA256 || prior.ApprovalSHA256 != proposed.ApprovalSHA256 || prior.PublisherID != proposed.PublisherID || prior.ResourceID != proposed.ResourceID || prior.RuntimeSeconds != proposed.RuntimeSeconds || prior.ResourceApprovalRef != proposed.ResourceApprovalRef {
 			return empty, false, ErrIDEDeploymentConflict
@@ -181,6 +200,9 @@ func (j *ideDeploymentJournal) lookupRuntime(handle string) (IDEDeploymentOperat
 	if json.Unmarshal(raw, &record) != nil || record.Version != 1 || !ideRuntimeHandle.MatchString(record.OwnerHash) || record.Operation.RuntimeHandle != handle {
 		return empty, ErrInvalid
 	}
+	if !validIDEOperationVersion(record.Operation) {
+		return empty, ErrInvalid
+	}
 	return record.Operation, nil
 }
 
@@ -201,6 +223,9 @@ func (j *ideDeploymentJournal) recordTerminal(owner string, observed IDEDeployme
 	prior, err := j.lookup(owner, observed.RequestID)
 	if err != nil {
 		return err
+	}
+	if !sameIDETransition(prior, observed) || (prior.SlotRevision != "" && prior.SlotRevision != observed.SlotRevision) {
+		return ErrIDEDeploymentConflict
 	}
 	if prior.Binding != observed.Binding || prior.ManifestSHA256 != observed.ManifestSHA256 || prior.ApprovalSHA256 != observed.ApprovalSHA256 || prior.PublisherID != observed.PublisherID || prior.ResourceID != observed.ResourceID || prior.RuntimeSeconds != observed.RuntimeSeconds || prior.ResourceApprovalRef != observed.ResourceApprovalRef || prior.RuntimeHandle != observed.RuntimeHandle {
 		return ErrIDEDeploymentConflict

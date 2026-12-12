@@ -6,11 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 )
 
 var ErrArchiveRestoreRequired = errors.New("object content unavailable while archive restore is required")
+var ErrStorageTransitionUnknown = errors.New("storage transition outcome unknown; original provider evidence required")
+
+func usableLifecycleProvider(store ObjectStore) bool {
+	provider, ok := store.(LifecycleObjectStore)
+	if !ok || provider == nil {
+		return false
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return !value.IsNil()
+	default:
+		return true
+	}
+}
 
 func validStorageClass(class StorageClass) bool {
 	return class == StorageClassHot || class == StorageClassCold || class == StorageClassArchive
@@ -66,7 +82,43 @@ func physicalReferenceCount(state persistentState, ref, hash string) int {
 			}
 		}
 	}
+	for _, upload := range state.MultipartUploads {
+		for _, part := range upload.Parts {
+			if part.Ref == ref && part.Hash == hash {
+				count++
+			}
+		}
+	}
+	for _, upload := range state.DirectUploads {
+		if upload.Status != "canceled" && upload.ProviderRef == ref && upload.ExpectedHash == hash {
+			count++
+		}
+	}
 	return count
+}
+
+// While provider outcome is unresolved, another local writer cannot safely
+// assume a hash-addressed provider reference still has its original class.
+func (s *Service) storageHashUnresolvedLocked(hash string) bool {
+	// An entered provider delete may still complete after its response is lost.
+	// Do not publish new bytes at a potentially affected content identity until
+	// the actual original provider outcome is resolved.
+	for _, deletion := range s.state.BlobDeletions {
+		if deletion.Hash == hash && deletion.Status == "provider-unknown" {
+			return true
+		}
+	}
+	for _, op := range s.state.ObjectOperations {
+		if strings.HasPrefix(op.Fingerprint, "multipart.part.entered/v1:") && op.Selection != nil && op.Selection.Action == "multipart-part" && op.Selection.TargetSHA256 == hash {
+			return true
+		}
+	}
+	for _, transition := range s.state.StorageTransitions {
+		if transition.Hash == hash && (transition.Status == "pending" || transition.Status == "failed") {
+			return true
+		}
+	}
+	return false
 }
 
 func versionIndex(state persistentState, objectID string, number int) (int, Version, error) {
@@ -108,34 +160,68 @@ func (s *Service) endLifecycleExecution(transitionID string) {
 }
 
 func (s *Service) TransitionStorageClass(ctx context.Context, actor, product, objectID string, target StorageClass) (StorageTransition, error) {
+	releaseStateCall, stateCallErr := s.beginStateCall()
+	if stateCallErr != nil {
+		return StorageTransition{}, stateCallErr
+	}
+	defer releaseStateCall()
+	if ctx == nil {
+		return StorageTransition{}, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return StorageTransition{}, err
+	}
+	if err := s.objectWriteFence(); err != nil {
+		return StorageTransition{}, err
+	}
 	if !validAccount(actor) || (product != "cloud" && product != "docs") || !validStorageClass(target) {
 		return StorageTransition{}, ErrInvalid
 	}
 	s.mu.Lock()
-	object, err := s.require(actor, objectID, 3)
-	if err != nil {
+	if err := s.objectWriteErr; err != nil {
 		s.mu.Unlock()
 		return StorageTransition{}, err
 	}
+	object, err := s.require(actor, objectID, 3)
+	if err != nil {
+		s.unlockObjectState()
+		return StorageTransition{}, err
+	}
 	if object.Owner != actor || object.Product != product || object.Kind == KindFolder || object.TrashedAt != nil || object.ScanStatus != "accepted" {
-		s.mu.Unlock()
+		s.unlockObjectState()
 		return StorageTransition{}, ErrDenied
 	}
 	_, version, err := currentVersionIndex(s.state, object)
 	if err != nil {
-		s.mu.Unlock()
+		s.unlockObjectState()
 		return StorageTransition{}, err
+	}
+	if s.blobWrites[version.Hash] != 0 || s.blobDeletes[version.Hash] {
+		s.unlockObjectState()
+		return StorageTransition{}, ErrInvalid
+	}
+	if s.storageHashUnresolvedLocked(version.Hash) {
+		s.unlockObjectState()
+		return StorageTransition{}, ErrStorageTransitionUnknown
 	}
 	from := normalizedVersionStorageClass(version)
 	if from == target {
-		s.mu.Unlock()
+		s.unlockObjectState()
 		return StorageTransition{}, ErrInvalid
 	}
 	for _, existing := range s.state.StorageTransitions {
-		if existing.ObjectID == objectID && existing.Version == version.Number && existing.Status == "pending" {
-			s.mu.Unlock()
+		if existing.ObjectID == objectID && (existing.Status == "pending" || existing.Status == "failed") {
+			s.unlockObjectState()
 			return StorageTransition{}, errors.New("storage lifecycle transition already pending")
 		}
+	}
+	if !usableLifecycleProvider(s.cfg.ObjectStore) {
+		s.unlockObjectState()
+		return StorageTransition{}, errors.New("storage lifecycle provider unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		s.unlockObjectState()
+		return StorageTransition{}, err
 	}
 	now := s.cfg.Now()
 	transition := StorageTransition{
@@ -160,60 +246,62 @@ func (s *Service) TransitionStorageClass(ctx context.Context, actor, product, ob
 	if err := s.persist("storage.transition.requested", actor, objectID, map[string]any{"product": object.Product, "transitionId": transition.ID, "version": version.Number, "from": from, "to": target, "hash": version.Hash}); err != nil {
 		restorePersistentState(before, &s.state)
 		delete(s.lifecycleActive, transition.ID)
-		s.mu.Unlock()
+		s.unlockObjectState()
 		return StorageTransition{}, err
 	}
-	s.mu.Unlock()
+	s.unlockObjectState()
 	return s.executeStorageTransition(ctx, transition)
 }
 
 func (s *Service) RetryStorageTransition(ctx context.Context, actor, product, transitionID string) (StorageTransition, error) {
+	releaseStateCall, stateCallErr := s.beginStateCall()
+	if stateCallErr != nil {
+		return StorageTransition{}, stateCallErr
+	}
+	defer releaseStateCall()
+	if err := s.objectWriteFence(); err != nil {
+		return StorageTransition{}, err
+	}
 	if !validAccount(actor) || (product != "cloud" && product != "docs") {
 		return StorageTransition{}, ErrInvalid
 	}
 	s.mu.Lock()
-	transition, ok := s.state.StorageTransitions[transitionID]
-	if !ok {
-		s.mu.Unlock()
-		return StorageTransition{}, ErrNotFound
-	}
-	if transition.Owner != actor || transition.Product != product || (transition.Status != "failed" && transition.Status != "pending") {
-		s.mu.Unlock()
-		return StorageTransition{}, ErrDenied
-	}
-	if s.lifecycleActive[transitionID] {
-		s.mu.Unlock()
-		return StorageTransition{}, errors.New("storage lifecycle transition is already executing")
-	}
-	object, ok := s.state.Objects[transition.ObjectID]
-	if !ok || object.Owner != actor || object.Product != transition.Product {
-		s.mu.Unlock()
-		return StorageTransition{}, errors.New("storage lifecycle retry no longer matches object state")
-	}
-	_, version, err := versionIndex(s.state, transition.ObjectID, transition.Version)
-	if err != nil || version.Hash != transition.Hash || version.BlobPath != transition.Ref || normalizedVersionStorageClass(version) != transition.From {
-		s.mu.Unlock()
-		return StorageTransition{}, errors.New("storage lifecycle retry no longer matches version state")
-	}
-	before, _ := json.Marshal(s.state)
-	transition.Status = "pending"
-	transition.LastError = ""
-	transition.Attempts++
-	transition.UpdatedAt = s.cfg.Now()
-	s.state.StorageTransitions[transition.ID] = transition
-	s.lifecycleActive[transition.ID] = true
-	if err := s.persist("storage.transition.retry", actor, transition.ObjectID, map[string]any{"product": transition.Product, "transitionId": transition.ID, "version": transition.Version, "attempt": transition.Attempts}); err != nil {
-		restorePersistentState(before, &s.state)
-		delete(s.lifecycleActive, transition.ID)
+	if err := s.objectWriteErr; err != nil {
 		s.mu.Unlock()
 		return StorageTransition{}, err
 	}
-	s.mu.Unlock()
-	return s.executeStorageTransition(ctx, transition)
+	transition, ok := s.state.StorageTransitions[transitionID]
+	if !ok {
+		s.unlockObjectState()
+		return StorageTransition{}, ErrNotFound
+	}
+	if transition.Owner != actor || transition.Product != product || (transition.Status != "failed" && transition.Status != "pending") {
+		s.unlockObjectState()
+		return StorageTransition{}, ErrDenied
+	}
+	// Legacy pending/failed records do not prove the provider did not enter.
+	// No original provider observation or no-transfer receipt is available.
+	s.unlockObjectState()
+	return StorageTransition{}, ErrStorageTransitionUnknown
 }
 
-func (s *Service) executeStorageTransition(ctx context.Context, transition StorageTransition) (StorageTransition, error) {
-	defer s.endLifecycleExecution(transition.ID)
+func (s *Service) executeStorageTransition(ctx context.Context, transition StorageTransition) (out StorageTransition, returnedErr error) {
+	if s == nil {
+		return StorageTransition{}, ErrInvalid
+	}
+	if s.self != s {
+		return StorageTransition{}, ErrOriginalServiceIdentity
+	}
+	defer func() {
+		s.endLifecycleExecution(transition.ID)
+		if returnedErr != nil && out.ID == "" {
+			out = transition
+			returnedErr = errors.Join(ErrStorageTransitionUnknown, returnedErr)
+		}
+	}()
+	if err := s.objectWriteFence(); err != nil {
+		return transition, errors.Join(ErrStorageTransitionUnknown, err)
+	}
 	provider, ok := s.cfg.ObjectStore.(LifecycleObjectStore)
 	if !ok {
 		return s.failStorageTransition(transition.ID, errors.New("storage lifecycle provider unavailable"))
@@ -247,7 +335,11 @@ func (s *Service) executeStorageTransition(ctx context.Context, transition Stora
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.objectWriteErr; err != nil {
+		s.mu.Unlock()
+		return StorageTransition{}, err
+	}
+	defer s.unlockObjectState()
 	current, ok := s.state.StorageTransitions[transition.ID]
 	object, objectOK := s.state.Objects[transition.ObjectID]
 	versionPosition, version, versionErr := versionIndex(s.state, transition.ObjectID, transition.Version)
@@ -282,27 +374,41 @@ func (s *Service) executeStorageTransition(ctx context.Context, transition Stora
 }
 
 func (s *Service) failStorageTransition(transitionID string, cause error) (StorageTransition, error) {
+	if err := s.objectWriteFence(); err != nil {
+		return StorageTransition{}, err
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.objectWriteErr; err != nil {
+		s.mu.Unlock()
+		return StorageTransition{}, err
+	}
+	defer s.unlockObjectState()
 	transition, ok := s.state.StorageTransitions[transitionID]
 	if !ok {
 		return StorageTransition{}, ErrNotFound
 	}
 	before, _ := json.Marshal(s.state)
 	transition.Status = "failed"
-	transition.LastError = "provider lifecycle transition failed; retry required"
+	transition.LastError = "provider outcome unknown; original provider evidence required"
 	transition.UpdatedAt = s.cfg.Now()
 	s.state.StorageTransitions[transition.ID] = transition
 	if err := s.persist("storage.transition.failed", transition.Owner, transition.ObjectID, map[string]any{"product": transition.Product, "transitionId": transition.ID, "version": transition.Version, "from": transition.From, "to": transition.To, "failure": "provider lifecycle transition failed"}); err != nil {
 		restorePersistentState(before, &s.state)
 		return StorageTransition{}, err
 	}
-	return transition, cause
+	return transition, errors.Join(cause, ErrStorageTransitionUnknown)
 }
 
 func (s *Service) interruptStorageTransition(transitionID string, cause error) (StorageTransition, error) {
+	if err := s.objectWriteFence(); err != nil {
+		return StorageTransition{}, errors.Join(cause, err)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.objectWriteErr; err != nil {
+		s.mu.Unlock()
+		return StorageTransition{}, errors.Join(cause, err)
+	}
+	defer s.unlockObjectState()
 	transition, ok := s.state.StorageTransitions[transitionID]
 	if !ok {
 		return StorageTransition{}, ErrNotFound
@@ -311,107 +417,66 @@ func (s *Service) interruptStorageTransition(transitionID string, cause error) (
 		return StorageTransition{}, errors.New("storage lifecycle interruption no longer matches pending state")
 	}
 	before, _ := json.Marshal(s.state)
-	transition.LastError = "execution interrupted; recovery pending"
+	transition.LastError = "provider outcome unknown after interruption; original provider evidence required"
 	transition.UpdatedAt = s.cfg.Now()
 	s.state.StorageTransitions[transition.ID] = transition
 	if err := s.persist("storage.transition.interrupted", transition.Owner, transition.ObjectID, map[string]any{"product": transition.Product, "transitionId": transition.ID, "version": transition.Version, "from": transition.From, "to": transition.To}); err != nil {
 		restorePersistentState(before, &s.state)
-		return StorageTransition{}, err
+		return StorageTransition{}, errors.Join(cause, err)
 	}
-	return transition, cause
-}
-
-func (s *Service) claimPendingStorageTransition(transitionID string) (StorageTransition, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	transition, ok := s.state.StorageTransitions[transitionID]
-	if !ok || transition.Status != "pending" || s.lifecycleActive[transitionID] {
-		return StorageTransition{}, false, nil
-	}
-	object, ok := s.state.Objects[transition.ObjectID]
-	if !ok || object.Owner != transition.Owner || object.Product != transition.Product {
-		return StorageTransition{}, false, errors.New("storage lifecycle recovery no longer matches object state")
-	}
-	_, version, err := versionIndex(s.state, transition.ObjectID, transition.Version)
-	if err != nil || version.Hash != transition.Hash || version.BlobPath != transition.Ref || normalizedVersionStorageClass(version) != transition.From {
-		return StorageTransition{}, false, errors.New("storage lifecycle recovery no longer matches version state")
-	}
-	before, _ := json.Marshal(s.state)
-	transition.Attempts++
-	transition.LastError = ""
-	transition.UpdatedAt = s.cfg.Now()
-	s.state.StorageTransitions[transition.ID] = transition
-	s.lifecycleActive[transition.ID] = true
-	if err := s.persist("storage.transition.recovered", transition.Owner, transition.ObjectID, map[string]any{"product": transition.Product, "transitionId": transition.ID, "version": transition.Version, "attempt": transition.Attempts}); err != nil {
-		restorePersistentState(before, &s.state)
-		delete(s.lifecycleActive, transition.ID)
-		return StorageTransition{}, false, err
-	}
-	return transition, true, nil
+	return transition, errors.Join(cause, ErrStorageTransitionUnknown)
 }
 
 func (s *Service) RecoverPendingStorageTransitions(ctx context.Context, limit int) (StorageTransitionWorkerResult, error) {
+	releaseStateCall, stateCallErr := s.beginStateCall()
+	if stateCallErr != nil {
+		return StorageTransitionWorkerResult{}, stateCallErr
+	}
+	defer releaseStateCall()
 	if limit < 1 || limit > 64 {
+		return StorageTransitionWorkerResult{}, ErrInvalid
+	}
+	if ctx == nil {
 		return StorageTransitionWorkerResult{}, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return StorageTransitionWorkerResult{}, err
 	}
 	s.mu.Lock()
-	pending := make([]StorageTransition, 0)
+	if s.objectWriteErr != nil {
+		err := s.objectWriteErr
+		s.mu.Unlock()
+		return StorageTransitionWorkerResult{}, err
+	}
+	pending := false
 	for _, transition := range s.state.StorageTransitions {
 		if transition.Status == "pending" && !s.lifecycleActive[transition.ID] {
-			pending = append(pending, transition)
+			pending = true
+			break
 		}
 	}
 	s.mu.Unlock()
-	sort.Slice(pending, func(i, j int) bool {
-		if !pending[i].RequestedAt.Equal(pending[j].RequestedAt) {
-			return pending[i].RequestedAt.Before(pending[j].RequestedAt)
-		}
-		return pending[i].ID < pending[j].ID
-	})
-	if len(pending) > limit {
-		pending = pending[:limit]
-	}
-	result := StorageTransitionWorkerResult{TransitionIDs: make([]string, 0, len(pending))}
-	for _, candidate := range pending {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		transition, claimed, err := s.claimPendingStorageTransition(candidate.ID)
-		if err != nil {
-			return result, err
-		}
-		if !claimed {
-			continue
-		}
-		result.Claimed++
-		result.TransitionIDs = append(result.TransitionIDs, transition.ID)
-		completed, err := s.executeStorageTransition(ctx, transition)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				result.Interrupted++
-				return result, err
-			}
-			result.Failed++
-			continue
-		}
-		if completed.Status != "completed" {
-			result.Failed++
-			continue
-		}
-		result.Completed++
+	result := StorageTransitionWorkerResult{TransitionIDs: []string{}}
+	if pending {
+		return result, ErrStorageTransitionUnknown
 	}
 	return result, nil
 }
 
 func (s *Service) StorageTransitions(actor, product, objectID string) ([]StorageTransition, error) {
+	releaseStateCall, stateCallErr := s.beginStateCall()
+	if stateCallErr != nil {
+		return nil, stateCallErr
+	}
+	defer releaseStateCall()
 	if !validAccount(actor) || (product != "cloud" && product != "docs") {
 		return nil, ErrInvalid
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.pendingLifecycleTransitionsReadLocked(actor, product, objectID); err != nil {
+		return nil, err
+	}
 	out := make([]StorageTransition, 0)
 	for _, transition := range s.state.StorageTransitions {
 		if transition.Owner == actor && transition.Product == product && (objectID == "" || transition.ObjectID == objectID) {

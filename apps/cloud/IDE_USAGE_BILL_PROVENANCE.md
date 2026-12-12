@@ -1,0 +1,21 @@
+# Original sealed usage-bill provenance
+
+The normal in-process composition calls `server.OpenOriginalIDEUsageBillReader() (*cloud.IDEUsageBillReader, error)`. The concrete reader borrows the original Cloud journal. There is no path, JSON, HTTP, grant or callback constructor.
+
+`reader.Capture(ctx, originalCloudOwner, requestID, period) (*cloud.IDEUsageBillProvenance, error)` acquires a shared, nonblocking lock on the **existing** original `.usage.lock` with `O_RDONLY|O_NOFOLLOW`; it does not create files. It reads the original operation and canonical usage record, checks owner/request/instance, recomputes the period aggregate and original tariff amount, checks the frozen schedule and bill state, and verifies the original deterministic BillID. It never calls reserve, confirm, Pay, pricing, Source, a signer or a balance operation. Capture must run before entering Pay's Store lock.
+
+Retain a nonnil provenance before interpreting an error. Pre-capture validation failures return nil. A successfully captured object whose final liveness check fails is returned with that error and must still be closed. Do not reacquire a failed/expired child to continue an entered sensitive action. Reading an existing UNKNOWN bill never replays its invoice creation or reconciles it.
+
+The holder exposes:
+
+- `DATA() (cloud.IDEUsageBillProvenanceDATA, error)`: copied original owner, manifest version, project ID, full five-field V2 ProjectRef, independent Catalog project projection, resource ID, manifest/artifact SHA256 and the complete original `IDEUsageBill`. The bill contains RequestID, BillID, InstanceID, period, tariff registration/approval/revision, merchant/recipient, native asset identity/units, atoms, full aggregate/sample binding, state, settlement and original invoice/operation observations. Legacy project identity remains legacy; V2 never guesses that `ProjectRef.ID` equals a Catalog ID.
+- `SHA256() (string, error)`: SHA256 of canonical provenance DATA, including the observed bill state. This is a snapshot identity, **not** Core's terms/Member signing digest. Confirm may advance invoice observations, while the sealed economic request, tariff and aggregate remain immutable.
+- `Until() time.Time`: capture liveness expires at the earlier of capture-start plus five seconds and the original context deadline. IO cannot extend the window. This does not supply Root/Pay approval expiry.
+- `Current() error`: synchronous, sticky, local-only checks of concrete self identity, context, time window, close and parent retirement. No filesystem/network IO, Cloud lock, Pay Store reentry, Source callback or grant refresh. Safe inside the original Pay lock.
+- `Close() error`: single retained result. Preserves an already observed first failure; repeated Close does no IO and returns the same result. A successful close stays successful even if a later Current is denied.
+
+The reader exposes `Retire()` and `Close() error`; both retire local capture/current admission without closing the borrowed journal, server or other parent. On shutdown stop admission, retire the reader, drain and close each original child, then close parents owned by the composition. The normal Cloud runtime retires it before the V2 authority and borrowed Catalog pool. Retiring before the first capture also prevents a fresh reader.
+
+Cloud owner is a locator, not a Pay principal or authorization. Auth must AND this original holder with its independently qualified signed selection mapping the locator to SourceOrder, ProductMerchantID, merchant, store and exact Core terms/Member digest/current/expiry. Cloud supplies only its actual tariff merchant/recipient and original bill/project facts. It has no store/member/terms registration and supplies no invented defaults. P06 owns the original Pay Store association/member checks and final revocation epoch fence. This holder's liveness is not an assertion that Root, signed selection or Pay membership is current.
+
+This callee does not change old billing routes, the invoice producer contract, UNKNOWN query-only behavior, authorization, billing writes or payment semantics. Missing original records or independent authority fails closed. Functional fixtures explicitly use PUBLIC pricing/Pay ports; they do not demonstrate real approval, settlement, Source admission or public deployment.

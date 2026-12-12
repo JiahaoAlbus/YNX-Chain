@@ -107,7 +107,7 @@ func NewOCIIDEDeploymentExecutor(cfg IDEExistingOCIConfig) (*OCIIDEDeploymentExe
 		cmd := exec.CommandContext(ctx, cfg.Binary, append(base, args...)...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "DOCKER_CONFIG=" + configDir}
 		cmd.Stdin = bytes.NewReader(input)
-		out := &ideBoundedCommandOutput{limit: MaxUploadBytes}
+		out := &ideBoundedCommandOutput{limit: MaxUploadBytes + ideRuntimeHTTPHeaderLimit}
 		stderr := &ideBoundedCommandOutput{limit: 16 << 10}
 		cmd.Stdout, cmd.Stderr = out, stderr
 		if err := cmd.Run(); err != nil || out.overflow || stderr.overflow {
@@ -140,12 +140,26 @@ func (e *OCIIDEDeploymentExecutor) name(request, approval string) string {
 }
 func (e *OCIIDEDeploymentExecutor) labels(op IDEDeploymentOperation) map[string]string {
 	b, _ := json.Marshal(op.Binding)
+	if op.ManifestVersion == "2" {
+		b, _ = json.Marshal(struct {
+			Version  string
+			Manifest *ObjectBinding
+			Content  *ObjectBinding
+		}{op.ManifestVersion, op.ManifestBinding, op.ContentBinding})
+	}
 	return map[string]string{"ynx.ide.request": op.RequestID, "ynx.ide.resource": op.ResourceID, "ynx.ide.manifest": op.ManifestSHA256, "ynx.ide.approval": op.ApprovalSHA256, "ynx.ide.binding": productHash(b), "ynx.ide.runtime": "bounded-node-job"}
 }
 
 func (e *OCIIDEDeploymentExecutor) ApplyExisting(ctx context.Context, p IDEDeploymentPermit, reader io.Reader, current func() error) (IDEDeploymentResult, error) {
+	if p.RequiresAdditionalCharge {
+		return IDEDeploymentResult{}, ErrDenied
+	}
+	return e.applyExisting(ctx, legacyIDEExecution(p), reader, current)
+}
+
+func (e *OCIIDEDeploymentExecutor) applyExisting(ctx context.Context, p ideExecutionSnapshot, reader io.Reader, current func() error) (IDEDeploymentResult, error) {
 	var empty IDEDeploymentResult
-	if current == nil || p.RequiresAdditionalCharge || p.ResourceID != e.cfg.ResourceID || p.Binding.TargetEnvironment != e.cfg.TargetEnvironment || p.PublisherID == "" || !productWriteKey.MatchString(p.RequestID) || len(p.ApprovalSHA256) != 64 || len(p.ManifestSHA256) != 64 || p.ResourceApprovalRef == "" || p.RuntimeSeconds < 6 || p.RuntimeSeconds > e.cfg.MaxSeconds {
+	if current == nil || p.ResourceID != e.cfg.ResourceID || p.TargetEnvironment != e.cfg.TargetEnvironment || p.PublisherID == "" || !productWriteKey.MatchString(p.RequestID) || len(p.ApprovalSHA256) != 64 || len(p.ManifestSHA256) != 64 || p.ResourceApprovalRef == "" || p.RuntimeSeconds < 6 || p.RuntimeSeconds > e.cfg.MaxSeconds {
 		return empty, ErrDenied
 	}
 	seconds := min(e.cfg.MaxSeconds, p.RuntimeSeconds, int(p.ExpiresAt.Sub(e.now())/time.Second)) - 5 // Include forced-stop grace inside the approved cap.
@@ -165,18 +179,25 @@ func (e *OCIIDEDeploymentExecutor) ApplyExisting(ctx context.Context, p IDEDeplo
 	if json.Unmarshal(image, &images) != nil || len(images) != 1 || images[0].ID != e.cfg.ImageDigest {
 		return empty, ErrIDEExistingRuntimeUnavailable
 	}
-	if p.Binding.ByteSize < 1 || p.Binding.ByteSize > MaxMultipartBytes {
+	if ideArtifactSize(p.IDEDeploymentOperation) < 1 || ideArtifactSize(p.IDEDeploymentOperation) > MaxMultipartBytes {
 		return empty, ErrInvalid
 	}
-	body, err := readIDEArtifactBounded(ctx, reader, p.Binding.ByteSize)
-	if err != nil || int64(len(body)) != p.Binding.ByteSize || productHash(body) != p.Binding.ContentDigest {
+	body, err := readIDEArtifactBounded(ctx, reader, ideArtifactSize(p.IDEDeploymentOperation))
+	if err != nil || int64(len(body)) != ideArtifactSize(p.IDEDeploymentOperation) || productHash(body) != ideArtifactSHA256(p.IDEDeploymentOperation) {
 		return empty, ErrIDEArtifactInput
 	}
-	release, err := e.acquireResource(ctx, p, current)
+	if p.ContentBinding != nil && bindObjectBytes(body) != *p.ContentBinding {
+		return empty, ErrIDEArtifactInput
+	}
+	release, err := e.acquireExecutionResource(ctx, p, current)
 	if err != nil {
 		return empty, err
 	}
 	defer release()
+	reservation, err := readIDECreatedRecord(filepath.Join(e.cfg.StorageRoot, "resource-"+productHash([]byte(e.cfg.ResourceID))+".json"))
+	if err != nil || reservation.Operation.RequestID != p.RequestID {
+		return empty, ErrIDEDeploymentConflict
+	}
 	name := e.name(p.RequestID, p.ApprovalSHA256)
 	dir := filepath.Join(e.cfg.StorageRoot, name)
 	// Never reuse or erase a prior staged artifact/unknown attempt.
@@ -202,7 +223,7 @@ func (e *OCIIDEDeploymentExecutor) ApplyExisting(ctx context.Context, p IDEDeplo
 	if err := socialSync(dir); err != nil {
 		return empty, err
 	}
-	op := IDEDeploymentOperation{RequestID: p.RequestID, ResourceID: p.ResourceID, PublisherID: p.PublisherID, Binding: p.Binding, ManifestSHA256: p.ManifestSHA256, ApprovalSHA256: p.ApprovalSHA256}
+	op := reservation.Operation
 	op.RuntimeHandle = productHash([]byte(p.Principal + "\x00" + p.RequestID))
 	op.RuntimeSeconds = p.RuntimeSeconds
 	op.ResourceApprovalRef = p.ResourceApprovalRef
@@ -214,11 +235,12 @@ func (e *OCIIDEDeploymentExecutor) ApplyExisting(ctx context.Context, p IDEDeplo
 		args = append(args, "--env=PORT="+strconv.Itoa(e.cfg.HTTPPort))
 	}
 	args = append(args, "--mount", "type=bind,src="+file+",dst=/app/artifact.mjs,readonly", "--entrypoint=/usr/bin/timeout", e.cfg.ImageDigest, "--signal=TERM", "--kill-after=5s", strconv.Itoa(seconds)+"s", "/usr/local/bin/node", "/app/artifact.mjs")
-	staged, err := openIDEStagedArtifact(file, p.Binding)
+	staged, err := openIDEStagedOperation(file, p.IDEDeploymentOperation)
 	if err != nil {
 		return empty, err
 	}
 	defer staged.file.Close()
+	staged.contentBinding = p.ContentBinding
 	finalCurrent := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -325,7 +347,7 @@ type ideOCIInspection struct {
 
 func (e *OCIIDEDeploymentExecutor) inspect(ctx context.Context, op IDEDeploymentOperation) (ideOCIInspection, error) {
 	var empty ideOCIInspection
-	if op.ResourceID != e.cfg.ResourceID || op.Binding.TargetEnvironment != e.cfg.TargetEnvironment || !productWriteKey.MatchString(op.RequestID) || len(op.ApprovalSHA256) != 64 {
+	if op.ResourceID != e.cfg.ResourceID || ideOperationEnvironment(op) != e.cfg.TargetEnvironment || !productWriteKey.MatchString(op.RequestID) || len(op.ApprovalSHA256) != 64 {
 		return empty, ErrDenied
 	}
 	target, err := e.createdContainerID(op)
@@ -400,11 +422,18 @@ func containsIDEOption(options []string, value string) bool {
 }
 
 func (e *OCIIDEDeploymentExecutor) ObserveOriginal(ctx context.Context, op IDEDeploymentOperation) (IDEDeploymentResult, error) {
-	v, err := e.inspect(ctx, op)
+	if record, err := readIDECreatedRecord(e.createdInstanceFile(op)); err == nil && sameIDECreatedSelection(record.Operation, op) {
+		op.SlotRevision = record.Operation.SlotRevision
+	}
+	observation, err := e.beginOriginalRuntimeObservation(ctx, op)
 	if err != nil {
 		return IDEDeploymentResult{}, err
 	}
+	defer observation.artifact.file.Close()
+	op, v := observation.operation, observation.inspection
 	r := IDEDeploymentResult{RequestID: op.RequestID, ResourceID: op.ResourceID, Binding: op.Binding, DeploymentID: v.ID, RuntimeKind: "bounded-node-job", RuntimeURL: strings.TrimRight(e.cfg.ServerOrigin, "/") + "/api/v1/ide/deployments/" + op.RequestID + "/runtime"}
+	r.SlotRevision = op.SlotRevision
+	r.ManifestVersion, r.ManifestBinding, r.ContentBinding = op.ManifestVersion, op.ManifestBinding, op.ContentBinding
 	if e.cfg.RuntimeOrigin != "" {
 		runtimeURL, err := e.projectURL(op.RuntimeHandle)
 		if err != nil {
@@ -429,10 +458,16 @@ func (e *OCIIDEDeploymentExecutor) ObserveOriginal(ctx context.Context, op IDEDe
 			r.RuntimeURL = strings.TrimRight(base.String(), "/") + "/"
 			r.RuntimeKind = "node-http-project"
 		}
+		if err := observation.finish(ctx, true); err != nil {
+			return IDEDeploymentResult{}, err
+		}
 		r.State = "running"
 		return r, nil
 	}
 	if v.State.Status == "exited" {
+		if err := observation.finish(ctx, true); err != nil {
+			return IDEDeploymentResult{}, err
+		}
 		code := v.State.ExitCode
 		r.ExitCode = &code
 		if code == 0 && !v.State.OOMKilled {
@@ -449,16 +484,20 @@ func (e *OCIIDEDeploymentExecutor) Logs(ctx context.Context, op IDEDeploymentOpe
 	if maximum < 1 || maximum > 64<<10 {
 		return nil, ErrInvalid
 	}
-	inspection, err := e.inspect(ctx, op)
+	observation, err := e.beginOriginalRuntimeObservation(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-	body, err := e.run(ctx, "logs", "--tail=1000", "--timestamps", inspection.ID)
+	defer observation.artifact.file.Close()
+	body, err := e.run(ctx, "logs", "--tail=1000", "--timestamps", observation.inspection.ID)
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(body)) > maximum {
 		return nil, fmt.Errorf("%w: runtime log bound", ErrIDEExistingRuntimeUnavailable)
+	}
+	if err := observation.finish(ctx, false); err != nil {
+		return nil, err
 	}
 	return body, nil
 }

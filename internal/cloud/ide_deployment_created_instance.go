@@ -19,6 +19,9 @@ type ideCreatedInstanceRecord struct {
 }
 
 func sameIDECreatedSelection(a, b IDEDeploymentOperation) bool {
+	if !sameIDETransition(a, b) || a.SlotRevision != "" && b.SlotRevision != "" && a.SlotRevision != b.SlotRevision {
+		return false
+	}
 	return a.RequestID == b.RequestID && a.Binding == b.Binding && a.ResourceID == b.ResourceID && a.PublisherID == b.PublisherID && a.ManifestSHA256 == b.ManifestSHA256 && a.ApprovalSHA256 == b.ApprovalSHA256 && a.RuntimeHandle == b.RuntimeHandle && a.RuntimeSeconds == b.RuntimeSeconds && a.ResourceApprovalRef == b.ResourceApprovalRef
 }
 

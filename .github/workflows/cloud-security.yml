@@ -2,7 +2,7 @@ name: Cloud security and recovery gates
 
 on:
   push:
-    branches: [codex/final-cloud]
+    branches: [codex/final-cloud, 'codex/cloud-oci-runtime-*', 'codex/cloud-file-session-*', 'codex/cloud-offline-queue-*']
     paths:
       - 'apps/cloud/**'
       - 'apps/docs/**'
@@ -35,8 +35,176 @@ permissions:
   contents: read
 
 jobs:
+  cloud-offline-original-queue:
+    name: Cloud original offline queue controls
+    if: ${{ startsWith(github.ref, 'refs/heads/codex/cloud-offline-queue-') || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'codex/cloud-offline-queue-')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check Web and mobile original operation recovery
+        run: node --test apps/cloud/tests/web-offline-original-queue.test.mjs apps/cloud/tests/web-verified-download.test.mjs apps/cloud/tests/web-share-link.test.mjs apps/cloud/tests/web-shared-intent-context.test.mjs apps/cloud/tests/web-pagination.test.mjs apps/cloud/tests/web-list-snapshot.test.mjs apps/cloud/tests/web-export-session.test.mjs apps/cloud/tests/web-quota-display.test.mjs apps/cloud/tests/web-access-original-observation.test.mjs apps/cloud/mobile/src/offline-queue.test.ts apps/cloud/mobile/src/picked-file-read.test.ts apps/cloud/mobile/src/local-original-preview.test.ts apps/cloud/mobile/src/download-pinned.test.ts apps/cloud/mobile/src/link-observation.test.ts apps/cloud/mobile/src/multipart-original-observation.test.ts apps/cloud/mobile/src/multipart-receipt-file.test.ts apps/cloud/mobile/src/multipart-followup-observation.test.ts apps/cloud/mobile/src/current-original-object.test.ts apps/cloud/mobile/src/shared-files.test.ts apps/cloud/mobile/src/share-approval-observation.test.ts apps/cloud/mobile/src/grant-revoke-observation.test.ts apps/cloud/mobile/src/share-requests.test.ts apps/cloud/mobile/src/multipart-local-plan.test.ts apps/cloud/mobile/src/multipart-request-binding.test.ts apps/cloud/mobile/src/multipart-local-draft.test.ts apps/cloud/mobile/src/multipart-draft-entry.test.ts
+      - name: Check mobile multipart original file binding
+        run: node --test --test-name-pattern='^(hash initialization|part recovery|multipart local inspection|multipart inspection fails|local inspection UI|stale inspection stop|session change)' apps/cloud/mobile/src/multipart-inspection.test.ts
+      - name: Check local draft host transaction recovery when supported
+        run: python3 apps/cloud/mobile/tests/local-draft-host-check.py
+      - name: Check Android receipt stream limit
+        run: |
+          mkdir -p "$RUNNER_TEMP/cloud-receipt-check"
+          javac --release 17 -d "$RUNNER_TEMP/cloud-receipt-check" apps/cloud/mobile/android/app/src/main/java/com/ynxweb4/cloud/ReceiptBoundedInput.java apps/cloud/mobile/android/app/src/test/java/com/ynxweb4/cloud/ReceiptBoundedInputCheck.java
+          java -cp "$RUNNER_TEMP/cloud-receipt-check" com.ynxweb4.cloud.ReceiptBoundedInputCheck
+      - name: Check direct recovery and state-writer lock primitive
+        run: go test -count=1 -run '^TestP04(Direct(Commit|Initiation)|WriterLock|PrivateHostRetainsOwnedAI|PrivateHostDrainsBorrowed|ServiceStateAdmissionCoverage|ServiceIdentity|OwnedAIConsentUnknown)' ./internal/cloud
+      - name: Check original Service identity under race detector
+        run: go test -race -count=1 -run '^TestP04ServiceIdentity' ./internal/cloud
+      - name: Check isolated PUBLIC development service and CLI cold recovery
+        run: |
+          go build -mod=readonly -o "$RUNNER_TEMP/ynx-cloudd-public" ./apps/cloud/cmd/ynx-cloudd
+          node apps/cloud/scripts/dev-cli-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-link-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-version-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-snapshot-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-share-request-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-access-decision-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+          node apps/cloud/scripts/dev-cli-grant-revoke-journey.mjs "$RUNNER_TEMP/ynx-cloudd-public" "$RUNNER_TEMP"
+      - name: Check mobile pagination against isolated original HTTP
+        run: go test -race -count=1 -timeout=120s -run '^TestP04PaginationSnapshotMobileActualHTTP$' ./internal/cloud
+      - name: Check mobile multipart receipts from original CLI
+        run: |
+          node apps/cloud/mobile/tests/multipart-cli-overlay.mjs "$RUNNER_TEMP/cloud-mobile-cli-overlay.json"
+          go test -count=1 -timeout=120s -overlay "$RUNNER_TEMP/cloud-mobile-cli-overlay.json" -run '^TestP04Mobile(CLIMultipart|MultipartBinding|OriginalNoStore|PNGPreview|SharedFiles|ShareApproval)HTTP$' ./internal/cloud
+      - name: Check Web quota against isolated original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04Web(Quota|LivePaginationDuplicate|Snapshot)ActualHTTP$' ./internal/cloud
+      - name: Check Web original sharing UNKNOWN against isolated HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebShareListingUnknownActualHTTP$' ./internal/cloud
+      - name: Check Web selected original access receipt against isolated HTTP
+        run: go test -race -count=1 -timeout=120s -run '^TestP04WebAccessReceiptObservationColdActualHTTP$' ./internal/cloud
+  actual-oci-runtime:
+    name: Actual isolated OCI lifecycle only
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/cloud-oci-runtime-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frozen own source and existing Docker capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oci-evidence" "$RUNNER_TEMP/oci-source"
+          printf '%s  %s\n' 037435467fa630786deb31976d496c67562ba795bbe6fa6bba47848e8cf57846 apps/cloud/tests/oci-focused-normal-source.tar.gz | sha256sum --check
+          tar -xzf apps/cloud/tests/oci-focused-normal-source.tar.gz -C "$RUNNER_TEMP/oci-source"
+          docker info --format '{{json .}}' > "$RUNNER_TEMP/oci-evidence/docker-info.json" 2> "$RUNNER_TEMP/oci-evidence/docker-info.stderr"
+          df -Pk "$RUNNER_TEMP" > "$RUNNER_TEMP/oci-evidence/disk.txt"
+          python3 - <<'PY'
+          import os,json,shutil,hashlib
+          root=os.path.join(os.environ['RUNNER_TEMP'],'oci-source')
+          data=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'oci-evidence/docker-info.json')))
+          assert data.get('ServerVersion') and data.get('Driver') and data.get('MemTotal',0)>=1024**3, 'Docker daemon/memory not available'
+          assert shutil.disk_usage(root).free>=5*1024**3, 'insufficient existing runner disk'
+          for row in json.load(open(os.path.join(root,'SOURCE.json')))['files']:
+            raw=open(os.path.join(root,row['relative']),'rb').read()
+            assert hashlib.sha256(raw).hexdigest()==row['sha256'],row['relative']
+          PY
+      - name: Pull only the locked official Node Linux image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 docker.io/library/node@sha256:9f0dde62d10e7ff7a310ecaebd66225f6b46c17e6cb778449a77b05d3541bea2 2>&1 | tee "$RUNNER_TEMP/oci-evidence/image-pull.txt"
+          image_id="$(docker image inspect --format '{{.Id}}' docker.io/library/node@sha256:9f0dde62d10e7ff7a310ecaebd66225f6b46c17e6cb778449a77b05d3541bea2)"
+          docker image inspect "$image_id" > "$RUNNER_TEMP/oci-evidence/image-inspect.json"
+          python3 - <<'PYIMAGE'
+          import os,json,re
+          image=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'oci-evidence/image-inspect.json')))[0]
+          digest='sha256:9f0dde62d10e7ff7a310ecaebd66225f6b46c17e6cb778449a77b05d3541bea2'
+          assert image.get('Os')=='linux' and image.get('Architecture')=='amd64', 'locked Linux/amd64 image required'
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}',image.get('Id','')), 'exact image ID required'
+          assert any(x.endswith('@'+digest) and x.split('@')[0] in ['node','docker.io/library/node'] for x in image.get('RepoDigests',[])), 'locked official repository digest required'
+          PYIMAGE
+          printf 'YNX_ACTUAL_OCI_IMAGE=%s\n' "$image_id" >> "$GITHUB_ENV"
+          printf 'YNX_ACTUAL_OCI_BINARY=%s\n' "$(command -v docker)" >> "$GITHUB_ENV"
+          printf 'YNX_ACTUAL_OCI_SOCKET=/var/run/docker.sock\n' >> "$GITHUB_ENV"
+      - name: Run the actual artifact and stored-usage delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/oci-source"
+          node --check apps/cloud/client/deployment-observation-cli.fixture.mjs
+          GOMAXPROCS=1 go test -mod=readonly -tags cloud_oci_recovery -count=1 -timeout=180s -json -run '^TestP04ActualOCIArtifactAndStoredUsageIntegrity$' ./internal/cloud | tee "$RUNNER_TEMP/oci-evidence/actual-lifecycle.jsonl"
+      - name: Preserve actual results and scoped cleanup
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/oci-evidence"
+          docker ps -a --no-trunc --filter label=ynx.ide.runtime=bounded-node-job > "$RUNNER_TEMP/oci-evidence/final-containers.txt" 2>&1 || true
+          ids="$(docker ps -aq --filter label=ynx.ide.runtime=bounded-node-job --filter label=ynx.ide.resource=PUBLIC_J23_QA_RESOURCE)"
+          if [ -n "$ids" ]; then docker rm -f $ids; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p04-actual-oci-${{ github.sha }}
+          path: ${{ runner.temp }}/oci-evidence
+          if-no-files-found: error
+          retention-days: 30
+  file-session-current-source:
+    name: Cloud file session currentness and protocol routing
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/cloud-file-session-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check current Cloud file client lifetime controls
+        run: node --test apps/cloud/client/file-session-v2-cancel-race.test.mjs
+      - name: Verify and extract the exact own source delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' e4e1cfb58f8e169ccccd73935bcb9d75988d55ddfddc559e64e9a1ffc2a2624c apps/cloud/tests/file-session-v2-source.tar.gz | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/file-source" "$RUNNER_TEMP/file-evidence"
+          tar -xzf apps/cloud/tests/file-session-v2-source.tar.gz -C "$RUNNER_TEMP/file-source"
+          python3 - <<'PYCLOUD'
+          import os,json,hashlib
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP'])/'file-source'
+          for row in json.loads((root/'SOURCE.json').read_text())['files']:
+            assert hashlib.sha256((root/row['relative']).read_bytes()).hexdigest()==row['sha256'],row['relative']
+          PYCLOUD
+      - name: Run only the new current and no-fallback controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/file-source"
+          node --check apps/cloud/client/file-session-v2-client.mjs
+          GOMAXPROCS=2 go test -race -mod=readonly -count=1 -timeout=90s -json -run '^TestP04FileSessionV2AuthorityFailureDoesNotInventRevocation$' ./internal/cloud | tee "$RUNNER_TEMP/file-evidence/authority-failure.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p04-file-session-current-${{ github.sha }}
+          path: ${{ runner.temp }}/file-evidence
+          if-no-files-found: error
+          retention-days: 30
   ide-consumer-source:
-    name: IDE consumer source integration only
+    name: Cloud object workflow and IDE consumer source integration
     if: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
@@ -50,7 +218,7 @@ jobs:
           # The fixed authorized baseline must remain available as this branch
           # accumulates repairs; a shallow window cannot prove its ancestry.
           fetch-depth: 0
-      - name: Enforce the authorized source-only delta
+      - name: Enforce the authorized Cloud and IDE source delta
         shell: bash
         run: |
           set -euo pipefail
@@ -59,17 +227,39 @@ jobs:
           git diff --name-only -z "$baseline" HEAD > "$RUNNER_TEMP/ide-consumer-paths"
           while IFS= read -r -d '' file; do
             case "$file" in
-              internal/cloud/ide_deployment*.go|internal/cloud/server.go) ;;
+              internal/cloud/ide_deployment*.go|internal/cloud/server.go|internal/cloud/file_session_v2*.go|internal/cloud/wallet_session_current_test.go) ;;
+              internal/cloud/private_host*.go) ;;
+              internal/cloud/service.go|internal/cloud/types.go|internal/cloud/store.go|internal/cloud/adapters.go|internal/cloud/lifecycle.go) ;;
+              internal/cloud/object_versions*.go|internal/cloud/object_commit_fence*.go|internal/cloud/object_durability_test.go|internal/cloud/object_operations.go|internal/cloud/object_workflow_test.go) ;;
+              internal/cloud/object_download_original_test.go) ;;
+              apps/cloud/client/*.mjs|apps/cloud/client/README.md) ;;
+              apps/cloud/client/package.json|apps/cloud/client/package-lock.json|apps/cloud/client/deployment-v2-supplier.json|apps/cloud/client/vendor/ynx-chain-open-protocol-0.0.0-dev.4.tgz) ;;
               internal/developerauthority/*.go|internal/developerauthority/schema.sql) ;;
               internal/developerauthority/original_ide_source_schema.sql) ;;
               apps/cloud/cmd/ynx-cloudd/main.go|apps/cloud/cmd/ynx-cloudd/ide_runtime*.go) ;;
+              apps/cloud/cmd/ynx-cloud-runtime-check/main.go) ;;
               apps/cloud/sdk/index.js|apps/cloud/sdk/index.d.ts|apps/cloud/sdk/package.json) ;;
               apps/cloud/sdk/observe-ide-deployment.mjs|apps/cloud/sdk/observe-ide-deployment.d.ts) ;;
-              apps/cloud/tests/ide-deployment*.test.mjs|apps/cloud/IDE_DEPLOYMENT_SOURCE_INPUTS.json) ;;
-              apps/cloud/scripts/load-protected-cloud-image.sh|apps/cloud/scripts/verify-protected-cloud-image.sh|apps/cloud/CONTAINER_OPERATIONS.md) ;;
-              infra/docker/ynx-cloudd.Dockerfile|infra/docker/ynx-cloudd.Dockerfile.dockerignore) ;;
+              apps/cloud/tests/ide-deployment*.test.mjs|apps/cloud/IDE_DEPLOYMENT_SOURCE_INPUTS.json|apps/cloud/IDE_USAGE_BILL_PROVENANCE.md|apps/cloud/ORIGINAL_PRIVATE_HOST.md|apps/cloud/OCI_RESOURCE_PREFLIGHT.md) ;;
+              apps/cloud/scripts/compose-native-pay.mjs|apps/cloud/scripts/compose-deployment-v2-auth.mjs|apps/cloud/scripts/normal-auth-source-composition.mjs|apps/cloud/tests/native-pay-composition.integration.go.txt) ;;
+              apps/cloud/scripts/check-native-file-compose.mjs|apps/cloud/scripts/load-protected-cloud-image.sh|apps/cloud/scripts/verify-protected-cloud-image.sh|apps/cloud/CONTAINER_OPERATIONS.md) ;;
+              apps/cloud/AUTH_NORMAL_SOURCE_COMPOSITION.md) ;;
+              apps/cloud/scripts/compose-pinned-cloud-runtime.mjs|apps/cloud/tests/pinned-runtime-composition.test.mjs) ;;
+              apps/cloud/scripts/verify-finite-get-consumer-evidence.mjs|apps/cloud/tests/finite-get-consumer-evidence.test.mjs) ;;
+              apps/cloud/V2_ORIGINAL_DEPLOYMENT_RECEIPTS.md) ;;
+              apps/cloud/scripts/compose-current-cloud-sdk.mjs|apps/cloud/client/profiles/cloud-sdk795-production-lock.json|apps/cloud/CURRENT_SDK_PRODUCTION_COMPOSITION.md) ;;
+              apps/cloud/scripts/cloud-current-sdk-role-probe.mjs) ;;
+              apps/cloud/scripts/package-current-cloud-client.mjs) ;;
+              apps/cloud/client/profiles/cloud-sdk-d8-production-lock.json) ;;
+              apps/cloud/client/profiles/cloud-sdk-typed390-production-lock.json) ;;
+              apps/cloud/client/profiles/cloud-sdk-receiver405-production-lock.json) ;;
+              apps/cloud/client/profiles/cloud-sdk-tls-wpr420-production-lock.json) ;;
+              apps/cloud/client/profiles/cloud-sdk-browser462-production-lock.json|apps/cloud/FILE_SESSION_V2.md) ;;
+              apps/cloud/IDE_DEPLOYMENT_GET_WIRE.md) ;;
+              apps/cloud/tests/private-host-normal-consumer.go.txt) ;;
+              infra/docker/ynx-cloudd.Dockerfile|infra/docker/ynx-cloudd.Dockerfile.dockerignore|infra/docker/cloud-native-compose.yml|infra/docker/cloud-native-loaded-compose.yml) ;;
               .github/workflows/cloud-security.yml|.github/workflows/ci.yml|.github/workflows/cloud-docs-ios-simulator.yml) ;;
-              *) printf 'Outside authorized IDE consumer scope: %s\n' "$file" >&2; exit 1 ;;
+              *) printf 'Outside authorized Cloud/IDE source scope: %s\n' "$file" >&2; exit 1 ;;
             esac
           done < "$RUNNER_TEMP/ide-consumer-paths"
       - uses: actions/setup-go@v5
@@ -79,6 +269,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install the pinned Cloud V2 DATA supplier offline
+        run: npm ci --prefix apps/cloud/client --offline --ignore-scripts --no-audit --no-fund
       - name: Bind bridge test to the selected Node runtime
         shell: bash
         run: |
@@ -121,12 +313,136 @@ jobs:
       - name: Require actual complete race execution evidence
         run: node apps/cloud/tests/ide-deployment-race-evidence.test.mjs --verify "$RUNNER_TEMP/ide-source-race.jsonl" "$RUNNER_TEMP/ide-source-normal.jsonl"
       - name: Original SDK transport and observation integration
-        run: node --test apps/cloud/tests/ide-deployment*.test.mjs
+        run: node --test apps/cloud/tests/ide-deployment*.test.mjs apps/cloud/tests/pinned-runtime-composition.test.mjs apps/cloud/tests/finite-get-consumer-evidence.test.mjs
+      - name: Protected native file-session Compose configuration
+        run: node apps/cloud/scripts/check-native-file-compose.mjs
+      - name: Original finite-read response and cancellation fences
+        run: go test -race -count=1 -timeout=90s -run '^(TestIDEDeploymentReadFence|TestIDEReadCleanup)' ./internal/cloud
+      - name: Web download selection lifecycle over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebDownloadLifecycleActualHTTP$' ./internal/cloud
+      - name: Web version history over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebVersionHistoryActualHTTP$' ./internal/cloud
+      - name: Web sharing session switch over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebShareSessionSwitchActualHTTP$' ./internal/cloud
+      - name: Web direct recovery ordering over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebDirectRecoveryOrderingActualHTTP$' ./internal/cloud
+      - name: Web pagination handoff over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebPaginationHandoffActualHTTP$' ./internal/cloud
+      - name: Web safe download type over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebSafeDownloadActualHTTP$' ./internal/cloud
+      - name: Web text preview over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebTextPreviewActualHTTP$' ./internal/cloud
+      - name: Web folder search navigation over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebFolderSearchActualHTTP$' ./internal/cloud
+      - name: Web audit view selection over original HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04WebAuditClearsFileSelectionActualHTTP$' ./internal/cloud
+      - name: Original observation cache protection over HTTP
+        run: go test -race -count=1 -timeout=90s -run '^TestP04OriginalObservationNoStoreActualHTTP$' ./internal/cloud
+      - name: Original Auth request-child caller and handler cleanup
+        run: go test -tags cloud_auth_v2 -race -count=1 -timeout=90s -run '^TestIDEReadCleanup' ./internal/cloud
+      - name: Independent object, deployment and usage-billing lifecycle
+        run: |
+          node --test apps/cloud/client/*.test.mjs
+          go test -race -count=1 -timeout=120s -run '^TestP04AutomaticOwner' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04(DirectPublicEntryRequiresIsolation|RecoveryExplicitStateName|DirectInitiation|PrivateHostDrainsBorrowedDirectProvider)' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04ObservePendingCLI' ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -timeout=120s -run '^TestP04Restore(StateFile|DefaultStateFile)CLI$' ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -timeout=120s -run '^TestP04StateFileOriginalStartupProcess$' ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -timeout=90s -run '^TestP04ExplicitStateDoesNotMigrateOrInitialize$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04(RestoredCustomStateRejectsDefaultInitialization|RestorePendingOnlyKeepsOriginalUnknown)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04LegacyUnmarkedStateAmbiguity$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04(LegacyTelemetryIsColdRestartAmbiguity|OwnedTelemetry.*|SessionStatusRetainsUnknownCommitInsteadOfRevocation401)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04LegacyStateAmbiguityCLI$' ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalStateEvidenceReadOnlyMigration$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalStateEvidenceCLI$' ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalFileAndShareContentBrowserSafety$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04AccessRequestsBoundToSessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04ObjectReadsBoundToSessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=180s -run '^TestP04(ObjectMutationSessionProduct|SharingSessionProduct)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalAccessSessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04CollaborationSessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04ContentWriteSessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04UploadHandlersRejectOtherProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04MultipartCloudSessionHTTP$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04ListAndOriginalQuerySessionProduct$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04(DirectCancelDoesNotRaceCompletion|DirectCancelUnknownIsNotReplayedAfterRestart|DirectCancelPrepareUnknownNeverEntersProvider|MultipartCancelCannotOvertakeCompletion|MultipartReturnedPartsDoNotAliasState|MultipartCompletionKillKeepsOriginalUnknown)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Multipart(CompletionPersistsOriginalBinding|CommitKillReconcilesOriginal)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04(DeleteFilePreservesActiveMultipartPart|DeleteFilePreservesPartBeingWritten|CancelDirectPreservesCommittedSharedObject|DirectDeleteExcludesSameHashOnly|RetryDeleteRejectsLiveReference|DeleteObjectUnknownIsNotRetried|DeleteObjectKillRetainsUnknown)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Multipart(LargerThanSingleUpload|LargerStillScanned|RemoteReadBoundAndIntegrity)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Rollback(RejectsLossOfOriginalOperationsAndShares|PreservesRepresentableFileRevision)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LocalFolderShareOriginalBackupRestore$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04RollbackRejectsLostLifecycleUsageAndErasure$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04RollbackRejects(DirectCancellationUnknown|CanceledDirectUpload|CompletingMultipart)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04BackupRestoresUsageTransitionAndErasureEvidence$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Lifecycle(LostResultIsNeverReplayed|MismatchedResultRemainsUnknown|HTTPUnknownCarriesOriginalID|KillDuringProviderDoesNotReplay)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LifecycleFence(BeforeProviderRetiresActive|AfterProviderPreservesOriginalHTTP)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Remote(StoreOriginalMutationRejectsRedirect|LifecycleRedirectStaysOriginalUnknownHTTP)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Lifecycle(NoProviderDoesNotCreateOriginal|PreCanceledNeverEntersProvider|TypedNilProviderDoesNotCreateOriginal)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Lifecycle(CopyProtectsActiveMultipart|CopyProtectsActiveDirect|UnresolvedBlocksOnlySameHashWriter|WaitsForSameHashPartPublication)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Pagination(RejectsChangedSelection|SnapshotScopeAndLegacyCursor|SnapshotHTTPConflict|SnapshotActualHTTP)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04(Object|Blob|Deployment|Billing|OriginalBillProvenance|PrivateHost(Normal|ReadCold|Retain|Partial)|OCIReadiness|UsageDocker28Frame)' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04PrivateHostActualCLITwoTenantsVersionsRevocationCold$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04PrivateHostSessionCLIOriginalCredentialColdAndLostRevoke$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04SessionStatusRetainsUnknownCommitInsteadOfRevocation401$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04Quota(RequiresOriginalProductReadScope|UnknownSnapshotDoesNotReportDefiniteUsage|ReportsProductUsageAndSharedAccountLimit)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalVersion' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalDownloadCLIRecoversPinnedVersionAfterRestartAndRevoke$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestIDEDeploymentRuntime(LateResponseFence|RejectedResponseBodyIsClosed|FencePreservesPOSTWithEmptyLog)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04(OCIOriginalObservation|ObservationSnapshot|UsageOriginalArtifact)' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04IDEProjectRuntimeBodyLimitExcludesHTTPHeaders$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalAccessDecision' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04FileSessionV2DecisionScopeRemainsUnavailable$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04DeploymentV2NormalClientHTTPNeverUsesLegacyGrant$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^(TestP04StagedHashWindowRejectsRewriteWithRestoredMtime|TestIDEDeploymentStaged)' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^(TestP04UsageSettlementOriginalCommitUnknown|TestP04DirectVerifyResetPreservesFirstCauseAndUnknown|TestP04DirectVerifyFailureDoesNotRestoreCanceledUpload|TestP04ErasePrepareUnknownDoesNotCallProvider|TestP04EraseProviderUnknownIsNotReplayedAfterRestart|TestP04EraseProviderKilledAfterEntryRemainsUnknown|TestP04DeletionRetryProviderUnknownIsNotReplayed|TestProductDataErasureIsComprehensiveIsolatedAndTruthful|TestErasureProviderRetryCompletesReceiptAndRemovesRawOwnerRecord)$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalUsageRecordsColdIntegrity$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04(WalletSessionPostVerifyCurrent|FileSessionV2(RejectsBearerAndUnregistered|UnavailableIsNotRevocation|PartialConfigurationRejected))$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalAccess' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalGrant' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LegacyGrant(DefinitePersistenceFailureRestoresACL|UnknownColdReconcilesOriginalACL)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04PendingACL' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04GrantDetached' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LinkDetached' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04ObjectViews' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04AuditViews' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04(ScannerCannotChangeSelectedFileBytes|CreateRetainsInputWhileScannerWaits|ScannerMutationActualHTTPAndColdPositive)$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartPrecancel' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartReset' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartMutation' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartInitiate' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartOriginal' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartPartOriginal' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartCompletionOriginal' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartProviderIntent' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartPublicView' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04VersionPublicView' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LifecyclePublicView' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04LifecycleSnapshotUnknown' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04StarSnapshot' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Access(Request|Decision|Denial|Approval)' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalShareRequest' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Egress' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Export' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04Erasure(Observation|Receipt)' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04PermanentDelete' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04ErasePrepareUnknownFileVisibility$' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartCompletionInvalidSelection' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartIntegrity' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04MultipartBoundCompletion' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalShareListing' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalLink' ./internal/cloud
+          go test -race -count=1 -timeout=120s -run '^TestP04OriginalTrash' ./internal/cloud
+          go test -race -count=1 -timeout=300s -run '^TestP04Folder' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04V2NormalReadbackOriginalLogsUsageBillColdAndRevoke$' ./internal/cloud
+          go test -race -count=1 -timeout=180s -run '^TestP04V2DurableReceiptNormalBillingColdAndRevoke$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04OriginalNativeIntent' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestP04V2NativeIntentNormalClientColdAndRevoke$' ./internal/cloud
+          go test -race -count=1 -timeout=90s -run '^TestIDEV2DATANormalStartupActualConstructorPreservesSource$' ./apps/cloud/cmd/ynx-cloudd
   # Full checks remain defined, but are NOT authorized for this narrow draft PR.
   # Their skipped status must not be represented as full Cloud acceptance.
   security-recovery:
     if: >-
-      ${{ !(github.event_name == 'pull_request' &&
+      ${{ !startsWith(github.ref, 'refs/heads/codex/cloud-file-session-') && !startsWith(github.ref, 'refs/heads/codex/cloud-oci-runtime-') && !(github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.head_ref == 'codex/cloud-key-recovery-rotation') }}
     runs-on: ubuntu-latest
@@ -146,8 +462,15 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Static security, dependency, SBOM, script, and artifact gate
         run: node apps/cloud/scripts/security-gate.mjs
+      - name: Install the pinned Cloud V2 DATA supplier offline
+        run: npm ci --prefix apps/cloud/client --offline --ignore-scripts --no-audit --no-fund
       - name: Cloud control-plane tests
-        run: go test ./internal/cloud ./internal/developerauthority ./apps/cloud/cmd/ynx-cloudd
+        run: |
+          node --test apps/cloud/tests/pinned-runtime-composition.test.mjs
+          node --test apps/cloud/tests/finite-get-consumer-evidence.test.mjs
+          node --test apps/cloud/client/*.test.mjs
+          go test ./internal/cloud ./internal/developerauthority ./apps/cloud/cmd/ynx-cloudd
+          go test -race -count=1 -run '^TestP04(Service(Identity|Close)|DataOwner|OwnedServiceSnapshot|OwnedMigration|PrivateHostOwnerClose|AutomaticOwner)' ./internal/cloud
       - name: Cloud Web, SDK, accessibility, and product-boundary gates
         run: |
           npm --prefix apps/cloud test

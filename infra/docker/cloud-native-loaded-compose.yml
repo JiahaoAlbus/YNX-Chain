@@ -1,0 +1,5 @@
+services:
+  ynx-cloudd:
+    build: !reset null
+    image: "${YNX_CLOUD_NATIVE_IMAGE_ID:?Set the verified local Cloud image ID}"
+    pull_policy: never

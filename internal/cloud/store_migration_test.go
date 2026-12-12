@@ -38,6 +38,9 @@ func TestLegacyV1MigrationBackupAndRollback(t *testing.T) {
 	if json.Unmarshal(current, &v2) != nil || v2.SchemaVersion != CurrentStateSchemaVersion || !verifyStoredState(current, v2) {
 		t.Fatal("migrated current state is invalid")
 	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	rollback := filepath.Join(dir, "rollback-v1.json")
 	if err := RollbackStateToV1(path, rollback); err != nil {
 		t.Fatal(err)

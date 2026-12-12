@@ -14,11 +14,30 @@ type Scanner interface {
 	Scan(context.Context, string, string, []byte) error
 }
 
+// A scanner examines a private copy. A scanner that changes its input cannot
+// approve different bytes from the ones the original operation will publish.
+func scanOriginalContent(ctx context.Context, scanner Scanner, name, mimeType string, content []byte) error {
+	view := bytes.Clone(content)
+	if err := scanner.Scan(ctx, name, mimeType, view); err != nil {
+		return err
+	}
+	if !bytes.Equal(view, content) {
+		return errors.New("scanner changed selected file bytes")
+	}
+	return nil
+}
+
 type BoundedScanner struct{}
 
-func (BoundedScanner) Scan(_ context.Context, name, mimeType string, content []byte) error {
-	if len(content) > MaxUploadBytes {
-		return fmt.Errorf("file exceeds %d byte limit", MaxUploadBytes)
+func (BoundedScanner) Scan(ctx context.Context, name, mimeType string, content []byte) error {
+	limit := MaxUploadBytes
+	if ctx != nil {
+		if id, _ := ctx.Value(multipartCompletionContextKey{}).(string); id != "" {
+			limit = MaxMultipartBytes
+		}
+	}
+	if len(content) > limit {
+		return fmt.Errorf("file exceeds %d byte limit", limit)
 	}
 	ext := strings.ToLower(filepath.Ext(name))
 	blocked := map[string]bool{".exe": true, ".dll": true, ".dylib": true, ".scr": true, ".bat": true, ".cmd": true}

@@ -31,9 +31,11 @@ account, caller-generated context ID, and version through authenticated
 additional data. Upload the returned `content` bytes and pass the returned
 `encryption` metadata to Cloud object, multipart, or direct-upload creation.
 
-The raw key and recovery material remain user-held. YNX Cloud never receives
-the key, cannot recover plaintext, and cannot silently change the account,
-product, context ID, or version without authentication failure. Callers must
+When callers keep the keys outside Cloud and upload only the encrypted output,
+the service does not need the content key. Authentication detects changes to
+the account, product, context ID, or version. The ordinary Cloud Web and mobile
+upload flows do not use this candidate; a client-side metadata flag alone does
+not prove encryption or key custody. Callers must
 store the key outside the uploaded object and must not place it in `keyHint`,
 logs, analytics, URLs, or support tickets.
 

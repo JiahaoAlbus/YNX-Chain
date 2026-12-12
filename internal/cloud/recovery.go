@@ -27,7 +27,7 @@ type RecoveryManifest struct {
 	Files           []RecoveryFile `json:"files"`
 }
 
-func CreateRecoveryBackup(source, destination, boundary string, now time.Time) (RecoveryManifest, error) {
+func createRecoveryBackupLegacy(source, destination, boundary string, now time.Time) (RecoveryManifest, error) {
 	source, destination = filepath.Clean(source), filepath.Clean(destination)
 	if source == destination || strings.HasPrefix(destination+string(filepath.Separator), source+string(filepath.Separator)) {
 		return RecoveryManifest{}, errors.New("backup destination must be outside the live data directory")
@@ -99,7 +99,7 @@ func CreateRecoveryBackup(source, destination, boundary string, now time.Time) (
 	return manifest, nil
 }
 
-func RestoreRecoveryBackup(source, destination string) (RecoveryManifest, error) {
+func restoreRecoveryBackupLegacy(source, destination string) (RecoveryManifest, error) {
 	manifest, err := VerifyRecoveryBackup(source)
 	if err != nil {
 		return RecoveryManifest{}, err
@@ -135,10 +135,11 @@ func VerifyRecoveryBackup(source string) (RecoveryManifest, error) {
 	defer f.Close()
 	decoder := json.NewDecoder(io.LimitReader(f, 4<<20))
 	decoder.DisallowUnknownFields()
-	var manifest RecoveryManifest
-	if err := decoder.Decode(&manifest); err != nil || decoder.Decode(&struct{}{}) != io.EOF || manifest.Schema != "ynx-cloud-recovery/v1" || manifest.CreatedAt == "" || manifest.StorageBoundary == "" || len(manifest.Files) == 0 {
+	var wire recoveryManifestInput
+	if err := decoder.Decode(&wire); err != nil || decoder.Decode(&struct{}{}) != io.EOF || wire.Schema != "ynx-cloud-recovery/v1" || wire.CreatedAt == "" || wire.StorageBoundary == "" || len(wire.Files) == 0 || !validRecoveryRootDigest(wire.ObjectRootDigest) {
 		return RecoveryManifest{}, errors.New("invalid recovery manifest")
 	}
+	manifest := wire.RecoveryManifest
 	seen := map[string]bool{}
 	var total int64
 	for _, file := range manifest.Files {

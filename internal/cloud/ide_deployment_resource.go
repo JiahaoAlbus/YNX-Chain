@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,10 @@ var ErrIDEResourceBusy = errors.New("original IDE resource remains occupied or u
 // allocation while a prior operation is running or its result is UNKNOWN.
 // This is an owned single-resource fence, not a scheduler, lease or authority.
 func (e *OCIIDEDeploymentExecutor) acquireResource(ctx context.Context, p IDEDeploymentPermit, current func() error) (func(), error) {
+	return e.acquireExecutionResource(ctx, legacyIDEExecution(p), current)
+}
+
+func (e *OCIIDEDeploymentExecutor) acquireExecutionResource(ctx context.Context, p ideExecutionSnapshot, current func() error) (func(), error) {
 	if current == nil {
 		return nil, ErrDenied
 	}
@@ -39,15 +44,44 @@ func (e *OCIIDEDeploymentExecutor) acquireResource(ctx context.Context, p IDEDep
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		lock.Close()
-		return nil, ErrIDEResourceBusy
+		return nil, ideBeforeDispatchError{ErrIDEResourceBusy}
 	}
 	release := func() { _ = unix.Flock(fd, unix.LOCK_UN); _ = lock.Close() }
 	file := prefix + ".json"
-	if err := e.reconcileResourceRecord(ctx, file, p); err != nil {
+	if err := e.reconcileExecutionResourceRecord(ctx, file, p); err != nil {
+		release()
+		return nil, ideBeforeDispatchError{err}
+	}
+	previousRevision := uint64(0)
+	if prior, err := readIDECreatedRecord(file); err == nil {
+		previousRevision = 1 // Existing legacy reservation is the first known revision.
+		if prior.Operation.SlotRevision != "" {
+			previousRevision, err = ideSlotNumber(prior.Operation.SlotRevision)
+			if err != nil || previousRevision == 0 {
+				release()
+				return nil, ErrIDEDeploymentConflict
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		release()
 		return nil, err
 	}
-	op := IDEDeploymentOperation{RequestID: p.RequestID, Binding: p.Binding, ManifestSHA256: p.ManifestSHA256, ApprovalSHA256: p.ApprovalSHA256, PublisherID: p.PublisherID, ResourceID: p.ResourceID, RuntimeHandle: productHash([]byte(p.Principal + "\x00" + p.RequestID)), RuntimeSeconds: p.RuntimeSeconds, ResourceApprovalRef: p.ResourceApprovalRef, State: "unknown", CreatedAt: e.now()}
+	if p.ExpectedSlotRevision != "" && p.ExpectedSlotRevision != strconv.FormatUint(previousRevision, 10) {
+		release()
+		return nil, ideBeforeDispatchError{ErrIDEDeploymentConflict}
+	}
+	if previousRevision == ^uint64(0) {
+		release()
+		return nil, ErrIDEDeploymentConflict
+	}
+	op := p.IDEDeploymentOperation
+	op.RuntimeHandle = productHash([]byte(p.Principal + "\x00" + p.RequestID))
+	op.State = "unknown"
+	op.CreatedAt = e.now()
+	op.SlotRevision = strconv.FormatUint(previousRevision+1, 10)
+	op.ExpectedSlotRevision = p.ExpectedSlotRevision
+	op.RollbackTarget = p.RollbackTarget
+	op.ContentBinding = p.ContentBinding
 	raw, err := json.Marshal(struct {
 		Version   int                    `json:"version"`
 		Operation IDEDeploymentOperation `json:"operation"`
@@ -66,6 +100,10 @@ func (e *OCIIDEDeploymentExecutor) acquireResource(ctx context.Context, p IDEDep
 }
 
 func (e *OCIIDEDeploymentExecutor) reconcileResourceRecord(ctx context.Context, file string, next IDEDeploymentPermit) error {
+	return e.reconcileExecutionResourceRecord(ctx, file, legacyIDEExecution(next))
+}
+
+func (e *OCIIDEDeploymentExecutor) reconcileExecutionResourceRecord(ctx context.Context, file string, next ideExecutionSnapshot) error {
 	prior, err := readIDECreatedRecord(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -1,0 +1,19 @@
+{
+  "name": "@ynx/cloud-independent-client",
+  "version": "0.1.0-v5",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "dependencies": {
+    "@ynx-chain/open-protocol": "file:vendor/ynx-chain-open-protocol-0.0.0-dev.4.tgz"
+  },
+  "peerDependencies": {
+    "@ynx-chain/wallet-auth": "1.3.0-pq.3.32-auth.49"
+  },
+  "peerDependenciesMeta": {
+    "@ynx-chain/wallet-auth": {"optional": true}
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  }
+}

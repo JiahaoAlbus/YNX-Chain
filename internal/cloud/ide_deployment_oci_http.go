@@ -10,6 +10,8 @@ import (
 	"net/url"
 )
 
+const ideRuntimeHTTPHeaderLimit = 64 << 10
+
 func (e *OCIIDEDeploymentExecutor) ProjectRuntimeOrigin() string { return e.cfg.RuntimeOrigin }
 
 func (e *OCIIDEDeploymentExecutor) projectURL(handle string) (string, error) {
@@ -35,10 +37,12 @@ func (e *OCIIDEDeploymentExecutor) RoundTripProject(ctx context.Context, op IDED
 	if e.cfg.RuntimeOrigin == "" || e.input == nil || request == nil {
 		return nil, ErrIDEExistingRuntimeUnavailable
 	}
-	state, err := e.inspect(ctx, op)
+	observation, err := e.beginOriginalRuntimeObservation(ctx, op)
 	if err != nil {
 		return nil, err
 	}
+	defer observation.artifact.file.Close()
+	op, state := observation.operation, observation.inspection
 	if !state.State.Running {
 		return nil, ErrIDEExistingRuntimeUnavailable
 	}
@@ -57,8 +61,12 @@ func (e *OCIIDEDeploymentExecutor) RoundTripProject(ctx context.Context, op IDED
 	if err != nil {
 		return nil, err
 	}
-	if len(result) > MaxUploadBytes {
+	headerEnd := bytes.Index(result, []byte("\r\n\r\n"))
+	if headerEnd < 0 || headerEnd+4 > ideRuntimeHTTPHeaderLimit || len(result) > MaxUploadBytes+ideRuntimeHTTPHeaderLimit {
 		return nil, ErrIDEExistingRuntimeUnavailable
+	}
+	if err := observation.finish(ctx, true); err != nil {
+		return nil, err
 	}
 	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(result)), forward)
 	if err != nil {
@@ -68,6 +76,12 @@ func (e *OCIIDEDeploymentExecutor) RoundTripProject(ctx context.Context, op IDED
 		response.Body.Close()
 		return nil, ErrIDEExistingRuntimeUnavailable
 	}
+	body, err := readIDEArtifactBounded(ctx, response.Body, MaxUploadBytes)
+	response.Body.Close()
+	if err != nil {
+		return nil, ErrIDEExistingRuntimeUnavailable
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
 	return response, nil
 }
 

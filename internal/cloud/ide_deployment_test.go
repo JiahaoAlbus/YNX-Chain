@@ -129,6 +129,21 @@ func publicIDERead(h http.Handler, path string) *httptest.ResponseRecorder {
 	return out
 }
 
+func publicIDEResponseCodeIs(out *httptest.ResponseRecorder, want string) bool {
+	var response struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(out.Body.Bytes(), &response) == nil && response.Code == want
+}
+
+// PUBLIC authorities cannot stand in for the concrete V4 Source/read owner.
+func publicFiniteGETTestBuild() bool {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/ide/deployments/request_original_123456", nil)
+	r.Pattern = "GET /api/v1/ide/deployments/{request}"
+	r.SetPathValue("request", "request_original_123456")
+	return requiresOriginalIDEReadCleanup(r)
+}
+
 func TestIDEDeploymentHTTPMissingProductionAuthority(t *testing.T) {
 	s := NewServer(testService(t, nil))
 	h := s.Handler()
@@ -161,6 +176,14 @@ func TestIDEDeploymentHTTPNormalCallerAndReadOnlyLogs(t *testing.T) {
 	}
 	status := publicIDERead(h, "/api/v1/ide/deployments/request_original_123456")
 	logs := publicIDERead(h, "/api/v1/ide/deployments/request_original_123456/logs")
+	if publicFiniteGETTestBuild() {
+		if status.Code != 503 || logs.Code != 503 || e.applies != 1 || e.observes != 0 || e.logs != 0 ||
+			!publicIDEResponseCodeIs(status, "IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE") ||
+			!publicIDEResponseCodeIs(logs, "IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE") {
+			t.Fatalf("unbound PUBLIC fixture entered finite read: %d %d", status.Code, logs.Code)
+		}
+		return
+	}
 	if status.Code != 200 || logs.Code != 200 || e.observes != 1 || e.logs != 1 || !strings.Contains(logs.Body.String(), "original-resource") {
 		t.Fatalf("read path: %d %d", status.Code, logs.Code)
 	}
@@ -179,6 +202,12 @@ func TestIDEDeploymentHTTPTimeoutOnlyQueriesOriginal(t *testing.T) {
 		t.Fatal("UNKNOWN request resubmitted")
 	}
 	out := publicIDERead(h, "/api/v1/ide/deployments/request_original_123456")
+	if publicFiniteGETTestBuild() {
+		if out.Code != 503 || e.observes != 0 || e.applies != 1 || !publicIDEResponseCodeIs(out, "IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE") {
+			t.Fatalf("unbound PUBLIC fixture entered UNKNOWN read: %d %s", out.Code, out.Body.String())
+		}
+		return
+	}
 	if out.Code != 200 || e.observes != 1 || e.applies != 1 || !strings.Contains(out.Body.String(), `"state":"running"`) {
 		t.Fatalf("original query: %d %s", out.Code, out.Body.String())
 	}

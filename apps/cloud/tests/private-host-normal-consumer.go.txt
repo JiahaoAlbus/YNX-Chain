@@ -1,0 +1,125 @@
+// Normal private-host QA consumer. Install unchanged in an owned command
+// directory inside the actual normal composition module. No test fixtures,
+// listener, Root/Source substitution, Core object or Pay Store is created.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/cloud"
+)
+
+type observationWriter struct {
+	headers http.Header
+	status  int
+	body    bytes.Buffer
+}
+
+func (w *observationWriter) Header() http.Header    { return w.headers }
+func (w *observationWriter) WriteHeader(status int) { w.status = status }
+func (w *observationWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	return w.body.Write(b)
+}
+func observe(handler http.Handler, method, path string) int {
+	w := &observationWriter{headers: make(http.Header)}
+	r, err := http.NewRequest(method, "http://cloud-private.invalid"+path, nil)
+	if err != nil {
+		panic(err)
+	}
+	handler.ServeHTTP(w, r)
+	return w.status
+}
+
+func cycle(root string) (map[string]any, error) {
+	h, err := cloud.OpenOriginalPrivateHost(context.Background(), cloud.OriginalPrivateHostConfig{Cloud: cloud.Config{StatePath: filepath.Join(root, "state.json"), ObjectDir: filepath.Join(root, "objects")}})
+	// Own even an errored opening partial before interpreting the result.
+	if h != nil {
+		defer func() {
+			h.Retire()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = h.Join(ctx)
+			_ = h.Close()
+		}()
+	}
+	if err != nil {
+		return nil, err
+	}
+	service, server, reader, err := h.Parents()
+	if err != nil || service == nil || server == nil || reader == nil {
+		return nil, errors.New("normal parents missing")
+	}
+	again, err := server.OpenOriginalIDEUsageBillReader()
+	if err != nil || again != reader {
+		return nil, errors.New("original reader replaced")
+	}
+	handler, err := h.Handler()
+	if err != nil {
+		return nil, err
+	}
+	health := observe(handler, "GET", "/health")
+	post := observe(handler, "POST", "/api/v1/ide/deployments")
+	if health != 200 || post != 503 {
+		return nil, fmt.Errorf("unexpected normal gate %d/%d", health, post)
+	}
+	if _, err = reader.Capture(context.Background(), "PUBLIC_ABSENT_LOCATOR", "req_absent_original_000001", "2026-10-28"); err == nil {
+		return nil, errors.New("missing original minted provenance")
+	}
+	if _, err = os.Stat(filepath.Join(root, "state.json.ide-deployments")); !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("no-Source consumer created IDE journal")
+	}
+	h.Retire()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err = h.Join(ctx); err != nil {
+		return nil, err
+	}
+	if err = h.Close(); err != nil {
+		return nil, err
+	}
+	if observe(handler, "GET", "/health") != 503 {
+		return nil, errors.New("retired handler admitted")
+	}
+	if err = h.StorageRecoveryError(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"sameReader": true, "health": health, "noSourceDeployment": post, "missingOriginalRejected": true, "ideJournalCreated": false, "retireJoinClose": true, "retiredHandler": 503}, nil
+}
+func main() {
+	root := flag.String("qa-root", "", "new explicit absolute QA-only directory; must not already exist")
+	flag.Parse()
+	if !filepath.IsAbs(*root) || filepath.Clean(*root) != *root {
+		fmt.Fprintln(os.Stderr, "explicit canonical absolute QA directory required")
+		os.Exit(2)
+	}
+	// Refuse existing user data. This consumer alone creates its fresh QA root;
+	// the production factory accepts the original owner's established paths.
+	if err := os.Mkdir(*root, 0700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	var cycles []map[string]any
+	for i := 0; i < 2; i++ {
+		r, err := cycle(*root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		cycles = append(cycles, r)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"normalFactory": true, "cycles": cycles, "listenerOpened": false, "RootAdmission": false, "SourceAdmission": false, "signed": false, "funds": false, "deployed": false}); err != nil {
+		os.Exit(1)
+	}
+}

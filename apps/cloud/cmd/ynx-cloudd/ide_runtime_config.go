@@ -182,5 +182,5 @@ func resolveIDEDeploymentStartup(ctx context.Context, file string, original *ide
 	if original.Source.AssertSourceCurrent(bounded) != nil || bounded.Err() != nil {
 		return nil, errIDEConfigSource
 	}
-	return &ideDeploymentStartupInputs{Source: original.Source, Catalog: c.Catalog, Runtime: c.Runtime}, nil
+	return &ideDeploymentStartupInputs{ideListenerBinding: original.ideListenerBinding, Source: original.Source, Catalog: c.Catalog, Runtime: c.Runtime, UsageBilling: original.UsageBilling, V2DATA: original.V2DATA, V2Authority: original.V2Authority}, nil
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -73,8 +74,16 @@ func (devWalletVerifier) Verify(_ context.Context, envelope cloud.WalletSessionE
 func main() {
 	addr := flag.String("addr", ":8092", "listen address")
 	data := flag.String("data", "tmp/cloud", "bounded local data directory")
+	stateFile := flag.String("state-file", "state.json", "existing original state filename inside -data; omit for default state.json startup")
 	ideConfig := flag.String("ide-deployment-config", "", "original-owner private IDE catalog/runtime configuration; requires genuine Auth Source")
 	ideAuthConfig := flag.String("ide-auth-source-config", "", "private commissioned Auth pool and independently admitted Source13 release/SDK pins; no migration or registration")
+	ideV2Node := flag.String("ide-v2-data-node", "", "normal installed Node absolute path for V2 DATA only; pair with -ide-v2-data-bridge; does not supply authority")
+	ideV2Bridge := flag.String("ide-v2-data-bridge", "", "normal installed Cloud V2 DATA bridge absolute path; pair with -ide-v2-data-node; original Source remains required")
+	requireIDEDeployment := flag.Bool("require-ide-deployment", false, "refuse to serve unless original IDE deployment and V4 receiver are admitted")
+	fileV2Node := flag.String("file-session-v2-node", "", "normal installed Node for original file Product Session v2")
+	fileV2Bridge := flag.String("file-session-v2-bridge", "", "normal installed Cloud file-session-v2-server-entry.mjs; code only")
+	fileV2Authority := flag.String("file-session-v2-authority", "", "original configured canonical HTTPS Auth authority origin; never inferred")
+	fileV2Endpoint := flag.String("file-session-v2-endpoint", "", "original configured Cloud HTTPS API endpoint; actual registered web origin only")
 	ideCommissionConfig := flag.String("ide-source-commissioning-config", "", "independently admitted private Auth management configuration; separate privileged existing pool")
 	ideCommissionAction := flag.String("ide-source-commissioning-action", "", "explicit install or resolve only; never starts HTTP or performs a migration")
 	cloudUI := flag.String("cloud-ui", "apps/cloud/web", "Cloud static files")
@@ -82,15 +91,49 @@ func main() {
 	devWallet := flag.Bool("dev-wallet", false, "enable explicit local-only Wallet test verifier")
 	backupDir := flag.String("backup", "", "create a verified recovery backup in this new directory and exit")
 	restoreDir := flag.String("restore", "", "restore this verified recovery backup into the new data directory and exit")
+	restoreStateFile := flag.String("restore-state-file", "", "exact original state filename for restore only; omit for the original state.json behavior")
 	rollbackV1 := flag.String("rollback-state-v1", "", "write a verified schema-v1 rollback state to this new file and exit")
+	observePending := flag.Bool("observe-pending", false, "observe the original pending snapshot without clearing or replaying it and exit")
+	inspectBackup := flag.String("inspect-state-backup", "", "read-only compare the explicitly named original state and backup; never proves migration or authorizes replay")
 	maxConcurrent := flag.Int("max-concurrent", 128, "maximum in-flight HTTP requests before fail-fast backpressure")
 	requestsPerMinute := flag.Int("requests-per-minute", 120, "fixed-window requests per direct TCP client")
 	lifecycleWorkerInterval := flag.Duration("lifecycle-worker-interval", 2*time.Second, "interval for recovering persisted pending storage lifecycle transitions")
 	lifecycleWorkerBatch := flag.Int("lifecycle-worker-batch", 8, "maximum pending storage lifecycle transitions claimed per worker cycle")
 	exitMode := flag.Bool("user-exit-mode", false, "disable new writes while preserving authentication, read, export, revoke, cancel, trash and delete paths")
 	flag.Parse()
+	restoreStateSpecified := false
+	stateFileSpecified := false
+	inspectBackupSpecified := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "restore-state-file" {
+			restoreStateSpecified = true
+		}
+		if f.Name == "state-file" {
+			stateFileSpecified = true
+		}
+		if f.Name == "inspect-state-backup" {
+			inspectBackupSpecified = true
+		}
+	})
+	if inspectBackupSpecified && (!stateFileSpecified || *inspectBackup == "") {
+		log.Fatal("-inspect-state-backup requires explicit -state-file and backup filename")
+	}
+	if stateFileSpecified && (*stateFile == "" || *stateFile == "." || *stateFile == ".." || filepath.Base(*stateFile) != *stateFile || !fs.ValidPath(*stateFile) || *stateFile == "recovery-manifest.json") {
+		log.Fatal("-state-file must be one original state filename within -data")
+	}
+	if stateFileSpecified && (*restoreDir != "" || *backupDir != "") {
+		log.Fatal("-state-file selects an existing service state, not a backup or restore source")
+	}
+	if restoreStateSpecified && *restoreDir == "" {
+		log.Fatal("-restore-state-file requires -restore")
+	}
+	if *requireIDEDeployment && (*ideAuthConfig == "" || *ideConfig == "" || *ideV2Node == "" || *ideV2Bridge == "" ||
+		*devWallet || *ideCommissionConfig != "" || *ideCommissionAction != "" ||
+		*backupDir != "" || *restoreDir != "" || *rollbackV1 != "" || *observePending || inspectBackupSpecified) {
+		log.Fatal("protected Cloud deployment requires the original Auth, runtime and V2 DATA configuration")
+	}
 	if *ideCommissionConfig != "" || *ideCommissionAction != "" {
-		if *ideConfig != "" || *ideAuthConfig != "" || *backupDir != "" || *restoreDir != "" || *rollbackV1 != "" || *devWallet || originalIDEDeploymentStartup != nil {
+		if *fileV2Node != "" || *fileV2Bridge != "" || *fileV2Authority != "" || *fileV2Endpoint != "" || *ideConfig != "" || *ideAuthConfig != "" || *ideV2Node != "" || *ideV2Bridge != "" || *backupDir != "" || *restoreDir != "" || *rollbackV1 != "" || *observePending || inspectBackupSpecified || *devWallet || originalIDEDeploymentStartup != nil {
 			log.Fatal(errIDECommissioning)
 		}
 		receipt, err := runIDECommissioning(context.Background(), *ideCommissionConfig, *ideCommissionAction)
@@ -116,8 +159,38 @@ func main() {
 			operations++
 		}
 	}
+	if *observePending {
+		operations++
+	}
+	if inspectBackupSpecified {
+		operations++
+	}
 	if operations > 1 {
-		log.Fatal("-backup, -restore and -rollback-state-v1 are mutually exclusive")
+		log.Fatal("-backup, -restore, -rollback-state-v1, -observe-pending and -inspect-state-backup are mutually exclusive")
+	}
+	if inspectBackupSpecified {
+		evidence, err := cloud.InspectOriginalStateEvidence(filepath.Join(*data, *stateFile), *inspectBackup)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(evidence); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *observePending {
+		observation, err := cloud.ObserveOriginalPendingCommit(filepath.Join(*data, *stateFile))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"action": observation.Action, "objectId": observation.ObjectID,
+			"integrity": observation.Integrity, "outcome": observation.Outcome,
+			"observationOnly": true, "replayAuthorized": false,
+		}); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if *backupDir != "" {
 		manifest, err := cloud.CreateRecoveryBackup(*data, *backupDir, "operator-backup-of-configured-object-store", time.Now())
@@ -128,15 +201,24 @@ func main() {
 		return
 	}
 	if *restoreDir != "" {
-		manifest, err := cloud.RestoreRecoveryBackup(*restoreDir, *data)
+		var manifest cloud.RecoveryManifest
+		var err error
+		if restoreStateSpecified {
+			manifest, err = cloud.RestoreRecoveryBackupWithStateFile(*restoreDir, *data, *restoreStateFile)
+		} else {
+			manifest, err = cloud.RestoreRecoveryBackup(*restoreDir, *data)
+		}
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("recovery restore verified: %d files into %s", len(manifest.Files), *data)
+		if restoreStateSpecified && *restoreStateFile != "state.json" {
+			log.Printf("restored original state file %q; normal service startup uses state.json by default; use -state-file to select the original", *restoreStateFile)
+		}
 		return
 	}
 	if *rollbackV1 != "" {
-		if err := cloud.RollbackStateToV1(filepath.Join(*data, "state.json"), *rollbackV1); err != nil {
+		if err := cloud.RollbackStateToV1(filepath.Join(*data, *stateFile), *rollbackV1); err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("schema-v1 rollback state written to %s; current state was not modified", *rollbackV1)
@@ -165,7 +247,12 @@ func main() {
 		objects = cloud.RemoteObjectStore{BaseURL: u, Token: os.Getenv("YNX_OBJECT_STORE_TOKEN"), DirectUploadOrigin: os.Getenv("YNX_DIRECT_UPLOAD_ORIGIN")}
 	}
 	ideStartup, ideSource, err := prepareOriginalIDEDeploymentStartup(context.Background(), *ideAuthConfig, *ideConfig, originalIDEDeploymentStartup)
+	var ideRuntime *ideRuntimeOwner
 	closeIDESource := func() {
+		if ideRuntime != nil && !ideRuntime.finiteCleanupComplete() {
+			log.Print(errIDEClose)
+			return
+		}
 		if ideSource != nil && ideSource.Close() != nil {
 			log.Print(errIDESourceClose)
 		}
@@ -175,14 +262,29 @@ func main() {
 		closeIDESource()
 		log.Fatal(errIDEStartup)
 	}
-	service, err := cloud.New(cloud.Config{StatePath: filepath.Join(*data, "state.json"), ObjectDir: filepath.Join(*data, "objects"), WalletVerifier: verifier, AIProvider: ai, TrustSink: trust, ObjectStore: objects, ReleaseCommit: os.Getenv("YNX_RELEASE_COMMIT"), ReleaseVersion: os.Getenv("YNX_RELEASE_VERSION"), ExitMode: *exitMode})
+	ideStartup, err = resolveIDEV2DATANormalStartup(context.Background(), ideStartup, *ideV2Node, *ideV2Bridge)
+	if err != nil {
+		closeIDESource()
+		log.Fatal(errIDEV2DATAStartup)
+	}
+	var fileV2 *cloud.OriginalCloudFileSessionV2
+	if *fileV2Node != "" || *fileV2Bridge != "" || *fileV2Authority != "" || *fileV2Endpoint != "" {
+		fileV2, err = cloud.NewOriginalCloudFileSessionV2(context.Background(), cloud.OriginalCloudFileSessionV2Config{Node: *fileV2Node, Bridge: *fileV2Bridge, AuthorityEndpoint: *fileV2Authority, CloudEndpoint: *fileV2Endpoint})
+		if err != nil {
+			closeIDESource()
+			log.Fatal("original file Product Session v2 configuration unavailable")
+		}
+	}
+	service, err := cloud.New(cloud.Config{StatePath: filepath.Join(*data, *stateFile), RequireExistingState: stateFileSpecified, ObjectDir: filepath.Join(*data, "objects"), WalletVerifier: verifier, AIProvider: ai, TrustSink: trust, ObjectStore: objects, ReleaseCommit: os.Getenv("YNX_RELEASE_COMMIT"), ReleaseVersion: os.Getenv("YNX_RELEASE_VERSION"), ExitMode: *exitMode})
 	if err != nil {
 		closeIDESource()
 		log.Fatal(err)
 	}
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
+	workerDone := make(chan struct{})
 	go func() {
+		defer close(workerDone)
 		run := func() {
 			result, err := service.RecoverPendingStorageTransitions(workerCtx, *lifecycleWorkerBatch)
 			if err != nil {
@@ -207,8 +309,25 @@ func main() {
 			}
 		}
 	}()
+	defer func() {
+		stopWorker()
+		service.RetireStateCalls()
+		service.RetireOwnedWorkers()
+		<-workerDone
+		_ = service.JoinStateCalls(context.Background())
+		_ = service.JoinOwnedWorkers(context.Background())
+		if err := service.Close(); err != nil {
+			log.Printf("cloud service close failed: %v", err)
+		}
+	}()
 	apiServer := cloud.NewServerWithLimits(service, cloud.ServerLimits{MaxConcurrent: *maxConcurrent, RequestsPerMinute: *requestsPerMinute})
-	ideRuntime, err := attachOriginalIDEDeploymentRuntime(workerCtx, apiServer, ideStartup)
+	if fileV2 != nil {
+		if err := apiServer.EnableOriginalCloudFileSessionV2(fileV2); err != nil {
+			closeIDESource()
+			log.Fatal("original file Product Session v2 configuration unavailable")
+		}
+	}
+	ideRuntime, err = attachOriginalIDEDeploymentRuntime(workerCtx, apiServer, ideStartup)
 	closeIDE := func() {
 		if ideRuntime != nil {
 			if err := ideRuntime.Close(); err != nil {
@@ -222,8 +341,18 @@ func main() {
 		closeIDE()
 		log.Fatal(errIDEStartup)
 	}
+	if *requireIDEDeployment && (ideRuntime == nil || ideRuntime.finiteGETError != nil || missingIDEValue(ideRuntime.finiteGET)) {
+		closeIDE()
+		log.Fatal(errIDEFiniteGETUnavailable)
+	}
+	if *requireIDEDeployment && ideRuntime.v2AuthorityError != nil {
+		closeIDE()
+		log.Fatal("original Cloud V2 deployment authority unavailable")
+	}
 	if ideRuntime == nil {
 		log.Print("IDE deployment runtime unavailable: original Auth/config producer not supplied")
+	} else if ideRuntime.finiteGETError != nil {
+		log.Print(errIDEFiniteGETUnavailable)
 	}
 	api := apiServer.Handler()
 	mux := http.NewServeMux()
@@ -236,18 +365,32 @@ func main() {
 		http.Redirect(w, r, "/cloud/", http.StatusTemporaryRedirect)
 	})
 	server := &http.Server{Addr: *addr, Handler: apiServer.WrapIDEProjectRuntime(cloud.SecureHandlerWithDirectUploadOrigin(mux, os.Getenv("YNX_DIRECT_UPLOAD_ORIGIN"))), ReadHeaderTimeout: 5e9, ReadTimeout: 15e9, WriteTimeout: 30e9, IdleTimeout: 60e9}
+	if ideRuntime != nil {
+		ideRuntime.requests = newIDERequestDrain()
+		server.Handler = ideRuntime.requests.wrap(server.Handler)
+	}
 	serverErrors := make(chan error, 1)
 	go func() {
-		serverErrors <- server.ListenAndServe()
+		serverErrors <- serveOriginalIDEHTTP(server, ideRuntime)
 	}()
 	log.Printf("ynx-cloudd listening on %s; durability is bounded local persistence, not production storage", *addr)
 	select {
 	case err := <-serverErrors:
 		if err != nil && err != http.ErrServerClosed {
+			if ideRuntime != nil {
+				retireOriginalIDEListener(ideRuntime)
+				ideRuntime.requests.Retire()
+				_ = server.Close()
+				<-ideRuntime.requests.done
+			}
 			closeIDE()
 			log.Fatal(err)
 		}
 	case <-workerCtx.Done():
+		if ideRuntime != nil {
+			retireOriginalIDEListener(ideRuntime)
+			ideRuntime.requests.Retire()
+		}
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelShutdown()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -256,6 +399,11 @@ func main() {
 		}
 		if err := <-serverErrors; err != nil && err != http.ErrServerClosed {
 			log.Printf("ynx-cloudd stopped with server error: %v", err)
+		}
+		if ideRuntime != nil {
+			// Closing sockets cancels their contexts but is not physical handler
+			// drain. Keep the same Source/pools alive until every handler exits.
+			<-ideRuntime.requests.done
 		}
 	}
 }

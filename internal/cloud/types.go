@@ -41,27 +41,29 @@ type Encryption struct {
 }
 
 type Object struct {
-	ID                    string       `json:"id"`
-	Product               string       `json:"product"`
-	Owner                 string       `json:"owner"`
-	ParentID              string       `json:"parentId,omitempty"`
-	Kind                  ObjectKind   `json:"kind"`
-	Name                  string       `json:"name"`
-	MIME                  string       `json:"mime,omitempty"`
-	Size                  int64        `json:"size"`
-	Hash                  string       `json:"hash,omitempty"`
-	Version               int          `json:"version"`
-	Starred               bool         `json:"starred"`
-	TrashedAt             *time.Time   `json:"trashedAt,omitempty"`
-	CreatedAt             time.Time    `json:"createdAt"`
-	UpdatedAt             time.Time    `json:"updatedAt"`
-	Encryption            Encryption   `json:"encryption"`
-	ScanStatus            string       `json:"scanStatus,omitempty"`
-	Artifact              *Artifact    `json:"artifact,omitempty"`
-	StorageClass          StorageClass `json:"storageClass,omitempty"`
-	StorageClassVersion   int          `json:"storageClassVersion,omitempty"`
-	StorageReadMode       string       `json:"storageReadMode,omitempty"`
-	StorageClassUpdatedAt *time.Time   `json:"storageClassUpdatedAt,omitempty"`
+	Revision              uint64         `json:"revision,string,omitempty"`
+	Binding               *ObjectBinding `json:"binding,omitempty"`
+	ID                    string         `json:"id"`
+	Product               string         `json:"product"`
+	Owner                 string         `json:"owner"`
+	ParentID              string         `json:"parentId,omitempty"`
+	Kind                  ObjectKind     `json:"kind"`
+	Name                  string         `json:"name"`
+	MIME                  string         `json:"mime,omitempty"`
+	Size                  int64          `json:"size"`
+	Hash                  string         `json:"hash,omitempty"`
+	Version               int            `json:"version"`
+	Starred               bool           `json:"starred"`
+	TrashedAt             *time.Time     `json:"trashedAt,omitempty"`
+	CreatedAt             time.Time      `json:"createdAt"`
+	UpdatedAt             time.Time      `json:"updatedAt"`
+	Encryption            Encryption     `json:"encryption"`
+	ScanStatus            string         `json:"scanStatus,omitempty"`
+	Artifact              *Artifact      `json:"artifact,omitempty"`
+	StorageClass          StorageClass   `json:"storageClass,omitempty"`
+	StorageClassVersion   int            `json:"storageClassVersion,omitempty"`
+	StorageReadMode       string         `json:"storageReadMode,omitempty"`
+	StorageClassUpdatedAt *time.Time     `json:"storageClassUpdatedAt,omitempty"`
 }
 
 type Artifact struct {
@@ -72,10 +74,11 @@ type Artifact struct {
 }
 
 type MultipartPart struct {
-	Number int    `json:"number"`
-	Size   int64  `json:"size"`
-	Hash   string `json:"hash"`
-	Ref    string `json:"ref"`
+	OriginalRequestID string `json:"originalRequestId,omitempty"`
+	Number            int    `json:"number"`
+	Size              int64  `json:"size"`
+	Hash              string `json:"hash"`
+	Ref               string `json:"ref"`
 }
 
 type MultipartUpload struct {
@@ -96,17 +99,18 @@ type MultipartUpload struct {
 }
 
 type BlobDeletion struct {
-	ID          string    `json:"id"`
-	ErasureID   string    `json:"erasureId,omitempty"`
-	Product     string    `json:"product"`
-	Owner       string    `json:"owner"`
-	Hash        string    `json:"hash"`
-	Ref         string    `json:"ref,omitempty"`
-	Status      string    `json:"status"`
-	Attempts    int       `json:"attempts"`
-	RequestedAt time.Time `json:"requestedAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	LastError   string    `json:"lastError,omitempty"`
+	OriginalObjectID string    `json:"originalObjectId,omitempty"`
+	ID               string    `json:"id"`
+	ErasureID        string    `json:"erasureId,omitempty"`
+	Product          string    `json:"product"`
+	Owner            string    `json:"owner"`
+	Hash             string    `json:"hash"`
+	Ref              string    `json:"ref,omitempty"`
+	Status           string    `json:"status"`
+	Attempts         int       `json:"attempts"`
+	RequestedAt      time.Time `json:"requestedAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+	LastError        string    `json:"lastError,omitempty"`
 }
 
 type DataErasureReceipt struct {
@@ -127,21 +131,23 @@ type DataErasureReceipt struct {
 }
 
 type DirectUpload struct {
-	ID           string     `json:"id"`
-	Product      string     `json:"product"`
-	Owner        string     `json:"owner"`
-	ParentID     string     `json:"parentId,omitempty"`
-	Name         string     `json:"name"`
-	MIME         string     `json:"mime"`
-	Encryption   Encryption `json:"encryption"`
-	Artifact     *Artifact  `json:"artifact,omitempty"`
-	ExpectedSize int64      `json:"expectedSize"`
-	ExpectedHash string     `json:"expectedHash"`
-	ProviderRef  string     `json:"providerRef,omitempty"`
-	Status       string     `json:"status"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	ExpiresAt    time.Time  `json:"expiresAt"`
+	ID            string     `json:"id"`
+	ObjectID      string     `json:"objectId,omitempty"`
+	CommitOutcome string     `json:"commitOutcome,omitempty"`
+	Product       string     `json:"product"`
+	Owner         string     `json:"owner"`
+	ParentID      string     `json:"parentId,omitempty"`
+	Name          string     `json:"name"`
+	MIME          string     `json:"mime"`
+	Encryption    Encryption `json:"encryption"`
+	Artifact      *Artifact  `json:"artifact,omitempty"`
+	ExpectedSize  int64      `json:"expectedSize"`
+	ExpectedHash  string     `json:"expectedHash"`
+	ProviderRef   string     `json:"providerRef,omitempty"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	ExpiresAt     time.Time  `json:"expiresAt"`
 }
 
 type StorageTransition struct {
@@ -216,18 +222,20 @@ type DirectUploadVerification struct {
 }
 
 type Version struct {
-	ObjectID              string       `json:"objectId"`
-	Number                int          `json:"number"`
-	Hash                  string       `json:"hash"`
-	Size                  int64        `json:"size"`
-	MIME                  string       `json:"mime"`
-	BlobPath              string       `json:"blobPath"`
-	Author                string       `json:"author"`
-	CreatedAt             time.Time    `json:"createdAt"`
-	StorageClass          StorageClass `json:"storageClass,omitempty"`
-	StorageClassVersion   int          `json:"storageClassVersion,omitempty"`
-	StorageReadMode       string       `json:"storageReadMode,omitempty"`
-	StorageClassUpdatedAt *time.Time   `json:"storageClassUpdatedAt,omitempty"`
+	Binding               *ObjectBinding `json:"binding,omitempty"`
+	RestoredFrom          int            `json:"restoredFrom,omitempty"`
+	ObjectID              string         `json:"objectId"`
+	Number                int            `json:"number"`
+	Hash                  string         `json:"hash"`
+	Size                  int64          `json:"size"`
+	MIME                  string         `json:"mime"`
+	BlobPath              string         `json:"blobPath"`
+	Author                string         `json:"author"`
+	CreatedAt             time.Time      `json:"createdAt"`
+	StorageClass          StorageClass   `json:"storageClass,omitempty"`
+	StorageClassVersion   int            `json:"storageClassVersion,omitempty"`
+	StorageReadMode       string         `json:"storageReadMode,omitempty"`
+	StorageClassUpdatedAt *time.Time     `json:"storageClassUpdatedAt,omitempty"`
 }
 
 type Grant struct {
@@ -372,26 +380,29 @@ type PendingWalletChallenge struct {
 }
 
 type persistentState struct {
-	SchemaVersion      int                               `json:"schemaVersion"`
-	Objects            map[string]Object                 `json:"objects"`
-	Versions           map[string][]Version              `json:"versions"`
-	Grants             map[string]Grant                  `json:"grants"`
-	Links              map[string]ShareLink              `json:"links"`
-	AccessRequests     map[string]AccessRequest          `json:"accessRequests"`
-	Comments           map[string][]Comment              `json:"comments"`
-	Presence           map[string]Presence               `json:"presence"`
-	AIJobs             map[string]AIJob                  `json:"aiJobs"`
-	Sessions           map[string]Session                `json:"sessions"`
-	WalletChallenges   map[string]PendingWalletChallenge `json:"walletChallenges"`
-	Nonces             map[string]time.Time              `json:"nonces"`
-	Audit              []AuditEvent                      `json:"audit"`
-	MultipartUploads   map[string]MultipartUpload        `json:"multipartUploads"`
-	BlobDeletions      map[string]BlobDeletion           `json:"blobDeletions"`
-	DirectUploads      map[string]DirectUpload           `json:"directUploads"`
-	StorageTransitions map[string]StorageTransition      `json:"storageTransitions,omitempty"`
-	Usage              map[string]UsageCounters          `json:"usage"`
-	DataErasures       map[string]DataErasureReceipt     `json:"dataErasures"`
-	IntegrityHash      string                            `json:"integrityHash"`
+	SchemaVersion      int                                  `json:"schemaVersion"`
+	Objects            map[string]Object                    `json:"objects"`
+	Versions           map[string][]Version                 `json:"versions"`
+	Grants             map[string]Grant                     `json:"grants"`
+	Links              map[string]ShareLink                 `json:"links"`
+	LinkTokenHashes    map[string]string                    `json:"linkTokenHashes,omitempty"`
+	ObjectOperations   map[string]objectCreateOperation     `json:"objectOperations,omitempty"`
+	DirectOperations   map[string]directInitiationOperation `json:"directOperations,omitempty"`
+	AccessRequests     map[string]AccessRequest             `json:"accessRequests"`
+	Comments           map[string][]Comment                 `json:"comments"`
+	Presence           map[string]Presence                  `json:"presence"`
+	AIJobs             map[string]AIJob                     `json:"aiJobs"`
+	Sessions           map[string]Session                   `json:"sessions"`
+	WalletChallenges   map[string]PendingWalletChallenge    `json:"walletChallenges"`
+	Nonces             map[string]time.Time                 `json:"nonces"`
+	Audit              []AuditEvent                         `json:"audit"`
+	MultipartUploads   map[string]MultipartUpload           `json:"multipartUploads"`
+	BlobDeletions      map[string]BlobDeletion              `json:"blobDeletions"`
+	DirectUploads      map[string]DirectUpload              `json:"directUploads"`
+	StorageTransitions map[string]StorageTransition         `json:"storageTransitions,omitempty"`
+	Usage              map[string]UsageCounters             `json:"usage"`
+	DataErasures       map[string]DataErasureReceipt        `json:"dataErasures"`
+	IntegrityHash      string                               `json:"integrityHash"`
 }
 
 type ListOptions struct {
@@ -401,11 +412,13 @@ type ListOptions struct {
 	View     string
 	Limit    int
 	Cursor   string
+	Snapshot string
 }
 
 type ObjectPage struct {
 	Items      []Object `json:"items"`
 	NextCursor string   `json:"nextCursor,omitempty"`
+	Snapshot   string   `json:"snapshot,omitempty"`
 	Limit      int      `json:"limit"`
 	Scanned    int      `json:"scanned"`
 }

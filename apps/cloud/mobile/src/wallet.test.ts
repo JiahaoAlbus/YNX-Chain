@@ -5,7 +5,8 @@ import {approvalFromURL,authorizationRequest,binding,requestURL,signGatewayChall
 const decode=(value:string)=>JSON.parse(Buffer.from(value,"base64url").toString("utf8"));
 const callback=(approval:unknown)=>`${binding.callback}?response=${Buffer.from(JSON.stringify(approval)).toString("base64url")}`;
 
-test("Cloud uses canonical request envelope and device-bound completion",()=>{
+test("Cloud uses canonical request envelope and device-bound completion without Base64 globals",()=>{
+  const previousAtob=globalThis.atob,previousBtoa=globalThis.btoa;try{(globalThis as any).atob=undefined;(globalThis as any).btoa=undefined;
   const issued=new Date("2026-07-16T00:00:00.000Z"),secret="42".repeat(32);
   const key="AzrThhqVYhOSUWu1k-8FWD7S5YZvXLYmCjAXI3_Ym5Cv",request=authorizationRequest(key,"n".repeat(32),issued);
   assert.deepEqual(decode(new URL(requestURL(key,request.nonce,issued)).searchParams.get("request")!),request);
@@ -21,4 +22,5 @@ test("Cloud uses canonical request envelope and device-bound completion",()=>{
   assert.match(signGatewayChallenge(secret,challenge).deviceSignature,/^[A-Za-z0-9_-]{90,96}$/);
   assert.throws(()=>approvalFromURL(callback({...approval,bundleId:"com.attacker"}),request),/bundleId mismatch/);
   assert.throws(()=>approvalFromURL(`${callback(approval)}&extra=1`,request),/callback mismatch/);
+  }finally{globalThis.atob=previousAtob;globalThis.btoa=previousBtoa}
 });

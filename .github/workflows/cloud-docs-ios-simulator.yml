@@ -35,6 +35,9 @@ jobs:
         working-directory: apps/${{ matrix.product }}/mobile
     steps:
       - uses: actions/checkout@v4
+      - name: Check Cloud local draft host transaction recovery
+        if: ${{ matrix.product == 'cloud' }}
+        run: python3 tests/local-draft-host-check.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
