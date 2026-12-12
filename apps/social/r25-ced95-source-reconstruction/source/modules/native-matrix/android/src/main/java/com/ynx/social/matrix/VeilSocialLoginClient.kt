@@ -27,11 +27,11 @@ import javax.net.ssl.SSLException
  * uses a Keystore-sealed original journal; recovery is the same read-only
  * association, never a replacement START or restored device authorization.
  */
-class VeilSocialLoginClient private constructor(private val factory: Call.Factory, private val profile: VeilSocialLoginProfile = VeilSocialLoginProfile.PRODUCTION, private val originalJournal: VeilLoginOriginalJournal? = null) : AutoCloseable {
+class VeilSocialLoginClient private constructor(private var factory: Call.Factory?, private val profile: VeilSocialLoginProfile = VeilSocialLoginProfile.PRODUCTION, private val originalJournal: VeilLoginOriginalJournal? = null, private val factoryProvider: (() -> Call.Factory)? = null) : AutoCloseable {
     constructor() : this(fixedClient())
     internal constructor(profile: VeilSocialLoginProfile) : this(fixedClient(profile), profile)
     internal constructor(context: android.content.Context, profile: VeilSocialLoginProfile) :
-        this(fixedClient(profile), profile, VeilAndroidLoginOriginalJournal(context, profile))
+        this(null, profile, VeilAndroidLoginOriginalJournal(context, profile), { fixedClient(profile) })
     private val CALLBACK: String get() = profile.callback
     enum class Intent { A, B, C, D }
     enum class Failure { BUSY, CLOSED, ASSOCIATION_REQUIRED, ORIGINAL_START_UNKNOWN, INVALID_RESPONSE,
@@ -302,10 +302,16 @@ class VeilSocialLoginClient private constructor(private val factory: Call.Factor
         var submitted = false
         val ticket: Long
         val request: Request
+        val selectedFactory: Call.Factory
         synchronized(gate) {
             if (closed) return Outcome.Refused(Failure.CLOSED)
             if (busy) return Outcome.Refused(Failure.BUSY)
             if (stopped && operation != "cancel" && operation != "status" && operation != "first-device-cancel") return Outcome.Refused(Failure.CANCELLED)
+            // Resolve the fixed transport before selecting any new attempt or
+            // advancing journal/child state. Local journal observation does not
+            // require TLS, but every network operation retains the original gate.
+            selectedFactory = try { factory ?: checkNotNull(factoryProvider).invoke().also { factory = it } }
+            catch (_: Exception) { return Outcome.Refused(Failure.TLS_FAILED, remoteOutcomeUnknown = operation != "first-device-finalize" && startAttempted) }
             try {
                 if (operation == "start") {
                     if (startAttempted) return Outcome.Refused(Failure.ORIGINAL_START_UNKNOWN, remoteOutcomeUnknown = true)
@@ -451,7 +457,7 @@ class VeilSocialLoginClient private constructor(private val factory: Call.Factor
             }
         }
         try {
-            val call = factory.newCall(request)
+            val call = selectedFactory.newCall(request)
             synchronized(gate) {
                 active = call
                 if (closed || epoch != ticket) refuse(Failure.CANCELLED)
@@ -731,6 +737,7 @@ class VeilSocialLoginClient private constructor(private val factory: Call.Factor
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .callTimeout(15, TimeUnit.SECONDS).connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build()
+        internal fun lazyOriginalPublicFixture(profile: VeilSocialLoginProfile, journal: VeilLoginOriginalJournal, factoryProvider: () -> Call.Factory) = VeilSocialLoginClient(null, profile, journal, factoryProvider)
         internal fun publicFixture(factory: Call.Factory, profile: VeilSocialLoginProfile = VeilSocialLoginProfile.PRODUCTION) = VeilSocialLoginClient(factory, profile)
         internal fun originalPublicFixture(factory: Call.Factory, profile: VeilSocialLoginProfile, journal: VeilLoginOriginalJournal) =
             VeilSocialLoginClient(factory, profile, journal)

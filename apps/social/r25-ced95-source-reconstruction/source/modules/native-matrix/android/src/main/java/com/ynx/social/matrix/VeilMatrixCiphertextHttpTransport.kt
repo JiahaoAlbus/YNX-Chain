@@ -339,7 +339,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
                         .decode(ByteBuffer.wrap(raw)).toString()
                     val address = objectJson(text).getString("content_uri")
-                    mxc(address)
+                    VeilSourceAttachmentContent.mediaParts(address)
                     media = address
                     confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::current)
                     persist(Phase.MEDIA_OBSERVED)
@@ -465,7 +465,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                                         current: () -> Long): ByteArray {
         checked()
         require(size in 57..VeilAttachmentNative.MAX_WIRE && Regex("[0-9a-f]{64}").matches(expectedSha256))
-        val parts = mxc(media)
+        val parts = VeilSourceAttachmentContent.mediaParts(media)
         val read = request(url("_matrix", "client", "v1", "media", "download", parts.first, parts.second)).get().build()
         val bytes = exchange(read, size, null, true, true, current)
         var validating = true

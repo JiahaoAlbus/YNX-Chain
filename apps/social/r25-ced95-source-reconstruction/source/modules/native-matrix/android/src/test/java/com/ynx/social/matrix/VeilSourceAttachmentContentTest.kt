@@ -92,4 +92,62 @@ class VeilSourceAttachmentContentTest {
         descriptor(key = key).close()
         assertArrayEquals(ByteArray(32), key)
     }
+
+    @Test fun descriptorRefusesPathsThatDoNotPreserveBothLocatorSegments() {
+        for (server in listOf(".", "..")) rejects { descriptor(media = "mxc://$server/blob").close() }
+        rejects { descriptor(media = "mxc://relay/".padEnd(2049, 'a')).close() }
+    }
+
+    @Test fun closedDescriptorCannotSerializeOrDeriveAnotherDescriptor() {
+        val original = descriptor()
+        val encoded = original.encoded()
+        val independent = original.withMedia(original.media)
+        original.close()
+        original.close()
+        independent.use { assertEquals(encoded, it.encoded()) }
+        rejects { original.encoded() }
+        rejects { original.encoded(false) }
+        rejects { original.withMedia(original.media).close() }
+        rejects { original.withWireSha(original.wireSha).close() }
+        rejects { VeilSourceAttachmentContent.message("PUBLIC", original) }
+    }
+
+    @Test fun closedDescriptorDoesNotEnterEvenTheFirstCryptoGuard() {
+        val bytes = ByteArray(1)
+        val payload = ByteArray(57)
+        val original = VeilSourceAttachmentContent.Descriptor(
+            id, route.roomId, route.localSender, route.remoteSender, "file", "text/plain",
+            "mxc://relay/blob", bytes.size, payload.size, VeilSourceAttachmentContent.hash(bytes),
+            VeilSourceAttachmentContent.hash(payload), ByteArray(32) { 7 })
+        original.close()
+        rejects { original.seal(bytes) { fail("closed seal entered guard") } }
+        rejects { original.open(payload) { fail("closed open entered guard") } }
+    }
+
+    @Test fun closeInCryptoGuardStopsTheCallBeforeJniAndKeepsTheFirstFailure() {
+        val bytes = ByteArray(1)
+        val payload = ByteArray(57)
+        for (opening in listOf(false, true)) for (failGuard in listOf(false, true)) {
+            val owned = ByteArray(32) { 7 }
+            val original = VeilSourceAttachmentContent.Descriptor(
+                id, route.roomId, route.localSender, route.remoteSender, "file", "text/plain",
+                "mxc://relay/blob", bytes.size, payload.size, VeilSourceAttachmentContent.hash(bytes),
+                VeilSourceAttachmentContent.hash(payload), owned)
+            val first = IllegalStateException("PUBLIC guard stopped")
+            var calls = 0
+            val guard: () -> Unit = {
+                calls++
+                assertFalse(Thread.holdsLock(original))
+                original.close()
+                if (failGuard) throw first
+            }
+            val error = assertThrows(IllegalStateException::class.java) {
+                if (opening) original.open(payload, guard) else original.seal(bytes, guard)
+            }
+            if (failGuard) assertSame(first, error)
+            else assertEquals("VEIL_ATTACHMENT_DESCRIPTOR_CLOSED", error.message)
+            assertEquals(1, calls)
+            assertArrayEquals(ByteArray(32), owned)
+        }
+    }
 }

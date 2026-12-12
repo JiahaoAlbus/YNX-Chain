@@ -261,4 +261,84 @@ class VeilMatrixAttachmentHttpTransportTest {
         val debt=t.javaClass.getDeclaredField("responseCloseDebt").apply{isAccessible=true}.get(t);assertNotNull(debt);assertSame(weak?.get(),debt.javaClass.getDeclaredField("source").apply{isAccessible=true}.get(debt));assertSame(responseRef?.get(),debt.javaClass.getDeclaredField("response").apply{isAccessible=true}.get(debt));assertSame(cause,debt.javaClass.getDeclaredField("first").apply{isAccessible=true}.get(debt));assertEquals(true,debt.javaClass.getDeclaredField("closeReturned").apply{isAccessible=true}.get(debt))
         failure{t.downloadAttachment(locator,digest(wire),wire.size,{})};assertEquals(1,calls);assertEquals(1,closes)
     }
+
+    private fun attachmentLocator(length: Int): String =
+        "mxc://relay.invalid/".padEnd(length, 'a')
+
+    @Test fun sealedDescriptorLocatorSurvivesExactDownloadAtBothWireLimits() {
+        val seen = mutableListOf<String>()
+        val t = transport { request ->
+            assertEquals("GET", request.method)
+            assertEquals("qa.invalid", request.url.host)
+            seen.add(request.url.encodedPath)
+            response(request, wire)
+        }
+        val expected = mutableListOf<String>()
+        for (length in listOf(1024, 1025, 2048)) {
+            val address = attachmentLocator(length)
+            expected.add("/_matrix/client/v1/media/download/" + address.removePrefix("mxc://"))
+            val encoded = VeilSourceAttachmentContent.Descriptor(
+                id, "!room:relay.invalid", "@a:relay.invalid", "@b:relay.invalid",
+                "public.txt", "text/plain", address, wire.size - 56, wire.size,
+                "2".repeat(64), digest(wire), ByteArray(32)
+            ).use { it.encoded() }
+            VeilSourceAttachmentContent.decode(encoded).use { file ->
+                val result = t.downloadAttachment(file.media, file.wireSha, file.wireSize, {})
+                try { assertArrayEquals(wire, result) } finally { result.fill(0) }
+            }
+        }
+        assertEquals(expected, seen)
+        assertFalse(t.hasRetainedWork())
+        t.close()
+    }
+
+    @Test fun attachmentUploadAcceptsFullDescriptorLocatorOnce() {
+        var posts = 0
+        val address = attachmentLocator(2048)
+        val t = transport { request ->
+            posts++
+            assertEquals("POST", request.method)
+            response(request, """{"content_uri":"$address"}""".toByteArray())
+        }
+        val original = t.captureAttachment(id, wire, digest(wire), Guard())
+        assertEquals(address, original.upload().media)
+        failure { original.upload() }
+        assertEquals(1, posts)
+        assertTrue(t.hasRetainedWork())
+    }
+
+    @Test fun oversizeAttachmentUploadRetainsUnknownWithoutAnotherPost() {
+        var posts = 0
+        val t = transport { request ->
+            posts++
+            response(request, """{"content_uri":"${attachmentLocator(2049)}"}""".toByteArray())
+        }
+        val original = t.captureAttachment(id, wire, digest(wire), Guard())
+        assertTrue(failure { original.upload() } is VeilMatrixCiphertextHttpTransport.AttachmentFailure)
+        val first = checkNotNull(original.retainedFailure())
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+        assertNull(original.snapshot().media)
+        failure { original.upload() }
+        assertSame(first, original.retainedFailure())
+        assertEquals(1, posts)
+        assertTrue(t.hasRetainedWork())
+    }
+
+    @Test fun invalidAttachmentLocatorsDoNotSelectAnHttpRequest() {
+        var calls = 0
+        val t = transport { calls++; response(it, wire) }
+        for (address in listOf(attachmentLocator(2049), "mxc://./x", "mxc://../x",
+                "mxc://relay.invalid/x?y", "mxc://relay.invalid/a/b", "https://relay.invalid/x")) {
+            failure { t.downloadAttachment(address, digest(wire), wire.size, {}) }
+        }
+        assertEquals(0, calls)
+        assertFalse(t.hasRetainedWork())
+        t.close()
+    }
+
+    @Test fun messageCiphertextLocatorKeepsItsSeparateLimit() {
+        fun envelope(length: Int) = """{"version":2,"suite":"${VeilMatrixCiphertextHttpTransport.SUITE}","ciphertext_type":2,"sender_message_id":"$id","ciphertext":{"url":"${attachmentLocator(length)}","sha256":"${digest(wire)}","size":${wire.size}}}"""
+        assertEquals(attachmentLocator(1024), VeilMatrixCiphertextHttpTransport.parseContent(envelope(1024)).media)
+        assertTrue(failure { VeilMatrixCiphertextHttpTransport.parseContent(envelope(1025)) } is IllegalArgumentException)
+    }
 }
