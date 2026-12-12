@@ -58,3 +58,26 @@ test('old history is read only on demand for the selected account and a late obs
   await button.click();assert.equal(requests.length,1);
   api.localAccountQA=true;await control.show();assert.equal(root.children.at(-1).children.at(-1).children.length,2);
 });
+
+test('read-only review compares the fresh original account in integer units and fails closed on switch', async()=>{
+  let revision=0;
+  const security={assertUnlocked(){},status:()=>({account,revision})};
+  const read=async()=>({initialized:true,account});
+  const input={to,amount:'9007199254740993'};
+  const run=obs=>checkLocalTransferDraft(input,security,read,obs);
+  const result={kind:'isolated-ledger',account,transferEnabled:false,observation:{
+    owner:account,accountAbsent:false,balance:'9007199254740994',nonce:'18446744073709551615',
+    stateHeight:'43',independentFinality:false,accountAuthorized:false,sourceAdmission:false}};
+  const review=await run(async()=>result);
+  assert.deepEqual(review.comparison,{state:'covered',registration:'unknown',balance:'9007199254740994',after:'0',nonce:'18446744073709551615',height:'43'});
+  assert.equal(review.signed,false);assert.equal(review.submitted,false);
+  const changed=patch=>run(()=>({...result,observation:{...result.observation,...patch}}));
+  assert.equal((await changed({balance:input.amount})).comparison.state,'insufficient');
+  assert.deepEqual((await changed({accountAbsent:true,balance:null,nonce:null})).comparison,{state:'absent',height:'43'});
+  for(const other of [{owner:'0x'+'22'.repeat(20)},{balance:null},{accountAuthorized:true},{nonce:0}]){
+    assert.deepEqual((await changed(other)).comparison,{state:'unavailable'});
+  }
+  assert.deepEqual((await run(async()=>{throw Error('offline')})).comparison,{state:'unavailable'});
+  await assert.rejects(run(async()=>{revision++;return result}),/DRAFT_ACCOUNT_MISMATCH/);
+  await assert.rejects(run(async()=>{revision++;throw Error('timeout')}),/DRAFT_ACCOUNT_MISMATCH/);
+});

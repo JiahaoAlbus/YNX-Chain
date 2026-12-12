@@ -1404,10 +1404,28 @@ document.querySelector("#transfer-form").addEventListener("submit", async event 
       if(!draft?.ok||!v||v.from!==account||v.network!=='ynx_6423-1'||v.asset!=='YNXT'||v.signed!==false||v.submitted!==false){
         output.textContent=zh?'请核对金额，并使用另一个有效的 YNX 收款地址。':'Check the amount and enter another valid YNX address.';return;
       }
+      const snapshot=v.comparison;
+      const notes=[];
+      if(!snapshot||snapshot.state==='unavailable'){
+        notes.push(zh?'未能核对余额，请检查网络。':'Balance not verified. Check your connection.');
+      }else{
+        notes.push((zh?'本机测试链 · 区块高度 ':'Local test chain · height ')+snapshot.height);
+        if(snapshot.state==='absent'){
+          notes.push(zh?'此链上还没有该付款账户的记录。':'Sender absent on this chain.');
+        }else{
+          notes.push((zh?'查询余额 ':'Observed balance ')+snapshot.balance+' YNXT · nonce '+snapshot.nonce,
+            snapshot.state==='insufficient'?(zh?'余额不足以支付金额和手续费。':'Insufficient balance including the fee.'):
+            (zh?'预计剩余 ':'Estimated remaining ')+snapshot.after+' YNXT');
+          if(snapshot.registration==='absent')notes.push(zh?'此高度尚无双钥登记记录。':'No dual-key registration at this height.');
+          else if(snapshot.registration==='recorded')notes.push(zh?'发现登记记录，仍需验证当前授权。':'Registration recorded. Current authorization unverified.');
+          else notes.push(zh?'未能核对同一高度的双钥登记。':'Dual-key registration not verified at this height.');
+        }
+      }
       output.textContent=[zh?'转账草稿 · 未签名，未发送':'Draft · Not signed or sent',
-        'YNX Testnet · 6423',(zh?'收款人 ':'To ')+v.to,(zh?'金额 ':'Amount ')+v.amount+' YNXT',
-        (zh?'手续费 ':'Fee ')+v.fee+' YNXT',(zh?'合计 ':'Total ')+v.total+' YNXT',
-        zh?'未核对余额和账户序号，当前版本不能提交。':'Balance and nonce unchecked. Submission unavailable in this build.'].join('\n');
+        'YNX Testnet · 6423',(zh?'付款人 ':'From ')+v.from,(zh?'收款人 ':'To ')+v.to,
+        (zh?'金额 ':'Amount ')+v.amount+' YNXT',(zh?'预计手续费 ':'Estimated fee ')+v.fee+' YNXT',
+        (zh?'预计合计 ':'Estimated total ')+v.total+' YNXT',...notes,
+        zh?'仅供核对，此版本不能提交。':'Review only. Submission unavailable in this build.'].join('\n');
       return;
     }
     const result = await window.ynxWallet.prepareTransfer({ to: recipient, amount });

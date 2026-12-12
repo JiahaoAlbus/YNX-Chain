@@ -133,6 +133,8 @@ const accountChannels = new Set([
   'prepare-mnemonic-account','commit-mnemonic-account','cancel-mnemonic-account',
   'create-account','add-account','import-account','select-account','receive-code',
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
+  // Local generation uses the same reviewed Vault reservation, never a transaction permission.
+  'pq-keys-status','pq-keys-recover','pq-keys-generate','pq-public-proposal',
   'runtime-readiness','local-payment-records','local-app-permissions','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
@@ -904,7 +906,7 @@ handleWalletIPC("wallet:retry-transaction", (_event, hash) => sensitiveIPC(async
   return walletAuthority.transactionSender.submissions.retry(hash, status.account, lease);
 }));
 if(localAccountQA)handleWalletIPC('wallet:local-transfer-draft',(_event,input)=>
-  safeIPC(()=>checkLocalTransferDraft(input,keyAccess,()=>walletAuthority.accountStatus())));
+  safeIPC(()=>checkLocalTransferDraft(input,keyAccess,()=>walletAuthority.accountStatus(),observeLocal)));
 handleWalletIPC("wallet:prepare-transfer", (_event, input) => sensitiveIPC(() => prepareLocalPQTransferReview(input,{notify:false}), undefined, {localPQPolicyPreparation:true}));
 handleWalletIPC("wallet:transfer-action", async (_event, id, action) => {
   // Old local preview IDs must never reactivate the former ECC sign-and-send

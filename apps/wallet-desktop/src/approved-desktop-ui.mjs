@@ -29,7 +29,10 @@ export function createApprovedDesktopUI({document:doc,api,navigate,unlock,openIm
  const resolver=createAddressResolverUI({root:byId('desktop-resolver-root'),api,getContext:()=>({open:doc.querySelector('[data-panel="resolver"]')?.hidden===false,account:scope?.canonical??null,nativeAccount:scope?.native??null,keyRevision:scope?.revision,networkId:'ynx_6423-1'}),writeClipboard});
  const agentDelegations=mountDesktopAgentDelegations({root:byId('desktop-agent-delegations'),document:doc,getContext:()=>({account:scope?.canonical===keyOwner?scope.canonical:null,revision:scope?.revision,locked:scope?.locked!==false,focused:doc.hasFocus?.()!==false}),management:agentManagement,reviewPending});
  const move=(id,target)=>{const n=byId(id),parent=byId(target);if(n&&parent)parent.append(n);};
- for(const id of ['pq-key-preparation','pq-account-initial','pq-independent-backup','pq-registered-restore','pq-migration-form','pq-revocation-form'])move(id,'desktop-pq-tools-slot');
+ for(const id of ['pq-key-preparation','pq-account-initial','pq-independent-backup','pq-registered-restore','pq-migration-form','pq-revocation-form']){
+  if(api.localAccountQA===true&&id!=='pq-key-preparation')continue;
+  move(id,'desktop-pq-tools-slot');
+ }
  // Reuse the native token list as the center of the activity layout.
  const activity=byId('desktop-activity'),holdings=byId('native-holdings');
  if(activity&&holdings){

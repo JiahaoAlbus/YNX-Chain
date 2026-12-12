@@ -25,7 +25,8 @@ const profiles=homes.map(home=>{
   return profile;
 });
 const passwords=profiles.map(()=>randomBytes(26).toString('hex')+'Aa9!');
-let words=[],address,lab,step='startup';
+const bind=process.argv.indexOf('--bind-pq');
+let words=[],address,lab,publicProposal,receiver,quorum,step='startup';
 async function exercise(mode){
   const index=mode==='restore'?1:0;
   const home=homes[index];
@@ -111,7 +112,7 @@ async function exercise(mode){
         await click('#mnemonic-confirmation button');
         return phrase;
     };
-    if(mode!=='cold'){
+    if(mode!=='cold'&&mode!=='bound'){
       await page.waitForFunction(()=>!document.querySelector('#unlock-wallet').disabled);
       const setupLabel=await page.locator('#unlock-wallet').textContent();
       await click('#desktop-start-ynx');await password(true);
@@ -129,7 +130,7 @@ async function exercise(mode){
     await waitForWalletFocus();
     await click('#desktop-unlock');await password(false);
     await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
-    let originalQR;
+    let originalQR,latestQR;
     const closeAfterRead=async()=>{
       const lock=page.locator('#desktop-unlock');
       if(!await lock.isVisible())await click('[data-close="receive-sheet"]');
@@ -178,25 +179,63 @@ async function exercise(mode){
     const img=await page.locator('#receive-qr').evaluate(canvas=>({png:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height,data:Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data)}));
     const qr=jsqr(Uint8ClampedArray.from(img.data),img.width,img.height);
     assert.ok(qr?.data==='ynx:'+account+'?chainId=ynx_6423-1&asset=YNXT');
-    if(!originalQR)originalQR=img.png;
+    latestQR=img.png;
+    if(!originalQR)originalQR=latestQR;
     await closeAfterRead();
     return account;
     };
     const first=await receive();
     if(mode==='create')address=first;
+    async function selectedProposal(expected,original){
+      step=mode+' dual key preparation';
+      await click('.nav-item[data-view="security"]');
+      await click('#desktop-pq-tools > summary');
+      if(!original){
+        await click('#prepare-local-pq');await click('#confirm-local-pq');
+      }else await click('#recover-local-pq');
+      await page.waitForFunction(()=>/Encrypted local custody verified/.test(document.getElementById('local-pq-result').textContent),null,{timeout:40000});
+      await click('#pq-key-public-proposal-read');
+      await page.waitForFunction(()=>!!document.querySelector('#pq-key-public-proposal-data').value);
+      const proposal=JSON.parse(await page.inputValue('#pq-key-public-proposal-data'));
+      assert.equal(proposal.chainRegistrationVerified,false);
+      assert.equal(proposal.signed,false);assert.equal(proposal.privateMaterialIncluded,false);
+      assert.equal(proposal.pkA.length,5184);assert.equal(proposal.pkB.length,128);
+      const {evmAddressFromYNX}=await import('@ynx-chain/wallet-auth');
+      assert.equal(proposal.owner,evmAddressFromYNX(expected).toLowerCase());
+      if(original)assert.ok(JSON.stringify(original)===JSON.stringify(proposal));
+
+      console.log(mode,'verified selected account and two public keys, no signing/registration',proposal.publicBindingSHA256);
+      await click('#desktop-pq-tools > summary');
+      await click('.nav-item[data-view="overview"]');
+      step=mode+' after keys';
+      return proposal;
+    }
+    if(!upgrading&&mode!=='restore')publicProposal=await selectedProposal(first,publicProposal);
     assert.ok(address===first);
-    if(mode==='cold'){
+    if(mode==='cold'||mode==='bound'){
       await click('.nav-item[data-view="accounts"]');
-      const extra=await newAccount('#add-account');
-      extra.fill('');
+      if(mode==='bound')await click('#account-list button:not(:disabled)');
+      else {
+        const extra=await newAccount('#add-account');
+        extra.fill('');
+      }
       await click('#desktop-unlock');await password(false);
-      const second=await receive(true);
+      const second=await receive(true),receiverQR=latestQR;
       assert.notEqual(second,first);
+      if(mode==='bound')await selectedProposal(second,receiver);
+      else if(bind!==-1){
+        receiver=await selectedProposal(second,null);
+        step='bind installed A and B';
+        const {prepareInstalled}=await import('./account-lab/bind-installed.mjs');
+        const result=quorum=prepareInstalled(publicProposal,receiver,process.argv[bind+1],Number(process.argv[bind+2]));
+        console.log('Two separate installed pairs, 4 identical genesis files, no signature or chain registration',result);
+      }
       assert.ok((await page.locator('#selected-account-address').textContent()).includes(second.slice(0,6)));
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       if(process.env.YNX_QA_OVERVIEW)await page.screenshot({path:process.env.YNX_QA_OVERVIEW});
       await payments('#open-native-pay');
       await click('#open-send');
+      assert.equal(await page.locator('#review-pq-local,#ethereum-value-gas-price,#preview-pq-ethereum-value').count(),0);
       await click('#scan-recipient');
       await page.locator('#recipient-qr-file').setInputFiles({name:'public-ynx.png',mimeType:'image/png',buffer:Buffer.from(originalQR,'base64')});
       await page.waitForFunction(first=>document.getElementById('transfer-to').value===first,first,{timeout:7000});
@@ -210,6 +249,7 @@ async function exercise(mode){
         return [first,'6423','5 YNXT','1 YNXT','6 YNXT'].every(x=>text.includes(x))&&/Not signed or sent|未签名，未发送/.test(text);
       },first,{timeout:5500});
       assert.equal(await page.locator('#confirm-transfer').isVisible(),false);
+      assert.match(await page.locator('#transfer-result').textContent(),lab?/Sender absent|没有该付款账户/:/Balance not verified|未能核对/);
       await fill('#transfer-amount','6');
       assert.equal(await page.locator('#transfer-result').textContent(),'');
       await fill('#transfer-to',second);
@@ -240,6 +280,28 @@ async function exercise(mode){
       await click('#desktop-unlock');await password(false);
       assert.ok((await receive())===first);
       console.log('account switch A -> B -> A: distinct decoded QR, restored original, no offline zero');
+      if(lab){
+        step='selected A actual balance review';
+        await click('#open-send');
+        await click('#scan-recipient');
+        await page.locator('#recipient-qr-file').setInputFiles({name:'receiver.png',mimeType:'image/png',buffer:Buffer.from(receiverQR,'base64')});
+        await page.waitForFunction(second=>document.querySelector('#transfer-to').value===second,second,{timeout:7000});
+        assert.equal(await page.locator('#transfer-amount').inputValue(),'');
+        for(const [amount,expected] of [['1000','Insufficient balance'],['5','Estimated remaining 994 YNXT']]){
+          await fill('#transfer-amount',amount);await click('#prepare-transfer');
+          await page.waitForFunction(({expected,amount,second})=>{
+            const text=document.querySelector('#transfer-result').textContent;
+            const local=amount==='1000'?'余额不足以支付金额和手续费':'预计剩余 994 YNXT';
+            return (text.includes(expected)||text.includes(local))&&text.includes(second)&&
+              text.includes('1000 YNXT · nonce 0')&&text.includes((BigInt(amount)+1n).toString()+' YNXT');
+          },{expected,amount,second},{timeout:9000});
+          const review=await page.locator('#transfer-result').textContent();
+          console.log('Snapshot and fee verified',amount,/No dual-key registration|尚无双钥登记记录/.test(review)?'no registration at this height':'registration unverified');
+          assert.equal(await page.locator('#confirm-transfer').isVisible(),false);
+        }
+        await click('[data-close="send-sheet"]');
+        console.log('A to B review used committed balance, nonce and fee, refused insufficient total; not signed or submitted');
+      }
     }
     await click('[data-view="history"]');
     await visible('#original-transfer-recovery');
@@ -260,6 +322,10 @@ async function exercise(mode){
       return {locked:s.locked,authenticating:s.authenticating,revision:s.revision,lockReason:s.lockReason,focus:document.hasFocus(),
         notice:!!document.getElementById('password-result')?.textContent,mode:document.getElementById('local-password')?.autocomplete};
     }));
+    if(win&&step.includes('#prepare-transfer')){
+      const preview=await win.locator('#transfer-result').textContent();
+      console.log('Transfer review output',preview.replace(/0x[0-9a-f]+|ynx1[a-z0-9]+/ig,'[test account]'));
+    }
     if(win)console.log('visible controls',await win.locator('button:visible').evaluateAll(nodes=>nodes.map(n=>[n.id,n.disabled]).filter(([id])=>id).slice(-14)));
     throw error;
   }finally{await app.close()}
@@ -285,7 +351,18 @@ async function exercise(mode){
     const {start}=await import('./account-lab/network.mjs');
     lab=await start(address,process.argv[5],process.argv[6]);
   }
-  try{await exercise('cold');await exercise('restore');}finally{await lab?.stop();}
+  try{
+    await exercise('cold');
+    const run=process.argv.indexOf('--run-bound');
+    if(run!==-1){
+      assert.ok(quorum&&!lab);
+      const {startPrepared}=await import('./account-lab/run-prepared.mjs');
+      step='four PQ-bound validators';
+      lab=await startPrepared(quorum.directory,quorum.hash,process.argv[run+1]);
+      await exercise('bound');
+    }
+    await exercise('restore');
+  }finally{await lab?.stop();}
 
 })()
   .catch(e=>{console.error('QA failed at',step,e.name,e.stack?.split('\n').filter(l=>l.includes('qa-ynx-account.cjs:')).map(l=>l.split('qa-ynx-account.cjs:')[1]));process.exitCode=1})

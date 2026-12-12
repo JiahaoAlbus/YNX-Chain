@@ -3,6 +3,11 @@ import {setWalletCopy} from './wallet-locale.mjs';
 /** Existing send form -> original-main pending approval. No policy, key,
  * signature bytes, automatic confirmation or network capability in renderer. */
 export function createPQTransferReviewUI({api,getKeyState,getDraftRevision=()=>null,document:doc=document}){
+ // The isolated account client does not ship the corresponding approval
+ // or gas-preview IPC. Don't construct either control or attach its listeners.
+ if(api?.localAccountQA===true)return Object.freeze({
+   render(){},invalidate(){},acceptEthereumPreview:()=>false,offerPQTransfer:()=>false
+ });
  const form=doc.querySelector('#transfer-form'),result=doc.querySelector('#transfer-result');
  const button=doc.createElement('button');button.id='review-pq-local';button.type='button';button.disabled=true;button.textContent='审查 PQ 转账（仅签名并本地保存） / Review PQ transfer (sign and save only)';form.append(button);
  const feeLabel=doc.createElement('label');feeLabel.textContent='Ethereum Value gas 单价（整数 YNXT / gas；仅预览） / Gas price (whole YNXT per gas; preview only)';

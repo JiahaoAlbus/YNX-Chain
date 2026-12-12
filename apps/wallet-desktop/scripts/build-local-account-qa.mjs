@@ -151,7 +151,28 @@ export function verifyQaScope(runtime){
   }
 }
 
-function build(destination,archive,authInputs,nativeInputs){
+// Reuse only the npm dependency trees when the external offline npm cache
+// is unavailable. The source directories, SDK closure, Native and Electron
+// are always assembled from their own reviewed inputs.
+function restoreLockedDependencies(file,scratch,sdk,runtime){
+  const bytes=readFileSync(file);
+  if(sha256(bytes)!=='1b94e4cb6fed8f10a8a0a1ffd9ccc883e96cf56b9de251f1af29882a14f9ef90')
+    throw Error('Unexpected dependency archive');
+  const zip=path.join(scratch,'locked-3.zip');
+  writeFileSync(zip,bytes,{flag:'wx'});
+  execFileSync('/usr/bin/ditto',['-x','-k',zip,scratch]);
+  const root=path.join(scratch,'YNX Wallet Account QA.app/Contents/Resources');
+  checkQaLinks(root);
+  for(const [rel,out] of [['packages/wallet-auth',sdk],['apps/wallet-desktop',runtime]]){
+    for(const leaf of ['package.json','package-lock.json'])
+      if(!readFileSync(path.join(root,rel,leaf)).equals(readFileSync(path.join(out,leaf))))
+        throw Error('Changed dependency inputs: '+rel+'/'+leaf);
+    cpSync(path.join(root,rel,'node_modules'),path.join(out,'node_modules'),
+      {recursive:true,verbatimSymlinks:true,errorOnExist:true,force:false});
+  }
+  checkQaSdkBytes(sdk);
+}
+function build(destination,archive,authInputs,nativeInputs,dependencies){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -185,9 +206,12 @@ function build(destination,archive,authInputs,nativeInputs){
     if(sha256(data)!==electronSha256)throw Error('Electron archive mismatch');
     const zip=path.join(scratch,electronFile);
     writeFileSync(zip,data,{flag:'wx'});
-    ci(sdk);
-    installPeers(sdk,scratch,lock);
-    ci(runtime);
+    if(dependencies)restoreLockedDependencies(dependencies,scratch,sdk,runtime);
+    else {
+      ci(sdk);
+      installPeers(sdk,scratch,lock);
+      ci(runtime);
+    }
     if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
     if(nativeInputs)console.log('Verified development component',installDevNativeComponent(nativeInputs,path.join(runtime,'native')));
     for(const root of [runtime,sdk]){
@@ -211,7 +235,7 @@ function build(destination,archive,authInputs,nativeInputs){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${nativeInputs?3:2}</string>
+<key>CFBundleVersion</key><string>${nativeInputs?5:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu
@@ -231,10 +255,15 @@ exec "$base/engine/Electron.app/Contents/MacOS/Electron" . '--host-resolver-rule
 if(import.meta.main){
   if(process.platform!=='darwin'||process.arch!=='arm64'||!process.argv[2])throw Error('Expected macOS arm64 and a new output directory');
   const args=process.argv.slice(3);
+  let dependencies;
+  if(args.at(-2)==='--locked-dependencies'){
+    dependencies=args.pop();args.pop();
+    if(!path.isAbsolute(dependencies))throw Error('Expected absolute verified dependency archive');
+  }
   const archive=args[0]&&!args[0].startsWith('--')?args.shift():electronArchive();
   if(args.length&&((args.length!==2&&!(args.length===4&&args[2]==='--verified-native'&&path.isAbsolute(args[3])))||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory> [--verified-native <absolute cohort directory>]');
   // Resolve the existing output parent once, before creating anything.
   // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
   const output=path.resolve(process.argv[2]);
-  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3]);
+  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies);
 }

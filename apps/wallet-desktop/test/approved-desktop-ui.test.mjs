@@ -2,7 +2,7 @@ import {createPQBackupUI} from '../src/pq-backup-ui.mjs';
 import {createRegisteredPQRestoreUI} from '../src/wallet-pq-restore-ui.mjs';
 import {createPQKeyPreparationUI} from '../src/wallet-pq-key-ui.mjs';
 import vm from 'node:vm';
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {createApprovedDesktopUI,projectDesktopPublicState} from '../src/approved-desktop-ui.mjs';
 import {initWalletTheme,parseWalletTheme,WALLET_THEME_KEY} from '../src/wallet-appearance.mjs';
 const html=fs.readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
@@ -27,13 +27,19 @@ const key={account:canonical,revision:1,locked:false,authenticating:false,unlock
 const account={initialized:true,account:canonical,ynxAccount:native,passwordConfigured:true};
 function fixture(api={},writeClipboard=async()=>{}){const document=mounted(),calls=[];const ui=createApprovedDesktopUI({document,api,navigate:name=>calls.push(['view',name]),unlock:()=>calls.push(['unlock']),openImport:()=>calls.push(['import']),openCrossChain:()=>calls.push(['cross']),openNetworks:()=>calls.push(['network']),reviewPending:()=>calls.push(['review']),writeClipboard});return {document,ui,calls,id:name=>document.getElementById(name)};}
 test('full production HTML preserves every existing control ID exactly once and all normal view routes',()=>{
- const before=execFileSync('git',['show','ad0ac7642eb1c5155e6b0ae9c34025d680465c8a:apps/wallet-desktop/src/index.html'],{encoding:'utf8'}),ids=s=>[...s.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]),all=ids(html);assert.equal(all.length,new Set(all).size);for(const id of ids(before))assert(all.includes(id),id);
+ // Source archives lack ad0ac764. Pin the installed YNX-only predecessor
+ // (d40e8df0, identical to Build 3) and retain every one of its control IDs.
+ const before=JSON.parse(fs.readFileSync(new URL('./fixtures/desktop-build3-controls.json',import.meta.url),'utf8'));
+ const ids=s=>[...s.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]),all=ids(html);assert.equal(all.length,new Set(all).size);for(const id of before.ids)assert(all.includes(id),id);
  const renderer=fs.readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8');for(const name of ['overview','history','connections','security','agents','permissions','accounts','resolver','settings']){assert(html.includes('data-view="'+name+'"'));assert(renderer.includes('"'+name+'"'));}
  assert(!/node:|wallet-auth/.test(fs.readFileSync(new URL('../src/approved-desktop-ui.mjs',import.meta.url),'utf8')));
 });
 test('mainstream missing optional preload methods boots full actual DOM, disables unsupported policy and never pretends active',()=>{
  const f=fixture({});f.ui.render(account,key);assert.equal(f.document.body.dataset.walletStage,'workspace');assert.equal(f.id('desktop-read-pq-policy').disabled,true);assert.equal(f.id('desktop-open-crosschain'),null);assert.equal(f.id('desktop-pq-a').textContent,'Not checked');assert.equal(f.id('desktop-agent-review').disabled,true);
- assert.equal(f.id('transaction-history').parentElement.id,'desktop-history-slot');assert.equal(f.id('walletconnect-sessions').parentElement.id,'desktop-permission-slot');
+ assert.equal(f.id('transaction-history').parentElement.id,'desktop-history-slot');for(const [route,target] of [['permissions','desktop-permission-slot'],['connections','desktop-connection-sessions-slot'],['permissions','desktop-permission-slot']]){
+  f.ui.viewChanged(route);
+  for(const id of ['walletconnect-sessions','walletconnect-detail'])assert.equal(f.id(id).parentElement.id,target);
+ }
 });
 test('welcome and locked views use real account/security state; user unlock delegates original form only',async()=>{
  const f=fixture();f.ui.render({initialized:false,passwordConfigured:false},{locked:true,revision:0});assert.equal(f.document.body.dataset.walletStage,'welcome');await f.id('desktop-start-ynx').click();assert.deepEqual(f.calls,[['view','accounts'],['unlock']]);f.ui.render(account,key);f.ui.render(account,{...key,locked:true,revision:2});assert.equal(f.document.body.dataset.walletStage,'locked');await f.id('desktop-unlock').click();assert.equal(f.calls.at(-1)[0],'unlock');

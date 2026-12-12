@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import {createPQTransferReviewUI} from '../src/wallet-pq-transfer-ui.mjs';
 import {initWalletLocale,WALLET_COPY,WALLET_LOCALES} from '../src/wallet-locale.mjs';
 import {NATIVE_AMOUNT_RANGE_KEY} from '../src/native-amount-draft-ui.mjs';
+import {parsePaymentRecipient} from '../src/native-payment-recipient.mjs';
+const valid= parsePaymentRecipient('0x'+'34'.repeat(20)).ynxAccount;
 function fixture(){
  const nodes=new Map(),calls=[],previewCalls=[],state={account:'PUBLIC-account',revision:1,locked:false,authenticating:false};
  const doc={documentElement:{},querySelector:name=>nodes.get(name)??null,querySelectorAll:()=>[],createElement:()=>node()};
  function node(){return{ownerDocument:doc,value:'',textContent:'',disabled:false,isConnected:true,listeners:{},addEventListener(name,fn){this.listeners[name]=fn},append(child){this.child??=child;(this.children??=[]).push(child)}}}
  for(const name of ['#transfer-form','#transfer-result','#transfer-to','#transfer-amount','#send-sheet'])nodes.set(name,node());
- const api={preparePQTransfer:async input=>{calls.push(input);return{ok:true,value:{requestId:'PUBLIC-review',submitted:false}}},previewPQEthereumValue:async input=>{previewCalls.push(input);return{ok:true,value:{requestId:'PUBLIC-preview',readOnly:true,signed:false,submitted:false}}}};
+ const api={paymentRecipient:async input=>({ok:true,value:parsePaymentRecipient(input)}),preparePQTransfer:async input=>{calls.push(input);return{ok:true,value:{requestId:'PUBLIC-review',submitted:false}}},previewPQEthereumValue:async input=>{previewCalls.push(input);return{ok:true,value:{requestId:'PUBLIC-preview',readOnly:true,signed:false,submitted:false}}}};
  const locale=initWalletLocale({document:doc}),ui=createPQTransferReviewUI({document:doc,getKeyState:()=>state,api});ui.render();
- nodes.get('#transfer-to').value='ynx1-public';return{nodes,locale,calls,previewCalls,state,api,ui};
+ nodes.get('#transfer-to').value=valid;return{nodes,locale,calls,previewCalls,state,api,ui};
 }
 test('PUBLIC transfer and preview require a selected account and their own bridge',async()=>{
  const f=fixture(),form=f.nodes.get('#transfer-form'),review=form.children.find(x=>x.id==='review-pq-local'),preview=form.children.find(x=>x.id==='preview-pq-ethereum-value'),fee=form.children.find(x=>x.child?.id==='ethereum-value-gas-price').child;
@@ -25,7 +27,7 @@ test('PUBLIC secondary native review rejects over-limit amount locally and shows
 });
 test('PUBLIC secondary native review passes exact maximum through unchanged',async()=>{
  const f=fixture();f.nodes.get('#transfer-amount').value='9223372036854775806';await f.nodes.get('#transfer-form').child.listeners.click();
- assert.deepEqual(f.calls,[{to:'ynx1-public',amount:'9223372036854775806'}]);assert.match(f.nodes.get('#transfer-result').textContent,/approval window/);
+ assert.deepEqual(f.calls,[{to:valid,amount:'9223372036854775806'}]);assert.match(f.nodes.get('#transfer-result').textContent,/approval window/);
 });
 test('PUBLIC secondary native review rejects noncanonical and oversized values without invoking Main',async()=>{
  for(const amount of ['0','01','1.5','1e3','-1','999999999999999999999999']){const f=fixture();f.nodes.get('#transfer-amount').value=amount;await f.nodes.get('#transfer-form').child.listeners.click();assert.equal(f.calls.length,0);assert.equal(f.nodes.get('#transfer-amount').value,amount);}
@@ -46,4 +48,10 @@ test('PUBLIC Ethereum preview validates its own integer gas fee and exact total 
   if(accepted)assert.deepEqual(f.previewCalls[0],{to:'0x'+'34'.repeat(20),value:amount,gasPrice:price});
   else assert.match(f.nodes.get('#transfer-result').textContent,/integer limit/);
  }
+});
+
+test('isolated account build creates no non-operational review or preview controls',()=>{
+ const ui=createPQTransferReviewUI({api:{localAccountQA:true},document:{createElement:()=>assert.fail()}});
+ assert.equal(ui.acceptEthereumPreview(),false);
+ assert.equal(ui.offerPQTransfer({},()=>assert.fail()),false);
 });

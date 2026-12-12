@@ -1,6 +1,8 @@
 // Explicit local development mode only. Never feeds the spending balance,
 // authorization, signing or submission services.
 import { get } from 'node:http';
+import {captureAuthorizationHTTPOriginal} from './original-policy-supplier/operator-policy-original.mjs';
+import {inspectCometOperatorProjection} from './original-policy-supplier/comet-projection.mjs';
 import { inspectCommittedAccountDATA } from './wallet-committed-account-data.mjs';
 
 function unavailable() { return Error('ISOLATED_LEDGER_UNAVAILABLE'); }
@@ -41,7 +43,7 @@ export function isolatedLedger(config) {
         typeof pins[k] === 'string' && /^[0-9a-f]{64}$/.test(pins[k]) && !/^0+$/.test(pins[k]))) throw unavailable();
   const query = new URLSearchParams(pins).toString();
   let highest;
-  return async function observe(access, status) {
+  return async function observe(access, status, {review=false}={}) {
     const initial = access.status();
     function current() {
       access.assertUnlocked();
@@ -52,14 +54,33 @@ export function isolatedLedger(config) {
     const {account} = await status();
     current();
     if (account !== initial.account || typeof account !== 'string' || !/^0x[0-9a-f]{40}$/.test(account)) throw unavailable();
-    const wire = await read(port, '/accounts/'+account+'/committed-observation?'+query);
-    const result = inspectCommittedAccountDATA(wire, {owner:account,...pins});
+    // Preserve the independent balance path. Never treat a policy observation
+    // as device/current authority. Discard it unless both reads agree exactly.
+    const [balance,policy] = await Promise.allSettled([
+      read(port, '/accounts/'+account+'/committed-observation?'+query),
+      review ? read(port, '/accounts/'+account+'/authorization') : null
+    ]);
+    current();
+    if(balance.status!=='fulfilled')throw unavailable();
+    const result = inspectCommittedAccountDATA(balance.value, {owner:account,...pins});
+    let registration='unknown';
+    if(review && policy.status==='fulfilled'){
+      try{
+        const body=captureAuthorizationHTTPOriginal(policy.value.text).body;
+        const view=inspectCometOperatorProjection(body,account,pins.nativeGenesisHash);
+        if(view.dataOnly===true&&view.signingAuthorized===false&&view.committedHeight===result.stateHeight&&
+           view.committedAppHash===result.stateAppHash&&view.authorization.ledgerNonce===result.nonce){
+          if(!view.authorization.records.length&&!view.committedView.pqSigningEnabled)registration='absent';
+          else if(view.authorization.records.length)registration='recorded';
+        }
+      }catch{ /* The balance remains a separate, explicitly untrusted observation. */ }
+    }
     current();
     const after = await status();
     current();
     if (account !== after.account || (highest && (BigInt(result.stateHeight) < BigInt(highest.stateHeight) ||
         (result.stateHeight === highest.stateHeight && result.stateAppHash !== highest.stateAppHash)))) throw unavailable();
     highest = result;
-    return {kind:'isolated-ledger',account,observation:result,transferEnabled:false};
+    return {kind:'isolated-ledger',account,observation:result,transferEnabled:false,...(review?{registration}:{})};
   };
 }

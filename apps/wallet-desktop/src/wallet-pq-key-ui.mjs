@@ -19,7 +19,13 @@ export function createPQKeyPreparationUI({api,getKeyState,document:doc=document}
  help.textContent='新密钥与原助记词不同，仅加密保存在当前钱包。此操作不迁移账户、不签名、不发送，也不代表已完成独立备份。 / Separate from the mnemonic; encrypted local custody only. No migration, signature, send or independent backup claim.';
  prepare.type=check.type=confirm.type=cancel.type='button';prepare.textContent='准备独立 PQ 密钥 / Prepare independent PQ keys';check.textContent='核对原准备结果 / Check original preparation';result.setAttribute('role','status');
  notice.textContent='为当前选中账户生成一对新的独立 PQ 密钥并加密保存？不会覆盖已有密钥，不会注册、签名或广播。原助记词不能恢复这对新密钥。 / Generate and encrypt a separate pair for this selected account? Existing keys are never replaced. No registration, signing or broadcast. The original mnemonic cannot restore this pair.';
- confirm.textContent='确认仅生成并本地保存 / Generate and save locally';cancel.textContent='取消 / Cancel';dialog.append(notice,confirm,cancel);panel.append(title,help,prepare,check,result,dialog,policyCheck,policyResult,publicRead,publicResult,publicDetails);section.append(panel);
+ confirm.textContent='确认仅生成并本地保存 / Generate and save locally';cancel.textContent='取消 / Cancel';dialog.append(notice,confirm,cancel);panel.append(title,help,prepare,check,result,dialog,policyCheck,policyResult,publicRead,publicResult,publicDetails);if(api.localAccountQA===true){
+   policyCheck.remove();policyResult.remove();
+   title.textContent='本机测试账户双钥 / Local test account keys';
+   prepare.id='prepare-local-pq';check.id='recover-local-pq';confirm.id='confirm-local-pq';
+   result.id='local-pq-result';
+ }
+ section.append(panel);
  let busy=false,publicScope=null,review=null,original=null,generation=0;const policyReads=new Map(),publicReads=new Map();
  const same=s=>{const now=getKeyState();return !now.locked&&!now.authenticating&&s.account===now.account&&s.revision===now.revision;};
  function clearPublic(){publicScope=null;publicJSON.value='';publicResult.textContent='';publicDetails.hidden=true;}

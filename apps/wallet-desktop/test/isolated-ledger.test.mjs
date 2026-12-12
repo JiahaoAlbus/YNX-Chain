@@ -13,9 +13,19 @@ test('observe only an unlocked current account, no spend balance or rollback',as
   let calls=0, change=()=>{}, revision=1,locked=true;
   const row={owner:account, balance:'9007199254740993',nonce:'18446744073709551615',identity:{
     ...pins, version:'ynx-pq-wallet-identity-v1',source:'configured-abci-bootstrap',recordsView:'committed',hashAlgorithm:'sha256',nativeChainId:'6423',cometChainId:'ynx_6423-1',migrationHeight:'1',initialHeight:'2',currentStateHeight:'4',currentStateAppHash:'4'.repeat(64)}};
+  const policy={source:'comet-rpc',recordsView:'committed',policyView:'next_execution',recordsComplete:true,
+    owner:account,nativeChainId:'6423',networkId:pins.nativeGenesisHash,committedHeight:'4',
+    committedAppHash:row.identity.currentStateAppHash,executionHeight:'5',ledgerNonce:'0',enabled:false,
+    authorizationStatus:'legacy',pqSigningEnabled:false,committedAuthorizationStatus:'legacy',
+    committedPQSigningEnabled:false,policy:null};
+  let observedPolicy=policy;
   const server=createServer((req,res)=>{
     calls++;
     assert.equal(req.method,'GET');
+    if(req.url==='/accounts/'+account+'/authorization'){
+      res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+      res.end(JSON.stringify(observedPolicy)+'\n');return;
+    }
     assert.equal(req.url,'/accounts/'+account+'/committed-observation?'+new URLSearchParams(pins));
     change();
     res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(row));
@@ -35,6 +45,16 @@ test('observe only an unlocked current account, no spend balance or rollback',as
   assert.equal(result.observation.nonce,row.nonce);
   assert.equal(result.transferEnabled,false);
   assert.equal(result.formatted,undefined);
+  row.nonce='0';
+  const review=()=>observe({status:()=>({account,revision,locked}),assertUnlocked(){assert.equal(locked,false)}},async()=>({account}),{review:true});
+  assert.equal((await review()).registration,'absent');
+  for(const delta of [{committedHeight:'3',executionHeight:'4'},{owner:'0x'+'b'.repeat(40)},{committedAppHash:'5'.repeat(64)},{ledgerNonce:'1'},{pqSigningEnabled:true}]){
+    observedPolicy={...policy,...delta};
+    const r=await review();
+    assert.equal(r.registration,'unknown');
+    assert.equal(r.transferEnabled,false);
+    assert.equal(r.observation.balance,row.balance);
+  }
   change=()=>{revision+=2;};await assert.rejects(read());change=()=>{};
   row.identity.currentStateHeight='3';await assert.rejects(read());
   row.identity.currentStateHeight='4';row.identity.currentStateAppHash='8'.repeat(64);await assert.rejects(read());
