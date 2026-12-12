@@ -1,0 +1,41 @@
+{
+  "source": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/shared/build-offload-20261121/run.PKaTo9FZ/source",
+  "files": [
+    {
+      "path": "apps/cloud/client/README.md",
+      "sha256": "5a6c3bef80052510534062e6447596f39a8c988a8ac13cc99c6c39a84fb23f77"
+    },
+    {
+      "path": "apps/cloud/client/cloud.mjs",
+      "sha256": "30628a9d1860d39a418204432aadf17241f09651bd789e2a73392d3adfa1d6ec"
+    },
+    {
+      "path": "apps/cloud/client/deployment-read-context.test.mjs",
+      "sha256": "d6678541194eb23f34a950a14676ae72f2fbbe14265d44dded2565b308ffc170"
+    },
+    {
+      "path": "apps/cloud/client/deployment-v2-client.mjs",
+      "sha256": "99bb2e933d04abb2809b41584082f5a0046f23eb1c476e018eb7fac181196855"
+    },
+    {
+      "path": "apps/cloud/client/object-client.mjs",
+      "sha256": "4c55643c7f7d4259344369fa33439234159668043d1a1274f38bd3c65e06046e"
+    },
+    {
+      "path": "internal/cloud/file_session_v2_access_decision_scope_test.go",
+      "sha256": "71cd981452c896684ceb94ebf820a2b806556a89e87cd4d96e77200934ea2551"
+    },
+    {
+      "path": "internal/cloud/object_operations.go",
+      "sha256": "29a6785f56fc858daa8fd1562ccfd413159a72e3c5a46f9f5375028175c075a4"
+    },
+    {
+      "path": "internal/cloud/server.go",
+      "sha256": "4c5c48a52e0c027c5893e9bd75231a67ff6b0ac7b4fba49fa71f54d1b78629fe"
+    },
+    {
+      "path": "internal/cloud/session_view.go",
+      "sha256": "761003eec9918153fa7128caca3ce8c3d5e2e09cc39ddf724ed39f08f08185db"
+    }
+  ]
+}

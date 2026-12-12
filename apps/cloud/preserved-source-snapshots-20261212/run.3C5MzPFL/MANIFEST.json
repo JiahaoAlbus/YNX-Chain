@@ -1,0 +1,17 @@
+{
+  "source": "/Volumes/西部数据/YNX-large-work/coordination-v5-20261031/shared/build-offload-20261121/run.3C5MzPFL/source",
+  "files": [
+    {
+      "path": "apps/cloud/client/README.md",
+      "sha256": "0290908ce4e3ab6e19ae43c3e97c73832f3a8e00875010b662851dd4d58ed947"
+    },
+    {
+      "path": "apps/cloud/client/deployment-read-context.test.mjs",
+      "sha256": "d6678541194eb23f34a950a14676ae72f2fbbe14265d44dded2565b308ffc170"
+    },
+    {
+      "path": "apps/cloud/client/deployment-v2-client.mjs",
+      "sha256": "99bb2e933d04abb2809b41584082f5a0046f23eb1c476e018eb7fac181196855"
+    }
+  ]
+}
