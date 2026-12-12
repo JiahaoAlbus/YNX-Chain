@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,symlinkSync,writeFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {installWalletAuthClosure,verifyInstalledAuthClosure} from '../scripts/install-wallet-auth-closure.mjs';
+test('no partial, changed or aliased source can select the fixed build inputs',t=>{
+ const root=mkdtempSync(join(realpathSync(tmpdir()),'wallet-closure-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const output=join(root,'fresh'),name='native/original-ide-auth-runtime-manifest.json';
+ mkdirSync(join(root,'native'));mkdirSync(join(output,'native'),{recursive:true});
+ symlinkSync(root,join(root,'alias'));
+ assert.throws(()=>installWalletAuthClosure(join(root,'alias'),output),{code:'AUTH_BUILD_DIRECTORY_ALIAS'});
+ assert.throws(()=>installWalletAuthClosure(root,output),{code:'ENOENT'});
+ writeFileSync(join(root,name),Buffer.alloc(119973));
+ assert.throws(()=>installWalletAuthClosure(root,output),{code:'AUTH_BUILD_DIGEST'});
+ assert.equal(existsSync(join(output,name)),false);
+ writeFileSync(join(output,name),Buffer.alloc(118536));
+ assert.throws(()=>verifyInstalledAuthClosure(output),{code:'AUTH_BUILD_DIGEST'});
+});

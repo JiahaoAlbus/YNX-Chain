@@ -3,7 +3,8 @@ import {randomBytes} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {createPQWalletKeyHandle,destroyPQWalletKeyHandle,readPQWalletKeyPublic,signPQWalletNativeTransfer} from '@ynx-chain/wallet-auth/pq-wallet-key-backup';
+import {createPQWalletKeyHandle,destroyPQWalletKeyHandle,readPQWalletKeyPublic,signPQWalletNativeTransfer,signPQWalletNativeAction} from '@ynx-chain/wallet-auth/pq-wallet-key-backup';
+import {encodePQNativeAction} from '@ynx-chain/wallet-auth/pq-native-action';
 import {parsePQAccountAuthorization} from '@ynx-chain/wallet-auth/pq-wallet-policy';
 import {encodePQNativeTransfer,pqPublicBindingToRegistrationKeys} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {DesktopWalletAuthority,MemoryPermissionStore} from '../../src/desktop-wallet-authority.mjs';
@@ -14,7 +15,7 @@ import {encodeObservedPolicyOriginal} from '../../src/original-policy-supplier/o
 
 // Test-only ephemeral SDK math. No real Native, account, approval, network
 // or transport. The controlled vault hands back only public Member bytes.
-export async function publicTransfer(){
+export async function publicTransfer({typed=false}={}){
   const account='0x'+randomBytes(20).toString('hex'),chainId=randomBytes(32).toString('hex');
   const network={owner:account,chainId},handle=await createPQWalletKeyHandle(network);
   try{
@@ -25,12 +26,17 @@ export async function publicTransfer(){
       records:[{owner,pkA,pkB,algorithmVersion,revision:'1',registeredAt:'2',activeFrom:'3',ledgerNonce:'1'}]
     },{...network,nativeChainId:'6423'});
     const transfer={chainId,nativeChainId:'6423',from:account,to:'0x'+randomBytes(20).toString('hex'),amount:'5',fee:'1',nonce:'2'};
+    if(typed){
+      const action={chainId,nativeChainId:'6423',owner:account,nonce:'2',fee:'0',kind:'resource_delegation_create',
+        payload:{provider:account,beneficiary:transfer.to,amountYNXT:'5',policyHash:'ab'.repeat(32),requestHash:'cd'.repeat(32),idempotencyKey:'isolated-delegate'}};
+      return {account,chainId,snapshot,action,wire:signPQWalletNativeAction(handle,action,snapshot)};
+    }
     const wire=signPQWalletNativeTransfer(handle,transfer,snapshot).body;
     return {account,chainId,snapshot,transfer,wire};
   }finally{destroyPQWalletKeyHandle(handle);}
 }
 
-export async function isolatedReview(t,{account,chainId,snapshot,transfer},wire,options={}){
+export async function isolatedReview(t,{account,chainId,snapshot,transfer,action},wire,options={}){
   const directory=options.directory??await mkdtemp(path.join(tmpdir(),'ynx-isolated-member-'));
   if(!options.directory)t.after(()=>rm(directory,{recursive:true,force:true}));
   const filePath=path.join(directory,'journal.json'),store=new FileTransactionIntentStore({filePath});
@@ -47,7 +53,8 @@ export async function isolatedReview(t,{account,chainId,snapshot,transfer},wire,
   const counts={captures:0,completed:0},capsule=Object.freeze({});
   const vault={authorization:lifecycle,async status(){return {initialized:true,account};},assertPQNativeTransactionAvailable(){},
     async withPQNativeTransaction(binding,request,capture,guard){
-      guard.assert();assert.equal(binding.owner,account);assert.deepEqual(request.messageOriginal,Buffer.from(encodePQNativeTransfer(transfer)));
+      guard.assert();assert.equal(binding.owner,account);assert.deepEqual(request.messageOriginal,Buffer.from(action?encodePQNativeAction(action):encodePQNativeTransfer(transfer)));
+      if(options.captureNative)return options.captureNative(binding,request,(...args)=>{counts.captures++;return capture(...args);});
       counts.captures++;
       capture({member:Buffer.from(wire),callStatus:0,copyStatus:0,primitiveStatus:0,cleanupStatus:2,selected:true,...options.outcome});
       if(options.afterCapture)await options.afterCapture();
@@ -62,7 +69,9 @@ export async function isolatedReview(t,{account,chainId,snapshot,transfer},wire,
         complete(value){options.beforeComplete?.();borrow.completeOriginal(value);counts.completed++;},close:options.close??borrow.close};
       return permission;
     },pqTransactionPermissionRecognized:p=>p===permission});
-  const request=()=>lifecycle.run(()=>authority.requestPQTransfer({to:transfer.to,amount:transfer.amount}));
+  const request=()=>lifecycle.run(()=>action
+    ?authority.requestPQTypedAction({kind:action.kind,fee:action.fee,payload:action.payload})
+    :authority.requestPQTransfer({to:transfer.to,amount:transfer.amount}));
   const pending=await request(),operationId=pending.request.id;
   return {store,filePath,counts,operationId,request,lock:()=>lifecycle.lock(),cold:()=>new FileTransactionIntentStore({filePath}),
     approveWithoutPermission:()=>lifecycle.run(()=>authority.approve(operationId)),

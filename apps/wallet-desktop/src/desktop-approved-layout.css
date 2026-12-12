@@ -246,3 +246,26 @@ body[data-wallet-stage='workspace'] #desktop-welcome { display:none; }
 .desktop-approved #legacy-records summary { cursor:pointer; }
 .desktop-approved #legacy-records code { display:block; margin:8px 0; }
 .desktop-approved #refresh-balance[hidden] { display:none; }
+
+/* Account-scoped, read-only records. Identifiers stay in full even at narrow widths. */
+.desktop-approved #local-payments-sheet { width:min(640px,calc(100vw - 48px)); }
+.desktop-approved .local-records { overflow-wrap:anywhere; }
+.desktop-approved .local-records p { margin:10px 0; font-size:.89rem; }
+.desktop-approved .local-records-heading { display:flex; justify-content:space-between; align-items:center; gap:14px; }
+.desktop-approved .local-records-heading h2,
+.desktop-approved .local-records-heading button { margin:0; }
+.desktop-approved .local-records-heading button { flex-shrink:0; padding:6px 10px; }
+.desktop-approved .local-records [role=status] { color:var(--ynx-text); }
+.desktop-approved #local-payments-filter { margin-block:4px 16px; }
+.desktop-approved #local-payments-search { margin:0; }
+.desktop-approved .local-recovery-tip { margin:18px 0 0; padding:14px 16px; background:var(--ynx-surface-secondary); border-radius:12px; }
+.desktop-approved .local-records details,
+.desktop-approved .local-origin { border-block-start:1px solid var(--ynx-border); padding:14px 0; }
+.desktop-approved .local-records summary { font-size:.95rem; color:var(--ynx-text); }
+.desktop-approved .local-records summary span { display:block; font-weight:400; margin-block-start:4px; color:var(--ynx-text-secondary); font-size:.86rem; }
+.desktop-approved .local-records dl { display:grid; grid-template-columns:minmax(90px,26%) minmax(0,1fr); gap:10px 18px; margin:14px 0 0; font-size:.86rem; }
+.desktop-approved .local-records dt { color:var(--ynx-text-secondary); }
+.desktop-approved .local-records dd { margin:0; font:500 .84rem/1.55 var(--ynx-font-mono); text-align:start; user-select:text; }
+.desktop-approved .local-origin { display:flex; gap:4px 20px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+.desktop-approved .local-origin strong { font-size:.95rem; user-select:text; }
+.desktop-approved .local-origin time { color:var(--ynx-text-secondary); font-size:.85rem; }

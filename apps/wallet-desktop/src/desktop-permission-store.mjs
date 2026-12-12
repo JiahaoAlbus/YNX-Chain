@@ -6,6 +6,9 @@ import {PrivateFilePolicy} from "./platform-private-file.mjs";
 import {readBoundedPrivateFile,PRIVATE_FILE_MAX_BYTES} from "./bounded-private-file-read.mjs";
 import {PermissionEpoch} from "./permission-lease.mjs";
 
+// Identity, not a boolean: a revoke that *finished* while the file was
+// open also invalidates the read. All instances share the canonical path.
+const mutationRevisions=new Map();
 const mutations=new Map();
 const epochs=new Map();
 // A validated file observed in this process cannot later become a new empty store.
@@ -51,6 +54,7 @@ function assertObservedDirectory(directory){
 // No claim of a cross-process compare-and-swap or authenticated permission file.
 function serialize(filePath,action){
   const current=(mutations.get(filePath)??Promise.resolve()).catch(()=>{}).then(action);
+  mutationRevisions.set(filePath,Symbol());
   mutations.set(filePath,current);
   const release=()=>{if(mutations.get(filePath)===current)mutations.delete(filePath)};
   current.then(release,release);return current;
@@ -82,6 +86,24 @@ export class FilePermissionStore {
   async revoke(originInput){const key=origin(originInput);return this.epoch.revoke(key,assertNoUncertain=>serialize(this.filePath,async()=>{assertNoUncertain();const state=await this.#read();assertNoUncertain();delete state.origins[key];await this.#write(state)}))}
   async revokeAll(){return this.epoch.revoke(null,assertNoUncertain=>serialize(this.filePath,async()=>{assertNoUncertain();await this.#read();assertNoUncertain();await this.#write(empty())}))}
   async hasAccount(originInput,accountInput){const key=origin(originInput),selected=account(accountInput),lease=this.authorizationLease(key);const state=await this.#read();lease.assert();return state.origins[key]?.accounts.includes(selected)??false}
+  async localAccountGrants(accountInput,guard){
+    const selected=account(accountInput),revision=mutationRevisions.get(this.filePath);
+    const current=()=>{
+      guard();
+      if(mutations.has(this.filePath)||mutationRevisions.get(this.filePath)!==revision)throw refusal();
+    };
+    current();
+    const {origins}=await this.#read();
+    current();
+    const rows=[];
+    for(const [origin,record] of Object.entries(origins)){
+      if(!record.accounts.includes(selected))continue;
+      this.authorizationLease(origin).assert();
+      rows.push(Object.freeze({origin,approvedAt:record.approvedAt}));
+    }
+    current();
+    return Object.freeze(rows);
+  }
   async list(originInput){const key=origin(originInput),lease=this.authorizationLease(key),record=(await this.#read()).origins[key];lease.assert();return record?[Object.freeze({...record,accounts:Object.freeze([...record.accounts])})]:[]}
   async #read(filePath=this.filePath){
     let handle,failed=false,stage="probe";

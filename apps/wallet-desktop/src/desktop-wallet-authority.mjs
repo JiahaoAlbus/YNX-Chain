@@ -39,6 +39,16 @@ export const YNX_EVM_CHAIN_ID = YNX_TESTNET_CHAIN_QUANTITY;
 export const APPROVAL_TTL_MS = 5 * 60 * 1000;
 const MAX_PENDING_REQUESTS = 64;
 const MAX_PENDING_REQUESTS_PER_ORIGIN = 8;
+// A copy may carry valid signed bytes and report a successful *copy* after
+// losing the original call's acknowledgement. Preserve it without completing
+// permission or publishing a signed record. Only direct complete tuples can
+// start early custody. Member-only callbacks still require Vault return.
+function nativeResultDisposition(outcome){
+  if(outcome.readbackOnly===true)return 'retain-only';
+  if(outcome.callStatus===0&&outcome.copyStatus===0&&outcome.primitiveStatus===0&&outcome.cleanupStatus===2&&outcome.selected===true)return 'direct';
+  return ['callStatus','copyStatus','primitiveStatus','cleanupStatus','selected'].some(k=>Object.hasOwn(outcome,k))?'retain-only':'member-only';
+}
+const unconfirmedSign=()=>providerError(4100,'PQ_NATIVE_SIGN_RESULT_UNCONFIRMED','Keep the original signer result; do not retry.');
 const originalPQTransactionReviewBorrows=new WeakSet();
 export const isOriginalPQTransactionReviewBorrow=value=>originalPQTransactionReviewBorrows.has(value);
 const originalPQMigrationBroadcastReviewBorrows=new WeakSet();
@@ -799,7 +809,7 @@ export class DesktopWalletAuthority {
         if(request.action==='broadcast'&&!this.#pqInitialBroadcast)throw providerError(4100,'PQ_INITIAL_BROADCAST_CONTROLLER_NOT_SUPPLIED','Keep the original registration; no transfer permission or automatic POST fallback.');
         const store=this.transactionSender?.submissions?.intentStore;
         if(!store||request.action==='sign'&&(typeof store.capturePQAccountInitialMember!=='function'||typeof this.vault.withPQNativeAccountInitial!=='function'||typeof this.vault.assertPQNativeInitialAvailable!=='function'))throw providerError(4100,'PQ_INITIAL_NATIVE_PERMISSION_NOT_SUPPLIED','Original Native initial custody and protected journal are required.');
-        let source,auth,borrowed,hash,failed=false;
+        let source,auth,borrowed,hash,unconfirmed=false,failed=false;
         try{
           let retained=null;
           if(request.action==='broadcast'){
@@ -819,10 +829,14 @@ export class DesktopWalletAuthority {
           const expected={chainId:request.networkId,owner:status.account,pkA:keys.pkA,pkB:keys.pkB,executionHeight:original.source.executionHeight};
           await store.reserveOriginal(status.account,'pq-account-initial',{operationId:request.operationId});guard.assert();if(auth.enterSign()!==undefined)throw providerError(4100,'PQ_INITIAL_INDEPENDENT_APPROVAL_REQUIRED','Original initial sign entry was not confirmed.');
           await this.vault.withPQNativeAccountInitial(binding,{messageOriginal:Buffer.from(encodePQRegistrationIntent(request.intent)),genesisOriginal:genesis,genesisPin:Buffer.from(original.source.genesisSHA256,'hex'),nativeChainId:request.nativeChainId,executionHeight:expected.executionHeight},outcome=>{
-            const captured=store.capturePQAccountInitialMember(status.account,outcome.member,{operationId:request.operationId,expected});hash=captured.transportHash;
+            unconfirmed=nativeResultDisposition(outcome)==='retain-only';
+            const captured=store.capturePQAccountInitialMember(status.account,outcome.member,{operationId:request.operationId,expected},unconfirmed);
+            if(unconfirmed)return;
+            hash=captured.transportHash;
             const decoded=decodePQAccountInitialRequest(outcome.member,expected);if(!Buffer.from(decoded.intentBytes).equals(Buffer.from(encodePQRegistrationIntent(request.intent))))throw providerError(4100,'PQ_INITIAL_ORIGINAL_BINDING','Keep the original registration Member.');
             borrowed.captureProduced(captured);if(auth.complete({outcome:'returned',...captured})!==undefined)throw providerError(4100,'PQ_INITIAL_RESULT_BINDING','Keep the original initial result.');
           },Object.freeze({assert:()=>{permission.assert();guard.assert();if(auth.assertCurrent()!==undefined)throw providerError(4100,'PQ_INITIAL_INDEPENDENT_APPROVAL_REQUIRED','Original initial permission expired.');}}));
+          if(unconfirmed)throw unconfirmedSign();
           const current=()=>{guard.assert();auth.assertCurrent();};current();const saved=await store.saveOriginal(status.account,hash,current);current();return success(saved);
         }catch(error){failed=true;store.originalFailed(status.account,error);throw error;}
         finally{
@@ -840,7 +854,7 @@ export class DesktopWalletAuthority {
         const nativePolicy=reviewed.owner.copyOriginalPolicyBytes();guard.assert();
         const request=pqTypedSignPermissionRequest(reviewed.typedReview,refreshed,this.clock().getTime());
         const archive={...reviewed.archive,signingSnapshot:JSON.parse(JSON.stringify(refreshed))};
-        let auth,borrowed,hash,memberHash,failed=false;
+        let auth,borrowed,hash,memberHash,unconfirmed=false,failed=false;
         try{
           borrowed=this.#borrowPQTransactionReview(pending,reviewed,guard,request);
           try{auth=await this.#pqTxSource(request,capsule,borrowed.borrow);}
@@ -854,9 +868,13 @@ export class DesktopWalletAuthority {
           await this.vault.withPQNativeTransaction(pqRegisteredPublicBinding(refreshed),{...operands,policyOriginal:nativePolicy},outcome=>{
             // Original Main adopts the Member before encoding/hash/math,
             // completion callbacks or a late focus/currentness check.
-            const captured=store.capturePQTypedMember(status.account,outcome.member,archive);hash=captured.transportHash;memberHash=captured.memberHash;
+            unconfirmed=nativeResultDisposition(outcome)==='retain-only';
+            const captured=store.capturePQTypedMember(status.account,outcome.member,archive,unconfirmed);
+            if(unconfirmed)return;
+            hash=captured.transportHash;memberHash=captured.memberHash;
             borrowed.captureProduced(hash,captured.memberHash);if(auth.complete({outcome:'returned',transportHash:hash,memberHash:captured.memberHash})!==undefined)throw providerError(4100,'PQ_TRANSACTION_RESULT_BINDING','Keep the original typed result.');guard.assert();
           },Object.freeze({assert:()=>{permission.assert();guard.assert();auth.assertCurrent();}}));
+          if(unconfirmed)throw unconfirmedSign();
           const current=()=>{guard.assert();auth.assertCurrent();};current();
           const saved=await store.saveOriginal(status.account,hash,current);current();return success({...saved,version:1,operationId:request.operationId,transportHash:hash,memberHash});
         }catch(error){failed=true;store.originalFailed(status.account,error);throw error;}
@@ -934,10 +952,8 @@ export class DesktopWalletAuthority {
           await store.reserveOriginal(status.account,'pq-transfer',{intent:reviewed.preview,operationId:pending.id});
           guard.assert();if(auth.assertCurrent()!==undefined||auth.enterSign()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native sign entry must be exact.');
           await this.vault.withPQNativeTransaction(pqRegisteredPublicBinding(refreshed),{messageOriginal:Buffer.from(encodePQNativeTransfer(plan.transfer)),policyOriginal:nativePolicy,nativeChainId:plan.transfer.nativeChainId,keyVersion:refreshed.activeRevision,executionHeight:refreshed.executionHeight},outcome=>{
-            // Native can retain a Member even on an error or during close.
-            // Only the complete status tuple permits early local custody.
-            const complete=outcome.callStatus===0&&outcome.copyStatus===0&&outcome.primitiveStatus===0&&outcome.cleanupStatus===2&&outcome.selected===true;
-            unconfirmed=!complete&&['callStatus','copyStatus','primitiveStatus','cleanupStatus','selected'].some(k=>Object.hasOwn(outcome,k));
+            const disposition=nativeResultDisposition(outcome);
+            unconfirmed=disposition==='retain-only';
             const captured=store.capturePQTransferMember(status.account,outcome.member,{
               operationId:pending.id,registeredPublicBinding:pqRegisteredPublicBinding(refreshed),signingSnapshot:refreshed,retainOnly:unconfirmed
             });
@@ -948,12 +964,12 @@ export class DesktopWalletAuthority {
             if(JSON.stringify(decoded.transfer)!==JSON.stringify(plan.transfer)||decoded.pkA!==pair.pkA||decoded.pkB!==pair.pkB)throw providerError(4100,'PQ_NATIVE_ORIGINAL_BINDING','Keep the returned original; its exact reviewed transfer did not match.');
             borrowed.captureProduced(hash);if(auth.complete({outcome:'returned',transportHash:hash})!==undefined)throw providerError(4100,'PQ_TRANSACTION_RESULT_BINDING','Keep the original Native result.');
             current();
-            if(complete)custody=captured.beginCustody(()=>{
+            if(disposition==='direct')custody=captured.beginCustody(()=>{
               current();
               if(this.vault.pqCleanupUnresolved?.()===true)throw providerError(4100,'PQ_KEY_CLEANUP_UNRESOLVED','Keep the original and finish Native cleanup first.');
             });
           },Object.freeze({assert:current}));
-          if(unconfirmed)throw providerError(4100,'PQ_NATIVE_SIGN_RESULT_UNCONFIRMED','Keep the original signer result; do not retry.');
+          if(unconfirmed)throw unconfirmedSign();
           current();const saved=await (custody?custody.result:store.saveOriginal(status.account,hash,current));current();return success(saved);
         }catch(error){
           failed=true;store.originalFailed(status.account,error);

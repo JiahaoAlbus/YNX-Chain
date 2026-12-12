@@ -22,18 +22,27 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
   const owner={};if(typeof id==='bigint'&&id>0n)held.add(owner);
   const check=code=>{if(code!==0)throw failure('PQ_NATIVE_CUSTODY_FAILED',code);};
   function current(){if(retired||released||closeEntered)throw failure('PQ_NATIVE_RETIRED');check(api.originalPQCurrent(id));}
-  function retain(raw,capture){
+  // A frozen object does not freeze its Buffer. Never give the capture
+  // callback or the reader an alias to the retained original. PQTXCopy's
+  // callStatus covers the copy only, not the original transaction call.
+  function detached(value,readbackOnly=false){
+   return Object.freeze({...value,member:Buffer.from(value.member),...(readbackOnly?{readbackOnly:true}:{})});
+  }
+  function retain(raw,capture,readbackOnly=false){
    exactPQRecord(raw,['callStatus','copyStatus','primitiveStatus','cleanupStatus','selected','member']);
    if(!Number.isInteger(raw.callStatus)||!Number.isInteger(raw.copyStatus)||!Number.isInteger(raw.primitiveStatus)||![0,1,2,3].includes(raw.cleanupStatus)||typeof raw.selected!=='boolean'||!types.isUint8Array(raw.member)||raw.member.buffer instanceof SharedArrayBuffer||raw.member.byteLength>98304)throw failure('PQ_NATIVE_OUTCOME_INVALID');
    check(raw.copyStatus);
-   const value=Object.freeze({...raw,member:Buffer.from(raw.member)});
+   const value=detached(raw);
    if(firstOutcome&&(firstOutcome.primitiveStatus!==value.primitiveStatus||firstOutcome.cleanupStatus!==value.cleanupStatus||firstOutcome.selected!==value.selected||!firstOutcome.member.equals(value.member)))throw failure('PQ_NATIVE_ORIGINAL_OUTCOME_CHANGED');
    if(value.selected)firstOutcome??=value;
    if(value.selected&&![1,2].includes(value.cleanupStatus))debt=true;
-   if(value.member.length&&!notified){notified=true;try{capture(value);}catch(error){captureFailed=true;captureCause=error;debt=true;throw error;}}
+   if(value.member.length&&!notified){const view=detached(value,readbackOnly);notified=true;try{capture(view);}catch(error){captureFailed=true;captureCause=error;debt=true;throw error;}}
    return firstOutcome??value;
   }
-  function copy(capture){return retain(api.originalPQCopyOutcome(id),capture);}
+  function copy(capture){
+   if(released)throw failure('PQ_NATIVE_RETIRED');
+   return retain(api.originalPQCopyOutcome(id),capture,true);
+  }
   function retire(){if(released||retired)return;retired=true;try{check(api.originalPQRetire(id));}catch(error){debt=true;throw error;}}
   function transaction(request,capture){
    if(typeof capture!=='function')throw failure('PQ_NATIVE_ORIGINAL_CAPTURE_REQUIRED');current();if(selected)throw failure('PQ_NATIVE_SIGN_ONCE');
@@ -43,7 +52,7 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
    try{raw=initial===null?api.originalPQTransactionOnce(id,request.messageOriginal,request.policyOriginal,BigInt(request.nativeChainId),Buffer.from(request.keyVersion),Buffer.from(request.executionHeight)):api.originalPQInitialOnce(id);retain(raw,capture);}catch(error){failed=true;cause=error;}
    if(failed){try{copy(capture);}catch{}throw cause;}
    check(raw.callStatus);if(raw.primitiveStatus!==0||raw.cleanupStatus!==2||raw.selected!==true||!raw.member.length)throw failure('PQ_NATIVE_SIGN_RESULT_UNCONFIRMED',raw.primitiveStatus);
-   return firstOutcome;
+   return detached(firstOutcome);
   }
   function close(capture){
    if(closeEntered){if(closeResult?.failed)throw closeResult.cause;return;}
@@ -58,7 +67,7 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
    if(debt&&!failed){failed=true;cause=failure('PQ_NATIVE_CLEANUP_UNRESOLVED');}
    closeResult={failed,cause};if(failed)throw cause;
   }
-  Object.assign(owner,{assertCurrent:current,...(initial===null?{transactionOnce:transaction}:{initialOnce:capture=>transaction(null,capture)}),retire,close,cleanupUnresolved:()=>debt||!released,copyOutcome:copy});Object.freeze(owner);
+  Object.assign(owner,{assertCurrent:current,...(initial===null?{transactionOnce:transaction}:{initialOnce:capture=>transaction(null,capture)}),retire,close,cleanupUnresolved:()=>debt||!released,copyOutcome:capture=>detached(copy(capture),true)});Object.freeze(owner);
   if(typeof id!=='bigint'||id<=0n||packet?.status!==0){const error=failure('PQ_NATIVE_OPEN_FAILED',packet?.status);if(typeof id==='bigint'&&id>0n)Object.defineProperty(error,'partial',{value:owner});throw error;}
   return owner;
  }

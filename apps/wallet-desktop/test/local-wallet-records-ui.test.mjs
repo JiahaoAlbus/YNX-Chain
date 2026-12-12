@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {installLocalRecordReaders} from '../src/wallet-local-records.mjs';
+import {mountLocalWalletRecordsUI,mountRuntimeReadinessUI} from '../src/local-wallet-records-ui.mjs';
+
+// PUBLIC renderer controls. Use the real local IPC handlers with isolated rows;
+// no transport, signing, credentials, grant methods or customer profiles.
+const account='0x'+'1'.repeat(40),second='0x'+'2'.repeat(40),networkId='3'.repeat(64);
+const payment={operationId:'example_1',hash:'0x'+'4'.repeat(64),kind:'invoice_settle',
+  status:'unknown',invoiceId:'invoice-1',merchant:second,amount:'18446744073709551615'};
+const grant={origin:'https://example.invalid',approvedAt:'2026-12-12T00:00:00Z'};
+const sampleReadiness={firstError:'AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED',imagePresent:false,manifestPresent:false,identityLoaded:false,mode:'offline'};
+const html=readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
+const source=readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8');
+function element(){
+  const listeners={};
+  return {open:false,hidden:false,textContent:'',value:'',children:[],
+    addEventListener(name,fn){listeners[name]=fn;},emit(name){return listeners[name]?.();},
+    append(...rows){this.children.push(...rows);},replaceChildren(...rows){this.children=rows;},
+    showModal(){this.open=true;},close(){this.open=false;this.emit('close');}};
+}
+const text=node=>[node.textContent,...node.children.map(text)].join(' ');
+function fixture({payments=()=>[payment],permissions=()=>[grant],readiness=()=>sampleReadiness}={}){
+  const calls=[],channels=new Map(),elements=new Map();
+  const get=id=>{
+    if(!elements.has(id)){
+      assert.ok(html.includes('id="'+id+'"'),id);
+      elements.set(id,element());
+    }
+    return elements.get(id);
+  };
+  const state={account,revision:1,locked:false},connections=element(),settings=element();
+  settings.hidden=true;connections.hidden=true;
+  const win=element(),doc={...element(),visibilityState:'visible',hasFocus:()=>true,documentElement:{lang:'en'},
+    getElementById:get,createElement:element,querySelector:name=>name==='[data-panel="settings"]'?settings:connections};
+  const wallet={
+    accountStatus:()=>({initialized:true,account:state.account}),
+    transactionSender:{submissions:{intentStore:{localPaymentRecords(user,network,guard){
+      guard();assert.equal(user,state.account);assert.equal(network,networkId);return payments();
+    }}}},
+    permissions:{localAccountGrants(user,guard){guard();assert.equal(user,state.account);return permissions();}}
+  };
+  installLocalRecordReaders({handle:(key,fn)=>channels.set(key,fn),networkId,changing:()=>false,authority:()=>wallet,
+    security:{status:()=>({...state}),assertUnlocked(){if(state.locked)throw Error();}},
+    reply:async fn=>{try{return {ok:true,value:await fn()};}catch{return {ok:false,error:'DO_NOT_DISPLAY'};}}});
+  const read=(key,...args)=>{calls.push([key,...args]);return channels.get('wallet:'+key)({event:true},...args);};
+  const api={localAccountQA:true,localPaymentRecords:(...args)=>read('local-payment-records',...args),
+    localAppPermissions:(...args)=>read('local-app-permissions',...args),runtimeReadiness:async()=>({ok:true,value:await readiness()})};
+  const ui=mountLocalWalletRecordsUI({document:doc,window:win,api,getContext:()=>({...state})});
+  const runtime=mountRuntimeReadinessUI({document:doc,api});
+  return {get,connections,settings,win,doc,api,calls,state,ui,runtime};
+}
+
+test('QA Assets and Transactions reach the read-only sheet, while protected actions stay on their normal path',()=>{
+  assert.match(source,/if\(localAccountQA\)\{\s+const open=document\.getElementById\('open-native-pay'\)[^}]*localRecordsUI\.openPayments\(\)[^}]*\}else\{\s+nativePayProductUI=mountNativePayProductUI/);
+  assert.match(html,/id="open-payment-records"[^>]*aria-haspopup="dialog"/);
+  assert.match(html,/id="open-invoice"[^>]*class="live-tools"/);
+  assert.match(html,/class="live-tools">\s*<div class="connection-links">/);
+  assert.match(source,/async function refreshWalletConnectConnectionView\(\) \{\s+if\(window\.ynxWallet\?\.localAccountQA===true\)return;/);
+  const sheet=html.match(/<dialog id="local-payments-sheet"[\s\S]*?<\/dialog>/)[0];
+  assert.doesNotMatch(sheet,/submit|approve|broadcast|sign[- ]?in/i);
+  assert.ok(!html.includes('data-panel="pay"'));
+});
+
+test('selected original displays exact IDs and integer amount, explicitly preserves uncertainty and never dispatches payment',async()=>{
+  const terms={...payment,kind:'invoice_terms',intentId:'npi_'+'c'.repeat(48),hash:'0x'+'a'.repeat(64),operationId:'terms',status:'signed-unsubmitted'};
+  delete terms.amount;
+  const f=fixture({payments:()=>[payment,terms]});
+  await f.get('open-payment-records').emit('click');
+  const list=f.get('local-payments-list'),input=f.get('local-payments-search');
+  for(const field of [payment.amount,payment.merchant,payment.hash,payment.invoiceId,payment.operationId,terms.intentId,'Result unknown','submission not confirmed'])assert.ok(text(list).includes(field),field);
+  input.value=terms.hash;input.emit('input');
+  assert.equal(list.children.length,1);assert.ok(text(list).includes(terms.operationId));
+  assert.ok(!text(list).includes(payment.hash));
+  input.value='not-the-original';input.emit('input');
+  assert.match(f.get('local-payments-status').textContent,/No matching/);
+  f.get('local-payments-sheet').close();
+  assert.equal(list.children.length,0);assert.equal(input.value,'');
+  assert.deepEqual(f.calls,[['local-payment-records']]);
+});
+
+test('the full local list remains searchable beyond the first twenty rows',async()=>{
+  const rows=Array.from({length:22},(_,n)=>({...payment,hash:'0x'+String(n).padStart(64,'0'),operationId:'item_'+n}));
+  const f=fixture({payments:()=>rows});
+  await f.ui.openPayments();
+  const list=f.get('local-payments-list'),more=f.get('local-payments-more'),input=f.get('local-payments-search');
+  assert.equal(list.children.length,20);assert.equal(more.hidden,false);
+  input.value='item_21';input.emit('input');assert.equal(list.children.length,1);assert.ok(text(list).includes(rows[21].hash));
+  input.value='';input.emit('input');more.emit('click');assert.equal(list.children.length,22);assert.equal(more.hidden,true);
+  assert.equal(f.calls.length,1);
+});
+
+test('read failure, malformed rows and account mismatch never become an empty result or a receipt',async()=>{
+  const f=fixture({payments:()=>[]});
+  await f.ui.openPayments();
+  const refresh=f.get('local-payments-refresh'),status=f.get('local-payments-status');
+  assert.match(status.textContent,/No original payment/);
+  for(const value of [{account:second,rows:[payment]},{account,rows:[payment,payment]},
+    {account,rows:[{...payment,status:'success'}]}, {account,rows:[{...payment,amount:'18446744073709551616'}]},
+    {account,rows:[{...payment,invoiceId:'<script>'}]}, {account,rows:[{...payment,kind:'other'}]}, null]){
+    f.api.localPaymentRecords=async()=>({ok:true,value});
+    await refresh.emit('click');assert.match(status.textContent,/remains unknown/);
+    assert.equal(f.get('local-payments-list').children.length,0);
+  }
+  f.api.localPaymentRecords=async()=>{throw Error('DO_NOT_DISPLAY');};
+  await refresh.emit('click');assert.doesNotMatch(status.textContent,/DO_NOT_DISPLAY/);assert.match(status.textContent,/remains unknown/);
+});
+
+test('late reads cannot populate another account, a reopened sheet, or a locked or blurred screen',async()=>{
+  for(const action of ['switch','lock','blur','reopen']){
+    const wait=Promise.withResolvers();
+    const f=fixture({payments:()=>wait.promise});
+    const opening=f.ui.openPayments();
+    await Promise.resolve();
+    if(action==='switch'){f.state.account=second;f.state.revision++;f.ui.sync();}
+    if(action==='lock'){f.state.locked=true;f.ui.sync();}
+    if(action==='blur')f.win.emit('blur');
+    if(action==='reopen'){
+      f.get('local-payments-sheet').close();
+      f.api.localPaymentRecords=async()=>({ok:true,value:{account,rows:[]}});
+      await f.ui.openPayments();
+    }
+    wait.resolve([payment]);await opening;
+    assert.equal(f.get('local-payments-list').children.length,0,action);
+    assert.equal(f.get('local-payments-sheet').open,action==='reopen');
+    if(action==='lock'){
+      await f.ui.openPayments();assert.equal(f.calls.length,1);assert.match(f.get('local-payments-status').textContent,/unlock/);
+    }
+  }
+});
+
+test('DApps show local saved website and approval time, not live sessions, and clear upon navigation',async()=>{
+  let rows=[grant];
+  const f=fixture({permissions:()=>rows});
+  await f.ui.sync();assert.deepEqual(f.calls,[]);
+  f.connections.hidden=false;await f.ui.sync();
+  const list=f.get('local-app-permissions-list'),button=f.get('local-app-permissions-refresh'),status=f.get('local-app-permissions-status');
+  assert.ok(text(list).includes(grant.origin));assert.match(text(list),/Approved/);
+  for(const origin of ['http://example.invalid','https://example.invalid/extra','https://user@example.invalid']){
+    rows=[grant,{...grant,origin}];await button.emit('click');
+    assert.equal(list.children.length,0);assert.match(status.textContent,/unknown/);
+  }
+  rows=[];await button.emit('click');assert.match(status.textContent,/No saved address/);
+  f.connections.hidden=true;f.ui.sync();assert.equal(status.textContent,'');
+  assert.deepEqual(f.calls,Array(5).fill(['local-app-permissions']));
+});
+
+test('legacy address read cannot survive account A to B to A, even when lock revision stayed unchanged',async()=>{
+  const wait=Promise.withResolvers();let initial=true;
+  const f=fixture({permissions:()=>initial?wait.promise:[]});
+  f.connections.hidden=false;
+  const pending=f.ui.sync();await Promise.resolve();
+  initial=false;f.state.account=second;await f.ui.sync();f.state.account=account;await f.ui.sync();
+  wait.resolve([grant]);await pending;
+  assert.equal(f.get('local-app-permissions-list').children.length,0);
+  assert.match(f.get('local-app-permissions-status').textContent,/No saved address/);
+});
+
+test('component details accept only known codes and never elevate mode, files or a null error to authority',async()=>{
+  let state=sampleReadiness;
+  const f=fixture({readiness:()=>state}),root=f.get('runtime-readiness');
+  const status=f.get('runtime-readiness-status'),facts=f.get('runtime-readiness-facts');
+  root.open=true;await root.emit('toggle');assert.equal(status.textContent,'');
+  f.settings.hidden=false;await f.runtime.refresh();
+  assert.match(status.textContent,/Not ready/);assert.ok(text(facts).includes(state.firstError));
+  assert.match(f.get('runtime-readiness-impact').textContent,/payments are off/);
+  state={...state,firstError:null,imagePresent:true,identityLoaded:true,manifestPresent:true};
+  await f.runtime.refresh();assert.match(status.textContent,/No authorization/);
+  state={...state,firstError:'PRIVATE_PATH_DO_NOT_EXPOSE'};
+  await f.runtime.refresh();assert.match(status.textContent,/unavailable/);assert.equal(facts.children.length,0);
+  assert.doesNotMatch(status.textContent,/PRIVATE/);
+  f.doc.documentElement.lang='zh-CN';state=sampleReadiness;await f.runtime.refresh();
+  assert.match(status.textContent,/未就绪/);assert.match(f.get('runtime-readiness-impact').textContent,/未开放/);
+});

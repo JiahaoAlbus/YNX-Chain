@@ -111,3 +111,19 @@ test('Pay query uncapturable first response stays owned; valid later callback ca
  assert.equal(f.store.selectPQProgressOutcome(original.account,original.hash,s=>s.firstPayQueryResponse),first);
  await assert.rejects(f.store.assertPQProgressSafeToClose(),code('PQ_PROGRESS_CLOSE_UNCONFIRMED'));assert.equal((await f.store.readPQProgress(original.account,original.hash,guard)).storageConfirmed,false);
 });
+
+test('payment index cold-reads the exact original across submission uncertainty without writing or disclosing packets',async t=>{
+ const f=await fixture(t),{account,hash,operationId,typed}=original;
+ const read=(a=account,n=typed.networkId)=>f.cold().localPaymentRecords(a,n,guard);
+ const bound=await f.store.bindPQPaySubmissionTarget(account,hash,ref,guard);
+ const row={hash,operationId,kind:'invoice_terms',merchant:account,invoiceId:typed.review.action.payload.invoiceID,intentId:ref.intentId};
+ const before=await f.read();
+ assert.deepEqual(await read(),[{...row,status:'signed-unsubmitted'}]);
+ assert.deepEqual(await read('0x'+'99'.repeat(20)),[]);
+ assert.deepEqual(await read(account,'77'.repeat(32)),[]);
+ assert.equal(await f.read(),before);
+ assert.equal((await f.store.beginPQSubmission(account,hash,guard,bound.target)).created,true);
+ const uncertain=await f.read();
+ assert.deepEqual(await read(),[{...row,status:'unknown'}]);
+ assert.equal(await f.read(),uncertain);
+});

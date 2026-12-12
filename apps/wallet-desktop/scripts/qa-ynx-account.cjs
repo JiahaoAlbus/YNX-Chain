@@ -9,8 +9,13 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
-const cwd=resources?path.join(resources,'apps/wallet-desktop'):path.resolve(process.argv[2]||path.join(__dirname,'..'));
-const executablePath=resources?path.join(resources,'engine/Electron.app/Contents/MacOS/Electron'):process.argv[3]||require('electron');
+const previousIndex=process.argv.indexOf('--upgrade-from');
+const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
+if(previous){
+  assert.ok(bundle&&previous!==bundle);
+  const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
+}
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
 const profiles=homes.map(home=>{
   fs.mkdirSync(path.join(home,'tmp'),{mode:0o700});
@@ -24,6 +29,10 @@ async function exercise(mode){
   const index=mode==='restore'?1:0;
   const home=homes[index];
   step=mode+' startup';
+  const upgrading=previous&&mode==='create';
+  const appRoot=upgrading?path.join(previous,'Contents/Resources'):resources;
+  const cwd=appRoot?path.join(appRoot,'apps/wallet-desktop'):path.resolve(process.argv[2]||path.join(__dirname,'..'));
+  const executablePath=appRoot?path.join(appRoot,'engine/Electron.app/Contents/MacOS/Electron'):process.argv[3]||require('electron');
   const app=await electron.launch({
     cwd,executablePath,args:['.','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
     env:{HOME:home,TMPDIR:path.join(home,'tmp')+path.sep,PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',
@@ -66,7 +75,7 @@ async function exercise(mode){
     assert.deepEqual(await page.evaluate(()=>Object.keys(window.ynxWallet).filter(k=>/^(?:family|multichain)|^crossChain$/.test(k))),[]);
     assert.equal(await page.locator('#open-multichain,#family-sheet,#desktop-open-crosschain').count(),0);
     assert.deepEqual(await page.locator('.nav-item[data-view]').evaluateAll(ns=>ns.map(n=>n.dataset.view)),['overview','history','accounts','connections','security','settings']);
-    if(resources){
+    if(resources&&!upgrading){
       const {verifyQaScope}=await import('./build-local-account-qa.mjs');
       verifyQaScope(cwd);
     }
@@ -115,6 +124,13 @@ async function exercise(mode){
         await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
       }
     };
+    const payments=async selector=>{
+      await click(selector);await visible('#local-payments-sheet');
+      await click('#local-payments-refresh');
+      await page.waitForFunction(()=>/No original payment records|本机未找到/.test(document.getElementById('local-payments-status').textContent),null,{timeout:6000});
+      assert.equal(await page.locator('#local-payments-list > details').count(),0);
+      await click('[data-close="local-payments-sheet"]');
+    };
     const receive=async(absent=false)=>{
     await click('[data-view="overview"]');if(lab)await click('#refresh-balance');
     const checkIsolated=async()=>{
@@ -161,6 +177,7 @@ async function exercise(mode){
       assert.ok((await page.locator('#selected-account-address').textContent()).includes(second.slice(0,6)));
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       if(process.env.YNX_QA_OVERVIEW)await page.screenshot({path:process.env.YNX_QA_OVERVIEW});
+      await payments('#open-native-pay');
       await click('#open-send');
       await click('#scan-recipient');
       await page.locator('#recipient-qr-file').setInputFiles({name:'public-ynx.png',mimeType:'image/png',buffer:Buffer.from(originalQR,'base64')});
@@ -184,6 +201,21 @@ async function exercise(mode){
       console.log('Local draft: original URI, amount 5, fee 1, total 6, edit invalidation and self rejection OK');
       for(const view of ['connections','security','settings']){
         await click('.nav-item[data-view="'+view+'"]');await visible('[data-panel="'+view+'"]');
+        if(view==='connections'){
+          await click('#local-app-permissions-refresh');
+          await page.waitForFunction(()=>/No saved address permissions|本机未找到/.test(document.getElementById('local-app-permissions-status').textContent),null,{timeout:6000});
+        }
+        if(view==='settings'){
+          await click('#runtime-readiness > summary');
+          const state=await page.evaluate(async()=> (await window.ynxWallet.runtimeReadiness()).value);
+          assert.equal(state.firstError,'AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED');
+          assert.equal(state.identityLoaded,false);assert.equal(state.imagePresent,false);
+          assert.equal(state.mode,lab?'local-read':'offline');
+          if(process.env.YNX_QA_REQUIRE_MANIFEST==='1')assert.equal(state.manifestPresent,true);
+          await page.waitForFunction(()=>document.getElementById('runtime-readiness-facts').textContent.includes('AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED'));
+          console.log('Settings',state.firstError,'manifest',state.manifestPresent,'Native',state.imagePresent);
+        }
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       }
       await click('.nav-item[data-view="accounts"]');
       await click('#account-list button:not(:disabled)');
@@ -192,7 +224,15 @@ async function exercise(mode){
       console.log('account switch A -> B -> A: distinct decoded QR, restored original, no offline zero');
     }
     await click('[data-view="history"]');
-    await visible('#original-transfer-recovery');await click('#lock-wallet');await visible('#desktop-unlock');
+    await visible('#original-transfer-recovery');
+    if(!upgrading)await payments('#open-payment-records');
+    await click('#lock-wallet');await visible('#desktop-unlock');
+    if(!upgrading){
+      for(const method of ['localPaymentRecords','localAppPermissions']){
+        assert.equal(await page.evaluate(async method=>(await window.ynxWallet[method]()).ok,method),false);
+      }
+      console.log('Local record reads refused after lock',mode);
+    }
     assert.deepEqual(errors,[]);
     console.log(mode,'OK: locked, unlocked, same YNX address and decoded QR, history, relocked');
   }catch(error){
@@ -210,7 +250,12 @@ async function exercise(mode){
   if(resources){
     const {checkQaLinks,checkQaSdkBytes}=await import('./build-local-account-qa.mjs');
     checkQaLinks(resources);
-    checkQaSdkBytes(path.join(resources,'packages/wallet-auth'));
+    const sdk=path.join(resources,'packages/wallet-auth');
+    checkQaSdkBytes(sdk);
+    if(process.env.YNX_QA_REQUIRE_MANIFEST==='1'){
+      const {verifyInstalledAuthClosure}=await import('./install-wallet-auth-closure.mjs');
+      console.log('Installed Auth runtime',verifyInstalledAuthClosure(sdk));
+    }
   }
   await exercise('create');
   if(process.argv[4]==='--lab'){

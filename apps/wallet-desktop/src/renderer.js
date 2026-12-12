@@ -3,6 +3,8 @@ const localAccountQA=window.ynxWallet.localAccountQA===true;
 if(localAccountQA)document.body.dataset.localAccountQa='true';
 if(localAccountQA && window.ynxWallet.localLedger===true)document.body.dataset.localLedger='true';
 let legacyRecords=null;
+import {mountLocalWalletRecordsUI,mountRuntimeReadinessUI} from './local-wallet-records-ui.mjs';
+let localRecordsUI=null,runtimeReadinessUI=null;
 import {createWalletConnectDeleteStatusUI} from './walletconnect-delete-status-ui.mjs';
 import {nativeAmountDraftIssue} from './native-amount-draft-ui.mjs';
 import {createDesktopAgentDelegationsRenderer} from './desktop-agent-delegations-renderer.mjs';
@@ -197,7 +199,7 @@ const invoiceUI=createInvoiceReferenceUI({
   },
 });
 function clearInvoiceInput(){invoiceQR.invalidate();invoiceUI.clear()}
-document.querySelector("#open-invoice").addEventListener("click",()=>{if(!accountState?.account)return;clearInvoiceInput();invoiceSheet.showModal();document.querySelector("#invoice-reference").focus()});
+document.querySelector("#open-invoice").addEventListener("click",()=>{if(localAccountQA||!accountState?.account)return;clearInvoiceInput();invoiceSheet.showModal();document.querySelector("#invoice-reference").focus()});
 document.querySelector("#invoice-form").addEventListener("submit",event=>{event.preventDefault();void invoiceUI.check(document.querySelector("#invoice-reference").value)});
 document.querySelector("#invoice-reference").addEventListener("input",clearInvoiceInput);
 const invoiceQR=createQRFileInput({document,selector:"#invoice-qr",onClick:()=>invoiceUI.captureQRSelection(),onCancel:()=>invoiceUI.clear(),onChange:file=>{
@@ -460,6 +462,7 @@ function renderAccount(payload) {
   originalRecoveryUI?.invalidate();
   if(typeof clearLocalTransferExpiry==='function')clearLocalTransferExpiry();
   if(typeof legacyRecords!=='undefined')legacyRecords?.invalidate();
+  if(typeof localRecordsUI!=='undefined')localRecordsUI?.invalidate();
   accountStatusObserved=true;
   const incomingStatus=payload?.ok===true?payload.value:payload;
   // Preserve the user's selected representation only for the same unlocked
@@ -505,6 +508,7 @@ function renderAccount(payload) {
   passwordUI?.render(); renderKeyDetail();
   const previousAccount = activeAccount;
   activeAccount = status?.account ?? null;
+  if(typeof localRecordsUI!=='undefined')void localRecordsUI?.sync();
   void originalRecoveryUI?.refresh();
   if(typeof legacyRecords!=='undefined')void legacyRecords?.show();
   if(typeof transferAttemptUI!=="undefined")void transferAttemptUI.refresh();
@@ -673,8 +677,10 @@ const walletConnectTitle = document.querySelector("#walletconnect-title");
 const walletConnectDetail = document.querySelector("#walletconnect-detail");
 const walletConnectDeleteRoot=document.createElement("section");walletConnectDeleteRoot.className="walletconnect-delete-status";walletConnectDeleteRoot.hidden=true;walletConnectDeleteRoot.setAttribute("aria-live","polite");walletConnectDetail.after(walletConnectDeleteRoot);
 const walletConnectDeleteUI=createWalletConnectDeleteStatusUI({document,root:walletConnectDeleteRoot,read:()=>window.ynxWallet.walletConnectDeleteStatus()});
-window.ynxWallet.onWalletConnectDeleteStatus(()=>void walletConnectDeleteUI.refresh());
-void walletConnectDeleteUI.refresh();
+if(!localAccountQA){
+  window.ynxWallet.onWalletConnectDeleteStatus(()=>void walletConnectDeleteUI.refresh());
+  void walletConnectDeleteUI.refresh();
+}
 const pairButton = document.querySelector("#walletconnect-pair");
 const walletConnectURI = document.querySelector("#walletconnect-uri");
 let walletConnectQR = document.querySelector("#walletconnect-qr");
@@ -737,6 +743,7 @@ function renderWalletConnect(payload) {
 function invalidateWalletConnectSessions() {
   const revision = ++walletConnectSessionsRevision;
   sessionsPanel.replaceChildren();
+  if(window.ynxWallet?.localAccountQA===true)return;
   const retry = document.createElement("button");
   retry.type = "button"; copyUI(retry,"Try refreshing");
   retry.addEventListener("click",() => {if(revision===walletConnectSessionsRevision)return refreshWalletConnectSessions();});
@@ -814,6 +821,7 @@ async function refreshWalletConnectSessions() {
   }
 }
 async function refreshWalletConnectConnectionView() {
+  if(window.ynxWallet?.localAccountQA===true)return;
   const revision = ++walletConnectStatusRevision, current = walletConnectViewCurrent();
   void refreshWalletConnectSessions();
   try {
@@ -825,6 +833,8 @@ async function refreshWalletConnectConnectionView() {
 }
 window.ynxWallet.onWalletConnectStatus(payload=>{walletConnectStatusRevision++;renderWalletConnect(payload);});
 window.ynxWallet.onWalletConnectSessionChanged(event => {
+  void localRecordsUI?.sync();
+  if(localAccountQA)return;
   void walletConnectDeleteUI.refresh();
   invalidateWalletConnectSessions();
   if (event?.type === "account-switched") {
@@ -1474,6 +1484,8 @@ function setView(name) {
   }
   copyUI(document.querySelector("#page-title"),{overview:"Assets",connections:"Connections",accounts:"Accounts & backup",history:"Transactions",security:"Security center",agents:"AI Agent",permissions:"Permissions",resolver:"Address Resolver",settings:"Settings"}[name]);
   desktopUI?.viewChanged(name);
+  if(typeof runtimeReadinessUI!=='undefined')void runtimeReadinessUI?.refresh();
+  if(typeof localRecordsUI!=='undefined')void localRecordsUI?.sync();
   if(typeof legacyRecords!=='undefined')void legacyRecords?.show();
   window.scrollTo({ top: 0 });
 }
@@ -1576,6 +1588,7 @@ function renderKeyState(state) {
   renderDeviceCreationStatus();void refreshDeviceCreationStatus();
   if(securityChanged&&!keyState.locked)void deviceRegistrationUI?.refresh();
   if(securityChanged&&typeof legacyRecords!=='undefined')void legacyRecords?.show();
+  if(securityChanged&&typeof localRecordsUI!=='undefined')void localRecordsUI?.sync();
   if(securityChanged)ideIdentityUI?.invalidate();else ideIdentityUI?.render();
   if(securityChanged)projectControlUI?.invalidate();else projectControlUI?.render();
   if(typeof mnemonicUI!=="undefined")mnemonicUI.render();
@@ -1613,9 +1626,24 @@ if (window.ynxWallet.securityStatus) window.ynxWallet.securityStatus().then(stat
 });
 else renderKeyState(keyState);
 document.querySelector("#lock-wallet").addEventListener("click", () => window.ynxWallet.lock());
-nativePayProductUI=mountNativePayProductUI({document,window,api:window.ynxWallet,getContext:()=>({account:keyState.account,keyRevision:keyState.revision,locked:keyState.locked||keyState.authenticating,focused:document.hasFocus()}),reviewPending:presentApproval});
-document.getElementById('open-native-pay').addEventListener('click',()=>void nativePayProductUI.open());
-mountDesktopPayUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.ynxAccount??null,keyRevision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating})});
+localRecordsUI=mountLocalWalletRecordsUI({
+  document,window,api:window.ynxWallet,
+  getContext:()=>({account:activeAccount,revision:keyState.revision,
+    locked:keyState.locked||keyState.authenticating||activeAccount!==keyState.account||!accountState?.initialized})
+});
+runtimeReadinessUI=mountRuntimeReadinessUI({document,api:window.ynxWallet});
+new MutationObserver(()=>{void localRecordsUI.relabel();void runtimeReadinessUI.refresh();}).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+if(localAccountQA){
+  const open=document.getElementById('open-native-pay');
+  open.dataset.desktopEn='Payment records';open.dataset.desktopZh='付款记录';
+  open.textContent=document.documentElement.lang.startsWith('zh')?open.dataset.desktopZh:open.dataset.desktopEn;
+  open.setAttribute('aria-haspopup','dialog');
+  open.addEventListener('click',()=>void localRecordsUI.openPayments());
+}else{
+  nativePayProductUI=mountNativePayProductUI({document,window,api:window.ynxWallet,getContext:()=>({account:keyState.account,keyRevision:keyState.revision,locked:keyState.locked||keyState.authenticating,focused:document.hasFocus()}),reviewPending:presentApproval});
+  document.getElementById('open-native-pay').addEventListener('click',()=>void nativePayProductUI.open());
+  mountDesktopPayUI({document,api:window.ynxWallet,getContext:()=>({account:accountState?.ynxAccount??null,keyRevision:keyState.revision,locked:keyState.locked,authenticating:keyState.authenticating})});
+}
 const toolRow=document.getElementById('ecosystem-tools');
 legacyRecords=createLegacyRecordsUI({
   root:document.getElementById('legacy-records'),api:window.ynxWallet,
@@ -1626,7 +1654,7 @@ legacyRecords=createLegacyRecordsUI({
 });
 function refreshLocalLabels(){
   const zh=document.documentElement.lang.startsWith('zh');
-  for(const id of ['open-native-pay','open-invoice','open-contracts','walletconnect-pair','walletconnect-uri','walletconnect-qr','start-recipient-camera']){
+  for(const id of ['open-invoice','open-contracts','walletconnect-pair','walletconnect-uri','walletconnect-qr','start-recipient-camera']){
     const node=document.getElementById(id);
     if(node){node.disabled=true;node.title=zh?'此测试版未启用':'Unavailable in this test build';}
   }

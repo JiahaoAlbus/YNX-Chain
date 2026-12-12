@@ -1,3 +1,4 @@
+import {runtimeReadiness} from '../src/wallet-runtime-readiness.mjs';
 import {createWalletCleanupDiagnostics} from '../src/wallet-cleanup-diagnostics.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,9 +42,22 @@ test('R21 falsy source refusal is not replaced by cleanup and retired supply sta
 test('R21 nonundefined current return cannot enter executor check',async()=>{const f=r21ExecutorFixture(),s=await f.api.openOriginalAdmissionSupply(f.vault,f.guard),count=f.calls.executor;f.returnCurrent(false);assert.throws(()=>s.assertExecutorCurrent(f.clone(s.executor),null),/CURRENT_INVALID/);assert.equal(f.calls.executor,count);assert.equal(f.calls.private,0);});
 test('R21 malformed private callback is refused, never serialized or called',async()=>{for(const initial of ['executor.privateDispatch=null;','executor.privateDispatch=0;']){const f=r21ExecutorFixture(true,initial);await assert.rejects(f.api.openOriginalAdmissionSupply(f.vault,f.guard),/EXECUTOR_INVALID/);assert.equal(f.calls.executor,0);assert.equal(f.calls.private,0);}});
 test('R11 PUBLIC normal main initializes fixed private owner with the same Vault, no renderer options',()=>{
- const main=source('main.mjs'),start=main.indexOf('  originalAdmissionVault=passwordVault;'),end=main.indexOf('  familyAccounts =',start);let selected=0,warnings=0;
- const vault={PUBLIC:'same-vault'},context={passwordVault:vault,initializeOriginalAuthIdentityStartup:value=>{assert.equal(value,vault);selected++;return {implementingModuleAvailable:false,nativeQualified:false};},console:{warn:value=>{assert.equal(value,'AUTH_IDENTITY_NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED');warnings++;}}};
- runInNewContext('let originalAdmissionVault=null;'+main.slice(start,end)+'\nthis.selected=originalAdmissionVault;',context);assert.equal(context.selected,vault);assert.equal(selected,1);assert.equal(warnings,1);
+ const main=source('main.mjs'),start=main.indexOf('  originalAdmissionVault=passwordVault;'),end=main.indexOf('  keyAccess.authorizer =',start);
+ assert.ok(start>=0&&end>start);
+ let selected=0,warnings=0,read,controllers=0;
+ const vault={PUBLIC:'same-vault'},code='AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED';
+ const controller=({vault:value,networkId})=>{assert.equal(value,vault);assert.equal(networkId,'PUBLIC');controllers++;return {};};
+ const context={passwordVault:vault,PQ_CANONICAL_NETWORK_ID:'PUBLIC',localAccountQA:false,runtimeReadiness,
+  createOriginalDeviceCreationController:controller,createOriginalDeviceQueryController:controller,createOriginalDeviceFinalizationController:controller,
+  originalMainNamespaceStartup:{statusDATA:()=>({startupErrorPresent:true,startupError:{code,message:'untrusted'}})},
+  handleWalletIPC:(channel,handler)=>{assert.equal(channel,'wallet:runtime-readiness');read=handler;},safeIPC:fn=>fn(),
+  initializeOriginalAuthIdentityStartup:value=>{assert.equal(value,vault);selected++;return {implementingModuleAvailable:false,nativeQualified:false};},
+  console:{warn:value=>{assert.equal(value,code);warnings++;}}};
+ runInNewContext('let originalAdmissionVault=null,originalDeviceCreation,originalDeviceQuery,originalDeviceFinalization;'+main.slice(start,end)+'\nthis.selected=originalAdmissionVault;',context);
+ assert.equal(context.selected,vault);assert.equal(selected,1);assert.equal(warnings,1);assert.equal(controllers,3);
+ const result=read({firstError:null,identityLoaded:true});
+ assert.equal(result.mode,'standard');assert.equal(result.firstError,code);assert.equal(result.identityLoaded,false);
+ assert.equal(JSON.stringify(result).includes('untrusted'),false);
  const startup=source('original-auth-identity-startup.mjs');let initialized=0;
  const absent={code:'AUTH_IDENTITY_NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED'},c={initializeOriginalAuthIdentityIDEPrivateStartup:value=>{assert.equal(value,vault);initialized++;throw absent;},originalAuthIdentityIDEStartupStatus:()=>({initialized:true,implementingModuleAvailable:false,nativeQualified:false,resourceSupplied:false})};
  runInNewContext(startup.replace(/^import .*;$/mg,'').replaceAll('export ','')+'\nthis.initialize=initializeOriginalAuthIdentityStartup;',c);assert.equal(c.initialize(vault).nativeQualified,false);assert.equal(initialized,1);

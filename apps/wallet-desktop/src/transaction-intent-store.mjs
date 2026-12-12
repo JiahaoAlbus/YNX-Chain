@@ -629,7 +629,7 @@ export class FileTransactionIntentStore {
       return Object.freeze({transportHash:original.hash});
     }catch(cause){this.originalFailed(account,cause);throw cause}
   }
-  capturePQTypedMember(account,member,archive){
+  capturePQTypedMember(account,member,archive,retainOnly=false){
     const slot=owner(this).get(account);
     if(slot?.kind!=='pq-typed-action'||Object.hasOwn(slot,'pqMemberUnverified'))throw invalid();
     // Adopt before encoder/hash/policy verification or any late lock fence.
@@ -637,6 +637,7 @@ export class FileTransactionIntentStore {
     try{
       if(!nativeTypes.isUint8Array(member)||nativeTypes.isProxy(member)||member.buffer instanceof SharedArrayBuffer||!member.byteLength||member.byteLength>98304)throw invalid();
       slot.pqMemberData=Buffer.from(member);
+      if(retainOnly)return null; // The copied outcome does not attest a successful sign call.
       const original=createPQTypedOriginalFromMember(slot.pqMemberData,archive);
       this.captureOriginal(account,original,'pq-typed-action');
       return Object.freeze({transportHash:original.hash,memberHash:original.typed.memberHash});
@@ -714,7 +715,7 @@ export class FileTransactionIntentStore {
       return Object.freeze({memberHash:original.hash});
     }catch(cause){this.originalFailed(account,cause);throw cause;}
   }
-  capturePQAccountInitialMember(account,member,archive){
+  capturePQAccountInitialMember(account,member,archive,retainOnly=false){
     const slot=owner(this).get(account);
     if(slot?.kind!=='pq-account-initial'||Object.hasOwn(slot,'pqMemberUnverified'))throw invalid();
     // Retain the first native PUBLIC output before validation or late lock.
@@ -723,6 +724,7 @@ export class FileTransactionIntentStore {
     try{
       if(!nativeTypes.isUint8Array(member)||nativeTypes.isProxy(member)||member.buffer instanceof SharedArrayBuffer||member.byteLength>98304)throw invalid();
       slot.pqMemberData=Buffer.from(member);
+      if(retainOnly)return null; // The copied outcome does not attest a successful sign call.
       const original=createPQAccountInitialOriginalFromMember(slot.pqMemberData,archive);
       this.captureOriginal(account,original,'pq-account-initial');
       return Object.freeze({transportHash:original.hash,abciTransactionHash:original.abciTransactionHash});
@@ -841,6 +843,33 @@ export class FileTransactionIntentStore {
   async readPQOriginals(account,guard){
     if(!ACCOUNT.test(account??'')||typeof guard!=='function')throw invalid();guard();const state=await this.#read();guard();
     return pqAllOriginals(state).filter(x=>x.account===account).map(parsePQOriginalRecord);
+  }
+  // Never expose a signed packet, session, authority or response body. Read
+  // original and progress from the same authenticated/validated snapshot.
+  async localPaymentRecords(account,networkId,guard){
+    if(!ACCOUNT.test(account??'')||!/^[0-9a-f]{64}$/.test(networkId??'')||typeof guard!=='function')throw invalid();
+    guard();const state=await this.#read();guard();
+    const rows=[];
+    for(const original of pqAllOriginals(state)){
+      if(original.account!==account||original.kind!=='pq-typed-action'||original.typed.networkId!==networkId)continue;
+      const action=original.typed.review.action;
+      if(!['invoice_terms','invoice_settle','invoice_refund'].includes(action.kind))continue;
+      if(action.owner!==account||action.nativeChainId!=='6423'||action.chainId!==networkId)throw invalid();
+      const {hash,operationId}=original,key=account+':'+hash;
+      const history=pqHistoryEntry(state,account,hash);
+      const progress=history?history.progress:state.pqProgress?.find(p=>p.account===account&&p.hash===hash);
+      const target=progress?.version===2?progress.target:null;
+      // An ACK, HTTP response or local archive is not a settled order.
+      const uncertain=!!history||this.#pqTerminalResults.has(key)||this.#pqProgressResults.has(key)||
+        (progress!=null&&progress.status!=='signed-unsubmitted');
+      const {invoiceID:invoiceId,amount}=action.payload;
+      const merchant=action.kind==='invoice_settle'?action.payload.merchant:account;
+      rows.push(Object.freeze({operationId,hash,kind:action.kind,invoiceId,merchant,
+        ...(target?.intentId?{intentId:target.intentId}:{}),
+        ...(action.kind!=='invoice_terms'?{amount:String(amount)}:{}),
+        status:uncertain?'unknown':'signed-unsubmitted'}));
+    }
+    guard();return Object.freeze(rows);
   }
   async readPQConnectionState(account,guard){
     if(!ACCOUNT.test(account??'')||typeof guard!=='function')throw invalid();

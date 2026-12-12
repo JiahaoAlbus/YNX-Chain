@@ -59,6 +59,8 @@ import {originalAuthIdentityStartupUnresolved} from '../../../packages/wallet-au
 import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
+import {installLocalRecordReaders} from './wallet-local-records.mjs';
 import { FilePermissionStore } from "./desktop-permission-store.mjs";
 import { CanonicalTransactionSender } from "./canonical-transaction-sender.mjs";
 import { FileTransactionIntentStore } from "./transaction-intent-store.mjs";
@@ -131,7 +133,7 @@ const accountChannels = new Set([
   'prepare-mnemonic-account','commit-mnemonic-account','cancel-mnemonic-account',
   'create-account','add-account','import-account','select-account','receive-code',
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
-  'cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
+  'runtime-readiness','local-payment-records','local-app-permissions','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
 const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
@@ -873,6 +875,8 @@ handleWalletIPC('wallet:pq-progress-flush',(_event,hash)=>sensitiveIPC(async()=>
   if(guard.account!==status.account)throw Object.assign(Error('Select the original account.'),{data:{code:'ACCOUNT_CHANGED'}});
   return walletAuthority.transactionSender.submissions.intentStore.flushPQProgressResult(status.account,hash,()=>guard.assert());
 }));
+installLocalRecordReaders({handle:handleWalletIPC,reply:safeIPC,security:keyAccess,
+  authority:()=>walletAuthority,changing:()=>accountChangeInProgress,networkId:PQ_CANONICAL_NETWORK_ID});
 handleWalletIPC("wallet:transaction-history", (_event, cursor) => safeIPC(async () => {
   const captured = keyAccess.status(), account = (await walletAuthority.accountStatus()).account;
   const current = () => { const now = keyAccess.status(); if (now.account !== captured.account || now.account !== account || now.revision !== captured.revision || now.locked !== captured.locked || now.authenticating !== captured.authenticating) throw Object.assign(new Error("The selected account or Wallet state changed. Refresh its transaction history."), { data: { code: "ACCOUNT_CHANGED" } }); };
@@ -1244,7 +1248,10 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   originalDeviceQuery=createOriginalDeviceQueryController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});
   originalDeviceFinalization=createOriginalDeviceFinalizationController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});
   const originalIdentityStartup=initializeOriginalAuthIdentityStartup(passwordVault);
-  if(!originalIdentityStartup.implementingModuleAvailable)console.warn('AUTH_IDENTITY_NATIVE_IMPLEMENTATION_NOT_IMPLEMENTED');
+  const readiness=runtimeReadiness(originalMainNamespaceStartup,originalIdentityStartup,
+    localAccountQA?(observeLocal?'local-read':'offline'):'standard');
+  if(readiness.firstError)console.warn(readiness.firstError);
+  handleWalletIPC('wallet:runtime-readiness',()=>safeIPC(()=>readiness));
   keyAccess.authorizer = passwordVault.authorizer();
   pqKeyPreparation = createPQKeyPreparationEntry({lifecycle:keyAccess,vault:passwordVault,sdk:Object.freeze({...pqKeySDK,...pqContractSDK}),networkId:PQ_CANONICAL_NETWORK_ID,id:randomUUID});
   pqBackupActions=createPQBackupActions({lifecycle:keyAccess,vault:passwordVault,sdk:Object.freeze({...pqKeySDK,...pqContractSDK}),networkId:PQ_CANONICAL_NETWORK_ID,files:new PQBackupFile(),

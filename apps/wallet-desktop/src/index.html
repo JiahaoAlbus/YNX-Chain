@@ -80,7 +80,18 @@
 </section>
 <section class="view-panel" data-panel="connections" hidden>
 <p id="connection-result" role="status"></p>
-<p class="qa-only qa-note" data-desktop-en="This test wallet cannot pair with apps or approve requests." data-desktop-zh="当前测试版无法配对应用或批准请求。">This test wallet cannot pair with apps or approve requests.</p>
+<section id="local-app-permissions" class="desktop-panel local-records" aria-labelledby="local-app-permissions-title">
+  <div class="local-records-heading">
+    <h2 id="local-app-permissions-title" data-desktop-en="Saved address permissions" data-desktop-zh="本机地址访问权限">Saved address permissions</h2>
+    <button type="button" class="text-button" id="local-app-permissions-refresh" data-desktop-en="Refresh" data-desktop-zh="刷新">Refresh</button>
+  </div>
+  <p class="qa-only qa-note" data-desktop-en="Pairing and approvals are off in this test wallet." data-desktop-zh="测试版未开放配对和授权。">Pairing and approvals are off in this test wallet.</p>
+  <p data-desktop-en="These sites were allowed to read the selected address. This list cannot confirm active connections or authorize spending." data-desktop-zh="以下网站曾获准读取当前账户地址。此列表无法确认连接是否仍有效，也不会授予付款权限。">These sites were allowed to read the selected address. This list cannot confirm active connections or authorize spending.</p>
+  <p id="local-app-permissions-status" role="status"></p>
+  <div id="local-app-permissions-list"></div>
+  <button type="button" id="local-app-permissions-more" hidden data-desktop-en="Show more sites" data-desktop-zh="显示更多网站">Show more sites</button>
+</section>
+<div class="live-tools">
 <div class="connection-links">
   <button type="button" data-view="permissions" data-desktop-en="Connected apps" data-desktop-zh="已连接应用">Connected apps</button>
   <button type="button" data-view="agents" data-desktop-en="Agent permissions" data-desktop-zh="智能体授权">Agent permissions</button>
@@ -102,11 +113,13 @@
 <button id="original-admission-approve" type="button" hidden disabled>批准此服务请求 / Approve service request</button>
 <button id="original-admission-cancel" type="button" hidden>取消 / Cancel</button></section>
 </details>
+</div>
 </section>
 <section class="view-panel" data-panel="history" hidden>
 <div class="history-tools">
   <p data-desktop-en="If a result is unknown, check the original transaction. Do not send it again." data-desktop-zh="结果未知时，请查询原交易。不要再次发送。">If a result is unknown, check the original transaction. Do not send it again.</p>
-  <button id="open-invoice" type="button">Check invoice</button>
+  <button type="button" id="open-payment-records" aria-haspopup="dialog" data-desktop-en="Payment records" data-desktop-zh="付款记录">Payment records</button>
+  <button id="open-invoice" type="button" class="live-tools">Check invoice</button>
 </div>
 <div class="desktop-history-layout">
   <div id="desktop-history-slot"><section id="transaction-history" class="transaction-history" aria-labelledby="transaction-history-title"><div class="balance-heading"><h2 id="transaction-history-title">Transfer history</h2><button id="refresh-transaction-history" type="button" class="text-button">Refresh history</button></div><p class="muted">Verified completed transfers saved on this device. Local snapshot confirmation is not consensus finality. Unresolved transactions remain in their recovery panel.</p><p id="transaction-history-status" role="status"></p><div id="transaction-history-list"></div><button id="older-transaction-history" type="button" hidden>Older transfers</button></section></div>
@@ -150,7 +163,13 @@
   <button id="open-appearance" type="button">Language and appearance</button>
   <button type="button" data-view="resolver" data-desktop-en="Address format" data-desktop-zh="地址格式转换">Address format</button>
 </section>
-<details class="desktop-panel desktop-advanced">
+<details class="desktop-panel desktop-advanced local-records" id="runtime-readiness">
+  <summary data-desktop-en="Advanced · identity and signing" data-desktop-zh="高级 · 身份与签名组件">Advanced · identity and signing</summary>
+  <p role="status" id="runtime-readiness-status"></p>
+  <p id="runtime-readiness-impact"></p>
+  <dl id="runtime-readiness-facts"></dl>
+</details>
+<details class="desktop-panel desktop-advanced live-tools">
   <summary data-desktop-en="Network details" data-desktop-zh="网络详情">Network details</summary>
   <section class="network-status" aria-live="polite"><div><span id="indicator" class="indicator pending"></span><strong id="network">Checking YNX Testnet…</strong></div><p id="detail">Checking the network before any transfer.</p><button id="retry" class="text-button" type="button">Retry network check</button><dl class="network-facts"><dt>Network</dt><dd id="chain">Unavailable</dd><dt>Account</dt><dd id="account-short">Not created</dd><dt>Signing</dt><dd id="signing-short">Locked</dd></dl></section>
 </details>
@@ -179,6 +198,24 @@
 <button id="read-contract" type="submit" class="primary">Read contract</button></form>
 <p id="contract-status" role="status"></p><div id="contract-methods"></div><dl id="contract-facts" class="network-facts"></dl><pre id="contract-result" hidden></pre>
 <p class="muted">Supported pinned artifacts and a bounded static-call interpreter only. This is not general Ethereum execution, contract deployment or a contract write. A read result is not consensus finality or a transfer confirmation.</p>
+</dialog>
+<dialog id="local-payments-sheet" class="local-records" aria-labelledby="local-payments-title" aria-describedby="local-payments-notice">
+  <div class="local-records-heading">
+    <h2 id="local-payments-title" data-desktop-en="Payment records" data-desktop-zh="付款记录">Payment records</h2>
+    <button type="button" class="text-button" data-close="local-payments-sheet" data-desktop-en="Close" data-desktop-zh="关闭" autofocus>Close</button>
+  </div>
+  <p id="local-payments-notice" data-desktop-en="Only original YNX invoice actions saved on this device are listed. They do not confirm payment or refund." data-desktop-zh="这里只显示本机保存的 YNX 原账单操作，无法据此确认付款或退款已到账。">Only original YNX invoice actions saved on this device are listed. They do not confirm payment or refund.</p>
+  <div class="local-records-heading">
+    <p id="local-payments-status" role="status"></p>
+    <button type="button" class="text-button" id="local-payments-refresh" data-desktop-en="Refresh" data-desktop-zh="刷新">Refresh</button>
+  </div>
+  <div id="local-payments-filter" hidden>
+    <label for="local-payments-search" data-desktop-en="Find by invoice, operation ID or hash" data-desktop-zh="按账单、操作编号或哈希查找">Find by invoice, operation ID or hash</label>
+    <input type="search" id="local-payments-search" dir="ltr" autocomplete="off" spellcheck="false" maxlength="128">
+  </div>
+  <div id="local-payments-list"></div>
+  <button type="button" id="local-payments-more" hidden data-desktop-en="Show more records" data-desktop-zh="显示更多记录">Show more records</button>
+  <p class="local-recovery-tip" data-desktop-en="Missing or unknown result? Keep the original record. Check the original invoice and operation before taking any action. Do not pay or refund again." data-desktop-zh="找不到记录或结果未知？请保留原记录，按原账单和操作编号核对。不要重复付款或退款。">Missing or unknown result? Keep the original record. Check the original invoice and operation before taking any action. Do not pay or refund again.</p>
 </dialog>
 <dialog id="invoice-sheet" aria-labelledby="invoice-title"><div class="dialog-brand"><img src="ynx-logo.png" width="798" height="420" alt="Original YNX logo"><span>YNX Wallet</span></div><div class="dialog-heading"><h2 id="invoice-title">Check an invoice reference</h2><button type="button" data-close="invoice-sheet">Cancel without payment</button></div>
 <p>An invoice reference is not payment authorization. Only the configured Pay service is queried. A pasted link never supplies an amount, a signing key or a new service origin.</p>

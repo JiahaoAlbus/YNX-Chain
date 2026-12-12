@@ -9,6 +9,7 @@ import {
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {installWalletAuthClosure} from './install-wallet-auth-closure.mjs';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from './release-provenance.mjs';
 
 const source=fileURLToPath(new URL('../',import.meta.url));
@@ -142,13 +143,14 @@ export function verifyQaScope(runtime){
   for(const file of ['preload-native.cjs','native-receive-code-ui.mjs','native-payment-recipient-ui.mjs',
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
+    'local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
     'features/cross-chain/cctp-readonly-journal.mjs']){
     if(!lstatSync(path.join(runtime,'src',file)).isFile())throw Error('Missing YNX runtime file: '+file);
   }
 }
 
-function build(destination,archive){
+function build(destination,archive,authInputs){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -167,6 +169,8 @@ function build(destination,archive){
       cpSync(path.join(from,name),path.join(to,name),{recursive:true,filter:file=>{
         const relative=path.relative(from,file);
         if(/(^|\/)(?:tests|node_modules|\.git|build)(?:\/|$)|\.(?:test\.mjs|patch|md|node|a|dylib|p12|pem)$/i.test(relative))return false;
+        if(to===sdk&&relative==='native/original-ide-auth-runtime-manifest.json')return false;
+        if(to===sdk&&relative.startsWith('native/test-'))return false;
         if(lstatSync(file).isSymbolicLink())throw Error('QA source link: '+relative);
         return to===sdk||(!isNativeOnlyExcludedRuntime('apps/wallet-desktop/'+relative)&&relative!=='src/original-policy-supplier/operator-pq-identity.mjs');
       }});
@@ -183,6 +187,7 @@ function build(destination,archive){
     ci(sdk);
     installPeers(sdk,scratch,lock);
     ci(runtime);
+    if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
     for(const root of [runtime,sdk]){
       for(const dep of ['bitcoinjs-lib','tiny-secp256k1','ecpair','tronweb'])
         if(existsSync(path.join(root,'node_modules',dep)))throw Error('Unexpected non-YNX dependency: '+dep);
@@ -204,7 +209,7 @@ function build(destination,archive){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu
@@ -223,5 +228,11 @@ exec "$base/engine/Electron.app/Contents/MacOS/Electron" . '--host-resolver-rule
 
 if(import.meta.main){
   if(process.platform!=='darwin'||process.arch!=='arm64'||!process.argv[2])throw Error('Expected macOS arm64 and a new output directory');
-  build(path.resolve(process.argv[2]),process.argv[3]||electronArchive());
+  const args=process.argv.slice(3);
+  const archive=args[0]&&!args[0].startsWith('--')?args.shift():electronArchive();
+  if(args.length&&(args.length!==2||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory>');
+  // Resolve the existing output parent once, before creating anything.
+  // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
+  const output=path.resolve(process.argv[2]);
+  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1]);
 }
