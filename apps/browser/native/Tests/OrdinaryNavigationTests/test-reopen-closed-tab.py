@@ -55,7 +55,7 @@ signatures += [
     '@objc private func showHomeAction()', '@objc private func showSearchAction()',
     'private func openHomeTab(', 'private func activate(', 'private func navigateTab(',
     'private func keepsDisplayedDocument(', '@objc private func goForward()',
-    '@objc private func newTabAction()', '@objc private func reload()',
+    '@objc private func newTabAction()', '@objc private func focusAddress()', '@objc private func reload()',
 ]
 if 'private func recoverableFailureView(' in text:
     signatures.append('private func recoverableFailureView(')
@@ -74,6 +74,8 @@ signatures += [
 ]
 if 'private func loadingPageView()' in text:
     signatures.append('private func loadingPageView()')
+if 'private func clearNextAddressSearch()' in text:
+    signatures.append('private func clearNextAddressSearch()')
 methods = [block(signature) for signature in signatures]
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 forward_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('forwardButton?.isEnabled ='))

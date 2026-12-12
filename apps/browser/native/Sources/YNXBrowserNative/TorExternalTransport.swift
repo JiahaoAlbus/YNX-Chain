@@ -1,27 +1,224 @@
 import Foundation
 import CryptoKit
 import Darwin
+import os
 import YNXBrowserCore
 
 enum TorTransportFailure: String, Error { case invalidBridgePeer, protocolRejected, outputLimit, unsafeState, alreadyRunning, protectionUnavailable, processExited, startupTimedOut }
 
-/// Explicit PT egress choice. A loopback address identifies a socket, not its
-/// owner or permission to use it. The system filter must grant the exact edge.
-enum TorTransportUpstream {
-    case bridgePeers
-    case loopbackSOCKS5(PrivacyRouteEndpoint)
+/// The pairing identifier correlates two explicitly requested routes. It grants no traffic.
+enum TorRouteSelection {
+    case tor
+    case nymThenTor(pairingID: UUID)
+}
 
-    var proxyPort: UInt16? {
-        if case .loopbackSOCKS5(let endpoint) = self { return endpoint.port }
-        return nil
+struct TorNymListenerRecord: Codable, Equatable {
+    let runID: String, epoch: String, providerGeneration: String
+    let graphRevision: UInt64, rootAuditTokenSHA256: String, processAuditTokenSHA256: String
+    let runtimeSHA256: String, pid: Int32, pidVersion: Int32, port: UInt16, socketGeneration: UInt64
+
+    func validate(tor: RootDenyReceipt) throws {
+        func digest(_ s: String) -> Bool { s.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }
+        guard runID.range(of: "^[a-z0-9-]{1,40}$", options: .regularExpression) != nil, UUID(uuidString: epoch)?.uuidString == epoch,
+              epoch != tor.epoch, providerGeneration == tor.providerGeneration, graphRevision > 0,
+              digest(rootAuditTokenSHA256), rootAuditTokenSHA256 != tor.rootAuditTokenSHA256,
+              digest(processAuditTokenSHA256), processAuditTokenSHA256 != rootAuditTokenSHA256,
+              processAuditTokenSHA256 != tor.rootAuditTokenSHA256, digest(runtimeSHA256), runtimeSHA256 == BundledNymSupply.runtimeSHA256,
+              pid > 1, pidVersion > 0, port >= 1024, socketGeneration > 0 else { throw ProtectionLeaseFailure.bindingMismatch }
+    }
+}
+
+struct TorNymGraphReference: Codable {
+    let schema: String, pairingID: String, publicationID: String
+    let lookupNonce: String, lookupQuestionSHA256: String, listener: TorNymListenerRecord
+
+    static func hash(_ bytes: Data) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+}
+
+@objc private protocol TorNymListenerLookupControl {
+    func lookupNymTorListener(_ request: Data, withReply reply: @escaping (Data?, String?) -> Void)
+}
+
+/// This read-only lease authenticates and follows a listener observation. Only a separate
+/// combined graph ACK can release a backend. Plain socket addresses cannot construct a lease.
+@MainActor final class TorNymListenerLease {
+    private struct Question: Encodable {
+        let schema = "P05_NYM_TOR_LOOKUP_1"
+        let pairingID: String, nonce: String, runID: String, epoch: String, providerGeneration: String, rootAuditTokenSHA256: String
+    }
+    private struct Reply: Decodable {
+        let schema: String, pairingID: String, nonce: String, questionSHA256: String, publicationID: String, providerSHA256: String
+        let listener: TorNymListenerRecord
+    }
+    private let root: RoutedRootPreparation
+    private let pairingID: String
+    private let providerPin: String
+    private let ipcLost = OSAllocatedUnfairLock(initialState: false)
+    private let connection: NSXPCConnection
+    private var proxy: TorNymListenerLookupControl?
+    private var observation: TorNymGraphReference?
+    private var expires = ContinuousClock.now
+    private var refresh: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var pending: (UUID, CheckedContinuation<Data, Error>)?
+    private var onLoss: (@MainActor () -> Void)?
+    private var closed = false
+
+    private init(root: RoutedRootPreparation, pairingID: UUID, providerPin: String, onLoss: @escaping @MainActor () -> Void) {
+        self.root = root; self.pairingID = pairingID.uuidString; self.providerPin = providerPin; self.onLoss = onLoss
+        connection = NSXPCConnection(machServiceName: root.configuration.providerService, options: .privileged)
+        connection.setCodeSigningRequirement(root.configuration.providerRequirement)
+        connection.remoteObjectInterface = NSXPCInterface(with: TorNymListenerLookupControl.self)
     }
 
-    func bind(to environment: inout [String: String]) throws {
-        guard environment["TOR_PT_PROXY"] == nil else { throw TorTransportFailure.unsafeState }
-        if let port = proxyPort {
-            guard port >= 1024 else { throw TorTransportFailure.protectionUnavailable }
-            environment["TOR_PT_PROXY"] = "socks5://127.0.0.1:\(port)"
+    static func open(pairingID: UUID, root: RoutedRootPreparation, onLoss: @escaping @MainActor () -> Void) async throws -> TorNymListenerLease {
+        try root.requireValidPreparation()
+        guard root.configuration.mode == .tor, let receipt = root.receipt, receipt.mode == .tor,
+              let providerPin = Bundle.main.object(forInfoDictionaryKey: "YNXRouteFilterProviderSHA256") as? String,
+              providerPin.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              receipt.rootAuditTokenSHA256 == TorNymGraphReference.hash(try RoutedOwnAuditToken.copy()) else {
+            throw ProtectionLeaseFailure.bindingMismatch
         }
+        let lease = TorNymListenerLease(root: root, pairingID: pairingID, providerPin: providerPin, onLoss: onLoss)
+        let ipcLost = lease.ipcLost
+        let lost: @Sendable () -> Void = { [weak lease] in
+            // Publish the XPC loss before the main actor schedules teardown.
+            ipcLost.withLock { $0 = true }
+            Task { @MainActor in lease?.close(notify: true) }
+        }
+        lease.connection.interruptionHandler = lost; lease.connection.invalidationHandler = lost
+        do {
+            guard let remote = lease.connection.remoteObjectProxyWithErrorHandler({ _ in lost() }) as? TorNymListenerLookupControl
+            else { throw ProtectionLeaseFailure.transportLost }
+            lease.proxy = remote
+            lease.connection.resume()
+            try await lease.read()
+            try Task.checkCancellation()
+            lease.refresh = Task { @MainActor [weak lease] in
+                do {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .milliseconds(150))
+                        guard let lease else { return }
+                        _ = try lease.current()
+                        try await lease.read()
+                    }
+                } catch { lease?.close(notify: true) }
+            }
+            return lease
+        } catch { lease.close(notify: false); throw error }
+    }
+
+    func current() throws -> TorNymGraphReference {
+        do {
+            try root.requireValidPreparation()
+            guard !closed, !ipcLost.withLock({ $0 }), let observation, ContinuousClock.now < expires else { throw ProtectionLeaseFailure.heartbeatExpired }
+            return observation
+        } catch { close(notify: true); throw error }
+    }
+
+    private func read() async throws {
+        try root.requireValidPreparation()
+        guard !closed, !ipcLost.withLock({ $0 }), pending == nil, let receipt = root.receipt, let proxy else { throw ProtectionLeaseFailure.closed }
+        let nonce = UUID(), sent = ContinuousClock.now
+        let q = Question(pairingID: pairingID, nonce: nonce.uuidString, runID: receipt.runID, epoch: receipt.epoch,
+                         providerGeneration: receipt.providerGeneration, rootAuditTokenSHA256: receipt.rootAuditTokenSHA256)
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let question = try encoder.encode(q)
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            pending = (nonce, continuation)
+            timer = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                self?.finish(nonce, .failure(ProtectionLeaseFailure.replyTimeout))
+            }
+            let ipcLost = self.ipcLost
+            proxy.lookupNymTorListener(question) { [weak self] bytes, error in
+                let accepted = error == nil && (1...8192).contains(bytes?.count ?? 0)
+                if !accepted { ipcLost.withLock { $0 = true } }
+                Task { @MainActor in
+                    if accepted, let bytes { self?.finish(nonce, .success(bytes)) }
+                    else { self?.finish(nonce, .failure(ProtectionLeaseFailure.providerBlocked)) }
+                }
+            }
+        }
+        try root.requireValidPreparation()
+        let reference = try Self.validate(data, question: question, request: q, tor: receipt, providerPin: providerPin)
+        let now = ContinuousClock.now
+        guard !closed, !ipcLost.withLock({ $0 }), now < sent.advanced(by: .milliseconds(450)) else { throw ProtectionLeaseFailure.staleReply }
+        if let original = observation {
+            guard now < expires, original.publicationID == reference.publicationID,
+                  original.listener == reference.listener else { throw ProtectionLeaseFailure.bindingMismatch }
+        }
+        observation = reference
+        expires = sent.advanced(by: .milliseconds(450))
+    }
+
+    private static func validate(_ data: Data, question: Data, request: Question, tor: RootDenyReceipt, providerPin: String) throws -> TorNymGraphReference {
+        guard (1...8192).contains(data.count), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["schema", "pairingID", "nonce", "questionSHA256", "publicationID", "providerSHA256", "listener"],
+              let listener = object["listener"] as? [String: Any], Set(listener.keys) == ["runID", "epoch", "providerGeneration",
+                "graphRevision", "rootAuditTokenSHA256", "processAuditTokenSHA256", "runtimeSHA256", "pid", "pidVersion", "port", "socketGeneration"] else {
+            throw ProtectionLeaseFailure.malformedReply
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        guard reply.providerSHA256 == providerPin, reply.schema == "P05_NYM_TOR_LOOKUP_REPLY_1", reply.pairingID == request.pairingID,
+              reply.nonce == request.nonce, reply.questionSHA256 == TorNymGraphReference.hash(question),
+              UUID(uuidString: reply.publicationID)?.uuidString == reply.publicationID else {
+            throw ProtectionLeaseFailure.bindingMismatch
+        }
+        try reply.listener.validate(tor: tor)
+        return .init(schema: "P05_NYM_TOR_GRAPH_1", pairingID: reply.pairingID, publicationID: reply.publicationID,
+                     lookupNonce: reply.nonce, lookupQuestionSHA256: reply.questionSHA256, listener: reply.listener)
+    }
+
+    private func finish(_ nonce: UUID, _ result: Result<Data, Error>) {
+        guard let (current, continuation) = pending, current == nonce else { return }
+        pending = nil; timer?.cancel(); timer = nil
+        continuation.resume(with: result)
+    }
+
+    func close(notify: Bool) {
+        guard !closed else { return }
+        closed = true; ipcLost.withLock { $0 = true }
+        let callback = onLoss; onLoss = nil
+        observation = nil; refresh?.cancel(); refresh = nil
+        if let (nonce, _) = pending { finish(nonce, .failure(ProtectionLeaseFailure.closed)) }
+        connection.invalidate(); proxy = nil
+        if notify { callback?() }
+    }
+}
+
+enum TorTransportUpstream {
+    case bridgePeers
+    case protectedNym(TorNymListenerLease)
+
+    @MainActor func reference() throws -> TorNymGraphReference? {
+        switch self {
+        case .bridgePeers: return nil
+        case .protectedNym(let lease): return try lease.current()
+        }
+    }
+
+    @MainActor func bind(to environment: inout [String: String]) throws {
+        guard environment["TOR_PT_PROXY"] == nil else { throw TorTransportFailure.unsafeState }
+        if let upstream = try reference() {
+            environment["TOR_PT_PROXY"] = "socks5://127.0.0.1:\(upstream.listener.port)"
+        }
+    }
+
+    @MainActor func requireApproval(_ acknowledgement: BackendGraphAcknowledgement, for review: Data) throws {
+        guard let current = try reference() else {
+            guard acknowledgement.nymTorApproval == nil else { throw TorTransportFailure.protectionUnavailable }
+            return
+        }
+        // The ordinary graph ACK deliberately has no combined authority, even if the
+        // PT reported PROXY DONE. Bind the signed channel's explicit approval to this
+        // precise listener publication and the canonical bytes of this graph revision.
+        guard let approval = acknowledgement.nymTorApproval, approval.schema == "P05_NYM_TOR_GRAPH_ACK_1",
+              approval.pairingID == current.pairingID, approval.publicationID == current.publicationID,
+              approval.reviewSHA256 == TorNymGraphReference.hash(review) else { throw TorTransportFailure.protectionUnavailable }
+    }
+    @MainActor func close() {
+        if case .protectedNym(let lease) = self { lease.close(notify: false) }
     }
 }
 
@@ -169,17 +366,23 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
     /// Parent must first enroll the complete Arti+Lyrebird graph in blocked state. The typed
     /// ACK is checked by the gate against this PT's actual audit token before it can resume.
     /// The returned configuration still needs a second graph ACK before Arti may resume.
-    func resume(after acknowledgement: BackendGraphAcknowledgement, lease: @escaping @MainActor () throws -> ProtectionLeaseView) async throws -> ArtiProcessAdapter.BridgeConfiguration {
+    func resume(after acknowledgement: BackendGraphAcknowledgement, review: Data, lease: @escaping @MainActor () throws -> ProtectionLeaseView) async throws -> ArtiProcessAdapter.BridgeConfiguration {
         guard state == .suspended, let gate, identity != nil, let sourceBridge else { throw TorTransportFailure.protectionUnavailable }
         let expected = generation
         do {
             // A snapshot has no deadline. Fetch through the parent's live client at actual use.
+            try sourceBridge.upstream.requireApproval(acknowledgement, for: review)
+            let upstreamPort = try sourceBridge.upstream.reference()?.listener.port
             try await gate.resume(after: acknowledgement, lease: try lease())
             try Task.checkCancellation()
             guard generation == expected, self.gate === gate, state == .suspended else { throw TorTransportFailure.processExited }
-            freshControlLease = lease
+            let checkedLease: @MainActor () throws -> ProtectionLeaseView = {
+                _ = try sourceBridge.upstream.reference()
+                return try lease()
+            }
+            freshControlLease = checkedLease
             state = .starting
-            var parser = TorTransportProtocolParser(requiresProxyAcknowledgement: sourceBridge.upstream.proxyPort != nil)
+            var parser = TorTransportProtocolParser(requiresProxyAcknowledgement: upstreamPort != nil)
             let output = gate.backendOutput
             let descriptor = output.fileDescriptor
             let flags = fcntl(descriptor, F_GETFL)
@@ -188,18 +391,18 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
             while ContinuousClock.now < deadline {
                 try Task.checkCancellation()
                 guard generation == expected else { throw TorTransportFailure.processExited }
-                guard try lease().phase == .blocked else { throw TorTransportFailure.protectionUnavailable }
+                guard try checkedLease().phase == .blocked else { throw TorTransportFailure.protectionUnavailable }
                 if try await gate.poll() != nil { throw TorTransportFailure.processExited }
                 // poll() suspends; stop can invalidate and close output in the meantime.
                 try Task.checkCancellation()
                 guard generation == expected, self.gate === gate, state == .starting else { throw TorTransportFailure.processExited }
-                guard try lease().phase == .blocked else { throw TorTransportFailure.protectionUnavailable }
+                guard try checkedLease().phase == .blocked else { throw TorTransportFailure.protectionUnavailable }
                 var buffer = [UInt8](repeating: 0, count: 4096)
                 let count = read(descriptor, &buffer, buffer.count)
                 if count > 0 { try parser.consume(Data(buffer.prefix(count))) }
                 else if count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR { throw TorTransportFailure.protocolRejected }
                 if let port = parser.completedPort, let marker = parser.completionMarkerSHA256 {
-                    guard port != sourceBridge.upstream.proxyPort else { throw TorTransportFailure.protocolRejected }
+                    guard port != upstreamPort else { throw TorTransportFailure.protocolRejected }
                     bootstrapMarkerSHA256 = marker
                     state = .protocolAvailable(port)
                     var external = sourceBridge.configuration; external.externalProxyPort = port
@@ -217,12 +420,13 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
 
     /// Full official PT protocol has completed. The final graph ACK must still be BLOCKED;
     /// only the helper's actual marker-bound ACK makes the long-lived output policy usable.
-    func discardOutput(after acknowledgement: BackendGraphAcknowledgement,
+    func discardOutput(after acknowledgement: BackendGraphAcknowledgement, review: Data,
                        lease: @MainActor () throws -> ProtectionLeaseView) async throws {
-        guard case .protocolAvailable = state, let gate, let identity,
+        guard case .protocolAvailable = state, let gate, let identity, let sourceBridge,
               let marker = bootstrapMarkerSHA256, outputDiscardAcknowledgement == nil else { throw TorTransportFailure.protectionUnavailable }
         let expected = generation
         do {
+            try sourceBridge.upstream.requireApproval(acknowledgement, for: review)
             let receipt = try await gate.discardOutput(afterBootstrapMarkerSHA256: marker, acknowledgement: acknowledgement, lease: try lease())
             guard generation == expected, self.gate === gate, receipt.pid == identity.pid,
                   receipt.markerSHA256 == marker else { throw TorTransportFailure.processExited }
@@ -233,6 +437,7 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
 
     func stop() async {
         generation = UUID(); state = .stopping
+        sourceBridge?.upstream.close()
         freshControlLease = nil // Withdraw the old callback before the first suspension.
         let stopping = gate
         if let stopping { await stopping.stop() }

@@ -718,6 +718,7 @@ enum NymTorListenerObservation {
         guard [.backendReady, .connected].contains(phase), let protection, let vendor, let proofGate, let preparation, let vendorOutputDiscardAcknowledgement else { return phase == .starting ? .connecting : .blocked(firstFailure?.rawValue ?? lastFailure?.rawValue ?? "Nym has not completed protected bootstrap and HTTPS proof") }
         let before = generation, beforePhase = phase
         do {
+            try Task.checkCancellation()
             #if YNX_PRIVACY_ACCEPTANCE
             if syntheticEpoch != nil { try await requireSyntheticProofRegistration() }
             else { try await requireNormalProofRegistration() }
@@ -731,13 +732,23 @@ enum NymTorListenerObservation {
                   vendorOutputDiscardAcknowledgement.runID == preparation.configuration.runID,
                   vendorOutputDiscardAcknowledgement.epoch == preparation.configuration.epoch.uuidString,
                   vendorOutputDiscardAcknowledgement.providerGeneration == lease.providerGeneration else { throw NymProtectedFailure.helperContractMismatch }
+            try Task.checkCancellation()
             if try await vendor.poll() != nil { throw NymProtectedFailure.backendExited }
             if let exit = try await proofGate.poll() { throw requiredBackendFailure(proofGate, exit: exit) }
             guard before == generation, beforePhase == phase else { throw NymProtectedFailure.cancelled }
             guard Date() < selectionDeadline else { throw NymProtectedFailure.staleNumericPlan }
-            guard try protection.bootstrapControlLease.phase == lease.phase else { throw NymProtectedFailure.controlLeaseLost }
+            let current = try protection.bootstrapControlLease
+            guard current.phase == lease.phase, current.generation == lease.generation,
+                  current.routeSequence == lease.routeSequence, current.providerGeneration == lease.providerGeneration
+                  else { throw NymProtectedFailure.controlLeaseLost }
+            try Task.checkCancellation()
             return .connected
         } catch {
+            // Cancelling one's health read cannot retire another window's healthy route.
+            // Real qualification, process and transport errors still follow the normal fence.
+            if error is CancellationError, Task.isCancelled, before == generation, beforePhase == phase {
+                return .blocked("Nym status read cancelled")
+            }
             // A late status reply after stop/replacement cannot overwrite its original failure.
             if before == generation, beforePhase == phase { rememberAuthorityFailure(error); fence(Self.classify(error, stage: .connected)) }
             return .blocked(firstFailure?.rawValue ?? "Nym backend/proof/protection lease lost")

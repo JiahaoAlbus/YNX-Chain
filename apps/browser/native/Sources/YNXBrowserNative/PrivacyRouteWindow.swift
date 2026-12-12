@@ -123,6 +123,21 @@ import YNXBrowserCore
             let owner = try await BrowserRouteProtection.acquire(mode: mode, onLeaseLost: lost)
             guard isCurrentAttempt(expected), !Task.isCancelled else { owner.close(); return }
             protection = owner
+        } catch let denial as RouteApprovalRejection {
+            guard isCurrentAttempt(expected), !Task.isCancelled else { return }
+            recordRefusal(.revoked)
+            switch denial {
+            case .capture:
+                protectionDetail = "\n\n无法从系统过滤扩展确认当前应用版本。请检查过滤组件是否已获授权且正在运行。"
+            case .evidence:
+                protectionDetail = "\n\n未取得适用于本机、本版本和这条线路的有效防泄漏验收记录。"
+            case .protection:
+                protectionDetail = "\n\n批准服务无法确认过滤扩展仍在保护当前会话。请检查系统过滤设置。"
+            case .signer:
+                protectionDetail = "\n\n本机批准服务未能签发本次连接许可。请联系发行方检查服务的签名密钥配置。"
+            case .unavailable:
+                protectionDetail = "\n\n未及时收到本机批准服务的有效回复。请检查服务是否已安装且运行正常。"
+            }
         } catch ProtectionLeaseFailure.signingNotConfigured {
             guard isCurrentAttempt(expected), !Task.isCancelled else { return }
             recordRefusal(.signingNotConfigured)
@@ -134,7 +149,7 @@ import YNXBrowserCore
             case .signingNotConfigured:
                 protectionDetail = "\n\n尚未配置经核准的 Apple 开发者团队签名，保护控制通道未启动。"
             case .qualificationIssuerNotSupplied:
-                protectionDetail = "\n\n签名身份检查通过后，仍需原发行负责人的整窗安全资格供应接口；当前尚未接通，未启动路线。"
+                protectionDetail = "\n\n当前安装包未绑定本团队审核过的批准服务，无法申请连接许可。"
             default:
                 protectionDetail = "\n\n安装版安全资格已拒绝或失效：\(failure.rawValue)。保护控制通道未启动。"
             }
@@ -144,7 +159,13 @@ import YNXBrowserCore
             protectionDetail = "\n\n保护组件身份校验未通过，保护控制通道未启动。"
         }
         if protection == nil {
-            protectionDetail += "\n\n打开 YNX Browser 主窗口的 Settings 可查看本版是否附带过滤组件；随包提供时可选择 Route Filter Setup…。"
+            let missing = RouteApprovalInventory.missingPackageInputs
+            if !missing.isEmpty {
+                protectionDetail = "\n\n安装包缺少" + missing.joined(separator: "、")
+                    + "。需要发行方提供匹配的版本。尚未发出网页请求。"
+            } else {
+                protectionDetail += "\n\n可在主窗口的 Settings 查看 Route Filter Setup。"
+            }
         }
         if let protection {
             do {

@@ -3,7 +3,53 @@ import Network
 import NetworkExtension
 import Darwin
 
-final class PerConnectionControl: NSObject, ScopedNormalCaptureRoutedControl {
+// A publication is an observation of a live Nym listener, never an egress grant.
+// A separate authenticated XPC channel ties the publication to the lifetime of its owner.
+@objc protocol ScopedPairingRoutedControl: ScopedNormalCaptureRoutedControl {
+    func updateNymTorListener(_ data: Data, withReply reply: @escaping (Data?, String?) -> Void)
+    func lookupNymTorListener(_ data: Data, withReply reply: @escaping (Data?, String?) -> Void)
+}
+private struct PairingListener: Codable, Equatable {
+    let runID, epoch, providerGeneration, rootAuditTokenSHA256, processAuditTokenSHA256, runtimeSHA256: String
+    let graphRevision, socketGeneration: UInt64
+    let pid, pidVersion: Int32
+    let port: UInt16
+}
+private struct PublicationRequest: Decodable {
+    let schema, operation, pairingID, sessionID, nonce: String
+    let sequence: UInt64
+    let listener: PairingListener
+}
+private struct LookupRequest: Decodable {
+    let schema, pairingID, nonce, runID, epoch, providerGeneration, rootAuditTokenSHA256: String
+}
+private struct PairReader {
+    let session: UUID
+    let root: Data
+    let channel: NSXPCConnection
+}
+private struct Publication {
+    var reader: PairReader? = nil
+    let id: String
+    let callerSession: UUID
+    let owner: Data
+    let uid: uid_t
+    let request: PublicationRequest
+    let confirmed: UInt64
+    let providerPin: String
+    let ownerSequence: UInt64
+    func live(_ now: UInt64) -> Bool { now >= confirmed && now - confirmed < 750_000_000 }
+}
+
+final class PerConnectionControl: NSObject, ScopedPairingRoutedControl {
+    func updateNymTorListener(_ data: Data, withReply reply: @escaping (Data?, String?) -> Void) {
+        guard let provider else { reply(nil, "Filter unavailable"); return }
+        provider.observeUpstream(data, caller: self, lookup: false, reply: reply)
+    }
+    func lookupNymTorListener(_ data: Data, withReply reply: @escaping (Data?, String?) -> Void) {
+        guard let provider else { reply(nil, "Filter unavailable"); return }
+        provider.observeUpstream(data, caller: self, lookup: true, reply: reply)
+    }
     weak var provider: DataProvider?
     let uid: uid_t, pid: Int32, role: FilterCaller
     let sessionID = UUID()
@@ -49,6 +95,39 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
 }
 #endif
 
+#if !YNX_PRIVACY_ACCEPTANCE
+// The approval daemon has exactly one read-only selector. Neither a successful
+// observation nor a connection from uid 0 creates an egress rule.
+@objc private protocol ApprovalObservationRPC {
+    func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+}
+private struct ApprovalObservationQuestion: Codable {
+    let schema: String
+    let binding: NormalArtifactBinding
+    let audit, providerGeneration, captureID, captureEpoch, runID, epoch: String
+    let sequence: UInt64
+    let challenge: String
+    let previousGrant: String?
+}
+private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
+    weak var provider: DataProvider?
+    let epoch: UUID
+    // Mutations serialized by the provider lock, including loss of this XPC connection.
+    var active = true
+    var first: ApprovalObservationQuestion?
+    var owner: Data?
+    var sequence: UInt64 = 0
+    var grantID: String?
+    var freshUntil: UInt64 = 0
+    var expires: UInt64 = 0
+    var challenges = Set<String>()
+    init(provider: DataProvider, epoch: UUID) { self.provider = provider; self.epoch = epoch }
+    func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
+        reply(provider?.observeApprovalCapture(request, reader: self))
+    }
+}
+#endif
+
 @objc(DataProvider) final class DataProvider: NEFilterDataProvider, NSXPCListenerDelegate {
     private let lock = NSRecursiveLock()
     private let generation = UUID().uuidString
@@ -80,6 +159,8 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         var lease: RoutedNormalProofLeaseState
         var parentSequence: UInt64 = 1
     }
+    private var publications: [String: Publication] = [:]
+    private var usedPairings = Set<String>()
     private var normalProofGrants: [Data: NormalProofGrant] = [:]
     private var normalProofKnownTokens: Set<Data> = []
     private var normalProofConnections: [UUID: NSXPCConnection] = [:]
@@ -198,9 +279,74 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         #endif
         blockEveryBrowser()
     }
+    #if !YNX_PRIVACY_ACCEPTANCE
+    // Claim a live observation only once. Never evict an in-use row to admit another.
+    private var claimedObservations = Set<String>()
+    fileprivate func observeApprovalCapture(_ bytes: Data, reader: ApprovalWatch) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        guard reader.active else { return nil }
+        reader.active = false
+        let now = Self.now
+        guard normalProofFilterActive, currentControlEpoch == reader.epoch,
+              let q = try? NormalCaptureWire.decode(ApprovalObservationQuestion.self, bytes),
+              q.schema == "P05_ROUTE_REVIEW_1", q.providerGeneration == generation,
+              reader.sequence < 1024, q.sequence == reader.sequence + 1,
+              UUID(uuidString: q.challenge)?.uuidString == q.challenge,
+              reader.challenges.insert(q.challenge).inserted else { return nil }
+        if let first = reader.first {
+            // The client retires its five-second capture before Root enrollment.
+            // Follow that exact owner and generation, never a new row or process.
+            guard now < reader.expires, now < reader.freshUntil,
+                  let grant = q.previousGrant, UUID(uuidString: grant)?.uuidString == grant,
+                  reader.grantID == nil || reader.grantID == grant,
+                  first.binding == q.binding, first.captureID == q.captureID, first.captureEpoch == q.captureEpoch,
+                  first.runID == q.runID, first.epoch == q.epoch, first.audit == q.audit else { return nil }
+            reader.grantID = grant
+        } else {
+            claimedObservations = claimedObservations.filter { normalCaptureLedger.rows[$0] != nil }
+            guard q.previousGrant == nil, q.sequence == 1, let row = normalCaptureLedger.rows[q.captureID],
+                  normalCaptureSessions.contains(row.session), row.deadline > now, row.sequence >= 2,
+                  row.request.binding == q.binding, row.request.captureEpoch == q.captureEpoch,
+                  ProtectionLease.hash(row.owner) == q.audit,
+                  claimedObservations.insert(q.captureID).inserted else { return nil }
+            reader.first = q
+            reader.owner = row.owner
+            reader.expires = now + 300_000_000_000
+        }
+        guard let owner = reader.owner,
+              (try? PublicIdentity.inspectCode(token: owner, requirement: FilterCaller.routed(q.binding.mode).requirement)) != nil,
+              Self.now < reader.expires, reader.sequence == 0 || Self.now < reader.freshUntil else { return nil }
+        reader.sequence = q.sequence
+        reader.freshUntil = now + 1_500_000_000
+        reader.active = true
+        return Data(ProtectionLease.hash(bytes).utf8)
+    }
+    #endif
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let admittedEpoch = currentControlEpoch, listener === self.listener else { return false }
+        #if !YNX_PRIVACY_ACCEPTANCE
+        if connection.effectiveUserIdentifier == 0 {
+            let requirement = FilterBuild.requirement(identifier: "com.ynxweb4.browser.routeapproval")
+                + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            guard FilterBuild.configured, normalProofFilterActive,
+                  requirement.withCString({ YNXMatchesCodeForPID(connection.processIdentifier, $0) }) == 0 else { return false }
+            connection.setCodeSigningRequirement(requirement)
+            let reader = ApprovalWatch(provider: self, epoch: admittedEpoch)
+            connection.exportedInterface = NSXPCInterface(with: ApprovalObservationRPC.self)
+            connection.exportedObject = reader
+            let lost: @Sendable () -> Void = { [weak self, weak reader] in
+                guard let self, let reader else { return }
+                self.lock.lock(); defer { self.lock.unlock() }
+                reader.active = false
+                reader.owner = nil
+            }
+            connection.interruptionHandler = lost
+            connection.invalidationHandler = lost
+            connection.resume()
+            return true
+        }
+        #endif
         guard FilterBuild.configured, connection.effectiveUserIdentifier != 0, let role = FilterCaller.verifiedRole(pid: connection.processIdentifier) else { return false }
         // Public per-message XPC code requirement. PID only selects the role to bind; it is not
         // authorization and no private auditToken/KVC is used.
@@ -208,7 +354,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         #if YNX_PRIVACY_ACCEPTANCE
         connection.exportedInterface = NSXPCInterface(with: ScopedAllRoutedProofControl.self)
         #else
-        connection.exportedInterface = NSXPCInterface(with: ScopedNormalCaptureRoutedControl.self)
+        connection.exportedInterface = NSXPCInterface(with: ScopedPairingRoutedControl.self)
         #endif
         let control = PerConnectionControl(provider: self, uid: connection.effectiveUserIdentifier, pid: connection.processIdentifier, role: role, controlEpoch: admittedEpoch)
         normalCaptureSessions.open(control.sessionID)
@@ -245,6 +391,11 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         do {
             guard caller.controlEpoch == currentControlEpoch else { throw FilterFailure.rejected("Root enrollment control retired") }
             guard data.count <= 131072, case .routed(let mode) = caller.role else { throw FilterFailure.rejected("Routed self enrollment required") }
+            guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                  let fields = envelope["backendReview"] as? [String:Any],
+                  try RoutedReviewFields.validate(fields, mode: mode) == nil else {
+                throw FilterFailure.rejected("Separate two-route authorization required")
+            }
             let message = try JSONDecoder().decode(RoutedEnrollment.self, from: data), review = try message.materialize(callerMode: mode, callerPID: caller.pid, callerUID: caller.uid, requirement: caller.role.requirement)
             guard let c = contexts[review.browser.token], c.root == review.browser, c.mode == mode, c.runID == review.runID, c.epoch == review.epoch, c.preparationSession != nil, c.ownerSession == nil else { throw FilterFailure.rejected("A matching prior root-only deny fence is mandatory") }
             guard canEnroll(callerEpoch: caller.controlEpoch, preparationEpoch: c.controlEpoch) else { throw FilterFailure.rejected("Root preparation retired before enrollment") }
@@ -299,6 +450,130 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
             reply(try snapshot(c, change.lease), nil)
         } catch { blockCaller(caller); reply(nil, String(describing: error)) }
     }
+    // Called under the provider lock. Detach the whole observation first, then tell
+    // its dedicated Tor reader. Never invalidate an ordinary route control channel.
+    private func withdrawPublications(_ filter: (Publication) -> Bool) {
+        let stale = publications.filter { filter($0.value) }
+        for key in stale.keys { publications.removeValue(forKey: key) }
+        for item in stale.values { item.reader?.channel.invalidate() }
+    }
+
+    private func pairedRoot(_ caller: PerConnectionControl, mode: RoutedIsolationMode,
+                            run: String, epoch: String, digest: String) throws -> FilterRunContext {
+        guard caller.controlEpoch == currentControlEpoch, normalProofFilterActive,
+              case .routed(let actual) = caller.role, actual == mode,
+              let c = contexts.values.first(where: { $0.mode == mode && $0.runID == run && $0.epoch == epoch
+                  && $0.root.pid == caller.pid && ProtectionLease.hash($0.root.token) == digest }),
+              c.controlEpoch == currentControlEpoch, c.preparationSession != nil,
+              caller.sessionID != c.ownerSession, caller.sessionID != c.preparationSession,
+              c.root.requirement == caller.role.requirement, try c.root.verifyLive().euid == caller.uid
+              else { throw FilterFailure.rejected("Unbound route root") }
+        return c
+    }
+
+    private func listenerIsCurrent(_ value: PairingListener, root c: FilterRunContext, uid: uid_t) -> Bool {
+        guard (try? PublicIdentity.inspectCode(token: c.root.token, requirement: c.root.requirement).euid) == uid,
+              c.mode == .nym, value.providerGeneration == generation, c.graphRevision == value.graphRevision,
+              c.runID == value.runID, c.epoch == value.epoch, ProtectionLease.hash(c.root.token) == value.rootAuditTokenSHA256,
+              ownerLeaseCurrent(c), let rules = c.rules, rules.connected, !rules.entryLossFenced,
+              rules.review.entries.count == 1, let entry = rules.review.entries.first,
+              entry.host == "127.0.0.1", entry.transport == 6, entry.port == value.port, value.port > 0
+              else { return false }
+        let pin = rules.review.entryOwner
+        guard rules.review.backends.contains(where: { $0.process == pin && $0.role == "nym" }),
+              pin.pid == value.pid, pin.pidVersion == value.pidVersion, pin.sha256 == value.runtimeSHA256,
+              ProtectionLease.hash(pin.token) == value.processAuditTokenSHA256,
+              c.cache.isCurrent(pin), value.socketGeneration > 0,
+              c.cache.listenerGeneration(pin, entry) == value.socketGeneration,
+              normalProofGrants.values.contains(where: {
+                  $0.root == c.root.token && $0.lease.graphRevision == value.graphRevision &&
+                  $0.lease.authorized && $0.lease.live(now: Self.now) && c.cache.isCurrent($0.child)
+              }) else { return false }
+        refreshEntryFence(c)
+        return c.rules?.connected == true && ownerLeaseCurrent(c)
+    }
+
+    func observeUpstream(_ bytes: Data, caller: PerConnectionControl, lookup: Bool,
+                         reply: @escaping (Data?, String?) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        do {
+            guard bytes.count <= 8192, let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+                else { throw FilterFailure.rejected("Invalid pairing message") }
+            let hash = ProtectionLease.hash(bytes)
+            let encoder = JSONEncoder()
+            if lookup {
+                let q = try JSONDecoder().decode(LookupRequest.self, from: bytes)
+                guard Set(object.keys) == ["schema","pairingID","nonce","runID","epoch","providerGeneration","rootAuditTokenSHA256"],
+                      q.schema == "P05_NYM_TOR_LOOKUP_1", q.providerGeneration == generation,
+                      UUID(uuidString: q.nonce) != nil else { throw FilterFailure.rejected("Invalid pairing lookup") }
+                let tor = try pairedRoot(caller, mode: .tor, run: q.runID, epoch: q.epoch, digest: q.rootAuditTokenSHA256)
+                guard tor.rules?.connected != true,
+                      let channel = caller.normalProofConnection,
+                      var view = publications[q.pairingID], view.uid == caller.uid, view.live(Self.now),
+                      let nym = contexts[view.owner], nym.rules?.sequence == view.ownerSequence,
+                      listenerIsCurrent(view.request.listener, root: nym, uid: view.uid),
+                      publications[q.pairingID]?.id == view.id, view.live(Self.now)
+                    else { throw FilterFailure.rejected("No current upstream") }
+                if let reader = view.reader {
+                    guard reader.root == tor.root.token, reader.session == caller.sessionID, reader.channel === channel
+                        else { throw FilterFailure.rejected("Publication already bound") }
+                } else {
+                    guard !publications.values.contains(where: { $0.reader?.session == caller.sessionID || $0.reader?.root == tor.root.token })
+                        else { throw FilterFailure.rejected("Reader already bound") }
+                    view.reader = PairReader(session:caller.sessionID, root:tor.root.token, channel:channel)
+                    publications[q.pairingID] = view
+                }
+                let listener = try JSONSerialization.jsonObject(with: encoder.encode(view.request.listener))
+                reply(try JSONSerialization.data(withJSONObject: ["schema":"P05_NYM_TOR_LOOKUP_REPLY_1",
+                      "pairingID":q.pairingID,"nonce":q.nonce,"questionSHA256":hash,
+                      "listener":listener,"publicationID":view.id,"providerSHA256":view.providerPin] as [String:Any]), nil)
+                return
+            }
+            let q = try JSONDecoder().decode(PublicationRequest.self, from: bytes)
+            let value = q.listener
+            guard Set(object.keys) == ["schema","operation","pairingID","sessionID","nonce","sequence","listener"],
+                  let listener = object["listener"] as? [String:Any],
+                  Set(listener.keys) == ["runID","epoch","providerGeneration","rootAuditTokenSHA256","processAuditTokenSHA256",
+                                         "runtimeSHA256","graphRevision","socketGeneration","pid","pidVersion","port"],
+                  q.schema == "P05_NYM_TOR_LISTENER_1",
+                  [q.pairingID,q.sessionID,q.nonce].allSatisfy({UUID(uuidString:$0)?.uuidString == $0}) else {
+                throw FilterFailure.rejected("Invalid upstream publication")
+            }
+            let c = try pairedRoot(caller, mode: .nym, run: value.runID, epoch: value.epoch, digest: value.rootAuditTokenSHA256)
+            let pin: String, id: String
+            if q.operation == "publish" {
+                guard q.sequence == 1, publications.count < 32, usedPairings.count < 1024,
+                      !usedPairings.contains(q.pairingID), publications[q.pairingID] == nil,
+                      !publications.values.contains(where: { $0.owner == c.root.token || $0.callerSession == caller.sessionID }),
+                      let executable = Bundle.main.executableURL else { throw FilterFailure.rejected("Duplicate publication") }
+                pin = try NormalCaptureArtifactReader.digest(executable)
+                id = UUID().uuidString
+            } else {
+                guard q.operation == "refresh", let prior = publications[q.pairingID], prior.live(Self.now),
+                      prior.callerSession == caller.sessionID, prior.owner == c.root.token, prior.uid == caller.uid,
+                      prior.request.sessionID == q.sessionID, prior.request.nonce != q.nonce,
+                      prior.ownerSequence == c.rules?.sequence, prior.request.listener == value,
+                      q.sequence > 1, q.sequence - 1 == prior.request.sequence
+                    else { throw FilterFailure.rejected("Stale publication") }
+                pin = prior.providerPin
+                id = prior.id
+            }
+            guard listenerIsCurrent(value, root: c, uid: caller.uid), let sequence = c.rules?.sequence,
+                  q.operation == "publish" || publications[q.pairingID]?.live(Self.now) == true
+                else { throw FilterFailure.rejected("Upstream lost") }
+            let result = try JSONSerialization.data(withJSONObject: ["schema":"P05_NYM_TOR_LISTENER_REPLY_1","state":"observed",
+                    "pairingID":q.pairingID,"sessionID":q.sessionID,"nonce":q.nonce,"questionSHA256":hash,
+                    "providerSHA256":pin,"publicationID":id,"sequence":q.sequence,"leaseMilliseconds":750] as [String:Any])
+            usedPairings.insert(q.pairingID)
+            publications[q.pairingID] = Publication(reader:publications[q.pairingID]?.reader, id:id, callerSession:caller.sessionID, owner:c.root.token,
+                uid:caller.uid, request:q, confirmed:Self.now, providerPin:pin, ownerSequence:sequence)
+            reply(result, nil)
+        } catch {
+            withdrawPublications { $0.callerSession == caller.sessionID || $0.reader?.session == caller.sessionID }
+            reply(nil, "Pairing rejected or no longer active")
+        }
+    }
+
     func reviewGraph(_ data: Data, caller: PerConnectionControl, reply: @escaping (Data?, String?) -> Void) {
         lock.lock(); defer { lock.unlock() }
         var selected: FilterRunContext?
@@ -307,6 +582,13 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
             guard let c = contexts[root.token], c.preparationSession == caller.sessionID, c.ownerSession != nil, c.root == root, q.mode == c.mode, q.runID == c.runID, q.epoch == c.epoch, q.providerGeneration == generation, q.requestSequence > c.preparationSequence, ownerLeaseCurrent(c) else { throw FilterFailure.rejected("Graph context/lease revoked or stale") }
             selected = c; c.preparationSequence = q.requestSequence; c.graphAuthorityValid = false
             revokeRouteProofs(c)
+            // Codable ignores additional fields. Never silently interpret an upstream-paired
+            // request as a standalone Tor graph. Only a separate joint issuer may grant it.
+            guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                  let review = envelope["backendReview"] as? [String:Any],
+                  Set(review.keys) == ["entryOwner","entries","backends"] else {
+                throw FilterFailure.rejected("Separate two-route authorization required")
+            }
             try c.replaceBootstrapGraph(request.backendReview)
             drop(c, scope: .entry)
             c.graphAuthorityValid = true
@@ -413,6 +695,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
     }
     private func revokeNormalProof(_ token: Data) {
         guard let grant = normalProofGrants.removeValue(forKey: token) else { return }
+        withdrawPublications { $0.owner == grant.root }
         if let c = contexts[grant.root] { drop(c, scope: .process(token)) }
         // These are dedicated scope channels, never the Root owner/preparation
         // channel. Their real loss callback withdraws the child's in-flight I/O.
@@ -421,7 +704,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         for session in sessions { normalProofConnections.removeValue(forKey: session)?.invalidate() }
     }
     private func invalidateNormalProofs(disable: Bool = false) {
-        lock.lock(); if disable { normalProofFilterActive = false }
+        lock.lock(); if disable { normalProofFilterActive = false; withdrawPublications { _ in true } }
         for token in normalProofGrants.keys { revokeNormalProof(token) }
         let connections = Array(normalProofConnections.values); normalProofConnections.removeAll(); lock.unlock()
         for connection in connections { connection.invalidate() }
@@ -499,6 +782,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
     #if YNX_PRIVACY_ACCEPTANCE
     private func revokeSyntheticProof(_ token: Data) {
         guard let grant = proofGrants.removeValue(forKey: token) else { return }
+        withdrawPublications { $0.owner == grant.root }
         if let c = contexts[grant.root] { drop(c, scope: .process(token)) }
         // A routed parent can also use this XPC interface for canary observation.
         // Withdraw its grant without closing that channel. The dedicated child loses transport.
@@ -887,6 +1171,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
         }
     }
     private func revokeRouteProofs(_ c: FilterRunContext) {
+        withdrawPublications { $0.owner == c.root.token || $0.reader?.root == c.root.token }
         revokeNormalProofs(root: c.root.token)
         #if YNX_PRIVACY_ACCEPTANCE
         for (token, grant) in proofGrants where grant.root == c.root.token {
@@ -921,6 +1206,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
     }
     private func connectionLost(_ session: UUID) {
         lock.lock(); defer { lock.unlock() }
+        withdrawPublications { $0.callerSession == session || $0.reader?.session == session }
         normalCaptureLedger.close(session: session)
         normalCaptureSessions.close(session)
         revokeNormalProofs(session: session); normalProofConnections.removeValue(forKey: session)
@@ -942,6 +1228,7 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
     }
     private func checkLiveness() {
         lock.lock(); defer { lock.unlock() }
+        withdrawPublications { !$0.live(Self.now) }
         normalCaptureLedger.expire(now: Self.now)
         for (token, grant) in normalProofGrants {
             guard let c = contexts[grant.root], c.graphAuthorityValid, c.ownerSession != nil, c.preparationSession != nil,

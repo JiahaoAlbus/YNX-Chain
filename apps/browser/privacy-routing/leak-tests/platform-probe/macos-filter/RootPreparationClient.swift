@@ -24,6 +24,9 @@ public struct RootDenyReceipt: Codable, Sendable {
     public let rootAuditTokenSHA256: String
     // This acknowledges a deny-only policy, NOT OS source-app attribution or network permission.
 }
+public struct NymTorGraphApproval: Codable, Sendable, Equatable {
+    public let schema, pairingID, publicationID, reviewSHA256: String
+}
 public struct BackendGraphAcknowledgement: Codable, Sendable, Equatable {
     public let schema: String, runID: String, epoch: String
     public let mode: RoutedIsolationMode
@@ -33,6 +36,7 @@ public struct BackendGraphAcknowledgement: Codable, Sendable, Equatable {
     public let rootAuditTokenSHA256: String
     public let graphRevision: UInt64
     public let backendAuditTokenSHA256: [String]
+    public internal(set) var nymTorApproval: NymTorGraphApproval? = nil
 }
 
 /// Pure request/reply reducer. A pending, failed, or late graph review never retains authority
@@ -102,13 +106,22 @@ struct RootGraphAcknowledgementState {
     }
     private func reviewGraph(_ backendReviewJSON: Data) async throws -> BackendGraphAcknowledgement {
         guard let controlLease, try controlLease.requireLiveControlLease().phase == .blocked else { throw ProtectionLeaseFailure.providerBlocked }
-        guard valid, let remote = proxy, let receipt, backendReviewJSON.count <= 100000, let review = try JSONSerialization.jsonObject(with: backendReviewJSON) as? [String: Any], Set(review.keys) == ["entryOwner", "entries", "backends"] else { throw ProtectionLeaseFailure.bindingMismatch }
+        guard valid, let remote = proxy, let receipt, backendReviewJSON.count <= 100000, let review = try JSONSerialization.jsonObject(with: backendReviewJSON) as? [String: Any] else { throw ProtectionLeaseFailure.bindingMismatch }
+        let upstream = try RoutedReviewFields.validate(review, mode: receipt.mode)
         let request = try nextRequest()
         try graphState.begin(request)
         let payload: [String: Any] = ["context": try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)), "backendReview": review]
         let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let data = try await rpc { remote.reviewBootstrapBackendGraph(bytes, withReply: $0) }
         let acknowledgement = try JSONDecoder().decode(BackendGraphAcknowledgement.self, from: data)
+        // Ordinary approval must never authorize the compound route, or vice versa.
+        if let upstream {
+            let canonical = try JSONSerialization.data(withJSONObject: review, options: [.sortedKeys])
+            guard let approval = acknowledgement.nymTorApproval, approval.schema == "P05_NYM_TOR_GRAPH_ACK_1",
+                  approval.pairingID == upstream["pairingID"] as? String,
+                  approval.publicationID == upstream["publicationID"] as? String,
+                  approval.reviewSHA256 == ProtectionLease.hash(canonical) else { throw ProtectionLeaseFailure.bindingMismatch }
+        } else if acknowledgement.nymTorApproval != nil { throw ProtectionLeaseFailure.bindingMismatch }
         try graphState.accept(acknowledgement, generation: receipt.providerGeneration, rootHash: rootHash)
         return acknowledgement
     }

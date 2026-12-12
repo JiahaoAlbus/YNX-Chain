@@ -30,6 +30,7 @@ struct BrowserDownloadContext {
 
 typealias TabRecord = BrowserSessionTab
 @MainActor final class FixtureWindow {
+  @discardableResult func makeFirstResponder(_ responder: NSResponder?) -> Bool { false } // No native window in this fixture.
   var isKeyWindow = true, isVisible = true
   var attachedSheet: NSWindow?
 }
@@ -144,6 +145,8 @@ typealias TabRecord = BrowserSessionTab
   func selectSidebar(_ value: String) {}
   func refreshLibrary() {}
   func updateHomeData() {}
+  var nextAddressSearch: BrowserSearchProvider?
+  func refreshSearchPresentation() {} // These navigation fixtures have no engine menu.
   func registerDownload(_ download: WKDownload, context: BrowserDownloadContext) {
     downloadSink.accept(download)
   }

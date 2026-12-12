@@ -13,7 +13,7 @@ public enum RoutedQualificationFailure: String, Error, Sendable {
         case .invalidSignature: "RootBlocked: actual application or owned helper signature does not match the reviewed Team and identifier"
         case .installationChanged: "RootBlocked: installation, OS or route session binding changed; requalification is required"
         case .helperNotBound: "RootBlocked: exact owned start-helper artifact is not bound to this installation"
-        case .qualificationIssuerNotSupplied: "RootBlocked: original release owner has not supplied its authenticated full-window qualification, build binding and revocation contract; this is a normal-composition CODE/contract gap"
+        case .qualificationIssuerNotSupplied: "RootBlocked: production admission requires a reviewed issuer bound to this team and a current signed window qualification"
         case .expired: "RootBlocked: the original qualification observation expired; no renewal or old result reuse is permitted"
         case .revoked: "RootBlocked: qualification was revoked; this owner cannot resume"
         case .closed: "RootBlocked: qualification owner is closed"
@@ -157,6 +157,8 @@ struct RoutedQualificationContinuity {
         } catch {
             channel.close(.revoked)
             if let active { _ = await active.retire() }
+            if let denial = error as? RouteApprovalRejection { throw denial }
+            if error is RoutedNormalCaptureFailure { throw RouteApprovalRejection.capture }
             throw (error as? RoutedQualificationFailure) ?? .revoked
         }
     }

@@ -4,9 +4,9 @@
   "files": {
     "ControlProtocol.swift": "28e34d374f1ef2be53146fb1f7fabc78ce6a014695454a63d3b94db60f0dfa60",
     "ProtectionLease.swift": "bb1e7862d9a1a4ac0c3fa5e8cd96d76f500653f66b3557d68317219886398551",
-    "RoutedIsolationClient.swift": "661bef7468f204cf3104885634b302a6bee0ad8711759bc975fd6893b5e8ae42",
+    "RoutedIsolationClient.swift": "780717b90ceffd10be72a0f984c29256a7152e737e3fc0727def0ba0eb8e5b7f",
     "OwnedBackendAuditReader.swift": "1fcc9ece772f0fee5bc58c22a70cea87d2a9c6d31c380d858cff142ffa2fb256",
-    "RootPreparationClient.swift": "bb91d99471366b8f45df7df9fd6a21ed40f085fc6bb4eaa7c12d4c1484efbb2c",
+    "RootPreparationClient.swift": "abb706c9c61c39ff07440acdbcb6b7feb61587f81747ca77979a39d10bd61f60",
     "OwnedBackendStartGate.swift": "2d683676782377dd0cf6fb7210ea714d6df3c4d31bc58457c98f67cf017bbb20",
     "RootClosureObserver.swift": "38b0daf953e66b44645d5c036188a0463bc774c44cfef3eed1cc6b74905c96d7",
     "SyntheticCanaryProtocol.swift": "1d099396b43d3a7b1ef37519aa32166264691ca250e96d155b8c8759b7d7bf93",

@@ -65,7 +65,9 @@ typealias TorCoordinatorFailure = PublicFailure
     var cleanupStatus: Cleanup = .notStarted
     var freshControlLease: (() -> Void)? = nil
     var identity: Int? = nil
-    var sourceBridge: Int? = nil
+    struct FixtureUpstream { func close() {} }
+    struct FixtureBridge { let upstream: FixtureUpstream }
+    var sourceBridge: FixtureBridge? = nil
     var entryPeers: [Int] = []
     var bootstrapMarkerSHA256: String? = nil
     var outputDiscardAcknowledgement: Int? = nil

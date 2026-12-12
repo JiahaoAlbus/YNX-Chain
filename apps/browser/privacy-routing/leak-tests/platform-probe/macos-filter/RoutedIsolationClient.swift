@@ -18,10 +18,11 @@ import CryptoKit
     public init(configuration: RoutedIsolationConfiguration, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) {
         self.configuration = configuration; lease = ProtectionLease(configuration: configuration); self.onLeaseLost = onLeaseLost
     }
-    /// backendReviewJSON contains ONLY entryOwner, entries and backends from trusted launch owners.
+    /// Trusted backend graph and, only for a paired Tor launch, its upstream observation.
     /// No URLs, profiles, credentials, Boolean permission or ordinary-browser state is accepted.
     @discardableResult public func enroll(backendReviewJSON: Data) async throws -> ProtectionLeaseView {
-        guard Bundle.main.bundleIdentifier == configuration.mode.bundleIdentifier, let executable = Bundle.main.executableURL?.resolvingSymlinksInPath(), ProtectionLease.hash(try Data(contentsOf: executable)) == configuration.expectedBrowserSHA256, backendReviewJSON.count <= 100000, let backend = try JSONSerialization.jsonObject(with: backendReviewJSON) as? [String: Any], Set(backend.keys) == ["entryOwner", "entries", "backends"] else { throw ProtectionLeaseFailure.wrongApplicationInstance }
+        guard Bundle.main.bundleIdentifier == configuration.mode.bundleIdentifier, let executable = Bundle.main.executableURL?.resolvingSymlinksInPath(), ProtectionLease.hash(try Data(contentsOf: executable)) == configuration.expectedBrowserSHA256, backendReviewJSON.count <= 100000, let backend = try JSONSerialization.jsonObject(with: backendReviewJSON) as? [String: Any] else { throw ProtectionLeaseFailure.wrongApplicationInstance }
+        _ = try RoutedReviewFields.validate(backend, mode: configuration.mode)
         let token = try RoutedOwnAuditToken.copy(); try lease.begin(rootToken: token)
         let xpc = NSXPCConnection(machServiceName: configuration.providerService, options: .privileged)
         xpc.setCodeSigningRequirement(configuration.providerRequirement)
@@ -119,4 +120,25 @@ import CryptoKit
     private var continuation: CheckedContinuation<Data, Error>?
     init(continuation: CheckedContinuation<Data, Error>) { self.continuation = continuation }
     func finish(_ value: Result<Data, Error>) { guard let completion = continuation else { return }; continuation = nil; completion.resume(with: value) }
+}
+
+// Enrollment and subsequent graph updates must agree on the exact envelope. The
+// observation here never authorizes a socket, even when its binding is well formed.
+enum RoutedReviewFields {
+    static func validate(_ review: [String: Any], mode: RoutedIsolationMode) throws -> [String: Any]? {
+        let keys: Set<String> = ["entryOwner", "entries", "backends"]
+        let upstream = review["nymTorUpstream"] as? [String: Any]
+        if let upstream {
+            guard mode == .tor, Set(review.keys) == keys.union(["nymTorUpstream"]),
+                  Set(upstream.keys) == ["schema", "pairingID", "publicationID", "lookupNonce", "lookupQuestionSHA256", "listener"],
+                  upstream["schema"] as? String == "P05_NYM_TOR_GRAPH_1",
+                  ["pairingID", "publicationID", "lookupNonce"].allSatisfy({ UUID(uuidString: upstream[$0] as? String ?? "") != nil }),
+                  (upstream["lookupQuestionSHA256"] as? String)?.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let listener = upstream["listener"] as? [String: Any],
+                  Set(listener.keys) == ["runID","epoch","providerGeneration","rootAuditTokenSHA256",
+                                         "processAuditTokenSHA256","runtimeSHA256","graphRevision","socketGeneration",
+                                         "pid","pidVersion","port"] else { throw ProtectionLeaseFailure.bindingMismatch }
+        } else if Set(review.keys) != keys { throw ProtectionLeaseFailure.bindingMismatch }
+        return upstream
+    }
 }

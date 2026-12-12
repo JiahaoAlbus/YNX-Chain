@@ -190,14 +190,17 @@ struct TorProtectedBackendGraph {
         let entryOwner: Pin
         let entries: [Endpoint]
         let backends: [Backend]
+        let nymTorUpstream: TorNymGraphReference?
     }
     let rootToken: String
     let arti: Pin
     let transport: Pin
     let entryPort: UInt16
     let peers: [TorBridgeEntryPeer]
+    private let upstream: TorTransportUpstream
 
-    @MainActor init(rootToken: String, arti: Pin, transport: Pin, entryPort: UInt16, peers: [TorBridgeEntryPeer]) throws {
+    @MainActor init(rootToken: String, arti: Pin, transport: Pin, entryPort: UInt16, peers: [TorBridgeEntryPeer],
+                    upstream: TorTransportUpstream = .bridgePeers) throws {
         guard Self.validToken(rootToken), entryPort >= 1024, !peers.isEmpty, peers.count <= 32,
               Self.validToken(arti.auditTokenHex), Self.validToken(transport.auditTokenHex), arti.pid > 1, transport.pid > 1, arti.pidVersion > 0, transport.pidVersion > 0,
               arti.auditTokenHex != transport.auditTokenHex, arti.pid != transport.pid,
@@ -211,18 +214,33 @@ struct TorProtectedBackendGraph {
                   inet_pton(AF_INET, peer.address, &v4) == 1 || inet_pton(AF_INET6, peer.address, &v6) == 1 else { throw TorCoordinatorFailure.invalidEndpoint }
         }
         self.rootToken = rootToken; self.arti = arti; self.transport = transport; self.entryPort = entryPort; self.peers = peers
+        self.upstream = upstream
     }
-    /// Initial graph has no Arti destination or PT listener edge. Only the exact bridge peers
-    /// are potential PT egress; later updates add one owned loopback edge and no remote peer.
-    func encoded(externalPort: UInt16? = nil) throws -> Data {
+    /// Each revision uses the same PT egress choice as the child's environment.
+    /// Only the Arti-to-PT edge is added after the transport announces its listener.
+    @MainActor func encoded(externalPort: UInt16? = nil) throws -> Data {
         if let externalPort, externalPort < 1024 || externalPort == entryPort { throw TorCoordinatorFailure.invalidEndpoint }
         let edge = externalPort.map { Endpoint(host: "127.0.0.1", port: $0, transport: IPPROTO_TCP) }
+        let upstreamReference = try upstream.reference()
+        let destinations: [Endpoint]
+        if let reference = upstreamReference {
+            let listener = reference.listener
+            guard listener.port != entryPort, listener.port != externalPort, listener.pid != arti.pid, listener.pid != transport.pid else {
+                throw TorCoordinatorFailure.invalidEndpoint
+            }
+            destinations = [.init(host: "127.0.0.1", port: listener.port, transport: IPPROTO_TCP)]
+        } else {
+            destinations = peers.map { .init(host: $0.address, port: $0.port, transport: IPPROTO_TCP) }
+        }
         let review = Review(entryOwner: arti, entries: [.init(host: "127.0.0.1", port: entryPort, transport: IPPROTO_TCP)], backends: [
             .init(role: "arti", process: arti, responsibleAppTokens: [rootToken, arti.auditTokenHex], destinations: edge.map { [$0] } ?? [], listeningEntries: []),
-            .init(role: "obfs4", process: transport, responsibleAppTokens: [rootToken, transport.auditTokenHex], destinations: peers.map { .init(host: $0.address, port: $0.port, transport: IPPROTO_TCP) }, listeningEntries: edge.map { [$0] } ?? [])
-        ])
+            .init(role: upstreamReference == nil ? "obfs4" : "obfs4ViaNym", process: transport,
+                  responsibleAppTokens: [rootToken, transport.auditTokenHex], destinations: destinations, listeningEntries: edge.map { [$0] } ?? [])
+        ], nymTorUpstream: upstreamReference)
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        return try encoder.encode(review)
+        let bytes = try encoder.encode(review)
+        guard upstreamReference != nil else { return bytes }
+        return try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: bytes), options: .sortedKeys)
     }
     static func validToken(_ value: String) -> Bool { value.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }
 }
@@ -252,6 +270,7 @@ struct TorProtectedBackendGraph {
     private let applicationSupport: URL?
     private let bridgeSource: BundledTorBackend.BridgeSource
     private let entryPort: UInt16
+    private let route: TorRouteSelection
     private let userAction: UUID
     #if YNX_PRIVACY_ACCEPTANCE
     private var acceptanceAuthority: SyntheticTrialAuthority?
@@ -273,9 +292,10 @@ struct TorProtectedBackendGraph {
 
     init(protection: BrowserRouteProtection? = nil, helperSHA256: String,
          explicitUserAction: UUID, bundle: Bundle = .main, applicationSupport: URL? = nil,
-         bridgeSource: BundledTorBackend.BridgeSource = .bundledPublic, entryPort: UInt16 = 19150) {
+         bridgeSource: BundledTorBackend.BridgeSource = .bundledPublic, entryPort: UInt16 = 19150,
+         route: TorRouteSelection = .tor) {
         self.protection = protection; suppliedHelperSHA256 = helperSHA256; userAction = explicitUserAction
-        self.bundle = bundle; self.applicationSupport = applicationSupport; self.bridgeSource = bridgeSource; self.entryPort = entryPort
+        self.bundle = bundle; self.applicationSupport = applicationSupport; self.bridgeSource = bridgeSource; self.entryPort = entryPort; self.route = route
     }
 
     #if YNX_PRIVACY_ACCEPTANCE
@@ -329,6 +349,7 @@ struct TorProtectedBackendGraph {
         let helperHash = suppliedHelperSHA256
         do {
             try Task.checkCancellation() // A pre-cancelled startup must not create profile/control/child state.
+            if case .nymThenTor(let pairingID) = route, pairingID != userAction { throw TorCoordinatorFailure.qualificationNotSupplied }
             try authorizeStartup(helperSHA256: helperHash)
             guard bundle.bundleURL.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL else { throw TorCoordinatorFailure.wrongApplication }
             phase = .starting
@@ -350,7 +371,20 @@ struct TorProtectedBackendGraph {
             let rootToken = try RoutedOwnAuditToken.copy()
             guard Self.hash(rootToken) == preparedRoot.receipt?.rootAuditTokenSHA256 else { throw TorCoordinatorFailure.identityRejected }
             let rootHex = rootToken.map { String(format: "%02x", $0) }.joined()
-            let ptIdentity = try await transport.prepare(backend: backend, upstream: .bridgePeers, preparation: preparedRoot, helperExecutable: helper, helperSHA256: helperHash,
+            let upstream: TorTransportUpstream
+            switch route {
+            case .tor: upstream = .bridgePeers
+            case .nymThenTor(let pairingID):
+                let lease = try await TorNymListenerLease.open(pairingID: pairingID, root: preparedRoot) { [weak self] in
+                    guard let self, generation == expected else { return }
+                    fence(.protectionLost)
+                }
+                upstream = .protectedNym(lease)
+            }
+            defer { if phase != .connected { upstream.close() } }
+            guard try upstream.reference()?.listener.port != entryPort else { throw TorCoordinatorFailure.invalidEndpoint }
+            try requireGeneration(expected)
+            let ptIdentity = try await transport.prepare(backend: backend, upstream: upstream, preparation: preparedRoot, helperExecutable: helper, helperSHA256: helperHash,
                 codeRequirement: Self.transportRequirement, onGateCreated: { protection.trackBackendGate($0) })
             try requireGeneration(expected)
             let configURL = backend.directory.appendingPathComponent("protected-" + expected.uuidString.lowercased() + ".toml")
@@ -366,21 +400,26 @@ struct TorProtectedBackendGraph {
             try requireGeneration(expected)
             let artiPin = try TorProtectedBackendGraph.Pin.decode(artiIdentity.processPinJSON, executable: backend.pin.executable, sha256: BundledTorBackend.artiSHA256, requirement: Self.artiRequirement)
             let ptPin = try TorProtectedBackendGraph.Pin.decode(ptIdentity.processPinJSON, executable: backend.bridge.transport, sha256: BundledTorBackend.lyrebirdSHA256, requirement: Self.transportRequirement)
-            let graph = try TorProtectedBackendGraph(rootToken: rootHex, arti: artiPin, transport: ptPin, entryPort: entryPort, peers: peers)
-            let firstAck = try await protection.enrollBootstrapGraph(review: graph.encoded())
+            let graph = try TorProtectedBackendGraph(rootToken: rootHex, arti: artiPin, transport: ptPin, entryPort: entryPort, peers: peers, upstream: upstream)
+            let firstReview = try graph.encoded()
+            let firstAck = try await protection.enrollBootstrapGraph(review: firstReview)
             try requireGeneration(expected)
-            let external = try await transport.resume(after: firstAck, lease: { try protection.bootstrapControlLease })
+            try upstream.requireApproval(firstAck, for: firstReview)
+            let external = try await transport.resume(after: firstAck, review: firstReview, lease: { try protection.bootstrapControlLease })
             try requireGeneration(expected)
             guard let externalPort = external.externalProxyPort, externalPort >= 1024 else { throw TorCoordinatorFailure.invalidEndpoint }
             let config = try Self.clientConfiguration(entryPort: entryPort, sessionDirectory: backend.directory, bridge: external)
             try Self.writeFreshConfiguration(config, to: configURL)
             // NE verifies that the declared loopback listener belongs to this live PT token.
-            let secondAck = try await protection.updateBootstrapGraph(review: graph.encoded(externalPort: externalPort))
+            let secondReview = try graph.encoded(externalPort: externalPort)
+            let secondAck = try await protection.updateBootstrapGraph(review: secondReview)
             try requireGeneration(expected)
+            try upstream.requireApproval(secondAck, for: secondReview)
             // PT startup is fully consumed; only this final loopback graph ACK may drop its
             // captured prefix. The gate supplies the real marker/token/epoch-bound receipt.
-            try await transport.discardOutput(after: secondAck, lease: { try protection.bootstrapControlLease })
+            try await transport.discardOutput(after: secondAck, review: secondReview, lease: { try protection.bootstrapControlLease })
             try requireGeneration(expected)
+            try upstream.requireApproval(secondAck, for: secondReview)
             try await gate.resume(after: secondAck, lease: try protection.bootstrapControlLease)
             try requireGeneration(expected)
             let readyMarker = try await awaitOfficialReady(gate: gate, protection: protection, expected: expected)
@@ -391,10 +430,12 @@ struct TorProtectedBackendGraph {
                   transport.outputDiscardAcknowledgement != nil else { throw TorCoordinatorFailure.bootstrapOutputRejected }
             try requireGeneration(expected); phase = .backendReady
             try observeRequiredBackends(gate, expected: expected)
+            try upstream.requireApproval(secondAck, for: secondReview)
             try await connectReady(protection: protection)
             try requireGeneration(expected)
             try requireArtiHealth(gate)
             guard try protection.bootstrapControlLease.phase == .routeEntryConnected else { throw TorCoordinatorFailure.cancelled }
+            try upstream.requireApproval(secondAck, for: secondReview)
             phase = .connected; startWatchdog(expected: expected)
             return try PrivacyRouteEndpoint(port: entryPort)
         } catch {

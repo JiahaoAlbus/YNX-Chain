@@ -140,6 +140,8 @@ typealias TabRecord = BrowserSessionTab
   func selectSidebar(_ value: String) {}
   func refreshLibrary() {}
   func updateHomeData() {}
+  var nextAddressSearch: BrowserSearchProvider?
+  func refreshSearchPresentation() {} // These navigation fixtures have no engine menu.
   func registerDownload(_ download: WKDownload, context: BrowserDownloadContext) {
     downloadSink.accept(download)
   }

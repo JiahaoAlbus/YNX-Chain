@@ -1,0 +1,19 @@
+#!/bin/bash
+# Local checks do not install or start launchd jobs, create signing keys or request network access.
+set -euo pipefail
+cd "$(dirname "$0")"
+d="$(mktemp -d -t ynx-approval)"
+d="$(cd "$d" && pwd -P)"
+trap 'rm -rf -- "$d"' EXIT
+/usr/bin/python3 -B build-approval.py --disabled --output "$d/disabled"
+rc=0
+"$d/disabled/com.ynxweb4.browser.routeapproval" || rc=$?
+test "$rc" = 78
+test ! -f "$d/disabled/ReleasePins.swift"
+xcrun clang -fobjc-arc -c PeerIdentity.m -o "$d/peer.o"
+xcrun swiftc -swift-version 6 -j1 -parse-as-library -D YNX_DENIAL_TESTS \
+    -import-objc-header PeerIdentity.h Peer.swift Evidence.swift ApprovalMain.swift ApprovalSession.swift \
+    ApprovalSource.swift RejectionTests.swift "$d/peer.o" -lbsm -framework Security -framework IOKit -o "$d/denials"
+"$d/denials"
+xcrun swiftc -swift-version 6 -j1 -parse-as-library Evidence.swift EvidenceTests.swift -o "$d/evidence"
+"$d/evidence"

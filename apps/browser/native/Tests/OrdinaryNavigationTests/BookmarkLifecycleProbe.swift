@@ -97,6 +97,8 @@ typealias TabRecord = BrowserSessionTab
   var displayedView: NSView?
   let providerDisplayName = "DuckDuckGo"
   var searchProvider = BrowserSearchProvider.duckDuckGo
+  var localSearchPort: UInt16?
+  func offerTorForOnion(_ input: String) { preconditionFailure("A bookmark fixture unexpectedly requested a Tor window") }
   let environment: [String: String] = [:]
   let libraryList = NSStackView()
   let libraryTitle = NSTextField(labelWithString: "")
@@ -164,6 +166,8 @@ typealias TabRecord = BrowserSessionTab
 
   func selectSidebar(_ value: String) {}
   func updateHomeData() {}
+  var nextAddressSearch: BrowserSearchProvider?
+  func refreshSearchPresentation() {} // These navigation fixtures have no engine menu.
   func registerDownload(_ download: WKDownload, context: BrowserDownloadContext) {
     downloadSink.accept(download)
   }

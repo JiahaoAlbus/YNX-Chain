@@ -190,6 +190,11 @@ jobs:
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_routed_explicit_download.py --response-attachment --output "$RUNNER_TEMP/routed-response-download"
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_reader_fifo.py --output "$RUNNER_TEMP/nym-profile-reader"
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_tor_upstream_lease.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_nym_tor_publication.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_nym_status_continuity.py
+          /usr/bin/python3 -B apps/browser/scripts/test_prepare_route_approver.py
+          /usr/bin/python3 -B apps/browser/scripts/test_stage_reviewed_route_inputs.py
+          /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserChromeComponents.swift apps/browser/test/AddressFieldEditingProbe.swift -o "$RUNNER_TEMP/ynx-address-editing"
           "$RUNNER_TEMP/ynx-address-editing"
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserPageFinder.swift apps/browser/test/PageFindProbe.swift -o "$RUNNER_TEMP/ynx-page-find"

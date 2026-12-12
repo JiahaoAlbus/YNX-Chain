@@ -27,8 +27,32 @@ private struct ReviewedApprover {
     }
 }
 
+/// A display-only inventory. Never consulted for route admission. Missing metadata
+/// can be reported together even when the first signing check forbids any IPC.
+public enum RouteApprovalInventory {
+    public static var missingPackageInputs: [String] {
+        let team = Bundle.main.object(forInfoDictionaryKey: "YNXReviewedTeamIdentifier") as? String ?? ""
+        let provider = Bundle.main.object(forInfoDictionaryKey: "YNXRouteFilterProviderSHA256") as? String ?? ""
+        var missing: [String] = []
+        if team.wholeMatch(of: #/^[A-Z0-9]{10}$/#) == nil { missing.append("开发者团队签名配置") }
+        if (try? ReviewedApprover.select(team: team)) == nil { missing.append("批准服务身份和公钥") }
+        if provider.wholeMatch(of: #/^[a-f0-9]{64}$/#) == nil { missing.append("过滤扩展版本绑定") }
+        return missing
+    }
+}
+
+/// Only reasons for denial, never an authorization message. Accepted *decisions*
+/// must still pass the separate canonical envelope and signature checks.
+public enum RouteApprovalRejection: String, Error, Sendable {
+    case evidence = "P05_DENY_EVIDENCE"
+    case protection = "P05_DENY_FILTER"
+    case signer = "P05_DENY_SIGNER"
+    case unavailable = "P05_DENY_UNAVAILABLE"
+    case capture = "P05_DENY_CAPTURE"
+}
+
 @objc private protocol YNXRouteApprovalRPC {
-    func reviewRouteSession(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func reviewRouteSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
 }
 
 struct RouteApprovalQuestion: Encodable, Sendable {
@@ -189,6 +213,10 @@ private final class ApprovalConnection: @unchecked Sendable {
             providerGeneration: stamp.providerGeneration, captureID: stamp.captureID, captureEpoch: stamp.captureEpoch,
             runID: runID.uuidString.lowercased(), epoch: epoch.uuidString, sequence: seq,
             challenge: UUID().uuidString, previousGrant: receipt?.grantID)
+        // Keep the signed question canonical. The separate kernel token lets the
+        // service authenticate the exact calling process rather than trusting a PID.
+        let token = try RoutedOwnAuditToken.copy()
+        guard ProtectionLease.hash(token) == q.audit else { throw RoutedQualificationFailure.installationChanged }
         let bytes = try NormalCaptureWire.encode(q)
         let sent = ContinuousClock.now
         let reply = try await withTaskCancellationHandler {
@@ -198,12 +226,15 @@ private final class ApprovalConnection: @unchecked Sendable {
                     do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
                     self?.finish(nil, sequence: seq)
                 }
-                proxy.reviewRouteSession(bytes) { [weak self] data in
+                proxy.reviewRouteSession(bytes, auditToken: token) { [weak self] data in
                     Task { @MainActor in self?.finish(data, sequence: seq) }
                 }
             }
         } onCancel: { [weak self] in Task { @MainActor in self?.close(.revoked) } }
         try Task.checkCancellation()
+        if reply.count <= 32, let reason = String(data: reply, encoding: .utf8).flatMap(RouteApprovalRejection.init(rawValue:)) {
+            throw reason
+        }
         let envelope = try NormalCaptureWire.decode(RouteApprovalEnvelope.self, reply)
         let key = try Curve25519.Signing.PublicKey(rawRepresentation: peer.publicKey)
         guard key.isValidSignature(envelope.signature, for: Data("YNX/P05/route-review/v1\0".utf8) + envelope.payload)
@@ -224,6 +255,6 @@ private final class ApprovalConnection: @unchecked Sendable {
         self.pending = nil
         timeout?.cancel(); timeout = nil
         if let data, (1...8192).contains(data.count), !owner.closed { pending.resume(returning: data) }
-        else { pending.resume(throwing: RoutedQualificationFailure.revoked) }
+        else { pending.resume(throwing: RouteApprovalRejection.unavailable) }
     }
 }
