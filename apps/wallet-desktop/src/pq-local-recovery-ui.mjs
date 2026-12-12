@@ -22,7 +22,7 @@ export function mountLocalPair({api,doc=document,getKeyState}){
   const matches=s=>{const v=getKeyState();return v.account&&v.account===s.account&&v.revision===s.revision&&!v.locked&&!v.authenticating;};
   function render(){
     heading.textContent=t('备份与恢复双钥','Back up or restore both keys');
-    hint.textContent=t('换设备时先恢复原账户，再用加密文件和恢复码找回双钥。请分开保管这两项。','Restore the original account first. Then use the encrypted file and recovery code. Keep them separate.');
+    hint.textContent=t('助记词只能恢复账户。请另存双钥加密文件，离线记下恢复码，分开保管。换设备时先恢复原账户，再选“恢复原双钥”。','The recovery phrase alone restores only your account. Save the encrypted file and write down its code separately. On a new device, recover your account first, then choose Restore original keys.');
     buttons.save.textContent=t('导出加密文件','Export encrypted file');
     buttons.check.textContent=t('核对文件与恢复码','Check file and show code');
     buttons.restore.textContent=t('恢复原双钥','Restore original keys');

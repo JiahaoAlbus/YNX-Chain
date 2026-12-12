@@ -3,13 +3,13 @@
 # registration data, postinstall or auto-launch in this package.
 set -euo pipefail
 test "$(uname -s)" = Darwin
-test $# -eq 2 || { echo "Expected clean Build 6 output and absolute new pkg filename" >&2; exit 64; }
+test $# -eq 2 || { echo "Expected clean Build 7 output and absolute new pkg filename" >&2; exit 64; }
 root=$(cd "$1" && pwd -P)
 out=$2
 [[ "$out" = /*.pkg && ! -e "$out" && ! -L "$out" ]]
 app="$root/YNX Wallet Account QA.app"
 test -d "$app" && test ! -L "$app"
-test "$(/usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 6
+test "$(/usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 7
 test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.ynxweb4.wallet.accountqa
 test -z "$(find "$root" -mindepth 1 -maxdepth 1 ! -name 'YNX Wallet Account QA.app' -print -quit)"
 test -z "$(find "$root" ! -type l \( -perm +022 -o -perm +6000 \) -print -quit)"
@@ -36,8 +36,8 @@ root=$work/payload
 /usr/bin/pkgbuild --analyze --root "$root" "$work/bundles.plist"
 /usr/bin/plutil -insert 0.BundleIsRelocatable -bool NO "$work/bundles.plist"
 /usr/bin/pkgbuild --root "$root" --component-plist "$work/bundles.plist" \
-  --ownership recommended --identifier com.ynxweb4.wallet.accountqa.internal.build6 \
-  --version 0.6.10.6 --install-location '/Library/Application Support/YNX Wallet QA/Build6' "$out"
+  --ownership recommended --identifier com.ynxweb4.wallet.accountqa.internal.build7 \
+  --version 0.6.10.7 --install-location '/Library/Application Support/YNX Wallet QA/Build7' "$out"
 /usr/sbin/pkgutil --expand "$out" "$work/check"
 /usr/bin/lsbom "$work/check/Bom" | /usr/bin/awk -F '\t' '
  $1=="." && $2=="40755" && $3=="0/0" {root=1}

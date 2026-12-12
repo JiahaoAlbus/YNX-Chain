@@ -235,7 +235,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${nativeInputs?6:2}</string>
+<key>CFBundleVersion</key><string>${nativeInputs?7:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu

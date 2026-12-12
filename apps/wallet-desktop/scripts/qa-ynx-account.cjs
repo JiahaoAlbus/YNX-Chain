@@ -233,6 +233,11 @@ async function exercise(mode){
         await click('#pair-restore');await fill('#pair-card',recoveryCode);await click('#pair-confirm');
         await page.waitForFunction(()=>/Original keys restored|已保存并读回原双钥/.test(document.getElementById('pair-status').textContent),null,{timeout:30000});
       }else{
+        const note=await page.locator('#desktop-pq-tools .qa-note').innerText();
+        assert.match(note,/restore both keys|找回原双钥/);
+        assert.match(note,/payments are off|尚未开放设备登记和付款/);
+        assert.match(await page.locator('#local-pair').innerText(),/phrase alone|助记词只能恢复账户/);
+        console.log('Visible backup instructions and payment limits checked');
         await click(mode==='cold'?'#pair-save':'#pair-check');
         await click('#pair-confirm');
         await visible('#pair-card');
