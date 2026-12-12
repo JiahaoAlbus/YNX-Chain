@@ -1680,7 +1680,11 @@ final class LibraryDocumentView: NSView {
     }
 
     private func loadingPageView() -> WKWebView? {
+        // WebKit can keep isLoading set after a Stop before didStart, with no
+        // further KVO change. Retire the Stop action with its navigation. A
+        // replacement load clears this state before dispatching the next GET.
         guard !showingLibrary, let id = activeID, !homeOverlayTabIDs.contains(id),
+              navigationStates[id]?.stopped != true,
               let view = webViews[id], view.isLoading else { return nil }
         return view
     }

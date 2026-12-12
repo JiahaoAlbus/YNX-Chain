@@ -472,6 +472,7 @@ typealias TabRecord = BrowserSessionTab
             try check(c.tabs[0].url == source.absoluteString, "early-source-url-" + action)
             try check(c.address.stringValue == source.absoluteString, "early-source-address-" + action)
             try check(c.pageHost.subviews.first === view, "early-return-kept-source-" + action)
+            try check(c.reloadButton?.toolTip == "Reload", "early-release-toolbar-" + action)
 
             let successor = base.appendingPathComponent("early-next-" + action)
             c.navigateFixture(successor)
@@ -488,6 +489,7 @@ typealias TabRecord = BrowserSessionTab
             try await wait("early-successor-start-" + action) {
                 c.navigationStates[id]?.navigation === next && c.pendingStarts[id] == nil
             }
+            try check(c.reloadButton?.toolTip == "Stop Loading", "early-successor-toolbar-" + action)
             let draft = try await script("document.getElementById('draft').value", in: view) as? String
             try check(draft == "retained-early" && c.pageHost.subviews.first === view &&
                       c.address.stringValue == source.absoluteString, "early-retained-document-" + action)

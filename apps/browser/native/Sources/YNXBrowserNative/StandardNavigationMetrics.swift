@@ -33,7 +33,8 @@ import WebKit
     init() {
         let env = ProcessInfo.processInfo.environment
         let suite = env["YNX_BROWSER_PROFILE_SUITE"] ?? ""
-        let allowed = ["com.ynxweb4.browser.qa.r71.", "com.ynxweb4.browser.qa.r72.", "com.ynxweb4.browser.qa.r73."].contains {
+        let allowed = ["com.ynxweb4.browser.qa.r71.", "com.ynxweb4.browser.qa.r72.",
+                       "com.ynxweb4.browser.qa.r73.", "com.ynxweb4.browser.qa.r74."].contains {
             suite.hasPrefix($0) && suite.count > $0.count
         }
         if Bundle.main.bundleIdentifier == "com.ynxweb4.browser.macos",
