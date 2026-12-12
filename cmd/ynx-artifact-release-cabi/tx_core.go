@@ -125,7 +125,13 @@ func finishTransaction(candidate []byte, code resultCode, panicked, clean bool) 
 	return finishPublication(candidate, code, panicked, clean)
 }
 
-func signTransactionPrepared(plan txPlan, borrowed ynxbatch.KeyMaterial) (output []byte, code resultCode, cleanup cleanupCode) {
+func signTransactionPrepared(plan txPlan, borrowed ynxbatch.KeyMaterial) ([]byte, resultCode, cleanupCode) {
+	return signTransactionWithClaim(plan, borrowed, nil)
+}
+
+// V1 has no original-operation inputs. The V2 producer alone supplies the
+// private journal transition. No external callback or signer is selectable.
+func signTransactionWithClaim(plan txPlan, borrowed ynxbatch.KeyMaterial, claim func() resultCode) (output []byte, code resultCode, cleanup cleanupCode) {
 	if len(borrowed.PKCS8A) != ynxbatch.PKCS8ASize || len(borrowed.PKCS8B) != ynxbatch.PKCS8BSize ||
 		len(borrowed.PKA) != ynxbatch.PublicKeyASize || len(borrowed.PKB) != ynxbatch.PublicKeyBSize {
 		return nil, resultKeyMaterial, cleanupNotRequired
@@ -152,6 +158,13 @@ func signTransactionPrepared(plan txPlan, borrowed ynxbatch.KeyMaterial) (output
 	key, public, err = ynxbatch.ImportKeyMaterial(owned)
 	if err != nil || !bytes.Equal(public.PKA, plan.expected.PKA) || !bytes.Equal(public.PKB, plan.expected.PKB) {
 		return nil, resultKeyMaterial, cleanupUnknown
+	}
+	// Only the original, validated key pair may consume the operation. There
+	// is no signing step between admission of the key and durable exclusion.
+	if claim != nil {
+		if code = claim(); code != resultOK {
+			return nil, code, cleanupUnknown
+		}
 	}
 	batch, err = ynxbatch.BatchSign(key, ynxbatch.Metadata{ChainID: plan.expected.NetworkID,
 		Owner: plan.expected.Owner, Purpose: ynxauth.TransactionPurpose}, [][]byte{plan.message}, ynxbatch.SignOptions{Optimized: true})
