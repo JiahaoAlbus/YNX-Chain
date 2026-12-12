@@ -960,13 +960,23 @@ import CryptoKit
     func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, decisionHandler: @escaping @MainActor (WKDownload.RedirectPolicy) -> Void) {
         let id = ObjectIdentifier(download)
         do {
-            guard !blocked, tickets[id] != nil, let url = request.url,
+            // A 307/308 can carry the original upload or form to another host.
+            // Only follow a body-free read on the original, live transfer.
+            guard !blocked, downloads[id] === download, let ticket = tickets[id],
+                  let endpoint = session.endpoint, let url = request.url,
+                  request.httpMethod == "GET" || request.httpMethod == "HEAD",
+                  request.httpBody == nil, request.httpBodyStream == nil,
                   PrivacyRouteWebTarget.allowsDownloadRedirect(from: response.url, to: url, mode: mode) else {
                 throw PrivacyRouteError.unsafeTarget
             }
             try authorize(request)
+            // Authorization can synchronously retire the page or revoke its lease.
+            guard !blocked, downloads[id] === download, tickets[id] == ticket,
+                  session.endpoint == endpoint else { throw PrivacyRouteError.unsafeTarget }
             #if YNX_PRIVACY_ACCEPTANCE
             recordAcceptance("download-redirect", id: id, fields: ["policy": "allow", "scheme": url.scheme?.lowercased() ?? "other", "crossOrigin": String(url.host != response.url?.host)])
+            guard !blocked, downloads[id] === download, tickets[id] == ticket,
+                  session.endpoint == endpoint else { throw PrivacyRouteError.unsafeTarget }
             #endif
             decisionHandler(.allow)
         } catch {

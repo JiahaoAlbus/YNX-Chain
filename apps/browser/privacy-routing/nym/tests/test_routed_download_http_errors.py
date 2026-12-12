@@ -63,6 +63,33 @@ DEST_MAIN = r'''
         p.download(d, decideDestinationUsing: HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, suggestedFilename: "error.txt") { value in reply.count += 1; reply.destination = value }
         precondition(reply.count == 1 && reply.destination == nil && p.cancellations == 1 && NSSavePanel.created == count)
         rows.append(["kind":"redirect302-final404", "noSheet":true])
+        // The route and the transfer can be withdrawn synchronously inside authorization.
+        var unexpected: [String] = []
+        for scenario in ["route-lost","ticket-replaced","process-retired","method-write","body","stream","head","get"] {
+            let owner = ActualPage(), transfer = WKDownload()
+            owner.own(transfer)
+            let key = ObjectIdentifier(transfer)
+            var request = URLRequest(url: url.appendingPathComponent("redirected"))
+            switch scenario {
+            case "route-lost": owner.onAuthorize = { owner.session.endpoint = nil }
+            case "ticket-replaced": owner.onAuthorize = { owner.tickets[key]! &+= 1 }
+            case "process-retired": owner.onAuthorize = { owner.downloads.removeValue(forKey: key) }
+            case "method-write": request.httpMethod = "POST"
+            case "body": request.httpBody = Data([1])
+            case "stream": request.httpBodyStream = InputStream(data: Data([2]))
+            case "head": request.httpMethod = "HEAD"
+            default: break
+            }
+            var replies = 0, redirectPolicy: WKDownload.RedirectPolicy?
+            owner.download(transfer, willPerformHTTPRedirection: HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil)!, newRequest: request) {
+                replies += 1; redirectPolicy = $0
+            }
+            owner.onAuthorize = nil
+            let expected: WKDownload.RedirectPolicy = ["head","get"].contains(scenario) ? .allow : .cancel
+            if replies != 1 || redirectPolicy != expected { unexpected.append(scenario) }
+            rows.append(["kind":scenario, "allowed":redirectPolicy == .allow])
+        }
+        if !unexpected.isEmpty { print("Incorrect download redirect decisions:", unexpected); exit(1) }
         let reentrant = ActualPage(), late = WKDownload(), lateReply = Counter(); reentrant.own(late)
         let panels = NSSavePanel.created
         reentrant.onAuthorize = { reentrant.session.endpoint = nil }
