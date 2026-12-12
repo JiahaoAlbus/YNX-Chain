@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -263,6 +264,9 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 			proofSource.corrupt = false
 		}
 		if step == 2 {
+			requestJSON, e := json.Marshal(intentRequest); if e != nil { t.Fatal(e) }
+			cmd := exec.Command("node", "/tmp/pay-wallet-main-live-isolated-20261205.mjs", privateEndpoint.URL, string(requestJSON), originalIntent.IntentID, "pending")
+			output, e := cmd.CombinedOutput(); if e != nil { t.Fatalf("pending Wallet Main failed: %v %s", e, output) }; t.Logf("PENDING: %s", output)
 			unknown, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
 			if e != nil || unknown.Invoice["refundStatus"] != "unknown" {
 				t.Fatalf("original UNKNOWN refund unavailable: %v", e)
@@ -331,6 +335,13 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 				t.Fatal("accepted paid status without original settlement operation")
 			}
 		}
+		if step == 0 {
+			activate(f.Rows[1]); current = 1
+			requestJSON, e := json.Marshal(intentRequest); if e != nil { t.Fatal(e) }
+			cmd := exec.Command("node", "/tmp/pay-wallet-review-live-isolated-20261205.mjs", privateEndpoint.URL, string(requestJSON), originalIntent.IntentID, f.Rows[1].Registration.Owner)
+			output, e := cmd.CombinedOutput(); if e != nil { t.Fatalf("Wallet payment review failed: %v %s", e, output) }; t.Logf("REVIEW: %s", output)
+			activate(row); current = step
+		}
 		if archiveMode {
 			assertNativeArchiveStep(t, service, privateClient, source, f, step, confirmed)
 		}
@@ -339,6 +350,9 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 	if e != nil || intentResult.State != "ISSUED" || intentResult.OriginalOperation != originalIntent.OriginalOperation || intentResult.Invoice["netPaidAtoms"] != "70" {
 		t.Fatal("normal original intent reader lost independent finalized 100/30/70", e, intentResult)
 	}
+	requestJSON, e := json.Marshal(intentRequest); if e != nil { t.Fatal(e) }
+	cmd := exec.Command("node", "/tmp/pay-wallet-main-live-isolated-20261205.mjs", privateEndpoint.URL, string(requestJSON), originalIntent.IntentID)
+	output, e := cmd.CombinedOutput(); if e != nil { t.Fatalf("confirmed Wallet Main failed: %v %s", e, output) }; t.Logf("CONFIRMED: %s", output)
 	clientResult, e := privateClient.ReadInvoiceIntent(ctx, originalIntent.IntentID)
 	if e != nil || clientResult.Invoice["netPaidAtoms"] != "70" {
 		t.Fatal("private client rejected original independently verified 100/30/70", e)
@@ -406,6 +420,9 @@ func runNativePayCoreWorkflow(t *testing.T, archiveMode bool) {
 		t.Fatal("refund above remaining original principal authorized")
 	}
 	if archiveMode {
+		requestJSON, e := json.Marshal(intentRequest); if e != nil { t.Fatal(e) }
+		cmd := exec.Command("node", "/tmp/pay-wallet-receipt-live-isolated-20261205.mjs", privateEndpoint.URL, string(requestJSON), originalIntent.IntentID, consensus.SignedTransactionHash(f.Rows[2].Wire))
+		output, e := cmd.CombinedOutput(); if e != nil { t.Fatalf("Wallet receipt failed: %v %s", e, output) }; t.Logf("RECEIPT: %s", output)
 		backend.Close() // Existing Core/network is absent for all cold archive reads.
 		assertNativeArchiveColdRecovery(t, service, privateClient, source, proofSource, f)
 		assertNativeArchiveMovementReservations(t, service, source, f)

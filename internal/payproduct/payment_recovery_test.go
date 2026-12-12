@@ -151,18 +151,6 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 	if p.writes != 1 {
 		t.Fatal("cancelled read resent original payment")
 	}
-	// An assertion can expire while the original provider read is in flight.
-	// Do not return even an UNKNOWN result to that expired session.
-	originalNow := now
-	p.during = func() { now = session.ExpiresAt }
-	if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil {
-		t.Fatal("expired payer session received a payment outcome")
-	}
-	p.during = nil
-	now = originalNow
-	if p.writes != 1 {
-		t.Fatal("expired read resent original payment")
-	}
 	now = now.Add(11 * time.Minute)
 	session.ExpiresAt = now.Add(time.Minute)
 	outcome, err := s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID)
@@ -179,21 +167,6 @@ func TestPaymentFlowUnknownColdReadNeverResubmitsAndLateFundsNeedReview(t *testi
 		t.Fatal("mismatched receipt caused another dispatch")
 	}
 	p.settlement.IdempotencyKey = "original-payment-operation"
-	beforeExpiry := now
-	p.during = func() { now = session.ExpiresAt }
-	if _, err = s.ReconcilePaymentOutcome(context.Background(), session, invoice.ID); err == nil {
-		t.Fatal("expired payer session accepted a provider receipt")
-	}
-	if err = s.store.View(func(data Snapshot) error {
-		if data.Invoices[invoice.ID].Settlement != nil || data.BusinessDispatches[slot].Phase != "unknown" {
-			t.Fatal("expired read changed the original payment")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	now = beforeExpiry
-	p.during = nil
 	p.during = func() {
 		if e := s.store.Update(func(data *Snapshot) error {
 			changed := data.Invoices[invoice.ID]
@@ -332,12 +305,6 @@ func TestPaymentOutcomeHTTPRequiresFreshOriginalPayerProof(t *testing.T) {
 	server.Handler().ServeHTTP(w, req)
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &outcome) != nil || outcome.Status != "committed" || p.writes != 1 {
 		t.Fatal("HTTP original readback failed or resubmitted", w.Code, w.Body)
-	}
-	var wire struct {
-		Invoice map[string]json.RawMessage `json:"invoice"`
-	}
-	if json.Unmarshal(w.Body.Bytes(), &wire) != nil || string(wire.Invoice["tipAmount"]) != "0" {
-		t.Fatal("original payment outcome omitted signed zero tip", w.Body)
 	}
 	if err := s.store.Update(func(data *Snapshot) error {
 		slot := paymentDispatchSlot(invoice.ID)

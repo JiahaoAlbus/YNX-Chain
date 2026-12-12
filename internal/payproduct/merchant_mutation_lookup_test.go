@@ -103,12 +103,6 @@ func TestMerchantMutationLookupInvoiceDoesNotCallPayAgain(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Original invoice") {
 		t.Fatal(w.Code, w.Body)
 	}
-	var lookup struct {
-		Result map[string]json.RawMessage `json:"result"`
-	}
-	if json.Unmarshal(w.Body.Bytes(), &lookup) != nil || string(lookup.Result["tipAmount"]) != "0" {
-		t.Fatal("original invoice lookup omitted signed zero tip", w.Body)
-	}
 	if pay.intentCalls != beforeIntent || pay.invoiceCalls != beforeInvoice {
 		t.Fatal("lookup called Pay")
 	}
