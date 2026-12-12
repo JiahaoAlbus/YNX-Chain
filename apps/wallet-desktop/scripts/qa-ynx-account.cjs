@@ -46,12 +46,29 @@ async function exercise(mode){
     page.on('pageerror',e=>errors.push(e.name));
     page.setDefaultTimeout(15000);
     const waitForWalletFocus=async()=>{
-      await page.waitForFunction(()=>document.hasFocus(),undefined,{timeout:30000});
-      assert.ok(await app.evaluate(({BrowserWindow})=>Boolean(BrowserWindow.getFocusedWindow())),'Wallet window must have OS focus');
+      // Renderer focus can arrive one turn before the OS window event at
+      // startup. Require both on this exact window before filling anything.
+      const until=performance.now()+30000;
+      const focused=()=>app.evaluate(({BrowserWindow})=>{
+        const [main]=BrowserWindow.getAllWindows();
+        return Boolean(main&&main.isFocused()&&main===BrowserWindow.getFocusedWindow());
+      });
+      while(performance.now()<until){
+        if(await focused()&&await page.evaluate(()=>document.hasFocus())&&await focused())return;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.fail('Wallet window must have OS and renderer focus');
     };
-    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].focus());
-    await page.bringToFront();
+    // Activate once at launch after navigation, while the QA user is idle.
+    // Never override a later switch to another application.
     await page.waitForLoadState('domcontentloaded');
+    await app.evaluate(({app,BrowserWindow})=>{
+      const [main]=BrowserWindow.getAllWindows();
+      if(process.platform==='darwin')app.focus({steal:false});
+      main.show();
+      main.focus();
+    });
+    await page.bringToFront();
     await waitForWalletFocus();
     app.on('window',()=>console.log('additional app window'));
     page.on('pageerror',e=>console.log('renderer failure',e.name,e.stack?.match(/([a-z0-9-]+\.[mj]+s:\d+)/i)?.[1]));
