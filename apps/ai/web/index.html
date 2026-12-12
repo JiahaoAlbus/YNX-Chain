@@ -45,6 +45,12 @@
       </header>
 
       <section id="chat-panel" class="panel active">
+        <section id="task-panel" class="task-panel" aria-labelledby="task-title" hidden>
+          <div class="task-toolbar"><h2 id="task-title">Conversation tasks</h2><button id="task-create" class="text-button" type="button">Create task</button><button id="task-discover" class="text-button" type="button">Find tasks</button><button id="task-refresh" class="text-button" type="button">Refresh task</button><button id="task-cancel" class="text-button danger-text" type="button">Cancel future dispatch</button></div>
+          <label class="task-history"><span id="task-history-label">Task history on this device</span><select id="task-history"></select></label>
+          <p id="task-summary" role="status"></p><p id="task-notice" role="status"></p>
+          <p id="task-boundary"></p><pre id="task-events"></pre><pre id="task-steps"></pre>
+        </section>
         <div id="empty-state" class="empty-state">
           <span class="orbit" aria-hidden="true"></span>
           <p class="eyebrow">Start deliberately</p>

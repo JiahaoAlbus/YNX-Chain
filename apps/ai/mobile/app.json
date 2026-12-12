@@ -37,7 +37,10 @@
     },
     "plugins": ["expo-secure-store", "expo-localization", "expo-document-picker"],
     "extra": {
-      "apiBaseUrl": "http://10.0.2.2:8096"
+      "developmentApiBaseUrls": {
+        "android": "http://10.0.2.2:8096",
+        "ios": "http://127.0.0.1:8096"
+      }
     }
   }
 }

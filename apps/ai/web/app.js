@@ -1,12 +1,14 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const state={token:sessionStorage.getItem('ynx-ai-token')||'',deviceId:sessionStorage.getItem('ynx-ai-device')||'',account:sessionStorage.getItem('ynx-ai-account')||'',challengeId:'',conversationId:'',conversationArchived:false,conversations:[],generationId:'',abort:null,lastPrompt:'',archived:false,provider:null,signingOut:false,sessionEpoch:0};
 let privateSession=null,privateLoginEpoch=0;
+const taskUI={epoch:0,task:null,cursor:0,latestCursor:0,hasMore:false,changed:false,events:[],steps:new Map(),busy:false,notice:'',needsRead:false,closed:false,listCursor:'',listHasMore:false};
+const taskHistory=new Map();
 let fixtureAuthEnabled=false;state.sessionSuspended=false;
 function renderFixtureAuth(){const form=$('#challenge-form');form.classList.toggle('hidden',!fixtureAuthEnabled);form.hidden=!fixtureAuthEnabled;form.inert=!fixtureAuthEnabled;const tools=$('#fixture-tools');if(tools)tools.dataset.enabled=String(fixtureAuthEnabled);$('#proof-step').classList.add('hidden');}
 let byokCatalog=[],byokCredentials=[];
 function hasAISession(){return Boolean(state.token||privateSession?.current.status==='connected')}
 const signoutNoticeKey='ynx-ai-signout-status';
-function clearAISession(){state.sessionEpoch+=1;resetBYOKUI();for(const key of ['ynx-ai-token','ynx-ai-account','ynx-ai-device'])sessionStorage.removeItem(key);state.token='';state.account='';state.deviceId='';state.challengeId='';state.conversationId='';state.conversations=[];state.lastPrompt='';state.provider=null;state.abort?.abort();state.abort=null;state.generationId=''}
+function clearAISession(){state.sessionEpoch+=1;resetTaskUI();resetBYOKUI();for(const key of ['ynx-ai-token','ynx-ai-account','ynx-ai-device'])sessionStorage.removeItem(key);state.token='';state.account='';state.deviceId='';state.challengeId='';state.conversationId='';state.conversations=[];state.lastPrompt='';state.provider=null;state.abort?.abort();state.abort=null;state.generationId=''}
 function showSignoutNotice(){const status=sessionStorage.getItem(signoutNoticeKey);if(status)$('#auth-error').textContent=status==='wallet-changed'?'Wallet identity changed. The local AI session was cleared; remote revocation is not confirmed.':status==='permission-changed'?'Wallet account access ended. AI access is suspended here; remote AI revocation is not confirmed.':status==='expired'?'Your AI session is no longer valid. Sign in again to continue.':status==='revoked'?'Signed out on this device. The server confirmed revocation of this AI session.':'Signed out on this device. Server revocation is not confirmed; this AI session may still be active on the server.'}
 const scopes=['ai:conversations','ai:generate','ai:permissions','ai:data-control'];
 async function api(path,options={}){const epoch=state.sessionEpoch;if(state.signingOut)throw new Error('The AI session has ended.');if(state.sessionSuspended&&path!=='/api/auth/session')throw new Error('AI access is suspended until session readback completes.');const headers={...(options.body?{'Content-Type':'application/json'}:{}),...(state.token?{Authorization:`Bearer ${state.token}`,'X-YNX-Device-ID':state.deviceId}:{})};const response=await aiRequest(path,{...options,headers:{...headers,...options.headers}},async response=>{const data=response.status===204?null:await response.json().catch(()=>({error:`HTTP ${response.status}`}));return {status:response.status,ok:response.ok,json:async()=>data}});if(state.signingOut||epoch!==state.sessionEpoch)throw new Error('The AI session has ended.');if(response.status===204)return null;const data=await response.json().catch(()=>({error:`HTTP ${response.status}`}));if(state.signingOut||epoch!==state.sessionEpoch)throw new Error('The AI session has ended.');if(!response.ok){const error=new Error(data.error||`HTTP ${response.status}`);error.status=response.status;throw error}return data}
@@ -71,16 +73,16 @@ $('#session-signout').addEventListener('click',signOut);
 async function loadConversations(){const query=$('#conversation-search')?.value?.trim()||'';const data=await api(`/api/conversations?archived=${state.archived}&q=${encodeURIComponent(query)}`);state.conversations=data.conversations;renderConversationList();if(!state.conversationId&&state.conversations.length)await selectConversation(state.conversations[0].id)}
 $('#conversation-search').addEventListener('input',()=>{void loadConversations().catch(error=>toast(error.message))});
 function renderConversationList(){const list=$('#conversation-list');if(!state.conversations.length){list.innerHTML=`<p class="cost-line">${state.archived?'No archived conversations.':'No conversations yet.'}</p>`;return}list.innerHTML=state.conversations.map(c=>`<button class="conversation-item ${c.id===state.conversationId?'active':''}" data-id="${c.id}"><strong>${escapeHTML(c.title)}</strong><small>${escapeHTML(c.lastPreview||`${c.messageCount} messages`)}</small></button>`).join('');$$('.conversation-item').forEach(b=>b.onclick=()=>selectConversation(b.dataset.id))}
-async function selectConversation(id){try{globalThis.localStorage?.setItem('ynx-ai-last-conversation',JSON.stringify({account:state.account,id}));}catch{} const data=await api(`/api/conversations/${encodeURIComponent(id)}`);state.conversationId=id;state.conversationArchived=data.conversation.archived;$('#conversation-title').textContent=data.conversation.title;$('#conversation-kicker').textContent=`${data.conversation.messageCount} messages · ${data.conversation.retentionDays} day retention`;$('#conversation-actions').classList.remove('hidden');$('#archive-conversation').textContent=data.conversation.archived?'Unarchive':'Archive';renderMessages(data.messages);renderConversationList();if(matchMedia('(max-width: 900px)').matches)document.querySelector('.sessions').classList.remove('open')}
+async function selectConversation(id){if(state.conversationId!==id){state.conversationId=id;resetTaskUI()}const taskFence=taskContext();try{globalThis.localStorage?.setItem('ynx-ai-last-conversation',JSON.stringify({account:state.account,id}));}catch{} const data=await api(`/api/conversations/${encodeURIComponent(id)}`);if(!taskContextCurrent(taskFence))return;state.conversationId=id;state.conversationArchived=data.conversation.archived;$('#conversation-title').textContent=data.conversation.title;$('#conversation-kicker').textContent=`${data.conversation.messageCount} messages · ${data.conversation.retentionDays} day retention`;$('#conversation-actions').classList.remove('hidden');$('#archive-conversation').textContent=data.conversation.archived?'Unarchive':'Archive';renderMessages(data.messages);renderConversationList();renderTaskUI();if(matchMedia('(max-width: 900px)').matches)document.querySelector('.sessions').classList.remove('open')}
 function renderMessages(messages){$('#empty-state').classList.toggle('hidden',messages.length>0);const node=$('#messages');node.innerHTML=messages.map(messageHTML).join('');node.scrollTop=node.scrollHeight}
 function messageHTML(m){const label=m.role==='assistant'?'YNX AI':'You';const money=m.cost?.moneyKnown?`$${m.cost.moneyUsdEstimate.toFixed(6)} est.`:'money unknown';const cost=m.role==='assistant'?`<span class="cost-line">~${m.cost.inputTokensEstimate+m.cost.outputTokensEstimate} tokens · ${m.cost.resourceUnitsEstimate} resource · ${money} · actual usage not reported</span>`:'';return `<article class="message" data-message="${m.id}"><div class="message-head"><strong>${label}</strong>${cost}</div><div class="message-body">${escapeHTML(m.content)}</div><div class="message-actions"><button class="text-button copy" type="button">Copy</button>${m.role==='assistant'?'<button class="text-button retry" type="button">Retry</button><button class="text-button continue" type="button">Continue</button>':''}</div></article>`}
 $('#messages').addEventListener('click',event=>{const article=event.target.closest('.message');if(!article)return;if(event.target.classList.contains('copy')){navigator.clipboard.writeText(article.querySelector('.message-body').textContent);toast('Copied')}if(event.target.classList.contains('retry'))sendPrompt(state.lastPrompt||article.previousElementSibling?.querySelector('.message-body')?.textContent||'',article.dataset.message);if(event.target.classList.contains('continue'))sendPrompt('','',article.dataset.message)});
-$('#new-conversation').onclick=async()=>{const out=await api('/api/conversations',{method:'POST',body:JSON.stringify({title:'New conversation'})});state.conversationId=out.id;await loadConversations();await selectConversation(out.id);$('#prompt').focus()};
-$$('.session-tabs button').forEach(button=>button.onclick=async()=>{$$('.session-tabs button').forEach(b=>b.classList.remove('active'));button.classList.add('active');state.archived=button.dataset.archive==='true';state.conversationId='';await loadConversations()});
+$('#new-conversation').onclick=async()=>{const out=await api('/api/conversations',{method:'POST',body:JSON.stringify({title:'New conversation'})});state.conversationId=out.id;resetTaskUI();await loadConversations();await selectConversation(out.id);$('#prompt').focus()};
+$$('.session-tabs button').forEach(button=>button.onclick=async()=>{$$('.session-tabs button').forEach(b=>b.classList.remove('active'));button.classList.add('active');state.archived=button.dataset.archive==='true';state.conversationId='';resetTaskUI();await loadConversations()});
 $('#rename-conversation').onclick=()=>openModal('Rename conversation','<label>Title<input name="title" required maxlength="120"></label>',async data=>{await api(`/api/conversations/${encodeURIComponent(state.conversationId)}`,{method:'PATCH',body:JSON.stringify({title:data.title})});await selectConversation(state.conversationId);await loadConversations();toast('Conversation renamed')});
-$('#branch-conversation').onclick=async()=>{const last=$$('#messages .message').at(-1)?.dataset.message||'';const branch=await api(`/api/conversations/${encodeURIComponent(state.conversationId)}/branch`,{method:'POST',body:JSON.stringify({throughMessageId:last,title:`${$('#conversation-title').textContent} — branch`})});state.conversationId=branch.id;await loadConversations();await selectConversation(branch.id);toast('Independent encrypted branch created')};
-$('#archive-conversation').onclick=async()=>{const wasArchived=state.conversationArchived;await api(`/api/conversations/${encodeURIComponent(state.conversationId)}`,{method:'PATCH',body:JSON.stringify({archived:!wasArchived})});state.conversationId='';$('#conversation-actions').classList.add('hidden');await loadConversations();toast(wasArchived?'Conversation unarchived':'Conversation archived')};
-$('#delete-conversation').onclick=()=>openModal('Delete conversation','<p>This removes encrypted content and metadata. Type <strong>delete</strong> to confirm.</p><label>Confirmation<input name="confirmation" required></label>',async data=>{if(data.confirmation!=='delete')throw new Error('Exact confirmation is required');await api(`/api/conversations/${encodeURIComponent(state.conversationId)}?confirm=delete`,{method:'DELETE'});state.conversationId='';$('#conversation-actions').classList.add('hidden');await loadConversations();toast('Conversation deleted')});
+$('#branch-conversation').onclick=async()=>{const last=$$('#messages .message').at(-1)?.dataset.message||'';const branch=await api(`/api/conversations/${encodeURIComponent(state.conversationId)}/branch`,{method:'POST',body:JSON.stringify({throughMessageId:last,title:`${$('#conversation-title').textContent} — branch`})});state.conversationId=branch.id;resetTaskUI();await loadConversations();await selectConversation(branch.id);toast('Independent encrypted branch created')};
+$('#archive-conversation').onclick=async()=>{const wasArchived=state.conversationArchived;await api(`/api/conversations/${encodeURIComponent(state.conversationId)}`,{method:'PATCH',body:JSON.stringify({archived:!wasArchived})});state.conversationId='';resetTaskUI();$('#conversation-actions').classList.add('hidden');await loadConversations();toast(wasArchived?'Conversation unarchived':'Conversation archived')};
+$('#delete-conversation').onclick=()=>openModal('Delete conversation','<p>This removes encrypted content and metadata. Type <strong>delete</strong> to confirm.</p><label>Confirmation<input name="confirmation" required></label>',async data=>{if(data.confirmation!=='delete')throw new Error('Exact confirmation is required');await api(`/api/conversations/${encodeURIComponent(state.conversationId)}?confirm=delete`,{method:'DELETE'});state.conversationId='';resetTaskUI();$('#conversation-actions').classList.add('hidden');await loadConversations();toast('Conversation deleted')});
 $('#export-conversation').onclick=async()=>{try{const blob=await aiRequest(`/api/conversations/${encodeURIComponent(state.conversationId)}/export`,{headers:{Authorization:`Bearer ${state.token}`,'X-YNX-Device-ID':state.deviceId}},async response=>{if(!response.ok)throw new Error('Export failed');return response.blob()});const href=URL.createObjectURL(blob),link=document.createElement('a');link.href=href;link.download='ynx-ai-conversation.json';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000)}catch(error){toast(error.message)}};
 
 $('#prompt').addEventListener('input',event=>{event.target.style.height='auto';event.target.style.height=Math.min(event.target.scrollHeight,180)+'px';const tokens=Math.ceil([...event.target.value].length/4);$('#estimate').textContent=`~${tokens} input tokens · ~${Math.ceil(tokens/1000)} resource · money/quota unknown`});
@@ -174,7 +176,7 @@ function reviewAction(id,decision,permissions){const options=permissions.filter(
 
 async function loadPrivacy(){if(!state.token)return;try{const data=await api('/api/privacy');$('#retention').value=String(data.policy.retentionDays);$('#save-body').checked=data.policy.saveEncryptedBody;$$('.policy-context').forEach(n=>n.checked=data.policy.allowedContextTypes.includes(n.value))}catch{}}
 $('#privacy-form').onsubmit=async event=>{event.preventDefault();await api('/api/privacy',{method:'PUT',body:JSON.stringify({retentionDays:Number($('#retention').value),saveEncryptedBody:$('#save-body').checked,allowedContextTypes:$$('.policy-context:checked').map(n=>n.value)})});toast('Data policy saved')};
-$('#delete-all').onclick=()=>openModal('Delete all YNX AI data','<p>This cannot be undone. Type <strong>delete-all</strong> to remove local product data.</p><label>Confirmation<input name="confirmation" required></label>',async data=>{if(data.confirmation!=='delete-all')throw new Error('Exact confirmation is required');await api('/api/privacy/data?confirm=delete-all',{method:'DELETE'});state.conversationId='';await loadConversations();toast('All local YNX AI data deleted')});
+$('#delete-all').onclick=()=>openModal('Delete all YNX AI data','<p>This cannot be undone. Type <strong>delete-all</strong> to remove local product data.</p><label>Confirmation<input name="confirmation" required></label>',async data=>{if(data.confirmation!=='delete-all')throw new Error('Exact confirmation is required');await api('/api/privacy/data?confirm=delete-all',{method:'DELETE'});state.conversationId='';resetTaskUI();await loadConversations();toast('All local YNX AI data deleted')});
 
 async function loadAudit(){const [usage,audit,appeals]=await Promise.all([api('/api/usage'),api('/api/audit'),api('/api/appeals')]);const u=usage.usage;$('#usage-cards').innerHTML=[['Generations',u.generations],['Tokens',`~${u.inputTokensEstimate+u.outputTokensEstimate}`],['Resource',`~${u.resourceUnitsEstimate}`],['Money',u.moneyKnown?`$${u.moneyUsdEstimate.toFixed(6)}`:'Unknown']].map(([label,value])=>`<div class="usage-card"><strong>${value}</strong><small>${label}${label==='Tokens'||label==='Resource'?' estimate':''}</small></div>`).join('');$('#audit-list').innerHTML=audit.audit.slice().reverse().map(a=>`<div class="audit-row"><strong>${escapeHTML(a.type)}</strong><span>${escapeHTML(a.detail)}</span><small>#${a.sequence} · ${escapeHTML(a.hash.slice(0,8))}</small></div>`).join('')||'<p class="cost-line">No audit events.</p>';$('#appeal-list').innerHTML=appeals.appeals.map(a=>`<article class="review-card"><strong>${escapeHTML(a.status)}</strong><p>${escapeHTML(a.reason)}</p><a href="${escapeHTML(a.trustUrl)}" target="_blank" rel="noreferrer">Open Trust Center</a></article>`).join('')||'<p class="cost-line">No appeals.</p>'}
 $('#new-appeal').onclick=()=>openModal('Submit Trust appeal','<label>Reason<textarea name="reason" required maxlength="1000" placeholder="Describe the disputed result or review outcome"></textarea></label>',async data=>{await api('/api/appeals',{method:'POST',body:JSON.stringify({...data,conversationId:state.conversationId})});await loadAudit();toast('Appeal recorded for Trust review')});
@@ -187,7 +189,7 @@ void initializePrivateLogin();
 function invalidateWalletSession(event){
  const reason=event?.detail?.reason;
  if(!reason||reason==='account-unavailable'){
-  privateLoginEpoch++;state.sessionEpoch++;state.sessionSuspended=true;state.abort?.abort();state.abort=null;state.generationId='';privateSession?.close();privateSession=null;resetPrivateOpenLink();
+  privateLoginEpoch++;state.sessionEpoch++;resetTaskUI();state.sessionSuspended=true;state.abort?.abort();state.abort=null;state.generationId='';privateSession?.close();privateSession=null;resetPrivateOpenLink();
   $('#app').classList.add('hidden');$('#signin').classList.remove('hidden');renderFixtureAuth();
   $('#session-recovery').classList.remove('hidden');$('#session-recovery-status').textContent='Wallet state needs verification. Restore your existing AI permission before continuing; remote revocation is not confirmed.';return;
  }
@@ -215,6 +217,7 @@ function privateScope(path){
  if(route==='/api/provider'||route.startsWith('/api/generations/')||/\/generate$/.test(route))return 'ai:generate';
  if(/\/attachments(?:\/|$)/.test(route))return 'ai:attachments';
  if(/\/export$/.test(route)||/^\/api\/(usage|audit|privacy|appeals)(?:\/|$)/.test(route))return 'ai:data-control';
+ if(/^\/api\/tasks\/[^/]+\/cancel$/.test(route))return 'ai:permissions';
  if(/^\/api\/(actions|permissions)(?:\/|$)/.test(route))return 'ai:permissions';
  return 'ai:conversations';
 }
@@ -276,7 +279,7 @@ async function initializePrivateLogin(loadPrivateModule=()=>import('./private-se
    guard();
    status.textContent=result.message||result.status;
    if(result.status==='connected'){
-    state.sessionSuspended=false;state.sessionEpoch+=1;state.account=result.session.account;state.deviceId=result.session.deviceId;
+    state.sessionSuspended=false;state.sessionEpoch+=1;state.account=result.session.account;state.deviceId=result.session.deviceId;resetTaskUI();
     sessionStorage.removeItem(signoutNoticeKey);
     if(location.pathname==='/wallet-auth/callback')history.replaceState(null,'','/');
     await enterApp();
@@ -310,7 +313,7 @@ async function initializePrivateLogin(loadPrivateModule=()=>import('./private-se
  $('#private-revoke').onclick=async()=>{try{await initialize();await privateSignOut()}catch(error){status.textContent=error.message}};
  if(location.pathname==='/wallet-auth/callback')await run(client=>client.handleReturn(location.href));
  else {await run(client=>client.restore());}
- globalThis.addEventListener?.('pagehide',()=>{privateLoginEpoch++;privateSession?.close();privateSession=null;state.abort?.abort();});
+ globalThis.addEventListener?.('pagehide',()=>{privateLoginEpoch++;resetTaskUI();privateSession?.close();privateSession=null;state.abort?.abort();});
  globalThis.addEventListener?.('pageshow',event=>{if(event.persisted)void run(client=>client.restore());});
  globalThis.addEventListener?.('online',()=>{if(!state.signingOut)void run(client=>client.restore());});
 }
@@ -367,3 +370,108 @@ $('#byok-list')?.addEventListener('click',event=>{
   await loadBYOKSettings();toast('Stored provider key removed');
  });
 });
+
+// Task metadata uses the existing AI session; it never grants execution authority.
+function taskText(en,zh){return document.documentElement.lang==='zh-CN'?zh:en}
+function taskContext(){return {epoch:taskUI.epoch,session:state.sessionEpoch,account:state.account,device:state.deviceId,conversation:state.conversationId}}
+function taskContextCurrent(c){return Boolean(c.account&&c.device&&c.conversation)&&c.epoch===taskUI.epoch&&c.session===state.sessionEpoch&&c.account===state.account&&c.device===state.deviceId&&c.conversation===state.conversationId&&!state.signingOut&&!state.sessionSuspended}
+function taskHistoryKey(c=taskContext()){return 'ynx-ai-task-ids:'+JSON.stringify([c.account,c.device,c.conversation])}
+function taskHistoryFor(c=taskContext()){
+ const key=taskHistoryKey(c);
+ if(!taskHistory.has(key)){let saved;try{saved=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}taskHistory.set(key,{ids:Array.isArray(saved?.ids)?saved.ids.filter(id=>typeof id==='string'):[],pending:saved?.pending===true})}
+ return taskHistory.get(key);
+}
+function saveTaskHistory(c){try{sessionStorage.setItem(taskHistoryKey(c),JSON.stringify(taskHistoryFor(c)));return true}catch{return false}}
+function resetTaskUI(){Object.assign(taskUI,{epoch:taskUI.epoch+1,task:null,cursor:0,latestCursor:0,hasMore:false,changed:false,events:[],steps:new Map(),busy:false,notice:'',needsRead:false,closed:false,listCursor:'',listHasMore:false});renderTaskUI()}
+function renderTaskUI(){
+ const active=hasAISession()&&!state.signingOut&&!state.sessionSuspended&&Boolean(state.account&&state.deviceId&&state.conversationId);
+ $('#task-panel').hidden=!active;
+ const history=taskHistoryFor(),task=taskUI.task;
+ $('#task-title').textContent=taskText('Conversation tasks','对话任务');
+ $('#task-create').textContent=taskText('Create task','创建任务');
+ $('#task-discover').textContent=taskUI.listHasMore?taskText('Find more tasks','查找更多任务'):taskText('Find tasks','查找任务');
+ $('#task-refresh').textContent=taskUI.hasMore?taskText('Read next events','读取下一页事件'):taskText('Refresh task','刷新任务');
+ $('#task-cancel').textContent=taskText('Cancel future dispatch','取消后续调度');
+ $('#task-history-label').textContent=taskText('Task history on this device','此设备上的任务历史');
+ $('#task-boundary').textContent=taskText('Status and source references only. No execution authority is granted. Cancellation closes future dispatch; sent / UNKNOWN operations may need reconciliation. It does not roll back remote effects.','仅显示状态与来源引用，不授予执行权限。取消仅关闭后续调度；已发送 / UNKNOWN 操作可能需要对账，不会回滚远端效果。');
+ $('#task-history').innerHTML='<option value="">'+taskText('Select a saved task','选择已保存的任务')+'</option>'+history.ids.map(id=>`<option value="${escapeHTML(id)}">${escapeHTML(id)}</option>`).join('');
+ $('#task-history').value=task?.id||'';
+ $('#task-history').disabled=taskUI.busy;
+ $('#task-create').disabled=!active||taskUI.busy||history.pending;
+ $('#task-discover').disabled=!active||taskUI.busy;
+ $('#task-refresh').disabled=!active||taskUI.busy||!task;
+ $('#task-cancel').disabled=!active||taskUI.busy||!task||taskUI.needsRead||taskUI.closed||task?.recoveryOnly===true||task?.holder!==state.deviceId||!['DRAFT','READY','WORKING','NEEDS_APPROVAL','RECONCILING'].includes(task.status);
+ $('#task-summary').textContent=task?`${task.id} · ${task.status} · revision ${task.revision} · generation ${task.generation} · holder ${task.holder} · cursor ${taskUI.cursor} / ${taskUI.latestCursor} · changed ${taskUI.changed} · hasMore ${taskUI.hasMore}`:taskText('No task loaded. Create only when you choose.','尚未加载任务；仅在你主动选择时创建。');
+ $('#task-notice').textContent=[taskUI.notice,history.pending?taskText('Task creation result UNKNOWN. Finding tasks cannot identify the original request; do not retry creation until reconciled.','任务创建结果 UNKNOWN。查找任务无法确定原请求；对账前请勿重试创建。'):'',task?.recoveryOnly===true||task?.holder&&task.holder!==state.deviceId?taskText('Read-only history: the current device cannot cancel this task.','只读历史：当前设备不能取消此任务。'):''].filter(Boolean).join(' ');
+ $('#task-events').textContent=taskUI.events.map(e=>`#${e.sequence} · ${e.type} · ${e.objectId}`).join('\n');
+ $('#task-steps').textContent=[...taskUI.steps.values()].map(step=>`${step.id} · ${step.status} · ${step.toolStep?.operationId||''} · ${step.toolStep?.toolId||''}`).join('\n');
+}
+function validTask(task,c,id=task?.id){return task&&typeof task.id==='string'&&task.id===id&&task.account===c.account&&task.conversationId===c.conversation&&typeof task.holder==='string'&&task.holder.length>0&&typeof task.status==='string'&&Number.isSafeInteger(task.revision)&&task.revision>0&&Number.isSafeInteger(task.generation)&&task.generation>0}
+async function createConversationTask(){
+ const c=taskContext(),history=taskHistoryFor(c);
+ if(!taskContextCurrent(c)||!hasAISession()||!c.conversation||taskUI.busy||history.pending)return;
+ taskUI.busy=true;taskUI.notice='';history.pending=true;
+ if(!saveTaskHistory(c)){history.pending=false;taskUI.busy=false;taskUI.notice=taskText('Task creation is unavailable because its pending marker could not be saved.','无法保存待确认标记，暂不能创建任务。');renderTaskUI();return}
+ renderTaskUI();
+ try{
+  const task=await api('/api/tasks',{method:'POST',body:JSON.stringify({conversationId:c.conversation})});
+  if(!validTask(task,c))throw new Error(taskText('Invalid task response; reconcile creation before retrying.','任务响应无效；请先对账创建结果。'));
+  if(!history.ids.includes(task.id))history.ids.push(task.id);
+  history.pending=false;saveTaskHistory(c);
+  if(!taskContextCurrent(c))return;
+  Object.assign(taskUI,{task,cursor:0,latestCursor:0,changed:false,hasMore:false,events:[],steps:new Map(),closed:false,needsRead:false});
+ }catch(error){
+  // HTTP errors may mask a failed or uncertain persistence outcome; retain the original pending marker.
+  if(taskContextCurrent(c))taskUI.notice=error.message;
+ }finally{if(taskContextCurrent(c)){taskUI.busy=false;renderTaskUI()}}
+}
+async function discoverConversationTasks(){
+ const c=taskContext(),after=taskUI.listHasMore?taskUI.listCursor:'';
+ if(!taskContextCurrent(c)||!hasAISession()||!c.conversation||taskUI.busy)return;
+ taskUI.busy=true;taskUI.notice='';renderTaskUI();
+ try{
+  const page=await api('/api/tasks'+(after?'?afterId='+encodeURIComponent(after):''));
+  if(!taskContextCurrent(c))return;
+  if(!Array.isArray(page.tasks)||page.tasks.length>100||typeof page.hasMore!=='boolean'||(page.hasMore&&(!page.tasks.length||typeof page.nextId!=='string'||page.nextId<=after||page.nextId!==page.tasks[page.tasks.length-1]?.id)))throw new Error(taskText('Invalid task list.','任务列表无效。'));
+  let previous=after;
+  for(const item of page.tasks){if(!item||typeof item.id!=='string'||!item.id||item.id<=previous||item.account!==c.account||typeof item.conversationId!=='string'||!item.conversationId||!validTask(item,{...c,conversation:item.conversationId}))throw new Error(taskText('Invalid task list.','任务列表无效。'));previous=item.id}
+  const history=taskHistoryFor(c);
+  for(const item of page.tasks)if(item.conversationId===c.conversation&&!history.ids.includes(item.id))history.ids.push(item.id);
+  saveTaskHistory(c);taskUI.listHasMore=page.hasMore;taskUI.listCursor=page.hasMore?page.nextId:'';
+  taskUI.notice=taskText('Task list updated. Select a task to read its current status.','任务列表已更新。选择任务以读取当前状态。');
+ }catch(error){if(taskContextCurrent(c))taskUI.notice=error.message}
+ finally{if(taskContextCurrent(c)){taskUI.busy=false;renderTaskUI()}}
+}
+async function readConversationTask(){
+ const c=taskContext(),id=taskUI.task?.id,after=taskUI.cursor;
+ if(!taskContextCurrent(c)||!hasAISession()||!id||taskUI.busy)return;
+ taskUI.busy=true;renderTaskUI();
+ try{
+  const projection=await api(`/api/tasks/${encodeURIComponent(id)}?afterCursor=${after}`);
+  if(!taskContextCurrent(c))return;
+  if(!validTask(projection,c,id)||!Number.isSafeInteger(projection.cursor)||projection.cursor<after||!Number.isSafeInteger(projection.latestCursor)||projection.latestCursor<projection.cursor||!Array.isArray(projection.events)||projection.events.length>100||!Array.isArray(projection.steps))throw new Error(taskText('Invalid task projection.','任务投影无效。'));
+  taskUI.task=projection;taskUI.cursor=projection.cursor;taskUI.latestCursor=projection.latestCursor;taskUI.changed=projection.changed===true;taskUI.hasMore=projection.hasMore===true;
+  taskUI.events.push(...projection.events);for(const step of projection.steps)taskUI.steps.set(step.id,step);
+  taskUI.closed=Boolean(projection.cancelledAt&&Date.parse(projection.cancelledAt)>0)||projection.status==='CANCELLED';taskUI.needsRead=false;taskUI.notice='';
+ }catch(error){if(taskContextCurrent(c)){taskUI.needsRead=true;taskUI.notice=error.message}}
+ finally{if(taskContextCurrent(c)){taskUI.busy=false;renderTaskUI()}}
+}
+async function cancelConversationTask(){
+ const c=taskContext(),task=taskUI.task;
+ if(!taskContextCurrent(c)||!hasAISession()||!task||taskUI.busy||taskUI.closed||taskUI.needsRead||task.recoveryOnly===true||task.holder!==c.device||!['DRAFT','READY','WORKING','NEEDS_APPROVAL','RECONCILING'].includes(task.status))return;
+ taskUI.busy=true;renderTaskUI();
+ try{
+  const result=await api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`,{method:'POST',body:JSON.stringify({revision:task.revision,generation:task.generation})});
+  if(!taskContextCurrent(c))return;
+  if(!validTask(result.task,c,task.id)||result.futureDispatchClosed!==true||result.remoteRollback!==false)throw new Error(taskText('Cancellation result needs readback.','取消结果需要回读。'));
+  taskUI.task=result.task;taskUI.closed=true;taskUI.notice=taskText('Future dispatch closed. Sent / UNKNOWN operations may need reconciliation; remote effects were not rolled back.','后续调度已关闭。已发送 / UNKNOWN 操作可能需要对账；未回滚远端效果。');
+ }catch(error){if(taskContextCurrent(c)){taskUI.needsRead=true;taskUI.notice=error.message+' '+taskText('Cancellation is unconfirmed. Refresh before any retry; sent / UNKNOWN operations may need reconciliation. No remote rollback is confirmed.','取消尚未确认。请先刷新再决定是否重试；已发送 / UNKNOWN 操作可能需要对账，未确认远端回滚。')}}
+ finally{if(taskContextCurrent(c)){taskUI.busy=false;renderTaskUI()}}
+}
+$('#task-create').onclick=createConversationTask;
+$('#task-discover').onclick=discoverConversationTasks;
+$('#task-refresh').onclick=readConversationTask;
+$('#task-cancel').onclick=cancelConversationTask;
+$('#task-history').onchange=async event=>{const id=event.target.value;resetTaskUI();if(!id||!taskHistoryFor().ids.includes(id))return;taskUI.task={id};await readConversationTask()};
+$('#ai-language').addEventListener('change',()=>queueMicrotask(renderTaskUI));
+renderTaskUI();

@@ -1,34 +1,36 @@
-import React,{useEffect,useState} from "react";
+import React,{useEffect,useRef,useState} from "react";
 import {ActivityIndicator,Alert,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from "react-native";
 import * as Crypto from "expo-crypto";
 import {API_BASE,type Session} from "./api";
 import {createTaskAPI,TaskWorkspaceController,needsOriginalTaskQuery,type Task,type TaskStep,type WorkspaceState} from "./tasks";
 import {nativeTaskPersistence,nativeRunCursorPersistence} from "./taskStorage";
-import {sessionOwnedValue} from "./taskSessionView";
+import {sessionOwnedValue,taskActionCurrent} from "./taskSessionView";
 
-type Props={session:Session|null;conversationId?:string;locale:string;onBack:()=>void};
+type Props={session:Session|null;conversationId?:string;locale:string;onBack:()=>void;isSessionCurrent:()=>boolean};
 function Action({label,disabled,onPress,danger=false}:{label:string;disabled?:boolean;onPress:()=>void;danger?:boolean}){return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled:!!disabled}} disabled={disabled} onPress={onPress} style={[s.button,danger&&s.danger,disabled&&s.disabled]}><Text style={s.buttonText}>{label}</Text></Pressable>}
-export function TaskWorkspace({session,conversationId,locale,onBack}:Props){
+export function TaskWorkspace({session,conversationId,locale,onBack,isSessionCurrent}:Props){
  const zh=locale.startsWith("zh");const label=(a:string,b:string)=>zh?a:b;
  const [storedController,setController]=useState<TaskWorkspaceController|null>(null);
  const [storedState,setState]=useState<WorkspaceState|null>(null),[owner,setOwner]=useState<object|undefined>(),[grantRef,setGrantRef]=useState(""),[prompt,setPrompt]=useState(""),[runId,setRunId]=useState(""),[localError,setLocalError]=useState(""),[shopTools,setShopTools]=useState(false),[newHolder,setNewHolder]=useState("");
  const source=session??undefined;
  const controller=sessionOwnedValue(source,owner,storedController),state=sessionOwnedValue(source,owner,storedState);
+ const currentSession=useRef(source),currentController=useRef(controller),sessionGuard=useRef(isSessionCurrent);
+ currentSession.current=source;currentController.current=controller;sessionGuard.current=isSessionCurrent;
  useEffect(()=>{
-  const abort=new AbortController();let closed=false;let owned:TaskWorkspaceController|null=null;let borrowed:import("./tasks").TaskCredentials|undefined;
+  const abort=new AbortController();let closed=false;let owned:TaskWorkspaceController|null=null;let borrowed:import("./tasks").TaskCredentials|undefined;const current=()=>!closed&&currentSession.current===source&&sessionGuard.current();
   setOwner(source);setController(null);setState(null);setGrantRef("");setPrompt("");setRunId("");setShopTools(false);setNewHolder("");setLocalError("");
   void (async()=>{try{
    const credentials=session?.taskCredentials??await session?.taskRuntime?.openWorkspace(abort.signal);
    if(!credentials)return;borrowed=credentials;
-   if(closed){await credentials.v6?.client.close();return}
-   owned=new TaskWorkspaceController(credentials.identity,createTaskAPI(API_BASE,credentials),nativeTaskPersistence,()=>`taskop_${Crypto.randomUUID().replace(/-/g,"")}`,next=>setState(next),nativeRunCursorPersistence);
+   if(!current()){await credentials.v6?.client.close();return}
+   owned=new TaskWorkspaceController(credentials.identity,createTaskAPI(API_BASE,credentials),nativeTaskPersistence,()=>`taskop_${Crypto.randomUUID().replace(/-/g,"")}`,next=>{if(current())setState(next)},nativeRunCursorPersistence);
    if(!session?.taskCredentials&&credentials.v6)session?.taskRuntime?.bindWorkspace(credentials.v6.client,()=>owned!.whenClosed());
    setController(owned);await owned.restoreOriginalTask();
-  }catch(error){if(owned)owned.dispose();else if(borrowed?.v6)try{await borrowed.v6.client.close()}catch{}if(!closed)setLocalError(error instanceof Error?error.message:String(error))}})();
+  }catch(error){if(owned)owned.dispose();else if(borrowed?.v6)try{await borrowed.v6.client.close()}catch{}if(current())setLocalError(error instanceof Error?error.message:String(error))}})();
   return()=>{closed=true;abort.abort();owned?.dispose()};
  },[session]);
  const task=state?.projection,busy=state?.busy||false;
- const perform=(work:()=>Promise<unknown>)=>{setLocalError("");void work().catch(error=>setLocalError(error instanceof Error?error.message:"TASK_REQUEST_FAILED"))};
+ const perform=(work:()=>Promise<unknown>)=>{const current=()=>taskActionCurrent(currentSession.current,currentController.current,source,controller,sessionGuard.current());if(!current())return;setLocalError("");void Promise.resolve().then(()=>{if(current())return work()}).catch(error=>{if(current())setLocalError(error instanceof Error?error.message:"TASK_REQUEST_FAILED")})};
  const refresh=()=>{if(controller&&task)perform(()=>controller.refreshOriginalTask(task.id));else if(controller)perform(()=>controller.restoreOriginalTask())};
  const snapshot=(value:Task)=>({id:value.id,holder:value.holder,revision:value.revision,generation:value.generation});
  const confirm=(title:string,value:Task,work:(expected:Task)=>Promise<unknown>,extra="")=>{

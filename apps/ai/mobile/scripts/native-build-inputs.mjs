@@ -19,7 +19,7 @@ const config=json('app.json').expo,pkg=json('package.json');
 if(config.ios.bundleIdentifier!=='com.ynxweb4.ai'||config.android.package!=='com.ynxweb4.ai'||config.scheme!=='ynxai'||config.newArchEnabled!==true)throw Error('APP_NATIVE_IDENTITY_OR_ARCHITECTURE_CHANGED');
 const commit=run('source-head','git',['rev-parse','HEAD']).trim();
 const endpoint=process.env.EXPO_PUBLIC_YNX_AI_URL;
-let api={configuredForBuild:false,releaseOrigin:'NOT_SUPPLIED',defaultDevelopmentEndpoint:'http://10.0.2.2:8096',nativeSourceOrigin:'independent original Native Source, not selected by this App variable'};
+let api={configuredForBuild:false,releaseOrigin:'NOT_SUPPLIED',defaultDevelopmentEndpoint:{android:'http://10.0.2.2:8096',ios:'http://127.0.0.1:8096'},nativeSourceOrigin:'independent original Native Source, not selected by this App variable'};
 if(endpoint){const u=new URL(endpoint);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)throw Error('INVALID_PUBLIC_APP_API_BASE');api={...api,configuredForBuild:true,releaseOrigin:u.href};}
 const selected=values.platform==='all'?['ios','android']:[values.platform];
 for(const platform of selected){

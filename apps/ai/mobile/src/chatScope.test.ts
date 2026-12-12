@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {ChatDrafts,ChatScope,guardChatCallbacks} from './chatScope';
+import test from 'node:test';import assert from 'node:assert/strict';import {ChatDrafts,ChatScope,draftForRetirement,guardChatCallbacks} from './chatScope';
 test('switching conversation or session invalidates delayed stream and detail callbacks',()=>{
  const scope=new ChatScope<object>(),a={},b={};scope.setSession(a);scope.select(a,'first');const old=scope.capture(a,'first');scope.select(a,'second');assert.equal(scope.current(old),false);const next=scope.capture(a,'second');scope.setSession(b);scope.select(b,'second');assert.equal(scope.current(next),false);assert.equal(scope.select(a,'first'),false);
 });
@@ -11,3 +11,4 @@ test('only latest list result from the unchanged session and selection may be sh
 });
 test('a late list request from a retired session cannot invalidate the current session request',()=>{const scope=new ChatScope<object>(),old={},current={};scope.setSession(old);scope.setSession(current);const fresh=scope.captureList(current),late=scope.captureList(old);assert.equal(scope.currentList(late),false);assert.equal(scope.currentList(fresh),true)});
 test('unsent drafts stay with their original conversation and session',()=>{const a={},b={},drafts=new ChatDrafts<object>();drafts.put(a,'one','private one');drafts.put(a,'two','private two');assert.equal(drafts.get(a,'one'),'private one');assert.equal(drafts.get(a,'two'),'private two');assert.equal(drafts.get(b,'one'),'')});
+test('switching away from an active generation retains its original draft only in that chat',()=>{const a={},b={},drafts=new ChatDrafts<object>(),request={prompt:'original draft'};drafts.put(a,'one',draftForRetirement('',true,request));assert.equal(drafts.get(a,'one'),'original draft');assert.equal(drafts.get(a,'two'),'');assert.equal(drafts.get(b,'one'),'');assert.equal(draftForRetirement('new draft',true,request),'new draft');assert.equal(draftForRetirement('',false,request),'')});

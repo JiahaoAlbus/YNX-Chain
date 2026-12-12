@@ -174,6 +174,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations", s.authed("ai:conversations", s.handleConversationList))
 	s.mux.HandleFunc("POST /api/conversations", s.authed("ai:conversations", s.handleConversationCreate))
 	s.mux.HandleFunc("GET /api/conversations/{id}", s.authed("ai:conversations", s.handleConversationGet))
+	s.mux.HandleFunc("GET /api/conversations/{id}/generation-observation", s.authed("ai:conversations", s.handleGenerationObservation))
 	s.mux.HandleFunc("PATCH /api/conversations/{id}", s.authed("ai:conversations", s.handleConversationPatch))
 	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.authed("ai:conversations", s.handleConversationDelete))
 	s.mux.HandleFunc("POST /api/conversations/{id}/branch", s.authed("ai:conversations", s.handleConversationBranch))
@@ -501,6 +502,13 @@ func (s *Server) handleConversationBranch(w http.ResponseWriter, r *http.Request
 	}
 	branch, err := s.store.BranchConversation(session.Account, r.PathValue("id"), boundedText(in.ThroughMessageID, 120), in.Title)
 	if err != nil {
+		var persistence *branchPersistenceError
+		if errors.As(err, &persistence) {
+			// After rename a branch may be visible despite an error. Do not
+			// present the failure as invalid input or expose filesystem details.
+			writeError(w, http.StatusServiceUnavailable, "branch creation outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -515,7 +523,12 @@ func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request
 	}
 	c, err := s.store.CreateConversation(session.Account, in.Title)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		var persistence *conversationCreatePersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "conversation creation outcome is unconfirmed")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "conversation could not be created")
 		return
 	}
 	writeJSON(w, http.StatusCreated, c)
@@ -547,6 +560,11 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request,
 		err = errors.New("title or archived is required")
 	}
 	if err != nil {
+		var persistence *conversationUpdatePersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "conversation update outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -558,6 +576,15 @@ func (s *Server) handleConversationDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.DeleteConversation(session.Account, r.PathValue("id")); err != nil {
+		if errors.Is(err, errTaskEffectUnresolved) {
+			writeError(w, http.StatusConflict, "conversation has unconfirmed task operations; recover them before deletion")
+			return
+		}
+		var persistence *conversationDeletePersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "conversation deletion outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusNotFound, "conversation not found")
 		return
 	}
@@ -591,6 +618,11 @@ func (s *Server) handleAttachmentCreate(w http.ResponseWriter, r *http.Request, 
 		}
 		a, err := s.store.AddTaskModelReportAttachment(session, r.PathValue("id"), in.TaskID, in.RunID)
 		if err != nil {
+			var persistence *attachmentPersistenceError
+			if errors.As(err, &persistence) {
+				writeError(w, http.StatusServiceUnavailable, "attachment creation outcome is unconfirmed")
+				return
+			}
 			writeError(w, http.StatusConflict, "current verified original report required")
 			return
 		}
@@ -604,6 +636,11 @@ func (s *Server) handleAttachmentCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	a, err := s.store.AddAttachment(session.Account, r.PathValue("id"), in.Name, in.MIMEType, data)
 	if err != nil {
+		var persistence *attachmentPersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "attachment creation outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -612,6 +649,11 @@ func (s *Server) handleAttachmentCreate(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) handleAttachmentDelete(w http.ResponseWriter, r *http.Request, session ProductSession) {
 	if err := s.store.DeleteAttachment(session.Account, r.PathValue("id"), r.PathValue("attachmentId")); err != nil {
+		var persistence *attachmentPersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "attachment deletion outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
@@ -633,13 +675,60 @@ type generationInput struct {
 	ContinueFrom       string                    `json:"continueFrom,omitempty"`
 }
 
+// Go's JSON decoder accepts repeated fields, including case-insensitive and
+// escaped spellings. A generation request must have only one interpretation
+// before its original operation ID and inputs are recorded.
+func (in *generationInput) UnmarshalJSON(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return errors.New("generation request must be an object")
+	}
+	var names []string
+	for decoder.More() {
+		if len(names) >= 64 {
+			return errors.New("too many generation request fields")
+		}
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return errors.New("invalid generation request field")
+		}
+		for _, previous := range names {
+			if strings.EqualFold(previous, name) {
+				return errors.New("duplicate generation request field")
+			}
+		}
+		names = append(names, name)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	type plainGenerationInput generationInput
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	return strict.Decode((*plainGenerationInput)(in))
+}
+
 func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session ProductSession) {
 	conversationID := r.PathValue("id")
 	var in generationInput
 	if !decodeJSON(w, r, &in, 64<<10) {
 		return
 	}
-	in.GenerationID = boundedText(in.GenerationID, 100)
+	// The client must retain this exact locator for read-only recovery. Never
+	// silently trim or truncate it into a different operation identifier.
+	if in.GenerationID == "" || strings.TrimSpace(in.GenerationID) != in.GenerationID || len([]rune(in.GenerationID)) > 100 {
+		writeError(w, http.StatusBadRequest, "one exact generationId is required")
+		return
+	}
 	in.Prompt = strings.TrimSpace(in.Prompt)
 	in.ContinueFrom = boundedText(in.ContinueFrom, 120)
 	if in.Prompt == "" && in.ContinueFrom != "" {
@@ -670,6 +759,10 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session 
 	}
 	if _, _, err := s.store.Conversation(session.Account, conversationID); err != nil {
 		writeError(w, http.StatusNotFound, "conversation not found")
+		return
+	}
+	if s.store.GenerationRecorded(session.Account, in.GenerationID) {
+		writeError(w, http.StatusConflict, "original generation is already recorded; query its existing conversation")
 		return
 	}
 	policy := s.store.Policy(session.Account)
@@ -735,9 +828,14 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session 
 	s.generations[in.GenerationID] = activeGeneration{cancel: cancel, account: session.Account, conversationID: conversationID}
 	s.mu.Unlock()
 	defer func() { cancel(); s.mu.Lock(); delete(s.generations, in.GenerationID); s.mu.Unlock() }()
-	user := Message{Role: "user", Content: in.Prompt, Status: "complete", IncludedContext: cleanList(in.IncludedContext), ExcludedContext: cleanList(in.ExcludedContext), RetryOf: in.RetryOf}
-	if _, err := s.store.AddMessage(session.Account, conversationID, user); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	user := Message{Role: "user", Content: in.Prompt, Status: "complete", GenerationID: in.GenerationID, IncludedContext: cleanList(in.IncludedContext), ExcludedContext: cleanList(in.ExcludedContext), RetryOf: in.RetryOf}
+	savedUser, err := s.store.AddMessage(session.Account, conversationID, user)
+	if err != nil {
+		if errors.Is(err, errGenerationAlreadyRecorded) {
+			writeError(w, http.StatusConflict, "original generation is already recorded; query its existing conversation")
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "message persistence outcome is unconfirmed; generation was not started")
 		return
 	}
 	payload := map[string]any{"session": conversationID, "prompt": in.Prompt, "outputLanguage": in.OutputLanguage, "includedContext": cleanList(in.IncludedContext), "excludedContext": cleanList(in.ExcludedContext), "attachments": attachments, "productContexts": resolvedProductContexts, "continueFrom": in.ContinueFrom}
@@ -770,6 +868,15 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session 
 		s.streamFailure(w, message, in.GenerationID)
 		return
 	}
+	requestIDs := resp.Header.Values("X-Request-ID")
+	if len(requestIDs) > 1 || (len(requestIDs) == 1 && (requestIDs[0] == "" || requestIDs[0] != strings.TrimSpace(requestIDs[0]) || len(requestIDs[0]) > 160 || strings.Contains(requestIDs[0], ","))) {
+		s.streamFailure(w, "gateway response request identifier is ambiguous", in.GenerationID)
+		return
+	}
+	var gatewayRequestID string
+	if len(requestIDs) == 1 {
+		gatewayRequestID = requestIDs[0]
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -781,13 +888,13 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session 
 	writeSSE(w, "metadata", map[string]any{"generationId": in.GenerationID, "provider": providerName, "model": model, "actualUsageReported": false})
 	flusher.Flush()
 	answer := strings.Builder{}
-	stream, streamErr := consumeProviderSSE(resp.Body, func(text string) {
+	stream, streamErr := consumeProviderSSE(resp.Body, conversationID, gatewayRequestID, func(text string) {
 		answer.WriteString(text)
 		writeSSE(w, "token", map[string]string{"text": text})
 		flusher.Flush()
 	})
 	if streamErr != nil || ctx.Err() != nil {
-		s.streamFailureAfterStart(w, flusher, "Generation interrupted. Retry is available; no completion was claimed.", in.GenerationID)
+		s.streamFailureAfterStart(w, flusher, "Generation interrupted; the original outcome is unconfirmed and no completion was claimed.", in.GenerationID)
 		return
 	}
 	if strings.TrimSpace(answer.String()) == "" {
@@ -795,10 +902,11 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request, session 
 		return
 	}
 	cost := s.estimateCost(in.Prompt, answer.String())
-	assistant := Message{Role: "assistant", Content: answer.String(), Status: "complete", Provider: providerName, Model: model, RequestID: stream.RequestID, RetryOf: in.RetryOf, IncludedContext: cleanList(in.IncludedContext), ExcludedContext: cleanList(in.ExcludedContext), Cost: cost}
+	assistant := Message{Role: "assistant", Content: answer.String(), Status: "complete", Provider: providerName, Model: model, RequestID: stream.RequestID, GenerationID: in.GenerationID, RetryOf: in.RetryOf, InputMessageID: savedUser.ID, IncludedContext: cleanList(in.IncludedContext), ExcludedContext: cleanList(in.ExcludedContext), Cost: cost}
 	saved, err := s.store.AddMessage(session.Account, conversationID, assistant)
 	if err != nil {
-		s.streamFailureAfterStart(w, flusher, "Response arrived but encrypted persistence failed.", in.GenerationID)
+		writeSSE(w, "error", map[string]any{"generationId": in.GenerationID, "error": "Response arrived but encrypted persistence could not be confirmed.", "retryable": false})
+		flusher.Flush()
 		return
 	}
 	writeSSE(w, "done", map[string]any{"generationId": in.GenerationID, "messageId": saved.ID, "cost": cost})
@@ -809,7 +917,7 @@ type providerStreamResult struct {
 	RequestID string
 }
 
-func consumeProviderSSE(reader io.Reader, onToken func(string)) (providerStreamResult, error) {
+func consumeProviderSSE(reader io.Reader, expectedSession, expectedRequestID string, onToken func(string)) (providerStreamResult, error) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	event := ""
@@ -826,14 +934,30 @@ func consumeProviderSSE(reader io.Reader, onToken func(string)) (providerStreamR
 		joined := strings.Join(data, "\n")
 		switch event {
 		case "metadata":
+			if result.RequestID != "" {
+				return errors.New("provider stream repeated metadata")
+			}
 			var meta struct {
-				RequestID string `json:"requestId"`
+				RequestID string          `json:"requestId"`
+				SessionID json.RawMessage `json:"sessionId"`
 			}
 			if json.Unmarshal([]byte(joined), &meta) != nil || strings.TrimSpace(meta.RequestID) == "" {
 				return errors.New("provider stream metadata is invalid")
 			}
+			if expectedRequestID != "" && meta.RequestID != expectedRequestID {
+				return errors.New("provider stream request does not match gateway response")
+			}
+			if meta.SessionID != nil {
+				var sessionID string
+				if json.Unmarshal(meta.SessionID, &sessionID) != nil || sessionID == "" || sessionID != expectedSession {
+					return errors.New("provider stream session does not match request")
+				}
+			}
 			result.RequestID = boundedText(meta.RequestID, 160)
 		case "token":
+			if result.RequestID == "" {
+				return errors.New("provider stream token precedes metadata")
+			}
 			var token struct {
 				Text string `json:"text"`
 			}
@@ -846,6 +970,16 @@ func consumeProviderSSE(reader io.Reader, onToken func(string)) (providerStreamR
 				var value any
 				if json.Unmarshal([]byte(joined), &value) != nil {
 					return errors.New("provider stream terminal event is invalid")
+				}
+				object, ok := value.(map[string]any)
+				if !ok {
+					return errors.New("provider stream terminal event is invalid")
+				}
+				if rawID, exists := object["requestId"]; exists {
+					id, ok := rawID.(string)
+					if !ok || id == "" || id != result.RequestID {
+						return errors.New("provider stream terminal request does not match metadata")
+					}
 				}
 			}
 			terminal = true
@@ -893,10 +1027,10 @@ func consumeProviderSSE(reader io.Reader, onToken func(string)) (providerStreamR
 func (s *Server) streamFailure(w http.ResponseWriter, message, generationID string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	writeSSE(w, "error", map[string]any{"generationId": generationID, "error": message, "retryable": true})
+	writeSSE(w, "error", map[string]any{"generationId": generationID, "error": message, "retryable": false})
 }
 func (s *Server) streamFailureAfterStart(w http.ResponseWriter, flusher http.Flusher, message, generationID string) {
-	writeSSE(w, "error", map[string]any{"generationId": generationID, "error": message, "retryable": true})
+	writeSSE(w, "error", map[string]any{"generationId": generationID, "error": message, "retryable": false})
 	flusher.Flush()
 }
 func writeSSE(w io.Writer, event string, value any) {
@@ -1118,6 +1252,17 @@ func (s *Server) handlePrivacyPut(w http.ResponseWriter, r *http.Request, sessio
 	}
 	p, err := s.store.SetPolicy(session.Account, in)
 	if err != nil {
+		if errors.Is(err, errTaskEffectUnresolved) {
+			writeError(w, http.StatusConflict, "retention change would remove access to unconfirmed task operations; recover them first")
+			return
+		}
+		var persistence *policyPersistenceError
+		if errors.As(err, &persistence) {
+			// A failure after rename can have changed durable state. Keep the
+			// result unconfirmed; do not disclose internal filesystem errors.
+			writeError(w, http.StatusServiceUnavailable, "policy save outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1129,7 +1274,11 @@ func (s *Server) handleDataDelete(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	if err := s.store.DeleteAccount(session.Account); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, errTaskEffectUnresolved) {
+			writeError(w, http.StatusConflict, "account has unconfirmed task operations; recover them before deletion")
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "account data deletion outcome is unconfirmed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

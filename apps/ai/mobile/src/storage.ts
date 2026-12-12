@@ -1,7 +1,10 @@
 import * as SecureStore from "expo-secure-store";
 import type {Locale} from "./i18n/catalog";
+import {GenerationJournal} from "./generationJournal";
 
 const KEYS={token:"ynx.ai.session.token",deviceId:"ynx.ai.session.device",deviceSecret:"ynx.ai.device.p256",locale:"ynx.ai.locale",output:"ynx.ai.output",lastConversation:"ynx.ai.lastConversation",pendingRevocation:"ynx.ai.session.pendingRevocation"} as const;
+const generationKey="ynx.ai.generation.pending.v1";
+export const generationJournal=new GenerationJournal({get:()=>SecureStore.getItemAsync(generationKey),set:value=>SecureStore.setItemAsync(generationKey,value)});
 export type RestoredState={token:string;deviceId:string;deviceSecret:string;locale:Locale|null;outputLanguage:Locale;lastConversation:string|null};
 export async function restoreState():Promise<RestoredState>{
   const [token,deviceId,deviceSecret,locale,outputLanguage,lastConversation]=await Promise.all([KEYS.token,KEYS.deviceId,KEYS.deviceSecret,KEYS.locale,KEYS.output,KEYS.lastConversation].map(key=>SecureStore.getItemAsync(key)));

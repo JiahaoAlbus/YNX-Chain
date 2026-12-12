@@ -28,6 +28,15 @@ type storedProviderCredential struct {
 	Cipher string `json:"cipher"`
 }
 
+// The cause is retained for internal diagnosis, while Error never exposes it
+// or credential material to the caller.
+type providerCredentialPersistenceError struct{ cause error }
+
+func (e *providerCredentialPersistenceError) Error() string {
+	return "provider credential persistence outcome is unconfirmed"
+}
+func (e *providerCredentialPersistenceError) Unwrap() error { return e.cause }
+
 func (s *Store) ListProviderCredentials(account string) []ProviderCredentialMetadata {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,10 +63,12 @@ func (s *Store) SaveProviderCredential(account, provider, model, apiKey string) 
 	if err != nil {
 		return ProviderCredentialMetadata{}, errors.New("could not protect provider credential")
 	}
-	if s.state.ProviderCredentials == nil {
+	outerWasNil := s.state.ProviderCredentials == nil
+	if outerWasNil {
 		s.state.ProviderCredentials = map[string]map[string]storedProviderCredential{}
 	}
-	records := s.state.ProviderCredentials[account]
+	records, hadAccount := s.state.ProviderCredentials[account]
+	accountWasNil := records == nil
 	if records == nil {
 		records = map[string]storedProviderCredential{}
 		s.state.ProviderCredentials[account] = records
@@ -69,12 +80,23 @@ func (s *Store) SaveProviderCredential(account, provider, model, apiKey string) 
 	metadata := ProviderCredentialMetadata{Provider: provider, Model: model, UpdatedAt: s.now().UTC()}
 	records[provider] = storedProviderCredential{ProviderCredentialMetadata: metadata, Nonce: nonce, Cipher: ciphertext}
 	if err := s.saveLocked(); err != nil {
-		if exists {
-			records[provider] = previous
-		} else {
-			delete(records, provider)
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			if exists {
+				records[provider] = previous
+			} else {
+				delete(records, provider)
+			}
+			if !hadAccount {
+				delete(s.state.ProviderCredentials, account)
+			} else if accountWasNil {
+				s.state.ProviderCredentials[account] = nil
+			}
+			if outerWasNil {
+				s.state.ProviderCredentials = nil
+			}
 		}
-		return ProviderCredentialMetadata{}, errors.New("could not persist provider credential")
+		return ProviderCredentialMetadata{}, &providerCredentialPersistenceError{cause: err}
 	}
 	return metadata, nil
 }
@@ -104,8 +126,11 @@ func (s *Store) DeleteProviderCredential(account, provider string) error {
 	}
 	delete(records, provider)
 	if err := s.saveLocked(); err != nil {
-		records[provider] = previous
-		return errors.New("could not delete provider credential")
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			records[provider] = previous
+		}
+		return &providerCredentialPersistenceError{cause: err}
 	}
 	return nil
 }
@@ -169,6 +194,11 @@ func (s *Server) handleSaveProviderCredential(w http.ResponseWriter, r *http.Req
 	metadata, err := s.store.SaveProviderCredential(session.Account, r.PathValue("provider"), strings.TrimSpace(input.Model), input.APIKey)
 	input.APIKey = ""
 	if err != nil {
+		var persistence *providerCredentialPersistenceError
+		if errors.As(err, &persistence) {
+			writeError(w, http.StatusServiceUnavailable, "provider credential storage outcome is unconfirmed")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -182,7 +212,7 @@ func (s *Server) handleDeleteProviderCredential(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err := s.store.DeleteProviderCredential(session.Account, r.PathValue("provider")); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusServiceUnavailable, "provider credential deletion outcome is unconfirmed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

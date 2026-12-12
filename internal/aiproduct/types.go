@@ -19,18 +19,27 @@ type Conversation struct {
 	MessageCount  int       `json:"messageCount"`
 	LastPreview   string    `json:"lastPreview,omitempty"`
 	RetentionDays int       `json:"retentionDays"`
+	// RetentionDeferred is a read-time observation, not a persistence receipt.
+	RetentionDeferred bool `json:"retentionDeferred,omitempty"`
 }
 
 type Message struct {
-	ID              string    `json:"id"`
-	ConversationID  string    `json:"conversationId"`
-	Role            string    `json:"role"`
-	Content         string    `json:"content"`
-	Status          string    `json:"status"`
-	Provider        string    `json:"provider,omitempty"`
-	Model           string    `json:"model,omitempty"`
-	RequestID       string    `json:"requestId,omitempty"`
-	RetryOf         string    `json:"retryOf,omitempty"`
+	ID             string `json:"id"`
+	ConversationID string `json:"conversationId"`
+	Role           string `json:"role"`
+	Content        string `json:"content"`
+	Status         string `json:"status"`
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
+	RequestID      string `json:"requestId,omitempty"`
+	// GenerationID binds retained input and output to the original client
+	// generation. Older messages may not contain this field.
+	GenerationID string `json:"generationId,omitempty"`
+	RetryOf      string `json:"retryOf,omitempty"`
+	// InputMessageID is assigned by the server to a completed assistant reply.
+	// It identifies the exact user message saved for that generation, rather
+	// than guessing from message order or a caller-supplied retry reference.
+	InputMessageID  string    `json:"inputMessageId,omitempty"`
 	IncludedContext []string  `json:"includedContext,omitempty"`
 	ExcludedContext []string  `json:"excludedContext,omitempty"`
 	Cost            Cost      `json:"cost"`

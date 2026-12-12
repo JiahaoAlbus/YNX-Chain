@@ -19,6 +19,13 @@ export class ChatDrafts<S extends object>{
  get(session:S,conversation:string){return this.drafts.get(session)?.get(conversation)??''}
 }
 
+// An active stream may have cleared the composer after saving its locator.
+// Preserve the interrupted input without overwriting a newer unsent draft.
+export function draftForRetirement(draft:string,streamActive:boolean,request:Record<string,unknown>|null){
+ if(draft||!streamActive||typeof request?.prompt!=='string')return draft;
+ return request.prompt;
+}
+
 export function guardChatCallbacks<T>(current:()=>boolean, callbacks:{onMetadata:(value:unknown)=>void;onToken:(text:string)=>void;onDone:(value:T)=>void;onError:(error:Error)=>void}){
  return {onMetadata:(value:unknown)=>{if(current())callbacks.onMetadata(value)},onToken:(text:string)=>{if(current())callbacks.onToken(text)},onDone:(value:T)=>{if(current())callbacks.onDone(value)},onError:(error:Error)=>{if(current())callbacks.onError(error)}};
 }

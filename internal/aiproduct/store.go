@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,12 +66,62 @@ type Store struct {
 	authorityEpoch    atomic.Pointer[taskStoreEpoch]
 	taskOutcomeIndex  atomic.Pointer[taskActionOutcomeIndex]
 	taskActionStaging bool
-	path              string
-	aead              cipher.AEAD
-	browserCookieKey  []byte
-	now               func() time.Time
-	state             persistentState
+	// syncStateDir is nil in production; tests use it to exercise a failure
+	// after rename without touching any real product state.
+	syncStateDir     func(*os.File) error
+	path             string
+	aead             cipher.AEAD
+	browserCookieKey []byte
+	now              func() time.Time
+	state            persistentState
 }
+
+// stateAfterRenameError means the replacement is visible but its directory
+// entry may not be durable. Callers must preserve the outcome as uncertain.
+type stateAfterRenameError struct{ cause error }
+
+func (e *stateAfterRenameError) Error() string { return e.cause.Error() }
+func (e *stateAfterRenameError) Unwrap() error { return e.cause }
+
+// policyPersistenceError separates a valid request that could not be saved
+// from a policy validation error. Its cause retains the persistence first cause.
+type policyPersistenceError struct{ cause error }
+
+func (e *policyPersistenceError) Error() string { return e.cause.Error() }
+func (e *policyPersistenceError) Unwrap() error { return e.cause }
+
+// branchPersistenceError distinguishes a storage failure from invalid branch
+// input; its wrapped cause retains whether rename had already completed.
+type branchPersistenceError struct{ cause error }
+
+func (e *branchPersistenceError) Error() string { return e.cause.Error() }
+func (e *branchPersistenceError) Unwrap() error { return e.cause }
+
+// conversationDeletePersistenceError preserves an uncertain deletion outcome.
+type conversationDeletePersistenceError struct{ cause error }
+
+func (e *conversationDeletePersistenceError) Error() string { return e.cause.Error() }
+func (e *conversationDeletePersistenceError) Unwrap() error { return e.cause }
+
+type conversationCreatePersistenceError struct{ cause error }
+
+func (e *conversationCreatePersistenceError) Error() string { return e.cause.Error() }
+func (e *conversationCreatePersistenceError) Unwrap() error { return e.cause }
+
+type conversationUpdatePersistenceError struct{ cause error }
+
+func (e *conversationUpdatePersistenceError) Error() string { return e.cause.Error() }
+func (e *conversationUpdatePersistenceError) Unwrap() error { return e.cause }
+
+type attachmentPersistenceError struct{ cause error }
+
+func (e *attachmentPersistenceError) Error() string { return e.cause.Error() }
+func (e *attachmentPersistenceError) Unwrap() error { return e.cause }
+
+type accountDeletePersistenceError struct{ cause error }
+
+func (e *accountDeletePersistenceError) Error() string { return e.cause.Error() }
+func (e *accountDeletePersistenceError) Unwrap() error { return e.cause }
 
 func NewStore(path string, key []byte) (*Store, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) == string(filepath.Separator) {
@@ -160,11 +212,15 @@ func (s *Store) persistStateLocked() error {
 	}
 	dir, err := os.Open(filepath.Dir(s.path))
 	if err != nil {
-		return err
+		return &stateAfterRenameError{cause: err}
 	}
 	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return err
+	syncDir := s.syncStateDir
+	if syncDir == nil {
+		syncDir = (*os.File).Sync
+	}
+	if err := syncDir(dir); err != nil {
+		return &stateAfterRenameError{cause: err}
 	}
 	s.refreshTaskOutcomeIndexLocked()
 	return nil
@@ -213,9 +269,21 @@ func (s *Store) CreateConversation(account, title string) (Conversation, error) 
 	}
 	p := s.policyLocked(account)
 	c := Conversation{ID: randomID("conv"), Account: account, Title: title, CreatedAt: now, UpdatedAt: now, RetentionDays: p.RetentionDays}
+	if _, exists := s.state.Conversations[c.ID]; exists {
+		return Conversation{}, errors.New("conversation identifier collision")
+	}
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	s.state.Conversations[c.ID] = c
 	s.auditLocked(account, "conversation_created", c.ID, "metadata created")
-	return c, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			delete(s.state.Conversations, c.ID)
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
+		}
+		return c, &conversationCreatePersistenceError{cause: err}
+	}
+	return c, nil
 }
 
 func (s *Store) ListConversations(account string, archived bool) []Conversation {
@@ -225,6 +293,7 @@ func (s *Store) ListConversations(account string, archived bool) []Conversation 
 	out := []Conversation{}
 	for _, c := range s.state.Conversations {
 		if c.Account == account && c.Archived == archived {
+			c.RetentionDeferred = s.retentionDeferredLocked(c)
 			out = append(out, c)
 		}
 	}
@@ -248,6 +317,7 @@ func (s *Store) SearchConversations(account, query string, archived bool) ([]Con
 		if c.Account != account || c.Archived != archived {
 			continue
 		}
+		c.RetentionDeferred = s.retentionDeferredLocked(c)
 		matched := strings.Contains(strings.ToLower(c.Title), query)
 		if !matched {
 			for _, stored := range s.state.Messages[c.ID] {
@@ -276,6 +346,7 @@ func (s *Store) Conversation(account, id string) (Conversation, []Message, error
 	if !ok || c.Account != account {
 		return Conversation{}, nil, os.ErrNotExist
 	}
+	c.RetentionDeferred = s.retentionDeferredLocked(c)
 	messages := make([]Message, 0, len(s.state.Messages[id]))
 	for _, stored := range s.state.Messages[id] {
 		plain, err := s.decrypt(account, stored)
@@ -300,10 +371,20 @@ func (s *Store) RenameConversation(account, id, title string) (Conversation, err
 	if title == "" {
 		return Conversation{}, errors.New("title is required")
 	}
+	previous := c
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	c.Title, c.UpdatedAt = title, s.now().UTC()
 	s.state.Conversations[id] = c
 	s.auditLocked(account, "conversation_renamed", id, "title updated")
-	return c, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state.Conversations[id] = previous
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
+		}
+		return c, &conversationUpdatePersistenceError{cause: err}
+	}
+	return c, nil
 }
 
 func (s *Store) ArchiveConversation(account, id string, archived bool) (Conversation, error) {
@@ -313,10 +394,20 @@ func (s *Store) ArchiveConversation(account, id string, archived bool) (Conversa
 	if !ok || c.Account != account {
 		return Conversation{}, os.ErrNotExist
 	}
+	previous := c
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	c.Archived, c.UpdatedAt = archived, s.now().UTC()
 	s.state.Conversations[id] = c
 	s.auditLocked(account, "conversation_archive_changed", id, fmt.Sprintf("archived=%t", archived))
-	return c, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state.Conversations[id] = previous
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
+		}
+		return c, &conversationUpdatePersistenceError{cause: err}
+	}
+	return c, nil
 }
 
 func (s *Store) DeleteConversation(account, id string) error {
@@ -326,11 +417,106 @@ func (s *Store) DeleteConversation(account, id string) error {
 	if !ok || c.Account != account {
 		return os.ErrNotExist
 	}
+	if s.conversationHasUnresolvedTaskLocked(account, id) {
+		return errTaskEffectUnresolved
+	}
+	messages, hadMessages := s.state.Messages[id]
+	attachments, hadAttachments := s.state.Attachments[id]
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	delete(s.state.Messages, id)
 	delete(s.state.Attachments, id)
 	delete(s.state.Conversations, id)
 	s.auditLocked(account, "conversation_deleted", id, "encrypted content and metadata removed")
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state.Conversations[id] = c
+			if hadMessages {
+				s.state.Messages[id] = messages
+			}
+			if hadAttachments {
+				s.state.Attachments[id] = attachments
+			}
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
+		}
+		return &conversationDeletePersistenceError{cause: err}
+	}
+	return nil
+}
+
+// A task's original read and reconciliation paths require its conversation
+// ACL. Removing the conversation while an effect is unresolved would make
+// retained original records inaccessible without proving their outcome.
+func (s *Store) conversationHasUnresolvedTaskLocked(account, conversationID string) bool {
+	for _, outcome := range s.state.TaskActionOutcomes {
+		if outcome.View.ConversationID == conversationID && (outcome.View.State == "PENDING" || outcome.View.State == "UNKNOWN") {
+			return true
+		}
+	}
+	for _, task := range s.state.Tasks {
+		if task.Account != account || task.ConversationID != conversationID {
+			continue
+		}
+		if task.Status == "RECONCILING" || s.taskHasUnresolvedEffectLocked(task.ID) {
+			return true
+		}
+		for _, run := range s.state.TaskRuns {
+			if run.Account != account || run.TaskID != task.ID {
+				continue
+			}
+			if taskRunNeedsRecovery(run) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func taskRunNeedsRecovery(run taskModelRun) bool {
+	if run.Active || run.ReturnState == taskModelReturnPending || taskRunHasUndeliveredAnswer(run) {
+		return true
+	}
+	switch run.Status {
+	case "PENDING", "WORKING", "NEEDS_APPROVAL", "UNKNOWN", "DISPATCHING", "RECONCILING", "RETURN_PENDING":
+		return true
+	}
+	return false
+}
+
+func (s *Store) accountHasUnresolvedTaskLocked(account string) bool {
+	for _, c := range s.state.Conversations {
+		if c.Account == account && s.conversationHasUnresolvedTaskLocked(account, c.ID) {
+			return true
+		}
+	}
+	// Orphaned records are also retained. Their absence from a conversation
+	// list is not proof that an original operation has settled.
+	for _, outcome := range s.state.TaskActionOutcomes {
+		if outcome.View.Principal.Account == account && (outcome.View.State == "PENDING" || outcome.View.State == "UNKNOWN") {
+			return true
+		}
+	}
+	for _, task := range s.state.Tasks {
+		if task.Account == account && s.conversationHasUnresolvedTaskLocked(account, task.ConversationID) {
+			return true
+		}
+	}
+	for _, run := range s.state.TaskRuns {
+		if run.Account == account && taskRunNeedsRecovery(run) {
+			return true
+		}
+	}
+	for _, action := range s.state.Actions {
+		if action.Account == account && action.ToolStep != nil && s.taskHasUnresolvedEffectLocked(action.ToolStep.TaskID) {
+			return true
+		}
+	}
+	for _, delivery := range s.state.WebDAVDeliveries {
+		if delivery.Account == account && (s.verifyWebDAVRecord(delivery) != nil || delivery.Receipt.State != "CONTENT_PRESENT") {
+			return true
+		}
+	}
+	return false
 }
 
 // BranchConversation creates a new encrypted conversation containing messages up
@@ -363,7 +549,22 @@ func (s *Store) BranchConversation(account, id, throughMessageID, title string) 
 	now := s.now().UTC()
 	p := s.policyLocked(account)
 	branch := Conversation{ID: randomID("conv"), Account: account, Title: title, CreatedAt: now, UpdatedAt: now, RetentionDays: p.RetentionDays}
+	if _, exists := s.state.Conversations[branch.ID]; exists {
+		return Conversation{}, errors.New("branch identifier collision")
+	}
+	if _, exists := s.state.Messages[branch.ID]; exists {
+		return Conversation{}, errors.New("branch identifier collision")
+	}
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	s.state.Conversations[branch.ID] = branch
+	// Branching assigns fresh IDs. Remap an input only when its original user
+	// message is unique, belongs to this source conversation, and was actually
+	// copied before the reply. Legacy or inconsistent links remain absent.
+	counts := make(map[string]int, limit)
+	for _, stored := range items[:limit] {
+		counts[stored.ID]++
+	}
+	copiedInputs := make(map[string]string)
 	for _, stored := range items[:limit] {
 		plain, err := s.decrypt(account, stored)
 		if err != nil {
@@ -373,6 +574,13 @@ func (s *Store) BranchConversation(account, id, throughMessageID, title string) 
 		}
 		m := stored.Message
 		m.ID, m.ConversationID, m.CreatedAt = randomID("msg"), branch.ID, now
+		// A copied message is not the original generation operation.
+		m.GenerationID = ""
+		if m.Role == "assistant" && stored.ConversationID == id {
+			m.InputMessageID = copiedInputs[m.InputMessageID]
+		} else {
+			m.InputMessageID = ""
+		}
 		nonce, cipherText, err := s.encrypt(account, branch.ID, m.ID, plain)
 		if err != nil {
 			delete(s.state.Conversations, branch.ID)
@@ -380,6 +588,9 @@ func (s *Store) BranchConversation(account, id, throughMessageID, title string) 
 			return Conversation{}, err
 		}
 		s.state.Messages[branch.ID] = append(s.state.Messages[branch.ID], storedMessage{Message: m, Nonce: nonce, Cipher: cipherText})
+		if stored.Role == "user" && stored.ConversationID == id && stored.ID != "" && counts[stored.ID] == 1 {
+			copiedInputs[stored.ID] = m.ID
+		}
 		branch.MessageCount++
 	}
 	if branch.MessageCount > 0 {
@@ -387,7 +598,16 @@ func (s *Store) BranchConversation(account, id, throughMessageID, title string) 
 	}
 	s.state.Conversations[branch.ID] = branch
 	s.auditLocked(account, "conversation_branched", branch.ID, fmt.Sprintf("source=%s messages=%d", id, branch.MessageCount))
-	return branch, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			delete(s.state.Conversations, branch.ID)
+			delete(s.state.Messages, branch.ID)
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
+		}
+		return branch, &branchPersistenceError{cause: err}
+	}
+	return branch, nil
 }
 
 func (s *Store) AddAttachment(account, conversationID, name, mimeType string, data []byte) (Attachment, error) {
@@ -421,14 +641,21 @@ func (s *Store) addAttachmentLocked(account, conversationID, name, mimeType stri
 	}
 	hash := sha256.Sum256(data)
 	a := Attachment{ID: id, ConversationID: conversationID, Name: name, MIMEType: mimeType, Size: len(data), SHA256: hex.EncodeToString(hash[:]), CreatedAt: s.now().UTC()}
-	previous := s.state.Attachments[conversationID]
-	audits, sequence := s.state.Audits, s.state.AuditSequence
+	previous, hadPrevious := s.state.Attachments[conversationID]
+	audits, sequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	s.state.Attachments[conversationID] = append(s.state.Attachments[conversationID], storedAttachment{Attachment: a, Nonce: nonce, Cipher: cipherText})
 	s.auditLocked(account, "attachment_stored", id, "bounded encrypted attachment stored")
 	if err := s.saveLocked(); err != nil {
-		s.state.Attachments[conversationID] = previous
-		s.state.Audits, s.state.AuditSequence = audits, sequence
-		return Attachment{}, err
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			if hadPrevious {
+				s.state.Attachments[conversationID] = previous
+			} else {
+				delete(s.state.Attachments, conversationID)
+			}
+			s.state.Audits, s.state.AuditSequence = audits, sequence
+		}
+		return Attachment{}, &attachmentPersistenceError{cause: err}
 	}
 	return a, nil
 }
@@ -455,11 +682,15 @@ func (s *Store) AttachmentContexts(account, conversationID string, ids []string)
 		return nil, os.ErrNotExist
 	}
 	wanted := map[string]bool{}
-	for _, id := range cleanList(ids) {
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if wanted[id] {
+			return nil, errors.New("attachment ids must be unique")
+		}
 		wanted[id] = true
-	}
-	if len(wanted) != len(cleanList(ids)) {
-		return nil, errors.New("attachment ids must be unique")
 	}
 	out := make([]AttachmentContext, 0, len(wanted))
 	for _, stored := range s.state.Attachments[conversationID] {
@@ -469,6 +700,10 @@ func (s *Store) AttachmentContexts(account, conversationID string, ids []string)
 		plain, err := s.decrypt(account, storedMessage{Message: Message{ID: stored.ID, ConversationID: conversationID}, Nonce: stored.Nonce, Cipher: stored.Cipher})
 		if err != nil {
 			return nil, err
+		}
+		digest := sha256.Sum256([]byte(plain))
+		if stored.ConversationID != conversationID || stored.Size != len([]byte(plain)) || stored.SHA256 != hex.EncodeToString(digest[:]) {
+			return nil, errors.New("attachment content does not match stored metadata")
 		}
 		out = append(out, AttachmentContext{ID: stored.ID, Name: stored.Name, MIMEType: stored.MIMEType, Text: plain})
 		delete(wanted, stored.ID)
@@ -489,12 +724,45 @@ func (s *Store) DeleteAttachment(account, conversationID, attachmentID string) e
 	items := s.state.Attachments[conversationID]
 	for i, stored := range items {
 		if stored.ID == attachmentID {
+			previous := slices.Clone(items)
+			audits, sequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 			s.state.Attachments[conversationID] = append(items[:i], items[i+1:]...)
 			s.auditLocked(account, "attachment_deleted", attachmentID, "encrypted attachment removed")
-			return s.saveLocked()
+			if err := s.saveLocked(); err != nil {
+				var afterRename *stateAfterRenameError
+				if !errors.As(err, &afterRename) {
+					s.state.Attachments[conversationID] = previous
+					s.state.Audits, s.state.AuditSequence = audits, sequence
+				}
+				return &attachmentPersistenceError{cause: err}
+			}
+			return nil
 		}
 	}
 	return os.ErrNotExist
+}
+
+var errGenerationAlreadyRecorded = errors.New("original generation is already recorded")
+
+func (s *Store) generationRecordedLocked(account, generationID string) bool {
+	for conversationID, messages := range s.state.Messages {
+		conversation, ok := s.state.Conversations[conversationID]
+		if !ok || conversation.Account != account {
+			continue
+		}
+		for _, message := range messages {
+			if message.Role == "user" && message.GenerationID == generationID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Store) GenerationRecorded(account, generationID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return generationID != "" && s.generationRecordedLocked(account, generationID)
 }
 
 func (s *Store) AddMessage(account, conversationID string, m Message) (Message, error) {
@@ -503,6 +771,11 @@ func (s *Store) AddMessage(account, conversationID string, m Message) (Message, 
 	c, ok := s.state.Conversations[conversationID]
 	if !ok || c.Account != account {
 		return Message{}, os.ErrNotExist
+	}
+	// Check again under the same lock as the durable input write. The earlier
+	// HTTP preflight avoids needless provider calls but cannot arbitrate races.
+	if m.Role == "user" && m.GenerationID != "" && s.generationRecordedLocked(account, m.GenerationID) {
+		return Message{}, errGenerationAlreadyRecorded
 	}
 	if m.ID == "" {
 		m.ID = randomID("msg")
@@ -523,7 +796,7 @@ func (s *Store) AddMessage(account, conversationID string, m Message) (Message, 
 	m.Content = ""
 	previousConversation := c
 	previousMessages, hadMessages := s.state.Messages[conversationID]
-	previousAudits, previousSequence := s.state.Audits, s.state.AuditSequence
+	previousAudits, previousSequence := slices.Clone(s.state.Audits), s.state.AuditSequence
 	s.state.Messages[conversationID] = append(s.state.Messages[conversationID], storedMessage{Message: m, Nonce: nonce, Cipher: cipherText})
 	c.MessageCount++
 	c.UpdatedAt = m.CreatedAt
@@ -536,13 +809,16 @@ func (s *Store) AddMessage(account, conversationID string, m Message) (Message, 
 	s.auditLocked(account, "message_stored", m.ID, "bounded encrypted content policy applied")
 	m.Content = content
 	if err := s.saveLocked(); err != nil {
-		s.state.Conversations[conversationID] = previousConversation
-		if hadMessages {
-			s.state.Messages[conversationID] = previousMessages
-		} else {
-			delete(s.state.Messages, conversationID)
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state.Conversations[conversationID] = previousConversation
+			if hadMessages {
+				s.state.Messages[conversationID] = previousMessages
+			} else {
+				delete(s.state.Messages, conversationID)
+			}
+			s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
 		}
-		s.state.Audits, s.state.AuditSequence = previousAudits, previousSequence
 		return Message{}, err
 	}
 	return m, nil
@@ -581,6 +857,20 @@ func (s *Store) SetPolicy(account string, p DataPolicy) (DataPolicy, error) {
 	p.AllowedContextTypes, p.UpdatedAt = clean, s.now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, c := range s.state.Conversations {
+		if c.Account == account && p.RetentionDays < c.RetentionDays && c.UpdatedAt.Before(s.now().UTC().Add(-time.Duration(p.RetentionDays)*24*time.Hour)) && s.conversationHasUnresolvedTaskLocked(account, c.ID) {
+			return DataPolicy{}, errTaskEffectUnresolved
+		}
+	}
+	// purgeLocked can delete conversations and their encrypted contents, and
+	// auditLocked can append to the shared backing array. Preserve the exact
+	// preimage until a replacement has actually been renamed into place.
+	policies := maps.Clone(s.state.Policies)
+	conversations := maps.Clone(s.state.Conversations)
+	messages := maps.Clone(s.state.Messages)
+	attachments := maps.Clone(s.state.Attachments)
+	audits := slices.Clone(s.state.Audits)
+	sequence := s.state.AuditSequence
 	s.state.Policies[account] = p
 	for id, c := range s.state.Conversations {
 		if c.Account == account {
@@ -590,7 +880,16 @@ func (s *Store) SetPolicy(account string, p DataPolicy) (DataPolicy, error) {
 	}
 	s.auditLocked(account, "data_policy_updated", account, fmt.Sprintf("retention=%d encryptedBody=%t", p.RetentionDays, p.SaveEncryptedBody))
 	s.purgeLocked()
-	return p, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state.Policies, s.state.Conversations = policies, conversations
+			s.state.Messages, s.state.Attachments = messages, attachments
+			s.state.Audits, s.state.AuditSequence = audits, sequence
+		}
+		return DataPolicy{}, &policyPersistenceError{cause: err}
+	}
+	return p, nil
 }
 
 func (s *Store) SavePermission(record PermissionRecord) error {
@@ -707,6 +1006,23 @@ func (s *Store) Usage(account string) Usage {
 func (s *Store) DeleteAccount(account string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.accountHasUnresolvedTaskLocked(account) {
+		return errTaskEffectUnresolved
+	}
+	previous := s.state
+	// Work on distinct maps so a pre-rename failure can restore every removed
+	// record and session without touching other accounts or later writes.
+	s.state.Conversations = maps.Clone(s.state.Conversations)
+	s.state.Messages = maps.Clone(s.state.Messages)
+	s.state.Attachments = maps.Clone(s.state.Attachments)
+	s.state.Permissions = maps.Clone(s.state.Permissions)
+	s.state.Actions = maps.Clone(s.state.Actions)
+	s.state.Appeals = maps.Clone(s.state.Appeals)
+	s.state.Policies = maps.Clone(s.state.Policies)
+	s.state.ProviderCredentials = maps.Clone(s.state.ProviderCredentials)
+	s.state.Sessions = maps.Clone(s.state.Sessions)
+	s.state.Challenges = maps.Clone(s.state.Challenges)
+	s.state.Audits = slices.Clone(s.state.Audits)
 	for id, c := range s.state.Conversations {
 		if c.Account == account {
 			delete(s.state.Conversations, id)
@@ -745,7 +1061,14 @@ func (s *Store) DeleteAccount(account string) error {
 		}
 	}
 	s.auditLocked(account, "account_data_deleted", account, "conversation data, controls, permissions, appeals and provider credentials removed")
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		var afterRename *stateAfterRenameError
+		if !errors.As(err, &afterRename) {
+			s.state = previous
+		}
+		return &accountDeletePersistenceError{cause: err}
+	}
+	return nil
 }
 
 func (s *Store) auditLocked(account, eventType, objectID, detail string) {
@@ -771,12 +1094,19 @@ func (s *Store) purgeLocked() {
 	for id, c := range s.state.Conversations {
 		cutoff := now.Add(-time.Duration(c.RetentionDays) * 24 * time.Hour)
 		if c.UpdatedAt.Before(cutoff) {
+			if s.conversationHasUnresolvedTaskLocked(c.Account, id) {
+				continue
+			}
 			delete(s.state.Conversations, id)
 			delete(s.state.Messages, id)
 			delete(s.state.Attachments, id)
 			s.auditLocked(c.Account, "retention_purge", id, "retention boundary reached")
 		}
 	}
+}
+
+func (s *Store) retentionDeferredLocked(c Conversation) bool {
+	return c.UpdatedAt.Before(s.now().UTC().Add(-time.Duration(c.RetentionDays)*24*time.Hour)) && s.conversationHasUnresolvedTaskLocked(c.Account, c.ID)
 }
 
 func boundedText(value string, max int) string {

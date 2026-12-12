@@ -100,7 +100,13 @@ type p08DeletingSource struct {
 func (f *p08DeletingSource) dispatchTaskTool(_ context.Context, call taskEffectCall, _ string) (taskReadReceipt, error) {
 	f.calls++
 	if f.mode == "account" {
-		if err := f.store.DeleteAccount(call.Account); err != nil {
+		// Model an out-of-band state deletion during Source execution. The
+		// normal DeleteAccount path now rejects unresolved original effects.
+		f.store.mu.Lock()
+		delete(f.store.state.Conversations, call.CurrentTask.ConversationID)
+		err := f.store.saveLocked()
+		f.store.mu.Unlock()
+		if err != nil {
 			return taskReadReceipt{}, err
 		}
 	} else {
