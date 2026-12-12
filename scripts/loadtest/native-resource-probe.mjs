@@ -1,6 +1,31 @@
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 
+// After close, the numeric process-group ID is no longer bound to the child.
+// Observe only; an extant or inaccessible group is not qualified cleanup.
+export function observeClosedProbeGroup(record, signal = process.kill) {
+  if (!record.pid) {
+    record.groupGone = true;
+    record.groupObservation = 'not_spawned';
+    return;
+  }
+  try {
+    signal(-record.pid, 0);
+    record.groupGone = false;
+    record.groupObservation = 'present';
+    record.error ??= 'native resource probe group remains after close';
+  } catch (error) {
+    if (error.code === 'ESRCH') {
+      record.groupGone = true;
+      record.groupObservation = 'absent';
+      return;
+    }
+    record.groupGone = false;
+    record.groupObservation = 'unknown';
+    record.error ??= `native resource probe group state unknown: ${error.code ?? 'UNKNOWN'} ${error.message}`;
+  }
+}
+
 // One owned process group at a time. A failed monitor remains fatal to callers.
 export function createNativeResourceProbe(command, { timeoutMs = 1500, maxBytes = 1024 * 1024 } = {}) {
   let pending;
@@ -38,11 +63,9 @@ export function createNativeResourceProbe(command, { timeoutMs = 1500, maxBytes 
       child.on('close', (status, signal) => {
         clearTimeout(timer);
         record.status = status; record.signal = signal; record.exited = true;
-        // Also retire a descendant if the probe parent exited unexpectedly.
-        kill();
-        if (!child.pid) record.groupGone = true;
-        else try { process.kill(-child.pid, 0); }
-        catch (error) { record.groupGone = error.code === 'ESRCH'; }
+        // Do not signal a group after its original leader has closed: the ID
+        // may have been reused. Timeout/stop/flood signals remain separate.
+        observeClosedProbeGroup(record);
         record.elapsedMs = performance.now() - started;
         if (record.elapsedMs >= timeoutMs) record.error ??= 'native resource probe deadline exceeded';
         if (record.error || status !== 0 || signal || !record.groupGone) {
