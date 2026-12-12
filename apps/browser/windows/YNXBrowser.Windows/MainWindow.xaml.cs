@@ -31,6 +31,7 @@ public partial class MainWindow:Window {
  const string SearchUrl="https://search-staging.43.153.202.237.sslip.io";
     bool refreshing, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     long lifecycleGeneration;
+    readonly HashSet<Action> downloadObservers = [];
     public MainWindow()
     {
         InitializeComponent();
@@ -114,7 +115,19 @@ public partial class MainWindow:Window {
         };
         view.CoreWebView2.ProcessFailed += (_, _) => { Security.Text = "Renderer crashed · reload available; normal tabs recover on restart"; view.Reload(); };
         view.CoreWebView2.PermissionRequested += (_, e) => e.State = MessageBox.Show($"Allow {e.PermissionKind} for exact origin {e.Uri}?", "Site permission", MessageBoxButton.YesNo) == MessageBoxResult.Yes ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
-        view.CoreWebView2.DownloadStarting += (_, e) => { if (MessageBox.Show($"Download {e.ResultFilePath}?\nPrivate downloads create normal files outside private mode.", "Download review", MessageBoxButton.YesNo) != MessageBoxResult.Yes) e.Cancel = true; else if (!runtime.State.Private) AppendRecord("downloads.jsonl", runtime.State with { Title = Path.GetFileName(e.ResultFilePath), Url = e.DownloadOperation.Uri }); };
+        view.CoreWebView2.DownloadStarting += (_, e) =>
+        {
+            var started = lifecycleGeneration;
+            if (closedWindow || clearing ||
+                MessageBox.Show($"Download {e.ResultFilePath}?\nPrivate downloads create normal files outside private mode.", "Download review", MessageBoxButton.YesNo) != MessageBoxResult.Yes ||
+                closedWindow || clearing || started != lifecycleGeneration)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (!runtime.State.Private)
+                WatchOrdinaryDownload(e.DownloadOperation, runtime.State, started);
+        };
         view.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; _ = Open(e.Uri, runtime.State.Private); };
         view.CoreWebView2.Navigate(url);
         Show(id);
@@ -261,6 +274,48 @@ public partial class MainWindow:Window {
         MessageBox.Show("Private mode does not save YNX history, recovery, bookmarks or permission decisions. Websites, networks, Windows and downloaded files may retain activity.", "Private boundary");
         await Open(SearchUrl, true);
     }
+    void WatchOrdinaryDownload(CoreWebView2DownloadOperation operation, TabState origin, long generation)
+    {
+        void Detach()
+        {
+            if (!downloadObservers.Remove(Detach)) return;
+            try { operation.StateChanged -= Changed; }
+            catch (InvalidOperationException) { } // WebView2 already closed
+            catch (System.Runtime.InteropServices.COMException) { }
+        }
+        void Changed(object? sender, object args)
+        {
+            if (!downloadObservers.Contains(Detach)) return;
+            if (closedWindow || clearing || generation != lifecycleGeneration) { Detach(); return; }
+            try
+            {
+                var status = operation.State;
+                if (status == CoreWebView2DownloadState.InProgress ||
+                    (status == CoreWebView2DownloadState.Interrupted && operation.CanResume)) return;
+                Detach();
+                if (status != CoreWebView2DownloadState.Completed) return;
+                var name = Path.GetFileName(operation.ResultFilePath);
+                var url = operation.Uri;
+                if (!string.IsNullOrEmpty(name) && !closedWindow && !clearing && generation == lifecycleGeneration)
+                    AppendRecord("downloads.jsonl", origin with { Title = name, Url = url });
+            }
+            catch (InvalidOperationException) { Detach(); }
+            catch (System.Runtime.InteropServices.COMException) { Detach(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Security.Text = "Download completed, but its history could not be saved.";
+            }
+        }
+        downloadObservers.Add(Detach);
+        try { operation.StateChanged += Changed; }
+        catch (InvalidOperationException) { Detach(); return; }
+        catch (System.Runtime.InteropServices.COMException) { Detach(); return; }
+        Changed(operation, EventArgs.Empty);
+    }
+    void DetachDownloadObservers()
+    {
+        foreach (var detach in downloadObservers.ToArray()) detach();
+    }
  void AppendRecord(string file,TabState value){Directory.CreateDirectory(Path.GetDirectoryName(state)!);File.AppendAllText(Path.Combine(Path.GetDirectoryName(state)!,file),JsonSerializer.Serialize(value)+Environment.NewLine);}
     void Bookmark(object s, RoutedEventArgs e)
     {
@@ -321,6 +376,7 @@ public partial class MainWindow:Window {
             return;
         clearing = true;
         lifecycleGeneration++;
+        DetachDownloadObservers();
         restoring = false;
         recoverySnapshotReady = false;
         pendingRestore.Clear();
@@ -369,6 +425,7 @@ public partial class MainWindow:Window {
             return;
         closedWindow = true;
         lifecycleGeneration++;
+        DetachDownloadObservers();
         Save();
         foreach (var item in all.Where(x => x.State.Private))
         {

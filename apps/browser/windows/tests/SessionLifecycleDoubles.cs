@@ -102,13 +102,24 @@ namespace Microsoft.Web.WebView2.Core
     {
         public string PermissionKind = "", Uri = ""; public CoreWebView2PermissionState State;
     }
-    public class DownloadOperation
+    public enum CoreWebView2DownloadState { InProgress, Interrupted, Completed }
+    public class CoreWebView2DownloadOperation
     {
         public string Uri = "";
+        public string ResultFilePath = "";
+        public CoreWebView2DownloadState State;
+        public bool CanResume;
+        public event EventHandler<object>? StateChanged;
+        public void SetState(CoreWebView2DownloadState state, bool canResume = false)
+        {
+            State = state;
+            CanResume = canResume;
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
     public class DownloadArgs : EventArgs
     {
-        public string ResultFilePath = ""; public bool Cancel; public DownloadOperation DownloadOperation = new();
+        public string ResultFilePath = ""; public bool Cancel; public CoreWebView2DownloadOperation DownloadOperation = new();
     }
     public class PopupArgs : EventArgs
     {
@@ -128,6 +139,14 @@ namespace Microsoft.Web.WebView2.Core
         public event EventHandler<EventArgs>? ProcessFailed;
         public event EventHandler<PermissionArgs>? PermissionRequested;
         public event EventHandler<DownloadArgs>? DownloadStarting;
+        public DownloadArgs BeginDownload(string destination)
+        {
+            var e = new DownloadArgs { ResultFilePath = destination };
+            e.DownloadOperation.Uri = "https://qa.invalid/archive";
+            e.DownloadOperation.ResultFilePath = destination;
+            DownloadStarting?.Invoke(this, e);
+            return e;
+        }
         public event EventHandler<PopupArgs>? NewWindowRequested;
         public void Navigate(string url) => NavigateFromPage(url, false);
         public void NavigateFromPage(string url, bool userInitiated)

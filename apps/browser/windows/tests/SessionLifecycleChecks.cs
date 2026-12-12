@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using YNXBrowser.Windows;
+using Microsoft.Web.WebView2.Core;
 
 // Await continuations on one thread, like the owning WPF dispatcher. This is not WPF.
 sealed class SerialContext : SynchronizationContext
@@ -277,6 +278,41 @@ static class Checks
             w.TestClose();
             Assert(Urls(file).Length == 0, "profile failure revived recovery");
             Assert(w.TestStatus.Contains("some website data could not"), "profile failure claimed complete success");
+        });
+        await Case("record-only-finished-download-once", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/start");
+            var log = Path.Combine(Path.GetDirectoryName(file)!, "downloads.jsonl");
+            var d = w.TestCore(0).BeginDownload("proposed.bin").DownloadOperation;
+            Assert(!File.Exists(log), "prompt acceptance was recorded as a completed download");
+            d.SetState(CoreWebView2DownloadState.Interrupted, true);
+            Assert(!File.Exists(log), "interrupted transfer was recorded");
+            d.SetState(CoreWebView2DownloadState.InProgress);
+            d.ResultFilePath = "final.bin";
+            d.SetState(CoreWebView2DownloadState.Completed);
+            d.SetState(CoreWebView2DownloadState.Completed);
+            Assert(File.ReadAllLines(log).Single().Contains("final.bin"), "missing or duplicated final filename");
+            w.TestClose();
+        });
+        await Case("no-private-cancelled-or-retired-download-records", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/start");
+            await w.TestOpen("https://qa.invalid/private", true);
+            var log = Path.Combine(Path.GetDirectoryName(file)!, "downloads.jsonl");
+            w.TestCore(1).BeginDownload("private.bin").DownloadOperation.SetState(CoreWebView2DownloadState.Completed);
+            var ordinary = w.TestCore(0);
+            var cancelled = ordinary.BeginDownload("cancelled.bin").DownloadOperation;
+            cancelled.SetState(CoreWebView2DownloadState.Interrupted);
+            cancelled.SetState(CoreWebView2DownloadState.Completed);
+            var cleared = ordinary.BeginDownload("cleared.bin").DownloadOperation;
+            await w.TestClear();
+            cleared.SetState(CoreWebView2DownloadState.Completed);
+            var late = ordinary.BeginDownload("late.bin").DownloadOperation;
+            w.TestClose();
+            late.SetState(CoreWebView2DownloadState.Completed);
+            Assert(!File.Exists(log), "unexpected private, cancelled or retired download record");
         });
         await Case("private-popup-stays-private", async file =>
         {
