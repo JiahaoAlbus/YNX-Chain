@@ -5,6 +5,15 @@ android {
     ndkVersion rootProject.ext.ndkVersion
     defaultConfig {
         minSdk 24
+        // React's app ABI filter does not constrain this Android library.
+        // The reviewed split runtime is arm64 only. Never drop another
+        // requested target silently, or change the combined archive path.
+        if (project.findProperty('ynxAuthMobileCoreRuntime')) {
+            if (project.findProperty('reactNativeArchitectures') != 'arm64-v8a') {
+                throw new GradleException('Split Core V2 requires -PreactNativeArchitectures=arm64-v8a')
+            }
+            ndk { abiFilters 'arm64-v8a' }
+        }
         consumerProguardFiles 'consumer-rules.pro'
         externalNativeBuild {
             cmake {
