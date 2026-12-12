@@ -32,7 +32,8 @@ internal class VeilLoginOriginalRecord(
     val intent: VeilSocialLoginClient.Intent,
     val key: String,
     val cookie: String?,
-    val cancelled: Boolean
+    val cancelled: Boolean,
+    val registeredQa: Boolean = false
 ) {
     init { require(Regex("[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]").matches(key)) }
     override fun toString() = "VeilLoginOriginalRecord[private]"
@@ -52,6 +53,16 @@ internal class VeilAndroidLoginOriginalJournal(
     private val alias = "ynx.social.login.original.v1." + profile.name
     private val aad = ("YNX-SOCIAL-LOGIN-ORIGINAL-V1\n" + profile.packageName + "\n" +
         profile.clientId + "\n" + profile.callback + "\n" + profile.apiOrigin + profile.apiMount).toByteArray(Charsets.UTF_8)
+
+    // v1 records keep the exact previous AAD and endpoint, including UNKNOWN.
+    // A different magic alone cannot change the authenticated routing choice.
+    private fun binding(registeredQa: Boolean): ByteArray {
+        if (!registeredQa) return aad
+        check(profile == VeilSocialLoginProfile.M1_QA)
+        return ("YNX-SOCIAL-LOGIN-ORIGINAL-V2\n" + profile.packageName + "\n" +
+            profile.clientId + "\n" + profile.callback + "\n" +
+            VeilSocialQaLoginTransport.ORIGIN + profile.apiMount).toByteArray(Charsets.UTF_8)
+    }
 
     init { require(app.packageName == profile.packageName) }
 
@@ -91,7 +102,7 @@ internal class VeilAndroidLoginOriginalJournal(
         val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val original = try {
             VeilLoginOriginalRecord(intent, Base64.encodeToString(random,
-                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), null, false)
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), null, false, profile == VeilSocialLoginProfile.M1_QA)
         } finally { random.fill(0) }
         // A failed initial commit retains the alias/partial artifact as UNKNOWN.
         saveLocked(original, key(true))
@@ -103,12 +114,12 @@ internal class VeilAndroidLoginOriginalJournal(
         check(old.key == originalKey && old.intent == intent && (old.cookie == null || old.cookie == cookie)) {
             "LOGIN_ORIGINAL_ASSOCIATION_CHANGED"
         }
-        if (old.cookie == null) saveLocked(VeilLoginOriginalRecord(old.intent, old.key, cookie, old.cancelled), key(false))
+        if (old.cookie == null) saveLocked(VeilLoginOriginalRecord(old.intent, old.key, cookie, old.cancelled, old.registeredQa), key(false))
     }
     override fun cancel(originalKey: String, intent: VeilSocialLoginClient.Intent) = locked {
         val old = checkNotNull(readLocked()) { "LOGIN_ORIGINAL_REQUIRED" }
         check(old.key == originalKey && old.intent == intent) { "LOGIN_ORIGINAL_ASSOCIATION_CHANGED" }
-        if (!old.cancelled) saveLocked(VeilLoginOriginalRecord(old.intent, old.key, old.cookie, true), key(false))
+        if (!old.cancelled) saveLocked(VeilLoginOriginalRecord(old.intent, old.key, old.cookie, true, old.registeredQa), key(false))
     }
 
     private fun validateCookie(value: String) {
@@ -135,9 +146,14 @@ internal class VeilAndroidLoginOriginalJournal(
             } finally { buf.fill(0) }
         }
         var clear: ByteArray? = null
+        val registeredQa: Boolean
         try {
             DataInputStream(ByteArrayInputStream(encoded)).use { input ->
-                check(input.readInt() == 0x594c4f31)
+                registeredQa = when (input.readInt()) {
+                    0x594c4f31 -> false
+                    0x594c4f32 -> true
+                    else -> error("LOGIN_ORIGINAL_VERSION_INVALID")
+                }
                 val ivSize = input.readUnsignedByte()
                 val count = input.readInt()
                 check(ivSize == 12 && count in 16..11000 && input.available() == ivSize + count)
@@ -146,7 +162,7 @@ internal class VeilAndroidLoginOriginalJournal(
                 try {
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, iv))
-                    cipher.updateAAD(aad)
+                    cipher.updateAAD(binding(registeredQa))
                     clear = cipher.doFinal(ciphertext)
                 } finally { iv.fill(0); ciphertext.fill(0) }
             }
@@ -159,7 +175,7 @@ internal class VeilAndroidLoginOriginalJournal(
                 val stopped = input.readUnsignedByte()
                 check(stopped in 0..1 && input.available() == 0)
                 cookie?.let(::validateCookie)
-                VeilLoginOriginalRecord(selected, privateKey, cookie, stopped == 1)
+                VeilLoginOriginalRecord(selected, privateKey, cookie, stopped == 1, registeredQa)
             }
         } finally { encoded.fill(0); clear?.fill(0) }
     }
@@ -173,12 +189,12 @@ internal class VeilAndroidLoginOriginalJournal(
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, secret)
-            cipher.updateAAD(aad)
+            cipher.updateAAD(binding(record.registeredQa))
             val sealed = cipher.doFinal(clear)
             try {
                 check(cipher.iv.size == 12)
                 encoded = ByteArrayOutputStream().also { out -> DataOutputStream(out).use {
-                    it.writeInt(0x594c4f31); it.writeByte(cipher.iv.size); it.writeInt(sealed.size)
+                    it.writeInt(if (record.registeredQa) 0x594c4f32 else 0x594c4f31); it.writeByte(cipher.iv.size); it.writeInt(sealed.size)
                     it.write(cipher.iv); it.write(sealed)
                 } }.toByteArray()
             } finally { sealed.fill(0) }
@@ -196,7 +212,7 @@ internal class VeilAndroidLoginOriginalJournal(
         val dir = Os.open(root.path, OsConstants.O_RDONLY, 0)
         try { Os.fsync(dir) } finally { Os.close(dir) }
         val observed = checkNotNull(readLocked())
-        check(observed.intent == record.intent && observed.key == record.key &&
+        check(observed.registeredQa == record.registeredQa && observed.intent == record.intent && observed.key == record.key &&
             observed.cookie == record.cookie && observed.cancelled == record.cancelled) { "LOGIN_ORIGINAL_COMMIT_UNKNOWN" }
     }
     override fun toString() = "VeilAndroidLoginOriginalJournal[private]"

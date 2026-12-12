@@ -67,6 +67,188 @@ class VeilMatrixCiphertextHttpTransportTest {
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
+    @Test fun outboundHasOnlyOpaqueBytesAndClosedEventMetadata() {
+        val requests = mutableListOf<Request>()
+        val bodies = mutableListOf<ByteArray>()
+        val t = transport(client { r ->
+            requests.add(r)
+            r.body?.let { body -> bodies.add(Buffer().also { body.writeTo(it) }.readByteArray()) }
+            when (r.method) {
+                "POST" -> response(r, """{"content_uri":"mxc:\/\/qa.invalid\/opaque"}""")
+                "PUT" -> response(r, "{\"event_id\":\"\$PUBLIC\"}")
+                else -> response(r, event())
+            }
+        })
+        val original = capture(t, Guard())
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.OBSERVED, original.send().phase)
+        assertEquals(listOf("POST", "PUT", "GET"), requests.map { it.method })
+        for (r in requests) {
+            assertTrue(r.url.isHttps && r.url.host == "qa.invalid" && r.url.query == null && r.url.fragment == null)
+            assertEquals(setOf("Authorization", "Accept-Encoding", "Cache-Control"), r.headers.names())
+            assertEquals(listOf("Bearer PUBLIC-test-token"), r.headers.values("Authorization"))
+            assertEquals("no-store", r.header("Cache-Control"))
+        }
+        assertEquals("/_matrix/media/v3/upload", requests[0].url.encodedPath)
+        assertEquals("/_matrix/client/v3/rooms/!room:qa.invalid/send/" +
+            VeilMatrixCiphertextHttpTransport.EVENT + "/PUBLIC-transaction", requests[1].url.encodedPath)
+        assertEquals(2, bodies.size)
+        assertTrue(requests.take(2).all { it.body?.isOneShot() == true })
+        assertEquals("application/octet-stream", requests[0].body?.contentType().toString())
+        assertArrayEquals(clearCipher, bodies[0])
+        assertEquals("application/json", requests[1].body?.contentType().toString())
+        val json = JSONObject(String(bodies[1], Charsets.UTF_8))
+        assertEquals(setOf("version", "suite", "ciphertext_type", "sender_message_id", "ciphertext"),
+            json.keys().asSequence().toSet())
+        assertEquals(setOf("url", "sha256", "size"), json.getJSONObject("ciphertext").keys().asSequence().toSet())
+        assertEquals(VeilMatrixCiphertextHttpTransport.parseContent(content().toString()),
+            VeilMatrixCiphertextHttpTransport.parseContent(json.toString()))
+    }
+
+    @Test fun outboundFailureDoesNotPrintOriginalOrSuppressedDetails() {
+        val marker = "PUBLIC-only-diagnostic-canary"
+        val dropped = IOException(marker, IOException("PUBLIC-only-body"))
+        dropped.addSuppressed(IOException("PUBLIC-only-secondary"))
+        val methods = mutableListOf<String>()
+        val t = transport(client { r ->
+            methods.add(r.method)
+            if (r.method == "POST") response(r, """{"content_uri":"mxc://qa.invalid/opaque"}""")
+            else throw dropped
+        })
+        val guard = Guard()
+        val original = capture(t, guard)
+        val error = failure { original.send() }
+        assertTrue(error is VeilMatrixCiphertextHttpTransport.Failure && error.original === original)
+        assertSame(dropped, original.retainedFailure())
+        assertEquals("VEIL_MATRIX_ORIGINAL_UNKNOWN", error.message)
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, guard.saved.last().phase)
+        failure { original.send() }
+        assertEquals(listOf("POST", "PUT"), methods)
+        assertFalse(error.stackTraceToString().contains("PUBLIC-only-"))
+        assertTrue(error.cause == null && error.suppressed.isEmpty())
+    }
+
+    @Test fun malformedOutboundReceiptsNeverEchoResponseInThrowable() {
+        for (stage in listOf("POST", "PUT")) {
+            val methods = mutableListOf<String>()
+            val t = transport(client { r ->
+                methods.add(r.method)
+                response(r, if (r.method == stage) "{\"error\":\"PUBLIC-untrusted-echo\""
+                    else """{"content_uri":"mxc://qa.invalid/opaque"}""")
+            })
+            val original = capture(t, Guard())
+            val error = failure { original.send() }
+            assertTrue(error is VeilMatrixCiphertextHttpTransport.Failure)
+            assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+            failure { original.send() }
+            assertEquals(if (stage == "POST") listOf("POST") else listOf("POST", "PUT"), methods)
+            assertFalse(error.stackTraceToString().contains("PUBLIC-untrusted-echo"))
+        }
+    }
+
+    @Test fun ambiguousWriteReceiptsNeverSelectALocatorOrEvent() {
+        for (stage in listOf("POST", "PUT")) {
+            val methods = mutableListOf<String>()
+            val t = transport(client { r ->
+                methods.add(r.method)
+                when (r.method) {
+                    "POST" -> response(r, if (stage == "POST")
+                        """{"content_uri":"mxc://qa.invalid/other","\u0063ontent_uri":"mxc://qa.invalid/opaque"}"""
+                        else """{"content_uri":"mxc://qa.invalid/opaque"}""")
+                    "PUT" -> response(r, "{\"event_id\":\"\$other\",\"event_id\":\"\$PUBLIC\"}")
+                    else -> response(r, event())
+                }
+            })
+            val original = capture(t, Guard())
+            val error = runCatching { original.send() }.exceptionOrNull()
+            failure { original.send() }
+            assertEquals(if (stage == "POST") listOf("POST") else listOf("POST", "PUT"), methods)
+            assertTrue(error is VeilMatrixCiphertextHttpTransport.Failure)
+            assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+            if (stage == "POST") assertNull(original.snapshot().media)
+            assertNull(original.snapshot().eventId)
+        }
+    }
+
+    @Test fun outboundSnapshotLoggingOmitsBusinessIdentifiers() {
+        val t = transport(client { r ->
+            when (r.method) {
+                "POST" -> response(r, """{"content_uri":"mxc://qa.invalid/opaque"}""")
+                "PUT" -> response(r, "{\"event_id\":\"\$PUBLIC\"}")
+                else -> response(r, event())
+            }
+        })
+        val saved = capture(t, Guard()).send()
+        val printed = saved.toString() + VeilMatrixCiphertextHttpTransport.parseContent(content().toString())
+        for (value in listOf(saved.logicalId, saved.roomId, saved.sender, saved.transactionId,
+                saved.ciphertextSha256, checkNotNull(saved.media), checkNotNull(saved.eventId))) {
+            assertFalse(printed.contains(value))
+        }
+    }
+
+    @Test fun malformedEndpointDoesNotEchoConfiguration() {
+        val error = failure {
+            VeilMatrixCiphertextHttpTransport.create("https://PUBLIC-config-canary invalid/", "PUBLIC".toCharArray())
+        }
+        assertTrue(error is IllegalArgumentException)
+        assertFalse(error.stackTraceToString().contains("PUBLIC-config-canary"))
+    }
+
+    @Test fun redirectedWritesRemainUnknownWithoutFollowingLocation() {
+        for (stage in listOf("POST", "PUT")) for (code in listOf(301, 302, 303, 307, 308, 408, 429, 503)) {
+            val methods = mutableListOf<String>()
+            val t = transport(client { r ->
+                methods.add(r.method)
+                if (r.method == stage) response(r, "PUBLIC-ignored-error", code).newBuilder()
+                    .header("Location", "https://redirect.invalid/elsewhere").header("Retry-After", "0").build()
+                else response(r, """{"content_uri":"mxc://qa.invalid/opaque"}""")
+            })
+            val original = capture(t, Guard())
+            val error = failure { original.send() }
+            assertTrue(error is VeilMatrixCiphertextHttpTransport.Failure)
+            assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+            failure { original.send() }
+            assertEquals(if (stage == "POST") listOf("POST") else listOf("POST", "PUT"), methods)
+            assertFalse(error.stackTraceToString().contains("PUBLIC-ignored-error"))
+        }
+    }
+
+    @Test fun oneShotBodyCannotBeWrittenAgainAfterASinkFailure() {
+        val requests = mutableListOf<Request>()
+        val t = transport(client { r ->
+            requests.add(r)
+            val sink = object : okio.ForwardingSink(Buffer()) {
+                override fun write(source: Buffer, byteCount: Long) = throw IOException("PUBLIC sink failure")
+            }.buffer()
+            checkNotNull(r.body).writeTo(sink)
+            sink.flush()
+            error("expected failed sink")
+        })
+        val original = capture(t, Guard())
+        failure { original.send() }
+        assertTrue(original.retainedFailure() is IOException)
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+        failure { original.send() }
+        val retry = Buffer()
+        val second = runCatching { checkNotNull(requests.single().body).writeTo(retry) }
+        assertTrue(second.exceptionOrNull() is IllegalStateException)
+        assertEquals(0L, retry.size)
+    }
+
+    @Test fun productionClientDisablesRedirectsAndAutomaticFollowUps() {
+        // An application interceptor returning a response does not exercise
+        // OkHttp's follow-up policy. Check the normal factory separately, offline.
+        val t = VeilMatrixCiphertextHttpTransport.create("https://qa.invalid/", "PUBLIC".toCharArray())
+        try {
+            val http = t.javaClass.getDeclaredField("http").apply { isAccessible = true }.get(t) as OkHttpClient
+            assertFalse(http.followRedirects)
+            assertFalse(http.followSslRedirects)
+            assertFalse(http.retryOnConnectionFailure)
+            assertSame(okhttp3.Authenticator.NONE, http.authenticator)
+            assertSame(okhttp3.Authenticator.NONE, http.proxyAuthenticator)
+            assertTrue(http.interceptors.isEmpty())
+        } finally { t.close() }
+    }
+
     @Test fun originalCiphertextUsesUploadPutAndExactEventReadback() {
         val guard = Guard()
         val requests = mutableListOf<Request>()

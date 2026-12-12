@@ -2,7 +2,7 @@ package com.ynx.social.matrix
 
 import okhttp3.Authenticator
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,6 +16,7 @@ import java.security.MessageDigest
 import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Matrix is only a ciphertext courier. It never creates Social device trust,
  * encrypts, decrypts, verifies an inner envelope, or reports peer delivery.
@@ -43,12 +44,14 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         val phase: Phase, val media: String?, val eventId: String?,
         val purpose: String? = null, val recipientBundleSha256: String? = null
     ) {
+        override fun toString() = "MatrixSnapshot(phase=$phase)"
         init { if (purpose == null) require(recipientBundleSha256 == null)
             else require(purpose == INITIAL_SESSION_PURPOSE && ciphertextType == 3 &&
                 recipientBundleSha256 != null && Regex("[0-9a-f]{64}").matches(recipientBundleSha256)) }
     }
     internal data class Content(val logicalId: String, val kind: Int, val media: String, val sha256: String, val bytes: Int,
                                 val purpose: String? = null, val recipientBundleSha256: String? = null) {
+        override fun toString() = "MatrixContent[redacted]"
         val initialSession: Boolean get() = purpose != null
         init {
             if (purpose == null) require(recipientBundleSha256 == null)
@@ -92,7 +95,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             phase = Phase.UNKNOWN
             try { guard.persistOriginal(snapshot()) }
             catch (secondary: Throwable) { if (secondary !== failure) failure!!.addSuppressed(secondary) }
-            throw Failure(this, checkNotNull(failure))
+            throw Failure(this)
         }
         fun retainedFailure(): Throwable? { checked(); return failure }
         /** One original POST + one original PUT. A retry never recreates either. */
@@ -104,8 +107,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 persist(Phase.UPLOAD_ATTEMPTED)
                 val upload = request(url("_matrix", "media", "v3", "upload"))
                     .post(oneShot(ciphertext, OCTETS)).build()
-                val response = json(upload, this, requireSourceClose = true)
-                val address = response.getString("content_uri")
+                val address = writeReceipt(upload, ::beforeResponse)
                 mxc(address)
                 media = address
                 confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::beforeResponse)
@@ -115,7 +117,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                     persist(Phase.EVENT_ATTEMPTED)
                     val send = request(url("_matrix", "client", "v3", "rooms", roomId, "send", EVENT, transactionId))
                         .put(oneShot(payload, JSON)).build()
-                    val received = json(send, this, requireSourceClose = true).getString("event_id")
+                    val received = writeReceipt(send, ::beforeResponse)
                     identifier(received, '$')
                     eventId = received
                     confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::beforeResponse)
@@ -172,8 +174,11 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         }
 
     }
-    internal class Failure(val original: Original, cause: Throwable) :
-        IllegalStateException("VEIL_MATRIX_ORIGINAL_UNKNOWN", cause)
+    // Keep the exact first/suppressed failures on the worker-owned original only.
+    // HTTP/JSON errors can include response bodies, request details or credentials.
+    // Never chain them into the throwable visible to loggers or crash reporters.
+    internal class Failure(val original: Original) :
+        IllegalStateException("VEIL_MATRIX_ORIGINAL_UNKNOWN", null)
     private val worker = Thread.currentThread()
     private val owned = IdentityHashMap<Original, Boolean>()
     private var closed = false
@@ -281,7 +286,9 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
     internal data class AttachmentSnapshot(
         val logicalId: String, val ciphertextSha256: String, val ciphertextBytes: Int,
         val phase: Phase, val media: String?
-    )
+    ) {
+        override fun toString() = "MatrixAttachmentSnapshot(phase=$phase)"
+    }
     internal interface AttachmentGuard {
         fun checkCurrent()
         /** Same protected original, durably committed before network I/O. */
@@ -322,7 +329,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             phase = Phase.UNKNOWN
             try { guard.persistOriginal(snapshot()) }
             catch (secondary: Throwable) { if (secondary !== failure) failure!!.addSuppressed(secondary) }
-            throw AttachmentFailure(this, checkNotNull(failure))
+            throw AttachmentFailure(this)
         }
         /** A duplicate call is a refusal outside the mutation/UNKNOWN path.
          * Neither failed persistence nor an uncertain POST is ever retried. */
@@ -333,18 +340,12 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 persist(Phase.UPLOAD_ATTEMPTED)
                 val post = request(url("_matrix", "media", "v3", "upload"))
                     .post(oneShot(ciphertext, OCTETS)).build()
-                val raw = exchange(post, 8192, null, true, true, ::current)
-                try {
-                    val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(raw)).toString()
-                    val address = objectJson(text).getString("content_uri")
-                    VeilSourceAttachmentContent.mediaParts(address)
-                    media = address
-                    confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::current)
-                    persist(Phase.MEDIA_OBSERVED)
-                    return snapshot()
-                } finally { raw.fill(0) }
+                val address = writeReceipt(post, ::current)
+                VeilSourceAttachmentContent.mediaParts(address)
+                media = address
+                confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::current)
+                persist(Phase.MEDIA_OBSERVED)
+                return snapshot()
             } catch (primary: Throwable) { retain(primary) }
         }
         /** GET only under the same original deadline. It cannot repeat upload,
@@ -371,8 +372,8 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             ciphertext.fill(0)
         }
     }
-    internal class AttachmentFailure(val original: AttachmentOriginal, cause: Throwable) :
-        IllegalStateException("VEIL_MATRIX_ATTACHMENT_UNKNOWN", cause)
+    internal class AttachmentFailure(val original: AttachmentOriginal) :
+        IllegalStateException("VEIL_MATRIX_ATTACHMENT_UNKNOWN", null)
     private val attachmentOwned = IdentityHashMap<AttachmentOriginal, Boolean>()
     /** An exception does not prove whether the selected physical close ran.
      * Keep the exact response/source on this worker; no replacement or retry. */
@@ -443,7 +444,8 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                           budgetMS: Long = 15000): AttachmentOriginal {
         checked()
         check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }
-        val id = UUID.fromString(logicalId)
+        val id = try { UUID.fromString(logicalId) }
+        catch (_: IllegalArgumentException) { throw IllegalArgumentException("VEIL_MATRIX_ATTACHMENT_ID_INVALID") }
         require(id.toString() == logicalId && id.version() == 4 && id.variant() == 2 && budgetMS in 1..30000)
         require(sealedCiphertext.size in 57..VeilAttachmentNative.MAX_WIRE &&
             Regex("[0-9a-f]{64}").matches(expectedSha256))
@@ -509,6 +511,24 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         check(target.scheme == base.scheme && target.host == base.host && target.port == base.port)
         return Request.Builder().url(target).header("Authorization", "Bearer " + String(token))
             .header("Accept-Encoding", "identity").header("Cache-Control", "no-store")
+    }
+    private fun writeReceipt(request: Request, current: () -> Long): String {
+        val field = when (request.method) {
+            "POST" -> "content_uri"
+            "PUT" -> "event_id"
+            else -> error("VEIL_MATRIX_WRITE_METHOD_INVALID")
+        }
+        val bytes = exchange(request, 8192, null, requireSourceClose = true, deferValidation = true, checkCurrent = current)
+        try {
+            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            // Android org.json accepts duplicate names and coerces non-strings.
+            // An ambiguous receipt must never select data for the next request.
+            requireUnambiguousJson(text, allowEscapes = true)
+            val value = objectJson(text).opt(field)
+            require(value is String) { "VEIL_MATRIX_WRITE_RECEIPT_INVALID" }
+            return value
+        } finally { bytes.fill(0) }
     }
     private fun json(request: Request, original: Original, requireSourceClose: Boolean = false): JSONObject {
         val bytes = exchange(request, 8192, null, requireSourceClose, requireSourceClose, original::beforeResponse)
@@ -975,10 +995,15 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         private val OCTETS = "application/octet-stream".toMediaType()
         private val JSON = "application/json".toMediaType()
         private fun oneShot(bytes: ByteArray, type: okhttp3.MediaType): RequestBody = object : RequestBody() {
+            private val started = AtomicBoolean()
             override fun contentType() = type
             override fun contentLength() = bytes.size.toLong()
             override fun isOneShot() = true
-            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+            override fun writeTo(sink: BufferedSink) {
+                // isOneShot is advisory. Consume the attempt before any bytes can leave.
+                check(started.compareAndSet(false, true)) { "VEIL_MATRIX_AUTOMATIC_RETRY_REJECTED" }
+                sink.write(bytes)
+            }
         }
         private fun text(value: String, limit: Int = 255) {
             require(value.length in 1..limit && value.all { it.code in 33..126 })
@@ -1043,7 +1068,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                     chain.proceed(chain.request())
                 }.build())
         private fun construct(baseUrl: String, accessToken: CharArray, http: OkHttpClient): VeilMatrixCiphertextHttpTransport {
-            val base = baseUrl.toHttpUrl()
+            val base = requireNotNull(baseUrl.toHttpUrlOrNull()) { "VEIL_MATRIX_ENDPOINT_INVALID" }
             require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() &&
                 base.query == null && base.fragment == null && base.encodedPath.endsWith("/"))
             require(accessToken.size in 1..8192 && accessToken.all { it.code in 33..126 })

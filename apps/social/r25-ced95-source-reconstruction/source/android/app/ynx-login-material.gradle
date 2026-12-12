@@ -39,7 +39,7 @@ def warning = tasks.register('reportM1QaLoginAuthority') {
     inputs.file(tlsInput)
     doLast {
         def issue = inspectAuthority()
-        if (issue) logger.warn("${issue}. Local UI testing only. Renew the isolated QA authority before login testing.")
+        if (issue) logger.warn("${issue}. Applies to legacy login and private device services. SG account TLS is checked separately.")
     }
 }
 
@@ -54,3 +54,34 @@ tasks.register('verifyM1QaLoginAuthority') {
 }
 
 tasks.matching { it.name == 'preM1QaBuild' }.configureEach { dependsOn(warning) }
+
+// New M1 QA login attempts terminate at the registered Social daemon on SG.
+// This does not attest native enrollment, the private 18443 service, or any role.
+def accountSource = file('../../modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialQaLoginTransport.kt')
+def publicBundle = file('qa-account-public-chain.pem')
+def verifyAccount = tasks.register('verifyM1QaAccountAuthority') {
+    group = 'verification'
+    inputs.files(accountSource, publicBundle)
+    doLast {
+        def factory = CertificateFactory.getInstance('X.509')
+        def chain = publicBundle.withInputStream { factory.generateCertificates(it) as List }
+        if (chain.size() != 4) throw new GradleException('QA_ACCOUNT_CHAIN_COUNT')
+        def leaf = chain.first()
+        String key = Base64.encoder.encodeToString(MessageDigest.getInstance('SHA-256').digest(leaf.publicKey.encoded))
+        def host = 'social.ynxweb4.com'
+        if (leaf.basicConstraints != -1 || !leaf.subjectAlternativeNames.any { it[0] == 2 && it[1] == host } ||
+            key != 'R0oHQxDUsnT0leWJXpidQcAkZFMAxnVZ2EqEKZvfgFk=' ||
+            !accountSource.getText('UTF-8').contains('const val PIN = "sha256/' + key + '"')) {
+            throw new GradleException('QA_ACCOUNT_ENDPOINT_MISMATCH')
+        }
+        chain.eachWithIndex { cert, i ->
+            cert.checkValidity()
+            if (i + 1 < chain.size()) cert.verify(chain[i+1].publicKey)
+        }
+        def trust = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.defaultAlgorithm)
+        trust.init((java.security.KeyStore)null)
+        def manager = trust.trustManagers.find { it instanceof javax.net.ssl.X509TrustManager }
+        manager.checkServerTrusted(chain as X509Certificate[], 'UNKNOWN')
+    }
+}
+tasks.matching { it.name == 'preM1QaBuild' }.configureEach { dependsOn(verifyAccount) }

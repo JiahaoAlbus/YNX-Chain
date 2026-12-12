@@ -36,6 +36,7 @@ type ReadHistory = Readonly<{view: string; messages: readonly VeilMessage[]; mod
 type ReadPanel = Readonly<{id: number; mode: 'global' | 'conversation' | 'history'; source: 'saved' | 'window'; account: string; epoch: number; room: string | null; title: string; query: string; page: SavedSearchPage | null; history: ReadHistory; trail: readonly Readonly<{history: ReadHistory; offset: number}>[]; parents: readonly ReadPanel[]; status: 'idle' | 'loading' | 'error'; error: VeilProductErrorCode | null; landLatest?: boolean; origin: Readonly<{view: string; room: string | null; offset: number | null; follow: boolean}>}>;
 
 type Section = 'chats' | 'friends' | 'moments' | 'settings';
+type DeviceDetail = Readonly<{account: string; epoch: number; id: string; displayKey: symbol}>;
 type SettingsPage = 'device-detail' | 'operation-detail' | 'appearance' | 'language' | 'profile' | 'devices' | 'operations' | 'privacy' | 'help' | 'diagnostics' | 'close-local' | 'local-ai' | 'account' | UnavailableFeatureId;
 type ContactChangeAction = Extract<VeilProductCommand, {type: 'rejectContact' | 'blockContact' | 'unblockContact'}>['type'];
 type AttachmentSelection = Readonly<{reference: string; name: string; account: string; conversation: string}>;
@@ -114,8 +115,8 @@ export default function VeilSocialApp() {
   const [section, setSectionState] = useState<Section>('chats');
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
   const settingsHistory = useRef<SettingsPage[]>([]);
-  const [selectedDeviceDetail, setSelectedDeviceDetail] = useState<{account: string; id: string} | null>(null);
-  const [selectedOperationDetail, setSelectedOperationDetail] = useState<{account: string; original: string | null; local: number | null} | null>(null);
+  const [selectedDeviceDetail, setSelectedDeviceDetail] = useState<DeviceDetail | null>(null);
+  const [selectedOperationDetail, setSelectedOperationDetail] = useState<{account: string; original: string | null; local: number | null; device?: DeviceDetail} | null>(null);
   const [chatDetail, setChatDetail] = useState<{account: string; conversation: string} | null>(null);
   const [readPanel, setReadPanelState] = useState<ReadPanel | null>(null);
   const readPanelOriginal = useRef<ReadPanel | null>(null);
@@ -596,8 +597,20 @@ useEffect(() => {
     localAuthenticationReadback.current = remove;
     void localAuthenticationGate.inspect(productNativeLocale(locale));
   };
-  const blocked = (action: VeilProductCommand['type']) => !controller.canExecute(action);
+  const operationDevice = settingsPage === 'operation-detail' ? selectedOperationDetail?.device : undefined;
+  const deviceOriginalCurrent = () => {
+    if (!operationDevice) return true;
+    const current = controller.getSnapshot(), view = current.snapshot;
+    if (!current.active || current.epoch !== operationDevice.epoch || view?.kind !== 'AUTHORIZED' ||
+      view.accountViewRef !== operationDevice.account) return false;
+    const row = view.devices.find(item => item.id === operationDevice.id);
+    return !!row && row.state !== 'revoked' && controller.deviceDisplayKey(row) === operationDevice.displayKey;
+  };
+  // The generic command schema supports retained originals, but this Native
+  // port has no target-bound review capability. An actions hint cannot start one.
+  const blocked = (action: VeilProductCommand['type']) => action === 'reviewDevice' || !controller.canExecute(action);
   const run = async (command: VeilProductCommand, restoreLoadedDraft = true) => {
+    if (command.type === 'reviewDevice' || (command.type === 'reviewRecovery' && !deviceOriginalCurrent())) return;
     if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || navigationRevision.current !== renderedNavigation) return;
     const state = controller.getSnapshot();
     if (!state.active || state.epoch !== flow.epoch) return;
@@ -636,9 +649,14 @@ useEffect(() => {
     const editorGeneration = command.type === 'loadDraft' || command.type === 'saveDraft' ? drafts.read(current.accountViewRef, command.conversationId).generation : 0;
     const lease = controller.beginExecute(command, draftRevision);
     if (!lease) return;
-    setFeedback(null);
-    setReviewFeedback(null);
     try {
+      // Admission notifies observers synchronously. A close, navigation or
+      // invalidation there must still prevent a device-originated query.
+      if (operationDevice && command.type === 'reviewRecovery' &&
+        (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() ||
+         navigationRevision.current !== renderedNavigation || !deviceOriginalCurrent())) return;
+      setFeedback(null);
+      setReviewFeedback(null);
       const raw = await veilProductNativeConsumer.execute(command, lease.context);
       // Retain the exact receipt, but revoke publication if AppState changed
       // before its listener. completeExecute then records only the original.
@@ -853,7 +871,7 @@ useEffect(() => {
   const reviewPending = async (account: string, reference: string) => {
     const retained = () => {
       const current = controller.getSnapshot();
-      return alive.current && AppState.currentState === 'active' && !ownerIsClosing() && current.active && !current.busy &&
+      return alive.current && AppState.currentState === 'active' && !ownerIsClosing() && current.active && !current.busy && deviceOriginalCurrent() &&
         current.epoch === flow.epoch && navigationRevision.current === renderedNavigation && activeSection.current === section &&
         (current.snapshot?.kind === 'AUTHORIZED' || current.snapshot?.kind === 'RECOVERY_REQUIRED') &&
         current.snapshot.accountViewRef === account && current.pending.some(item => item.accountViewRef === account && item.originalOperationRef === reference &&
@@ -1949,24 +1967,32 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     <Pressable accessibilityRole="button" accessibilityLabel={locale === 'en' ? 'Edit profile' : locale === 'zh-Hant' ? '編輯個人資料' : '编辑个人资料'} style={styles.preferenceRow} onPress={() => openSettingsPage('profile-edit', true)}><Text style={[styles.text, styles.grow]}>{locale === 'en' ? 'Edit profile' : locale === 'zh-Hant' ? '編輯個人資料' : '编辑个人资料'}</Text><ChevronRight size={18} color={colors.muted} /></Pressable>
   </> : <Text style={styles.text}>{t('profileDetail')}</Text>;
   const openDeviceDetail = (id: string) => {
-    const current = controller.getSnapshot();
-    if (!ready || !alive.current || AppState.currentState !== 'active' || !current.active || ownerIsClosing() || current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation ||
-      current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef || current.snapshot.viewRevision !== ready.viewRevision ||
-      !current.snapshot.devices.some(item => item.id === id)) return;
-    setSelectedDeviceDetail({account: current.snapshot.accountViewRef, id}); openSettingsPage('device-detail', true);
+    if (!ready || settingsPage !== 'devices' || !canNavigateSettings()) return;
+    const row = ready.devices.find(item => item.id === id);
+    const displayKey = row && controller.deviceDisplayKey(row);
+    if (!displayKey) return;
+    setSelectedDeviceDetail({account: ready.accountViewRef, epoch: flow.epoch, id, displayKey});
+    openSettingsPage('device-detail', true);
   };
-  const openOperationDetail = (original: string | null, local: number | null) => {
+  const openOperationDetail = (original: string | null, local: number | null, device?: DeviceDetail) => {
     const current = controller.getSnapshot(), view = current.snapshot;
+    if (device && (!canNavigateSettings() || settingsPage !== 'device-detail' || device !== selectedDeviceDetail ||
+      !displayedDevice || displayedDevice.state === 'revoked' || local === null)) return;
     if (!currentScope || !current.active || ownerIsClosing() || current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation ||
       (view?.kind !== 'AUTHORIZED' && view?.kind !== 'RECOVERY_REQUIRED') || view.accountViewRef !== currentScope) return;
     const nativeRows = view.kind === 'AUTHORIZED' ? view.recoveries : view.items;
     const exists = local !== null ? current.pending.some(item => item.accountViewRef === currentScope && item.localCallId === local && item.originalOperationRef === original &&
+      (!device || (item.command.type === 'reviewDevice' && item.command.deviceId === device.id && item.deviceDisplayKey === device.displayKey)) &&
       (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))
       : original !== null && nativeRows.some(item => item.originalOperationRef === original);
     if (!exists) return;
-    setSelectedOperationDetail({account: currentScope, original, local}); openSettingsPage('operation-detail', true);
+    setSelectedOperationDetail({account: currentScope, original, local, device}); openSettingsPage('operation-detail', true);
   };
-  const displayedDevice = selectedDeviceDetail?.account === ready?.accountViewRef ? ready?.devices.find(item => item.id === selectedDeviceDetail?.id) : undefined;
+  const sameDeviceScope = !!ready && !!selectedDeviceDetail && selectedDeviceDetail.epoch === flow.epoch && selectedDeviceDetail.account === ready.accountViewRef;
+  const currentDeviceRow = sameDeviceScope
+    ? ready.devices.find(item => item.id === selectedDeviceDetail.id) : undefined;
+  const displayedDevice = currentDeviceRow && controller.deviceDisplayKey(currentDeviceRow) === selectedDeviceDetail?.displayKey
+    ? currentDeviceRow : undefined;
   const operationViewReadable = !localClosing && (snapshot?.kind === 'AUTHORIZED' || snapshot?.kind === 'RECOVERY_REQUIRED') && snapshot.accountViewRef === currentScope;
   const visibleOperationPending = operationViewReadable ? pendingOriginals : [];
   const displayedPendingOperation = operationViewReadable && selectedOperationDetail?.account === currentScope ? visibleOperationPending.find(item =>
@@ -1979,6 +2005,9 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   const pendingOperationLabel = (action: VeilProductCommand['type']) => t(action === 'sendMessage' || action === 'sendAttachment' ? 'send' : action === 'requestContact' ? 'request' : action === 'publishMoment' ? 'publish' : action === 'rejectContact' ? 'rejectContact' : action === 'blockContact' ? 'blockContact' : action === 'unblockContact' ? 'unblockContact' : action === 'reviewDevice' ? 'deviceAccessOperation' : 'pendingOriginal');
   const deviceSettings = <>{accountSetup}{originalLocalControls}{card(Smartphone, 'devices', 'deviceDetail', <>
       <OwnDirectoryPanel locale={locale} account={ready?.accountViewRef ?? null} scope={ready ? ready.accountViewRef + ':' + flow.epoch : null} />
+      {ready && !ready.devices.length && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en'
+        ? 'No devices are visible in this view. Device access cannot be determined here.'
+        : locale === 'zh-Hant' ? '目前沒有可顯示的裝置，無法從此清單判斷授權狀態。' : '当前没有可显示的设备，无法从此列表判断授权状态。'}</Text>}
       {deviceObservation && <View style={{ gap: 8 }}>
         <Text style={styles.strong}>{(locale === 'zh-Hant' ? '已取得此裝置的驗證結果' : locale === 'zh' ? '已取得此设备的验证结果' : 'Device verification observed')}</Text>
         <Text style={styles.text}>{deviceObservation.device}</Text>
@@ -1988,19 +2017,47 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       </View>}
       {ready?.devices.map(item => <View key={item.id} style={styles.wrapRow}><View style={styles.grow}><Text style={styles.strong}>{item.label}</Text><Text style={styles.caption}>{(locale === 'zh-Hant' ? ({approved: '已授權', pending: '等待授權', revoked: '已撤銷'} as const)[item.state] : locale === 'zh' ? ({approved: '已授权', pending: '等待授权', revoked: '已撤销'} as const)[item.state] : ({approved: 'Authorized', pending: 'Awaiting approval', revoked: 'Revoked'} as const)[item.state])}</Text></View><Pressable style={[styles.button, styles.buttonSecondary]} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View device' : '查看设备'}: ${item.label}`} onPress={() => openDeviceDetail(item.id)}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{t('details')}</Text></Pressable></View>)}
     </>)}</>;
-  const deviceDetailSettings = displayedDevice && ready ? <>
+  const returnToDevices = () => {
+    if (!ready || !canNavigateSettings() || (settingsPage !== 'device-detail' && !operationDevice)) return;
+    const index = settingsHistory.current.lastIndexOf('devices');
+    settingsHistory.current = index < 0 ? [] : settingsHistory.current.slice(0, index);
+    ++navigationRevision.current;
+    setSelectedOperationDetail(null);
+    setSelectedDeviceDetail(null);
+    setSettingsPage('devices');
+  };
+  const deviceListLabel = locale === 'en' ? 'Back to device list' : locale === 'zh-Hant' ? '返回裝置清單' : '返回设备列表';
+  const deviceChangeNotice = <View accessibilityLiveRegion="polite" style={styles.card}>
+    <Text style={styles.text}>{!sameDeviceScope
+      ? (locale === 'en' ? 'The account or session changed. Open the device list again.' : locale === 'zh-Hant' ? '帳戶或工作階段已變更，請重新開啟裝置清單。' : '账号或会话已变化，请重新打开设备列表。')
+      : currentDeviceRow
+      ? (locale === 'en' ? 'Device details have changed. Return to the device list and select the device again.' : locale === 'zh-Hant' ? '裝置資訊已變更，請返回裝置清單重新選擇。' : '设备信息已变化，请返回设备列表重新选择。')
+      : (locale === 'en' ? 'This device is not in the current visible list. Return and check the device list again.' : locale === 'zh-Hant' ? '此裝置目前不在可見列表中，請返回重新檢查裝置列表。' : '此设备目前不在可见列表中，请返回重新检查设备列表。')}</Text>
+    {currentDeviceRow?.state === 'revoked' && <Text style={styles.text}>{t('revokedDeviceAccessDetail')}</Text>}
+    {ready && <Pressable accessibilityRole="button" accessibilityLabel={deviceListLabel} onPress={returnToDevices}
+      style={[styles.button, styles.buttonSecondary]}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{deviceListLabel}</Text></Pressable>}
+  </View>;
+  const deviceDetailSettings = displayedDevice && ready && selectedDeviceDetail ? <>
     <Text style={styles.pageTitle}>{displayedDevice.label}</Text>
     <Text style={styles.text}>{locale === 'en' ? ({approved: 'Authorized', pending: 'Awaiting approval', revoked: 'Revoked'} as const)[displayedDevice.state] : locale === 'zh-Hant' ? ({approved: '已授權', pending: '等待授權', revoked: '已撤銷'} as const)[displayedDevice.state] : ({approved: '已授权', pending: '等待授权', revoked: '已撤销'} as const)[displayedDevice.state]}</Text>
     <Text style={styles.caption}>{locale === 'en' ? 'Device access and chat readiness are checked separately.' : locale === 'zh-Hant' ? '裝置存取權限與聊天是否就緒會分別確認。' : '设备访问权限与聊天是否就绪会分别确认。'}</Text>
     <Text style={styles.text}>{t(displayedDevice.state === 'revoked' ? 'revokedDeviceAccessDetail' : 'deviceAccessReviewUnavailable')}</Text>
-    {pendingOriginals.filter(item => item.accountViewRef === ready.accountViewRef && item.command.type === 'reviewDevice' && item.command.deviceId === displayedDevice.id && item.resolution === 'unresolved').map(item => <View key={item.localCallId} style={styles.preferenceRow}><View style={styles.grow}><Text style={styles.text}>{t('deviceChangePending')}</Text><Text style={styles.caption}>{t(item.disposition)}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={t('pendingOriginal')} onPress={() => openOperationDetail(item.originalOperationRef, item.localCallId)}><Text style={styles.linkText}>{t('pendingOriginal')}</Text></Pressable></View>)}
-  </> : <Text style={styles.text}>{locale === 'en' ? 'This device is not in the current visible list. Return and check the device list again.' : locale === 'zh-Hant' ? '此裝置目前不在可見列表中，請返回重新檢查裝置列表。' : '此设备目前不在可见列表中，请返回重新检查设备列表。'}</Text>;
+    {pendingOriginals.filter(item => item.accountViewRef === ready.accountViewRef && item.command.type === 'reviewDevice' &&
+      item.command.deviceId === displayedDevice.id && item.deviceDisplayKey === selectedDeviceDetail.displayKey && item.resolution === 'unresolved').map(item =>
+      <View key={item.localCallId} style={styles.preferenceRow}>
+        <View style={styles.grow}><Text style={styles.text}>{t('deviceChangePending')}</Text><Text style={styles.caption}>{t(item.disposition)}</Text></View>
+        {displayedDevice.state !== 'revoked' && <Pressable accessibilityRole="button" accessibilityLabel={t('pendingOriginal')}
+          onPress={() => openOperationDetail(item.originalOperationRef, item.localCallId, selectedDeviceDetail)}>
+          <Text style={styles.linkText}>{t('pendingOriginal')}</Text>
+        </Pressable>}
+      </View>)}
+  </> : deviceChangeNotice;
   const operationSettings = card(LockKeyhole, 'recovery', 'recoveryDetail', <>
     {recoveryItems.map(item => <Pressable key={item.originalOperationRef} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View operation' : '查看操作'}: ${item.label}`} onPress={() => openOperationDetail(item.originalOperationRef, null)}><Text style={[styles.text, styles.grow]}>{item.label}</Text><ChevronRight size={18} color={colors.muted} /></Pressable>)}
     {visibleOperationPending.filter(item => !recoveryItems.some(row => row.originalOperationRef === item.originalOperationRef && row.state !== 'resolved')).map(item => <Pressable key={item.localCallId} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View retained operation' : '查看保留的操作'}: ${pendingOperationLabel(item.action)}`} onPress={() => openOperationDetail(item.originalOperationRef, item.localCallId)}><View style={styles.grow}><Text style={styles.strong}>{pendingOperationLabel(item.action)}</Text><Text style={styles.caption}>{t(item.resolution === 'aborted' ? 'aborted' : item.disposition)}</Text></View><ChevronRight size={18} color={colors.muted} /></Pressable>)}
     {!recoveryItems.length && !visibleOperationPending.length && <Text style={styles.text}>{locale === 'en' ? 'No operation records are currently visible.' : locale === 'zh-Hant' ? '目前沒有可顯示的操作記錄。' : '目前没有可显示的操作记录。'}</Text>}
   </>);
-  const operationDetailSettings = <>
+  const operationDetailSettings = operationDevice && !deviceOriginalCurrent() ? deviceChangeNotice : <>
     <Text style={styles.pageTitle}>{displayedNativeOperation?.label ?? (displayedPendingOperation ? pendingOperationLabel(displayedPendingOperation.action) : t('pendingOriginal'))}</Text>
     {displayedNativeOperation || displayedPendingOperation ? <>
       <Text style={styles.text}>{displayedNativeOperation ? (displayedNativeOperation.state === 'resolved' ? (locale === 'en' ? 'This record has been resolved. This does not imply message delivery or read status.' : locale === 'zh-Hant' ? '此記錄已處理；這不代表訊息已送達或已讀。' : '此记录已处理；这不代表消息已送达或已读。') : t(displayedNativeOperation.state === 'unknown' ? 'unknown' : 'reviewRequired')) : t(displayedPendingOperation!.resolution === 'aborted' ? 'aborted' : displayedPendingOperation!.disposition)}</Text>

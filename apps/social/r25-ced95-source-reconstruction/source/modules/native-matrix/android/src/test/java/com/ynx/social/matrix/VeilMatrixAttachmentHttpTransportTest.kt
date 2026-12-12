@@ -47,6 +47,123 @@ class VeilMatrixAttachmentHttpTransportTest {
         try { block() } catch (value: Throwable) { return value }
         throw AssertionError("expected refusal")
     }
+    @Test fun attachmentRequestContainsOnlySealedBytesAndNoDescriptor() {
+        val requests = mutableListOf<Request>()
+        val sent = Buffer()
+        val t = transport { r ->
+            requests.add(r)
+            checkNotNull(r.body).writeTo(sent)
+            uploaded(r)
+        }
+        val original = t.captureAttachment(id, wire, digest(wire), Guard())
+        val saved = original.upload()
+        val r = requests.single()
+        assertEquals("POST", r.method)
+        assertEquals("https://qa.invalid/_matrix/media/v3/upload", r.url.toString())
+        assertEquals(setOf("Authorization", "Accept-Encoding", "Cache-Control"), r.headers.names())
+        assertEquals(listOf("Bearer PUBLIC-token"), r.headers.values("Authorization"))
+        assertEquals("no-store", r.header("Cache-Control"))
+        assertEquals("application/octet-stream", r.body?.contentType().toString())
+        assertArrayEquals(wire, sent.readByteArray())
+        assertEquals(locator, saved.media)
+        val printed = saved.toString()
+        assertFalse(printed.contains(id) || printed.contains(locator) || printed.contains(digest(wire)))
+    }
+
+    @Test fun attachmentFailureStackOmitsRemoteAndLocalDetailsButRetainsFirst() {
+        val cause = IOException("PUBLIC-opaque-upload-error")
+        val late = IOException("PUBLIC-opaque-storage-error")
+        val guard = Guard()
+        var calls = 0
+        val t = transport { calls++; guard.cause = late; throw cause }
+        val original = t.captureAttachment(id, wire, digest(wire), guard)
+        val error = failure { original.upload() }
+        assertTrue(error is VeilMatrixCiphertextHttpTransport.AttachmentFailure && error.original === original)
+        assertEquals("VEIL_MATRIX_ATTACHMENT_UNKNOWN", error.message)
+        assertSame(cause, original.retainedFailure())
+        assertSame(late, cause.suppressed.single())
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, guard.saved.last().phase)
+        failure { original.upload() }
+        assertEquals(1, calls)
+        assertFalse(error.stackTraceToString().contains("PUBLIC-opaque-"))
+        assertTrue(error.cause == null && error.suppressed.isEmpty())
+    }
+
+    @Test fun ambiguousAttachmentReceiptIsUnknownAndCannotBeReplayed() {
+        for (payload in listOf(
+            """{"content_uri":"mxc://qa.invalid/other","content_uri":"$locator"}""",
+            """{"content_uri":'$locator'}""",
+            "{\"content_uri\":\"PUBLIC-attachment-response\""
+        )) {
+            var calls = 0
+            val t = transport { r -> calls++; response(r, payload.toByteArray()) }
+            val original = t.captureAttachment(id, wire, digest(wire), Guard())
+            val error = runCatching { original.upload() }.exceptionOrNull()
+            failure { original.upload() }
+            assertEquals(1, calls)
+            assertTrue(error is VeilMatrixCiphertextHttpTransport.AttachmentFailure)
+            assertFalse(checkNotNull(error).stackTraceToString().contains("PUBLIC-attachment-response"))
+            assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+            assertNull(original.snapshot().media)
+        }
+    }
+
+    @Test fun attachmentRedirectOrTransientResponseNeverRepostsOrPublishesMedia() {
+        for (code in listOf(301, 302, 303, 307, 308, 408, 429, 503)) {
+            var calls = 0
+            val t = transport { r ->
+                calls++
+                uploaded(r).newBuilder().code(code).header("Location", "https://other.invalid/upload")
+                    .header("Retry-After", "0").build()
+            }
+            val original = t.captureAttachment(id, wire, digest(wire), Guard())
+            assertTrue(failure { original.upload() } is VeilMatrixCiphertextHttpTransport.AttachmentFailure)
+            failure { original.upload() }
+            assertEquals(1, calls)
+            assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+            assertNull(original.snapshot().media)
+        }
+    }
+
+    @Test fun invalidAttachmentIdIsNotIncludedInDiagnostic() {
+        var calls = 0
+        val t = transport { r -> calls++; uploaded(r) }
+        val error = failure { t.captureAttachment("PUBLIC-invalid-attachment", wire, digest(wire), Guard()) }
+        assertTrue(error is IllegalArgumentException)
+        assertFalse(error.stackTraceToString().contains("PUBLIC-invalid-attachment"))
+        assertEquals(0, calls)
+    }
+
+    @Test fun partialAttachmentWriteCannotEmitASecondCopy() {
+        val bytes = ByteArray(16384) { (it * 3).toByte() }
+        val accepted = Buffer()
+        val dropped = IOException("PUBLIC partial write")
+        val requests = mutableListOf<Request>()
+        val t = transport { request ->
+            requests.add(request)
+            val sink = object : okio.ForwardingSink(accepted) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, 1L)
+                    throw dropped
+                }
+            }.buffer()
+            checkNotNull(request.body).writeTo(sink)
+            error("expected a partial write")
+        }
+        val original = t.captureAttachment(id, bytes, digest(bytes), Guard())
+        val error = failure { original.upload() }
+        assertTrue(error is VeilMatrixCiphertextHttpTransport.AttachmentFailure)
+        assertSame(dropped, original.retainedFailure())
+        assertEquals(1L, accepted.size)
+        assertEquals(VeilMatrixCiphertextHttpTransport.Phase.UNKNOWN, original.snapshot().phase)
+        failure { original.upload() }
+        val retry = Buffer()
+        val body = checkNotNull(requests.single().body)
+        val refused = runCatching { body.writeTo(retry) }.exceptionOrNull()
+        assertTrue(refused is IllegalStateException)
+        assertEquals(0L, retry.size)
+    }
+
     @Test fun uploadIsDurablyAttemptedOnceWithExactOwnedCiphertextAndNoMessageEvent() {
         val guard = Guard()
         val requests = mutableListOf<Request>()

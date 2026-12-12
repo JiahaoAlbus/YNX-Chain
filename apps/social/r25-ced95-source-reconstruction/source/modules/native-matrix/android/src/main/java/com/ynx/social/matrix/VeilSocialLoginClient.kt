@@ -192,8 +192,14 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
     private var runtimeCoreOriginalsObserved: Outcome.RuntimeCoreOriginals? = null
     private var sourceCurrentOriginalBody: ByteArray? = null
     private var selectedSource: VeilFirstDeviceSourceWire.Selection? = null
+    private val registeredQa: Boolean
+    private val accountOrigin: String
     init {
-        originalJournal?.read()?.let { original ->
+        val restored = originalJournal?.read()
+        registeredQa = profile == VeilSocialLoginProfile.M1_QA &&
+            (restored?.registeredQa ?: (originalJournal is VeilAndroidLoginOriginalJournal))
+        accountOrigin = if (registeredQa) VeilSocialQaLoginTransport.ORIGIN else profile.apiOrigin
+        restored?.let { original ->
             originalKey = original.key; intent = original.intent; startAttempted = true
             cookiePair = original.cookie; stopped = original.cancelled
         }
@@ -310,7 +316,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
             // Resolve the fixed transport before selecting any new attempt or
             // advancing journal/child state. Local journal observation does not
             // require TLS, but every network operation retains the original gate.
-            selectedFactory = try { factory ?: checkNotNull(factoryProvider).invoke().also { factory = it } }
+            selectedFactory = try { factory ?: (if (registeredQa) fixedClient(profile, true) else checkNotNull(factoryProvider).invoke()).also { factory = it } }
             catch (_: Exception) { return Outcome.Refused(Failure.TLS_FAILED, remoteOutcomeUnknown = operation != "first-device-finalize" && startAttempted) }
             try {
                 if (operation == "start") {
@@ -411,20 +417,20 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                         // exact path/query to this same private API session.
                         // The service reconstructs the original signed URI.
                         val bound = callback.toHttpUrlOrNull() ?: refuse(Failure.CALLBACK_REFUSED)
-                        val api = profile.apiOrigin.toHttpUrlOrNull() ?: refuse(Failure.CALLBACK_REFUSED)
+                        val api = accountOrigin.toHttpUrlOrNull() ?: refuse(Failure.CALLBACK_REFUSED)
                         api.newBuilder().encodedPath(bound.encodedPath).encodedQuery(bound.encodedQuery).build().toString()
                     }
                 } else when (operation) {
-                    "first-device-challenge" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/challenge"
-                    "first-device-cancel" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/challenge/cancel"
-                    "first-device-prepare" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/prepare"
-                    "first-device-observe" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/observe"
-                    "first-device-finalize" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/finalize"
-                    "first-device-source-selection" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/source-selection"
-                    "first-device-storage-register" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/storage-register"
-                    "first-device-source-current" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/source-current"
-                    "first-device-runtime-core" -> "${profile.apiOrigin}${profile.apiMount}/v4/first-device/native-core/startup"
-                    else -> "${profile.apiOrigin}${profile.apiMount}/v4/login/$operation"
+                    "first-device-challenge" -> "${accountOrigin}${profile.apiMount}/v4/first-device/challenge"
+                    "first-device-cancel" -> "${accountOrigin}${profile.apiMount}/v4/first-device/challenge/cancel"
+                    "first-device-prepare" -> "${accountOrigin}${profile.apiMount}/v4/first-device/prepare"
+                    "first-device-observe" -> "${accountOrigin}${profile.apiMount}/v4/first-device/observe"
+                    "first-device-finalize" -> "${accountOrigin}${profile.apiMount}/v4/first-device/finalize"
+                    "first-device-source-selection" -> "${accountOrigin}${profile.apiMount}/v4/first-device/source-selection"
+                    "first-device-storage-register" -> "${accountOrigin}${profile.apiMount}/v4/first-device/storage-register"
+                    "first-device-source-current" -> "${accountOrigin}${profile.apiMount}/v4/first-device/source-current"
+                    "first-device-runtime-core" -> "${accountOrigin}${profile.apiMount}/v4/first-device/native-core/startup"
+                    else -> "${accountOrigin}${profile.apiMount}/v4/login/$operation"
                 }
                 val builder = Request.Builder().url(target)
                     .header("Origin", ORIGIN).header("Cache-Control", "no-store, no-cache")
@@ -441,7 +447,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     originalJournal?.let { journal ->
                         val original = try { journal.begin(checkNotNull(selected)) }
                             catch (failure: Throwable) { preservePersistenceFailure(failure) }
-                        check(original.intent == selected && original.cookie == null && !original.cancelled)
+                        check(original.registeredQa == registeredQa && original.intent == selected && original.cookie == null && !original.cancelled)
                         originalKey = original.key
                     }
                 }
@@ -731,8 +737,9 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
 
         private val JSON = "application/json".toMediaType()
         private val PHASES = setOf("AWAIT_CALLBACK", "CODE_BOUND", "CALLBACK_DENIED", "REDEMPTION_PENDING_OR_UNKNOWN", "FAMILY_RESPONSE_CAPTURED_UNVERIFIED", "CANCELLED")
-        private fun fixedClient(profile: VeilSocialLoginProfile = VeilSocialLoginProfile.PRODUCTION) =
-            VeilSocialQaLoopbackTls.configure(OkHttpClient.Builder().dns(profile.transportDns()), profile)
+        private fun fixedClient(profile: VeilSocialLoginProfile = VeilSocialLoginProfile.PRODUCTION, registeredQa: Boolean = false) =
+            (if (registeredQa) VeilSocialQaLoginTransport.configure(profile)
+            else VeilSocialQaLoopbackTls.configure(OkHttpClient.Builder().dns(profile.transportDns()), profile))
             .cookieJar(CookieJar.NO_COOKIES).cache(null)
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .callTimeout(15, TimeUnit.SECONDS).connectTimeout(15, TimeUnit.SECONDS)

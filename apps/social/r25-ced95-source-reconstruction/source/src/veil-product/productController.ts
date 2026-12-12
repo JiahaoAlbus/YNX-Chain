@@ -1,10 +1,11 @@
 import { decodeExecuteReply, decodeSnapshotReply, isProductMutation, ownProductCommand, type VeilCallContext } from './productBoundary';
-import { productActionDisabled, validateProductCommand, type VeilProductCommand, type VeilProductErrorCode, type VeilProductResult, type VeilProductSnapshot } from './productModel';
+import { productActionDisabled, validateProductCommand, type VeilDevice, type VeilProductCommand, type VeilProductErrorCode, type VeilProductResult, type VeilProductSnapshot } from './productModel';
 
 export type VeilPendingOriginal = Readonly<{
   accountViewRef: string; viewRevision: string; localCallId: number;
   action: VeilProductCommand['type']; command: VeilProductCommand;
   draftRevision: number | null;
+  deviceDisplayKey?: symbol;
   originalOperationRef: string | null; disposition: 'queued' | 'unknown';
   resolution: 'unresolved' | 'confirmed' | 'aborted';
   nextStep: 'review-only' | 'none' | 'new-draft';
@@ -44,7 +45,7 @@ export function settlePendingOriginal(current: readonly VeilPendingOriginal[], a
   return Object.freeze(current.map(item => item.accountViewRef === account && item.originalOperationRef === result.originalOperationRef && item.resolution === 'unresolved'
     ? Object.freeze({ ...item, resolution: result.resolution, nextStep: result.nextStep }) : item));
 }
-export type VeilAdmission = Readonly<{ context: VeilCallContext; command: VeilProductCommand | null; draftRevision: number | null }>;
+export type VeilAdmission = Readonly<{ context: VeilCallContext; command: VeilProductCommand | null; draftRevision: number | null; deviceDisplayKey?: symbol }>;
 export type VeilControllerState = Readonly<{
   snapshot: VeilProductSnapshot | null; busy: boolean; epoch: number; active: boolean;
   needsRead: boolean; pending: readonly VeilPendingOriginal[];
@@ -62,6 +63,9 @@ export class VeilProductController {
   private sequence = 0;
   private selection: Readonly<{ account: string; view: string; conversation: string; reference: string }> | null = null;
   private listeners = new Set<() => void>();
+  // UI continuity only. Never send these keys to Native or treat them as device proofs.
+  private readonly deviceDisplayKeys = new WeakMap<VeilDevice, symbol>();
+  deviceDisplayKey(row: VeilDevice) { return this.deviceDisplayKeys.get(row); }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private update(patch: Partial<VeilControllerState>) {
@@ -99,7 +103,11 @@ export class VeilProductController {
     if (!this.state.active || this.admission || this.sequence >= Number.MAX_SAFE_INTEGER || this.state.epoch >= Number.MAX_SAFE_INTEGER) return null;
     const current = scope(this.state.snapshot);
     const context: VeilCallContext = Object.freeze({ callId: ++this.sequence, epoch: this.state.epoch, action: command?.type ?? 'readSnapshot', accountViewRef: current?.accountViewRef ?? null, viewRevision: current?.viewRevision ?? null });
-    const lease: VeilAdmission = Object.freeze({ context, command: command ? ownProductCommand(command) : null, draftRevision });
+    const owned = command ? ownProductCommand(command) : null;
+    const device = owned?.type === 'reviewDevice' && current?.kind === 'AUTHORIZED'
+      ? current.devices.find(row => row.id === owned.deviceId) : undefined;
+    const deviceDisplayKey = device && this.deviceDisplayKey(device);
+    const lease: VeilAdmission = Object.freeze({ context, command: owned, draftRevision, ...(deviceDisplayKey && {deviceDisplayKey}) });
     this.admission = lease;
     this.update({ busy: true, error: null });
     return lease;
@@ -136,12 +144,29 @@ export class VeilProductController {
   private current(lease: VeilAdmission) { return this.state.active && this.admission === lease && this.state.epoch === lease.context.epoch; }
   private install(snapshot: VeilProductSnapshot, pending: readonly VeilPendingOriginal[] = this.state.pending) {
     const old = scope(this.state.snapshot); const next = scope(snapshot);
+    // Track every decoded projection, including transitions batched into one render.
+    // A missing row breaks continuity even if the exact same fields reappear.
+    if (next?.kind === 'AUTHORIZED' && next.devices.length) {
+      const previous = old?.kind === 'AUTHORIZED' && old.accountViewRef === next.accountViewRef
+        ? new Map(old.devices.map(row => [row.id, row] as const)) : null;
+      for (const row of next.devices) {
+        const before = previous?.get(row.id);
+        const key = before && before.label === row.label && before.state === row.state
+          ? this.deviceDisplayKeys.get(before) : undefined;
+        this.deviceDisplayKeys.set(row, key ?? Symbol());
+      }
+    }
     if (old?.accountViewRef !== next?.accountViewRef || old?.viewRevision !== next?.viewRevision) this.selection = null;
     return this.update({ snapshot, pending, needsRead: false, ...(old?.accountViewRef !== next?.accountViewRef ? { epoch: this.state.epoch + 1 } : {}) });
   }
   private pendingFor(lease: VeilAdmission, originalOperationRef: string | null, disposition: 'queued' | 'unknown') {
     if (!lease.command || !isProductMutation(lease.command) || !lease.context.accountViewRef || !lease.context.viewRevision) return this.state.pending;
-    return retainPendingOriginals(this.state.pending, { accountViewRef: lease.context.accountViewRef, viewRevision: lease.context.viewRevision, localCallId: lease.context.callId, action: lease.command.type, command: lease.command, draftRevision: lease.draftRevision, originalOperationRef, disposition, resolution: 'unresolved', nextStep: 'review-only' });
+    return retainPendingOriginals(this.state.pending, {
+      accountViewRef: lease.context.accountViewRef, viewRevision: lease.context.viewRevision, localCallId: lease.context.callId,
+      action: lease.command.type, command: lease.command, draftRevision: lease.draftRevision,
+      ...(lease.deviceDisplayKey && {deviceDisplayKey: lease.deviceDisplayKey}),
+      originalOperationRef, disposition, resolution: 'unresolved', nextStep: 'review-only',
+    });
   }
   private unresolved(lease: VeilAdmission, originalOperationRef: string | null, disposition: 'queued' | 'unknown') {
     return this.update({ pending: this.pendingFor(lease, originalOperationRef, disposition) });

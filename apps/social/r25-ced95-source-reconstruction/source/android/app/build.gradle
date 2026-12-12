@@ -195,7 +195,7 @@ android {
         applicationId 'com.ynx.social'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 14
+        versionCode 15
         versionName "1.0.12"
         buildConfigField "boolean", "YNX_VEIL_NORMAL_PRODUCT_QA", normalProductQa.toString()
 
@@ -247,7 +247,7 @@ android {
 m1Qa {
     initWith debug
     applicationIdSuffix '.m1qa'
-    versionNameSuffix '-INCOMPLETE-QA-P02R25-R3'
+    versionNameSuffix '-INCOMPLETE-QA-P02R25-R4'
     matchingFallbacks = ['debug']
     signingConfig signingConfigs.debug
     resValue 'string', 'm1_qa_app_name', 'YNX Social M1 QA'
