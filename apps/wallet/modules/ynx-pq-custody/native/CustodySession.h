@@ -28,6 +28,9 @@ class CustodySession final {
   ~CustodySession()=default;
   CustodySession(const CustodySession&)=delete;
   bool prepare(const std::string& reference);
+#if defined(__ANDROID__)
+  bool prepareSelectedOriginalQuery();
+#endif
   bool signOnce();
   bool submitSignedOnce();
   bool queryOriginal();
@@ -45,6 +48,8 @@ class CustodySession final {
   void requestCancel();
   void requestRetire();
  private:
+  bool beginPrepare();
+  bool finishPrepare(int32_t captureCode);
   bool thread() const;
   bool fail(int32_t code); bool cleanup(int32_t code);
   bool current(uint32_t phase);

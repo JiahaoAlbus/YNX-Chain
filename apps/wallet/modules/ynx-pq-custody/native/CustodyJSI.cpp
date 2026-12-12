@@ -80,12 +80,16 @@ jsi::Value promise(jsi::Runtime& rt,const std::shared_ptr<RuntimeOwner>& owner,W
 }
 class Held final:public jsi::HostObject {
  std::shared_ptr<RuntimeOwner> runtime_;std::shared_ptr<CustodySession> session_;
+ const bool queryOnly_;
  public:
- Held(std::shared_ptr<RuntimeOwner> rt,std::shared_ptr<CustodySession> s):runtime_(std::move(rt)),session_(std::move(s)){}
+ Held(std::shared_ptr<RuntimeOwner> rt,std::shared_ptr<CustodySession> s,bool queryOnly=false):
+  runtime_(std::move(rt)),session_(std::move(s)),queryOnly_(queryOnly){}
  jsi::Value get(jsi::Runtime& rt,const jsi::PropNameID& prop)override{
   auto name=prop.utf8(rt);
-  if(name!="signOnce"&&name!="submitSignedOnce"&&name!="queryOriginal"&&name!="restoreRegisteredEmptyOnce"&&
-     name!="copyOriginalPublicOutcome"&&name!="captureOriginalReview"&&name!="saveOriginal"&&name!="cancel"&&name!="retire"&&name!="join"&&name!="close")return jsi::Value::undefined();
+  const bool readOrClose=name=="queryOriginal"||name=="copyOriginalPublicOutcome"||name=="captureOriginalReview"||
+                         name=="cancel"||name=="retire"||name=="join"||name=="close";
+  if(!readOrClose&&(queryOnly_||(name!="signOnce"&&name!="submitSignedOnce"&&name!="restoreRegisteredEmptyOnce"&&name!="saveOriginal")))
+   return jsi::Value::undefined();
   return jsi::Function::createFromHostFunction(rt,prop,0,[runtime=runtime_,session=session_,name](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t n)->jsi::Value{
    if(n)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
    if(name=="cancel")session->requestCancel();
@@ -129,6 +133,17 @@ bool install(jsi::Runtime& rt,std::shared_ptr<facebook::react::CallInvoker> invo
    return [owner,session](jsi::Runtime& rt)->jsi::Value{return jsi::Object::createFromHostObject(rt,std::make_shared<Held>(owner,session));};
   });
  }));
+#if defined(__ANDROID__)
+ api.setProperty(rt,"prepareSelectedOriginalQuery",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"prepareSelectedOriginalQuery"),0,
+ [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t count)->jsi::Value{
+  if(count)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+  if(!owner->alive.load()||!owner->ready.load())throw jsi::JSError(rt,"PQ_RUNTIME_CLOSED");
+  return promise(rt,owner,[owner]{
+   auto session=owner->worker->prepareSelectedOriginalQuery();
+   return [owner,session](jsi::Runtime& rt)->jsi::Value{return jsi::Object::createFromHostObject(rt,std::make_shared<Held>(owner,session,true));};
+  });
+ }));
+#endif
  api.setProperty(rt,"assertRuntimeCurrent",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"assertRuntimeCurrent"),0,
  [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t n)->jsi::Value{
   if(n)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");if(!owner->alive.load()||!owner->ready.load())throw jsi::JSError(rt,"PQ_RUNTIME_CLOSED");return jsi::Value::undefined();

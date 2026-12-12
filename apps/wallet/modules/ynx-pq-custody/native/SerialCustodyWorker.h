@@ -17,12 +17,16 @@ class SerialCustodyWorker final {
   ~SerialCustodyWorker();
   void enqueue(Job job);
   std::shared_ptr<CustodySession> prepare(const std::string&,uint32_t);
+#if defined(__ANDROID__)
+  std::shared_ptr<CustodySession> prepareSelectedOriginalQuery();
+#endif
   bool closeAll(); // on worker; false retains debt and prevents shutdown
   bool shutdown(); // outside worker, synchronous drain; never called from JSI
   void requestRetire(); // any Native thread; revoke-only, no Source/OS/close
   // Last completed job only. Never queues behind blocked Native UI/Source.
   PublicInventory readPublicInventory() const;
  private:
+  std::shared_ptr<CustodySession> adopt(uint32_t mode);
   void publishPublicInventory(); // worker-only, copies existing metadata
   std::mutex mutex_,shutdownMutex_;std::condition_variable cv_;std::deque<Job> jobs_;
   bool stopping_=false;std::thread worker_;

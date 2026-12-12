@@ -2,6 +2,9 @@
 #if defined(__ANDROID__)
 #include "AndroidOriginalSubmit.h"
 #include "AndroidOriginalV2.h"
+// Private, required Auth ABI from MobileQualifiedOriginal.hpp. Only the
+// registered Native picker may select this capture, never a JS reference.
+extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t,YNXMobilePQCapture**);
 #endif
 #include "SignedOriginalCurrent.h"
 #include "CustodyABI.h"
@@ -69,16 +72,31 @@ bool CustodySession::osProjection(){
  else if((data.action!=2&&data.action!=3)||data.phase<1||data.phase>3||(!data.first_present&&data.first_code))return fail(Invalid);
  outcome_.osOutcome=data;if(data.first_present&&!outcome_.firstCause.present)outcome_.firstCause={true,data.first_code};return true;
 }
-bool CustodySession::prepare(const std::string& reference){
+bool CustodySession::beginPrepare(){
  if(!thread())return fail(WrongThread);
- if(busy_)return fail(Invalid);Busy busy(busy_);
+ if(busy_)return fail(Invalid);
  if(prepared_||capture_||retired_)return fail(Duplicate);
  prepared_=true;
  if(cancelRequested_.load()||retireRequested_.load()||(runtimeLive_&&!runtimeLive_->load()))return fail(Closed);
+ return true;
+}
+#if defined(__ANDROID__)
+bool CustodySession::prepareSelectedOriginalQuery(){
+ if(!beginPrepare())return false;
+ Busy busy(busy_);
+ if(mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY)return fail(Mode);
+ return finishPrepare(ynx_auth_mobile_pq_capture_selected_v1(YNX_MOBILE_PQ_ORIGINAL_QUERY,&capture_));
+}
+#endif
+bool CustodySession::prepare(const std::string& reference){
+ if(!beginPrepare())return false;
+ Busy busy(busy_);
  if((mode_!=YNX_MOBILE_PQ_TRANSACTION&&mode_!=YNX_MOBILE_PQ_REGISTERED_RESTORE&&mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY)||reference.empty()||reference.size()>128||
   !std::all_of(reference.begin(),reference.end(),[](unsigned char c){return c>=33&&c<=126;}))return fail(Invalid);
+ return finishPrepare(ynx_auth_mobile_pq_capture_v1(reinterpret_cast<const uint8_t*>(reference.data()),reference.size(),mode_,&capture_));
+}
+bool CustodySession::finishPrepare(int32_t code){
  // Adopt partial before inspecting status; never publish or reconstruct it.
- auto code=ynx_auth_mobile_pq_capture_v1(reinterpret_cast<const uint8_t*>(reference.data()),reference.size(),mode_,&capture_);
  cancellationCapture_.store(capture_);
  if(capture_&&(cancelRequested_.load()||retireRequested_.load()))(void)ynx_auth_mobile_pq_request_cancel_v1(capture_);
  if(code)return fail(code);if(!capture_)return fail(Unconfirmed);
@@ -192,6 +210,8 @@ bool CustodySession::submitSignedOnce(){
 bool CustodySession::queryOriginal(){
  if(!thread())return fail(WrongThread);
  if(busy_)return fail(Invalid);Busy busy(busy_);
+ // Failed captures remain owned for cleanup only.
+ if(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.state=="unprepared")return fail(NotEntered);
  if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected||
   (mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&!outcome_.submitEntered&&outcome_.memberRetained);
  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;

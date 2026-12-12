@@ -18,7 +18,7 @@ struct YNXMobilePQLoan {};
 namespace {
 struct Config {
  int capture=0,current=0,borrow=0,releaseLoan=0,open=0,sign=0,save=0,begin=0,dispatch=0,query=0,restore=0,close=0;
- int captures=0,borrows=0,opens=0,signs=0,saves=0,begins=0,dispatches=0,queries=0,restores=0,releases=0;
+ int captures=0,picks=0,borrows=0,opens=0,signs=0,saves=0,begins=0,dispatches=0,queries=0,restores=0,releases=0;
  int signedCurrent=0;
  int expectedCredential=43,failPhase=0,failCurrentAt=0,currentCalls=0;
  bool selected=true,occupied=false,retainPartial=false,submitPreviouslyEntered=true,closeCompleted=true;
@@ -72,6 +72,52 @@ int32_t ynx_auth_pq_native_retire_v1(uint64_t id){assert(owners.count(id));retur
 int32_t ynx_auth_pq_native_close_v1(uint64_t id){assert(owners.count(id));owners[id]=true;return f.sign;}
 int32_t ynx_auth_pq_native_release_closed_v1(uint64_t id){assert(owners.at(id));owners.erase(id);signedOwners.erase(id);f.releases++;return 0;}
 }
+#if defined(__ANDROID__)
+#include "AndroidOriginalV2.h"
+#include "AndroidOriginalSubmit.h"
+// Host dispatch controls only. Never provide a successful signer or approval.
+extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*){std::abort();}
+int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){std::abort();}
+int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer&){return 98;}
+extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t mode,YNXMobilePQCapture**out){
+ assert(mode==YNX_MOBILE_PQ_ORIGINAL_QUERY&&out&&!*out);++f.picks;
+ if(f.retainPartial){*out=new YNXMobilePQCapture;f.liveCaptures++;}
+ return f.capture;
+}
+int main(){
+ control("missing registration keeps original failure without reference fallback",[]{
+  f.capture=81;CustodySession x(3);assert(!x.prepareSelectedOriginalQuery());
+  assert(!x.prepare("PUBLIC")&&!x.queryOriginal()&&x.copyProjection().firstCause.code==81);
+  assert(f.picks==1&&!f.captures&&!f.queries&&x.close());
+ });
+ control("wrong mode never enters picker",[]{
+  for(auto mode:{1u,2u}){CustodySession x(mode);assert(!x.prepareSelectedOriginalQuery()&&x.close());}
+  assert(!f.picks&&!f.captures);
+ });
+ control("partial picker failure stays owned through failed and confirmed close",[]{
+  SerialCustodyWorker worker;f.capture=82;f.retainPartial=true;f.closeCompleted=false;
+  std::promise<void> done;auto end=done.get_future();
+  worker.enqueue([&]{
+   auto x=worker.prepareSelectedOriginalQuery();
+   assert(x->copyProjection().firstCause.code==82&&!x->queryOriginal()&&!x->close());
+   assert(!x->released()&&f.liveCaptures==1);done.set_value();
+  });end.get();f.closeCompleted=true;assert(worker.shutdown());
+  assert(f.picks==1&&!f.captures&&!f.queries);
+ });
+ control("picker mode 3 retains unknown with no approval, V1 fallback or send",[]{
+  f.retainPartial=true;f.coldFlags=1;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery());assert(!x.queryOriginal());
+  auto out=x.copyProjection();assert(out.state=="signing-unknown"&&!out.memberRetained);
+  assert(!x.signOnce()&&!x.submitSignedOnce()&&!x.restoreRegisteredEmptyOnce());
+  assert(f.picks==1&&!f.captures&&!f.dispatches&&!f.borrows&&!f.queries&&!f.restores&&x.close());
+ });
+ control("app retirement disallows a new picker",[]{
+  SerialCustodyWorker worker;worker.requestRetire();std::promise<bool> result;auto done=result.get_future();
+  worker.enqueue([&]{try{worker.prepareSelectedOriginalQuery();result.set_value(false);}catch(...){result.set_value(true);}});
+  assert(done.get()&&worker.shutdown()&&!f.picks);
+ });
+}
+#else
 int main(){
  control("prepare captures only original reference; no private borrow",[]{CustodySession x(1);assert(x.prepare("PUBLIC-reference"));assert(f.captures==1&&f.borrows==0);assert(x.copyOriginalPublicOutcome().review[0]==0);assert(x.close());});
  control("partial capture error is owned and drainable",[]{f.capture=81;f.retainPartial=true;CustodySession x(1);assert(!x.prepare("PUBLIC"));assert(x.copyOriginalPublicOutcome().firstCause.code==81);assert(x.close());});
@@ -179,3 +225,4 @@ int main(){
  });
  std::cout<<"45 PUBLIC native bridge controls passed; real Auth/custody/JSI/IO not executed\n";
 }
+#endif

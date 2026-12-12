@@ -29,7 +29,7 @@ SerialCustodyWorker::~SerialCustodyWorker(){
 void SerialCustodyWorker::enqueue(Job job){
  {std::lock_guard<std::mutex> lock(mutex_);if(stopping_)throw std::runtime_error("PQ_WORKER_CLOSED");jobs_.push_back(std::move(job));}cv_.notify_one();
 }
-std::shared_ptr<CustodySession> SerialCustodyWorker::prepare(const std::string& reference,uint32_t mode){
+std::shared_ptr<CustodySession> SerialCustodyWorker::adopt(uint32_t mode){
  if(std::this_thread::get_id()!=worker_.get_id())throw std::runtime_error("PQ_WORKER_THREAD_REQUIRED");
  std::shared_ptr<CustodySession> owner;
  {std::lock_guard<std::mutex> lock(ownersMutex_);
@@ -39,8 +39,20 @@ std::shared_ptr<CustodySession> SerialCustodyWorker::prepare(const std::string& 
  owners_.erase(std::remove_if(owners_.begin(),owners_.end(),[](auto& s){return s->released();}),owners_.end());
  if(owners_.size()>=64)throw std::runtime_error("PQ_WORKER_CAPACITY");
  owner=std::make_shared<CustodySession>(mode,runtimeLive_);owners_.push_back(owner);}
+ return owner;
+}
+std::shared_ptr<CustodySession> SerialCustodyWorker::prepare(const std::string& reference,uint32_t mode){
+ auto owner=adopt(mode);
  owner->prepare(reference);return owner;
 }
+#if defined(__ANDROID__)
+std::shared_ptr<CustodySession> SerialCustodyWorker::prepareSelectedOriginalQuery(){
+ auto owner=adopt(YNX_MOBILE_PQ_ORIGINAL_QUERY);
+ // Preserve a failed/partial capture on this worker for the same close path.
+ owner->prepareSelectedOriginalQuery();
+ return owner;
+}
+#endif
 void SerialCustodyWorker::requestRetire(){
  runtimeLive_->store(false);
  // Capture registration holds this lock only for bounded bookkeeping, never
