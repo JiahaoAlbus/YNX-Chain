@@ -1,0 +1,1 @@
+export default {testDir:"/Users/YNX_ARCHIVE_OWNER/Desktop/YNX Final Worktrees/23-search/apps/search/test/e2e",outputDir:"/Volumes/YNX_ARCHIVE_VOLUME/YNX-large-work/coordination-v5-20261031/owners/P05/search01-visible-withdrawal-20261129.8WHCLqzl/output",workers:2,timeout:35000,reporter:'list',use:{browserName:'chromium'}};

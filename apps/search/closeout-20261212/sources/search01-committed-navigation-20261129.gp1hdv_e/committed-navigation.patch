@@ -1,0 +1,383 @@
+--- a/apps/search/src/public/app.js
++++ b/apps/search/src/public/app.js
+@@ -5,7 +5,8 @@
+ let page = 1;
+ let lastQuery = "";
+ let lastResult = null;
+-let searchGeneration = 0;
++let externalGeneration = 0;
++let externalController = null;
+ let submittedParams = null;
+ let localRequest = 0;
+ let resultContext = 0;
+@@ -77,6 +78,13 @@
+ 
+ function clearResults() {
+   clearLocalResults();
++  clearExternalResults();
++}
++
++function clearExternalResults() {
++  externalGeneration++;
++  externalController?.abort();
++  externalController = null;
+   $("#external-results").replaceChildren();
+   $("#external-state").textContent = "";
+   $("#external-meta").textContent = "";
+@@ -95,7 +103,7 @@
+ function restoreSearch() {
+   const saved = history.state?.ynxSearchNavigation;
+   if (saved?.version !== 1 || typeof saved.query !== "string" || saved.query.length > 256 ||
+-      !Number.isSafeInteger(saved.page) || saved.page < 1 ||
++      !Number.isSafeInteger(saved.page) || saved.page < 1 || saved.page > 1000 ||
+       ![saved.source, saved.freshness, saved.type].every(value => typeof value === "string")) return false;
+   if (![...$("#freshness").options].some(option => option.value === saved.freshness) ||
+       ![...$("#type").options].some(option => option.value === saved.type)) return false;
+@@ -108,7 +116,7 @@
+   $("#freshness").value = saved.freshness;
+   $("#type").value = saved.type;
+   $("#external-opt-in").checked = false;
+-  void search(saved.page);
++  void search(saved.page, { query: saved.query });
+   return true;
+ }
+ 
+@@ -170,7 +178,12 @@
+   return article;
+ }
+ 
+-async function searchExternal(query, generation) {
++async function searchExternal(query) {
++  clearExternalResults();
++  if (externalStatus?.status !== "configured" || !$("#external-opt-in").checked || query !== lastQuery || !query) return;
++  const generation = externalGeneration;
++  const controller = new AbortController();
++  externalController = controller;
+   const shell = $("#external-shell");
+   shell.hidden = false;
+   $("#external-state").textContent = text(locale, "externalLoading");
+@@ -181,9 +194,10 @@
+       method: "POST",
+       headers: { "content-type": "application/json" },
+       body: JSON.stringify({ query, pageSize: 10 }),
++      signal: controller.signal,
+     });
+     const data = await response.json();
+-    if (generation !== searchGeneration) return;
++    if (generation !== externalGeneration) return;
+     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+     const rate = data.rateLimit?.status === "reported" ? `${data.rateLimit.remaining ?? "?"}/${data.rateLimit.limit ?? "?"}` : text(locale, "unknown");
+     $("#external-meta").textContent = `${data.provider} · ${text(locale, "externalAsOf")} ${freshness(data.asOf)} · ${text(locale, "rateLimit")}: ${rate}`;
+@@ -194,7 +208,7 @@
+     $("#external-state").textContent = "";
+     $("#external-results").replaceChildren(...data.results.map(externalResultCard));
+   } catch (error) {
+-    if (generation !== searchGeneration) return;
++    if (generation !== externalGeneration) return;
+     $("#external-state").textContent = `${text(locale, "externalFailure")} ${error.message}`;
+   }
+ }
+@@ -206,6 +220,7 @@
+     const data = await response.json();
+     const current = $("#source").value;
+     $("#source").replaceChildren(new Option(text(locale, "allSources"), ""), ...data.sources.map(source => new Option(source.label, source.id)));
++    if (current && !data.sources.some(source => source.id === current)) $("#source").add(new Option("Unavailable source", current));
+     $("#source").value = current;
+     $("#status-list").replaceChildren(...data.sources.map(source => {
+       const item = document.createElement("div");
+@@ -226,19 +241,20 @@
+   }
+ }
+ 
+-async function search(nextPage = 1) {
+-  const generation = ++searchGeneration;
++async function search(nextPage = 1, { query = lastQuery, external = false } = {}) {
+   localRequest++;
+   submittedParams = null;
+-  const query = $("#query").value.trim();
+   lastResult = null;
+-  clearResults();
++  clearLocalResults();
++  if (external || query !== lastQuery || !query) clearExternalResults();
+   if (!query) { lastQuery = ""; page = 1; rememberSearch(); setState("initial"); return; }
+   lastQuery = query;
+   page = nextPage;
+   rememberSearch();
+   setState("loading");
+-  if ($("#external-opt-in").checked) void searchExternal(query, generation);
++  // Only an explicit form submission or provider toggle may send externally.
++  // Paging, filters, locale, refresh and restoration never submit input drafts.
++  if (external && $("#external-opt-in").checked) void searchExternal(query);
+   const params = new URLSearchParams({ q: query, page: String(page) });
+   if ($("#source").value) params.set("source", $("#source").value);
+   if ($("#freshness").value) params.set("freshnessDays", $("#freshness").value);
+@@ -253,7 +269,7 @@
+   setState("failure", detail);
+ }
+ 
+-async function loadLocalResults(params, { timed = false } = {}) {
++async function loadLocalResults(params, { timed = false, clamp = true } = {}) {
+   const request = ++localRequest;
+   let response;
+   let data;
+@@ -273,9 +289,26 @@
+     localSearchFailed(data.error);
+     return;
+   }
++  // A withdrawal can remove the former last page while leaving earlier results.
++  // Refetch at most once, using the same committed query and filters.
++  if (clamp && data.total > 0 && data.page > data.totalPages) {
++    const current = new URLSearchParams(params);
++    page = Math.min(data.totalPages, 1000);
++    current.set("page", String(page));
++    submittedParams = current;
++    lastResult = null;
++    clearLocalResults();
++    rememberSearch();
++    setState("loading");
++    return loadLocalResults(current, { timed, clamp: false });
++  }
++  page = data.total === 0 ? 1 : data.page;
++  submittedParams = new URLSearchParams(params);
++  submittedParams.set("page", String(page));
++  rememberSearch();
+   // An unrelated store write must not move focus or interrupt an open AI
+   // dialog when the current page and its source permissions are unchanged.
+-  if (lastResult && lastResult.total === data.total &&
++  if (lastResult && lastResult.page === data.page && lastResult.total === data.total &&
+       JSON.stringify(lastResult.results) === JSON.stringify(data.results) &&
+       JSON.stringify(lastResult.indexStatus) === JSON.stringify(data.indexStatus)) {
+     lastResult = data;
+@@ -331,7 +364,21 @@
+     return article;
+   }));
+   const pages = [];
+-  for (let index = 1; index <= Math.min(data.totalPages, 20); index++) {
++  const maximum = Math.min(data.totalPages, 1000); // Existing service page limit.
++  const start = Math.max(1, Math.min(data.page - 9, maximum - 19));
++  const navigationLabels = {
++    en: ["Previous page", "Next page"], "zh-Hans": ["上一页", "下一页"], "zh-Hant": ["上一頁", "下一頁"],
++    ja: ["前のページ", "次のページ"], ko: ["이전 페이지", "다음 페이지"], es: ["Página anterior", "Página siguiente"],
++    fr: ["Page précédente", "Page suivante"], de: ["Vorherige Seite", "Nächste Seite"], pt: ["Página anterior", "Próxima página"],
++    ru: ["Предыдущая страница", "Следующая страница"], ar: ["الصفحة السابقة", "الصفحة التالية"], id: ["Halaman sebelumnya", "Halaman berikutnya"],
++  }[locale] || ["Previous page", "Next page"];
++  function navigationButton(label, target) {
++    const button = document.createElement("button");
++    button.type = "button"; button.textContent = label; button.onclick = () => search(target);
++    return button;
++  }
++  if (data.page > 1) pages.push(navigationButton(navigationLabels[0], data.page - 1));
++  for (let index = start; index <= Math.min(start + 19, maximum); index++) {
+     const button = document.createElement("button");
+     button.type = "button";
+     button.textContent = number(index);
+@@ -340,6 +387,7 @@
+     button.onclick = () => search(index);
+     pages.push(button);
+   }
++  if (data.page < maximum) pages.push(navigationButton(navigationLabels[1], data.page + 1));
+   $("#pages").replaceChildren(...pages);
+ }
+ 
+@@ -366,10 +414,14 @@
+   $("#ai-dialog").showModal();
+ }
+ 
+-$("#search-form").onsubmit = event => { event.preventDefault(); search(1); };
+-for (const selector of ["#source", "#freshness", "#type", "#external-opt-in"]) $(selector).onchange = () => lastQuery && search(1);
++$("#search-form").onsubmit = event => { event.preventDefault(); search(1, { query: $("#query").value.trim(), external: true }); };
++for (const selector of ["#source", "#freshness", "#type"]) $(selector).onchange = () => lastQuery && search(1);
++$("#external-opt-in").onchange = () => {
++  if ($("#external-opt-in").checked && lastQuery) void searchExternal(lastQuery);
++  else clearExternalResults();
++};
+ $("#status-button").onclick = () => loadStatus({ open: true });
+-$("#locale").onchange = () => { locale = $("#locale").value; localStorage.setItem("ynx-search-locale", locale); apply(locale); updateExternalBoundary(); if ($("#source").options.length) $("#source").options[0].textContent = text(locale, "allSources"); if (!lastResult) setState("initial"); else search(page); };
++$("#locale").onchange = () => { locale = $("#locale").value; localStorage.setItem("ynx-search-locale", locale); apply(locale); updateExternalBoundary(); if ($("#source").options.length) $("#source").options[0].textContent = text(locale, "allSources"); if (!lastQuery) setState("initial"); else search(page); };
+ $("#ai-locale").onchange = () => { aiLocale = $("#ai-locale").value; localStorage.setItem("ynx-search-ai-locale", aiLocale); };
+ 
+ const savedTheme = localStorage.getItem("ynx-search-theme") || "system";
+@@ -519,7 +571,6 @@
+ addEventListener("pagehide", () => {
+   // Frozen pages must not retain an in-flight response capable of painting old
+   // results after return. Preserve controls in history, never result contents.
+-  searchGeneration++;
+   localRequest++;
+   submittedParams = null;
+   lastResult = null;
+@@ -528,4 +579,4 @@
+ addEventListener("pageshow", event => { if (event.persisted) restoreSearch(); });
+ await Promise.all([loadStatus(), loadExternalStatus()]);
+ const initial = new URLSearchParams(location.search).get("q");
+-if (!restoreSearch() && initial) { $("#query").value = initial; search(); }
++if (!restoreSearch() && initial) { $("#query").value = initial; search(1, { query: initial.trim() }); }
+--- /dev/null
++++ b/apps/search/test/e2e/committed-navigation.spec.mjs
+@@ -0,0 +1,167 @@
++import { test, expect } from "@playwright/test";
++import { spawn } from "node:child_process";
++import { randomUUID } from "node:crypto";
++import { mkdtemp, rm } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++test.use({ serviceWorkers: "block" });
++
++async function ownedService(count = 25) {
++  const root = await mkdtemp(join(tmpdir(), "ynx-committed-nav-")), token = randomUUID();
++  const child = spawn(process.execPath, ["--input-type=module", "-e", `
++    const {server,store}=await import('./src/server.js');
++    const registration={id:'owned-nav-a',url:'https://owned-nav.example/',label:'Owned navigation A',sourceType:'authorized-public',
++      owner:'Local sample author',jurisdiction:'Synthetic local test only',authorizationEvidence:'newly authored local test samples only',
++      authorizationReviewedAt:'2026-11-29T00:00:00.000Z',robotsPolicy:'respect',permittedScope:['owned synthetic documents'],
++      termsUrl:'https://owned-nav.example/terms',permittedUse:'index-snippet-link',storageRight:true,snippetRight:true,aiRetrievalRight:false,
++      retentionDays:1,languages:['en'],freshnessSloSeconds:60,maxRequestsPerMinute:30,backoffSeconds:30,
++      allowedDataClasses:['public-docs'],defaultDataClass:'public-docs',removalUrl:'https://owned-nav.example/remove',correctionUrl:'https://owned-nav.example/correct'};
++    await store.registerSource(registration);
++    await store.registerSource({...registration,id:'owned-nav-b',url:'https://owned-control.example/',label:'Owned control B'});
++    for(let index=0;index<${count};index++) {
++      const control=index>=${count}-4;
++      await store.indexDocument(control?'owned-nav-b':'owned-nav-a',{url:(control?'https://owned-control.example/':'https://owned-nav.example/')+index,
++        title:(control?'Cobaltcontrol':'Amberflow')+' owned record '+index,
++        text:'Amberflow is newly authored harmless synthetic text for committed query navigation.'});
++    }
++    server.listen(0,'127.0.0.1',()=>process.send({origin:'http://127.0.0.1:'+server.address().port,registration}));
++    process.on('SIGTERM',()=>{server.closeAllConnections();server.close(async()=>{await store.queue;process.exit(0)});});
++  `], { cwd: process.cwd(), stdio: ["ignore", "ignore", "pipe", "ipc"],
++    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
++      YNX_SEARCH_DATA_PATH: join(root, "index.json"), YNX_SEARCH_ADMIN_TOKEN: token, YNX_SEARCH_STRUCTURED_LOGS: "off" } });
++  let stderr = "";
++  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-65536); });
++  const exited = new Promise(resolve => child.once("exit", code => resolve(code)));
++  async function close() {
++    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
++    const kill = setTimeout(() => child.kill("SIGKILL"), 3000);
++    const code = await exited; clearTimeout(kill);
++    await rm(root, { recursive: true, force: true });
++    expect(code, "original owned service wait: " + stderr).toBe(0);
++  }
++  try {
++    const ready = await new Promise((resolve, reject) => {
++      const timer = setTimeout(() => reject(new Error("owned fixture startup timeout")), 20_000);
++      child.once("message", value => { clearTimeout(timer); resolve(value); });
++      child.once("exit", code => { clearTimeout(timer); reject(new Error("owned service early exit " + code + ": " + stderr)); });
++    });
++    return { ...ready, token, close };
++  } catch (error) { await close(); throw error; }
++}
++
++async function observe(page, service, { holdExternal = false } = {}) {
++  const local = [], external = [], blocked = [];
++  let release;
++  const pending = new Promise(resolve => { release = resolve; });
++  // Only the actual owned service can receive traffic. The external service
++  // endpoints below terminate in Playwright and never reach a provider or proxy.
++  await page.route("**/*", route => {
++    if (new URL(route.request().url()).origin === service.origin) return route.continue();
++    blocked.push(route.request().url()); return route.abort("blockedbyclient");
++  });
++  await page.route(service.origin + "/api/external/status", route => route.fulfill({ json: { status: "configured" } }));
++  await page.route(service.origin + "/api/external/search", async route => {
++    external.push(route.request().postDataJSON().query);
++    if (holdExternal) await pending;
++    try { await route.fulfill({ json: { provider: "Isolated transport fixture", asOf: new Date().toISOString(), results: [] } }); }
++    catch { /* The production AbortController may close the intercepted request. */ }
++  });
++  page.on("request", req => {
++    const url = new URL(req.url());
++    if (url.pathname === "/api/search") local.push(Object.fromEntries(url.searchParams));
++  });
++  return { local, external, blocked, release };
++}
++
++test("pagination, filters, locale, explicit external choice and reload never submit the query draft", async ({ page }) => {
++  const service = await ownedService(), io = await observe(page, service);
++  try {
++    await page.goto(service.origin);
++    await expect(page.locator("#source option")).toHaveCount(3);
++    await expect(page.locator("#external-opt-in")).toBeEnabled();
++    await page.locator("#query").fill("amberflow"); await page.locator("#query").press("Enter");
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("1");
++    await page.locator("#query").fill("UNSUBMITTED_PRIVATE_DRAFT");
++    await page.getByRole("button", { name: "Page 2", exact: true }).click();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("2");
++    await page.locator("#source").selectOption("owned-nav-b");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await page.locator("#locale").selectOption("zh-Hans");
++    await expect(page.locator("html")).toHaveAttribute("lang", "zh-Hans");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await page.locator("#external-opt-in").check();
++    await expect.poll(() => io.external.length).toBe(1);
++    await page.locator("#freshness").selectOption("7");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await expect(page.locator("#query")).toHaveValue("UNSUBMITTED_PRIVATE_DRAFT");
++    expect(io.local.every(row => row.q === "amberflow")).toBe(true);
++    expect(io.external).toEqual(["amberflow"]);
++    await page.reload();
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await expect(page.locator("#query")).toHaveValue("amberflow");
++    await expect(page.locator("#source")).toHaveValue("owned-nav-b");
++    await expect(page.locator("#external-opt-in")).not.toBeChecked();
++    expect(io.external).toEqual(["amberflow"]); expect(io.blocked).toEqual([]);
++  } finally { io.release(); await service.close(); }
++});
++
++test("external opt-out fences a pending response without submitting or erasing the draft", async ({ page }) => {
++  const service = await ownedService(), io = await observe(page, service, { holdExternal: true });
++  try {
++    await page.goto(service.origin + "/?q=amberflow");
++    await expect(page.locator("#results .result")).toHaveCount(10);
++    await expect(page.locator("#external-opt-in")).toBeEnabled();
++    await page.locator("#query").fill("NOT_SUBMITTED");
++    await page.locator("#external-opt-in").check();
++    await expect.poll(() => io.external.length).toBe(1);
++    await page.locator("#external-opt-in").uncheck(); io.release();
++    await page.waitForTimeout(100);
++    await expect(page.locator("#external-shell")).toBeHidden();
++    await expect(page.locator("#query")).toHaveValue("NOT_SUBMITTED");
++    expect(io.external).toEqual(["amberflow"]);
++    expect(io.local.every(row => row.q === "amberflow")).toBe(true);
++    expect(io.blocked).toEqual([]);
++  } finally { io.release(); await service.close(); }
++});
++
++test("a real twenty-first results page remains reachable and restores without external consent", async ({ page }) => {
++  const service = await ownedService(211), io = await observe(page, service);
++  try {
++    await page.goto(service.origin + "/?q=amberflow");
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("1");
++    await page.getByRole("button", { name: "Page 20", exact: true }).click();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("20");
++    await page.getByRole("button", { name: "Next page", exact: true }).click();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("21");
++    await page.getByRole("button", { name: "Previous page", exact: true }).click();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("20");
++    await page.reload();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("20");
++    await expect(page.locator("#external-opt-in")).not.toBeChecked();
++    expect(io.external).toEqual([]); expect(io.blocked).toEqual([]);
++  } finally { io.release(); await service.close(); }
++});
++
++test("source withdrawal clamps a vanished page to current results without submitting the draft", async ({ page, request }) => {
++  const service = await ownedService(), io = await observe(page, service);
++  try {
++    await page.clock.install();
++    await page.goto(service.origin + "/?q=amberflow");
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("1");
++    await page.getByRole("button", { name: "Page 3", exact: true }).click();
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("3");
++    await page.locator("#query").fill("UNSUBMITTED_DURING_WITHDRAWAL");
++    const response = await request.post(service.origin + "/api/sources", {
++      headers: { authorization: "Bearer " + service.token }, data: { ...service.registration, enabled: false },
++    });
++    expect(response.status()).toBe(201);
++    await page.clock.fastForward(16_000);
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await expect(page.locator('#pages [aria-current="page"]')).toHaveText("1");
++    await expect(page.locator("#query")).toHaveValue("UNSUBMITTED_DURING_WITHDRAWAL");
++    expect(await page.evaluate(() => history.state.ynxSearchNavigation.page)).toBe(1);
++    expect(io.local.every(row => row.q === "amberflow")).toBe(true);
++    expect(io.external).toEqual([]); expect(io.blocked).toEqual([]);
++  } finally { io.release(); await service.close(); }
++});

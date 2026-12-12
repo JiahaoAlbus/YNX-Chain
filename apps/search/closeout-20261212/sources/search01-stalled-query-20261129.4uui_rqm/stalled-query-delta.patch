@@ -1,0 +1,91 @@
+--- a/apps/search/src/public/app.js
++++ b/apps/search/src/public/app.js
+@@ -279,7 +279,7 @@
+   setState("failure", detail);
+ }
+ 
+-async function loadLocalResults(params, { timed = false, clamp = true } = {}) {
++async function loadLocalResults(params, { timed = true, clamp = true } = {}) {
+   const request = ++localRequest;
+   let response;
+   let data;
+--- a/apps/search/test/e2e/response-order.spec.mjs
++++ b/apps/search/test/e2e/response-order.spec.mjs
+@@ -281,3 +281,77 @@
+     await expect(page.locator("#results h3")).toHaveText("Amberresponse replacement sample");
+   } finally { await service?.close(); }
+ });
++
++for (const action of ["submission", "source filter"]) {
++  test(`a stalled ${action} becomes retryable and cannot revive a withdrawn result`, async ({ page, request }) => {
++    const service = await ownedService();
++    const queries = [], external = [], blocked = [], failed = [];
++    let resume, deliveryDone, deliveryStarted = false;
++    const release = new Promise(resolve => { resume = resolve; });
++    try {
++      await page.route("**/*", route => {
++        if (new URL(route.request().url()).origin === service.origin) return route.continue();
++        blocked.push(route.request().url());
++        return route.abort("blockedbyclient");
++      });
++      page.on("request", req => {
++        const url = new URL(req.url());
++        if (url.pathname === "/api/search") queries.push({ query: url.searchParams.get("q"), source: url.searchParams.get("source") });
++        if (url.pathname === "/api/external/search") external.push(req.url());
++      });
++      page.on("requestfailed", req => { if (new URL(req.url()).pathname === "/api/search") failed.push(req.failure()); });
++      await page.goto(service.origin + (action === "source filter" ? "/?q=amberresponse" : ""));
++      if (action === "source filter") await expect(page.locator("#results .result")).toHaveCount(1);
++
++      let notify, finish;
++      const held = new Promise(resolve => { notify = resolve; });
++      deliveryDone = new Promise(resolve => { finish = resolve; });
++      await page.route("**/api/search?**", async route => {
++        deliveryStarted = true;
++        try {
++          // Fetch the original service snapshot, then delay only its delivery.
++          // No fabricated successful/empty results or real external requests.
++          const response = await route.fetch();
++          const data = await response.json();
++          await page.unroute("**/api/search?**");
++          notify(data);
++          await release;
++          try { await route.fulfill({ response, json: data }); }
++          catch { /* The production timeout may already have aborted this request. */ }
++        } finally { finish(); }
++      });
++      if (action === "source filter") await page.locator("#source").selectOption(service.registration.id);
++      else {
++        await page.locator("#query").fill("amberresponse");
++        await page.locator("#query").press("Enter");
++      }
++      expect((await held).total).toBe(1);
++      await expect(page.locator("#state h3")).toHaveText("Search is unavailable", { timeout: 12_500 });
++      await expect(page.locator("#results")).toBeEmpty();
++      await expect.poll(() => failed.length).toBe(1);
++      await page.locator("#query").fill("UNSUBMITTED_AFTER_TIMEOUT");
++
++      const submission = await request.post(service.origin + "/api/removal", {
++        data: { sourceUrl: service.url, reason: "Owner withdraws local sample during stalled query" },
++      });
++      const { case: item } = await submission.json();
++      const decision = await request.post(`${service.origin}/api/admin/cases/${item.id}/decision`, {
++        headers: { authorization: "Bearer " + service.token }, data: { status: "removed", note: "Approved owned local sample only" },
++      });
++      expect(decision.status()).toBe(200);
++      resume(); await deliveryDone;
++      await page.waitForTimeout(100);
++      await expect(page.locator("#state h3")).toHaveText("Search is unavailable");
++      await expect(page.locator("#results")).toBeEmpty();
++      await page.getByRole("button", { name: "Retry", exact: true }).click();
++      await expect(page.locator("#state h3")).toHaveText("No indexed match");
++      await expect(page.locator("#query")).toHaveValue("UNSUBMITTED_AFTER_TIMEOUT");
++      expect(queries.every(row => row.query === "amberresponse")).toBe(true);
++      if (action === "source filter") expect(queries.slice(1).every(row => row.source === service.registration.id)).toBe(true);
++      expect(external).toEqual([]); expect(blocked).toEqual([]);
++    } finally {
++      resume?.(); if (deliveryStarted) await deliveryDone;
++      await service.close();
++    }
++  });
++}

@@ -1,0 +1,203 @@
+diff --git a/apps/search/README.md b/apps/search/README.md
+index 937907f0ff..eb9ab41f78 100644
+--- a/apps/search/README.md
++++ b/apps/search/README.md
+@@ -27,6 +27,20 @@ link to an existing case. The web UI submits all three case types with source,
+ reason, evidence URLs, and the required parent case for appeals; it shows the
+ persistent case ID and current Trust-referral boundary after submission.
+ 
++An operator decision of `removed` retains a durable URL denial. Later indexing,
++source re-registration, case-status edits and process restart cannot reinstate
++that URL. The crawler checks before fetching and the index checks again inside
++its write transaction. Equivalent host/default-port, fragment and unreserved
++percent-escape spellings share the denial; distinct paths and query ordering do
++not. Submitted or rejected requests alone do not remove content. No automatic
++reinstatement operation is exposed.
++
++Existing v4 snapshots derive missing denials from their original removal audit;
++reads hide previously resurrected documents and correct source counts. Verified
++backup rebuilds retain the URL denials without copying private case text into
++the public index. This local behavior does not grant any source or publication
++rights.
++
+ The interface supports 12 locales (English, Simplified and Traditional Chinese,
+ Japanese, Korean, Spanish, French, German, Portuguese, Russian, Arabic, and
+ Indonesian); Arabic renders right-to-left. Security and coverage language comes
+diff --git a/apps/search/src/crawler.js b/apps/search/src/crawler.js
+index 28ad2c80c8..cbe1f42926 100644
+--- a/apps/search/src/crawler.js
++++ b/apps/search/src/crawler.js
+@@ -54,11 +54,13 @@ export async function indexRegisteredSource(
+   { fetchImpl = fetch, userAgent = "YNXSearchBot/0.2", resolveHost, allowLocal = false, clock = () => new Date() } = {},
+ ) {
+   const now = clock();
+-  if (source.nextEligibleAt && Date.parse(source.nextEligibleAt) > now.getTime()) {
+-    return store.setSourceStatus(source.id, "backoff", { lastError: "source crawl backoff is active" });
+-  }
+-
+   try {
++    // Reject known removals before DNS/robots/content requests. indexDocument repeats
++    // this check inside its write transaction if approval arrives during the fetch.
++    await store.assertIndexableUrl(source.url);
++    if (source.nextEligibleAt && Date.parse(source.nextEligibleAt) > now.getTime()) {
++      return store.setSourceStatus(source.id, "backoff", { lastError: "source crawl backoff is active" });
++    }
+     const sourceUrl = await assertPublicOutboundUrl(source.url, { allowLocal, resolveHost });
+     await store.setSourceStatus(source.id, "checking-robots", { lastAttemptAt: now.toISOString(), lastError: null });
+ 
+diff --git a/apps/search/src/recovery.js b/apps/search/src/recovery.js
+index 7545dfe91f..9384b6c4f6 100644
+--- a/apps/search/src/recovery.js
++++ b/apps/search/src/recovery.js
+@@ -3,7 +3,7 @@ import { chmod, link, lstat, mkdir, open, readFile, realpath, unlink } from "nod
+ import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+ import { canonicalDigest, validateIndexReceipt } from "../../../packages/web4-permissions/src/index.js";
+ import { SEARCH_DATA_POLICY, SEARCH_SOURCE_USE_POLICY, assertPublicIndexContent, validateAllowedDataClasses, validateDocumentDataClass } from "./data-policy.js";
+-import { SearchStore, validateSource } from "./store.js";
++import { SearchStore, validateSource, canonicalDocumentUrl, removedDocumentUrls } from "./store.js";
+ 
+ export const SEARCH_BACKUP_FORMAT = Object.freeze({
+   schemaVersion: "1.0.0",
+@@ -136,11 +136,15 @@ export function validateSearchSnapshot(input) {
+   const sources = requireRecord(snapshot.sources, "sources");
+   const documents = requireRecord(snapshot.documents, "documents");
+   requireRecord(snapshot.cases, "cases");
++  const removed = removedDocumentUrls(snapshot);
+   requireArray(snapshot.aiAudit, "aiAudit");
+   requireArray(snapshot.privacyAudit, "privacyAudit");
+   requireRecord(snapshot.walletChallenges, "walletChallenges");
+   for (const [sourceId, source] of Object.entries(sources)) validateSourceRecord(source, sourceId);
+-  for (const [documentId, document] of Object.entries(documents)) validateDocumentRecord(document, documentId, sources);
++  for (const [documentId, document] of Object.entries(documents)) {
++    validateDocumentRecord(document, documentId, sources);
++    if (removed.has(canonicalDocumentUrl(document.url))) throw new Error("backup contains an approved removed document");
++  }
+   for (const [sourceId, source] of Object.entries(sources)) {
+     const expected = Object.values(documents).filter(document => document.sourceId === sourceId).length;
+     if ((source.documentCount ?? 0) !== expected) throw new Error(`source ${sourceId} document count mismatch`);
+@@ -393,6 +397,10 @@ export async function reindexSearchBackup({ manifestPath, destinationPath, clock
+   const store = new SearchStore(destinationResolved, { clock: clock ?? (() => verified.manifest.createdAt) });
+   const sources = Object.values(verified.snapshot.sources).sort((left, right) => left.id.localeCompare(right.id));
+   for (const source of sources) await store.registerSource(registrationInput(source));
++  // Public rebuilding intentionally omits private cases, but must retain their URL
++  // denial effect. The verified backup's full data hash binds this minimal projection.
++  const removed = [...removedDocumentUrls(verified.snapshot)];
++  if (removed.length) await store.retainRemovedUrls(removed);
+   const documents = Object.values(verified.snapshot.documents)
+     .filter(document => verified.snapshot.sources[document.sourceId]?.enabled === true)
+     .sort((left, right) => left.id.localeCompare(right.id));
+@@ -411,5 +419,5 @@ export async function reindexSearchBackup({ manifestPath, destinationPath, clock
+   const rebuilt = await store.snapshot();
+   const rebuiltDigest = publicIndexProjectionDigest(rebuilt);
+   if (rebuiltDigest !== verified.manifest.publicIndexProjectionDigest) throw new Error("deterministic Search reindex projection mismatch");
+-  return { destinationPath: destinationResolved, sourceCount: sources.filter(source => source.enabled === true).length, documentCount: documents.length, publicIndexProjectionDigest: rebuiltDigest };
++  return { destinationPath: destinationResolved, sourceCount: sources.filter(source => source.enabled === true).length, documentCount: documents.length, removedUrlCount: removed.length, publicIndexProjectionDigest: rebuiltDigest };
+ }
+diff --git a/apps/search/src/store.js b/apps/search/src/store.js
+index a098d6b854..d8e872599f 100644
+--- a/apps/search/src/store.js
++++ b/apps/search/src/store.js
+@@ -7,7 +7,53 @@ import { ENTITY_REGISTRY, inferQueryIntent, normalizeEntityQuery, resolveEntitie
+ import { SEARCH_DATA_POLICY, SEARCH_SOURCE_USE_POLICY, assertPublicIndexContent, validateAllowedDataClasses, validateDocumentDataClass } from "./data-policy.js";
+ 
+ export const SEARCH_SNIPPET_STORAGE_LIMIT = SEARCH_SOURCE_USE_POLICY.snippetStorageLimit;
+-const EMPTY = { version: 4, revision: 0, sources: {}, documents: {}, cases: {}, aiAudit: [], privacyAudit: [], walletChallenges: {} };
++const EMPTY = { version: 4, revision: 0, sources: {}, documents: {}, cases: {}, removedUrls: [], aiAudit: [], privacyAudit: [], walletChallenges: {} };
++
++// Normalize only equivalent URL spellings. Query order, reserved escapes, path case,
++// trailing slashes and HTTP vs HTTPS remain distinct resources.
++export function canonicalDocumentUrl(value) {
++  const url = new URL(value);
++  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("document URL must be HTTP(S) without credentials");
++  url.hash = "";
++  url.hostname = url.hostname.replace(/\.$/, "");
++  const normalizeEscapes = text => text.replace(/%[0-9a-f]{2}/gi, escape => {
++    const character = String.fromCharCode(Number.parseInt(escape.slice(1), 16));
++    return /[A-Za-z0-9._~-]/.test(character) ? character : escape.toUpperCase();
++  });
++  url.pathname = normalizeEscapes(url.pathname);
++  url.search = normalizeEscapes(url.search);
++  return url.href;
++}
++
++export function removedDocumentUrls(db) {
++  if (db.removedUrls !== undefined && !Array.isArray(db.removedUrls)) throw new Error("invalid removed URL registry");
++  const removed = new Set((db.removedUrls ?? []).map(canonicalDocumentUrl));
++  for (const item of Object.values(db.cases ?? {})) {
++    if (item.status === "removed" || item.audit?.some(event => event.event === "removed")) {
++      removed.add(canonicalDocumentUrl(item.sourceUrl));
++    }
++  }
++  return removed;
++}
++
++function applyRemovals(db) {
++  const removed = removedDocumentUrls(db);
++  db.removedUrls = [...removed].sort();
++  for (const [id, document] of Object.entries(db.documents)) {
++    if (removed.has(canonicalDocumentUrl(document.url))) delete db.documents[id];
++  }
++  const counts = new Map();
++  for (const document of Object.values(db.documents)) counts.set(document.sourceId, (counts.get(document.sourceId) ?? 0) + 1);
++  for (const source of Object.values(db.sources)) source.documentCount = counts.get(source.id) ?? 0;
++}
++
++function requireIndexableUrl(db, value) {
++  const url = canonicalDocumentUrl(value);
++  if (removedDocumentUrls(db).has(url)) {
++    throw Object.assign(new Error("approved URL removal blocks indexing"), { status: 409, code: "SEARCH_DOCUMENT_REMOVED" });
++  }
++  return url;
++}
+ function sourceRightsError(source, documents = []) {
+   if (!source?.dataRights || !source?.terms) return null;
+   const use = source.terms.permittedUse;
+@@ -22,6 +68,9 @@ function sourceRightsError(source, documents = []) {
+ }
+ function migrateDatabase(input) {
+   const db = { ...structuredClone(EMPTY), ...input };
++  // Older snapshots may already contain a reindexed removed document. Hide it and
++  // repair its count on read; the next normal atomic mutation persists this projection.
++  applyRemovals(db);
+   if ((input?.version ?? 0) < 4) {
+     for (const source of Object.values(db.sources)) {
+       if (!source.authorization || !source.robots || !source.crawlPolicy || !source.dataRights || !source.dataPolicy?.allowedClasses?.length || !source.dataPolicy?.defaultClass) {
+@@ -46,7 +95,7 @@ function migrateDatabase(input) {
+   return db;
+ }
+ async function read(path) { try { return migrateDatabase(JSON.parse(await readFile(path, "utf8"))); } catch (e) { if (e.code === "ENOENT") return structuredClone(EMPTY); throw e; } }
+-async function write(path, data) { data.revision=(data.revision??0)+1;await mkdir(dirname(path), { recursive: true }); const temp=`${path}.${process.pid}.tmp`; await writeFile(temp,`${JSON.stringify(data,null,2)}\n`,{mode:0o600}); await rename(temp,path); }
++async function write(path, data) { applyRemovals(data);data.revision=(data.revision??0)+1;await mkdir(dirname(path), { recursive: true }); const temp=`${path}.${process.pid}.tmp`; await writeFile(temp,`${JSON.stringify(data,null,2)}\n`,{mode:0o600}); await rename(temp,path); }
+ const words = value => (value.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).slice(0, 100_000);
+ const idFor = value => createHash("sha256").update(value).digest("hex");
+ const countTerm = (values, term) => values.reduce((count, value) => count + (value === term ? 1 : 0), 0);
+@@ -168,6 +217,10 @@ export function validateSource(input) {
+ export class SearchStore {
+   constructor(path,{clock=()=>new Date().toISOString()}={}) { this.path=path; this.clock=clock; this.queue=Promise.resolve(); }
+   async snapshot(){await this.queue;return read(this.path)}
++  async assertIndexableUrl(url){await this.queue;requireIndexableUrl(await read(this.path),url)}
++  // Internal recovery entry, not an HTTP permission grant. A verified backup rebuild
++  // retains URL denials without copying private moderation reasons or operator notes.
++  async retainRemovedUrls(urls){const removed=urls.map(canonicalDocumentUrl);return this.mutate(db=>{db.removedUrls=[...new Set([...db.removedUrls,...removed])];applyRemovals(db)})}
+   async mutate(operation){const run=this.queue.catch(()=>{}).then(async()=>{const db=await read(this.path);const result=await operation(db);await write(this.path,db);return result});this.queue=run.then(()=>undefined,()=>undefined);return run}
+   async registerSource(input){const source=validateSource(input);return this.mutate(db=>{db.sources[source.id]={...source,indexingStatus:"registered",lastAttemptAt:null,lastIndexedAt:null,nextEligibleAt:null,lastError:null,documentCount:db.sources[source.id]?.documentCount??0};return db.sources[source.id]})}
+   async setSourceStatus(id,status,details={}){if(!['registered','checking-robots','indexing','ready','blocked-by-robots','backoff','failed','disabled'].includes(status))throw new Error("invalid indexing status");return this.mutate(db=>{if(!db.sources[id])throw new Error("source not found");Object.assign(db.sources[id],{indexingStatus:status,...details});return db.sources[id]})}
+@@ -175,6 +228,7 @@ export class SearchStore {
+     return this.mutate(db=>{
+       const source=db.sources[sourceId];
+       if(!source||!source.enabled)throw new Error("enabled source required");
++      requireIndexableUrl(db,input.url);
+       const url=new URL(input.url);
+       if(url.origin!==source.origin)throw new Error("document origin is outside registered source");
+       if(source.dataRights.storage!==true)throw new Error("source storage right required");
+@@ -267,8 +321,8 @@ export class SearchStore {
+       indexStatus:Object.values(db.sources).map(({id,label,url,indexingStatus,lastIndexedAt,lastError,nextEligibleAt,migrationRequired,documentCount})=>({id,label,url,indexingStatus,lastIndexedAt,lastError,nextEligibleAt,migrationRequired,documentCount}))
+     }
+   }
+-  async createCase(kind,input){if(!['removal','correction','appeal'].includes(kind))throw new Error("invalid case kind");const sourceUrl=new URL(input.sourceUrl).href;const reason=String(input.reason??"").trim();if(reason.length<8||reason.length>2000)throw new Error("case reason length invalid");return this.mutate(db=>{if(kind==='appeal'&&(!input.parentCaseId||!db.cases[input.parentCaseId]))throw new Error("appeal requires existing parent case");const item={id:randomUUID(),kind,sourceUrl,reason,evidenceUrls:(input.evidenceUrls??[]).slice(0,10).map(value=>new URL(value).href),parentCaseId:input.parentCaseId??null,status:"submitted",createdAt:this.clock(),updatedAt:this.clock(),audit:[{event:"submitted",at:this.clock()}]};db.cases[item.id]=item;return item})}
+-  async updateCase(id,status,note,actor="operator"){if(!['under-review','accepted','rejected','corrected','removed'].includes(status))throw new Error("invalid case status");return this.mutate(db=>{const item=db.cases[id];if(!item)throw new Error("case not found");item.status=status;item.updatedAt=this.clock();item.audit.push({event:status,note:String(note??"").slice(0,1000),actor,at:this.clock()});if(status==='removed'){const affectedSources=new Set();for(const [docId,doc] of Object.entries(db.documents))if(doc.url===item.sourceUrl){affectedSources.add(doc.sourceId);delete db.documents[docId]}for(const sourceId of affectedSources)if(db.sources[sourceId])db.sources[sourceId].documentCount=Object.values(db.documents).filter(document=>document.sourceId===sourceId).length}return item})}
++  async createCase(kind,input){if(!['removal','correction','appeal'].includes(kind))throw new Error("invalid case kind");const sourceUrl=canonicalDocumentUrl(input.sourceUrl);const reason=String(input.reason??"").trim();if(reason.length<8||reason.length>2000)throw new Error("case reason length invalid");return this.mutate(db=>{if(kind==='appeal'&&(!input.parentCaseId||!db.cases[input.parentCaseId]))throw new Error("appeal requires existing parent case");const item={id:randomUUID(),kind,sourceUrl,reason,evidenceUrls:(input.evidenceUrls??[]).slice(0,10).map(value=>new URL(value).href),parentCaseId:input.parentCaseId??null,status:"submitted",createdAt:this.clock(),updatedAt:this.clock(),audit:[{event:"submitted",at:this.clock()}]};db.cases[item.id]=item;return item})}
++  async updateCase(id,status,note,actor="operator"){if(!['under-review','accepted','rejected','corrected','removed'].includes(status))throw new Error("invalid case status");return this.mutate(db=>{const item=db.cases[id];if(!item)throw new Error("case not found");item.status=status;item.updatedAt=this.clock();item.audit.push({event:status,note:String(note??"").slice(0,1000),actor,at:this.clock()});applyRemovals(db);return item})}
+   async auditAi(record){return this.mutate(db=>{db.aiAudit.unshift({id:randomUUID(),...record,at:this.clock()});db.aiAudit=db.aiAudit.slice(0,1000)})}
+   async createWalletChallenge(record){return this.mutate(db=>{db.walletChallenges[record.nonce]={...record,status:"pending",createdAt:this.clock()};return db.walletChallenges[record.nonce]})}
+   async consumeWalletChallenge(nonce,{chainId,productClientId,bundleId}){return this.mutate(db=>{const item=db.walletChallenges[nonce];if(!item||item.status!=="pending")throw new Error("wallet callback replay or unknown nonce");if(Date.parse(item.expiresAt)<=Date.now())throw new Error("wallet callback expired");if(chainId!==item.chainId||productClientId!==item.productClientId||bundleId!==item.bundleId)throw new Error("wallet callback product binding mismatch");item.status="gateway-verification-required";item.consumedAt=this.clock();return{verified:false,status:item.status}})}

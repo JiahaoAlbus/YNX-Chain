@@ -1,0 +1,41 @@
+import {chromium} from '/Users/YNX_ARCHIVE_OWNER/Desktop/YNX Final Worktrees/23-search/apps/search/node_modules/@playwright/test/index.mjs';
+import {readFile,writeFile} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {randomBytes} from 'node:crypto';
+import assert from 'node:assert/strict';
+const out=dirname(fileURLToPath(import.meta.url));
+process.env.YNX_SEARCH_DATA_PATH=join(out,'isolated-index.json');
+process.env.YNX_SEARCH_ADMIN_TOKEN=randomBytes(32).toString('hex');
+process.env.YNX_SEARCH_STRUCTURED_LOGS='off';
+const{server,store}=await import('/Users/YNX_ARCHIVE_OWNER/Desktop/YNX Final Worktrees/23-search/apps/search/src/server.js');
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const origin='http://127.0.0.1:'+server.address().port;
+let browser;
+try{
+ const source=JSON.parse(await readFile(join(out,'source.json'),'utf8'));
+ const registered=await store.registerSource(source);
+ await store.indexDocument(registered.id,{url:source.url,title:'Amberreturn owned sample',text:'Amberreturn is authored harmless local text for return-navigation verification.'});
+ browser=await chromium.launch({headless:true,ignoreDefaultArgs:['--disable-back-forward-cache']});
+ const context=await browser.newContext();
+ const page=await context.newPage();
+ await page.addInitScript(()=>{window.__qaShow=[];addEventListener('pageshow',event=>window.__qaShow.push({persisted:event.persisted}));});
+ await page.goto(origin);
+ await page.locator('#query').fill('amberreturn');
+ await page.locator('#query').press('Enter');
+ await page.locator('#results .result').waitFor();
+ const navigation=page.waitForNavigation({waitUntil:'domcontentloaded',timeout:15000}).then(()=>({ok:true})).catch(error=>({ok:false,error:error.message.split('\n')[0]}));
+ await page.locator('#results .result h3 a').click();
+ const opened=await navigation;
+ const away=page.url();
+ /* const submit=await(await fetch(origin+'/api/removal',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceUrl:source.url,reason:'Local owner withdraws owned sample while result page is open'})})).json();
+ const decision=await fetch(origin+'/api/admin/cases/'+submit.case.id+'/decision',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+process.env.YNX_SEARCH_ADMIN_TOKEN},body:JSON.stringify({status:'removed',note:'Approved owned local text only'})});
+ assert.equal(decision.status,200); */
+ const live=await(await fetch(origin+'/api/search?q=amberreturn')).json();assert.equal(live.total,1);
+ await page.goBack({waitUntil:'domcontentloaded'});
+ await page.waitForTimeout(400);
+ const observed=await page.evaluate(()=>({url:location.href,shows:window.__qaShow,query:document.querySelector('#query').value,visibleRows:document.querySelectorAll('#results .result').length,state:document.querySelector('#state')?.textContent,navigation:performance.getEntriesByType('navigation').map(x=>({type:x.type,notRestoredReasons:x.notRestoredReasons?.toJSON?.()}))}));
+ await page.screenshot({path:join(out,'returned.png')});
+ const result={status:observed.visibleRows===0?'CONFIRMED_SEARCH_LOST_ON_RETURN':'PASS_SEARCH_RETAINED_ON_RETURN',origin,opened,away,observed,currentServiceHits:live.total,mode:'actual result-link click, actual failed destination, actual current service still has one result, browser Back; no synthetic lifecycle events',publicWrites:0,visibleGUI:false};
+ await writeFile(join(out,'RESULT.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
+}finally{await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await store.queue;}

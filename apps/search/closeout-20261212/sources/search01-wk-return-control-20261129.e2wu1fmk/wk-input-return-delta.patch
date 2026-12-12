@@ -1,0 +1,112 @@
+--- a/apps/search/src/public/app.js
++++ b/apps/search/src/public/app.js
+@@ -100,7 +100,7 @@
+   } }, "");
+ }
+ 
+-function restoreSearch() {
++function restoreSearch({ returnedFromCache = false } = {}) {
+   const saved = history.state?.ynxSearchNavigation;
+   if (saved?.version !== 1 || typeof saved.query !== "string" || saved.query.length > 256 ||
+       !Number.isSafeInteger(saved.page) || saved.page < 1 || saved.page > 1000 ||
+@@ -110,6 +110,16 @@
+   // An unavailable former source must not silently turn into "all sources".
+   if (saved.source && ![...$("#source").options].some(option => option.value === saved.source)) {
+     $("#source").add(new Option("Unavailable source", saved.source));
++  }
++  if (returnedFromCache) {
++    // WebKit queues an autocomplete=off reset against the suspended input
++    // instance after pageshow. Retire that instance synchronously: no timer may
++    // subsequently replace a user's new draft or external-provider choice.
++    const original = $("#query");
++    const restored = original.cloneNode(true);
++    restored.defaultValue = saved.query;
++    restored.value = saved.query;
++    original.replaceWith(restored); // Submit handling belongs to the unchanged form.
+   }
+   $("#query").value = saved.query;
+   $("#source").value = saved.source;
+@@ -576,7 +586,7 @@
+   lastResult = null;
+   clearResults();
+ });
+-addEventListener("pageshow", event => { if (event.persisted) restoreSearch(); });
++addEventListener("pageshow", event => { if (event.persisted) restoreSearch({ returnedFromCache: true }); });
+ await Promise.all([loadStatus(), loadExternalStatus()]);
+ const initial = new URLSearchParams(location.search).get("q");
+ if (!restoreSearch() && initial) { $("#query").value = initial; search(1, { query: initial.trim() }); }
+--- a/apps/search/test/e2e/committed-navigation.spec.mjs
++++ b/apps/search/test/e2e/committed-navigation.spec.mjs
+@@ -1,7 +1,7 @@
+ import { test, expect } from "@playwright/test";
+ import { spawn } from "node:child_process";
+ import { randomUUID } from "node:crypto";
+-import { mkdtemp, rm } from "node:fs/promises";
++import { mkdtemp, rm, readFile } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ 
+@@ -165,3 +165,63 @@
+     expect(io.external).toEqual([]); expect(io.blocked).toEqual([]);
+   } finally { io.release(); await service.close(); }
+ });
++
++test("cached return retires the old input so its delayed reset cannot overwrite a new draft or choice", async ({ page }) => {
++  const service = await ownedService(), io = await observe(page, service);
++  let suspended;
++  try {
++    // Optional exact historical source for the independent RED control only.
++    // Default CI executes the original current service's app.js without replacement.
++    if (process.env.YNX_SEARCH_TEST_APP_JS) {
++      const original = await readFile(process.env.YNX_SEARCH_TEST_APP_JS);
++      await page.route(service.origin + "/app.js", route => route.fulfill({ contentType: "text/javascript", body: original }));
++    }
++    await page.goto(service.origin + "/?q=amberflow");
++    await expect(page.locator("#results .result")).toHaveCount(10);
++    await page.locator("#source").selectOption("owned-nav-b");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await page.locator("#query").fill("PREVIOUS_DRAFT");
++    suspended = await page.locator("#query").elementHandle();
++    // This controls the exact WebKit source behavior: a queued reset holds the
++    // suspended HTMLInputElement itself. It is not a claim of Chromium BFCache.
++    await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
++    expect(await suspended.evaluate(input => input.isConnected)).toBe(false);
++    await expect(page.locator("#query")).toHaveValue("amberflow");
++    await expect(page.locator("#query")).toHaveAttribute("name", "q");
++    await expect(page.locator("#query")).toHaveAttribute("maxlength", "256");
++    await expect(page.locator("#query")).toHaveAttribute("autocomplete", "off");
++    expect(await page.locator("#query").evaluate(input => input.defaultValue)).toBe("amberflow");
++    await page.locator("#query").fill("NEW_RETURN_DRAFT");
++    await page.locator("#external-opt-in").check();
++    await expect.poll(() => io.external.length).toBe(1);
++    await suspended.evaluate(input => { input.value = input.defaultValue; });
++    await expect(page.locator("#query")).toHaveValue("NEW_RETURN_DRAFT");
++    await expect(page.locator("#external-opt-in")).toBeChecked();
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    expect(io.external).toEqual(["amberflow"]);
++    expect(io.local.every(row => row.q === "amberflow")).toBe(true);
++    expect(io.blocked).toEqual([]);
++  } finally { await suspended?.dispose(); io.release(); await service.close(); }
++});
++
++test("leaving and returning to the actual service restores the committed query and preserves a subsequent draft", async ({ page }) => {
++  const service = await ownedService(), io = await observe(page, service);
++  try {
++    await page.goto(service.origin + "/?q=amberflow");
++    await expect(page.locator("#results .result")).toHaveCount(10);
++    await page.locator("#source").selectOption("owned-nav-b");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await page.locator("#query").fill("DRAFT_BEFORE_LEAVING");
++    await page.goto(service.origin + "/api/health");
++    await page.goBack();
++    await expect(page.locator("#query")).toHaveValue("amberflow");
++    await expect(page.locator("#source")).toHaveValue("owned-nav-b");
++    await expect(page.locator("#results .result")).toHaveCount(4);
++    await expect(page.locator("#external-opt-in")).not.toBeChecked();
++    await page.locator("#query").fill("NEW_DRAFT_AFTER_RETURN");
++    await page.waitForTimeout(120);
++    await expect(page.locator("#query")).toHaveValue("NEW_DRAFT_AFTER_RETURN");
++    expect(io.local.every(row => row.q === "amberflow")).toBe(true);
++    expect(io.external).toEqual([]); expect(io.blocked).toEqual([]);
++  } finally { io.release(); await service.close(); }
++});
