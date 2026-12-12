@@ -1,0 +1,14 @@
+{
+  "native": {
+    "original-source-current-dirfd-node.cpp": "c6e12b306fb49139f1166569be7ec08403304d0ecd90dd968d6dd7de910ae962",
+    "original-host-dirfd-journal.h": "5c2a2856bdde5906b5833878a44f6fc16227f07d812582335fad99fcce061a14",
+    "original-source-root-dirfd-node.cpp": "acd5bbe04265a7876ca2b3718d1436c071cd9dae42b1c45d8a1c17bdfaf88e03",
+    "original-source-root-dirfd-journal.h": "d4a8f017e7f980f227d1bb551bc43ac3566fa19b7c76614f7f1e606d2b836206"
+  },
+  "headers": {
+    "js_native_api.h": "8808ef8899a1691411928ef5dd7dae0537aedc93d3a34e223b2d89692e79c788",
+    "js_native_api_types.h": "c12406a8c0036aefdb66b98065fc88e2e7a053c1f274deef33af6c26c099b933",
+    "node_api.h": "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a",
+    "node_api_types.h": "a25356630d3058f0a0c8937d9f297e9471e037fda58c2696d8a505c2bd99cb00"
+  }
+}
