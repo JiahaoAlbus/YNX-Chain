@@ -491,6 +491,12 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       {section==="account"?<>
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
         <NativeCustodyStatus locale={locale}/>
+        {Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
+          ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
+              onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(
+                locale==="zh-Hans"?"无法打开设备证明，请检查签发请求。":"Cannot open device proof. Check the enrollment request."
+              ))}/>
+          : null}
         <FaucetButton secondary label={walletCopy(locale,"Rename account")} onPress={()=>setRename(true)}/>
         <FaucetButton secondary label={walletCopy(locale,"View offline recovery key")} onPress={()=>setRecovery(true)}/>
         <SecondaryButton label={translate(locale,"createAnother")} onPress={create}/>

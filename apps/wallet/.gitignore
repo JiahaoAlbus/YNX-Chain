@@ -7,3 +7,6 @@ android/app/build/
 android/build/
 ios/Pods/
 *.xcworkspace/
+
+# Per-install commissioning input. Never commit a live challenge.
+android/app/src/release/assets/ynx-approval-challenge.v1
