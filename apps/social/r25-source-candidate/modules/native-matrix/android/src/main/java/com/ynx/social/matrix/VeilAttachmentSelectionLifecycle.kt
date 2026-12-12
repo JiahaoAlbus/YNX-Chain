@@ -11,16 +11,16 @@ internal object VeilAttachmentSelectionLifecycle {
     const val MAX_ACTIVE_BYTES = 64L * 1024 * 1024
     fun key(id: String, part: String) = "attachment-v5:$id:$part"
     private fun state(records: VeilMatrixProductBinding.Records, account: String): JSONObject =
-        checkNotNull(records.state()).also { require(it.getString("account") == account) }
+        checkNotNull(records.state()).also { val owner=it.get("account");require(owner is String && owner == account) }
     fun active(records: VeilMatrixProductBinding.Records, account: String): List<JSONObject> {
         val current = records.state() ?: return emptyList()
-        require(current.getString("account") == account)
-        val index = current.optJSONArray("attachmentSelections") ?: JSONArray()
+        val owner=current.get("account");require(owner is String && owner == account)
+        val index = if (current.has("attachmentSelections")) current.getJSONArray("attachmentSelections") else JSONArray()
         require(index.length() <= MAX_ACTIVE)
         val rows = (0 until index.length()).map { index.getJSONObject(it) }
         require(rows.map { it.getString("id") }.distinct().size == rows.size)
         rows.forEach {
-            VeilSourceAttachmentContent.uuid(it.getString("id"))
+            val id=it.get("id");require(id is String);VeilSourceAttachmentContent.uuid(id)
             val value = it.get("bytes")
             require((value is Int || value is Long) && (value as Number).toLong() in 57..VeilSourceAttachmentCrypto.MAX_WIRE.toLong())
         }

@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),test=require('node:test'),ts=require('typescript');
+const root=path.resolve(__dirname,'../..');
+function load(file,requireFn,globals={}){const source=fs.readFileSync(file,'utf8');const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true,target:ts.ScriptTarget.ES2022}}).outputText;const module={exports:{}};vm.runInNewContext(code,{require:requireFn,module,exports:module.exports,...globals});return module.exports;}
+const observer=load(path.join(root,'src/veil-product/deviceNetwork.ts'),()=>{throw Error('unexpected import')});
+const tick=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+test('actual panel ignores background result, resumes original observer and releases listener/timer',async()=>{
+ let state='UNKNOWN',effect,listener,timer,removed=false,cleared=false,calls=0,resolve;const rn={currentState:'active',addEventListener(_,fn){listener=fn;return {remove(){removed=true}}}};
+ const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),useState:()=>[state,v=>{state=v}],useEffect:fn=>{effect=fn}};react.default=react;
+ const requireFn=id=>id==='react'?react:id==='react-native'?{AppState:rn,Platform:{OS:'android'},Text:'Text',View:'View'}:id==='expo-modules-core'?{requireOptionalNativeModule:()=>({readDeviceNetwork:()=>{calls++;return calls===1?new Promise(r=>{resolve=r}):Promise.resolve('INTERNET_VALIDATED')}})}:id==='./deviceNetwork'?observer:id==='./useProductTheme'?{useProductTheme:()=>({styles:{}})}:(()=>{throw Error(id)})();
+ const panel=load(path.join(root,'src/veil-product/DeviceNetworkPanel.tsx'),requireFn,{setInterval:fn=>{timer=fn;return 7},clearInterval:id=>{assert.equal(id,7);cleared=true}}).DeviceNetworkPanel;
+ panel({locale:'en'});const cleanup=effect();assert.equal(calls,1);rn.currentState='background';resolve('INTERNET_VALIDATED');await tick();assert.equal(state,'UNKNOWN');listener('background');assert.equal(state,'UNKNOWN');timer();assert.equal(calls,1);rn.currentState='active';listener('active');await tick();assert.equal(calls,2);assert.equal(state,'INTERNET_VALIDATED');cleanup();assert.equal(removed,true);assert.equal(cleared,true);listener('active');timer();await tick();assert.equal(calls,2);assert.equal(state,'INTERNET_VALIDATED');
+});

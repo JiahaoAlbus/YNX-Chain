@@ -48,6 +48,8 @@ internal class VeilNativeMessageBusiness private constructor(
     }
     internal interface Binding {
         fun validate(command: Map<String, Any?>): String? = null
+        /** Additional rejection check only; the Native original still owns authorization. */
+        fun matchesSelectedIncomingRequest(id: String, peer: String): Boolean = false
         fun nextIncoming(capture: (Message) -> Unit) {}
         fun checkCurrent()
         /** Authorized projection from the original protected product store.
@@ -67,6 +69,8 @@ internal class VeilNativeMessageBusiness private constructor(
         fun prepare(command: Map<String, Any?>, context: Map<String, Any?>,
                     capture: (Original) -> Unit)
         fun hasRetainedWork(): Boolean
+        /** Fail closed unless the real binding can observe its original first without advancing it. */
+        fun hasRetainedReadFailure(): Boolean = true
         fun hasWorkBlockingOwnerClose(): Boolean = hasRetainedWork()
         /** Historical lookup only; absence of an implementation never proves completion. */
         fun reviewSavedOriginal(reference: String, context: Map<String, Any?>): Map<String, Any?>? = null
@@ -148,6 +152,21 @@ internal class VeilNativeMessageBusiness private constructor(
      * Unlike read(), this cannot poll, prepare, advance, consume or resend work.
      * An existing UNKNOWN operation and its first failure remain untouched. */
     override fun requireDeliveryCurrent() { current() }
+
+    /** Same original worker and Source: expose only a current local projection.
+     * Never poll, advance, acquire, retry cleanup, or clear an existing failure. */
+    override fun readLocalOnly(context: Map<String, Any?>): Map<String, Any?> {
+        checked()
+        if (failureHeld || pending != null || preparing) return recovery()
+        return try {
+            if (binding.hasRetainedReadFailure() || native.hasRetainedWork() || binding.hasRetainedWork() || binding.hasRetainedReadFailure()) return recovery()
+            val actual = view()
+            val actions = checkNotNull(actual["actions"] as? List<*>) { "VEIL_PRODUCT_ACTIONS_REQUIRED" }
+            val allowed = setOf("openConversation", "viewStoredMessage", "searchLocalMessages", "loadDraft", "reviewRecovery")
+            require(actions.all { it is String })
+            actual + ("actions" to actions.filter { it in allowed })
+        } catch (failure: Throwable) { fail(failure); recovery() }
+    }
 
     override fun read(context: Map<String, Any?>): Map<String, Any?> {
         checked()
@@ -274,8 +293,23 @@ internal class VeilNativeMessageBusiness private constructor(
                 return mapOf("kind" to "snapshot", "snapshot" to opened,
                     "completion" to "read", "originalOperationRef" to null)
             }
+            // Preserve the projected selection only to reject an observed identity
+            // change. This DATA does not grant or replace Native authority.
+            val selectedIncoming = if (type == "acceptContact" || type == "rejectContact") {
+                val id = command["requestId"] as? String ?: return error("STALE_VIEW")
+                val rows = before["contactRequests"] as? List<*> ?: return error("STALE_VIEW")
+                val row = rows.filterIsInstance<Map<*, *>>().singleOrNull {
+                    it["id"] == id && it["direction"] == "incoming"
+                } ?: return error("STALE_VIEW")
+                val peer = row["peerAccountId"] as? String ?: return error("STALE_VIEW")
+                id to peer
+            } else null
             binding.validate(command)?.let { return error(it) }
             preparing = true
+            if (selectedIncoming != null && !binding.matchesSelectedIncomingRequest(selectedIncoming.first, selectedIncoming.second)) {
+                preparing = false
+                return error("STALE_VIEW")
+            }
             binding.prepare(command, context) { original ->
                 check(pending == null) { "VEIL_PRODUCT_ORIGINAL_ALREADY_CAPTURED" }
                 reference(original.reference)
@@ -681,6 +715,7 @@ internal class VeilMatrixProductBinding private constructor(
         fun operation(id: String): org.json.JSONObject?
         fun operation(id: String, value: org.json.JSONObject)
         fun operations(): List<String>
+        fun historyIds(): List<String> = error("VEIL_PRODUCT_HISTORY_ENUMERATION_REQUIRED")
         fun history(id: String): org.json.JSONObject?
         fun history(id: String, value: org.json.JSONObject)
         fun removeHistory(id: String)
@@ -703,6 +738,12 @@ internal class VeilMatrixProductBinding private constructor(
         source.checkCurrent()
     }
     override fun checkCurrent() = current()
+    private fun readOnlyCurrent() {
+        try { current() } catch (failure: java.io.IOException) {
+            throw IllegalStateException("VEIL_MATRIX_SOURCE_CURRENT_UNKNOWN", failure)
+        }
+    }
+    private class HistoryNetworkFailure(val original: java.io.IOException) : java.io.IOException(original)
     private fun identity(): Identity {
         current()
         val value = source.identity()
@@ -732,7 +773,8 @@ internal class VeilMatrixProductBinding private constructor(
     private fun state(records: Records, identity: Identity): org.json.JSONObject {
         val state = records.state() ?: org.json.JSONObject().put("version", 1)
             .put("account", identity.accountViewRef).put("revision", 0L).put("active", org.json.JSONObject.NULL)
-        require(state.get("version") == 1 && state.getString("account") == identity.accountViewRef)
+        val storedAccount=state.get("account")
+        require(state.get("version") == 1 && storedAccount is String && storedAccount == identity.accountViewRef)
         val revision = state.get("revision")
         require((revision is Long || revision is Int) && (revision as Number).toLong() in 0..9007199254740990L)
         return state
@@ -1052,7 +1094,7 @@ internal class VeilMatrixProductBinding private constructor(
             val conversations = routes.map { route -> mapOf(
                 "id" to route.id, "title" to route.title, "preview" to (previews[route.id] ?: ""),
                 "unreadCount" to unread.getValue(route.id)) }
-            val base = mapOf<String, Any?>("kind" to "AUTHORIZED", "accountViewRef" to who.accountViewRef,
+            val base = mapOf<String, Any?>("kind" to "AUTHORIZED", "lastSyncObservation" to displayedObservation(lastSyncObservation), "lastHistoryObservation" to displayedObservation(lastHistoryObservation), "accountViewRef" to who.accountViewRef,
                 "viewRevision" to state.getLong("revision").toString(),
                 "profile" to mapOf("displayName" to who.displayName, "publicIdentifier" to who.publicIdentifier),
                 "activeConversationId" to active, "conversations" to conversations,
@@ -1064,7 +1106,7 @@ internal class VeilMatrixProductBinding private constructor(
                 "blockedContacts" to blockedContacts.map { mapOf("peerAccountId" to it.peerAccountId, "displayName" to it.displayName) },
                 "moments" to emptyList<Any>(), "devices" to emptyList<Any>(), "audiences" to emptyList<Any>(),
                 "recoveries" to recoveries.sortedWith(order).map { it.value }, "localAi" to "unsupported",
-                "actions" to if (recoveries.isEmpty()) (listOf("openConversation", "viewStoredMessage", "searchLocalMessages", "loadDraft", "saveDraft", "sendMessage") + (if (attachments?.available() == true) listOf("selectAttachment", "sendAttachment", "openAttachment") else emptyList()) + contactActions +
+                "actions" to if (recoveries.isEmpty()) (listOf("openConversation", "viewStoredMessage", "searchLocalMessages", "loadDraft", "saveDraft", "sendMessage") + (if (attachments?.available() == true) listOf("selectAttachment", "sendAttachment") else emptyList()) + (if (attachments?.canOpen() == true) listOf("openAttachment") else emptyList()) + contactActions +
                         if (anchor == null) listOf("markConversationRead") else emptyList())
                     else (listOf("openConversation", "viewStoredMessage", "searchLocalMessages", "reviewRecovery") +
                         if (anchor == null) listOf("markConversationRead") else emptyList()))
@@ -1263,6 +1305,9 @@ internal class VeilMatrixProductBinding private constructor(
     /** Same current source and protected state as messages. These methods are
      * private owner adapters until the normal command contract is integrated;
      * no Expo installer, plaintext preferences, send original or draft replay. */
+    private fun textIs(value: org.json.JSONObject, key: String, expected: Any?): Boolean {
+        val actual=value.get(key);return actual is String && expected is String && actual == expected
+    }
     private fun draftRevision(value: String): Long {
         require(value.matches(Regex("0|[1-9][0-9]{0,15}")))
         return value.toLong().also { require(it in 0..9007199254740990L) }
@@ -1284,11 +1329,16 @@ internal class VeilMatrixProductBinding private constructor(
         values.keys().forEach { conversation ->
             ref(conversation)
             val row = values.getJSONObject(conversation)
-            require(row.keys().asSequence().toSet() == setOf("revision", "body", "replyToMessageId"))
+            val fields = row.keys().asSequence().toSet()
+            require(fields == setOf("revision", "body", "replyToMessageId") ||
+                fields == setOf("revision", "body", "replyToMessageId", "attachmentSelectionReference"))
+            if (row.has("attachmentSelectionReference")) {
+                val selection=row.get("attachmentSelectionReference");require(selection is String);VeilSourceAttachmentContent.uuid(selection)
+            }
             val n = row.get("revision")
             require((n is Long || n is Int) && (n as Number).toLong() in 1..9007199254740990L)
-            draftText(row.getString("body"))
-            if (!row.isNull("replyToMessageId")) ref(row.getString("replyToMessageId"))
+            val body=row.get("body");require(body is String);draftText(body)
+            if (!row.isNull("replyToMessageId")) { val reply=row.get("replyToMessageId");require(reply is String);ref(reply) }
         }
         val encoded = values.toString().toByteArray(Charsets.UTF_8)
         try { require(encoded.size <= 524288) { "VEIL_PRODUCT_DRAFT_CAPACITY" } }
@@ -1311,9 +1361,19 @@ internal class VeilMatrixProductBinding private constructor(
             val state = state(records, who)
             if (state.getLong("revision").toString() != command["viewRevision"] || state.opt("active") != room)
                 return@transaction mapOf("kind" to "error", "code" to "STALE_VIEW")
+            val pendingPickers=VeilAttachmentPickerOriginals.unresolved(records, who.accountViewRef, room)
+            if (pendingPickers.isNotEmpty() || !VeilAttachmentPickerOriginals.indexPresent(records, who.accountViewRef))
+                return@transaction mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "selectionReference")
             val row = drafts(state).optJSONObject(room)
-            if (row != null && !row.isNull("replyToMessageId"))
-                require(replyTarget(records, who, room, row.getString("replyToMessageId"))) { "VEIL_PRODUCT_DRAFT_REPLY_NOT_CURRENT" }
+            // Until the same Source selection can be revalidated after restart,
+            // a bound draft is not exposed as a plain text-only draft.
+            if (row?.has("attachmentSelectionReference") == true)
+                return@transaction mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "selectionReference")
+            if (row != null && !row.isNull("replyToMessageId") &&
+                !replyTarget(records, who, room, row.getString("replyToMessageId")))
+                // This is a read-only refusal, not evidence that the reply or
+                // draft is absent. Source/read exceptions still propagate.
+                return@transaction mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "replyToMessageId")
             draftResult(room, row, "read")
         }
         current()
@@ -1329,12 +1389,26 @@ internal class VeilMatrixProductBinding private constructor(
         val body = command["body"] as String; draftText(body)
         val reply = command["replyToMessageId"] as String?; reply?.let(::ref)
         val expected = draftRevision(command["draftRevision"] as String)
+        val selection = command["attachmentSelectionReference"] as? String
+        if (command.containsKey("attachmentSelectionReference")) {
+            require(selection != null)
+            VeilSourceAttachmentContent.uuid(selection)
+        }
+        val cancelled = command["cancelAttachmentReference"] as? String
+        if (command.containsKey("cancelAttachmentReference")) {
+            require(cancelled != null && selection == null)
+            VeilSourceAttachmentContent.uuid(cancelled)
+        }
         if (routes().none { it.id == room }) return mapOf("kind" to "error", "code" to "STALE_VIEW")
         val result = store.transaction(RecordAccess.WRITE) { records ->
             val state = state(records, who)
             if (state.getLong("revision").toString() != command["viewRevision"] || state.opt("active") != room)
                 return@transaction mapOf("kind" to "error", "code" to "STALE_VIEW")
             if (unfinished(records, who).isNotEmpty()) return@transaction mapOf("kind" to "error", "code" to "REVIEW_REQUIRED")
+            val pickerOriginals=VeilAttachmentPickerOriginals.unresolved(records,who.accountViewRef,room)
+            if (!VeilAttachmentPickerOriginals.indexPresent(records,who.accountViewRef) ||
+                pickerOriginals.any { it != selection && it != cancelled })
+                return@transaction mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "selectionReference")
             val rows = drafts(state)
             val previous = rows.optJSONObject(room)
             if ((previous?.getLong("revision") ?: 0L) != expected)
@@ -1342,8 +1416,44 @@ internal class VeilMatrixProductBinding private constructor(
             if (reply != null && !replyTarget(records, who, room, reply))
                 return@transaction mapOf("kind" to "error", "code" to "INPUT_INVALID")
             check(expected < 9007199254740990L) { "VEIL_PRODUCT_DRAFT_REVISION_CAPACITY" }
+            // The selected original and the draft CAS are checked in this same WRITE4.
+            // Old drafts without a binding remain valid; an omitted field never clears one.
+            if (selection != null) {
+                val old = previous?.optString("attachmentSelectionReference")?.takeIf { it.isNotEmpty() }
+                if (old != null && old != selection) {
+                    val prior = checkNotNull(records.history(VeilAttachmentSelectionLifecycle.key(old, "meta")))
+                    require(textIs(prior,"id",old) && textIs(prior,"account",who.accountViewRef) &&
+                        textIs(prior,"conversation",room) && textIs(prior,"phase","SELECTED")) {
+                        "VEIL_PRODUCT_ATTACHMENT_ORIGINAL_RETAINED"
+                    }
+                }
+                val active = VeilAttachmentSelectionLifecycle.active(records, who.accountViewRef)
+                require(active.count { it.getString("id") == selection } == 1)
+                val meta = checkNotNull(records.history(VeilAttachmentSelectionLifecycle.key(selection, "meta")))
+                val originalEpoch=meta.get("epoch")
+                require(meta.get("version") == 1 && textIs(meta,"id",selection) &&
+                    textIs(meta,"account",who.accountViewRef) && textIs(meta,"conversation",room) &&
+                    textIs(meta,"view",context["viewRevision"]) && (originalEpoch is Int || originalEpoch is Long) &&
+                    (originalEpoch as Number).toLong() == (context["epoch"] as Number).toLong() &&
+                    textIs(meta,"phase","SELECTED"))
+            }
+            if (cancelled != null) {
+                val old = previous?.optString("attachmentSelectionReference")?.takeIf { it.isNotEmpty() }
+                require(old == null || old == cancelled)
+                val active = VeilAttachmentSelectionLifecycle.active(records, who.accountViewRef)
+                require(active.count { it.getString("id") == cancelled } == 1)
+                val meta = checkNotNull(records.history(VeilAttachmentSelectionLifecycle.key(cancelled, "meta")))
+                require(meta.get("version") == 1 && textIs(meta,"id",cancelled) &&
+                    textIs(meta,"account",who.accountViewRef) && textIs(meta,"conversation",room) &&
+                    textIs(meta,"phase","SELECTED"))
+                val recorded = VeilAttachmentPickerOriginals.cancelIfPresent(records, who.accountViewRef, room, cancelled)
+                require(old == cancelled || recorded) // no inference from an absent legacy picker
+            }
             val row = org.json.JSONObject().put("revision", expected + 1).put("body", body)
                 .put("replyToMessageId", reply ?: org.json.JSONObject.NULL)
+            if (selection != null) VeilAttachmentPickerOriginals.acknowledgeIfPresent(records, who.accountViewRef, room, selection)
+            val retainedSelection = if (cancelled != null) null else selection ?: previous?.optString("attachmentSelectionReference")?.takeIf { it.isNotEmpty() }
+            if (retainedSelection != null) row.put("attachmentSelectionReference", retainedSelection)
             rows.put(room, row); state.put("drafts", rows)
             drafts(state) // Full authenticated, bounded record; never truncate older drafts.
             records.state(state) // Explicit WRITE4, same account and unchanged view revision.
@@ -1358,10 +1468,12 @@ internal class VeilMatrixProductBinding private constructor(
         require((value is Long || value is Int) && (value as Number).toLong() in 1..9007199254740989L)
         return (value as Number).toLong()
     }
-    private fun bindSavedDraft(records: Records, who: Identity, room: String, body: String, reply: String?): Long? {
+    private fun bindSavedDraft(records: Records, who: Identity, room: String, body: String, reply: String?, command: Map<String, Any?>): Long? {
         val state = state(records, who)
         if (state.opt("active") != room) return null
         val row = drafts(state).optJSONObject(room) ?: return null
+        if (row.has("attachmentSelectionReference") && (command["type"] != "sendAttachment" ||
+                command["selectionReference"] != row.getString("attachmentSelectionReference"))) return null
         if (row.getString("body") != body ||
             (if (row.isNull("replyToMessageId")) null else row.getString("replyToMessageId")) != reply) return null
         return row.getLong("revision").also { check(it < 9007199254740990L) { "VEIL_PRODUCT_DRAFT_REVISION_CAPACITY" } }
@@ -1383,6 +1495,11 @@ internal class VeilMatrixProductBinding private constructor(
                 (if (!saved.has("replyToMessageId") || saved.isNull("replyToMessageId")) null else saved.getString("replyToMessageId"))) {
             "VEIL_PRODUCT_SAVED_DRAFT_CONTENT_CHANGED"
         }
+        if (current.has("attachmentSelectionReference")) {
+            val original = saved.getJSONObject("originalCommand")
+            check(original.getString("type") == "sendAttachment" &&
+                original.getString("selectionReference") == current.getString("attachmentSelectionReference"))
+        }
         rows.put(room, org.json.JSONObject().put("revision", revision + 1).put("body", "")
             .put("replyToMessageId", org.json.JSONObject.NULL))
         state.put("drafts", rows); drafts(state); records.state(state)
@@ -1397,6 +1514,12 @@ internal class VeilMatrixProductBinding private constructor(
         val owner = attachments ?: return mapOf("kind" to "error", "code" to "UNAVAILABLE")
         val who = identity()
         val route = routes().single { it.id == command["conversationId"] }
+        val known = store.transaction(RecordAccess.READ) { records ->
+            val pending=VeilAttachmentPickerOriginals.unresolved(records,who.accountViewRef,route.id)
+            pending.isEmpty() && VeilAttachmentPickerOriginals.indexPresent(records,who.accountViewRef)
+        }
+        current()
+        if (!known) return mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "selectionReference")
         return owner.select(command, context, route) {
             current()
             require(context["accountViewRef"] == who.accountViewRef)
@@ -1408,6 +1531,7 @@ internal class VeilMatrixProductBinding private constructor(
     }
     override fun openAttachment(command: Map<String, Any?>): Map<String, Any?> {
         val owner = attachments ?: return mapOf("kind" to "error", "code" to "UNAVAILABLE")
+        if (!owner.canOpen()) return mapOf("kind" to "error", "code" to "UNAVAILABLE")
         val who = identity()
         val route = routes().single { it.id == command["conversationId"] }
         val saved = store.transaction(RecordAccess.READ) { records ->
@@ -1419,12 +1543,29 @@ internal class VeilMatrixProductBinding private constructor(
         current()
         return mapOf("kind" to "snapshot", "snapshot" to projection(), "completion" to "read", "originalOperationRef" to null)
     }
+    override fun matchesSelectedIncomingRequest(id: String, peer: String): Boolean =
+        invitations().any { it.id == id && it.peerAccountId == peer && it.direction == ContactRequestDirection.INCOMING }
     override fun validate(command: Map<String, Any?>): String? {
         when (command["type"]) {
             "acceptContact", "rejectContact" -> return if (invitations().any {it.id == command["requestId"] && it.direction == ContactRequestDirection.INCOMING}) null else "STALE_VIEW"
             "blockContact" -> return if (source.contacts().any { it.peerAccountId == command["peerAccountId"] } || invitations().any { it.peerAccountId == command["peerAccountId"] }) null else "STALE_VIEW"
             "unblockContact" -> return if (source.blockedContacts().any { it.peerAccountId == command["peerAccountId"] }) null else "STALE_VIEW"
-            "sendMessage", "sendAttachment" -> if (routes().none {it.id == command["conversationId"]}) return "STALE_VIEW"
+            "sendMessage", "sendAttachment" -> {
+                if (routes().none { it.id == command["conversationId"] }) return "STALE_VIEW"
+                val who = identity()
+                val allowed = store.transaction(RecordAccess.READ) { records ->
+                    val room = command["conversationId"] as String
+                    val pending=VeilAttachmentPickerOriginals.unresolved(records, who.accountViewRef, room)
+                    if (pending.isNotEmpty() || !VeilAttachmentPickerOriginals.indexPresent(records, who.accountViewRef)) return@transaction false
+                    val row = drafts(state(records, who)).optJSONObject(room)
+                    if (command["type"] == "sendAttachment") row != null && row.has("attachmentSelectionReference") &&
+                        row.getString("attachmentSelectionReference") == command["selectionReference"] &&
+                        row.getString("body") == command["caption"] && row.isNull("replyToMessageId")
+                    else row?.has("attachmentSelectionReference") != true
+                }
+                current()
+                if (!allowed) return "REVIEW_REQUIRED"
+            }
             else -> return null
         }
         if (command["replyToMessageId"] == null) return null
@@ -1444,7 +1585,17 @@ internal class VeilMatrixProductBinding private constructor(
         require(call["accountViewRef"] == who.accountViewRef)
         store.transaction(RecordAccess.READ) { records ->
             check(unfinished(records, who).isEmpty()) { "VEIL_PRODUCT_RESTORE_ORIGINAL_REQUIRED" }
-            check(state(records, who).getLong("revision").toString() == call["viewRevision"])
+            val productState = state(records, who)
+            check(productState.getLong("revision").toString() == call["viewRevision"])
+            if (draft["type"] == "sendMessage" || draft["type"] == "sendAttachment") {
+                val row = drafts(productState).optJSONObject(draft["conversationId"] as String)
+                if (row?.has("attachmentSelectionReference") == true) {
+                    require(draft["type"] == "sendAttachment" &&
+                        draft["selectionReference"] == row.getString("attachmentSelectionReference")) {
+                        "VEIL_PRODUCT_ATTACHMENT_REVIEW_REQUIRED"
+                    }
+                }
+            }
             if (draft["type"] == "sendMessage" && draft["replyToMessageId"] != null)
                 require(replyTarget(records, who, draft["conversationId"], draft["replyToMessageId"] as String)) {
                     "VEIL_PRODUCT_REPLY_TARGET_NOT_CURRENT"
@@ -1585,7 +1736,14 @@ internal class VeilMatrixProductBinding private constructor(
     internal class HistoryCapacity(cause: Throwable? = null) :
         IllegalStateException("VEIL_MATRIX_HISTORY_STORAGE_CAPACITY", cause)
     private fun opaque(value: org.json.JSONObject, key: String): String? =
-        if (!value.has(key) || value.isNull(key)) null else value.getString(key).also { bounded(it, 2048) }
+        if (!value.has(key) || value.isNull(key)) null else value.get(key).let { require(it is String); it.also { token -> bounded(token, 2048) } }
+    private fun requiredOpaque(value: org.json.JSONObject, key: String): String =
+        value.get(key).let { require(it is String); it.also { token -> bounded(token, 2048) } }
+    private fun validateGapTokens(gap: org.json.JSONObject) {
+        opaque(gap, "since")
+        requiredOpaque(gap, "next")
+        gapRooms(gap).forEach { room -> opaque(room, "previous"); opaque(room, "from") }
+    }
     private fun events(rows: org.json.JSONArray): List<VeilMatrixCiphertextHttpTransport.SyncEvent> {
         require(rows.length() <= 128)
         return (0 until rows.length()).map { event(rows.getJSONObject(it)) }
@@ -1732,7 +1890,7 @@ internal class VeilMatrixProductBinding private constructor(
     }
     private fun captureGap(records: Records, who: Identity, batch: VeilMatrixCiphertextHttpTransport.SyncWindow) {
         val state = state(records, who)
-        check(cursor(state) == batch.since && queue(state).length() == 0 && !state.has("syncGap"))
+        check(cursor(state) == batch.since && queue(state).length() == 0 && !state.has("syncGap") && !state.has("syncNext"))
         val existing = boundaries(state)
         val rooms = org.json.JSONArray()
         val gap = org.json.JSONObject().put("id", java.util.UUID.randomUUID().toString())
@@ -1780,12 +1938,15 @@ internal class VeilMatrixProductBinding private constructor(
                     "VEIL_MATRIX_HISTORY_CURSOR_CYCLE" }
             }
             val guard = object : VeilMatrixCiphertextHttpTransport.Guard {
-                override fun checkCurrent() = current()
+                override fun checkCurrent() = readOnlyCurrent()
                 override fun persistOriginal(snapshot: VeilMatrixCiphertextHttpTransport.Snapshot) {
                     error("VEIL_MATRIX_HISTORY_IS_READ_ONLY")
                 }
             }
-            val page = courier.history(room, from, guard)
+            lastHistoryObservation = "UNKNOWN"
+            val page = try { courier.history(room, from, guard) }
+            catch (network: VeilMatrixCiphertextHttpTransport.HistoryTemporarilyUnavailable) { throw network }
+            catch (network: java.io.IOException) { throw HistoryNetworkFailure(network) }
             admitted(page.events, known)
             val ordered = page.events.asReversed()
             val boundary = ordered.indexOfFirst { it.eventId == anchor.eventId }
@@ -1825,6 +1986,7 @@ internal class VeilMatrixProductBinding private constructor(
                 records.state(state)
             }
             current()
+            lastHistoryObservation = "RESPONSE_RECEIVED"
             if (!connected && page.end == null) {
                 syncFailure = IllegalStateException("VEIL_MATRIX_HISTORY_UNAVAILABLE")
                 throw checkNotNull(syncFailure)
@@ -1847,8 +2009,17 @@ internal class VeilMatrixProductBinding private constructor(
             }
             syncFailure = capacity
             throw capacity
-        } catch (network: java.io.IOException) {
-            syncFailure = network; current()
+        } catch (network: VeilMatrixCiphertextHttpTransport.HistoryTemporarilyUnavailable) {
+            if (firstTemporaryHistoryFailure == null) firstTemporaryHistoryFailure = network
+            try {
+                current()
+                store.transaction(RecordAccess.READ) { records -> originalGap(records, who, original) }
+                current()
+                syncFailure = network
+                lastHistoryObservation = if (network is VeilMatrixCiphertextHttpTransport.HistoryRateLimited) "RATE_WAITING" else "TEMPORARY_FAILURE"
+            } catch (failure: Throwable) { retainHistoryFailure(who, original, failure) }
+        } catch (network: HistoryNetworkFailure) {
+            syncFailure = network.original; current()
         } catch (error: Throwable) {
             if (error === syncFailure && error.message == "VEIL_MATRIX_HISTORY_UNAVAILABLE") throw error
             retainHistoryFailure(who, original, error)
@@ -1881,7 +2052,7 @@ internal class VeilMatrixProductBinding private constructor(
         gap.put("segments", Math.subtractExact(gap.getLong("segments"), 1L)).remove("activePage")
         if (gapRooms(gap).all { it.isNull("head") }) {
             check(gap.getLong("segments") == 0L)
-            state.put("syncCursor", gap.getString("next")).remove("syncNext")
+            state.put("syncCursor", requiredOpaque(gap, "next")).remove("syncNext")
             state.remove("syncGap")
         }
     }
@@ -1902,16 +2073,24 @@ internal class VeilMatrixProductBinding private constructor(
             if (values.isEmpty()) retirePage(records, who, state, reference)
             else {
                 gap.put("activePage", reference)
-                state.put("syncQueue", eventRows(values)).put("syncNext", gap.getString("next"))
+                state.put("syncQueue", eventRows(values)).put("syncNext", requiredOpaque(gap, "next"))
             }
             records.state(state)
         }
         current()
     }
 
+    // This process/actor's last /sync GET observation, not service authority.
+    private fun displayedObservation(observation: String): String =
+        if (observation == "RATE_WAITING") courier.rateLimitObservation() else observation
+    private var lastSyncObservation: String = "NOT_OBSERVED"
+    // Last read-only page observation on this actor, not boundary completion.
+    private var lastHistoryObservation: String = "NOT_OBSERVED"
     private var syncFailure: Throwable? = null
+    private var firstTemporarySyncFailure: Throwable? = null
+    private var firstTemporaryHistoryFailure: Throwable? = null
     private fun cursor(value: org.json.JSONObject): String? =
-        if (value.has("syncCursor")) value.getString("syncCursor").also { bounded(it, 2048) } else null
+        if (value.has("syncCursor")) value.get("syncCursor").let { require(it is String); it.also { token -> bounded(token, 2048) } } else null
     private fun queue(value: org.json.JSONObject): org.json.JSONArray =
         (if (value.has("syncQueue")) value.getJSONArray("syncQueue") else org.json.JSONArray())
             .also { require(it.length() <= 128) }
@@ -1952,7 +2131,7 @@ internal class VeilMatrixProductBinding private constructor(
                 val gap = state.getJSONObject("syncGap")
                 retirePage(records, who, state, gap.getJSONObject("activePage"))
             } else {
-                val next = state.getString("syncNext"); bounded(next, 2048)
+                val next = requiredOpaque(state, "syncNext")
                 state.put("syncCursor", next).remove("syncNext")
             }
         }
@@ -2020,7 +2199,12 @@ internal class VeilMatrixProductBinding private constructor(
             if (unfinished(records, who).isNotEmpty()) return@transaction null
             state(records, who)
         } ?: return
+        cursor(saved)
+        if (saved.has("syncNext")) requiredOpaque(saved, "syncNext")
+        if (saved.has("syncGap")) validateGapTokens(saved.getJSONObject("syncGap"))
         var rows = queue(saved)
+        if (rows.length() == 0 && !saved.has("syncGap"))
+            check(!saved.has("syncNext")) { "VEIL_MATRIX_SYNC_ORIGINAL_RETAINED" }
         if (rows.length() == 0 && saved.has("syncGap")) {
             if (!gapRooms(saved.getJSONObject("syncGap")).all { it.getBoolean("connected") }) {
                 fillHistoryPage(who, known, saved)
@@ -2036,20 +2220,39 @@ internal class VeilMatrixProductBinding private constructor(
         if (rows.length() == 0) {
             val since = cursor(saved)
             val guard = object : VeilMatrixCiphertextHttpTransport.Guard {
-                override fun checkCurrent() = current()
+                override fun checkCurrent() = readOnlyCurrent()
                 override fun persistOriginal(snapshot: VeilMatrixCiphertextHttpTransport.Snapshot) {
                     error("VEIL_MATRIX_SYNC_IS_READ_ONLY")
                 }
             }
             val admittedRooms = known.map { it.roomId }.distinct()
+            lastSyncObservation = "UNKNOWN"
             val batch = try {
                 courier.sync(since, admittedRooms, guard)
             } catch (gap: VeilMatrixCiphertextHttpTransport.SyncWindow) {
                 admitted(gap.events, known)
-                store.transaction(RecordAccess.WRITE) { records -> captureGap(records, who, gap) }
-                syncFailure = gap
+                val capturedGap = store.transaction(RecordAccess.WRITE) { records ->
+                    captureGap(records, who, gap)
+                    state(records, who).getJSONObject("syncGap").toString()
+                }
                 current()
+                store.transaction(RecordAccess.READ) { records ->
+                    val observed = state(records, who)
+                    check(cursor(observed) == since && queue(observed).length() == 0 &&
+                        observed.getJSONObject("syncGap").toString() == capturedGap) {
+                        "VEIL_MATRIX_SYNC_GAP_READBACK_REQUIRED"
+                    }
+                }
+                current()
+                syncFailure = gap
+                lastSyncObservation = "PARTIAL"
                 return // Protected pages drain first; actual missing boundaries are never crossed.
+            } catch (network: VeilMatrixCiphertextHttpTransport.SyncTemporarilyUnavailable) {
+                if (firstTemporarySyncFailure == null) firstTemporarySyncFailure = network
+                syncFailure = network
+                current()
+                lastSyncObservation = if (network is VeilMatrixCiphertextHttpTransport.SyncRateLimited) "RATE_WAITING" else "TEMPORARY_FAILURE"
+                return
             } catch (network: java.io.IOException) {
                 // A later normal read can make one new read-only GET. This is
                 // not replay of an effectful Native/POST/PUT original.
@@ -2058,7 +2261,6 @@ internal class VeilMatrixProductBinding private constructor(
                 return
             }
             current()
-            syncFailure = null
             val captured = org.json.JSONArray()
             for (entry in batch.events) {
                 require(known.any { it.roomId == entry.roomId &&
@@ -2067,7 +2269,8 @@ internal class VeilMatrixProductBinding private constructor(
             }
             store.transaction(RecordAccess.WRITE) { records ->
                 val state = state(records, who)
-                check(cursor(state) == since && queue(state).length() == 0)
+                check(cursor(state) == since && queue(state).length() == 0 &&
+                    !state.has("syncGap") && !state.has("syncNext")) { "VEIL_MATRIX_SYNC_ORIGINAL_CHANGED" }
                 state.put("syncQueue", captured)
                 if (captured.length() == 0) {
                     state.put("syncCursor", batch.next)
@@ -2075,6 +2278,8 @@ internal class VeilMatrixProductBinding private constructor(
                 records.state(state)
             }
             current()
+            syncFailure = null
+            lastSyncObservation = "COMPLETED"
             rows = captured
         }
         if (rows.length() == 0) return
@@ -2093,6 +2298,8 @@ internal class VeilMatrixProductBinding private constructor(
         incoming(route.id, selected.eventId, selected.sender, content, capture)
     }
     internal fun retainedSyncFailure(): Throwable? { current(); return syncFailure }
+    internal fun firstTemporarySyncFailure(): Throwable? { current(); return firstTemporarySyncFailure }
+    internal fun firstTemporaryHistoryFailure(): Throwable? { current(); return firstTemporaryHistoryFailure }
 
     private abstract inner class Operation(
         val who: Identity, final override val reference: String,
@@ -2246,6 +2453,24 @@ internal class VeilMatrixProductBinding private constructor(
             checkCurrent()
             store.transaction(RecordAccess.WRITE) { records ->
                 check(records.operation(reference) == null)
+                // Recheck under the same protected WRITE that creates this exact
+                // original: a previous READ cannot authorize a later send.
+                if (!incoming && !protocolControl) {
+                    val pendingPickers=VeilAttachmentPickerOriginals.unresolved(records, who.accountViewRef, route.id)
+                    require(pendingPickers.isEmpty() && VeilAttachmentPickerOriginals.indexPresent(records, who.accountViewRef)) {
+                        "VEIL_PICKER_ORIGINAL_UNRESOLVED"
+                    }
+                    val draftRow = drafts(state(records, who)).optJSONObject(route.id)
+                    if (command["type"] == "sendAttachment") {
+                        require(draftRow != null && draftRow.has("attachmentSelectionReference") &&
+                            command["selectionReference"] == draftRow.getString("attachmentSelectionReference") &&
+                            command["caption"] == draftRow.getString("body") && draftRow.isNull("replyToMessageId")) {
+                            "VEIL_PRODUCT_ATTACHMENT_REVIEW_REQUIRED"
+                        }
+                    } else require(draftRow?.has("attachmentSelectionReference") != true) {
+                        "VEIL_PRODUCT_ATTACHMENT_REVIEW_REQUIRED"
+                    }
+                }
                 records.operation(reference, org.json.JSONObject().put("version", 1).put("reference", reference)
                     .put("account", who.accountViewRef).put("type", if (protocolControl) "initialSession" else "message")
                     .put("sequence", Math.addExact(state(records, who).getLong("revision"), 1))
@@ -2269,7 +2494,7 @@ internal class VeilMatrixProductBinding private constructor(
                             } finally { peer.fill(0) }
                         }
                         if (!incoming && !protocolControl) {
-                            savedDraftRevision = bindSavedDraft(records, who, route.id, body, replyToMessageId)
+                            savedDraftRevision = bindSavedDraft(records, who, route.id, body, replyToMessageId, command)
                             savedDraftRevision?.let { value.put("savedDraftRevision", it) }
                         }
                         incomingContent?.let { content -> value.put("media", content.media)
@@ -2468,6 +2693,11 @@ internal class VeilMatrixProductBinding private constructor(
             try { authority.close(); finish() } catch (error: Throwable) { retain(error) }
         }
     }
+    override fun hasRetainedReadFailure(): Boolean {
+        check(Thread.currentThread() === worker) { "VEIL_PRODUCT_WRONG_WORKER" }
+        val actual = source as? VeilNativeMatrixSource ?: return true
+        return failure != null || failureHeld || savedReviewFailures.isNotEmpty() || actual.blocksLocalProjectionWithoutReconcile()
+    }
     override fun hasRetainedWork(): Boolean {
         check(Thread.currentThread() === worker) { "VEIL_PRODUCT_WRONG_WORKER" }
         if (retained != null || failureHeld) return true
@@ -2546,6 +2776,7 @@ internal class VeilMatrixProductBinding private constructor(
                         override fun operation(id: String) = read(VeilRecordKind.SOCIAL_PRODUCT_OPERATION, id)
                         override fun operation(id: String, value: org.json.JSONObject) = write(VeilRecordKind.SOCIAL_PRODUCT_OPERATION, id, value)
                         override fun operations() = tx.ids(VeilRecordKind.SOCIAL_PRODUCT_OPERATION)
+                        override fun historyIds() = tx.ids(VeilRecordKind.SOCIAL_PRODUCT_STATE)
                         override fun history(id: String) = read(VeilRecordKind.SOCIAL_PRODUCT_STATE, id)
                         override fun history(id: String, value: org.json.JSONObject) =
                             write(VeilRecordKind.SOCIAL_PRODUCT_STATE, id, value)
@@ -2571,3 +2802,4 @@ internal class VeilMatrixProductBinding private constructor(
         }
     }
 }
+

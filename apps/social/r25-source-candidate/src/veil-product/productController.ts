@@ -119,8 +119,9 @@ export class VeilProductController {
       }
       if (command.type === 'markConversationRead' && (view.messageWindow.mode !== 'latest' || view.activeConversationId !== command.conversationId || !view.messages.some(item => item.id === command.throughMessageId && item.conversationId === command.conversationId))) return null;
       if (command.type === 'sendMessage' && command.replyToMessageId !== null && !view.messages.some(item => item.id === command.replyToMessageId && item.conversationId === command.conversationId && item.submission === 'confirmed')) return null;
+      if (command.type === 'saveDraft' && command.attachmentSelectionReference !== undefined && (!this.selection || this.selection.account !== view.accountViewRef || this.selection.view !== view.viewRevision || this.selection.conversation !== command.conversationId || this.selection.reference !== command.attachmentSelectionReference)) return null;
       if (command.type === 'sendAttachment' && (!this.selection || this.selection.account !== view.accountViewRef || this.selection.view !== view.viewRevision || this.selection.conversation !== command.conversationId || this.selection.reference !== command.selectionReference)) return null;
-      if (command.type === 'openAttachment' && !view.messages.some(item => item.id === command.messageId && item.conversationId === command.conversationId && item.attachments.some(attachment => attachment.reference === command.attachmentReference))) return null;
+      if (command.type === 'openAttachment' && !view.messages.some(item => item.id === command.messageId && item.conversationId === command.conversationId && item.submission === 'confirmed' && item.attachments.some(attachment => attachment.reference === command.attachmentReference))) return null;
       if ((command.type === 'acceptContact' || command.type === 'rejectContact') && !view.contactRequests.some(item => item.id === command.requestId && item.direction === 'incoming')) return null;
       // Read-model membership is only UI admission. The native path must still
       // recheck the SAME signed ContactRelease, actor, relation CAS and current.

@@ -14,32 +14,47 @@ export type ProductPortModule = Readonly<{
  * it twice, even after rejection. This class supplies no authority or retry loop. */
 export class NormalProductCalls {
   private module: Promise<ProductPortModule | null> | null = null;
+  private readonly readPromises = new WeakMap<Promise<unknown>, Promise<VeilSnapshotReply | null>>();
   private highWater = 0;
   private flight: Promise<unknown> | null = null;
   private last: Readonly<{ key: string; promise: Promise<unknown> }> | null = null;
   constructor(private readonly load: () => Promise<ProductPortModule | null>) {}
   private invoke<T>(context: VeilCallContext, command: VeilProductCommand | null,
-    call: (module: ProductPortModule | null) => Promise<T>): Promise<T> {
+    call: (module: ProductPortModule | null, loadRejected: boolean) => Promise<T>): Promise<T> {
     const key = JSON.stringify([context, command]);
     if (this.last?.key === key) return this.last.promise as Promise<T>;
     if (this.flight || context.callId <= this.highWater) return Promise.reject(new Error('VEIL_PRODUCT_ORIGINAL_RETAINED'));
     this.highWater = context.callId;
     const original = Promise.resolve().then(() => {
-      this.module ??= this.load().catch(() => null);
-      return this.module;
-    }).then(call);
+      if (this.module === null) {
+        const loading = Promise.resolve().then(this.load);
+        this.module = loading;
+        void loading.catch(() => { if (this.module === loading) this.module = null; });
+      }
+      // Preserve this call's result and high-water even when loading fails.
+      return this.module.then(module => ({module, loadRejected: false}), () => ({module: null, loadRejected: true}));
+    }).then(({module, loadRejected}) => call(module, loadRejected));
     this.last = Object.freeze({ key, promise: original });
     this.flight = original;
     void original.finally(() => { if (this.flight === original) this.flight = null; }).catch(() => undefined);
     return original;
   }
   read(rawContext: VeilCallContext): Promise<VeilSnapshotReply | null> {
+    const detailed = this.readWithLoadState(rawContext);
+    const previous = this.readPromises.get(detailed);
+    if (previous) return previous;
+    const projection = detailed.then(value => value.reply);
+    this.readPromises.set(detailed, projection);
+    return projection;
+  }
+  /** Bound to the same callId and retained receipt, never a global status. */
+  readWithLoadState(rawContext: VeilCallContext): Promise<Readonly<{reply: VeilSnapshotReply | null; loadRejected: boolean}>> {
     const context = ownCallContext(rawContext);
     if (context.action !== 'readSnapshot') throw new Error('VEIL_PRODUCT_CONTEXT_INVALID');
-    return this.invoke(context, null, async module => {
-      if (!module?.readNativeProductSnapshot || !module.executeNativeProductCommand) return null;
+    return this.invoke(context, null, async (module, loadRejected) => {
+      if (!module?.readNativeProductSnapshot || !module.executeNativeProductCommand) return Object.freeze({reply: null, loadRejected});
       const raw = await module.readNativeProductSnapshot(JSON.stringify(context));
-      return Object.freeze({ context, snapshot: decodeSnapshotReply(raw, context) });
+      return Object.freeze({reply: Object.freeze({ context, snapshot: decodeSnapshotReply(raw, context) }), loadRejected});
     });
   }
   execute(rawCommand: VeilProductCommand, rawContext: VeilCallContext): Promise<VeilExecuteReply> {
@@ -183,12 +198,19 @@ export class ProductInventoryObservation {
   private module:Promise<ProductPortModule|null>|null=null;
   private flight:Promise<ProductPortState>|null=null;
   private attached=false;
+  private unsubscribeSelected=false;
   private detaching:Promise<void>|null=null;
   private listeners=new Set<()=>void>();
   private timer:ReturnType<typeof setTimeout>|null=null;
   private last:string|null=null;
   constructor(private readonly load:()=>Promise<ProductPortModule|null>){}
-  private loaded(){return this.module??=this.load().catch(()=>null);}
+  private loaded(){
+    if(this.module===null){
+      const loading=Promise.resolve().then(this.load);this.module=loading;
+      void loading.catch(()=>{if(this.module===loading)this.module=null;});
+    }
+    return this.module;
+  }
   read():Promise<ProductPortState> {
     if(this.flight)return this.flight;
     const original=this.sample();this.flight=original;
@@ -219,12 +241,19 @@ export class ProductInventoryObservation {
   }
   private async performDetach(){
     await this.flight;
-    if(this.listeners.size||!this.attached)return;
+    if(this.listeners.size||!this.attached||this.unsubscribeSelected)return;
     const module=await this.loaded();
-    if(this.listeners.size||!this.attached||!module)return;
+    if(this.listeners.size||!this.attached||this.unsubscribeSelected||!module)return;
+    this.unsubscribeSelected=true; // Failed cleanup remains the same original.
     try {
-      await module.unsubscribeNativeProductInvalidation();
+      const receipt = await module.unsubscribeNativeProductInvalidation();
+      // Only the worker's positive stop receipt proves this selected cleanup.
+      if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return;
+      const fields = Object.getOwnPropertyDescriptors(receipt);
+      if (Reflect.ownKeys(fields).length !== 1 || !fields.status?.enumerable ||
+          !Object.hasOwn(fields.status, 'value') || fields.status.value !== 'UNSUBSCRIBED') return;
       this.attached=false;
+      this.unsubscribeSelected=false;
     } catch { /* Original native failure retained. */ }
   }
   private async pump(){

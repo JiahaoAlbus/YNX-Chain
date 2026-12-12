@@ -1,0 +1,2 @@
+package android.net
+class Uri(val value:String){ val scheme:String get()=value.substringBefore(':'); override fun toString()=value; class Builder { var s=""; var a=""; val p= mutableListOf<String>(); fun scheme(x:String)=apply{s=x}; fun authority(x:String)=apply{a=x}; fun appendPath(x:String)=apply{p.add(x)}; fun build()=Uri("$s://$a/"+p.joinToString("/")) } }

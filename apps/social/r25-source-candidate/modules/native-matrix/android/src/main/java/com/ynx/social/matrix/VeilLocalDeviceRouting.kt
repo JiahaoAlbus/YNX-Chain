@@ -3,6 +3,12 @@ package com.ynx.social.matrix
 /** Local lifecycle routing only. Public bookkeeping never restores keys or
  * authorizes a device; actual Native read/auth/current checks remain required. */
 internal object VeilLocalDeviceRouting {
+    // These cases cannot collide with any raw Native status value.
+    sealed interface RecoveryInspection {
+        data object NoCiphertext : RecoveryInspection
+        data object PreparedOriginal : RecoveryInspection
+        data class Native(val status: Int) : RecoveryInspection
+    }
     fun initialOwnerState(reopenedRows: Int,
         pendingStatus: VeilDeviceEnrollmentPendingStore.Status?,
         retainedLocalIntent: Boolean): VeilCryptoEngineOwner.State {

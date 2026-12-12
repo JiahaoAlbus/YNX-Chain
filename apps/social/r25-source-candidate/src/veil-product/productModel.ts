@@ -29,7 +29,9 @@ export type VeilRecoveryItem = Readonly<{
 export type VeilMessageWindow = Readonly<{ mode: 'latest' | 'anchored'; anchorMessageId: string | null; hasEarlier: boolean }>;
 export type VeilMessageSearch = Readonly<{ kind: 'messageSearch'; query: string; matches: readonly Readonly<{ messageId: string; conversationId: string; title: string; excerpt: string }>[]; nextBeforeMessageId: string | null; completion: 'read'; originalOperationRef: null }>;
 export type VeilAuthorizedSnapshot = Readonly<{
-  kind: 'AUTHORIZED'; viewRevision: VeilViewRevision; accountViewRef: string;
+  kind: 'AUTHORIZED';
+  lastHistoryObservation?: 'UNKNOWN' | 'NOT_OBSERVED' | 'TEMPORARY_FAILURE' | 'RATE_WAITING' | 'RATE_READY' | 'RESPONSE_RECEIVED';
+  lastSyncObservation?: 'UNKNOWN' | 'NOT_OBSERVED' | 'TEMPORARY_FAILURE' | 'RATE_WAITING' | 'RATE_READY' | 'PARTIAL' | 'COMPLETED'; viewRevision: VeilViewRevision; accountViewRef: string;
   profile: Readonly<{ displayName: string; publicIdentifier: string }>;
   conversations: readonly VeilConversation[]; messages: readonly VeilMessage[];
   activeConversationId: string | null; messageWindow: VeilMessageWindow;
@@ -55,7 +57,7 @@ export type VeilProductCommand =
   | (ViewCommand & Readonly<{ type: 'viewStoredMessage'; conversationId: string; messageId: string }>)
   | (ViewCommand & Readonly<{ type: 'markConversationRead'; conversationId: string; throughMessageId: string }>)
   | (ViewCommand & Readonly<{ type: 'loadDraft'; conversationId: string }>)
-  | (ViewCommand & Readonly<{ type: 'saveDraft'; conversationId: string; draftRevision: string; body: string; replyToMessageId: string | null }>)
+  | (ViewCommand & Readonly<{ type: 'saveDraft'; conversationId: string; draftRevision: string; body: string; replyToMessageId: string | null; attachmentSelectionReference?: string; cancelAttachmentReference?: string }>)
   | (ViewCommand & Readonly<{ type: 'sendMessage'; conversationId: string; body: string; replyToMessageId: string | null }>)
   | (ViewCommand & Readonly<{ type: 'selectAttachment'; conversationId: string }>)
   | (ViewCommand & Readonly<{ type: 'sendAttachment'; conversationId: string; selectionReference: string; caption: string }>)
@@ -93,6 +95,7 @@ function scalar(value: string): boolean {
   }
   return true;
 }
+export { scalar as validProductScalarText };
 export const validProductSearchQuery = (value: unknown): value is string => typeof value === 'string' && value === value.trim() && value.length > 0 && value.length <= productLimits.query && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && scalar(value);
 export function validateProductCommand(command: VeilProductCommand): VeilProductError | null {
   const invalid = (field: string): VeilProductError => ({ kind: 'error', code: 'INPUT_INVALID', field });
@@ -119,7 +122,9 @@ export function validateProductCommand(command: VeilProductCommand): VeilProduct
     reviewRecovery: ['type', 'originalOperationRef'],
   };
   if (!Object.hasOwn(fields, command.type)) return invalid('type');
-  const expected = fields[command.type];
+  const expected = command.type === 'saveDraft' ? [...fields.saveDraft,
+    ...(Object.hasOwn(command, 'attachmentSelectionReference') ? ['attachmentSelectionReference'] : []),
+    ...(Object.hasOwn(command, 'cancelAttachmentReference') ? ['cancelAttachmentReference'] : [])] : fields[command.type];
   const actual = Object.keys(command);
   if (actual.length !== expected.length || actual.some(key => !expected.includes(key))) return invalid('command');
   if (command.type === 'reviewRecovery') return reference(command.originalOperationRef) ? null : invalid('originalOperationRef');
@@ -137,17 +142,19 @@ export function validateProductCommand(command: VeilProductCommand): VeilProduct
       return reference(command.conversationId) && reference(command.throughMessageId) ? null : invalid('throughMessageId');
     case 'saveDraft':
       if (!reference(command.conversationId)) return invalid('conversationId');
+      if (command.attachmentSelectionReference !== undefined && !reference(command.attachmentSelectionReference)) return invalid('attachmentSelectionReference');
+      if (command.cancelAttachmentReference !== undefined && (!reference(command.cancelAttachmentReference) || command.attachmentSelectionReference !== undefined)) return invalid('cancelAttachmentReference');
       if (!/^(0|[1-9][0-9]{0,15})$/.test(command.draftRevision) || Number(command.draftRevision) > 9007199254740990) return invalid('draftRevision');
-      if (!bounded(command.body, productLimits.body, true)) return invalid('body');
+      if (!bounded(command.body, productLimits.body, true) || !scalar(command.body)) return invalid('body');
       return command.replyToMessageId === null || reference(command.replyToMessageId) ? null : invalid('replyToMessageId');
     case 'sendMessage':
       if (!reference(command.conversationId)) return invalid('conversationId');
-      if (!bounded(command.body, productLimits.body)) return invalid('body');
+      if (!bounded(command.body, productLimits.body) || !scalar(command.body)) return invalid('body');
       return command.replyToMessageId === null || reference(command.replyToMessageId) ? null : invalid('replyToMessageId');
     case 'sendAttachment':
       if (!reference(command.conversationId)) return invalid('conversationId');
       if (!reference(command.selectionReference)) return invalid('selectionReference');
-      return bounded(command.caption, productLimits.body, true) ? null : invalid('caption');
+      return bounded(command.caption, productLimits.body, true) && scalar(command.caption) ? null : invalid('caption');
     case 'openAttachment':
       if (!reference(command.conversationId)) return invalid('conversationId');
       if (!reference(command.messageId)) return invalid('messageId');

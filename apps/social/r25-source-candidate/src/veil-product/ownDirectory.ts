@@ -31,7 +31,7 @@ export function decodeDirectoryResult(raw:unknown):DirectoryResult{
 }
 export class OwnDirectoryGate{
  private generation=0;private scope:string|null=null;private account:string|null=null;private listeners=new Set<()=>void>();private active:Promise<void>|null=null;
- private observationRequested = false;
+ private observationRequested: (() => boolean) | null = null;
  private snapshot:Readonly<{scope:string|null;pending:boolean;result:DirectoryResult|null}>=Object.freeze({scope:null,pending:false,result:null});
  constructor(private readonly load:()=>Promise<OwnDirectoryModule|null>){}
  readonly subscribe=(f:()=>void)=>{this.listeners.add(f);return()=>{this.listeners.delete(f);};};
@@ -39,21 +39,21 @@ export class OwnDirectoryGate{
  private publish(result:DirectoryResult|null){this.snapshot=Object.freeze({scope:this.scope,pending:!!this.active,result});for(const f of this.listeners){try{f();}catch{/* A view observer cannot discard original work. */}}}
  select(scope:string|null,account:string|null){
   if(scope===this.scope&&account===this.account)return;
-  this.scope=scope;this.account=account;++this.generation;this.observationRequested=false;this.publish(null);
+  this.scope=scope;this.account=account;++this.generation;this.observationRequested=null;this.publish(null);
  }
- observeCurrent():void {
-  if(!this.scope||!this.account)return;
-  if(this.active){this.observationRequested=true;return;}
-  void this.run('observe');
+ observeCurrent(admit:()=>boolean=()=>true):void {
+  if(!this.scope||!this.account||!admit())return;
+  if(this.active){this.observationRequested=admit;return;}
+  void this.run('observe',admit);
  }
- async run(action:OwnDirectoryAction):Promise<void>{
+ async run(action:OwnDirectoryAction,admit?:()=>boolean):Promise<void>{
  if(!this.scope||!this.account)return;
  if(this.active)return this.active; // no replacement call, even across scope changes
  const generation=this.generation,account=this.account;
  const operation=Promise.resolve().then(this.load).then(async m=>{
  // Loading may outlive navigation or account selection. Refuse stale actions
  // before the physical bridge call; publication fencing alone is too late.
- if(generation!==this.generation||account!==this.account||!this.scope)return null;
+ if(generation!==this.generation||account!==this.account||!this.scope||(admit&&!admit()))return null;
  if(!m)return Object.freeze({version:1 as const,state:'UNAVAILABLE' as const,accountViewRef:null,data:null,firstFailureRetained:false});return decodeDirectoryResult(await m.observeOwnDeviceDirectory(action));}).then(result=>{
  if(result===null||generation!==this.generation)return;if(result.accountViewRef!==null&&result.accountViewRef!==account)throw Error('DIRECTORY_ACCOUNT_CHANGED');this.publish(result);
  }).catch(()=>{if(generation===this.generation)this.publish(Object.freeze({version:1,state:'RETAINED',accountViewRef:account,data:null,firstFailureRetained:true}));});
@@ -62,7 +62,8 @@ export class OwnDirectoryGate{
   if(this.active===operation){
    this.active=null;
    this.publish(generation===this.generation?this.snapshot.result:null);
-   if(this.observationRequested){this.observationRequested=false;this.observeCurrent();}
+   const requested=this.observationRequested;this.observationRequested=null;
+   if(requested&&requested())this.observeCurrent(requested);
   }
  }
  }

@@ -1,0 +1,26 @@
+--- read-origin/VeilSocialApp.tsx
++++ halted-timer/VeilSocialApp.tsx
+@@ -532,18 +532,20 @@
+   useEffect(() => {
+     if (!flow.active || !ready || localClosing) return;
+     const account = ready.accountViewRef;
++    const epoch = flow.epoch;
++    let intervalCurrent = true;
+     // Inventory sampling cannot fetch incoming messages. The normal snapshot
+     // call advances the existing native inbox once; it never resubmits a command.
+     const timer = setInterval(() => {
+       const current = controller.getSnapshot();
+-      if (!alive.current || AppState.currentState !== 'active' || !current.active || current.busy || current.needsRead ||
++      if (!intervalCurrent || !alive.current || AppState.currentState !== 'active' || !current.active || current.epoch !== epoch || current.busy || current.needsRead ||
+         current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== account) return;
+       if (current.pending.some(item => item.accountViewRef === account &&
+         ((item.resolution === 'unresolved' && item.disposition === 'unknown') || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))) return;
+       void refresh();
+     }, 5000);
+-    return () => clearInterval(timer);
+-  }, [flow.active, ready?.accountViewRef, localClosing]);
++    return () => {intervalCurrent = false; clearInterval(timer);};
++  }, [flow.active, flow.epoch, ready?.accountViewRef, localClosing]);
+   const changeLocale = (value: VeilLocale) => {
+     const current = ++localeRevision.current;
+     setLocale(value); setLocaleSaveFailed(localePreferences.hasUnconfirmedWrite());

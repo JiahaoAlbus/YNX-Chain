@@ -24,18 +24,33 @@ export function decodeLocalDeviceSetup(raw: unknown): LocalDeviceSetupResult {
  */
 export class LocalDeviceSetupGate {
   private active: Promise<LocalDeviceSetupResult> | null = null;
+  // A rejected or malformed bridge reply after entry has an unknown outcome.
+  // Keep this process-local observation; only the native original may recover it.
+  private uncertain: LocalDeviceSetupResult | null = null;
   private readonly listeners = new Set<()=>void>();
   readonly isPending = () => this.active !== null;
+  readonly isRecoveryRequired = () => this.uncertain !== null;
   readonly subscribe = (listener:()=>void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private changed() { for (const listener of this.listeners) { try { listener(); } catch { /* A UI observer cannot release native ownership. */ } } }
   constructor(private readonly load:()=>Promise<LocalDeviceSetupModule|null>) {}
   async observe(locale:'en'|'zh',timeoutMs=31_000):Promise<LocalDeviceSetupResult> {
     if((locale!=='en'&&locale!=='zh')||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000) throw Error('INVALID_LOCAL_DEVICE_SETUP_OBSERVATION');
+    if(this.uncertain) return this.uncertain;
     if(!this.active) {
+      let enteredNative = false;
       const actual=Promise.resolve().then(this.load).then(async module=>{
         if(!module) return unavailable();
-        return decodeLocalDeviceSetup(await module.initializeLocalDevice(locale));
-      }).catch(unavailable);
+        enteredNative = true;
+        const result = decodeLocalDeviceSetup(await module.initializeLocalDevice(locale));
+        // The bridge can return an explicit unknown original rather than
+        // reject. It has the same no-retry boundary as a lost bridge reply.
+        if (result.status === 'RECOVERY_REQUIRED') this.uncertain = result;
+        return result;
+      }).catch(() => {
+        if (!enteredNative) return unavailable();
+        this.uncertain = Object.freeze({status:'RECOVERY_REQUIRED',nativeBoundary:'REQUIRED',deviceAuthorization:'REQUIRED'});
+        return this.uncertain;
+      });
       this.active=actual;
       this.changed();
       void actual.then(()=>{if(this.active===actual){this.active=null;this.changed();}});
@@ -69,22 +84,49 @@ export function decodeLocalAuthentication(raw: unknown): LocalAuthenticationResu
 export class LocalAuthenticationGate {
   private module: Promise<LocalAuthenticationModule | null> | null = null;
   private active: Promise<LocalAuthenticationResult> | null = null;
-  private snapshot: Readonly<{pending: boolean; result: LocalAuthenticationResult | null}> = Object.freeze({pending: false, result: null});
+  private loadFailedBeforeNative = false;
+  private loadRetry: Promise<void> | null = null;
+  private snapshot: Readonly<{pending: boolean; result: LocalAuthenticationResult | null; canRetryLoad: boolean}> = Object.freeze({pending: false, result: null, canRetryLoad: false});
   private listeners = new Set<() => void>();
   constructor(private readonly load: () => Promise<LocalAuthenticationModule | null>) {}
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private publish(pending: boolean, result: LocalAuthenticationResult | null) {
-    this.snapshot = Object.freeze({pending, result});
+    this.snapshot = Object.freeze({pending, result, canRetryLoad: !pending && this.loadFailedBeforeNative});
     for (const fn of this.listeners) { try { fn(); } catch { /* UI cannot cancel work. */ } }
+  }
+  /** Explicit bridge reload only: never reads eligibility or prompts Native. */
+  retryFailedLoad(): Promise<void> {
+    if (this.loadRetry) return this.loadRetry;
+    if (!this.loadFailedBeforeNative || this.active) return Promise.resolve();
+    this.loadFailedBeforeNative = false;
+    const loading = Promise.resolve().then(this.load);
+    this.module = loading;
+    const task = loading.then(module => {
+      this.loadRetry = null;
+      this.publish(false, module ? null : authenticationResult('UNAVAILABLE'));
+    }, () => {
+      if (this.module === loading) this.module = null;
+      this.loadFailedBeforeNative = true;
+      this.loadRetry = null;
+      this.publish(false, authenticationResult('RECOVERY_REQUIRED'));
+    });
+    this.loadRetry = task;
+    this.publish(true, this.snapshot.result);
+    return task;
   }
   async inspect(locale: 'en' | 'zh', timeoutMs = 31_000): Promise<LocalAuthenticationResult> {
     if (!['en', 'zh'].includes(locale) || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw Error('INVALID_AUTHENTICATION_OBSERVATION');
+    if (this.loadRetry) return authenticationResult('AUTHENTICATION_PENDING');
     if (!this.active) {
       const previous = this.snapshot.result;
       if (previous && !canContinueLocalAuthentication(previous.status)) return previous;
       const observe = previous?.status === 'AUTHENTICATION_PENDING';
-      this.module ??= Promise.resolve().then(this.load);
+      if (this.module === null) {
+        const loading = Promise.resolve().then(this.load);
+        this.module = loading;
+        void loading.catch(() => { if (this.module === loading) { this.module = null; this.loadFailedBeforeNative = true; } });
+      }
       const actual = this.module.then(async module => {
         if (!module) return authenticationResult('UNAVAILABLE');
         if (!observe) {

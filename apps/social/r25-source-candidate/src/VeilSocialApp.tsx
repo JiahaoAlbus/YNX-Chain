@@ -1,3 +1,4 @@
+import {DeviceNetworkPanel} from './veil-product/DeviceNetworkPanel';
 import {desktopContactStyles} from "./veil-product/desktop/DesktopContact";
 import {desktopChatStyles} from "./veil-product/desktop/DesktopChats";
 import {desktopMomentsStyles} from "./veil-product/desktop/DesktopMoments";
@@ -10,7 +11,7 @@ import {OwnerLifecyclePanel} from './veil-product/OwnerLifecyclePanel';
 import { selectAccountEntry, type AccountEntryCase } from './veil-product/accountEntry';
 import { failRootOperation, clearAccountFeedback } from './veil-product/rootFeedback';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, AppState, BackHandler, Dimensions, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StatusBar, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { getLocales } from 'expo-localization';
 import * as SecureStore from 'expo-secure-store';
@@ -18,7 +19,7 @@ import { ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, ExternalLink, Fil
 import { productCopy, productLocale, productLocaleName, productNativeLocale, VEIL_PRODUCT_LOCALES, type VeilCopyKey, type VeilLocale } from './veil-product/copy';
 import { useProductTheme } from './veil-product/useProductTheme';
 import { veilProductNativeConsumer } from './veil-product/nativeConsumer';
-import { messageStatusKey, productLimits, validProductSearchQuery, type VeilMessage, type VeilMessageSearch, type VeilProductCommand, type VeilProductErrorCode } from './veil-product/productModel';
+import { messageStatusKey, productLimits, validProductSearchQuery, validProductScalarText, type VeilMessage, type VeilMessageSearch, type VeilProductCommand, type VeilProductErrorCode } from './veil-product/productModel';
 import { veilProductController } from './veil-product/productController';
 import { createLocalePreferences } from './veil-product/localePreferences';
 import { localDeviceSetupGate, localAuthenticationGate, canContinueLocalAuthentication, type LocalDeviceSetupResult, type LocalAuthenticationStatus } from './veil-product/localDeviceSetup';
@@ -32,13 +33,13 @@ import {unavailableFeatures, type UnavailableFeatureId} from './veil-product/una
 type SavedSearchPage = Readonly<{account: string; view: string; epoch: number; query: string; cursor: string | null; previous: readonly (string | null)[]; result: VeilMessageSearch}>;
 
 type ReadHistory = Readonly<{view: string; messages: readonly VeilMessage[]; mode: 'latest' | 'anchored'; anchor: string | null; hasEarlier: boolean}>;
-type ReadPanel = Readonly<{id: number; mode: 'global' | 'conversation' | 'history'; source: 'saved' | 'window'; account: string; epoch: number; room: string | null; title: string; query: string; page: SavedSearchPage | null; history: ReadHistory; trail: readonly Readonly<{history: ReadHistory; offset: number}>[]; parents: readonly ReadPanel[]; status: 'idle' | 'loading' | 'error'; error: VeilProductErrorCode | null; landLatest?: boolean; origin: Readonly<{view: string; room: string | null; offset: number; follow: boolean}>}>;
+type ReadPanel = Readonly<{id: number; mode: 'global' | 'conversation' | 'history'; source: 'saved' | 'window'; account: string; epoch: number; room: string | null; title: string; query: string; page: SavedSearchPage | null; history: ReadHistory; trail: readonly Readonly<{history: ReadHistory; offset: number}>[]; parents: readonly ReadPanel[]; status: 'idle' | 'loading' | 'error'; error: VeilProductErrorCode | null; landLatest?: boolean; origin: Readonly<{view: string; room: string | null; offset: number | null; follow: boolean}>}>;
 
 type Section = 'chats' | 'friends' | 'moments' | 'settings';
 type SettingsPage = 'device-detail' | 'operation-detail' | 'appearance' | 'language' | 'profile' | 'devices' | 'operations' | 'privacy' | 'help' | 'diagnostics' | 'close-local' | 'local-ai' | 'account' | UnavailableFeatureId;
 type ContactChangeAction = Extract<VeilProductCommand, {type: 'rejectContact' | 'blockContact' | 'unblockContact'}>['type'];
-type AttachmentSelection = Readonly<{reference: string; name: string}>;
-type ContactConfirmation = Readonly<{sequence: number; action: ContactChangeAction; target: string; account: string; view: string; epoch: number; navigation: number}>;
+type AttachmentSelection = Readonly<{reference: string; name: string; account: string; conversation: string}>;
+type ContactConfirmation = Readonly<{sequence: number; action: ContactChangeAction; target: string; peerAccountId: string | null; account: string; view: string; epoch: number; navigation: number}>;
 type Icon = typeof MessageCircle;
 const navigation: ReadonlyArray<{ key: Section; icon: Icon }> = [
   { key: 'chats', icon: MessageCircle }, { key: 'moments', icon: Home },
@@ -73,7 +74,7 @@ const localAuthenticationCopy: Record<'en' | 'zh' | 'zh-Hant', Record<LocalAuthe
     LOCAL_KEYS_AUTHENTICATED: 'Local key verification is complete. Device authorization is still required; chat is not unlocked.',
     AUTHENTICATION_CANCELLED: 'Screen-lock verification was cancelled. Your original local operation is retained. You can explicitly confirm again.',
     SCREEN_LOCK_REQUIRED: 'Set a system screen lock, then confirm again. Your original local operation is retained.',
-    RECOVERY_REQUIRED: 'The original local operation needs recovery. No new keys or device authorization were created.',
+    RECOVERY_REQUIRED: 'The original local operation needs a recovery check. Device authorization has not been confirmed.',
     UNAVAILABLE: 'The original local operation or native authentication interface is unavailable.',
   },
   zh: {
@@ -84,7 +85,7 @@ const localAuthenticationCopy: Record<'en' | 'zh' | 'zh-Hant', Record<LocalAuthe
     LOCAL_KEYS_AUTHENTICATED: '本机密钥验证已完成。设备仍需授权，聊天尚未解锁。',
     AUTHENTICATION_CANCELLED: '屏幕锁验证已取消，原本机操作仍保留。可主动再次确认。',
     SCREEN_LOCK_REQUIRED: '请先设置系统屏幕锁，再次确认。原本机操作仍保留。',
-    RECOVERY_REQUIRED: '原本机操作需要恢复处理，没有创建新密钥或授予设备权限。',
+    RECOVERY_REQUIRED: '原本机操作需要恢复检查，设备授权尚未确认。',
     UNAVAILABLE: '原本机操作或原生认证接口不可用。',
   },
 
@@ -96,7 +97,7 @@ const localAuthenticationCopy: Record<'en' | 'zh' | 'zh-Hant', Record<LocalAuthe
     LOCAL_KEYS_AUTHENTICATED: '本機金鑰驗證已完成。裝置仍需授權，聊天尚未解鎖。',
     AUTHENTICATION_CANCELLED: '螢幕鎖驗證已取消，原本機操作仍保留。可主動再次確認。',
     SCREEN_LOCK_REQUIRED: '請先設定系統螢幕鎖，再次確認。原本機操作仍保留。',
-    RECOVERY_REQUIRED: '原本機操作需要恢復處理，沒有創建新金鑰或授予裝置權限。',
+    RECOVERY_REQUIRED: '原本機操作需要恢復檢查，裝置授權尚未確認。',
     UNAVAILABLE: '原本機操作或原生認證接口不可用。',
   },
 };
@@ -107,9 +108,9 @@ const ownerIsClosing = () => {
 
 /** Main's normal root. Native consumer is source-owned; no fake supplier props. */
 export default function VeilSocialApp() {
-  const {colors, styles, mode, preference, selectAppearance, saveFailed: appearanceSaveFailed} = useProductTheme();
-  const [locale, setLocale] = useState<VeilLocale>(() => productLocale(getLocales()[0]?.languageTag));
-  const [localeSaveFailed, setLocaleSaveFailed] = useState(false);
+  const {colors, styles, mode, preference, selectAppearance, saveFailed: appearanceSaveFailed, writeUnconfirmed: appearanceWriteUnconfirmed} = useProductTheme();
+  const [locale, setLocale] = useState<VeilLocale>(() => localePreferences.selectedLocale() ?? productLocale(getLocales()[0]?.languageTag));
+  const [localeSaveFailed, setLocaleSaveFailed] = useState(() => localePreferences.hasUnconfirmedWrite());
   const [section, setSectionState] = useState<Section>('chats');
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
   const settingsHistory = useRef<SettingsPage[]>([]);
@@ -130,11 +131,12 @@ export default function VeilSocialApp() {
   const readPanelRestore = useRef('');
   const locatedScroll = useRef('');
   const locatedOriginal = useRef<{account:string;room:string;id:string} | null>(null);
+  const historyLocatedOriginal = useRef<{account:string;room:string;id:string} | null>(null);
   const readPanelEnd = useRef<number | null>(null);
   const [accessPage, setAccessPage] = useState<'welcome' | 'identity' | 'browser' | 'device' | 'recovery'>('welcome');
-  const [contactDetail, setContactDetail] = useState<{account: string; id: string} | null>(null);
+  const [contactDetail, setContactDetail] = useState<{account: string; id: string; peerAccountId: string} | null>(null);
   const [friendPanel, setFriendPanel] = useState<'contacts' | 'requests' | 'blocked'>('contacts');
-  const [requestDetail, setRequestDetail] = useState<{account: string; id: string} | null>(null);
+  const [requestDetail, setRequestDetail] = useState<{account: string; id: string; peerAccountId: string} | null>(null);
   const [contactConfirmation, setContactConfirmation] = useState<ContactConfirmation | null>(null);
   const contactConfirmationOriginal = useRef<ContactConfirmation | null>(null);
   const contactConfirmationSequence = useRef(0);
@@ -163,8 +165,9 @@ export default function VeilSocialApp() {
   const [searchingSaved, setSearchingSaved] = useState(false);
 
   const [friendSearch, setFriendSearch] = useState('');
+  const [requestSearch, setRequestSearch] = useState('');
   const drafts = useRef(new ConversationDrafts()).current;
-  const draftLifecycle = useRef(new Map<string, {loadAttempted: boolean; lastAttemptRevision: number | null}>());
+  const draftLifecycle = useRef(new Map<string, {loadAttempted: boolean; lastAttemptRevision: number | null; lastAttachmentRevision: number | null; storedAttachmentRevision: number | null; storedEditorRevision: number | null}>());
   const draftLifecycleKey = (account: string, room: string, generation: number) => JSON.stringify([account, room, generation]);
   const [, updateDrafts] = useState(0);
   const [identifier, setIdentifier] = useState('');
@@ -187,11 +190,36 @@ useEffect(() => {
   const [attachment, setAttachmentState] = useState<AttachmentSelection | null>(null);
   const attachmentOriginal = useRef<AttachmentSelection | null>(null);
   const attachmentRevision = useRef(0);
+  const expiredAttachmentScopes = useRef(new Set<string>());
+  const unknownPickerScopes = useRef(new Set<string>());
+  const expiredAttachmentOriginals = useRef(new Map<string, string>());
+  const expiredNeverSubmitted = useRef(new Set<string>());
+  const [, updateExpiredAttachment] = useState(0);
+  const attachmentScope = (account: string, conversation: string) => JSON.stringify([account, conversation]);
+  const setAttachmentExpired = (account: string, conversation: string, expired: boolean) => {
+    const key = attachmentScope(account, conversation), had = expiredAttachmentScopes.current.has(key);
+    if (had === expired) return;
+    if (expired) expiredAttachmentScopes.current.add(key); else { expiredAttachmentScopes.current.delete(key); expiredAttachmentOriginals.current.delete(key); expiredNeverSubmitted.current.delete(key); }
+    updateExpiredAttachment(value => value + 1);
+  };
   const setAttachment = (next: React.SetStateAction<AttachmentSelection | null>) => {
     const value = typeof next === 'function' ? next(attachmentOriginal.current) : next;
     if (value === attachmentOriginal.current) return;
     attachmentOriginal.current = value; ++attachmentRevision.current;
     setAttachmentState(value);
+  };
+  const expireSelectedAttachment = () => {
+    const selected = attachmentOriginal.current;
+    if (selected) {
+      const key = attachmentScope(selected.account, selected.conversation);
+      expiredAttachmentOriginals.current.set(key, selected.reference);
+      const editor = drafts.read(selected.account, selected.conversation);
+      const state = draftLifecycle.current.get(draftLifecycleKey(selected.account, selected.conversation, editor.generation));
+      if (!state || state.lastAttachmentRevision !== attachmentRevision.current) expiredNeverSubmitted.current.add(key);
+      else expiredNeverSubmitted.current.delete(key);
+      setAttachmentExpired(selected.account, selected.conversation, true);
+    }
+    setAttachment(null);
   };
   const renderedAttachmentRevision = attachmentRevision.current;
   const [feedback, setFeedback] = useState<VeilCopyKey | null>(null);
@@ -211,9 +239,11 @@ useEffect(() => {
   const [mobileConversation, setMobileConversation] = useState(false);
   const conversationScroll = useRef<ScrollView>(null);
   const unreadViewport = useRef<{account: string | null; conversation: string | null; height: number; offset: number;
-    row: {message: string; bottom: number} | null}>({account: null, conversation: null, height: 0, offset: 0, row: null});
+    row: {message: string; bottom: number; layout: number} | null; geometry: number; offsetKnown: boolean; offsetObserved: boolean}>({account: null, conversation: null, height: 0, offset: 0, row: null, geometry: 0, offsetKnown: true, offsetObserved: false});
   const unreadAttempt = useRef<string | null>(null);
   const followingLatest = useRef<{account: string | null; conversation: string | null; follow: boolean}>({account: null, conversation: null, follow: true});
+  const unreadLayout = useRef({signature: '', version: 0});
+  const unreadGeometry = useRef({signature: '', version: 0});
   const [historyAway, setHistoryAway] = useState(false);
   const [diagnostics, setDiagnostics] = useState(false);
   useEffect(() => {
@@ -241,6 +271,7 @@ useEffect(() => {
   const [localSetupFeedback, setLocalSetupFeedback] = useState<VeilCopyKey | null>(null);
   const localAuthentication = useSyncExternalStore(localAuthenticationGate.subscribe, localAuthenticationGate.getSnapshot, localAuthenticationGate.getSnapshot);
   const initialSetupBusy = useSyncExternalStore(localDeviceSetupGate.subscribe, localDeviceSetupGate.isPending, localDeviceSetupGate.isPending);
+  const initialSetupUncertain = useSyncExternalStore(localDeviceSetupGate.subscribe, localDeviceSetupGate.isRecoveryRequired, localDeviceSetupGate.isRecoveryRequired);
   const localLifecycle = useSyncExternalStore(ownerLifecycleGate.subscribe, ownerLifecycleGate.getSnapshot, ownerLifecycleGate.getSnapshot);
   const localClosing = localLifecycle.selected || (!!localLifecycle.result && localLifecycle.result.closeStatus !== 'NOT_SELECTED');
   const localSetupBusy = initialSetupBusy || localAuthentication.pending;
@@ -274,7 +305,7 @@ useEffect(() => {
   const sessionObservation = snapshot?.kind === 'UNAVAILABLE' && !localClosing ? snapshot.sessionObservation : undefined;
   const conversationId = ready?.activeConversationId ?? null;
   const conversation = ready?.conversations.find(item => item.id === conversationId);
-  const { width } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const wide = width >= 768;
   const t = (key: VeilCopyKey) => productCopy(locale, key);
 
@@ -300,11 +331,22 @@ useEffect(() => {
   const replyingMessage = ready?.messages.find(item => item.conversationId === conversationId && item.id === draft.replyToMessageId);
   const replyTo = draft.replyToMessageId;
   const replyUnavailable = replyTo !== null && replyingMessage?.submission !== 'confirmed';
-  const query = search.trim().toLocaleLowerCase();
-  const matchingConversations = ready?.conversations.filter(item => (item.title + ' ' + item.preview).toLocaleLowerCase().includes(query)) ?? [];
-  const matchingMessages = query ? ready?.messages.filter(item => ready.conversations.some(conversation => conversation.id === item.conversationId) && item.body.toLocaleLowerCase().includes(query)) ?? [] : [];
+  const query = search.trim().toLowerCase();
+  const matchingConversations = ready?.conversations.filter(item => (item.title + ' ' + item.preview).toLowerCase().includes(query)) ?? [];
+  const matchingMessages = query ? ready?.messages.filter(item => ready.conversations.some(conversation => conversation.id === item.conversationId) && item.body.toLowerCase().includes(query)) ?? [] : [];
   const selectedSearchMessage = searchMessage?.account === ready?.accountViewRef && searchMessage?.conversation === conversationId &&
     ready?.messages.some(item => item.id === searchMessage.message && item.conversationId === conversationId) ? searchMessage.message : null;
+  // A visible row measurement belongs to this exact rendered message layout.
+  // Remount the latest row only when the rendered content/width changes, so
+  // native onLayout supplies fresh geometry before acknowledging new unread.
+  const visibleConversationMessages = ready?.messages.filter(item => item.conversationId === conversationId) ?? [];
+  const unreadLayoutSignature = JSON.stringify([ready?.accountViewRef ?? null, conversationId, width, height, fontScale, locale, section, mobileConversation, dialog, !!readPanel, !!chatDetail, selectedSearchMessage, keyboardVisible, ready?.messageWindow.mode ?? null, visibleConversationMessages]);
+  if (unreadLayout.current.signature !== unreadLayoutSignature) unreadLayout.current = {signature: unreadLayoutSignature, version: unreadLayout.current.version + 1};
+  const unreadLayoutVersion = unreadLayout.current.version;
+  const geometrySignature = JSON.stringify([ready?.accountViewRef ?? null, conversationId, width, height, fontScale, section, mobileConversation, dialog, !!readPanel, !!chatDetail, selectedSearchMessage, keyboardVisible]);
+  if (unreadGeometry.current.signature !== geometrySignature) unreadGeometry.current = {signature: geometrySignature, version: unreadGeometry.current.version + 1};
+  const geometryVersion = unreadGeometry.current.version;
+  const geometryCurrent = () => {const w = Dimensions.get('window'); return unreadGeometry.current.version === geometryVersion && w.width === width && w.height === height && w.fontScale === fontScale;};
   useEffect(() => {
     if (ready && searchMessage?.account === ready.accountViewRef && searchMessage.conversation === conversationId &&
       !ready.messages.some(item => item.id === searchMessage.message && item.conversationId === conversationId)) setSearchMessage(null);
@@ -340,18 +382,30 @@ useEffect(() => {
     momentOriginal.current = {...momentOriginal.current, audienceId: id};
     setAudienceId(id);
   };
-  const currentConversationView = (allowCoveredGeometry = false) => {
+  const currentConversationView = (allowCoveredGeometry = false, allowFocusedMessage = false) => {
     const current = controller.getSnapshot();
     if (!ready || !conversationId || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() ||
-      dialog || (!allowCoveredGeometry && (chatDetail !== null || readPanel !== null)) || activeSection.current !== 'chats' || (!wide && !mobileConversation) || selectedSearchMessage ||
+      dialog || (!allowCoveredGeometry && (chatDetail !== null || readPanel !== null)) || activeSection.current !== 'chats' || (!wide && !mobileConversation) || (selectedSearchMessage && !allowFocusedMessage) ||
       navigationRevision.current !== renderedNavigation || current.epoch !== flow.epoch || !current.active ||
       current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef ||
       current.snapshot.viewRevision !== ready.viewRevision || current.snapshot.activeConversationId !== conversationId) return false;
     if (unreadViewport.current.account !== ready.accountViewRef || unreadViewport.current.conversation !== conversationId)
-      unreadViewport.current = {account: ready.accountViewRef, conversation: conversationId, height: 0, offset: 0, row: null};
+      unreadViewport.current = {account: ready.accountViewRef, conversation: conversationId, height: 0, offset: 0, row: null, geometry: geometryVersion, offsetKnown: true, offsetObserved: false};
+    else if (unreadViewport.current.geometry !== geometryVersion)
+      unreadViewport.current = {...unreadViewport.current, height: 0, offset: 0, row: null, geometry: geometryVersion, offsetKnown: false, offsetObserved: false};
     return true;
   };
-  const currentUnreadView = () => ready?.messageWindow.mode === 'latest' && currentConversationView();
+  const unreadLayoutCurrent = () => {
+    const view = controller.getSnapshot().snapshot;
+    // Dimensions can update before the hook rerenders; stale geometry must
+    // never acknowledge a message during that event ordering.
+    const window = Dimensions.get('window');
+    if (window.width !== width || window.height !== height || window.fontScale !== fontScale) return false;
+    return view?.kind === 'AUTHORIZED' && unreadLayout.current.version === unreadLayoutVersion &&
+      (view === ready || JSON.stringify([view.accountViewRef, conversationId, width, height, fontScale, locale, section, mobileConversation, dialog, !!readPanel, !!chatDetail, selectedSearchMessage, keyboardVisible, view.messageWindow.mode,
+        view.messages.filter(item => item.conversationId === conversationId)]) === unreadLayoutSignature);
+  };
+  const currentUnreadView = () => ready?.messageWindow.mode === 'latest' && currentConversationView() && unreadLayoutCurrent();
   const editDraft = (patch: Partial<Pick<ConversationDraft, 'body' | 'replyToMessageId'>>) => {
     if (readPanel || chatDetail) return;
     const state = controller.getSnapshot();
@@ -361,6 +415,7 @@ useEffect(() => {
       !ready || !conversationId || current?.kind !== 'AUTHORIZED' || current.accountViewRef !== ready.accountViewRef || current.activeConversationId !== conversationId) return;
     // Reply controls belong to the editor revision that rendered them. A late
     // selection/cancel must not replace the user's newer reply or edited draft.
+    if (patch.replyToMessageId !== undefined && current.viewRevision !== ready.viewRevision) return;
     if (patch.replyToMessageId !== undefined && drafts.read(ready.accountViewRef, conversationId).revision !== draft.revision) return;
     if (patch.replyToMessageId && !current.messages.some(item => item.id === patch.replyToMessageId && item.conversationId === conversationId && item.submission === 'confirmed')) return;
     if (drafts.edit(ready.accountViewRef, conversationId, draft.generation, patch)) {
@@ -376,16 +431,17 @@ useEffect(() => {
     if (state.pending.some(item => item.accountViewRef === view.accountViewRef &&
       item.command.type === 'sendAttachment' && item.command.selectionReference === selected.reference &&
       (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))) return;
-    // Only the not-yet-submitted UI choice is removed. Native retains its own
-    // selection; no cancellation, deletion or outcome is inferred for an outbox.
-    setAttachment(null);
+    const revision = drafts.protectedRevision(view.accountViewRef, selected.conversation);
+    if (revision === null) return;
+    void run({type: 'saveDraft', viewRevision: view.viewRevision, conversationId: selected.conversation,
+      draftRevision: revision, body: draft.body, replyToMessageId: draft.replyToMessageId, cancelAttachmentReference: selected.reference});
   };
   const editIdentifier = (value: string) => {
     const current = controller.getSnapshot();
     if (!ready || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active ||
       current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || !dialogSelection.current.open ||
       dialogSelection.current.revision !== renderedDialog || current.snapshot?.kind !== 'AUTHORIZED' ||
-      current.snapshot.accountViewRef !== ready.accountViewRef || current.snapshot.viewRevision !== ready.viewRevision ||
+      current.snapshot.accountViewRef !== ready.accountViewRef ||
       entryDraftAccount.current !== current.snapshot.accountViewRef) return;
     ++identifierRevision.current; identifierOriginal.current = value; setIdentifier(value);
   };
@@ -431,22 +487,33 @@ useEffect(() => {
       setReviewFeedback(null);
       setDialog(false);
       void veilProductNativeConsumer.advanceAccountBindingContext().catch(() => {});
-      setAttachment(null);
+      expireSelectedAttachment();
       searchText.current = ''; ++searchSequence.current; savedSearchRef.current = null; setSavedSearch(null); setSearchingSaved(false);
-      setSearch(''); setSearchMessage(null); setFriendSearch('');
+      setSearch(''); setSearchMessage(null); setFriendSearch(''); setRequestSearch('');
     }
     draftScope.current = nextScope;
   }, [currentScope]);
-  useEffect(() => { setAttachment(null); }, [conversationId, ready?.viewRevision]);
+  useEffect(() => { expireSelectedAttachment(); }, [conversationId, ready?.viewRevision]);
+  // Retain each scoped warning until the user resolves it; protected captions can return after locking or switching accounts.
+  const attachmentExpired = !!ready && !!conversationId && expiredAttachmentScopes.current.has(attachmentScope(ready.accountViewRef, conversationId));
+  const attachmentPickerUnknown = !!ready && !!conversationId && unknownPickerScopes.current.has(attachmentScope(ready.accountViewRef, conversationId));
   const refresh = async () => {
     if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing()) return;
     const lease = controller.beginRead();
     if (!lease) return;
     try {
       const raw = await veilProductNativeConsumer.readSnapshot(lease.context);
+      // AppState can change before its listener runs. A background reply must
+      // not publish a view; keep this read's admission until its own finally.
+      if (AppState.currentState !== 'active') { if (controller.getSnapshot().active) controller.deactivate(); return; }
+      // A selected owner close also revokes publication of an already-started
+      // read; its native admission remains held until the finally below.
+      if (!alive.current || ownerIsClosing()) return;
       controller.completeRead(lease, raw);
-    } catch { controller.fail(lease); }
-    finally { controller.release(lease); }
+    } catch {
+      if (AppState.currentState !== 'active') { if (controller.getSnapshot().active) controller.deactivate(); }
+      else if (alive.current && !ownerIsClosing()) controller.fail(lease);
+    } finally { controller.release(lease); }
   };
   useEffect(() => {
     alive.current = true;
@@ -480,7 +547,7 @@ useEffect(() => {
   }, [flow.active, ready?.accountViewRef, localClosing]);
   const changeLocale = (value: VeilLocale) => {
     const current = ++localeRevision.current;
-    setLocale(value); setLocaleSaveFailed(false);
+    setLocale(value); setLocaleSaveFailed(localePreferences.hasUnconfirmedWrite());
     void localePreferences.write(value).catch(() => {
       if (alive.current && localeRevision.current === current) setLocaleSaveFailed(true);
     });
@@ -496,7 +563,7 @@ useEffect(() => {
   };
   const prepareLocalDevice = async () => {
     const current = currentLocalEntry();
-    if (!current || entryIntent !== 'newIdentityFirstDevice' || localDeviceSetupGate.isPending() ||
+    if (!current || entryIntent !== 'newIdentityFirstDevice' || localDeviceSetupGate.isPending() || localDeviceSetupGate.isRecoveryRequired() ||
       localAuthenticationGate.getSnapshot().pending || accountLoginGate.isPending() ||
       !localEntryPresentation(current.localOwner, entryIntent).canPrepare) return;
     setLocalSetupFeedback(null);
@@ -537,6 +604,9 @@ useEffect(() => {
     if ((chatDetail || readPanel) && ['sendMessage', 'sendAttachment', 'selectAttachment', 'openAttachment', 'loadDraft', 'saveDraft', 'markConversationRead', 'loadEarlierMessages', 'jumpToLatest'].includes(command.type)) return;
     const current = state.snapshot;
     if ((current?.kind !== 'AUTHORIZED' && current?.kind !== 'RECOVERY_REQUIRED') || current.accountViewRef !== currentScope) return;
+    if ((command.type === 'selectAttachment' || command.type === 'sendMessage' || command.type === 'sendAttachment') &&
+      unknownPickerScopes.current.has(attachmentScope(current.accountViewRef, command.conversationId))) return;
+    if (command.type === 'selectAttachment' && attachmentRevision.current !== renderedAttachmentRevision) return;
     if (command.type === 'requestContact' && (!dialogSelection.current.open ||
       dialogSelection.current.revision !== renderedDialog || identifierRevision.current !== renderedIdentifier ||
       entryDraftAccount.current !== current.accountViewRef || identifierOriginal.current !== command.identifier)) return;
@@ -549,6 +619,12 @@ useEffect(() => {
       const original = drafts.read(current.accountViewRef, command.conversationId);
       if (original.generation !== draft.generation || original.revision !== draft.revision || original.body !== (command.type === 'sendMessage' || command.type === 'saveDraft' ? command.body : command.caption)) return;
       if (command.type === 'saveDraft' && command.replyToMessageId !== original.replyToMessageId) return;
+      if (command.type === 'saveDraft' && command.attachmentSelectionReference !== undefined &&
+        (attachmentRevision.current !== renderedAttachmentRevision || attachmentOriginal.current?.reference !== command.attachmentSelectionReference ||
+         attachmentOriginal.current?.account !== current.accountViewRef || attachmentOriginal.current?.conversation !== command.conversationId)) return;
+      if (command.type === 'saveDraft' && command.cancelAttachmentReference !== undefined &&
+        attachmentOriginal.current?.reference !== command.cancelAttachmentReference &&
+        expiredAttachmentOriginals.current.get(attachmentScope(current.accountViewRef, command.conversationId)) !== command.cancelAttachmentReference) return;
       if (command.type === 'saveDraft' && command.draftRevision !== drafts.protectedRevision(current.accountViewRef, command.conversationId)) return;
       // The native attachment command has no reply field. Never drop the
       // selected reply while converting this editor into an attachment send.
@@ -564,12 +640,25 @@ useEffect(() => {
     setReviewFeedback(null);
     try {
       const raw = await veilProductNativeConsumer.execute(command, lease.context);
+      // Retain the exact receipt, but revoke publication if AppState changed
+      // before its listener. completeExecute then records only the original.
+      if (AppState.currentState !== 'active' && controller.getSnapshot().active) controller.deactivate();
       const result = controller.completeExecute(lease, raw);
+      if (command.type === 'selectAttachment' && lease.context.accountViewRef &&
+          (!result || (result.kind === 'error' && ['OUTCOME_UNKNOWN', 'REVIEW_REQUIRED', 'STALE_VIEW', 'LOCKED'].includes(result.code)))) {
+        unknownPickerScopes.current.add(attachmentScope(lease.context.accountViewRef, command.conversationId));
+        updateExpiredAttachment(value => value + 1);
+      }
       if (!alive.current || !result) return;
       if (result.kind === 'error') {
+        if (command.type === 'loadDraft' && result.code === 'REVIEW_REQUIRED' && result.field === 'selectionReference' && lease.context.accountViewRef) {
+          unknownPickerScopes.current.add(attachmentScope(lease.context.accountViewRef, command.conversationId));
+          updateExpiredAttachment(value => value + 1);
+        }
         if ((command.type === 'saveDraft' || command.type === 'loadDraft') && lease.context.accountViewRef)
           drafts.forgetProtectedRevision(lease.context.accountViewRef, command.conversationId, editorGeneration);
-        setFeedback(errorCopy[result.code]);
+        setFeedback(command.type === 'loadDraft' && result.code === 'REVIEW_REQUIRED' && result.field === 'replyToMessageId'
+          ? 'draftReplyReview' : errorCopy[result.code]);
       } else if (result.kind === 'pending') {
         setFeedback(result.disposition);
         // Keep the local draft. No optimistic message row or delivery receipt.
@@ -578,6 +667,14 @@ useEffect(() => {
         if (!drafts.observeProtectedRevision(lease.context.accountViewRef, result.conversationId, editorGeneration, result.draftRevision)) return;
         const lifecycle = draftLifecycle.current.get(draftLifecycleKey(lease.context.accountViewRef, result.conversationId, editorGeneration));
         if (command.type === 'saveDraft' && lifecycle) lifecycle.lastAttemptRevision = lease.draftRevision;
+        if (command.type === 'saveDraft' && command.cancelAttachmentReference !== undefined) {
+          const key = attachmentScope(lease.context.accountViewRef, result.conversationId);
+          if (attachmentOriginal.current?.reference === command.cancelAttachmentReference &&
+              attachmentOriginal.current.account === lease.context.accountViewRef && attachmentOriginal.current.conversation === result.conversationId)
+            setAttachment(null);
+          if (expiredAttachmentOriginals.current.get(key) === command.cancelAttachmentReference)
+            setAttachmentExpired(lease.context.accountViewRef, result.conversationId, false);
+        }
         if (command.type === 'loadDraft' && restoreLoadedDraft && drafts.restore(lease.context.accountViewRef, result.conversationId,
           lease.draftRevision, editorGeneration, result.body, result.replyToMessageId)) {
           updateDrafts(value => value + 1);
@@ -586,13 +683,23 @@ useEffect(() => {
           const editor = drafts.read(lease.context.accountViewRef, result.conversationId);
           const exactSavedEditor = editor.generation === editorGeneration && editor.revision === lease.draftRevision &&
             editor.body === result.body && editor.replyToMessageId === result.replyToMessageId;
+          if (command.type === 'saveDraft' && command.attachmentSelectionReference !== undefined && lifecycle && exactSavedEditor &&
+              attachmentOriginal.current?.reference === command.attachmentSelectionReference &&
+              attachmentOriginal.current.account === lease.context.accountViewRef && attachmentOriginal.current.conversation === result.conversationId &&
+              attachmentRevision.current === renderedAttachmentRevision) {
+            lifecycle.storedAttachmentRevision = renderedAttachmentRevision;
+            lifecycle.storedEditorRevision = editor.revision;
+            updateDrafts(value => value + 1);
+          }
           setFeedback(command.type === 'saveDraft' ? (exactSavedEditor ? 'draftStored' : 'draftSavedEarlier') : 'draftNewerEditor');
         }
         const observedEditor = drafts.read(lease.context.accountViewRef, result.conversationId);
         if (command.type === 'loadDraft' && lifecycle && observedEditor.generation === editorGeneration &&
           observedEditor.body === result.body && observedEditor.replyToMessageId === result.replyToMessageId) lifecycle.lastAttemptRevision = observedEditor.revision;
       } else if (result.kind === 'attachmentSelection') {
-        setAttachment({ reference: result.selectionReference, name: result.displayName });
+        if (command.type !== 'selectAttachment' || !lease.context.accountViewRef) return;
+        setAttachmentExpired(lease.context.accountViewRef, command.conversationId, false);
+        setAttachment({ reference: result.selectionReference, name: result.displayName, account: lease.context.accountViewRef, conversation: command.conversationId });
       } else if (result.kind === 'recovery') {
         setFeedback('recoveryNeeded');
       } else if (result.kind === 'originalReview') {
@@ -627,6 +734,11 @@ useEffect(() => {
       }
       return result;
     } catch {
+      if (command.type === 'selectAttachment' && lease.context.accountViewRef) {
+        unknownPickerScopes.current.add(attachmentScope(lease.context.accountViewRef, command.conversationId));
+        updateExpiredAttachment(value => value + 1);
+      }
+      if (AppState.currentState !== 'active' && controller.getSnapshot().active) controller.deactivate();
       if ((command.type === 'saveDraft' || command.type === 'loadDraft') && lease.context.accountViewRef)
         drafts.forgetProtectedRevision(lease.context.accountViewRef, command.conversationId, editorGeneration);
       failRootOperation(controller, lease, () => alive.current, setFeedback);
@@ -634,15 +746,22 @@ useEffect(() => {
       controller.release(lease);
     }
   };
+  const savedSelection = ready && conversationId && attachment ?
+    draftLifecycle.current.get(draftLifecycleKey(ready.accountViewRef, conversationId, draft.generation)) : null;
+  const attachmentSaveConfirmed = !!attachment && !!savedSelection && !!ready && !!conversationId &&
+    drafts.protectedRevision(ready.accountViewRef, conversationId) !== null &&
+    savedSelection.storedAttachmentRevision === renderedAttachmentRevision && savedSelection.storedEditorRevision === draft.revision;
   const sendFromComposer = () => {
     const current = controller.getSnapshot();
     if (!ready || !conversationId || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() ||
       !current.active || current.epoch !== flow.epoch || current.snapshot?.kind !== 'AUTHORIZED' ||
       current.snapshot.accountViewRef !== ready.accountViewRef || current.snapshot.viewRevision !== ready.viewRevision ||
       activeSection.current !== 'chats' || chatDetail !== null || readPanel !== null || navigationRevision.current !== renderedNavigation ||
-      attachmentOriginal.current !== attachment || attachmentRevision.current !== renderedAttachmentRevision) return false;
+      attachmentOriginal.current !== attachment || attachmentRevision.current !== renderedAttachmentRevision ||
+      (expiredAttachmentScopes.current.has(attachmentScope(ready.accountViewRef, conversationId)) ||
+       unknownPickerScopes.current.has(attachmentScope(ready.accountViewRef, conversationId)))) return false;
     if (attachment) {
-      if (blocked('sendAttachment') || replyTo !== null) return false;
+      if (!attachmentSaveConfirmed || blocked('sendAttachment') || replyTo !== null) return false;
       void run({type: 'sendAttachment', viewRevision: ready.viewRevision, conversationId, selectionReference: attachment.reference, caption: body});
     } else {
       if (blocked('sendMessage') || !body.trim() || replyUnavailable) return false;
@@ -650,8 +769,8 @@ useEffect(() => {
     }
     return true;
   };
-  const composerSendDisabled = !conversationId || (attachment
-    ? blocked('sendAttachment') || replyTo !== null
+  const composerSendDisabled = !conversationId || attachmentExpired || attachmentPickerUnknown || (attachment
+    ? !attachmentSaveConfirmed || blocked('sendAttachment') || replyTo !== null
     : blocked('sendMessage') || !body.trim() || replyUnavailable);
   useEffect(() => {
     if (Platform.OS !== 'web' || !wide || typeof document === 'undefined' || !ready) return;
@@ -695,7 +814,7 @@ useEffect(() => {
     if (actual.generation !== draft.generation || actual.revision !== draft.revision) return;
     const key = draftLifecycleKey(ready.accountViewRef, conversationId, draft.generation);
     let lifecycle = draftLifecycle.current.get(key);
-    if (!lifecycle) {lifecycle = {loadAttempted: false, lastAttemptRevision: null}; draftLifecycle.current.set(key, lifecycle);}
+    if (!lifecycle) {lifecycle = {loadAttempted: false, lastAttemptRevision: null, lastAttachmentRevision: null, storedAttachmentRevision: null, storedEditorRevision: null}; draftLifecycle.current.set(key, lifecycle);}
     if (protectedDraftRevision === null) {
       if (lifecycle.loadAttempted || !controller.canExecute('loadDraft')) return;
       lifecycle.loadAttempted = true;
@@ -704,27 +823,38 @@ useEffect(() => {
       void run({type: 'loadDraft', viewRevision: ready.viewRevision, conversationId}, draft.revision === 0);
       return;
     }
-    if (draft.revision === 0 || lifecycle.lastAttemptRevision === draft.revision || replyUnavailable || !controller.canExecute('saveDraft')) return;
+    const selected = attachment && attachment.account === ready.accountViewRef && attachment.conversation === conversationId ? attachment : null;
+    const selectionRevision = renderedAttachmentRevision;
+    const draftChanged = draft.revision !== 0 && lifecycle.lastAttemptRevision !== draft.revision;
+    const attachmentChanged = selected !== null && lifecycle.lastAttachmentRevision !== selectionRevision;
+    // The reply may be outside the current window. Native validates the exact
+    // protected original in the draft transaction; visibility is not authority.
+    if ((!draftChanged && !attachmentChanged) || !controller.canExecute('saveDraft')) return;
     const original = lifecycle;
     const timer = setTimeout(() => {
       const current = drafts.read(ready.accountViewRef, conversationId);
       if (!currentConversationView() || controller.getSnapshot().busy || !controller.canExecute('saveDraft') ||
-        draftLifecycle.current.get(key) !== original || original.lastAttemptRevision === draft.revision ||
+        draftLifecycle.current.get(key) !== original ||
+        (original.lastAttemptRevision === draft.revision && (!selected || original.lastAttachmentRevision === selectionRevision)) ||
+        (selected !== null && (attachmentRevision.current !== selectionRevision || attachmentOriginal.current !== selected)) ||
         current.generation !== draft.generation || current.revision !== draft.revision ||
         drafts.protectedRevision(ready.accountViewRef, conversationId) !== protectedDraftRevision) return;
       // Once per exact edit. An uncertain/refused write never becomes a timer
       // retry; only the normal explicit read can re-establish protected CAS.
       original.lastAttemptRevision = draft.revision;
+      if (selected) original.lastAttachmentRevision = selectionRevision;
       void run({type: 'saveDraft', viewRevision: ready.viewRevision, conversationId, draftRevision: protectedDraftRevision,
-        body: draft.body, replyToMessageId: draft.replyToMessageId});
+        body: draft.body, replyToMessageId: draft.replyToMessageId,
+        ...(selected ? {attachmentSelectionReference: selected.reference} : {})});
     }, 500);
     return () => clearTimeout(timer);
   }, [ready?.accountViewRef, ready?.viewRevision, ready?.actions, conversationId, draft.generation, draft.revision, protectedDraftRevision,
-    flow.epoch, busy, section, mobileConversation, wide, selectedSearchMessage, dialog, localClosing, replyUnavailable, chatDetail, readPanel]);
+    flow.epoch, busy, section, mobileConversation, wide, selectedSearchMessage, dialog, localClosing, replyUnavailable, chatDetail, readPanel, attachment, renderedAttachmentRevision]);
   const reviewPending = async (account: string, reference: string) => {
     const retained = () => {
       const current = controller.getSnapshot();
-      return alive.current && AppState.currentState === 'active' && current.active && !current.busy &&
+      return alive.current && AppState.currentState === 'active' && !ownerIsClosing() && current.active && !current.busy &&
+        current.epoch === flow.epoch && navigationRevision.current === renderedNavigation && activeSection.current === section &&
         (current.snapshot?.kind === 'AUTHORIZED' || current.snapshot?.kind === 'RECOVERY_REQUIRED') &&
         current.snapshot.accountViewRef === account && current.pending.some(item => item.accountViewRef === account && item.originalOperationRef === reference &&
           (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')));
@@ -737,10 +867,21 @@ useEffect(() => {
     if (!retained() || !controller.canExecute('reviewRecovery')) return;
     await run({type: 'reviewRecovery', originalOperationRef: reference});
   };
+  const openRetainedSendDetails = (account: string, room: string, local: number) => {
+    const current = controller.getSnapshot(); const view = current.snapshot;
+    if (!currentConversationView(false, true) || !ready || view?.kind !== 'AUTHORIZED' ||
+      view.accountViewRef !== account || view.activeConversationId !== room ||
+      !current.pending.some(item => item.accountViewRef === account && item.localCallId === local &&
+        item.originalOperationRef === null && (item.command.type === 'sendMessage' || item.command.type === 'sendAttachment') &&
+        item.command.conversationId === room && (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))) return;
+    settingsHistory.current = ['operations'];
+    setSelectedOperationDetail({account, original: null, local});
+    setSettingsPage('operation-detail'); setSection('settings'); setMobileConversation(false);
+  };
   const pendingReviewButton = (account: string, reference: string, label: string) => <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={busy || !flow.active} accessibilityState={{disabled: busy || !flow.active}}
     onPress={() => {void reviewPending(account, reference);}} style={[styles.button, (busy || !flow.active) && styles.buttonDisabled]}><Text style={styles.buttonText}>{label}</Text></Pressable>;
   useEffect(() => {
-    setReadPanel(null); setReadReturn(null); readPanelOffsets.current.clear(); closedReadPanels.current.clear(); readPanelRestore.current = ''; locatedScroll.current = ''; locatedOriginal.current = null; readPanelEnd.current = null;
+    setReadPanel(null); setReadReturn(null); readPanelOffsets.current.clear(); closedReadPanels.current.clear(); readPanelRestore.current = ''; locatedScroll.current = ''; locatedOriginal.current = null; historyLocatedOriginal.current = null; readPanelEnd.current = null;
   }, [ready?.accountViewRef, flow.epoch, localClosing]);
   const readPanelCurrent = (panel: ReadPanel) => {
     const current = controller.getSnapshot(); const view = current.snapshot;
@@ -768,7 +909,7 @@ useEffect(() => {
     const panel: ReadPanel = {id: ++readPanelId.current, mode, source: 'saved', account: view.accountViewRef, epoch: current.epoch,
       room, title: room ? view.conversations.find(item => item.id === room)?.title ?? '' : '', query: mode === 'global' ? search : '', page: null,
       history: captureReadHistory(view, room), trail: [], parents, status: 'idle', error: null,
-      origin: {view: view.viewRevision, room: conversationId, offset: unreadViewport.current.offset, follow: followingLatest.current.follow}};
+      origin: {view: view.viewRevision, room: conversationId, offset: unreadViewport.current.account === view.accountViewRef && unreadViewport.current.conversation === conversationId && unreadViewport.current.geometry === geometryVersion && geometryCurrent() && unreadViewport.current.offsetObserved ? unreadViewport.current.offset : null, follow: followingLatest.current.follow}};
     const selected: ReadPanel = cached ? {...cached, parents, origin: panel.origin} : panel;
     if (!cached) readPanelOffsets.current.set(selected.id, 0); readPanelRestore.current = ''; followingLatest.current.follow = false;
     ++navigationRevision.current; setChatDetail(null); setReadReturn(null); setReadPanel(selected); Keyboard.dismiss();
@@ -785,11 +926,15 @@ useEffect(() => {
     if (actual?.kind === 'AUTHORIZED' && panel.mode === 'history' && panel.landLatest && actual.messageWindow.mode === 'latest' && actual.activeConversationId === panel.room) {followingLatest.current.follow = true; conversationScroll.current?.scrollToEnd({animated:false});}
     else if (actual?.kind === 'AUTHORIZED' && actual.viewRevision === panel.origin.view && actual.activeConversationId === panel.origin.room) {
       followingLatest.current.follow = panel.origin.follow;
-      conversationScroll.current?.scrollTo({y: panel.origin.offset, animated: false});
+      if (panel.origin.offset !== null) conversationScroll.current?.scrollTo({y: panel.origin.offset, animated: false});
     }
   };
   const editReadPanelQuery = (value: string) => {
-    const panel = readPanel; if (!panel || !readPanelCurrent(panel) || panel.mode === 'history') return;
+    const panel = readPanelOriginal.current; const current = controller.getSnapshot(); const view = current.snapshot;
+    if (!readPanel || !panel || panel.id !== readPanel.id || panel.mode === 'history' || !alive.current ||
+      AppState.currentState !== 'active' || ownerIsClosing() || !current.active || current.epoch !== panel.epoch ||
+      navigationRevision.current !== renderedNavigation || activeSection.current !== 'chats' || !ready ||
+      view?.kind !== 'AUTHORIZED' || view.accountViewRef !== panel.account || view.accountViewRef !== ready.accountViewRef) return;
     readPanelOffsets.current.set(panel.id, 0); readPanelRestore.current = '';
     setReadPanel({...panel, query: value, page: null, status: 'idle', error: null});
   };
@@ -801,7 +946,7 @@ useEffect(() => {
   const readPanelMatches = (panel: ReadPanel) => {
     const view = ready; if (!view || view.accountViewRef !== panel.account) return [];
     const nativeRows = panel.source === 'saved' ? panel.page?.result.matches ?? [] : validProductSearchQuery(panel.query.trim())
-      ? panel.history.messages.filter(item => item.body.toLocaleLowerCase().includes(panel.query.trim().toLocaleLowerCase())).map(item => ({messageId: item.id, conversationId: item.conversationId,
+      ? panel.history.messages.filter(item => item.body.toLowerCase().includes(panel.query.trim().toLowerCase())).map(item => ({messageId: item.id, conversationId: item.conversationId,
         title: view.conversations.find(row => row.id === item.conversationId)?.title ?? '', excerpt: item.body})) : [];
     return nativeRows.filter(item => (!panel.room || item.conversationId === panel.room) && view.conversations.some(row => row.id === item.conversationId));
   };
@@ -855,6 +1000,7 @@ useEffect(() => {
       actual.messageWindow.anchorMessageId !== id || !actual.messages.some(item => item.id === id && item.conversationId === room)) {
       setReadPanel({...panel, status: 'error', error: result?.kind === 'error' ? result.code : 'STALE_VIEW'}); return;
     }
+    historyLocatedOriginal.current = null;
     locatedOriginal.current = {account: actual.accountViewRef, room, id};
     ++navigationRevision.current; setReadReturn({...panel, status: 'idle', error: null}); setReadPanel(null); setSearchMessage(null); setMobileConversation(true); locatedScroll.current = '';
     followingLatest.current = {account: actual.accountViewRef, conversation: room, follow: false};
@@ -885,29 +1031,41 @@ useEffect(() => {
     readPanelEnd.current = direction === 'latest' ? panel.id : null;
     setReadPanel({...panel, history: captureReadHistory(actual, panel.room), trail, status: 'idle', error: null, landLatest:direction === 'latest'});
   };
-  const openChat = async (target: string, selectedMessage: string | null = null, contactId: string | null = null) => {
-    const current = controller.getSnapshot().snapshot;
+  const openChat = async (target: string, selectedMessage: string | null = null, contactId: string | null = null, contactPeer: string | null = null) => {
+    const state = controller.getSnapshot();
+    const current = state.snapshot;
+    const epoch = state.epoch;
     const origin = activeSection.current;
     const navigation = navigationRevision.current;
     const searchVersion = searchSequence.current;
-    if (!ready || current?.kind !== 'AUTHORIZED' || current.accountViewRef !== ready.accountViewRef ||
+    if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !state.active || epoch !== flow.epoch ||
+      navigation !== renderedNavigation || !ready || current?.kind !== 'AUTHORIZED' || current.accountViewRef !== ready.accountViewRef ||
       current.viewRevision !== ready.viewRevision || origin !== (contactId ? 'friends' : 'chats') ||
       blocked(selectedMessage ? 'viewStoredMessage' : 'openConversation') || !current.conversations.some(item => item.id === target) ||
-      (contactId && !current.contacts.some(item => item.id === contactId && item.conversationId === target)) ||
-      (selectedMessage && (!query || searchText.current.trim().toLocaleLowerCase() !== query ||
+      (contactId && !current.contacts.some(item => item.id === contactId && item.peerAccountId === contactPeer && item.conversationId === target)) ||
+      (selectedMessage && (!query || searchText.current.trim().toLowerCase() !== query ||
         !current.messages.some(item => item.id === selectedMessage && item.conversationId === target)))) return;
     // A loaded search hit can belong to an anchored history window. Opening
     // the latest room would discard that original before it can be displayed.
     const result = await run(selectedMessage
       ? {type: 'viewStoredMessage', viewRevision: current.viewRevision, conversationId: target, messageId: selectedMessage}
       : {type: 'openConversation', viewRevision: current.viewRevision, conversationId: target});
-    const after = controller.getSnapshot().snapshot;
-    if (!alive.current || navigationRevision.current !== navigation || activeSection.current !== origin ||
+    const afterState = controller.getSnapshot(); const after = afterState.snapshot;
+    if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !afterState.active || afterState.epoch !== epoch ||
+      navigationRevision.current !== navigation || activeSection.current !== origin ||
       result?.kind !== 'snapshot' || after?.kind !== 'AUTHORIZED' || after.accountViewRef !== current.accountViewRef ||
       after.viewRevision !== result.snapshot.viewRevision || after.activeConversationId !== target ||
-      (contactId && !after.contacts.some(item => item.id === contactId && item.conversationId === target)) ||
+      (!selectedMessage && after.messageWindow.mode !== 'latest') ||
+      (contactId && !after.contacts.some(item => item.id === contactId && item.peerAccountId === contactPeer && item.conversationId === target)) ||
       (selectedMessage && (searchSequence.current !== searchVersion || after.messageWindow.mode !== 'anchored' || after.messageWindow.anchorMessageId !== selectedMessage ||
         !after.messages.some(item => item.id === selectedMessage && item.conversationId === target)))) return;
+    if (!selectedMessage && current.activeConversationId === target && current.messageWindow.mode === 'anchored') {
+      followingLatest.current = {account: after.accountViewRef, conversation: target, follow: true};
+      setHistoryAway(false);
+      // The new page can have the same dimensions, so a size-change event is
+      // not guaranteed. A later size change will follow again if necessary.
+      conversationScroll.current?.scrollToEnd({animated: false});
+    }
     setSearchMessage(selectedMessage && after.messages.some(item => item.id === selectedMessage && item.conversationId === target)
       ? {account: after.accountViewRef, conversation: target, message: selectedMessage} : null);
     setDialog(false); setChatDetail(null); setReadPanel(null); setReadReturn(null); setSection('chats'); setMobileConversation(true);
@@ -933,6 +1091,7 @@ useEffect(() => {
       result?.kind !== 'snapshot' || actual?.kind !== 'AUTHORIZED' || actual.accountViewRef !== view.accountViewRef ||
       actual.viewRevision !== result.snapshot.viewRevision || actual.activeConversationId !== room ||
       actual.messageWindow.mode !== 'anchored' || actual.messageWindow.anchorMessageId !== target) return;
+    historyLocatedOriginal.current = {account: actual.accountViewRef, room, id: target}; locatedScroll.current = '';
     setSearchMessage(null); setHistoryAway(false); setSection('chats'); setMobileConversation(true);
   };
   const loadEarlierMessages = async () => {
@@ -952,6 +1111,7 @@ useEffect(() => {
       result?.kind !== 'snapshot' || actual?.kind !== 'AUTHORIZED' || actual.accountViewRef !== view.accountViewRef ||
       actual.viewRevision !== result.snapshot.viewRevision || actual.activeConversationId !== first.conversationId ||
       actual.messageWindow.mode !== 'anchored' || actual.messageWindow.anchorMessageId !== first.id) return;
+    historyLocatedOriginal.current = {account: actual.accountViewRef, room: first.conversationId, id: first.id}; locatedScroll.current = '';
     followingLatest.current = {account: actual.accountViewRef, conversation: first.conversationId, follow: false};
     setSearchMessage(null); setHistoryAway(false);
   };
@@ -960,7 +1120,10 @@ useEffect(() => {
     if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active || current.epoch !== flow.epoch ||
       navigationRevision.current !== renderedNavigation || !ready || view?.kind !== 'AUTHORIZED' ||
       view.accountViewRef !== ready.accountViewRef || view.viewRevision !== ready.viewRevision || view.activeConversationId !== conversationId) return;
-    ++navigationRevision.current; setSearchMessage(null);
+    if (view.messageWindow.mode === 'anchored') {
+      if (!controller.canExecute('openConversation') || !conversationId) return;
+      void openChat(conversationId);
+    } else { ++navigationRevision.current; setSearchMessage(null); }
   };
   const changeHistoryQuery = (value: string) => {
     const current = controller.getSnapshot();
@@ -1029,8 +1192,8 @@ useEffect(() => {
       actual.messageWindow.mode !== 'anchored' || actual.messageWindow.anchorMessageId !== id) return;
     setSearchMessage(null); setDialog(false); setHistoryAway(false); setSection('chats'); setMobileConversation(true);
   };
-  const openContact = (contactId: string, routedConversationId: string | null | undefined) => {
-    if (routedConversationId) return openChat(routedConversationId, null, contactId);
+  const openContact = (contactId: string, peerAccountId: string, routedConversationId: string | null | undefined) => {
+    if (routedConversationId) return openChat(routedConversationId, null, contactId, peerAccountId);
   };
   const select = (next: Section) => { setReadPanel(null); setReadReturn(null); settingsHistory.current = []; setSection(next); setSettingsPage(null); setContactDetail(null); setRequestDetail(null); setFriendPanel('contacts'); setChatDetail(null); setDialog(false); setMobileConversation(false); };
   const statusKey: VeilCopyKey = localClosing ? 'unavailable' : snapshot?.kind === 'LOCKED' ? 'locked' : snapshot?.kind === 'RECOVERY_REQUIRED' ? 'recoveryNeeded' : snapshot?.kind === 'AUTHORIZED' ? 'confirmed' : snapshot ? 'unavailable' : 'checking';
@@ -1055,17 +1218,17 @@ useEffect(() => {
     }
   };
   const closeContactConfirmation = () => {contactConfirmationOriginal.current = null; setContactConfirmation(null);};
-  const chooseContactChange = (action: ContactChangeAction, target: string) => {
+  const chooseContactChange = (action: ContactChangeAction, target: string, peerAccountId?: string) => {
     const current = controller.getSnapshot();
     if (!ready || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active ||
       current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'friends' ||
       current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef ||
       current.snapshot.viewRevision !== ready.viewRevision || blocked(action) || dialogSelection.current.open || contactConfirmationOriginal.current !== null) return;
-    const exists = action === 'rejectContact' ? current.snapshot.contactRequests.some(item => item.id === target && item.direction === 'incoming') : action === 'unblockContact'
+    const exists = action === 'rejectContact' ? !!peerAccountId && current.snapshot.contactRequests.some(item => item.id === target && item.peerAccountId === peerAccountId && item.direction === 'incoming') : action === 'unblockContact'
       ? current.snapshot.blockedContacts.some(item => item.peerAccountId === target)
       : !current.snapshot.blockedContacts.some(item => item.peerAccountId === target) && [...current.snapshot.contacts, ...current.snapshot.contactRequests].some(item => item.peerAccountId === target);
     if (!exists) return;
-    const selection = {sequence: ++contactConfirmationSequence.current, action, target, account: ready.accountViewRef, view: ready.viewRevision, epoch: flow.epoch, navigation: renderedNavigation};
+    const selection = {sequence: ++contactConfirmationSequence.current, action, target, peerAccountId: action === 'rejectContact' ? peerAccountId! : null, account: ready.accountViewRef, view: ready.viewRevision, epoch: flow.epoch, navigation: renderedNavigation};
     contactConfirmationOriginal.current = selection; setContactConfirmation(selection);
   };
   const confirmContactChange = () => {
@@ -1074,23 +1237,30 @@ useEffect(() => {
     if (!selection || selection.sequence !== contactConfirmationOriginal.current?.sequence || !current.active ||
       current.epoch !== selection.epoch || current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== selection.account ||
       current.snapshot.viewRevision !== selection.view || navigationRevision.current !== selection.navigation) return;
+    if (selection.action === 'rejectContact' && !current.snapshot.contactRequests.some(item => item.id === selection.target && item.peerAccountId === selection.peerAccountId && item.direction === 'incoming')) { closeContactConfirmation(); return; }
     closeContactConfirmation();
     void changeContact(selection.action, selection.target);
   };
   const contactConfirmationVisible = !!contactConfirmation && !!ready && !localClosing && !uncertainRead && flow.active &&
     contactConfirmation.epoch === flow.epoch && contactConfirmation.account === ready.accountViewRef &&
-    contactConfirmation.view === ready.viewRevision && contactConfirmation.navigation === renderedNavigation;
+    contactConfirmation.view === ready.viewRevision && contactConfirmation.navigation === renderedNavigation &&
+    (contactConfirmation.action === 'rejectContact'
+      ? ready.contactRequests.some(item => item.id === contactConfirmation.target && item.peerAccountId === contactConfirmation.peerAccountId && item.direction === 'incoming')
+      : contactConfirmation.action === 'unblockContact'
+        ? ready.blockedContacts.some(item => item.peerAccountId === contactConfirmation.target)
+        : !ready.blockedContacts.some(item => item.peerAccountId === contactConfirmation.target) &&
+          [...ready.contacts, ...ready.contactRequests].some(item => item.peerAccountId === contactConfirmation.target));
   const confirmationName = !contactConfirmation || !ready ? '' : contactConfirmation.action === 'rejectContact'
     ? ready.contactRequests.find(item => item.id === contactConfirmation.target)?.displayName
     : [...ready.contacts, ...ready.contactRequests, ...ready.blockedContacts].find(item => item.peerAccountId === contactConfirmation.target)?.displayName;
-  const contactActionButton = (label: 'rejectContact' | 'blockContact' | 'unblockContact', action: ContactChangeAction, target: string, name?: string) => {
+  const contactActionButton = (label: 'rejectContact' | 'blockContact' | 'unblockContact', action: ContactChangeAction, target: string, name?: string, peerAccountId?: string) => {
     // Only the actual native action projection exposes an operation. These
     // controls never derive permission or optimistically change a relation.
     if (!ready?.actions.includes(action)) return null;
     const disabled = blocked(action);
     const hint: VeilCopyKey = label === 'rejectContact' ? 'rejectContactDetail' : label === 'blockContact' ? 'blockContactDetail' : 'unblockContactDetail';
     return <Pressable accessibilityRole="button" accessibilityLabel={name ? `${t(label)}: ${name}` : t(label)} accessibilityHint={t(hint)}
-      disabled={disabled} accessibilityState={{disabled}} onPress={() => chooseContactChange(action, target)}
+      disabled={disabled} accessibilityState={{disabled}} onPress={() => chooseContactChange(action, target, peerAccountId)}
       style={[styles.button, styles.buttonSecondary, disabled && styles.buttonDisabled]}>
       <Text style={[styles.buttonText, styles.buttonSecondaryText, disabled && styles.buttonDisabledText]}>{t(label)}</Text>
     </Pressable>;
@@ -1112,7 +1282,7 @@ useEffect(() => {
     const latest = ready.messages.filter(item => item.conversationId === conversationId).at(-1);
     const measured = unreadViewport.current;
     const following = followingLatest.current;
-    if (!latest || !measured.row || measured.row.message !== latest.id || measured.height <= 0 ||
+    if (!latest || !measured.row || measured.row.message !== latest.id || measured.row.layout !== unreadLayoutVersion || measured.height <= 0 || !measured.offsetKnown || measured.geometry !== geometryVersion || !geometryCurrent() ||
       measured.row.bottom <= measured.offset || measured.row.bottom > measured.offset + measured.height + 2 ||
       (following.account === ready.accountViewRef && following.conversation === conversationId && !following.follow)) return;
     const stamp = JSON.stringify([flow.epoch, ready.accountViewRef, conversationId, ready.viewRevision, latest.id, renderedNavigation]);
@@ -1153,35 +1323,39 @@ useEffect(() => {
   };
   const chatDetailConversation = chatDetail?.account === ready?.accountViewRef ? ready?.conversations.find(item => item.id === chatDetail?.conversation) : undefined;
   const chatDetailContacts = chatDetailConversation ? ready?.contacts.filter(item => item.conversationId === chatDetailConversation.id) ?? [] : [];
-  const openLinkedChatContact = (id: string) => {
+  const openLinkedChatContact = (id: string, peerAccountId: string) => {
     const current = controller.getSnapshot();
-    if (!ready || !chatDetail || !chatDetailConversation || ownerIsClosing() || !current.active || current.epoch !== flow.epoch ||
+    if (!ready || !chatDetail || !chatDetailConversation || !alive.current || AppState.currentState !== 'active' ||
+      activeSection.current !== 'chats' || ownerIsClosing() || !current.active || current.epoch !== flow.epoch ||
       navigationRevision.current !== renderedNavigation || current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== chatDetail.account ||
-      current.snapshot.viewRevision !== ready.viewRevision || !current.snapshot.contacts.some(item => item.id === id && item.conversationId === chatDetail.conversation)) return;
-    setChatDetail(null); setSection('friends'); setContactDetail({account: ready.accountViewRef, id});
+      current.snapshot.viewRevision !== ready.viewRevision || !current.snapshot.contacts.some(item => item.id === id && item.peerAccountId === peerAccountId && item.conversationId === chatDetail.conversation)) return;
+    setChatDetail(null); setSection('friends'); setContactDetail({account: ready.accountViewRef, id, peerAccountId});
   };
   const chatDetailVisible = !!chatDetailConversation && flow.active && !localClosing && !uncertainRead && activeSection.current === 'chats';
+  const syncObservationNotice = ready ? <Text accessibilityLiveRegion="polite" style={styles.caption}>{ready.lastSyncObservation === 'RATE_WAITING' ? (locale === 'en' ? 'The server asked this session to wait before reading again.' : locale === 'zh-Hant' ? '伺服器要求此工作階段在再次讀取前等待。' : '服务器要求此会话在再次读取前等待。') : ready.lastSyncObservation === 'RATE_READY' ? (locale === 'en' ? 'The waiting period observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的等待期已過，可稍後重新整理檢查。' : '此会话观察到的等待期已过，可稍后刷新检查。') : ready.lastSyncObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'The last sync was temporarily unavailable. Saved messages remain; a later refresh can check again.' : locale === 'zh-Hant' ? '上次同步暫時不可用。已儲存的訊息仍在，可稍後重新檢查。' : '上次同步暂时不可用。已保存的消息仍在，可稍后重新检查。') : ready.lastSyncObservation === 'PARTIAL' ? (locale === 'en' ? 'A sync response was received; some history remains to be filled or processed.' : locale === 'zh-Hant' ? '已收到同步回應，部分歷史仍待補全或處理。' : '已收到同步响应，部分历史仍待补全或处理。') : ready.lastSyncObservation === 'COMPLETED' ? (locale === 'en' ? 'The last sync response was received. This does not confirm current service connectivity or delivery.' : locale === 'zh-Hant' ? '已收到上次同步回應，這不代表服務目前連線或訊息已送達。' : '已收到上次同步响应，这不代表服务目前连通或消息已送达。') : (locale === 'en' ? 'The latest sync result is not known in this session.' : locale === 'zh-Hant' ? '此工作階段的最近同步結果未知。' : '此会话的最近同步结果未知。')}</Text> : null;
   const conversationPane = <KeyboardAvoidingView style={styles.pane} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     {ready && conversationId && <View style={styles.conversationHeader}>
-      {(!wide || readReturn) && <Pressable style={styles.iconButton} onPress={() => {if (readReturn) returnToReadPanel(); else {++navigationRevision.current; setMobileConversation(false);}}} accessibilityRole="button" accessibilityLabel={readReturn ? t('backToReadResults') : t('back')}><ArrowLeft color={colors.ink} size={22} /></Pressable>}
+      {(!wide || readReturn) && <Pressable style={styles.iconButton} onPress={() => {if (readReturn) returnToReadPanel(); else if (currentConversationView(false, true)) {++navigationRevision.current; setMobileConversation(false);}}} accessibilityRole="button" accessibilityLabel={readReturn ? t('backToReadResults') : t('back')}><ArrowLeft color={colors.ink} size={22} /></Pressable>}
       <View style={styles.conversationAvatar}><Text style={styles.avatarText}>{Array.from(conversation?.title.trim() ?? '')[0]?.toLocaleUpperCase() ?? 'YNX'}</Text></View>
       <Pressable style={[styles.grow, {minHeight: 44, justifyContent: 'center'}]} accessibilityRole="button" accessibilityLabel={locale === 'en' ? 'Conversation details' : locale === 'zh-Hant' ? '對話詳情' : '对话详情'} onPress={openChatDetails}><Text numberOfLines={1} style={styles.strong}>{conversation?.title}</Text></Pressable>
       <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('searchThisConversation')} onPress={() => openReadPanel('conversation')}><Search size={21} color={colors.muted} /></Pressable><Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('browseSavedHistory')} onPress={() => openReadPanel('history')}><History size={21} color={colors.muted} /></Pressable>
     </View>}
+    {ready && conversationId && syncObservationNotice}
+    {ready && conversationId && <Text accessibilityLiveRegion="polite" style={styles.caption}>{ready.lastHistoryObservation === 'RATE_WAITING' ? (locale === 'en' ? 'An account history read is waiting after a server limit; it may concern another conversation.' : locale === 'zh-Hant' ? '帳戶的一次歷史讀取正因伺服器限制等待，可能涉及其他對話。' : '账户的一次历史读取正因服务器限制等待，可能涉及其他会话。') : ready.lastHistoryObservation === 'RATE_READY' ? (locale === 'en' ? 'The account history wait observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的帳戶歷史等待期已過，可稍後重新整理檢查。' : '此会话观察到的账户历史等待期已过，可稍后刷新检查。') : ready.lastHistoryObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'An account history page is temporarily unavailable. It may belong to another conversation; a later refresh can check it.' : locale === 'zh-Hant' ? '帳戶的一個歷史補頁暫時不可用，可能屬於其他對話；稍後可重新檢查。' : '账户的一个历史补页暂时不可用，可能属于其他会话；稍后可重新检查。') : ready.lastHistoryObservation === 'RESPONSE_RECEIVED' ? (locale === 'en' ? 'An account history page response was received; its history boundary may still be incomplete.' : locale === 'zh-Hant' ? '已收到帳戶的一個歷史補頁回應；其歷史邊界可能仍未完成。' : '已收到账户的一个历史补页响应；其历史边界可能仍未完成。') : (locale === 'en' ? 'The account history page status is unknown in this session.' : locale === 'zh-Hant' ? '此工作階段的帳戶歷史補頁狀態未知。' : '此会话的账户历史补页状态未知。')}</Text>}
     {ready && conversationId ? <ScrollView ref={conversationScroll} accessibilityLabel={(locale === 'zh-Hant' ? '對話訊息' : locale === 'zh' ? '对话消息' : 'Conversation messages')} contentContainerStyle={wide ? { padding: 20, gap: 16 } : styles.mobileMessages} scrollEventThrottle={100}
       onLayout={event => {
-        if (ready?.messageWindow.mode !== 'latest' || !currentConversationView(true)) return;
+        if (ready?.messageWindow.mode !== 'latest' || !geometryCurrent() || !currentConversationView(true)) return;
         const height = event.nativeEvent.layout.height;
         if (!Number.isFinite(height) || height <= 0) return;
         unreadViewport.current.height = height; markVisibleLatest();
       }}
-      onContentSizeChange={() => {if (currentHistory(true) && !selectedSearchMessage && followingLatest.current.follow) conversationScroll.current?.scrollToEnd({animated: false});}}
+      onContentSizeChange={() => {if (ready.messageWindow.mode === 'latest' && currentConversationView() && currentHistory() && followingLatest.current.follow) conversationScroll.current?.scrollToEnd({animated: false});}}
       onScroll={event => {
-        if (!currentConversationView(true)) return;
+        if (!geometryCurrent() || !currentConversationView(true)) return;
         const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
         if (!Number.isFinite(contentOffset.y) || !Number.isFinite(layoutMeasurement.height) || layoutMeasurement.height <= 0) return;
-        unreadViewport.current.offset = contentOffset.y; unreadViewport.current.height = layoutMeasurement.height;
-        const follow = contentSize.height - (contentOffset.y + layoutMeasurement.height) <= 80;
+        unreadViewport.current.offset = contentOffset.y; unreadViewport.current.height = layoutMeasurement.height; unreadViewport.current.offsetKnown = true; unreadViewport.current.offsetObserved = true;
+        const follow = ready.messageWindow.mode === 'latest' && contentSize.height - (contentOffset.y + layoutMeasurement.height) <= 80;
         followingLatest.current = {account: ready.accountViewRef, conversation: conversationId, follow}; setHistoryAway(!follow);
         markVisibleLatest();
       }}>
@@ -1201,44 +1375,50 @@ useEffect(() => {
       {selectedSearchMessage && <View style={styles.compactNotice}><Text style={[styles.caption, styles.grow]}>{(locale === 'zh-Hant' ? '已載入訊息中的搜索結果' : locale === 'zh' ? '已加载消息中的搜索结果' : 'Search result in loaded messages')}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '查看完整對話' : locale === 'zh' ? '查看完整对话' : 'View full conversation')} onPress={leaveMessageFocus}><Text style={styles.strong}>{(locale === 'zh-Hant' ? '查看完整對話' : locale === 'zh' ? '查看完整对话' : 'View full conversation')}</Text></Pressable>
       </View>}
-      {ready.messages.filter(message => message.conversationId === conversationId && (!selectedSearchMessage || message.id === selectedSearchMessage)).map(message => {
+      {ready.messages.filter(message => message.conversationId === conversationId && (!selectedSearchMessage || message.id === selectedSearchMessage)).map((message, index, visibleMessages) => {
         const original = message.replyToMessageId ? ready.messages.find(item => item.id === message.replyToMessageId && item.id !== message.id && item.conversationId === message.conversationId) : undefined;
-        return <View key={message.id} style={[styles.bubble, message.direction === 'outgoing' && styles.outgoingBubble, readReturn && locatedOriginal.current?.account === ready.accountViewRef && locatedOriginal.current?.room === message.conversationId && locatedOriginal.current?.id === message.id && styles.locatedBubble]}
+        return <View key={JSON.stringify([message.id, message.id === visibleConversationMessages.at(-1)?.id ? unreadLayoutVersion : null])} style={[styles.bubble, message.direction === 'outgoing' && styles.outgoingBubble, readReturn && locatedOriginal.current?.account === ready.accountViewRef && locatedOriginal.current?.room === message.conversationId && locatedOriginal.current?.id === message.id && styles.locatedBubble]}
           onLayout={event => {
-            if (readReturn && locatedOriginal.current?.account === ready.accountViewRef && locatedOriginal.current?.room === message.conversationId && locatedOriginal.current?.id === message.id && ready.messageWindow.mode === 'anchored' && ready.messageWindow.anchorMessageId === message.id && currentHistory(true)) {
+            const replyLocation = historyLocatedOriginal.current;
+            const located = replyLocation?.account === ready.accountViewRef && replyLocation.room === message.conversationId && replyLocation.id === message.id ? replyLocation : readReturn ? locatedOriginal.current : null;
+            if (located?.account === ready.accountViewRef && located.room === message.conversationId && located.id === message.id && ready.messageWindow.mode === 'anchored' && ready.messageWindow.anchorMessageId === message.id && currentHistory(true) && currentConversationView(true, true)) {
               const y = event.nativeEvent.layout.y; const key = ready.viewRevision + ':' + message.id;
-              if (Number.isFinite(y) && locatedScroll.current !== key) {locatedScroll.current = key; conversationScroll.current?.scrollTo({y: Math.max(0, y - 20), animated: false});}
+              const scroll = conversationScroll.current;
+              if (Number.isFinite(y) && locatedScroll.current !== key && scroll) {
+                scroll.scrollTo({y: Math.max(0, y - 20), animated: false}); locatedScroll.current = key;
+                if (historyLocatedOriginal.current === located) historyLocatedOriginal.current = null;
+              }
             }
-            if (ready.messageWindow.mode !== 'latest' || !currentConversationView(true) || ready.messages.filter(item => item.conversationId === conversationId).at(-1)?.id !== message.id) return;
+            if (ready.messageWindow.mode !== 'latest' || !unreadLayoutCurrent() || !currentConversationView(true) || visibleConversationMessages.at(-1)?.id !== message.id) return;
             const {y, height} = event.nativeEvent.layout;
             if (!Number.isFinite(y) || !Number.isFinite(height) || height <= 0) return;
-            unreadViewport.current.row = {message: message.id, bottom: y + height}; markVisibleLatest();
+            unreadViewport.current.row = {message: message.id, bottom: y + height, layout: unreadLayoutVersion}; markVisibleLatest();
           }}>
         <Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{message.senderLabel}</Text>
         {message.replyToMessageId && <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '查看回覆的原訊息' : locale === 'zh' ? '查看回复的原消息' : 'View replied message')} disabled={!original && blocked('viewStoredMessage')} accessibilityState={{disabled: !original && blocked('viewStoredMessage')}} style={[styles.replyQuote, message.direction === 'outgoing' && styles.outgoingReplyQuote]}
           onPress={() => {if (message.replyToMessageId) void openReplyOriginal(message.id, message.replyToMessageId, message.conversationId);}}>
         <View style={styles.grow}><Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{original ? `${t('reply')} · ${original.senderLabel}` : t('reply')}</Text><Text numberOfLines={2} style={[styles.caption, message.direction === 'outgoing' && styles.outgoingCaption]}>{original?.body ?? ((locale === 'zh-Hant' ? '原訊息不在已載入的歷史中。' : locale === 'zh' ? '原消息不在已加载的历史中。' : 'The original message is not in loaded history.'))}</Text></View>
         </Pressable>}
-        <Text style={[styles.text, message.direction === 'outgoing' && styles.outgoingText]}>{message.body}</Text>
+        <Text selectable style={[styles.text, message.direction === 'outgoing' && styles.outgoingText]}>{message.body}</Text>
         <Text style={[styles.caption, message.direction === 'outgoing' && styles.outgoingCaption]}>{t(messageStatusKey(message))}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('reply')} disabled={message.submission !== 'confirmed'} accessibilityState={{disabled: message.submission !== 'confirmed'}} onPress={() => editDraft({replyToMessageId: message.id})}><Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{t('reply')}</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('reply')} accessibilityHint={locale === 'en' ? `Reply to message ${index + 1} of ${visibleMessages.length} from ${message.senderLabel}` : locale === 'zh-Hant' ? `回覆第 ${index + 1} 則訊息，共 ${visibleMessages.length} 則，發送者：${message.senderLabel}` : `回复第 ${index + 1} 条消息，共 ${visibleMessages.length} 条，发送者：${message.senderLabel}`} disabled={message.submission !== 'confirmed'} accessibilityState={{disabled: message.submission !== 'confirmed'}} onPress={() => editDraft({replyToMessageId: message.id})}><Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{t('reply')}</Text></Pressable>
         {message.attachments.map(item => <Pressable key={item.reference} style={styles.attachmentMessage} accessibilityRole="button"
           accessibilityLabel={`${locale === 'zh-Hant' ? '開啟附件' : locale === 'zh' ? '打开附件' : 'Open attachment'}: ${item.name}`}
-          disabled={blocked('openAttachment')} accessibilityState={{disabled: blocked('openAttachment')}}
+          disabled={blocked('openAttachment') || message.submission !== 'confirmed'} accessibilityState={{disabled: blocked('openAttachment') || message.submission !== 'confirmed'}}
           onPress={() => {void run({type: 'openAttachment', viewRevision: ready.viewRevision, conversationId, messageId: message.id, attachmentReference: item.reference});}}>
           <FileText size={23} color={message.direction === 'outgoing' ? '#FFFFFF' : colors.ink} />
-          <View style={styles.grow}><Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{item.name}</Text><Text style={[styles.caption, message.direction === 'outgoing' && styles.outgoingCaption]}>{t('attachment')}</Text></View>
+          <View style={styles.grow}><Text style={[styles.strong, message.direction === 'outgoing' && styles.outgoingText]}>{item.name}</Text><Text style={[styles.caption, message.direction === 'outgoing' && styles.outgoingCaption]}>{t('attachment')}</Text>{!ready.actions.includes('openAttachment') && <Text style={[styles.caption, message.direction === 'outgoing' && styles.outgoingCaption]}>{locale === 'zh-Hant' ? '目前無法開啟附件。' : locale === 'zh' ? '目前无法打开附件。' : 'Opening attachments is currently unavailable.'}</Text>}</View>
           <ExternalLink size={18} color={message.direction === 'outgoing' ? '#E3E9FF' : colors.muted} />
         </Pressable>)}
       </View>;})}
     </ScrollView> : empty(MessageCircle, 'chooseChat', 'conversationDetail', true)}
     {ready && ready.messageWindow.mode === 'latest' && conversationId && historyAway && !selectedSearchMessage && <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '查看最新訊息' : locale === 'zh' ? '查看最新消息' : 'Jump to latest messages')} style={[styles.button, styles.buttonSecondary]}
-      onPress={() => {if (!currentHistory()) return; followingLatest.current.follow = true; setHistoryAway(false); conversationScroll.current?.scrollToEnd({animated: true});}}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{(locale === 'zh-Hant' ? '查看最新訊息' : locale === 'zh' ? '查看最新消息' : 'Jump to latest messages')}</Text></Pressable>}
+      onPress={() => {if (!currentConversationView() || !currentHistory()) return; followingLatest.current.follow = true; setHistoryAway(false); conversationScroll.current?.scrollToEnd({animated: true});}}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{(locale === 'zh-Hant' ? '查看最新訊息' : locale === 'zh' ? '查看最新消息' : 'Jump to latest messages')}</Text></Pressable>}
     <View style={styles.composer}>
       {pendingOriginals.filter(item => (item.command.type === 'sendMessage' || item.command.type === 'sendAttachment') && item.command.conversationId === conversationId).map(item => <View key={item.localCallId} style={styles.compactNotice}>
         <Text style={[styles.caption, styles.grow]} accessibilityLiveRegion="polite">{t(item.disposition)}</Text>
         {item.originalOperationRef ? pendingReviewButton(item.accountViewRef, item.originalOperationRef, (locale === 'zh-Hant' ? '查看傳送狀態' : locale === 'zh' ? '查看发送状态' : 'Check send status'))
-          : <Pressable accessibilityRole="button" accessibilityLabel={t('details')} onPress={() => select('settings')}><Text style={styles.strong}>{t('details')}</Text></Pressable>}
+          : <Pressable accessibilityRole="button" accessibilityLabel={locale === 'en' ? 'View operation details' : locale === 'zh-Hant' ? '查看操作詳情' : '查看操作详情'} onPress={() => {if (conversationId) openRetainedSendDetails(item.accountViewRef, conversationId, item.localCallId);}}><Text style={styles.strong}>{locale === 'en' ? 'View details' : locale === 'zh-Hant' ? '查看詳情' : '查看详情'}</Text></Pressable>}
       </View>)}
       {replyTo && <View style={styles.replyQuote}><View style={styles.grow}><Text style={styles.strong}>{t('reply')}{replyingMessage ? ` · ${replyingMessage.senderLabel}` : ''}</Text><Text numberOfLines={2} style={styles.caption}>{replyUnavailable ? ((locale === 'zh-Hant' ? '原訊息暫不可用於回覆，請等待恢復或取消回覆。' : locale === 'zh' ? '原消息暂不可用于回复，请等待恢复或取消回复。' : 'The original message is unavailable for reply. Wait for recovery or cancel the reply.')) : replyingMessage?.body}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={t('cancelReply')} style={styles.iconButton} onPress={() => editDraft({replyToMessageId: null})}><X size={18} color={colors.muted} /></Pressable></View>}
       <Pressable accessibilityRole="button" accessibilityLabel={t('localDraft')} accessibilityState={{expanded: draftToolsExpanded}}
@@ -1252,11 +1432,24 @@ useEffect(() => {
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t('saveDraft')} disabled={blocked('saveDraft') || !conversationId || drafts.protectedRevision(ready?.accountViewRef ?? null, conversationId) === null}
           onPress={() => { const revision = drafts.protectedRevision(ready?.accountViewRef ?? null, conversationId);
-            if (ready && conversationId && revision !== null) void run({type: 'saveDraft', viewRevision: ready.viewRevision, conversationId, draftRevision: revision, body, replyToMessageId: replyTo}); }}>
+            if (ready && conversationId && revision !== null) void run({type: 'saveDraft', viewRevision: ready.viewRevision, conversationId, draftRevision: revision, body, replyToMessageId: replyTo, ...(attachment && attachment.account === ready.accountViewRef && attachment.conversation === conversationId ? {attachmentSelectionReference: attachment.reference} : {})}); }}>
           <Text style={styles.text}>{t('saveDraft')}</Text>
         </Pressable>
       </View>}
 
+      {attachmentPickerUnknown && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en' ? 'Attachment state needs review. Sending is unavailable until it can be verified.' : locale === 'zh-Hant' ? '附件狀態需要檢查，確認前無法傳送。' : '附件状态需要检查，确认前无法发送。'}</Text>}
+      {attachmentExpired && <View style={styles.compactNotice}>
+        <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.grow]}>{locale === 'en' ? 'The selected file is no longer available. Select it again, or choose to send only the text.' : locale === 'zh-Hant' ? '所選附件已失效。請重新選擇，或選擇僅傳送文字。' : '所选附件已失效。请重新选择，或选择仅发送文字。'}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={locale === 'en' ? 'Continue without attachment' : locale === 'zh-Hant' ? '改為僅發文字' : '改为仅发文字'} onPress={() => {
+          if (!ready || !conversationId || !currentConversationView() || !expiredAttachmentScopes.current.has(attachmentScope(ready.accountViewRef, conversationId))) return;
+          const key = attachmentScope(ready.accountViewRef, conversationId);
+          const original = expiredAttachmentOriginals.current.get(key);
+          const revision = drafts.protectedRevision(ready.accountViewRef, conversationId);
+          if (!original || revision === null || busy) return;
+          void run({type: 'saveDraft', viewRevision: ready.viewRevision, conversationId, draftRevision: revision,
+            body: draft.body, replyToMessageId: draft.replyToMessageId, cancelAttachmentReference: original});
+        }}><Text style={styles.strong}>{locale === 'en' ? 'Continue without attachment' : locale === 'zh-Hant' ? '改為僅發文字' : '改为仅发文字'}</Text></Pressable>
+      </View>}
       {attachment && <View style={styles.attachmentSelection} accessibilityLabel={t('attachmentPending')}>
         <FileText size={21} color={colors.ink} />
         <View style={styles.grow}><Text style={[styles.caption, {color: colors.link}]}>{t('attachmentPending')}</Text><Text numberOfLines={2} style={styles.text}>{attachment.name}</Text></View>
@@ -1266,9 +1459,10 @@ useEffect(() => {
           onPress={removeSelectedAttachment} style={styles.iconButton}><X size={20} color={colors.muted} /></Pressable>
       </View>}
       {attachment && replyTo !== null && <Text accessibilityLiveRegion="polite" style={styles.caption}>{t('attachmentReplyConflict')}</Text>}
+      {ready && conversationId && !validProductScalarText(body) && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en' ? 'Some characters are incomplete. Remove or retype them before saving or sending.' : locale === 'zh-Hant' ? '部分字元不完整。請刪除或重新輸入後再儲存或傳送。' : '部分字符不完整。请删除或重新输入后再保存或发送。'}</Text>}
       <View style={styles.composerField}>
-        <Pressable style={styles.iconButton} disabled={blocked('selectAttachment') || !conversationId} accessibilityRole="button" accessibilityLabel={t('attachment')}
-          accessibilityState={{ disabled: blocked('selectAttachment') || !conversationId }}
+        <Pressable style={styles.iconButton} disabled={blocked('selectAttachment') || !conversationId || attachmentPickerUnknown} accessibilityRole="button" accessibilityLabel={t('attachment')}
+          accessibilityState={{ disabled: blocked('selectAttachment') || !conversationId || attachmentPickerUnknown }}
           onPress={() => { if (ready && conversationId) void run({ type: 'selectAttachment', viewRevision: ready.viewRevision, conversationId }); }}>
           <Paperclip size={23} color={blocked('selectAttachment') ? colors.disabled : colors.muted} />
         </Pressable>
@@ -1286,7 +1480,7 @@ useEffect(() => {
   const chatDetailsContent = chatDetailConversation ? <View style={[styles.pane, {backgroundColor: colors.canvas}]} accessibilityViewIsModal={!wide}><View style={styles.detailHeader}><Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('back')} onPress={closeChatDetails}><ArrowLeft size={21} color={colors.ink} /></Pressable><Text style={styles.strong}>{locale === 'en' ? 'Conversation details' : locale === 'zh-Hant' ? '對話詳情' : '对话详情'}</Text></View><ScrollView style={styles.pane} contentContainerStyle={styles.content}>
         <Text style={styles.pageTitle}>{chatDetailConversation.title}</Text>
         <Text style={styles.caption}>{locale === 'en' ? 'Contacts linked to this conversation' : locale === 'zh-Hant' ? '與此對話關聯的聯絡人' : '与此对话关联的联系人'}</Text>
-        {chatDetailContacts.map(item => <Pressable key={item.id} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View linked contact' : '查看关联联系人'}: ${item.displayName}`} onPress={() => openLinkedChatContact(item.id)}><View style={styles.grow}><Text style={styles.strong}>{item.displayName}</Text><Text style={styles.caption}>{item.publicIdentifier ?? t('publicIdentifierMissing')}</Text></View><ChevronRight size={18} color={colors.muted} /></Pressable>)}
+        {chatDetailContacts.map(item => <Pressable key={item.id} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View linked contact' : '查看关联联系人'}: ${item.displayName}`} onPress={() => openLinkedChatContact(item.id, item.peerAccountId)}><View style={styles.grow}><Text style={styles.strong}>{item.displayName}</Text><Text style={styles.caption}>{item.publicIdentifier ?? t('publicIdentifierMissing')}</Text></View><ChevronRight size={18} color={colors.muted} /></Pressable>)}
         {!chatDetailContacts.length && <Text style={styles.text}>{locale === 'en' ? 'No linked contact is visible in the current account view.' : locale === 'zh-Hant' ? '目前帳戶視圖中沒有可見的關聯聯絡人。' : '当前账户视图中没有可见的关联联系人。'}</Text>}
       </ScrollView></View> : null;
   const nav = (mobile: boolean) => <View style={mobile ? styles.mobileNav : styles.desktopTabs}>
@@ -1320,7 +1514,7 @@ useEffect(() => {
         {!!visibleReadPanel.query.trim() && !validProductSearchQuery(visibleReadPanel.query.trim()) && <Text accessibilityLiveRegion="polite" style={styles.text}>{t(errorCopy.INPUT_INVALID)}</Text>}
         {visibleReadPanel.source === 'saved' && <Pressable accessibilityRole="button" accessibilityLabel={t('runLocalSearch')} disabled={blocked('searchLocalMessages') || visibleReadPanel.status === 'loading' || !validProductSearchQuery(visibleReadPanel.query.trim())} accessibilityState={{disabled: blocked('searchLocalMessages') || visibleReadPanel.status === 'loading' || !validProductSearchQuery(visibleReadPanel.query.trim())}} style={[styles.button,styles.buttonSecondary]} onPress={() => {submitReadPanel();}}><Text style={[styles.buttonText,styles.buttonSecondaryText]}>{t('runLocalSearch')}</Text></Pressable>}
       </View>}
-      <ScrollView ref={readPanelScroll} style={styles.pane} accessibilityLabel={t(visibleReadPanel.mode === 'history' ? 'savedHistoryResults' : 'localSearchResults')} contentContainerStyle={styles.readPanelResults} keyboardShouldPersistTaps="handled" onContentSizeChange={restoreReadPanelScroll} onScroll={event => {const y=event.nativeEvent.contentOffset.y;if (Number.isFinite(y) && y >= 0 && readPanelOriginal.current === visibleReadPanel) readPanelOffsets.current.set(visibleReadPanel.id,y);}} scrollEventThrottle={100}>
+      <ScrollView ref={readPanelScroll} style={styles.pane} accessibilityLabel={t(visibleReadPanel.mode === 'history' ? 'savedHistoryResults' : 'localSearchResults')} contentContainerStyle={styles.readPanelResults} keyboardShouldPersistTaps="handled" onContentSizeChange={restoreReadPanelScroll} onScroll={event => {const y=event.nativeEvent.contentOffset.y;if (Number.isFinite(y) && y >= 0 && readPanelCurrent(visibleReadPanel)) readPanelOffsets.current.set(visibleReadPanel.id,y);}} scrollEventThrottle={100}>
         {visibleReadPanel.status === 'loading' && <ActivityIndicator accessibilityLabel={t('readingLocalMessages')} color={colors.link} />}
         {visibleReadPanel.error && <Text accessibilityLiveRegion="polite" style={styles.text}>{t(errorCopy[visibleReadPanel.error])}</Text>}
         {(visibleReadPanel.page?.view ?? visibleReadPanel.history.view) !== ready?.viewRevision && <Text style={styles.caption}>{t('cachedReadHint')}</Text>}
@@ -1427,21 +1621,39 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef || current.snapshot.viewRevision !== ready.viewRevision) return null;
     return current.snapshot;
   };
-  const openContactDetails = (id: string) => {
-    const current = currentFriendView();
-    if (!current?.contacts.some(item => item.id === id)) return;
-    ++navigationRevision.current; setContactDetail({account: current.accountViewRef, id}); setRequestDetail(null); setFriendPanel('contacts');
+  const editFriendSearch = (value: string) => {
+    const current = controller.getSnapshot();
+    if (!ready || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active ||
+      current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'friends' ||
+      current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef) return;
+    setFriendSearch(value);
   };
-  const displayedContact = contactDetail?.account === ready?.accountViewRef ? ready?.contacts.find(item => item.id === contactDetail?.id) : undefined;
+  const editRequestSearch = (value: string) => {
+    const current = controller.getSnapshot();
+    if (!ready || !alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active ||
+      current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'friends' ||
+      current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef ||
+      friendPanel !== 'requests' || requestDetail !== null || contactDetail !== null) return;
+    setRequestSearch(value);
+  };
+  const openContactDetails = (id: string, peerAccountId: string) => {
+    const current = currentFriendView();
+    if (!current?.contacts.some(item => item.id === id && item.peerAccountId === peerAccountId)) return;
+    ++navigationRevision.current; setContactDetail({account: current.accountViewRef, id, peerAccountId}); setRequestDetail(null); setFriendPanel('contacts');
+  };
+  const displayedContact = contactDetail?.account === ready?.accountViewRef ? ready?.contacts.find(item => item.id === contactDetail?.id && item.peerAccountId === contactDetail.peerAccountId) : undefined;
+  useEffect(() => {
+    if (ready && contactDetail && !displayedContact) setContactDetail(current => current === contactDetail ? null : current);
+  }, [ready, contactDetail, displayedContact]);
   const pageHeader = (title: string, back: () => void) => <View style={styles.detailHeader}><Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('back')} onPress={back}><ArrowLeft size={21} color={colors.ink} /></Pressable><Text style={styles.strong}>{title}</Text></View>;
   const changeFriendPanel = (page: typeof friendPanel) => {if (!currentFriendView()) return; ++navigationRevision.current; setFriendPanel(page); setContactDetail(null); setRequestDetail(null);};
   const closeFriendDetail = (kind: 'contact' | 'request') => {if (!currentFriendView()) return; ++navigationRevision.current; if (kind === 'contact') setContactDetail(null); else setRequestDetail(null);};
-  const openRequestDetails = (id: string) => {
+  const openRequestDetails = (id: string, peerAccountId: string) => {
     const current = currentFriendView();
-    if (!current?.contactRequests.some(item => item.id === id)) return;
-    ++navigationRevision.current; setRequestDetail({account: current.accountViewRef, id}); setContactDetail(null); setFriendPanel('requests');
+    if (!current?.contactRequests.some(item => item.id === id && item.peerAccountId === peerAccountId)) return;
+    ++navigationRevision.current; setRequestDetail({account: current.accountViewRef, id, peerAccountId}); setContactDetail(null); setFriendPanel('requests');
   };
-  const displayedRequest = requestDetail?.account === ready?.accountViewRef ? ready?.contactRequests.find(item => item.id === requestDetail?.id) : undefined;
+  const displayedRequest = requestDetail?.account === ready?.accountViewRef ? ready?.contactRequests.find(item => item.id === requestDetail?.id && item.peerAccountId === requestDetail.peerAccountId) : undefined;
   useEffect(() => {
     if (!ready || !requestDetail || displayedRequest) return;
     // A confirmed update can remove the invitation while its details are open.
@@ -1452,19 +1664,24 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       <View style={styles.grow}><Text style={styles.strong}>{t('contactChangeProgress')}</Text><Text style={styles.caption}>{t(item.disposition)}</Text></View>
       {item.originalOperationRef ? pendingReviewButton(item.accountViewRef, item.originalOperationRef, t('checkContactChange')) : <Text style={styles.caption}>{t('reviewRequired')}</Text>}
     </View>);
-  const contactQuery = friendSearch.trim().toLocaleLowerCase();
-  const directoryContacts = ready?.contacts.filter(item => (item.displayName + ' ' + (item.publicIdentifier ?? '')).toLocaleLowerCase().includes(contactQuery)) ?? [];
+  const contactQuery = friendSearch.trim().toLowerCase();
+  const directoryContacts = ready?.contacts.filter(item => (item.displayName + ' ' + (item.publicIdentifier ?? '')).toLowerCase().includes(contactQuery)) ?? [];
   const incomingRequests = ready?.contactRequests.filter(item => item.direction === 'incoming') ?? [];
   const outgoingRequests = ready?.contactRequests.filter(item => item.direction === 'outgoing') ?? [];
+  const requestQuery = requestSearch.trim().toLowerCase();
+  const requestMatches = (item: NonNullable<typeof ready>['contactRequests'][number]) =>
+    (item.displayName + ' ' + (item.publicIdentifier ?? '')).toLowerCase().includes(requestQuery);
+  const visibleIncomingRequests = incomingRequests.filter(requestMatches);
+  const visibleOutgoingRequests = outgoingRequests.filter(requestMatches);
   const contactDirectory = <View style={styles.directoryContent}>
     {connectionNotice}
     <View style={styles.row}><Text style={[styles.pageTitle, styles.grow]}>{t('friends')}</Text><Pressable accessibilityRole="button" accessibilityLabel={t('addFriend')} style={styles.iconButton} onPress={() => {if (currentFriendView()) setDialog(true);}}><Plus size={23} color={colors.link} /></Pressable></View>
-    <View style={styles.directorySearch}>{searchBox('searchFriends', friendSearch, value => {if (currentFriendView()) setFriendSearch(value);})}</View>
+    <View style={styles.directorySearch}>{searchBox('searchFriends', friendSearch, editFriendSearch)}</View>
     {contactOperations}
     <Pressable accessibilityRole="button" accessibilityLabel={t('requests')} accessibilityState={{selected: friendPanel === 'requests'}} style={styles.preferenceRow} onPress={() => changeFriendPanel('requests')}><Users size={21} color={colors.muted} /><Text style={[styles.text, styles.grow]}>{t('requests')}</Text>{!!incomingRequests.length && <View style={styles.count}><Text style={styles.countText}>{incomingRequests.length}</Text></View>}<ChevronRight size={18} color={colors.muted} /></Pressable>
     <Text style={styles.sectionCaption}>{t('contactsHeading')}</Text>
     {ready ? <>{directoryContacts.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View contact' : locale === 'zh-Hant' ? '查看聯絡人' : '查看联系人'}: ${item.displayName}`} accessibilityState={{selected: contactDetail?.account === ready.accountViewRef && contactDetail.id === item.id}}
-      style={[styles.personDirectoryRow, contactDetail?.account === ready.accountViewRef && contactDetail.id === item.id && styles.personDirectorySelected]} onPress={() => openContactDetails(item.id)}>
+      style={[styles.personDirectoryRow, contactDetail?.account === ready.accountViewRef && contactDetail.id === item.id && styles.personDirectorySelected]} onPress={() => openContactDetails(item.id, item.peerAccountId)}>
       <View style={styles.avatar}><Text style={styles.avatarText}>{Array.from(item.displayName.trim())[0]?.toLocaleUpperCase() ?? ''}</Text></View>
       <View style={styles.personDirectoryText}><Text numberOfLines={1} style={styles.strong}>{item.displayName}</Text><Text numberOfLines={1} style={styles.caption}>{item.publicIdentifier ?? t('publicIdentifierMissing')}</Text></View>
     </Pressable>)}{!directoryContacts.length && <Text style={styles.text}>{t(contactQuery ? 'noContactMatches' : 'noContacts')}</Text>}</> : <Text style={styles.text}>{t('friendsUnavailable')}</Text>}
@@ -1472,24 +1689,26 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   </View>;
   const friends = wide && ready ? <View style={styles.empty}><Users size={34} color={colors.muted} /><Text style={styles.title}>{t('chooseContact')}</Text><Text style={styles.text}>{t('chooseContactDetail')}</Text></View>
     : <ScrollView key="friends" style={styles.pane} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{contactDirectory}</ScrollView>;
-  const acceptDirectoryRequest = (id: string) => {
+  const acceptDirectoryRequest = (id: string, peerAccountId: string) => {
     const current = currentFriendView();
-    if (!current?.contactRequests.some(item => item.id === id && item.direction === 'incoming') || blocked('acceptContact')) return;
+    if (!current?.contactRequests.some(item => item.id === id && item.peerAccountId === peerAccountId && item.direction === 'incoming') || blocked('acceptContact')) return;
     void run({type: 'acceptContact', viewRevision: current.viewRevision, requestId: id});
   };
   const requestRows = (items: NonNullable<typeof ready>['contactRequests']) => items.map(item => <View key={item.id} style={styles.requestPerson}>
       <View style={styles.row}><View style={styles.avatar}><Text style={styles.avatarText}>{Array.from(item.displayName.trim())[0] ?? ''}</Text></View><View style={styles.grow}><Text style={styles.strong}>{item.displayName}</Text><Text selectable={item.publicIdentifier !== null} style={styles.caption}>{item.publicIdentifier ?? t('requestIdentifierMissing')}</Text></View></View>
       {item.direction === 'outgoing' && <Text style={styles.caption}>{t('outgoingRequestHelp')}</Text>}
       <View style={styles.wrapRow}>
-        {item.direction === 'incoming' && <><Pressable accessibilityRole="button" accessibilityLabel={`${t('accept')}: ${item.displayName}`} disabled={blocked('acceptContact')} accessibilityState={{disabled: blocked('acceptContact')}} onPress={() => acceptDirectoryRequest(item.id)} style={[styles.button, blocked('acceptContact') && styles.buttonDisabled]}><Text style={[styles.buttonText, blocked('acceptContact') && styles.buttonDisabledText]}>{t('accept')}</Text></Pressable>{contactActionButton('rejectContact','rejectContact',item.id,item.displayName)}</>}
-        <Pressable accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View request' : locale === 'zh-Hant' ? '查看請求' : '查看请求'}: ${item.displayName}`} style={[styles.button,styles.buttonSecondary]} onPress={() => openRequestDetails(item.id)}><Text style={[styles.buttonText,styles.buttonSecondaryText]}>{t('details')}</Text></Pressable>
+        {item.direction === 'incoming' && <><Pressable accessibilityRole="button" accessibilityLabel={`${t('accept')}: ${item.displayName}`} disabled={blocked('acceptContact')} accessibilityState={{disabled: blocked('acceptContact')}} onPress={() => acceptDirectoryRequest(item.id, item.peerAccountId)} style={[styles.button, blocked('acceptContact') && styles.buttonDisabled]}><Text style={[styles.buttonText, blocked('acceptContact') && styles.buttonDisabledText]}>{t('accept')}</Text></Pressable>{contactActionButton('rejectContact','rejectContact',item.id,item.displayName,item.peerAccountId)}</>}
+        <Pressable accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View request' : locale === 'zh-Hant' ? '查看請求' : '查看请求'}: ${item.displayName}`} style={[styles.button,styles.buttonSecondary]} onPress={() => openRequestDetails(item.id, item.peerAccountId)}><Text style={[styles.buttonText,styles.buttonSecondaryText]}>{t('details')}</Text></Pressable>
       </View>
     </View>);
   const requestList = <View style={styles.pane}>{pageHeader(t('requests'), () => changeFriendPanel('contacts'))}<ScrollView style={styles.pane} contentContainerStyle={styles.content}>
     {connectionNotice}{!wide && contactOperations}
     {ready ? <>
-      <Text style={styles.sectionCaption}>{t('incomingRequestsTitle')}</Text>{requestRows(incomingRequests)}{!incomingRequests.length && <Text style={styles.caption}>{t('noIncomingRequests')}</Text>}
-      {!!outgoingRequests.length && <><Text style={styles.sectionCaption}>{t('outgoingRequestsTitle')}</Text>{requestRows(outgoingRequests)}</>}
+      {searchBox('searchFriends', requestSearch, editRequestSearch, locale === 'en' ? 'Search friend requests' : locale === 'zh-Hant' ? '搜尋好友請求' : '搜索好友请求')}
+      {(!requestQuery || !!visibleIncomingRequests.length) && <><Text style={styles.sectionCaption}>{t('incomingRequestsTitle')}</Text>{requestRows(visibleIncomingRequests)}{!incomingRequests.length && <Text style={styles.caption}>{t('noIncomingRequests')}</Text>}</>}
+      {!!visibleOutgoingRequests.length && <><Text style={styles.sectionCaption}>{t('outgoingRequestsTitle')}</Text>{requestRows(visibleOutgoingRequests)}</>}
+      {requestQuery && !!ready.contactRequests.length && !visibleIncomingRequests.length && !visibleOutgoingRequests.length && <Text style={styles.text}>{locale === 'en' ? 'No requests match this search.' : locale === 'zh-Hant' ? '沒有符合搜尋的請求。' : '没有匹配的请求。'}</Text>}
       {!ready.contactRequests.length && <Text style={styles.text}>{locale === 'en' ? 'No friend requests.' : locale === 'zh-Hant' ? '沒有好友請求。' : '没有好友请求。'}</Text>}
     </> : <Text style={styles.text}>{t('friendsUnavailable')}</Text>}
   </ScrollView></View>;
@@ -1498,7 +1717,11 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       <View style={styles.profileIdentity}><View style={styles.profileAvatar}><Text style={styles.avatarText}>{Array.from(displayedRequest.displayName.trim())[0] ?? ''}</Text></View><Text style={styles.pageTitle}>{displayedRequest.displayName}</Text></View>
       <Text style={styles.caption}>{t(displayedRequest.direction === 'incoming' ? 'incomingRequestsTitle' : 'outgoingRequestsTitle')}</Text>
       <Text selectable={displayedRequest.publicIdentifier !== null} style={styles.caption}>{displayedRequest.publicIdentifier ?? t('requestIdentifierMissing')}</Text>
-      {displayedRequest.direction === 'incoming' ? <>{actionButton('accept', 'acceptContact', () => ({type: 'acceptContact', viewRevision: ready.viewRevision, requestId: displayedRequest.id}))}{contactActionButton('rejectContact', 'rejectContact', displayedRequest.id)}</> : <Text style={styles.text}>{t('outgoingRequestHelp')}</Text>}
+      {displayedRequest.direction === 'incoming' ? <>{actionButton('accept', 'acceptContact', () => {
+        const current = currentFriendView();
+        return current?.contactRequests.some(item => item.id === displayedRequest.id && item.peerAccountId === displayedRequest.peerAccountId && item.direction === 'incoming')
+          ? {type: 'acceptContact', viewRevision: current.viewRevision, requestId: displayedRequest.id} : null;
+      })}{contactActionButton('rejectContact', 'rejectContact', displayedRequest.id, undefined, displayedRequest.peerAccountId)}</> : <Text style={styles.text}>{t('outgoingRequestHelp')}</Text>}
       {contactActionButton('blockContact', 'blockContact', displayedRequest.peerAccountId)}
     </> : <Text style={styles.text}>{t('friendsUnavailable')}</Text>}
   </ScrollView></View>;
@@ -1510,8 +1733,14 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     <ScrollView style={styles.pane} contentContainerStyle={[styles.content, wide && desktopContactStyles.content]}>
       {displayedContact ? <>
         {!wide && contactOperations}<View style={[styles.profileIdentity, wide && desktopContactStyles.identity]}><View style={[styles.profileAvatar, wide && desktopContactStyles.avatar]}><Text style={styles.avatarText}>{Array.from(displayedContact.displayName.trim())[0] ?? ''}</Text></View><View style={wide ? desktopContactStyles.identityText : styles.grow}><Text style={styles.pageTitle}>{displayedContact.displayName}</Text><Text selectable={displayedContact.publicIdentifier !== null} style={styles.caption}>{displayedContact.publicIdentifier ?? t('publicIdentifierMissing')}</Text></View></View><View style={styles.preferenceRow}><Text style={styles.caption}>{t('publicIdentifierLabel')}</Text><Text selectable={displayedContact.publicIdentifier !== null} style={[styles.text, styles.grow]}>{displayedContact.publicIdentifier ?? t('publicIdentifierMissing')}</Text></View>
-        <Pressable accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'Chat with' : '发消息给'} ${displayedContact.displayName}`} disabled={blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)} accessibilityState={{disabled: blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)}} style={[styles.button, wide && desktopContactStyles.messageButton, (blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)) && styles.buttonDisabled]} onPress={() => {void openContact(displayedContact.id, displayedContact.conversationId);}}><Text style={styles.buttonText}>{t('chats')}</Text></Pressable>
-        {(!displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)) && <><Text style={styles.text}>{t('conversationWaitingDetail')}</Text><Pressable style={styles.button} accessibilityRole="button" accessibilityLabel={t('refresh')} disabled={busy || !flow.active} accessibilityState={{disabled: busy || !flow.active}} onPress={() => {void refresh();}}><Text style={styles.buttonText}>{t('refresh')}</Text></Pressable></>}
+        <Pressable accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'Chat with' : '发消息给'} ${displayedContact.displayName}`} disabled={blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)} accessibilityState={{disabled: blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)}} style={[styles.button, wide && desktopContactStyles.messageButton, (blocked('openConversation') || !displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)) && styles.buttonDisabled]} onPress={() => {void openContact(displayedContact.id, displayedContact.peerAccountId, displayedContact.conversationId);}}><Text style={styles.buttonText}>{t('chats')}</Text></Pressable>
+        {(!displayedContact.conversationId || !ready?.conversations.some(item => item.id === displayedContact.conversationId)) && <><Text style={styles.text}>{t('conversationWaitingDetail')}</Text><Pressable style={styles.button} accessibilityRole="button" accessibilityLabel={t('refresh')} disabled={busy || !flow.active} accessibilityState={{disabled: busy || !flow.active}} onPress={() => {
+          const current = currentFriendView();
+          if (!current || !contactDetail || current.accountViewRef !== contactDetail.account ||
+            !current.contacts.some(item => item.id === contactDetail.id && item.peerAccountId === contactDetail.peerAccountId &&
+              (!item.conversationId || !current.conversations.some(row => row.id === item.conversationId)))) return;
+          void refresh();
+        }}><Text style={styles.buttonText}>{t('refresh')}</Text></Pressable></>}
         {contactActionButton('blockContact', 'blockContact', displayedContact.peerAccountId)}
       </> : <Text style={styles.text}>{t('friendsUnavailable')}</Text>}
     </ScrollView>
@@ -1600,13 +1829,13 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
         </Pressable>
         {(deviceSetupExpanded || accessPage === 'device' || accessPage === 'recovery') && <View style={styles.deviceSetup}>
           <Text style={styles.text}>{t('prepareLocalDeviceDetail')}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel={t('prepareLocalDevice')} disabled={!localEntry.canPrepare || localSetupBusy || accountLoginBusy || busy}
-            accessibilityState={{ disabled: !localEntry.canPrepare || localSetupBusy || accountLoginBusy || busy }} onPress={() => void prepareLocalDevice()}
-            style={[styles.button, (!localEntry.canPrepare || localSetupBusy || accountLoginBusy || busy) && styles.buttonDisabled]}>
-            <Text style={[styles.buttonText, (!localEntry.canPrepare || localSetupBusy || accountLoginBusy || busy) && styles.buttonDisabledText]}>{t(localSetupBusy ? 'preparingLocalDevice' : 'prepareLocalDevice')}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('prepareLocalDevice')} disabled={!localEntry.canPrepare || initialSetupUncertain || localSetupBusy || accountLoginBusy || busy}
+            accessibilityState={{ disabled: !localEntry.canPrepare || initialSetupUncertain || localSetupBusy || accountLoginBusy || busy }} onPress={() => void prepareLocalDevice()}
+            style={[styles.button, (!localEntry.canPrepare || initialSetupUncertain || localSetupBusy || accountLoginBusy || busy) && styles.buttonDisabled]}>
+            <Text style={[styles.buttonText, (!localEntry.canPrepare || initialSetupUncertain || localSetupBusy || accountLoginBusy || busy) && styles.buttonDisabledText]}>{t(localSetupBusy ? 'preparingLocalDevice' : 'prepareLocalDevice')}</Text>
           </Pressable>
           {localEntry.mode !== 'prepare' && <Text style={styles.caption}>{t(localEntry.mode === 'checking' ? 'localEntryChecking' : localEntry.mode === 'retained' ? 'localEntryRetained' : 'localEntryUnavailable')}</Text>}
-          {localSetupFeedback && <Text accessibilityLiveRegion="polite" style={styles.text}>{t(localSetupFeedback)}</Text>}
+          {initialSetupUncertain ? <Text accessibilityLiveRegion="polite" style={styles.text}>{locale === 'zh-Hant' ? '原裝置準備結果尚未確認，目前無法查看原操作結果。請保留本機資料，不要重新開始設定。' : locale === 'zh' ? '原设备准备结果尚未确认，目前无法查看原操作结果。请保留本机数据，不要重新开始设置。' : 'The original device setup result is unknown and cannot be checked here yet. Keep your local data and do not start setup again.'}</Text> : localSetupFeedback && <Text accessibilityLiveRegion="polite" style={styles.text}>{t(localSetupFeedback)}</Text>}
           <Text style={styles.caption}>{t('loginNotGrant')}</Text>
         </View>}
       </>}
@@ -1621,6 +1850,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
         onPress={inspectLocalDevice} style={styles.button}>
         <Text style={styles.buttonText}>{(locale === 'zh-Hant' ? (localAuthentication.result?.status === 'AUTHENTICATION_PENDING' ? '觀察原驗證' : '驗證此裝置') : locale === 'zh' ? (localAuthentication.result?.status === 'AUTHENTICATION_PENDING' ? '观察原验证' : '验证此设备') : (localAuthentication.result?.status === 'AUTHENTICATION_PENDING' ? 'Observe original verification' : 'Verify this device'))}</Text>
       </Pressable>
+      {localAuthentication.canRetryLoad && <Pressable accessibilityRole="button" disabled={localSetupBusy || accountLoginBusy || busy} onPress={() => { if (currentLocalEntry() && !localDeviceSetupGate.isPending() && !accountLoginGate.isPending()) void localAuthenticationGate.retryFailedLoad(); }} style={styles.button}><Text style={styles.buttonText}>{locale === 'zh-Hant' ? '重新載入驗證功能' : locale === 'zh' ? '重新加载验证功能' : 'Reload verification'}</Text></Pressable>}
       {(localAuthentication.pending || localAuthentication.result) && <Text accessibilityLiveRegion="polite" style={styles.text}>{localAuthenticationCopy[locale][localAuthentication.pending ? 'AUTHENTICATION_PENDING' : localAuthentication.result!.status]}</Text>}
     </View>}
     {Platform.OS === 'android' && entryObserved && !localClosing && localEntry.showOriginal && <LocalRecoveryPanel locale={locale} disabled={localSetupBusy || accountLoginBusy || busy} />}
@@ -1670,7 +1900,13 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     <Text style={[styles.pageTitle, !wide && styles.centered]}>{(locale === 'zh-Hant' ? '當前狀態尚未確認' : locale === 'zh' ? '当前状态尚未确认' : 'Current status needs a check')}</Text>
     <Text style={[styles.text, !wide && styles.centered]}>{(locale === 'zh-Hant' ? '暫時無法確認最新狀態。草稿和已有操作記錄仍保留，請檢查當前狀態後繼續。' : locale === 'zh' ? '暂时无法确认最新状态。草稿和已有操作记录仍保留，请检查当前状态后继续。' : 'The latest status could not be confirmed. Your draft and existing operations are retained. Check the current state to continue.')}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '檢查當前狀態' : locale === 'zh' ? '检查当前状态' : 'Check current status')} disabled={busy || !flow.active} accessibilityState={{disabled: busy || !flow.active}} style={[styles.button, (busy || !flow.active) && styles.buttonDisabled]}
-      onPress={() => {void refresh();}}><Text style={styles.buttonText}>{(locale === 'zh-Hant' ? '檢查當前狀態' : locale === 'zh' ? '检查当前状态' : 'Check current status')}</Text></Pressable>
+      onPress={() => {
+        const current = controller.getSnapshot();
+        if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active || current.busy ||
+          current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'chats' ||
+          !uncertainRead || snapshot?.kind !== 'LOCKED' || current.snapshot !== snapshot) return;
+        void refresh();
+      }}><Text style={styles.buttonText}>{(locale === 'zh-Hant' ? '檢查當前狀態' : locale === 'zh' ? '检查当前状态' : 'Check current status')}</Text></Pressable>
   </ScrollView>;
   const recoveryHome = <ScrollView key="recovery" style={styles.pane} contentContainerStyle={styles.content}>
     <Text style={styles.pageTitle}>{(locale === 'zh-Hant' ? '繼續上次操作' : locale === 'zh' ? '继续上次操作' : 'Resume the previous operation')}</Text>
@@ -1689,14 +1925,20 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     </View>)}
     {!recoveryItems.some(item => item.state !== 'resolved') && additionalRecoveryOriginals.length === 0 && <Text style={styles.text}>{(locale === 'zh-Hant' ? '暫時沒有可檢查的記錄。可以重新讀取恢復狀態。' : locale === 'zh' ? '暂时没有可检查的记录。可以重新读取恢复状态。' : 'No reviewable record is available yet. You can check the recovery state again.')}</Text>}
     <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '重新檢查恢復狀態' : locale === 'zh' ? '重新检查恢复状态' : 'Check recovery again')} disabled={busy} accessibilityState={{disabled: busy}} style={[styles.button, styles.buttonSecondary, busy && styles.buttonDisabled]}
-      onPress={() => {void refresh();}}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{(locale === 'zh-Hant' ? '重新檢查恢復狀態' : locale === 'zh' ? '重新检查恢复状态' : 'Check recovery again')}</Text></Pressable>
+      onPress={() => {
+        const current = controller.getSnapshot();
+        if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active || current.busy ||
+          current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'chats' ||
+          snapshot?.kind !== 'RECOVERY_REQUIRED' || current.snapshot !== snapshot) return;
+        void refresh();
+      }}><Text style={[styles.buttonText, styles.buttonSecondaryText]}>{(locale === 'zh-Hant' ? '重新檢查恢復狀態' : locale === 'zh' ? '重新检查恢复状态' : 'Check recovery again')}</Text></Pressable>
   </ScrollView>;
   const languageSettings = <View style={styles.card}><Text style={styles.strong}>{t('language')}</Text><View style={styles.wrapRow}>
       {VEIL_PRODUCT_LOCALES.map(value => <Pressable key={value} accessibilityRole="button" accessibilityLabel={productLocaleName(value)} accessibilityState={{ selected: locale === value }} onPress={() => { languageAnchorPending.current = true; changeLocale(value); settingsScroll.current?.scrollTo({ y: 0, animated: false }); }} style={[styles.languageButton, locale === value && styles.languageSelected]}><View style={styles.row}><Text style={styles.strong}>{productLocaleName(value)}</Text>{locale === value && <Check size={17} color={colors.accent} />}</View></Pressable>)}
     </View>{localeSaveFailed && <Text style={styles.text}>{t('languageSaveFailed')}</Text>}</View>;
   const appearanceSettings = <View style={styles.card}><Text style={styles.strong}>{locale === 'en' ? 'Appearance' : locale === 'zh-Hant' ? '外觀' : '外观'}</Text>
-      {(['light', 'dark', 'system'] as const).map(value => <Pressable key={value} accessibilityRole="radio" accessibilityState={{checked: preference === value}} accessibilityLabel={value === 'light' ? (locale === 'en' ? 'Light' : '浅色') : value === 'dark' ? (locale === 'en' ? 'Dark' : '深色') : (locale === 'en' ? 'Follow system' : '跟随系统')} style={styles.preferenceRow} onPress={() => {void selectAppearance(value);}}><Text style={[styles.text, styles.grow]}>{value === 'light' ? (locale === 'en' ? 'Light' : locale === 'zh-Hant' ? '淺色' : '浅色') : value === 'dark' ? (locale === 'en' ? 'Dark' : '深色') : (locale === 'en' ? 'Follow system' : locale === 'zh-Hant' ? '跟隨系統' : '跟随系统')}</Text>{preference === value && <Check size={18} color={colors.link} />}</Pressable>)}
-      {appearanceSaveFailed && <Text accessibilityLiveRegion="polite" style={styles.text}>{locale === 'en' ? 'This appearance is active, but could not be saved. Select it again to retry.' : locale === 'zh-Hant' ? '外觀已套用，但無法儲存。請重新選擇以重試。' : '外观已应用，但无法保存。请重新选择以重试。'}</Text>}
+      {(['light', 'dark', 'system'] as const).map(value => <Pressable key={value} accessibilityRole="radio" accessibilityState={{checked: preference === value, disabled: appearanceWriteUnconfirmed}} disabled={appearanceWriteUnconfirmed} accessibilityLabel={value === 'light' ? (locale === 'en' ? 'Light' : '浅色') : value === 'dark' ? (locale === 'en' ? 'Dark' : '深色') : (locale === 'en' ? 'Follow system' : '跟随系统')} style={styles.preferenceRow} onPress={() => {void selectAppearance(value);}}><Text style={[styles.text, styles.grow]}>{value === 'light' ? (locale === 'en' ? 'Light' : locale === 'zh-Hant' ? '淺色' : '浅色') : value === 'dark' ? (locale === 'en' ? 'Dark' : '深色') : (locale === 'en' ? 'Follow system' : locale === 'zh-Hant' ? '跟隨系統' : '跟随系统')}</Text>{preference === value && <Check size={18} color={colors.link} />}</Pressable>)}
+      {appearanceSaveFailed && <Text accessibilityLiveRegion="polite" style={styles.text}>{appearanceWriteUnconfirmed ? (locale === 'en' ? 'The saved appearance could not be confirmed. Changes are blocked for this app session; the saved value may still change.' : locale === 'zh-Hant' ? '無法確認外觀是否儲存。本次執行期間暫停更改，儲存值仍可能變化。' : '无法确认外观是否保存。本次运行期间暂停更改，保存值仍可能变化。') : (locale === 'en' ? 'The saved appearance could not be read.' : locale === 'zh-Hant' ? '無法讀取已儲存的外觀。' : '无法读取已保存的外观。')}</Text>}
     </View>;
   const profileSettings = ready ? <>
     <View style={styles.profileIdentity}><View style={styles.profileAvatar}><Text style={styles.avatarText}>{Array.from(ready.profile.displayName.trim())[0] ?? ''}</Text></View><View style={styles.grow}><Text style={styles.pageTitle}>{ready.profile.displayName}</Text><Text selectable style={styles.caption}>{ready.profile.publicIdentifier}</Text></View></View>
@@ -1708,7 +1950,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   </> : <Text style={styles.text}>{t('profileDetail')}</Text>;
   const openDeviceDetail = (id: string) => {
     const current = controller.getSnapshot();
-    if (!ready || !current.active || ownerIsClosing() || current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation ||
+    if (!ready || !alive.current || AppState.currentState !== 'active' || !current.active || ownerIsClosing() || current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation ||
       current.snapshot?.kind !== 'AUTHORIZED' || current.snapshot.accountViewRef !== ready.accountViewRef || current.snapshot.viewRevision !== ready.viewRevision ||
       !current.snapshot.devices.some(item => item.id === id)) return;
     setSelectedDeviceDetail({account: current.snapshot.accountViewRef, id}); openSettingsPage('device-detail', true);
@@ -1766,11 +2008,19 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       {displayedNativeOperation ? displayedNativeOperation.state !== 'resolved' && actionButton('pendingOriginal', 'reviewRecovery', () => ({type: 'reviewRecovery', originalOperationRef: displayedNativeOperation.originalOperationRef})) : displayedPendingOperation?.originalOperationRef ? pendingReviewButton(displayedPendingOperation.accountViewRef, displayedPendingOperation.originalOperationRef, t('pendingOriginal')) : <Text style={styles.text}>{locale === 'en' ? 'This record cannot be checked yet. Its contents are retained. Check the current state again later.' : locale === 'zh-Hant' ? '這條記錄暫時無法檢查，已有內容仍保留，請稍後重新讀取狀態。' : '这条记录暂时无法检查，已有内容仍保留，请稍后重新读取状态。'}</Text>}
     </> : <Text style={styles.text}>{locale === 'en' ? 'The record is no longer visible in this view. Return to the list and check its current state; no outcome is inferred.' : locale === 'zh-Hant' ? '此視圖目前無法顯示原記錄，請返回列表檢查最新狀態；尚未推斷操作結果。' : '此视图目前无法显示原记录，请返回列表检查最新状态；尚未推断操作结果。'}</Text>}
   </>;
-  const closeLocalSettings = Platform.OS === 'android' && <OwnerLifecyclePanel locale={locale} disabled={localSetupBusy || accountLoginBusy || busy} />;
+  const closeLocalSettings = Platform.OS === 'android' && <OwnerLifecyclePanel locale={locale} disabled={localSetupBusy || accountLoginBusy || busy}
+    canSelectClose={() => settingsPage === 'close-local' && canNavigateSettings() && !controller.getSnapshot().busy &&
+      !localDeviceSetupGate.isPending() && !localAuthenticationGate.getSnapshot().pending && !accountLoginGate.isPending()} />;
   const aiSettings = card(Sparkles, 'localAi', 'aiDetail', actionButton(ready?.localAi === 'on' ? 'aiDisable' : 'aiEnable', 'setLocalAi', () => ready ? { type: 'setLocalAi', viewRevision: ready.viewRevision, preference: ready.localAi === 'on' ? 'off' : 'on' } : null, ready?.localAi === 'unsupported'));
   const diagnosticSettings = <View style={styles.card}><View style={styles.wrapRow}><Text style={[styles.strong, styles.grow]}>{t('availability')}</Text>{badge}</View>
       {snapshot?.kind === 'UNAVAILABLE' && snapshot.localOwner && <Text style={styles.text}>{t(snapshot.localOwner.status === 'OBSERVED' ? (snapshot.localOwner.failureRetained || snapshot.localOwner.ownerState === 'INIT_FAILED' ? 'ownerReadFailed' : 'ownerObserved') : snapshot.localOwner.status === 'READ_TIMEOUT' ? 'ownerReadTimeout' : snapshot.localOwner.status === 'MODULE_UNAVAILABLE' ? 'ownerMissing' : 'ownerReadFailed')}</Text>}
-      <Pressable onPress={() => void refresh()} disabled={busy} accessibilityRole="button" accessibilityLabel={t('refresh')} style={styles.button}><Text style={styles.buttonText}>{t('refresh')}</Text></Pressable>
+      <Pressable onPress={() => {
+        const current = controller.getSnapshot();
+        if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || !current.active || current.busy ||
+          current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation || activeSection.current !== 'settings' ||
+          settingsPage !== 'diagnostics' || current.snapshot !== snapshot) return;
+        void refresh();
+      }} disabled={busy} accessibilityRole="button" accessibilityLabel={t('refresh')} style={styles.button}><Text style={styles.buttonText}>{t('refresh')}</Text></Pressable>
       <Pressable onPress={() => setDiagnostics(value => !value)} accessibilityRole="button" accessibilityLabel={t('diagnostics')}><Text style={styles.text}>{t('diagnostics')}</Text></Pressable>
       {diagnostics && snapshot?.kind === 'UNAVAILABLE' && <>
         <Text style={styles.text}>{snapshot.gaps.join('\n')}</Text>
@@ -1791,7 +2041,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   };
   const canNavigateSettings = () => {
     const current = controller.getSnapshot();
-    return alive.current && AppState.currentState === 'active' && current.active && current.epoch === flow.epoch &&
+    return alive.current && AppState.currentState === 'active' && !ownerIsClosing() && current.active && current.epoch === flow.epoch &&
       navigationRevision.current === renderedNavigation && activeSection.current === 'settings' && current.snapshot === snapshot;
   };
   const openSettingsPage = (page: SettingsPage, fromDetail = false) => {
@@ -1820,7 +2070,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   const settings = <View key="settings" style={styles.pane}>
     {(settingsPage || (wide && ready)) && <View style={styles.detailHeader}>{settingsPage && <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('back')} onPress={backSettingsPage}><ArrowLeft size={21} color={colors.ink} /></Pressable>}<Text style={styles.strong}>{unavailablePage ? (locale === 'en' ? unavailablePage.en : unavailablePage.zh) : settingsPage ? (settingsNames[settingsPage as keyof typeof settingsNames] ?? t('settings')) : t('profile')}</Text></View>}
     <ScrollView ref={settingsScroll} style={styles.pane} contentContainerStyle={[styles.content, styles.settingsContent]} keyboardShouldPersistTaps="handled" onContentSizeChange={() => {if (languageAnchorPending.current) {settingsScroll.current?.scrollTo({y: 0, animated: false}); languageAnchorPending.current = false;}}}>
-      {!settingsPage ? (wide && ready ? profileSettings : settingsMenuContent) : settingsPage === 'appearance' ? appearanceSettings : settingsPage === 'language' ? languageSettings : settingsPage === 'profile' ? profileSettings : settingsPage === 'devices' ? deviceSettings : settingsPage === 'device-detail' ? deviceDetailSettings : settingsPage === 'operations' ? operationSettings : settingsPage === 'operation-detail' ? operationDetailSettings : settingsPage === 'close-local' ? closeLocalSettings : settingsPage === 'local-ai' ? aiSettings : settingsPage === 'account' ? <>{accountSetup}{originalLocalControls}</> : settingsPage === 'diagnostics' ? diagnosticSettings : settingsPage === 'privacy' ? <Text style={styles.text}>{t('privacy')}</Text> : settingsPage === 'help' ? <>{settingsLink('account', settingsNames.account)}{settingsLink('operations', settingsNames.operations)}{settingsLink('close-local', settingsNames['close-local'])}{settingsLink('diagnostics', settingsNames.diagnostics)}</> : unavailablePage ? <>
+      {!settingsPage ? (wide && ready ? profileSettings : settingsMenuContent) : settingsPage === 'appearance' ? appearanceSettings : settingsPage === 'language' ? languageSettings : settingsPage === 'profile' ? profileSettings : settingsPage === 'devices' ? deviceSettings : settingsPage === 'device-detail' ? deviceDetailSettings : settingsPage === 'operations' ? operationSettings : settingsPage === 'operation-detail' ? operationDetailSettings : settingsPage === 'close-local' ? closeLocalSettings : settingsPage === 'local-ai' ? aiSettings : settingsPage === 'account' ? <>{accountSetup}{originalLocalControls}</> : settingsPage === 'connection' ? <DeviceNetworkPanel locale={locale} /> : settingsPage === 'diagnostics' ? diagnosticSettings : settingsPage === 'privacy' ? <Text style={styles.text}>{t('privacy')}</Text> : settingsPage === 'help' ? <>{settingsLink('account', settingsNames.account)}{settingsLink('operations', settingsNames.operations)}{settingsLink('close-local', settingsNames['close-local'])}{settingsLink('diagnostics', settingsNames.diagnostics)}</> : unavailablePage ? <>
         <Text style={styles.pageTitle}>{locale === 'en' ? unavailablePage.en : unavailablePage.zh}</Text>
         <Text style={styles.text}>{locale === 'en' ? unavailablePage.reasonEn : unavailablePage.reasonZh}</Text>
         {settingsPage === 'backup' && unavailableFeatures.filter(item => ['backup-export', 'backup-import', 'identity-recovery'].includes(item.id)).map(item => settingsLink(item.id, locale === 'en' ? item.en : item.zh, true))}
@@ -1834,7 +2084,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
       labels={{chats: t("chats"), friends: t("friends"), moments: t("moments"), settings: t("settings")}} />}{wide && (section === "friends" || section === "settings") && ready && <View style={styles.listPane}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={section === 'friends' ? undefined : {paddingHorizontal: 18, paddingVertical: 16}}>
       {section === 'settings' ? settingsMenuContent : section === 'friends' ? contactDirectory : <><Text style={styles.title}>{t('moments')}</Text><Text style={styles.caption}>{t('momentDetail')}</Text></>}
     </ScrollView></View>}<View style={[styles.workspace, wide && section === "moments" && {backgroundColor: colors.field}]}>
-      {(flow.error || feedback || reviewFeedback) && <View style={styles.feedback} accessibilityLiveRegion="polite"><Text style={styles.text}>{flow.error || feedback ? t(flow.error ? errorCopy[flow.error] : feedback!) : reviewFeedback === 'new-draft'
+      {(flow.error || feedback || reviewFeedback) && <View style={styles.feedback} accessibilityLiveRegion="polite"><Text style={styles.text}>{flow.error || feedback ? t(flow.error === 'REVIEW_REQUIRED' && feedback === 'draftReplyReview' ? feedback : flow.error ? errorCopy[flow.error] : feedback!) : reviewFeedback === 'new-draft'
         ? ((locale === 'zh-Hant' ? '上次操作已終止，可以重新編輯後傳送。' : locale === 'zh' ? '上次操作已终止，可以重新编辑后发送。' : 'The previous operation was stopped. You can edit the draft and send again.'))
         : ((locale === 'zh-Hant' ? '上次操作已終止，仍需繼續檢查保留的記錄。' : locale === 'zh' ? '上次操作已终止，仍需继续检查保留的记录。' : 'The previous operation was stopped. Its saved record still needs review.'))}</Text></View>}
       {section === 'chats' ? (ready ? chats : snapshot?.kind === 'RECOVERY_REQUIRED' && !localClosing ? recoveryHome : uncertainRead ? statusRecoveryHome : welcome) : section === 'friends' ? ((displayedRequest || (!ready && requestDetail)) ? requestDetails : contactDetail ? contactDetails : friendPanel === 'requests' ? requestList : friendPanel === 'blocked' ? blockedList : friends) : section === 'moments' ? moments : settings}

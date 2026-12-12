@@ -12,6 +12,7 @@ import org.json.JSONTokener
 internal class VeilSocialMessagingCoordinator {
     internal interface Business {
         fun read(context: Map<String, Any?>): Map<String, Any?>
+        fun readLocalOnly(context: Map<String, Any?>): Map<String, Any?> = mapOf("kind" to "UNAVAILABLE", "gaps" to listOf("AUTHORIZED_PRODUCT_PROJECTION_UNAVAILABLE"))
         fun execute(command: Map<String, Any?>, context: Map<String, Any?>): Map<String, Any?>
         /** Revalidate the owning source/device only; never repeat business I/O. */
         fun requireDeliveryCurrent()
@@ -32,7 +33,9 @@ internal class VeilSocialMessagingCoordinator {
                 else {
                     val action = command["type"] as? String ?: error("VEIL_PRODUCT_COMMAND_INVALID")
                     val fields = commandFields[action] ?: error("VEIL_PRODUCT_COMMAND_INVALID")
-                    require(command.keys == fields && context["action"] == action)
+                    val accepted = command.keys == fields || (action == "saveDraft" &&
+                        (command.keys == fields + "attachmentSelectionReference" || command.keys == fields + "cancelAttachmentReference"))
+                    require(accepted && context["action"] == action)
                     reference(context["accountViewRef"]); reference(context["viewRevision"])
                     if (action != "reviewRecovery") {
                         reference(command["viewRevision"])
@@ -182,7 +185,7 @@ internal class VeilSocialMessagingCoordinator {
             val blocked = preflight()
             val selected = business
             val value = if (request.isRead) {
-                (if (blocked == null) selected?.read(request.context) else null) ?: mapOf(
+                (when (blocked) { null -> selected?.read(request.context); "PREKEY_BINDING_REQUIRED" -> selected?.readLocalOnly(request.context); else -> null }) ?: mapOf(
                     "kind" to "UNAVAILABLE", "gaps" to listOf("AUTHORIZED_PRODUCT_PROJECTION_UNAVAILABLE"))
             } else {
                 (if (blocked == null) selected?.execute(checkNotNull(request.command), request.context) else null)
@@ -255,7 +258,7 @@ internal class VeilSocialMessagingCoordinator {
             "originalOperationRef", "completion", "disposition", "selectionReference", "resolution",
             "nextStep", "eventObservation", "draftRevision", "code", "field", "snapshot", "replyToMessageId",
             "query", "matches", "messageId", "excerpt", "nextBeforeMessageId",
-            "messageWindow", "mode", "anchorMessageId", "hasEarlier"
+            "messageWindow", "mode", "anchorMessageId", "hasEarlier", "lastSyncObservation", "lastHistoryObservation"
         )
         private fun publicRecord(raw: Map<String, Any?>): Map<String, Any?> {
             if (raw.containsKey("eventObservation")) require(raw["kind"] == "originalReview" &&
@@ -279,6 +282,10 @@ internal class VeilSocialMessagingCoordinator {
                     }
                     is Map<*, *> -> {
                         require(value.size <= 32 && value.keys.all { it is String && it in publicKeys })
+                        if (value.containsKey("lastSyncObservation")) require(value["kind"] == "AUTHORIZED" &&
+                            value["lastSyncObservation"] in setOf("UNKNOWN", "NOT_OBSERVED", "TEMPORARY_FAILURE", "RATE_WAITING", "RATE_READY", "PARTIAL", "COMPLETED"))
+                        if (value.containsKey("lastHistoryObservation")) require(value["kind"] == "AUTHORIZED" &&
+                            value["lastHistoryObservation"] in setOf("UNKNOWN", "NOT_OBSERVED", "TEMPORARY_FAILURE", "RATE_WAITING", "RATE_READY", "RESPONSE_RECEIVED"))
                         val out = linkedMapOf<String, Any?>()
                         value.forEach { (key, item) -> out[key as String] = copy(item, depth + 1) }
                         Collections.unmodifiableMap(out)

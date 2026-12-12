@@ -86,7 +86,14 @@ export class FirstDeviceEnrollmentGate {
     if (prepare && !this.canPrepare()) return Promise.resolve(this.state.result ?? result('UNAVAILABLE'));
     const selectedWindow = prepare ? captureRegistrationUiWindow(this.registrationUiWindow()) : null;
     const work = Promise.resolve().then(async () => {
-      const module = await (this.module ??= this.load());
+      if (this.module === undefined) {
+        const loading = Promise.resolve().then(this.load);
+        this.module = loading;
+        // Only a rejected loader is released. No Native operation was invoked;
+        // the attempted/UNKNOWN fence is still retained for later observations.
+        void loading.catch(() => { if (this.module === loading) this.module = undefined; });
+      }
+      const module = await this.module;
       if (!module) return result('UNAVAILABLE');
       const current = decodeEnrollment(await module.observeFirstDeviceEnrollment());
       if (!prepare || current.status !== 'CHALLENGE_ISSUED_UNVERIFIED' || this.attempted) return current;

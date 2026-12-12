@@ -41,6 +41,7 @@ class VeilCryptoEngineModule : Module() {
     private val gate = Any()
     private val lifecycle = VeilModuleCloseFence()
     private var selectedClose: CompletableFuture<VeilCryptoEngineOwner.Receipt<VeilCryptoEngineOwner.CloseDisposition>>? = null
+    private var attachmentCleanupFailure: Throwable? = null
     private var owner: VeilCryptoEngineOwner? = null
     private class DirectoryInvocation(val owner: VeilCryptoEngineOwner, val action: String) {
         val result = CompletableFuture<Map<String, Any?>>()
@@ -384,11 +385,14 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
                                 }
                                 val status = scope.inspectExistingLocalRecovery()
                                 val label = when (status) {
-                                    null -> "NO_ORIGINAL_OPERATION"
-                                    61 -> "CIPHERTEXT_HELD_UNVERIFIED"
-                                    16, 25 -> "UNKNOWN_RETAINED"
-                                    24 -> "REFUSED_RETAINED"
-                                    else -> "RECOVERY_REQUIRED"
+                                    VeilLocalDeviceRouting.RecoveryInspection.NoCiphertext -> "NO_ORIGINAL_OPERATION"
+                                    VeilLocalDeviceRouting.RecoveryInspection.PreparedOriginal -> "PREPARED_LOCAL_UNVERIFIED"
+                                    is VeilLocalDeviceRouting.RecoveryInspection.Native -> when (status.status) {
+                                        61 -> "CIPHERTEXT_HELD_UNVERIFIED"
+                                        16, 25 -> "UNKNOWN_RETAINED"
+                                        24 -> "REFUSED_RETAINED"
+                                        else -> "RECOVERY_REQUIRED"
+                                    }
                                 }
                                 observed = setupProjection(label)
                             })
@@ -612,13 +616,26 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
         }
     }
 
+    // Presentation cleanup is independent of the original owner receipt.
+    // Preserve unexpected UI failures without preventing the selected close.
+    private fun closeAttachmentPresentation(closing: Boolean) {
+        try { if (closing) attachmentUi?.close() else attachmentUi?.invalidate() }
+        catch (failure: Throwable) { synchronized(gate) {
+            if (attachmentCleanupFailure == null) attachmentCleanupFailure = failure
+        } }
+    }
+    private fun attachmentCleanupObservation(): String {
+        if (synchronized(gate) { attachmentCleanupFailure != null }) return "UNKNOWN"
+        return attachmentUi?.cleanupObservation() ?: "NONE"
+    }
+
     // Select admission/future atomically, but invoke owner.close and wait OUTSIDE
     // the Module gate. Concurrent close/destroy observes the same receipt slot.
     private fun selectOwnerClose(destroying: Boolean = false):
         CompletableFuture<VeilCryptoEngineOwner.Receipt<VeilCryptoEngineOwner.CloseDisposition>>? {
         // Synchronous presentation invalidation precedes any owner queue/wait,
         // including a close that is refused because an original is still busy.
-        attachmentUi?.invalidate()
+        closeAttachmentPresentation(false)
         var launch: VeilCryptoEngineOwner? = null
         val selected = synchronized(gate) {
             if (!destroying) check(!destroyed) { "VEIL_MODULE_DESTROYED" }
@@ -631,7 +648,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
                 launch = current
             }
         }
-        attachmentUi?.close()
+        closeAttachmentPresentation(true)
         launch?.let { current ->
             try { selected!!.complete(current.close()) }
             catch (failure: Throwable) { selected!!.completeExceptionally(failure) }
@@ -652,7 +669,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
                 val receipt = selected.getNow(null)
                 if (receipt == null || !receipt.done()) "OBSERVATION_PENDING" else receipt.await(1L).name
             } catch (_: Throwable) { "CLOSE_RECEIPT_FAILED" }
-            return mapOf("closeStatus" to status, "nativeBoundary" to "REQUIRED",
+            return mapOf("closeStatus" to status, "attachmentCleanup" to attachmentCleanupObservation(), "nativeBoundary" to "REQUIRED",
                 "owner" to captured.second?.let { projection(it.read()) })
     }
 
@@ -769,7 +786,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
         }
 
         OnDestroy {
-            attachmentUi?.close()
+            closeAttachmentPresentation(true)
             markDestroyedAdmission()
             // No Module monitor across platform/owner calls or receipt waits.
             deviceAuthentication.invalidate()

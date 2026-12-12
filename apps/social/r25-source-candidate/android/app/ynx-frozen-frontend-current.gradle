@@ -1,0 +1,136 @@
+// Exact current normal-product UI from the immutable current P02 frontend source selection.
+// Build-only byte binding. Never a Source, identity, device or signing grant.
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.security.MessageDigest
+import org.gradle.api.GradleException
+
+if (!(findProperty('ynxVeilNormalProductQa') ?: 'false').toBoolean() ||
+    !(findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+    throw new GradleException('SOCIAL_CURRENT_REQUIRES_NORMAL_KERNEL_QA')
+}
+if (!(findProperty('hermesEnabled') ?: 'true').toBoolean()) {
+    throw new GradleException('SOCIAL_CURRENT_REQUIRES_MATCHING_HERMES')
+}
+def frozenCurrentDigest = { byte[] raw -> MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString() }
+def frozenCurrentRootProperty = findProperty('ynxFrozenFrontendCurrentRoot')
+def frozenCurrentManifestProperty = findProperty('ynxFrozenFrontendCurrentPins')
+def frozenCurrentManifestSha = findProperty('ynxFrozenFrontendCurrentPinsSha256')?.toString()
+if (!frozenCurrentRootProperty || !frozenCurrentManifestProperty ||
+    !(frozenCurrentManifestSha ==~ /[0-9a-f]{64}/)) {
+    throw new GradleException('SOCIAL_CURRENT_EXACT_EXPORT_BINDING_REQUIRED')
+}
+def frozenCurrentRoot = file(frozenCurrentRootProperty)
+def frozenCurrentManifestFile = file(frozenCurrentManifestProperty)
+if (!frozenCurrentRoot.isDirectory() || Files.isSymbolicLink(frozenCurrentRoot.toPath()) ||
+    !frozenCurrentManifestFile.isFile() || Files.isSymbolicLink(frozenCurrentManifestFile.toPath())) {
+    throw new GradleException('SOCIAL_CURRENT_EXPORT_MANIFEST_REFUSED')
+}
+byte[] frozenCurrentManifestRaw = Files.readAllBytes(frozenCurrentManifestFile.toPath())
+if (frozenCurrentManifestRaw.length < 1 || frozenCurrentManifestRaw.length > 32768 ||
+    frozenCurrentDigest(frozenCurrentManifestRaw) != frozenCurrentManifestSha) {
+    throw new GradleException('SOCIAL_CURRENT_EXPORT_MANIFEST_MISMATCH')
+}
+def frozenCurrentManifest = new groovy.json.JsonSlurper().parseText(new String(frozenCurrentManifestRaw, 'UTF-8'))
+if (frozenCurrentManifest.schema != 1 ||
+    frozenCurrentManifest.sourceInputsSha256 != 'f498d129c920c6fb5cd0069c28fadeb2e6d29d6000c112703cac0320901dd26c' ||
+    !(frozenCurrentManifest.files instanceof List) || frozenCurrentManifest.files.size() != 4) {
+    throw new GradleException('SOCIAL_CURRENT_SOURCE_OR_EXPORT_CONTRACT_MISMATCH')
+}
+def frozenCurrentPins = frozenCurrentManifest.files
+def frozenCurrentDestinations = [
+    'assets/index.android.bundle',
+    'assets/ynx-social/frontend-current/assetmap.json',
+    'res/drawable-mdpi/assets_ynxoriginallogo.png',
+    'assets/ynx-social/frontend-current/metadata.json'
+] as Set
+if (frozenCurrentPins.collect { it.destination }.toSet() != frozenCurrentDestinations ||
+    frozenCurrentPins.collect { it.relative }.toSet().size() != 4 ||
+    frozenCurrentPins.any { pin -> !(pin.relative instanceof String) || pin.relative.length() < 1 ||
+        pin.relative.startsWith('/') || pin.relative.contains('\\') ||
+        pin.relative.tokenize('/').any { it == '.' || it == '..' } ||
+        !(pin.bytes instanceof Number) || pin.bytes.longValue() < 1 ||
+        pin.bytes.longValue() > 67108864 || !(pin.sha256 ==~ /[0-9a-f]{64}/) }) {
+    throw new GradleException('SOCIAL_CURRENT_EXPORT_FILES_REFUSED')
+}
+def frozenCurrentOutput = layout.buildDirectory.dir('generated/ynxFrozenFrontendCurrent/m1Qa')
+def stageFrozenCurrent = tasks.register('stageYnXFrozenFrontendCurrent') {
+    inputs.file(frozenCurrentManifestFile)
+    inputs.property('frozenManifestSHA256', frozenCurrentManifestSha)
+    inputs.property('frozenPins', groovy.json.JsonOutput.toJson(frozenCurrentPins))
+    frozenCurrentPins.each { pin -> inputs.file(new File(frozenCurrentRoot, pin.relative)) }
+    outputs.dir(frozenCurrentOutput)
+    outputs.upToDateWhen { false }
+    doLast {
+        if (frozenCurrentDigest(Files.readAllBytes(frozenCurrentManifestFile.toPath())) != frozenCurrentManifestSha) {
+            throw new GradleException('SOCIAL_CURRENT_EXPORT_MANIFEST_CHANGED')
+        }
+        def copies = []
+        frozenCurrentPins.each { pin ->
+            def source = new File(frozenCurrentRoot, pin.relative)
+            if (!source.isFile() || Files.isSymbolicLink(source.toPath()) ||
+                !source.canonicalPath.startsWith(frozenCurrentRoot.canonicalPath + File.separator)) {
+                throw new GradleException('SOCIAL_CURRENT_INPUT_REFUSED: ' + pin.relative)
+            }
+            byte[] raw = Files.readAllBytes(source.toPath())
+            if (raw.length != pin.bytes || frozenCurrentDigest(raw) != pin.sha256) {
+                throw new GradleException('SOCIAL_CURRENT_INPUT_MISMATCH: ' + pin.relative)
+            }
+            if (pin.destination == 'assets/index.android.bundle') {
+                if (pin.sha256 == '4d9e02b6a4a1d8364061e330d24b1d6fb7205a8846fabb0677029d7919671962') {
+                    throw new GradleException('SOCIAL_CURRENT_OLD_R112_HBC_REFUSED')
+                }
+                if (pin.sha256 == '18e0a358691391f1b2b008ba4a79444dd89d15e062e39be8d68a7c7da89b329e') {
+                    throw new GradleException('SOCIAL_CURRENT_OLD_QA10_HBC_REFUSED')
+                }
+                if (raw.length < 12 || raw[0..7].collect { String.format('%02x', it & 255) }.join('') != 'c61fbc03c103191f' ||
+                    ByteBuffer.wrap(raw, 8, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() != 98) {
+                    throw new GradleException('SOCIAL_CURRENT_HERMES_FORMAT_MISMATCH')
+                }
+            }
+            if (pin.destination == 'res/drawable-mdpi/assets_ynxoriginallogo.png' &&
+                (raw.length != 104171 || pin.sha256 != 'df071f540f21d54e92286fd709df5293187c269058850820adb11e7c5087c12d')) {
+                throw new GradleException('SOCIAL_CURRENT_ORIGINAL_LOGO_MISMATCH')
+            }
+            copies.add([pin:pin, raw:raw])
+        }
+        copies.each { copy ->
+            def output = new File(frozenCurrentOutput.get().asFile, copy.pin.destination)
+            output.parentFile.mkdirs()
+            Files.write(output.toPath(), (byte[]) copy.raw)
+            if (frozenCurrentDigest(Files.readAllBytes(output.toPath())) != copy.pin.sha256) {
+                throw new GradleException('SOCIAL_CURRENT_OUTPUT_MISMATCH: ' + copy.pin.destination)
+            }
+        }
+        def keep = new File(frozenCurrentOutput.get().asFile, 'res/raw/ynx_current_keep.xml')
+        keep.parentFile.mkdirs()
+        keep.setText('<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/assets_ynxoriginallogo" />\n', 'UTF-8')
+        def identity = new File(frozenCurrentOutput.get().asFile, 'assets/ynx-social/frontend-current/identity.json')
+        identity.parentFile.mkdirs()
+        identity.setText(groovy.json.JsonOutput.toJson([
+            kind:'YNX_SOCIAL_FROZEN_FRONTEND_CURRENT',
+            entry:'index.ts -> src/VeilSocialApp.tsx',
+            hermesBytecodeFormat:98,
+            sourceInputsSHA256:frozenCurrentManifest.sourceInputsSha256,
+            sourceInputBinding:'client-exact-frontend-source-selection-bytes',
+            exportPinsSHA256:frozenCurrentManifestSha,
+            files:frozenCurrentPins.collect { pin -> [path:pin.destination, bytes:pin.bytes, sha256:pin.sha256] }
+        ]) + '\n', 'UTF-8')
+    }
+}
+android.sourceSets.m1Qa.assets.srcDir(frozenCurrentOutput.map { it.dir('assets') })
+android.sourceSets.m1Qa.res.srcDir(frozenCurrentOutput.map { it.dir('res') })
+tasks.configureEach {
+    if (name == 'preM1QaBuild' || name == 'mergeM1QaAssets' || name == 'mergeM1QaResources') dependsOn(stageFrozenCurrent)
+    if (name == 'createBundleM1QaJsAndAssets') {
+        enabled = false // The selected actual export already is HBC98; never compile HBC as JS.
+        dependsOn(stageFrozenCurrent)
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.project == project && it.name == 'assembleM1Qa' } &&
+        tasks.findByName('createBundleM1QaJsAndAssets') == null) {
+        throw new GradleException('SOCIAL_CURRENT_NORMAL_BUNDLE_TASK_NOT_WIRED')
+    }
+}

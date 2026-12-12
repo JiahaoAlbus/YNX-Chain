@@ -52,6 +52,7 @@ internal class VeilInitialPrekeyHttp private constructor(
         var publication: Publication? = null
         var claim: Claim? = null
         var retainedOriginal: JSONObject? = null
+        var writeOutcomeUnknown = false
     }
     private data class Receipt(val status: Int, val bytes: ByteArray, val complete: Boolean)
     internal data class Publication(val operation: String, val bundleSha256: String,
@@ -190,15 +191,8 @@ internal class VeilInitialPrekeyHttp private constructor(
     init {
         current()
         source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
-            val index = records.history(INDEX) ?: return@transaction
-            validateIndex(index)
-            val ids = index.getJSONArray("ids")
-            for (i in 0 until ids.length()) {
-                val id = ids.getString(i)
-                val row = checkNotNull(records.history(id)) { "VEIL_PREKEY_HTTP_JOURNAL_REQUIRED" }
-                validateRow(row, id)
-                if (row.getString("phase") !in setOf("PUBLISHED", "SESSION_ESTABLISHED")) retained = true
-            }
+            val rows = indexedRows(records)
+            retained = rows == null || rows.any { it.getString("phase") !in setOf("PUBLISHED", "SESSION_ESTABLISHED") }
         }
         current()
     }
@@ -218,32 +212,74 @@ internal class VeilInitialPrekeyHttp private constructor(
     private fun key(operation: String, logical: String) = "prekey-http-" + sha((operation + "\u0000" + logical).toByteArray(Charsets.UTF_8))
     private fun validateIndex(index: JSONObject) {
         require(index.keys().asSequence().toSet() == setOf("version", "account", "ids") &&
-            index.get("version") == 1 && index.getString("account") == account)
+            index.get("version") == 1 && index.get("account") is String && index.get("account") == account)
         val ids = index.getJSONArray("ids")
         require(ids.length() <= 32)
         val seen = hashSetOf<String>()
-        for (i in 0 until ids.length()) require(Regex("prekey-http-[0-9a-f]{64}").matches(ids.getString(i)) && seen.add(ids.getString(i)))
+        for (i in 0 until ids.length()) { val id = ids.get(i); require(id is String && Regex("prekey-http-[0-9a-f]{64}").matches(id) && seen.add(id)) }
     }
     private fun validateRow(row: JSONObject, id: String) {
+        require(listOf("key", "account", "operation", "logical", "phase").all { row.get(it) is String })
         require(row.get("version") == 1 && row.getString("key") == id && row.getString("account") == account)
         require(row.getString("operation") in setOf("publish", "claim") &&
             row.getString("key") == key(row.getString("operation"), row.getString("logical")))
         require(row.getString("phase") in PHASES)
     }
+    // Null means absent or incomplete index; it never proves a fresh store.
+    // Enumerate within the same protected transaction, without exposing IDs to UI.
+    private fun indexedRows(records: VeilMatrixProductBinding.Records): List<JSONObject>? {
+        val names = records.historyIds()
+        require(names.size <= 4096 && names.distinct().size == names.size)
+        val discovered = names.filter { it.startsWith("prekey-http-") }
+        require(discovered.all { Regex("prekey-http-[0-9a-f]{64}").matches(it) })
+        val index = records.history(INDEX) ?: return null
+        validateIndex(index)
+        val ids = index.getJSONArray("ids")
+        val indexed = (0 until ids.length()).map { ids.getString(it) }
+        if (indexed.toSet() != discovered.toSet()) return null
+        return indexed.map { id ->
+            checkNotNull(records.history(id)) { "VEIL_PREKEY_HTTP_JOURNAL_REQUIRED" }.also { validateRow(it, id) }
+        }
+    }
+    private fun retainObservationFailure(failure: Throwable) {
+        retained = true
+        if (firstFailure == null) firstFailure = failure
+    }
     private fun read(key: String): JSONObject? {
-        current()
-        return source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
-            records.history(key)?.also { validateRow(it, key) }
-        }.also { current() }
+        checked()
+        try {
+            current()
+            return source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
+                records.history(key)?.also { validateRow(it, key) }
+            }.also { current() }
+        } catch (failure: Throwable) {
+            retainObservationFailure(failure)
+            throw failure
+        }
     }
     private fun select(operation: String, logical: String, body: ByteArray, transport: ByteArray, budgetMs: Long): Attempt {
         checked(); check(!active) { "VEIL_PREKEY_HTTP_REENTRANT" }
+        check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
         require(budgetMs in 1L..30000L)
         val id = key(operation, logical)
-        // Refuse before modifying an earlier original, nonce, result or failure.
+        val rows = try {
+            current()
+            val result = source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
+                val indexed = checkNotNull(indexedRows(records)) { "VEIL_PREKEY_HTTP_INDEX_RECOVERY_REQUIRED" }
+                check(indexed.all { it.getString("phase") in setOf("PUBLISHED", "SESSION_ESTABLISHED") }) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
+                indexed
+            }
+            current()
+            result
+        } catch (failure: Throwable) {
+            retainObservationFailure(failure)
+            throw failure
+        }
+        // The complete, current snapshot is only a preflight; persist repeats
+        // its checks in WRITE and retains UNKNOWN on any later race or failure.
         check(!attempts.containsKey(id)) { "VEIL_PREKEY_HTTP_ORIGINAL_ALREADY_SELECTED" }
-        check(read(id) == null) { "VEIL_PREKEY_HTTP_ORIGINAL_READBACK_ONLY" }
-        check(attempts.size < 32) { "VEIL_PREKEY_HTTP_CAPACITY" }
+        check(rows.none { it.getString("key") == id }) { "VEIL_PREKEY_HTTP_ORIGINAL_READBACK_ONLY" }
+        check(attempts.size < 32 && rows.size < 32) { "VEIL_PREKEY_HTTP_CAPACITY" }
         val attempt = Attempt(id, operation, logical, body.copyOf(), transport.copyOf(),
             System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs))
         attempts[id] = attempt; retained = true; active = true
@@ -257,16 +293,22 @@ internal class VeilInitialPrekeyHttp private constructor(
     }
     private fun persist(attempt: Attempt, phase: String, first: Boolean = false) {
         require(phase in PHASES)
+        check(!attempt.writeOutcomeUnknown) { "VEIL_PREKEY_HTTP_WRITE_OUTCOME_UNKNOWN" }
         attempt.phase = phase // fence BEFORE any external storage/current call
-        source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.WRITE) { records ->
-            val index = records.history(INDEX) ?: JSONObject().put("version", 1).put("account", account).put("ids", org.json.JSONArray())
+        val written = try { source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.WRITE) { records ->
+            check(indexedRows(records) != null) { "VEIL_PREKEY_HTTP_INDEX_RECOVERY_REQUIRED" }
+            val index = checkNotNull(records.history(INDEX))
             validateIndex(index)
             val ids = index.getJSONArray("ids")
             val old = records.history(attempt.key)
             if (first) {
                 check(old == null && ids.length() < 32 && (0 until ids.length()).none { ids.getString(it) == attempt.key })
                 ids.put(attempt.key); records.history(INDEX, index)
-            } else { checkNotNull(old); validateRow(old, attempt.key) }
+            } else {
+                val expected = checkNotNull(attempt.retainedOriginal) { "VEIL_PREKEY_HTTP_PREIMAGE_REQUIRED" }
+                val currentRow = checkNotNull(old); validateRow(currentRow, attempt.key)
+                check(currentRow.toString() == expected.toString()) { "VEIL_PREKEY_HTTP_ORIGINAL_CHANGED" }
+            }
             val row = (attempt.retainedOriginal?.let { JSONObject(it.toString()) } ?: JSONObject())
                 .put("version", 1).put("key", attempt.key).put("account", account)
                 .put("operation", attempt.operation).put("logical", attempt.logical).put("phase", phase)
@@ -281,14 +323,21 @@ internal class VeilInitialPrekeyHttp private constructor(
                 .put("route", it.route).put("logical", it.logical).put("bundle", b64(it.canonicalBundle)).put("bundleSHA256", it.bundleSha256)) }
             row.put("failureRetained", attempt.first != null)
             records.history(attempt.key, row)
+            JSONObject(row.toString())
+        } } catch (failure: Throwable) {
+            // The transaction may already have committed. Never issue a second
+            // write from this actor to disguise a conflict or lost receipt.
+            attempt.writeOutcomeUnknown = true
+            throw failure
         }
+        attempt.retainedOriginal = written
     }
     private fun fail(attempt: Attempt, error: Throwable): Nothing {
         if (attempt.first == null) attempt.first = error
         else if (attempt.first !== error) try { attempt.first!!.addSuppressed(error) } catch (_: Throwable) { }
         if (firstFailure == null) firstFailure = attempt.first
         retained = true; attempt.phase = "UNKNOWN"
-        try { persist(attempt, "UNKNOWN") } catch (secondary: Throwable) {
+        if (!attempt.writeOutcomeUnknown) try { persist(attempt, "UNKNOWN") } catch (secondary: Throwable) {
             if (secondary !== attempt.first) try { attempt.first!!.addSuppressed(secondary) } catch (_: Throwable) { }
         }
         throw checkNotNull(attempt.first)
@@ -388,9 +437,8 @@ internal class VeilInitialPrekeyHttp private constructor(
         finally { active = false }
     }
     private fun hasUnfinishedRows(): Boolean = source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
-        val index = records.history(INDEX) ?: return@transaction false
-        validateIndex(index); val ids = index.getJSONArray("ids")
-        (0 until ids.length()).any { i -> val id=ids.getString(i);val row=checkNotNull(records.history(id));validateRow(row,id);row.getString("phase") !in setOf("PUBLISHED","SESSION_ESTABLISHED") }
+        val rows = indexedRows(records) ?: return@transaction true
+        rows.any { row -> row.getString("phase") !in setOf("PUBLISHED","SESSION_ESTABLISHED") }
     }
     /** Called by the normal product owner with the SAME original fd2 from its
      * actual FirstDeviceIntent/public-original cache, never a bundle hash ID. */
@@ -399,10 +447,29 @@ internal class VeilInitialPrekeyHttp private constructor(
         val id = key("publish", operation)
         read(id)?.let { row ->
             if(row.getString("phase")!="PUBLISHED"){reconcileOriginalAuthorization(row,budgetMs);error("VEIL_PREKEY_HTTP_ORIGINAL_READBACK_ONLY")}
-            val p=row.getJSONObject("published")
-            require(p.getString("operation")==operation && p.getString("account")==account)
-            current();return Publication(operation,p.getString("bundleSHA256"),account,p.getString("device"))
+            // Re-read the exact original and the complete index in one protected
+            // snapshot. A changed original or any unfinished row cannot admit work.
+            check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
+            val verified = try {
+                current()
+                val result = source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
+                    val rows = checkNotNull(indexedRows(records)) { "VEIL_PREKEY_HTTP_INDEX_RECOVERY_REQUIRED" }
+                    check(rows.all { it.getString("phase") in setOf("PUBLISHED", "SESSION_ESTABLISHED") }) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
+                    val same = checkNotNull(rows.singleOrNull { it.getString("key") == id }) { "VEIL_PREKEY_HTTP_JOURNAL_REQUIRED" }
+                    check(same.toString() == row.toString()) { "VEIL_PREKEY_HTTP_ORIGINAL_CHANGED" }
+                    val published = same.getJSONObject("published")
+                    require(published.getString("operation") == operation && published.getString("account") == account)
+                    Publication(operation, published.getString("bundleSHA256"), account, published.getString("device"))
+                }
+                current()
+                result
+            } catch (failure: Throwable) {
+                retainObservationFailure(failure)
+                throw failure
+            }
+            return verified
         }
+        check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
         val bundle = source.initialPublicBundle()
         val body = ("{\"operation\":\"" + operation + "\",\"bundle\":\"" + b64(bundle) + "\",\"bundleSHA256\":\"" + sha(bundle) + "\"}").toByteArray(Charsets.UTF_8)
         val attempt = select("publish", operation, body, transport("publish"), budgetMs)

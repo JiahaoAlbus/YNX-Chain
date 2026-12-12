@@ -99,6 +99,12 @@ internal class VeilDeviceEnrollmentCoordinator(
     fun revalidateLocalGenesis(original: VeilLocalGenesisProducer.Original) {
         localGenesisImage(); localGenesisProducer.revalidate(original)
     }
+    /** Observation must never flush another operation's dirty journal. */
+    fun observePreparedLocalGenesis(original: VeilLocalGenesisProducer.Original) {
+        owner(); check(!dirty && !storageUnknown) { "LOCAL_INTENT_OBSERVATION_DIRTY_OR_UNKNOWN" }
+        check(records.values.none { !terminal(it.phase) }) { "LOCAL_INTENT_ENROLLMENT_PENDING" }
+        localGenesisProducer.revalidate(original)
+    }
     /** Must follow normal system authentication, but does NOT accept a Boolean
      * claiming authentication. Actual provider policy still enforces it. */
     fun markLocalGenesisBeforeSubmission(original: VeilLocalGenesisProducer.Original): VeilLocalGenesisInput {

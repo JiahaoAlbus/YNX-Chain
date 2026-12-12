@@ -1,9 +1,21 @@
 const path = require('node:path');
+const fs = require('node:fs');
 const {getDefaultConfig} = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
 const expoResolveRequest = config.resolver.resolveRequest;
 const applicationEntry = path.join(__dirname, 'index.ts');
+
+// Metro must watch the real location when dependencies are linked outside the
+// project. Preserve Expo's resolver and its existing search paths.
+const localModules = path.join(__dirname, 'node_modules');
+if (fs.existsSync(localModules)) {
+  const realModules = fs.realpathSync(localModules);
+  if (realModules !== localModules) {
+    config.watchFolders = [...new Set([...(config.watchFolders || []), realModules])];
+    config.resolver.nodeModulesPaths = [...new Set([...(config.resolver.nodeModulesPaths || []), realModules])];
+  }
+}
 
 // Linked packages must share the application's React Native runtime. Resolving
 // a peer from its external real path otherwise installs a second AppRegistry:

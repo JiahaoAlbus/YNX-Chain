@@ -1,0 +1,89 @@
+// Exact frozen R92 product UI. Build-only selection, never an identity grant.
+// Keep the normal kernel/carrier/JNI/signing/permission gates unchanged.
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.security.MessageDigest
+import org.gradle.api.GradleException
+
+if (!(findProperty('ynxVeilNormalProductQa') ?: 'false').toBoolean() ||
+    !(findProperty('ynxVeilKernel') ?: 'false').toBoolean()) {
+    throw new GradleException('SOCIAL_R92_REQUIRES_NORMAL_KERNEL_QA')
+}
+if (!(findProperty('hermesEnabled') ?: 'true').toBoolean()) {
+    throw new GradleException('SOCIAL_R92_REQUIRES_MATCHING_HERMES')
+}
+def frozenR92Root = file(findProperty('ynxFrozenFrontendR92Root') ?: "/Volumes/西部数据/YNX-large-work/original-a-builds/social-source90-r92-normal-20261024/frontend/output/android-export")
+def frozenR92Pins = new groovy.json.JsonSlurper().parseText("[{\"relative\":\"_expo/static/js/android/index-955f8bff5ae6889a091a4dbd127fcdaf.hbc\",\"bytes\":3751193,\"sha256\":\"18e0a358691391f1b2b008ba4a79444dd89d15e062e39be8d68a7c7da89b329e\",\"destination\":\"assets/index.android.bundle\"},{\"relative\":\"assetmap.json\",\"bytes\":581,\"sha256\":\"1cb7722a7d09bff0185fd4d9c6a43eb0704384c44ccefe931e30246bc31d88c9\",\"destination\":\"assets/ynx-social/frontend-r92/assetmap.json\"},{\"relative\":\"assets/886ac0507f3889d6fb7acf8c78bfa78c\",\"bytes\":104171,\"sha256\":\"df071f540f21d54e92286fd709df5293187c269058850820adb11e7c5087c12d\",\"destination\":\"res/drawable-mdpi/assets_ynxoriginallogo.png\"},{\"relative\":\"metadata.json\",\"bytes\":212,\"sha256\":\"85862b960c6417d51136f3997a17e24283318c1ee3d6888589b424290acc82bb\",\"destination\":\"assets/ynx-social/frontend-r92/metadata.json\"}]")
+def frozenR92Output = layout.buildDirectory.dir('generated/ynxFrozenFrontendR92/m1Qa')
+def frozenR92Digest = { byte[] raw -> MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString() }
+def stageFrozenR92 = tasks.register('stageYnXFrozenFrontendR92') {
+    inputs.property('frozenPins', groovy.json.JsonOutput.toJson(frozenR92Pins))
+    frozenR92Pins.each { pin -> inputs.file(new File(frozenR92Root, pin.relative)) }
+    outputs.dir(frozenR92Output)
+    // Recheck actual inputs even with a cached output; no ambient Metro fallback.
+    outputs.upToDateWhen { false }
+    doLast {
+        def copies = []
+        frozenR92Pins.each { pin ->
+            def source = new File(frozenR92Root, pin.relative)
+            if (!source.isFile() || Files.isSymbolicLink(source.toPath()) ||
+                !source.canonicalPath.startsWith(frozenR92Root.canonicalPath + File.separator)) {
+                throw new GradleException('SOCIAL_R92_INPUT_REFUSED: ' + pin.relative)
+            }
+            byte[] raw = Files.readAllBytes(source.toPath())
+            if (raw.length != pin.bytes || frozenR92Digest(raw) != pin.sha256) {
+                throw new GradleException('SOCIAL_R92_INPUT_MISMATCH: ' + pin.relative)
+            }
+            if (pin.destination == 'assets/index.android.bundle') {
+                if (raw.length < 12 || raw[0..7].collect { String.format('%02x', it & 255) }.join('') != 'c61fbc03c103191f' ||
+                    ByteBuffer.wrap(raw, 8, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() != 98) {
+                    throw new GradleException('SOCIAL_R92_HERMES_FORMAT_MISMATCH')
+                }
+            }
+            copies.add([pin:pin, raw:raw])
+        }
+        // Check all four immutable inputs before publishing any generated output.
+        copies.each { copy ->
+            def output = new File(frozenR92Output.get().asFile, copy.pin.destination)
+            output.parentFile.mkdirs()
+            Files.write(output.toPath(), (byte[]) copy.raw)
+            if (frozenR92Digest(Files.readAllBytes(output.toPath())) != copy.pin.sha256) {
+                throw new GradleException('SOCIAL_R92_OUTPUT_MISMATCH: ' + copy.pin.destination)
+            }
+        }
+        // The resource name is computed at runtime in HBC, not a literal use.
+        def keep = new File(frozenR92Output.get().asFile, 'res/raw/ynx_r92_keep.xml')
+        keep.parentFile.mkdirs()
+        keep.setText("<resources xmlns:tools=\"http://schemas.android.com/tools\" tools:keep=\"@drawable/assets_ynxoriginallogo\" />\n", 'UTF-8')
+        def identity = new File(frozenR92Output.get().asFile, 'assets/ynx-social/frontend-r92/identity.json')
+        identity.parentFile.mkdirs()
+        identity.setText(groovy.json.JsonOutput.toJson([
+            kind:'YNX_SOCIAL_FROZEN_FRONTEND_R92',
+            entry:'index.ts -> src/VeilSocialApp.tsx',
+            hermesBytecodeFormat:98,
+            sourceInputsSHA256:'60c302f681f555503b00c841920328ef94442ef708ddf401288658a6648de5de',
+            sourceInputBinding:'selected-input-manifest-bytes',
+            files:frozenR92Pins.collect { pin -> [path:pin.destination, bytes:pin.bytes, sha256:pin.sha256] }
+        ]) + '\n', 'UTF-8')
+    }
+}
+// Feed the normal M1Qa variant. Never overwrite old task output or source assets.
+android.sourceSets.m1Qa.assets.srcDir(frozenR92Output.map { it.dir('assets') })
+android.sourceSets.m1Qa.res.srcDir(frozenR92Output.map { it.dir('res') })
+tasks.configureEach {
+    if (name == 'preM1QaBuild' || name == 'mergeM1QaAssets' || name == 'mergeM1QaResources') {
+        dependsOn(stageFrozenR92)
+    }
+    if (name == 'createBundleM1QaJsAndAssets') {
+        // Already HBC98: never rebundle the old UI or compile HBC as JS again.
+        enabled = false
+        dependsOn(stageFrozenR92)
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.project == project && it.name == 'assembleM1Qa' } &&
+        tasks.findByName('createBundleM1QaJsAndAssets') == null) {
+        throw new GradleException('SOCIAL_R92_NORMAL_BUNDLE_TASK_NOT_WIRED')
+    }
+}

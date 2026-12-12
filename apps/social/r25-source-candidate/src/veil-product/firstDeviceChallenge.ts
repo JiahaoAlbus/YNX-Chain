@@ -75,7 +75,13 @@ export class FirstDeviceChallengeGate {
       }
       if (action === 'cancel' && !this.canCancel()) return this.snapshot.result ?? challengeResult('CHALLENGE_REQUIRED');
       const selectedWindow = action === 'begin' ? captureRegistrationUiWindow(this.registrationUiWindow()) : null;
-      this.module ??= Promise.resolve().then(this.load);
+      if (this.module === null) {
+        const loading = Promise.resolve().then(this.load);
+        this.module = loading;
+        // A failed load cannot have called Native. Keep the original UNKNOWN
+        // fence, but allow later observation to load the bridge.
+        void loading.catch(() => { if (this.module === loading) this.module = null; });
+      }
       const actual = this.module.then(async module => {
         if (!module) return challengeResult('UNAVAILABLE');
         if (action === 'observe') return decodeChallenge(await module.observeFirstDeviceChallenge());

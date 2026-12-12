@@ -1,0 +1,3 @@
+package android.database
+interface Cursor:java.io.Closeable { fun moveToFirst():Boolean; fun getColumnIndex(s:String):Int; fun isNull(i:Int):Boolean; fun getString(i:Int):String; fun getLong(i:Int):Long }
+class MatrixCursor(c:Array<out String>):Cursor { fun addRow(v:Array<Any>){}; override fun moveToFirst()=false; override fun getColumnIndex(s:String)= -1; override fun isNull(i:Int)=true; override fun getString(i:Int)=""; override fun getLong(i:Int)=0L; override fun close(){} }

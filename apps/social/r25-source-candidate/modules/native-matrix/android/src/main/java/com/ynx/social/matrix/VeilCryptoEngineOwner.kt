@@ -67,6 +67,9 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
     private var nativeInitialPrekeys: VeilInitialPrekeyHttp? = null
     private var nativeInitialPrekeyOperation: String? = null
     private var nativeInitialPrekeyFailure: Throwable? = null
+    // A selected constructor may have opened a Source child before failing.
+    // Its first failure remains owned until a real cleanup contract exists.
+    private var nativeInitialPrekeyConstructionFailure: Throwable? = null
     // Routing hint only; every use still requires the original native current check.
     private var nativeMatrixSourceEligible = false
     private val acceptedDeviceOriginalStore = VeilAcceptedDeviceOriginalStore(context)
@@ -561,7 +564,7 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
             // The local-key intent is stored separately from enrollment rows.
             // Read only retained metadata, outside the owner publication gate.
             val retainedLocalIntent = pendingStatus == VeilDeviceEnrollmentPendingStore.Status.UNKNOWN ||
-                (coordinator!!.localGenesisStatus().record != null && resumedPreparedLocalIntent == null)
+                coordinator!!.localGenesisStatus().record != null
             synchronized(gate) { state = VeilLocalDeviceRouting.initialOwnerState(
                 reopenedRows, pendingStatus, retainedLocalIntent) }
             initResult.complete(Unit)
@@ -613,7 +616,8 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
                 }
                 val originalWorkRetained = try {
                     productWorkBlocksOwnerClose(nativeMatrixSource, nativeMatrixBinding,
-                        nativeMessageBusiness, productMessaging, nativeMessageAttachFailure, nativeInitialPrekeys) ||
+                        nativeMessageBusiness, productMessaging, nativeMessageAttachFailure, nativeInitialPrekeys,
+                        nativeInitialPrekeyConstructionFailure) ||
                         productPorts?.hasRetainedMessages() == true ||
                         ((coldRecoveryLease == null || coldRecoveryLease?.isRetired() == true) &&
                             coordinator?.hasColdJournalBorrow() == true) ||
@@ -755,7 +759,8 @@ internal fun retainAcceptedDeviceOriginal(operation: String, records: ByteArray)
         try {
             owner.acceptedDeviceOriginalStore.retainAccepted(operation, records)
             check(owner.nativeInitialPrekeyOperation == null || owner.nativeInitialPrekeyOperation == operation)
-            owner.nativeInitialPrekeyOperation = operation // SAME verified FirstDeviceIntent, not a digest-derived substitute
+            // PUBLIC cache and the warm intent do not prove the signed final-body operation binding.
+            // Retain the original cache; no prekey operation is admitted without the actual binding ABI.
         }
         catch (failure: Throwable) { owner.acceptedDeviceOriginalPersistenceFailure = failure; throw failure }
     }
@@ -784,7 +789,7 @@ fun restoreAcceptedProductOriginal(): ProductRecoveryObservation {
                     // Cache remains PUBLIC unverified transport. Native independently
                     // validates records; the server still checks exact enrollment fd2.
                     check(owner.nativeInitialPrekeyOperation == null || owner.nativeInitialPrekeyOperation == original.operation)
-                    owner.nativeInitialPrekeyOperation = original.operation
+                    // PUBLIC checksum detects corruption; it does not bind this operation to the signed final.
                     when (startOriginalAcceptedProduct()) {
                         ProductStartObservation.NATIVE_SOURCE_REQUIRED -> ProductRecoveryObservation.DEVICE_CURRENT_SOURCE_REQUIRED
                         ProductStartObservation.ATTACHED_OBSERVED -> ProductRecoveryObservation.ATTACHED_OBSERVED
@@ -805,11 +810,20 @@ private fun originalInitialPrekeyHttp(): VeilInitialPrekeyHttp {
     checked()
     val source = checkNotNull(owner.nativeMatrixSource)
     synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
+    owner.nativeInitialPrekeyConstructionFailure?.let { throw it }
     source.checkCurrent()
     owner.nativeInitialPrekeys?.let { check(it.uses(source)); return it }
-    val original = VeilInitialPrekeyHttp.create(source, owner.context.applicationContext.packageName) {
-        checked()
-        synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
+    val packageName = owner.context.applicationContext.packageName
+    // This profile rejection is determined before selecting any actor work.
+    require(packageName == "com.ynx.social.m1qa" || packageName == "com.ynx.social") { "VEIL_PREKEY_HTTP_PROFILE_NOT_CONFIGURED" }
+    val original = try {
+        VeilInitialPrekeyHttp.create(source, packageName) {
+            checked()
+            synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
+        }
+    } catch (failure: Throwable) {
+        if (owner.nativeInitialPrekeyConstructionFailure == null) owner.nativeInitialPrekeyConstructionFailure = failure
+        throw checkNotNull(owner.nativeInitialPrekeyConstructionFailure)
     }
     owner.nativeInitialPrekeys = original
     return original
@@ -819,8 +833,9 @@ private fun originalInitialPrekeyHttp(): VeilInitialPrekeyHttp {
 internal fun establishInitialConversation(command: Map<String, Any?>, context: Map<String, Any?>,
     peerDevice: String, logical: String): Map<String, Any?> {
     checked()
+    val operation = checkNotNull(owner.nativeInitialPrekeyOperation) { "VEIL_PREKEY_OPERATION_BINDING_REQUIRED" }
     val actor = originalInitialPrekeyHttp()
-    actor.ensureOwnPublished(checkNotNull(owner.nativeInitialPrekeyOperation))
+    actor.ensureOwnPublished(operation)
     val business = checkNotNull(owner.nativeMessageBusiness)
     return actor.claimAndEstablish(business, command, context, peerDevice, logical)
 }
@@ -838,6 +853,10 @@ fun processProductRequest(request: VeilSocialMessagingCoordinator.Request): Map<
     synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
     val product = owner.productMessaging ?: VeilSocialMessagingCoordinator().also { owner.productMessaging = it }
     return product.process(request) {
+        // Do not turn an earlier selected original persistence/restore failure
+        // into Source acquisition or a successful local projection.
+        if (owner.acceptedDeviceOriginalPersistenceFailure != null || owner.acceptedDeviceOriginalRestoreFailure != null)
+            return@process "REVIEW_REQUIRED"
         if (owner.nativeMatrixSourceEligible && !owner.nativeMessageAttached) startOriginalAcceptedProduct()
         // These existing local product actions do not publish/claim prekeys or send.
         // Original accepted-Source attachment, current/revoke/view/store checks and
@@ -850,13 +869,21 @@ fun processProductRequest(request: VeilSocialMessagingCoordinator.Request): Map<
             else -> false
         }
         if (!prekeyIndependent && owner.nativeMatrixSource != null && owner.nativeMessageAttached) {
+            val operation = owner.nativeInitialPrekeyOperation ?: run {
+                // Only a known unselected actor may use the read-only path.
+                // Existing actor/first failure can carry physical UNKNOWN debt.
+                val unselected = owner.nativeInitialPrekeys == null &&
+                    owner.nativeInitialPrekeyConstructionFailure == null && owner.nativeInitialPrekeyFailure == null
+                return@process if (request.isRead && unselected) "PREKEY_BINDING_REQUIRED" else
+                    if (unselected) "UNAVAILABLE" else "REVIEW_REQUIRED"
+            }
             try {
-                originalInitialPrekeyHttp().ensureOwnPublished(checkNotNull(owner.nativeInitialPrekeyOperation))
+                originalInitialPrekeyHttp().ensureOwnPublished(operation)
             } catch (failure: Throwable) {
                 if (owner.nativeInitialPrekeyFailure == null) owner.nativeInitialPrekeyFailure = failure
                 // Device authorization already succeeded independently. Do not
                 // relabel it, clear its data, or call ordinary sends before setup.
-                return@process if (owner.nativeInitialPrekeys?.hasRetainedWork() == true) "REVIEW_REQUIRED" else "UNAVAILABLE"
+                return@process if (owner.nativeInitialPrekeyConstructionFailure != null || owner.nativeInitialPrekeys?.hasRetainedWork() == true) "REVIEW_REQUIRED" else "UNAVAILABLE"
             }
         }
         null
@@ -998,7 +1025,8 @@ fun supportsDurableLocalGenesis(): Boolean {
         fun prepareLocalGenesis(): VeilLocalGenesisProducer.Original {
             val c = checked()
             synchronized(owner.gate) {
-                check(owner.state == State.LOCAL_PENDING && !owner.closeRequested && !owner.lostPending)
+                check(owner.state == State.LOCAL_PENDING && !owner.closeRequested && !owner.lostPending &&
+                    owner.resumedPreparedLocalIntent == null) { "VEIL_PREPARED_LOCAL_ORIGINAL_REVIEW_REQUIRED" }
                 check(owner.localGenesisInput == null && owner.localGenesisCommand == null)
             }
             check(supportsDurableLocalGenesis()) { "VEIL_LOCAL_GENESIS_BINDING_ABI_REQUIRED" }
@@ -1152,7 +1180,8 @@ fun supportsDurableLocalGenesis(): Boolean {
                 check(owner.coldRecoveryLease === lease && owner.coldReadStatus == 61)
                 val projection = lease.authenticateExistingLocalPair()
                 try {
-                    check(projection.size == 2657 && projection[0] == 5.toByte())
+                    VeilInitialRegistrationProposalData.decode(projection)
+                    lease.requireAuthenticatedPairCurrent(projection)
                     check(!owner.closeRequested && !owner.lostPending && owner.localAuthenticationOriginal === original)
                     owner.authenticatedColdRecoveryLease = lease
                     owner.authenticatedPublicProjection = projection
@@ -1167,24 +1196,27 @@ fun supportsDurableLocalGenesis(): Boolean {
                 cold.requireAuthenticatedPairCurrent(checkNotNull(owner.authenticatedPublicProjection))
             } else checkNotNull(owner.retainedRecoveryInput).revalidateOriginal(checkNotNull(owner.localGenesisCommand))
         }
-        fun inspectExistingLocalRecovery(): Int? {
+        fun inspectExistingLocalRecovery(): VeilLocalDeviceRouting.RecoveryInspection {
             val c = checked()
             synchronized(owner.gate) {
                 check(!owner.closeRequested && !owner.lostPending)
                 val original = c.localGenesisStatus()
+                val resumed = owner.resumedPreparedLocalIntent
+                if (resumed != null && owner.state == State.RECOVERY_PENDING && owner.firstFailure == null &&
+                    owner.localGenesisInput == null && owner.localGenesisCommand == null &&
+                    owner.retainedRecoveryInput == null && !owner.recoveryReadAttempted &&
+                    owner.ticketCount == 0 && owner.reopenedRows == 0) {
+                    check(c.durableStatus() == VeilDeviceEnrollmentPendingStore.Status.READY &&
+                        original.record === resumed.record && original.disposition == "PREPARED_LOCAL_UNVERIFIED")
+                    c.observePreparedLocalGenesis(resumed)
+                    return VeilLocalDeviceRouting.RecoveryInspection.PreparedOriginal
+                }
                 if (owner.state == State.LOCAL_PENDING && owner.firstFailure == null &&
                     owner.localGenesisInput == null && owner.localGenesisCommand == null &&
                     owner.retainedRecoveryInput == null && !owner.recoveryReadAttempted &&
                     owner.ticketCount == 0 && owner.reopenedRows == 0) {
                     if (c.durableStatus() == VeilDeviceEnrollmentPendingStore.Status.FRESH &&
-                        original.record == null && original.disposition == "NO_LOCAL_INTENT") return null
-                    val resumed = owner.resumedPreparedLocalIntent
-                    if (resumed != null) {
-                        check(c.durableStatus() == VeilDeviceEnrollmentPendingStore.Status.READY &&
-                            original.record === resumed.record && original.disposition == "PREPARED_LOCAL_UNVERIFIED")
-                        c.revalidateLocalGenesis(resumed)
-                        return null // Normal setup resumes; there is no ciphertext to restore yet.
-                    }
+                        original.record == null && original.disposition == "NO_LOCAL_INTENT") return VeilLocalDeviceRouting.RecoveryInspection.NoCiphertext
                 }
             }
             if (owner.localGenesisCommand == null && owner.localGenesisInput == null) {
@@ -1193,10 +1225,10 @@ fun supportsDurableLocalGenesis(): Boolean {
                 check(record.phase == VeilLocalGenesisProducer.Phase.SUBMITTED && record.nativeIds != null) {
                     "VEIL_COLD_SUBMITTED_ORIGINAL_REQUIRED"
                 }
-                return readColdLocalPairOriginal()
+                return VeilLocalDeviceRouting.RecoveryInspection.Native(readColdLocalPairOriginal())
             }
             val input = prepareExistingLocalRecovery()
-            return readPreparedExistingLocalRecovery(input)
+            return VeilLocalDeviceRouting.RecoveryInspection.Native(readPreparedExistingLocalRecovery(input))
         }
         fun prepareExistingLocalRecovery(): VeilLocalRecoveryInput {
             val c = checked()
@@ -1243,7 +1275,7 @@ fun supportsDurableLocalGenesis(): Boolean {
                 original.revalidateOriginal(command)
                 val projection = command.authenticateExistingLocalPair(original)
                 try {
-                    check(projection.size == 2657 && projection[0] == 5.toByte())
+                    VeilInitialRegistrationProposalData.decode(projection)
                     original.revalidateOriginal(command)
                     // Owned public bytes only. No JS projection or grant conversion.
                     owner.authenticatedPublicProjection = projection
@@ -1395,8 +1427,8 @@ internal class VeilNativeWorkerCustody {
  * successful business result or deletion of saved originals is implied. */
 internal fun productWorkBlocksOwnerClose(source: VeilNativeMatrixSource?, binding: VeilMatrixProductBinding?,
     business: VeilNativeMessageBusiness?, coordinator: VeilSocialMessagingCoordinator?, attachmentFailure: Throwable?,
-    initialPrekeys: VeilInitialPrekeyHttp? = null): Boolean {
-    if (initialPrekeys?.hasRetainedWork() == true) return true
+    initialPrekeys: VeilInitialPrekeyHttp? = null, initialPrekeyConstructionFailure: Throwable? = null): Boolean {
+    if (initialPrekeyConstructionFailure != null || initialPrekeys?.hasRetainedWork() == true) return true
     if (source == null) return attachmentFailure != null || binding != null || business != null ||
         coordinator?.hasWorkBlockingOwnerClose() == true
     if (binding != null && !binding.usesSourceForOwnerClose(source)) return true

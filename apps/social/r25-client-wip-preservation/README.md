@@ -1,0 +1,9 @@
+# Social Client source preservation — WIP
+
+This branch preserves source, tests and build configuration from the independent `r25-request-search-refresh-candidate-20261206` candidate. It is a source preservation branch, not a build or release input. Source was copied selectively: generated directories, caches, evidence binaries, dependencies, symlinks, keys and data were excluded. Existing files absent from the candidate were not deleted; the resulting directory is not an exact source closure and must not be packaged without a fresh provenance and dependency audit.
+
+The candidate's `src/VeilSocialApp.tsx` SHA-256 is `9ff373f59d43e97961d1cd557a664da6b5c848ceceb7b490aebff51b254a3781`; `src/veil-product/searchRootCase.test.ts` is `d14b99e4f8049a62ca86b154cfc20d64d658974762632d805bcbc033d18e9908`. Previously reported fixture tests 11/11 and Android TypeScript check are not device acceptance. The original two device review failures remain unresolved; actual Source, peer authorization and two-device validation are not supplied. No tests or build were run for this preservation commit.
+
+The patches in this directory are unapplied, isolated WIP. `UNREAD_ACCOUNT_WIP.patch` has an unresolved first-visible marking regression. `FORWARD_TEXT_WIP.patch` is unsafe to integrate or build due to an unresolved concurrent writer/expected-version condition. `HALTED_TIMER.patch` is preserved only as stopped work; the relationship to a platform-rejected synchronization operation was not proven independent. Do not execute, integrate or rebase those operations as a workaround. Original artifacts and failure logs remain in their original isolated directories.
+
+The existing internal debug APK belongs to the request-search candidate, not this selectively reconstructed repository tree; it is not a device or production release. This branch does not change the formal A build/release ownership or any authorization guard.

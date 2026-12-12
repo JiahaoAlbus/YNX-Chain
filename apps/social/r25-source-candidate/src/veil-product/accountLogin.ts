@@ -72,6 +72,15 @@ export class AccountLoginGate {
   readonly canSelectIntent = (intent: AccountEntryCase) => Object.hasOwn(intents, intent) && (this.originalState === 'ABSENT' || this.originalState === 'RETAINED') && (this.originalIntent === null || this.originalIntent === intent);
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   constructor(private readonly load: () => Promise<AccountLoginModule | null>) {}
+  /** Forget only a failed module load. Native failures never release this cache. */
+  private loadModule(): Promise<AccountLoginModule | null> {
+    if (this.module === null) {
+      const loading = Promise.resolve().then(this.load);
+      this.module = loading;
+      void loading.catch(() => { if (this.module === loading) this.module = null; });
+    }
+    return this.module;
+  }
   private changed() {
     this.snapshot = Object.freeze({intent: this.originalIntent, status: this.status, pending: this.active !== null, originalState: this.originalState, ...(this.diagnostic ? {diagnostic: this.diagnostic} : {}), ...(this.failureDiagnostic ? {failureDiagnostic: this.failureDiagnostic} : {})});
     for (const listener of this.listeners) { try { listener(); } catch { /* UI cannot release native custody. */ } }
@@ -87,8 +96,7 @@ export class AccountLoginGate {
     if (this.originalIntent !== null) return this.observeOriginal(timeoutMs);
     if (this.active && this.activeKey !== 'recover') return result('BUSY');
     if (!this.active) {
-      if (this.module === null) this.module = Promise.resolve().then(this.load);
-      const call = this.module.then(async module => {
+      const call = this.loadModule().then(async module => {
         if (!module) { this.originalState = 'UNAVAILABLE'; return result('UNAVAILABLE'); }
         if (!module.readAccountLoginOriginal) { this.originalState = 'UNAVAILABLE'; return result('REVIEW_REQUIRED'); }
         const observed = decodeAccountLoginOriginal(await module.readAccountLoginOriginal());
@@ -137,8 +145,7 @@ export class AccountLoginGate {
     if (this.active && this.activeKey !== key) return result('BUSY');
     if (!this.active) {
       if (key === 'begin') this.beginSelected = true;
-      if (this.module === null) this.module = Promise.resolve().then(this.load);
-      const call = this.module.then(async module => {
+      const call = this.loadModule().then(async module => {
         if (!module) return result('UNAVAILABLE');
         if (key === 'resume') {
           if (!module.readAccountLoginOriginal) return result('REVIEW_REQUIRED');

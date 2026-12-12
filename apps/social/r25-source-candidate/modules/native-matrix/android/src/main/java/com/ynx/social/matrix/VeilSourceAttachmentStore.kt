@@ -22,11 +22,13 @@ internal class VeilSourceAttachmentStore(
     }
     fun available(): Boolean = ui?.available() == true && try { VeilSourceAttachmentCrypto.available() }
         catch (_: UnsatisfiedLinkError) { false }
+    fun canOpen(): Boolean = available() && ui?.canShow() == true
     private fun key(id: String, part: String) = "attachment-v5:$id:$part"
     private fun selected(records: VeilMatrixProductBinding.Records, id: String, account: String): JSONObject {
         VeilSourceAttachmentContent.uuid(id)
         val saved = checkNotNull(records.history(key(id, "meta")))
-        require(saved.getInt("version") == 1 && saved.getString("id") == id && saved.getString("account") == account)
+        val storedId=saved.get("id");val storedAccount=saved.get("account")
+        require(saved.get("version") == 1 && storedId is String && storedId == id && storedAccount is String && storedAccount == account)
         return saved
     }
     fun select(command: Map<String, Any?>, context: Map<String, Any?>, route: VeilMatrixProductBinding.Route,
@@ -39,12 +41,25 @@ internal class VeilSourceAttachmentStore(
             VeilAttachmentSelectionLifecycle.canAdmit(records, account)
         }
         if (!capacity) return mapOf("kind" to "error", "code" to "UNAVAILABLE")
-        val file = checkNotNull(ui).choose(guard) ?: return mapOf("kind" to "error", "code" to "INPUT_INVALID")
+        val id = UUID.randomUUID().toString()
+        guard()
+        store.transaction(VeilMatrixProductBinding.RecordAccess.WRITE) { records ->
+            VeilAttachmentPickerOriginals.begin(records, account, route.id, context["viewRevision"] as String,
+                (context["epoch"] as Number).toLong(), id)
+        }
+        guard() // If commit or current is uncertain, the OS picker is never started again.
+        val file = checkNotNull(ui).choose(guard) ?: run {
+            guard()
+            store.transaction(VeilMatrixProductBinding.RecordAccess.WRITE) { records ->
+                VeilAttachmentPickerOriginals.transition(records, account, route.id, id, "ENTERED", "CANCELLED")
+            }
+            guard()
+            return mapOf("kind" to "error", "code" to "INPUT_INVALID")
+        }
         var secret: ByteArray? = null
         var sealed: ByteArray? = null
         try {
             guard()
-            val id = UUID.randomUUID().toString()
             val contentKey = VeilSourceAttachmentCrypto.key(guard); secret = contentKey
             val clearSize = file.clear.size
             VeilSourceAttachmentContent.Descriptor(id, route.roomId, route.localSender, route.remoteSender,
@@ -56,10 +71,13 @@ internal class VeilSourceAttachmentStore(
                     val chunks = (wire.size + CHUNK - 1) / CHUNK
                     guard()
                     if (!store.transaction(VeilMatrixProductBinding.RecordAccess.READ) { VeilAttachmentSelectionLifecycle.canAdmit(it, account, wire.size.toLong()) })
-                        return mapOf("kind" to "error", "code" to "UNAVAILABLE")
+                        // ENTERED was already durably selected before the picker. Do not
+                        // report an ordinary pre-selection capacity refusal here.
+                        return mapOf("kind" to "error", "code" to "REVIEW_REQUIRED", "field" to "selectionReference")
                     store.transaction(VeilMatrixProductBinding.RecordAccess.WRITE) { records ->
                         check(records.history(key(id, "meta")) == null)
                         VeilAttachmentSelectionLifecycle.register(records, account, id, wire.size.toLong())
+                        VeilAttachmentPickerOriginals.transition(records, account, route.id, id, "ENTERED", "SELECTED")
                         records.history(key(id, "meta"), JSONObject().put("version", 1).put("id", id).put("account", account)
                             .put("conversation", route.id).put("view", context["viewRevision"]).put("epoch", context["epoch"])
                             .put("phase", "SELECTED").put("descriptor", descriptor.encoded(false)).put("chunks", chunks))
@@ -87,8 +105,10 @@ internal class VeilSourceAttachmentStore(
         try {
             val result = store.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
                 val saved = selected(records, id, account)
-                require(saved.getString("conversation") == route.id && saved.getString("view") == context["viewRevision"] &&
-                    saved.getLong("epoch") == (context["epoch"] as Number).toLong() && saved.getString("phase") == "SELECTED")
+                val room=saved.get("conversation");val view=saved.get("view");val epoch=saved.get("epoch");val phase=saved.get("phase")
+                require(room is String && room == route.id && view is String && view == context["viewRevision"] &&
+                    (epoch is Int || epoch is Long) && (epoch as Number).toLong() == (context["epoch"] as Number).toLong() &&
+                    phase is String && phase == "SELECTED")
                 val content = VeilSourceAttachmentContent.decode(saved.getString("descriptor"), false); descriptor = content
                 content.matches(route, id, false)
                 val body = ByteArray(content.wireSize); wire = body

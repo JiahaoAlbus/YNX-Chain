@@ -1,4 +1,4 @@
-export const recoveryStatuses = ['NO_ORIGINAL_OPERATION', 'CIPHERTEXT_HELD_UNVERIFIED', 'UNKNOWN_RETAINED', 'REFUSED_RETAINED', 'RECOVERY_REQUIRED', 'UNAVAILABLE', 'OBSERVATION_PENDING'] as const;
+export const recoveryStatuses = ['NO_ORIGINAL_OPERATION', 'PREPARED_LOCAL_UNVERIFIED', 'CIPHERTEXT_HELD_UNVERIFIED', 'UNKNOWN_RETAINED', 'REFUSED_RETAINED', 'RECOVERY_REQUIRED', 'UNAVAILABLE', 'OBSERVATION_PENDING'] as const;
 export type RecoveryStatus = typeof recoveryStatuses[number];
 export type RecoveryResult = Readonly<{status: RecoveryStatus; nativeBoundary: 'REQUIRED'; deviceAuthorization: 'REQUIRED'}>;
 export type RecoveryModule = Readonly<{beginLocalRecoveryCheck(): Promise<unknown>; observeLocalRecoveryCheck(): Promise<unknown>}>;
@@ -21,23 +21,55 @@ export class LocalRecoveryGate {
   private started = false;
   private module: Promise<RecoveryModule | null> | null = null;
   private active: Promise<RecoveryResult> | null = null;
-  private snapshot: Readonly<{started: boolean; pending: boolean; result: RecoveryResult | null}> = Object.freeze({started: false, pending: false, result: null});
+  private loadFailedBeforeNative = false;
+  private loadRetry: Promise<void> | null = null;
+  private snapshot: Readonly<{started: boolean; pending: boolean; result: RecoveryResult | null; canRetryLoad: boolean}> = Object.freeze({started: false, pending: false, result: null, canRetryLoad: false});
   private listeners = new Set<() => void>();
   constructor(private readonly load: () => Promise<RecoveryModule | null>) {}
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private publish(pending: boolean, value: RecoveryResult | null) {
-    this.snapshot = Object.freeze({started: this.started, pending, result: value});
+    this.snapshot = Object.freeze({started: this.started, pending, result: value, canRetryLoad: !pending && this.loadFailedBeforeNative});
     for (const fn of this.listeners) { try { fn(); } catch { /* UI cannot release work. */ } }
+  }
+  /** Explicit bridge reload only. This does not inspect, replace or retry an original operation. */
+  retryFailedLoad(): Promise<void> {
+    if (this.loadRetry) return this.loadRetry;
+    if (!this.loadFailedBeforeNative || this.active) return Promise.resolve();
+    this.loadFailedBeforeNative = false;
+    const loading = Promise.resolve().then(this.load);
+    this.module = loading;
+    const task = loading.then(module => {
+      this.loadRetry = null;
+      if (module) {
+        // The failed loader never returned a module, so no Native check began.
+        this.started = false;
+        this.publish(false, null);
+      } else this.publish(false, result('UNAVAILABLE'));
+    }, () => {
+      if (this.module === loading) this.module = null;
+      this.loadFailedBeforeNative = true;
+      this.loadRetry = null;
+      this.publish(false, result('RECOVERY_REQUIRED'));
+    });
+    this.loadRetry = task;
+    this.publish(true, this.snapshot.result);
+    return task;
   }
   async inspect(timeoutMs = 31_000): Promise<RecoveryResult> {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw Error('RECOVERY_TIMEOUT_INVALID');
+    if (this.loadRetry) return result('OBSERVATION_PENDING');
     if (!this.active) {
       const previous = this.snapshot.result;
       if (this.started && previous && previous.status !== 'OBSERVATION_PENDING') return previous;
       const begin = !this.started;
       this.started = true;
-      this.module ??= Promise.resolve().then(this.load);
+      if (this.module === null) {
+        const loading = Promise.resolve().then(this.load);
+        this.module = loading;
+        // Rejection of this loader is distinct from any Native call failure.
+        void loading.catch(() => { if (this.module === loading) { this.module = null; this.loadFailedBeforeNative = true; } });
+      }
       const actual = this.module.then(async module => module
         ? decodeRecovery(await (begin ? module.beginLocalRecoveryCheck() : module.observeLocalRecoveryCheck()))
         : result('UNAVAILABLE')).catch(() => result('RECOVERY_REQUIRED'));

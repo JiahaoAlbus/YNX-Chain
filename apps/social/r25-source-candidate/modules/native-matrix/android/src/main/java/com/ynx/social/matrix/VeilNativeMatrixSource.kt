@@ -479,6 +479,12 @@ internal class VeilNativeMatrixSource private constructor(
             ids.forEach(::reference); current()
             return ids
         }
+        override fun historyIds(): List<String> {
+            current()
+            val ids=VeilNativeMatrixSourceJni.recordIds(this@VeilNativeMatrixSource.selector, selector, STATE).copyOf().toList()
+            require(ids.size <= 4096 && ids.distinct().size == ids.size)
+            ids.forEach(::reference);current();return ids
+        }
         override fun history(id: String) = read(STATE, id)
         override fun history(id: String, value: JSONObject) = write(STATE, id, value)
         override fun removeHistory(id: String) {
@@ -932,6 +938,11 @@ internal class VeilNativeMatrixSource private constructor(
             else require(value.registered)
             return value
         } finally { out.fill(0) }
+    }
+    /** Worker-local inspection only: no JNI, outcome query, drain or close. */
+    internal fun blocksLocalProjectionWithoutReconcile(): Boolean {
+        worker()
+        return closed || closing || initialPrekeyConsumerActive || transaction != null || firstFailure != null
     }
     private fun localCleanupWork(): Boolean {
         if (initialPrekeyConsumerActive) return true // before any transaction/native observation

@@ -60,14 +60,25 @@ export interface VeilProductNativeConsumer {
 }
 
 let normalModule: Promise<import('./nativeProductPorts').ProductPortModule | null> | null = null;
-const loadNormalModule = () => normalModule ??= import('./nativeProductPortsModule').then(value => value.loadProductPortModule()).catch(() => null);
+const loadNormalModule = () => {
+  if (normalModule === null) {
+    const loading = import('./nativeProductPortsModule').then(value => value.loadProductPortModule());
+    normalModule = loading;
+    void loading.catch(() => { if (normalModule === loading) normalModule = null; });
+  }
+  return normalModule;
+};
 const productPorts = new ProductInventoryObservation(loadNormalModule);
 const normalProduct = new NormalProductCalls(loadNormalModule);
 const ownerReadGate = new LocalOwnerObservationGate();
 let ownerModule: Promise<LocalOwnerModule | null> | null = null;
 async function readNormalLocalOwner(): Promise<VeilLocalOwnerRead> {
   return ownerReadGate.observe(() => readLoadedOwner(() => {
-    ownerModule ??= import('./localOwnerModule').then(value => value.loadLocalOwnerModule()).catch(() => null);
+    if (ownerModule === null) {
+      const loading = import('./localOwnerModule').then(value => value.loadLocalOwnerModule());
+      ownerModule = loading;
+      void loading.catch(() => { if (ownerModule === loading) ownerModule = null; });
+    }
     return ownerModule;
   }));
 }
@@ -82,10 +93,12 @@ export const veilProductNativeConsumer: VeilProductNativeConsumer = Object.freez
   advanceAccountBindingContext() { return nativeBindingAdapter.advanceContext(); },
   async readSnapshot(context: VeilCallContext): Promise<VeilSnapshotReply> {
     const ownedContext = ownCallContext(context);
-    const nativeReply = await normalProduct.read(ownedContext);
+    const original = await normalProduct.readWithLoadState(ownedContext);
+    const nativeReply = original.reply;
     if (nativeReply && nativeReply.snapshot.kind !== 'UNAVAILABLE') return nativeReply;
     const replyContext = nativeReply?.context ?? ownedContext;
-    const inventory = await productPorts.read();
+    // A failed load belongs to this same read: do not load again in its fallback.
+    const inventory = original.loadRejected ? Object.freeze({status: 'UNAVAILABLE' as const}) : await productPorts.read();
     const localOwner = await readNormalLocalOwner();
     const observed = inventory.status === 'INVENTORY_ONLY' || inventory.status === 'DEVICE_OBSERVED' || inventory.status === 'SESSION_OBSERVED';
     const gaps = observed ? Object.freeze(['AUTHORIZED_PRODUCT_PROJECTION_UNAVAILABLE', ...availability.gaps.filter(gap => gap !== 'NATIVE_PRODUCT_EXPORT_UNAVAILABLE')]) : availability.gaps;

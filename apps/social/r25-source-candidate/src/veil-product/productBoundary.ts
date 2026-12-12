@@ -13,7 +13,7 @@ export const projectionLimits = Object.freeze({ conversations: 250, messages: 25
 const actions = ['openConversation', 'searchLocalMessages', 'viewStoredMessage', 'markConversationRead', 'sendMessage', 'loadDraft', 'saveDraft', 'selectAttachment', 'sendAttachment', 'openAttachment', 'requestContact', 'acceptContact', 'rejectContact', 'blockContact', 'unblockContact', 'publishMoment', 'reviewDevice', 'setLocalAi', 'reviewRecovery'] as const;
 const gaps = ['AUTHORIZED_PRODUCT_PROJECTION_UNAVAILABLE', 'NATIVE_PRODUCT_EXPORT_UNAVAILABLE', 'ISSUER_PRODUCT_BINDING_UNAVAILABLE', 'STORE_PRODUCT_BINDING_UNAVAILABLE', 'RESTORE_PRODUCT_BINDING_UNAVAILABLE'] as const;
 const errorCodes = ['UNAVAILABLE', 'INPUT_INVALID', 'LOCKED', 'STALE_VIEW', 'REVIEW_REQUIRED', 'OUTCOME_UNKNOWN', 'BOUNDARY_INVALID'] as const;
-const inputFields = ['command', 'type', 'viewRevision', 'query', 'beforeMessageId', 'conversationId', 'throughMessageId', 'draftRevision', 'body', 'replyToMessageId', 'selectionReference', 'caption', 'messageId', 'attachmentReference', 'identifier', 'requestId', 'peerAccountId', 'audienceId', 'deviceId', 'preference', 'originalOperationRef', 'draftRevision'] as const;
+const inputFields = ['command', 'type', 'viewRevision', 'query', 'beforeMessageId', 'conversationId', 'throughMessageId', 'draftRevision', 'body', 'replyToMessageId', 'selectionReference', 'attachmentSelectionReference', 'cancelAttachmentReference', 'caption', 'messageId', 'attachmentReference', 'identifier', 'requestId', 'peerAccountId', 'audienceId', 'deviceId', 'preference', 'originalOperationRef', 'draftRevision'] as const;
 export class VeilBoundaryError extends Error { constructor() { super('VEIL_PRODUCT_BOUNDARY_INVALID'); } }
 function fail(): never { throw new VeilBoundaryError(); }
 function record(raw: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
@@ -111,7 +111,7 @@ function snapshot(raw: unknown, budget: Budget): VeilProductSnapshot {
     return Object.freeze({ kind: 'RECOVERY_REQUIRED', accountViewRef: budget.ref(r.accountViewRef), viewRevision: budget.ref(r.viewRevision), items: recoveries(r.items, budget) });
   }
   if (descriptor.value !== 'AUTHORIZED') return fail();
-  const r = record(raw, ['kind', 'accountViewRef', 'viewRevision', 'profile', 'conversations', 'messages', 'activeConversationId', 'contacts', 'contactRequests', 'blockedContacts', 'moments', 'devices', 'audiences', 'recoveries', 'actions', 'localAi', 'messageWindow']);
+  const r = record(raw, ['kind', 'accountViewRef', 'viewRevision', 'profile', 'conversations', 'messages', 'activeConversationId', 'contacts', 'contactRequests', 'blockedContacts', 'moments', 'devices', 'audiences', 'recoveries', 'actions', 'localAi', 'messageWindow'], ['lastSyncObservation', 'lastHistoryObservation']);
   const p = record(r.profile, ['displayName', 'publicIdentifier']);
   const conversations = unique(array(r.conversations, projectionLimits.conversations, value => {
     const row = record(value, ['id', 'title', 'preview', 'unreadCount']);
@@ -140,7 +140,7 @@ function snapshot(raw: unknown, budget: Budget): VeilProductSnapshot {
   const messageWindow = Object.freeze({ mode: choice(window.mode, ['latest', 'anchored']), anchorMessageId: window.anchorMessageId === null ? null : budget.ref(window.anchorMessageId), hasEarlier: window.hasEarlier });
   if (messageWindow.mode === 'latest' ? messageWindow.anchorMessageId !== null : messageWindow.anchorMessageId === null || activeConversationId === null || messages.at(-1)?.id !== messageWindow.anchorMessageId || messages.at(-1)?.conversationId !== activeConversationId) return fail();
   const owned: VeilAuthorizedSnapshot = Object.freeze({
-    kind: 'AUTHORIZED', messageWindow, accountViewRef: budget.ref(r.accountViewRef), viewRevision: budget.ref(r.viewRevision), activeConversationId,
+    kind: 'AUTHORIZED', lastHistoryObservation: Object.hasOwn(r, 'lastHistoryObservation') ? choice(r.lastHistoryObservation, ['UNKNOWN', 'NOT_OBSERVED', 'TEMPORARY_FAILURE', 'RATE_WAITING', 'RATE_READY', 'RESPONSE_RECEIVED']) : 'UNKNOWN', lastSyncObservation: Object.hasOwn(r, 'lastSyncObservation') ? choice(r.lastSyncObservation, ['UNKNOWN', 'NOT_OBSERVED', 'TEMPORARY_FAILURE', 'RATE_WAITING', 'RATE_READY', 'PARTIAL', 'COMPLETED']) : 'UNKNOWN', messageWindow, accountViewRef: budget.ref(r.accountViewRef), viewRevision: budget.ref(r.viewRevision), activeConversationId,
     profile: Object.freeze({ displayName: budget.text(p.displayName, 256), publicIdentifier: budget.text(p.publicIdentifier, 512) }), conversations, messages,
     contacts: unique(array(r.contacts, projectionLimits.contacts, value => {
       const row = record(value, ['id', 'peerAccountId', 'displayName', 'publicIdentifier'], ['conversationId']);
@@ -187,7 +187,7 @@ export function isProductMutation(command: VeilProductCommand): boolean {
  * input errors are returned by the product consumer before native dispatch. */
 export function ownProductCommandDraft(command: VeilProductCommand): VeilProductCommand {
   const owned = record(command, ['type'], [
-    'viewRevision', 'query', 'beforeMessageId', 'conversationId', 'throughMessageId', 'draftRevision', 'body', 'replyToMessageId', 'selectionReference',
+    'viewRevision', 'query', 'beforeMessageId', 'conversationId', 'throughMessageId', 'draftRevision', 'body', 'replyToMessageId', 'selectionReference', 'attachmentSelectionReference', 'cancelAttachmentReference',
     'caption', 'messageId', 'attachmentReference', 'identifier', 'requestId', 'peerAccountId',
     'audienceId', 'deviceId', 'preference', 'originalOperationRef',
   ]);

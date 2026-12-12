@@ -86,6 +86,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             current()
         }
         private fun retain(primary: Throwable): Nothing {
+            retainSelectedValidationFailure(primary, ::beforeResponse)
             if (failure == null) failure = primary
             else if (failure !== primary) failure!!.addSuppressed(primary)
             phase = Phase.UNKNOWN
@@ -103,19 +104,21 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 persist(Phase.UPLOAD_ATTEMPTED)
                 val upload = request(url("_matrix", "media", "v3", "upload"))
                     .post(oneShot(ciphertext, OCTETS)).build()
-                val response = json(upload, this)
+                val response = json(upload, this, requireSourceClose = true)
                 val address = response.getString("content_uri")
                 mxc(address)
                 media = address
+                confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::beforeResponse)
                 persist(Phase.MEDIA_OBSERVED)
                 val payload = content().toByteArray(Charsets.UTF_8)
                 try {
                     persist(Phase.EVENT_ATTEMPTED)
                     val send = request(url("_matrix", "client", "v3", "rooms", roomId, "send", EVENT, transactionId))
                         .put(oneShot(payload, JSON)).build()
-                    val received = json(send, this).getString("event_id")
+                    val received = json(send, this, requireSourceClose = true).getString("event_id")
                     identifier(received, '$')
                     eventId = received
+                    confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::beforeResponse)
                     persist(Phase.EVENT_RETURNED)
                 } finally { payload.fill(0) }
                 return readback()
@@ -131,12 +134,12 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             check(phase in setOf(Phase.EVENT_RETURNED, Phase.OBSERVED, Phase.UNKNOWN))
             try {
                 val read = request(url("_matrix", "client", "v3", "rooms", roomId, "event", id)).get().build()
-                val event = json(read, this)
+                val event = json(read, this, requireSourceClose = true)
                 require(event.getString("event_id") == id && event.getString("type") == EVENT &&
                     event.getString("sender") == sender)
                 if (event.has("room_id")) require(event.getString("room_id") == roomId)
                 require(exactContent(event.getJSONObject("content"), parseContent(content())))
-                current()
+                confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::beforeResponse)
                 // This only records a matching Matrix event, not Native commit.
                 persist(Phase.OBSERVED)
                 return snapshot()
@@ -186,7 +189,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
     internal fun captureInitial(output: VeilNativeMessageOutput, initial: VeilNativeMessageBusiness.InitialSessionSend,
                                 roomId: String, sender: String, transactionId: String, guard: Guard,
                                 budgetMS: Long = 15000): Original {
-        checked(); initial.checkCurrent()
+        checked(); check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }; initial.checkCurrent()
         require(output.direction == 1 && output.kind == 3 && transactionId == initial.reference)
         val frame = initial.frame(); val peer = initial.canonicalPeerBundle()
         try {
@@ -215,6 +218,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
     private fun captureOriginal(output: VeilNativeMessageOutput, roomId: String, sender: String,
                 transactionId: String, guard: Guard, budgetMS: Long, purpose: String?, recipientBundleSha256: String?): Original {
         checked()
+        check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }
         require(output.direction == 1 && output.kind in 2..3)
         identifier(roomId, '!'); identifier(sender, '@'); text(transactionId, 128)
         require(roomId.contains(':') && sender.contains(':') && budgetMS in 1..30000)
@@ -252,7 +256,8 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         val expected = parseContent(content)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMS)
         val read = request(url("_matrix", "client", "v3", "rooms", saved.roomId, "event", eventId)).get().build()
-        val bytes = exchange(read, 8192) { checkCurrent(); deadline - System.nanoTime() }
+        val bytes = exchange(read, 8192, null, true, true) { checkCurrent(); deadline - System.nanoTime() }
+        var validating = true
         try {
             val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
@@ -261,8 +266,13 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 event.getString("sender") == saved.sender)
             if (event.has("room_id")) require(event.getString("room_id") == saved.roomId)
             require(exactContent(event.getJSONObject("content"), expected))
-            checked(); checkCurrent(); check(System.nanoTime() - deadline < 0)
-        } finally { bytes.fill(0) }
+            validating = false
+            confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), { checkCurrent(); deadline - System.nanoTime() })
+        } catch (failure: Throwable) {
+            if (validating) retainSelectedValidationFailure(failure) { checkCurrent(); deadline - System.nanoTime() }
+            throw failure
+        }
+        finally { bytes.fill(0) }
     }
 
     /** Attachment bytes are already sealed by the existing Native attachment
@@ -306,6 +316,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             current()
         }
         private fun retain(primary: Throwable): Nothing {
+            retainSelectedValidationFailure(primary, ::current)
             if (failure == null) failure = primary
             else if (failure !== primary) failure!!.addSuppressed(primary)
             phase = Phase.UNKNOWN
@@ -322,7 +333,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 persist(Phase.UPLOAD_ATTEMPTED)
                 val post = request(url("_matrix", "media", "v3", "upload"))
                     .post(oneShot(ciphertext, OCTETS)).build()
-                val raw = exchange(post, 8192, ::current)
+                val raw = exchange(post, 8192, null, true, true, ::current)
                 try {
                     val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -330,6 +341,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                     val address = objectJson(text).getString("content_uri")
                     mxc(address)
                     media = address
+                    confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), ::current)
                     persist(Phase.MEDIA_OBSERVED)
                     return snapshot()
                 } finally { raw.fill(0) }
@@ -362,11 +374,75 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
     internal class AttachmentFailure(val original: AttachmentOriginal, cause: Throwable) :
         IllegalStateException("VEIL_MATRIX_ATTACHMENT_UNKNOWN", cause)
     private val attachmentOwned = IdentityHashMap<AttachmentOriginal, Boolean>()
+    /** An exception does not prove whether the selected physical close ran.
+     * Keep the exact response/source on this worker; no replacement or retry. */
+    private class ResponseCloseDebt(val response: okhttp3.Response, var source: okio.BufferedSource? = null,
+                                    var first: Throwable? = null, var sourceFailure: Throwable? = null,
+                                    var closeFailure: Throwable? = null, var closeReturned: Boolean = false)
+    private var responseCloseDebt: ResponseCloseDebt? = null
+    private fun selectResponseSource(response: okhttp3.Response): ResponseCloseDebt {
+        checked()
+        check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }
+        val selected = ResponseCloseDebt(response)
+        responseCloseDebt = selected // select original response before source acquisition
+        try {
+            selected.source = checkNotNull(checkNotNull(response.body).source())
+            return selected
+        } catch (failure: Throwable) {
+            selected.first = failure
+            selected.sourceFailure = failure
+            // A failed source() may have selected an opaque partial; never call it again.
+            throw IllegalStateException("VEIL_MATRIX_RESPONSE_SOURCE_UNKNOWN", failure)
+        }
+    }
+    private fun closeSelectedResponse(selected: ResponseCloseDebt, previous: Throwable?): Pair<Throwable?, Boolean> {
+        checked()
+        check(responseCloseDebt === selected) { "VEIL_MATRIX_RESPONSE_CLOSE_REBOUND" }
+        selected.first = previous
+        try {
+            checkNotNull(selected.source).close()
+            selected.closeReturned = true
+        } catch (failure: Throwable) {
+            selected.closeFailure = failure
+            if (selected.first == null) selected.first = failure
+            else if (selected.first !== failure) selected.first!!.addSuppressed(failure)
+            return selected.first to true
+        }
+        // A read/current failure after selection retains the same original even
+        // if close returned. The outcome and partial response remain UNKNOWN.
+        if (previous != null) return previous to true
+        return null to false
+    }
+
+    private fun confirmClosedResponseCurrent(selected: ResponseCloseDebt, current: () -> Long, defer: Boolean = false) {
+        checked()
+        check(responseCloseDebt === selected && selected.closeReturned && selected.first == null)
+        try {
+            check(current() > 0)
+        } catch (failure: Throwable) {
+            selected.first = failure
+            throw IllegalStateException("VEIL_MATRIX_RESPONSE_CURRENT_UNKNOWN", failure)
+        }
+        check(responseCloseDebt === selected)
+        if (!defer) responseCloseDebt = null // close returned; physical release is not established
+    }
+
+    private fun retainSelectedValidationFailure(failure: Throwable, current: () -> Long) {
+        val selected = responseCloseDebt ?: return
+        if (selected.first != null) return
+        try { confirmClosedResponseCurrent(selected, current) }
+        catch (currentFailure: Throwable) {
+            val actual = currentFailure.cause ?: currentFailure
+            selected.first = failure
+            if (actual !== failure) failure.addSuppressed(actual)
+        }
+    }
 
     fun captureAttachment(logicalId: String, sealedCiphertext: ByteArray,
                           expectedSha256: String, guard: AttachmentGuard,
                           budgetMS: Long = 15000): AttachmentOriginal {
         checked()
+        check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }
         val id = UUID.fromString(logicalId)
         require(id.toString() == logicalId && id.version() == 4 && id.variant() == 2 && budgetMS in 1..30000)
         require(sealedCiphertext.size in 57..VeilAttachmentNative.MAX_WIRE &&
@@ -391,12 +467,18 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         require(size in 57..VeilAttachmentNative.MAX_WIRE && Regex("[0-9a-f]{64}").matches(expectedSha256))
         val parts = mxc(media)
         val read = request(url("_matrix", "client", "v1", "media", "download", parts.first, parts.second)).get().build()
-        val bytes = exchange(read, size, current)
+        val bytes = exchange(read, size, null, true, true, current)
+        var validating = true
         try {
             require(bytes.size == size && sha256(bytes) == expectedSha256) { "VEIL_MATRIX_ATTACHMENT_CIPHERTEXT_CHANGED" }
-            check(current() > 0)
+            validating = false
+            confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), current)
             return bytes
-        } catch (primary: Throwable) { bytes.fill(0); throw primary }
+        } catch (primary: Throwable) {
+            bytes.fill(0)
+            if (validating) retainSelectedValidationFailure(primary, current)
+            throw primary
+        }
     }
     /** Called only after Native authenticates the protected descriptor and
      * supplies its exact size/hash. The configured homeserver handles MXC; a
@@ -411,10 +493,10 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         }
     }
 
-    fun hasRetainedWork(): Boolean { checked(); return owned.isNotEmpty() || attachmentOwned.isNotEmpty() }
+    fun hasRetainedWork(): Boolean { checked(); return owned.isNotEmpty() || attachmentOwned.isNotEmpty() || responseCloseDebt != null }
     fun close() {
         checked()
-        check(owned.isEmpty() && attachmentOwned.isEmpty()) { "VEIL_MATRIX_ORIGINAL_RETAINED" }
+        check(owned.isEmpty() && attachmentOwned.isEmpty() && responseCloseDebt == null) { "VEIL_MATRIX_ORIGINAL_RETAINED" }
         token.fill('\u0000')
         closed = true
     }
@@ -428,26 +510,245 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         return Request.Builder().url(target).header("Authorization", "Bearer " + String(token))
             .header("Accept-Encoding", "identity").header("Cache-Control", "no-store")
     }
-    private fun json(request: Request, original: Original): JSONObject {
-        val bytes = exchange(request, 8192, original::beforeResponse)
+    private fun json(request: Request, original: Original, requireSourceClose: Boolean = false): JSONObject {
+        val bytes = exchange(request, 8192, null, requireSourceClose, requireSourceClose, original::beforeResponse)
         try {
             val value = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
             return objectJson(value)
         } finally { bytes.fill(0) }
     }
-    private fun exchange(request: Request, limit: Int, checkCurrent: () -> Long): ByteArray {
+    internal open class SyncTemporarilyUnavailable : java.io.IOException("VEIL_MATRIX_SYNC_TEMPORARILY_UNAVAILABLE")
+    internal open class HistoryTemporarilyUnavailable : java.io.IOException("VEIL_MATRIX_HISTORY_TEMPORARILY_UNAVAILABLE")
+    internal class SyncRateLimited : SyncTemporarilyUnavailable()
+    internal class HistoryRateLimited : HistoryTemporarilyUnavailable()
+    // Process-local only. This is not a durable server rate-limit receipt.
+    private var readOnlyRateStartNanos: Long? = null
+    private var readOnlyRateWaitNanos: Long = 0
+    private var readOnlyActive = false
+    private fun checkedRateMillis(value: Long): Long {
+        require(value >= 0 && value <= Long.MAX_VALUE / 1_000_000L)
+        return value * 1_000_000L
+    }
+    private fun rateHeaderNanos(response: okhttp3.Response, header: String): Long {
+        if (header.matches(Regex("[0-9]{1,18}"))) {
+            val seconds = header.toLong()
+            require(seconds <= Long.MAX_VALUE / 1_000_000_000L)
+            return seconds * 1_000_000_000L
+        }
+        // Use the server's own Date as the time origin; local wall-clock
+        // adjustments must not shorten the subsequent monotonic interval.
+        val dates = response.headers.values("Date")
+        require(dates.size == 1)
+        val format = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
+        format.isLenient = false
+        format.timeZone = java.util.TimeZone.getTimeZone("GMT")
+        fun date(value: String): Long {
+            val position = java.text.ParsePosition(0)
+            val parsed = requireNotNull(format.parse(value, position))
+            require(position.index == value.length && format.format(parsed) == value)
+            return parsed.time
+        }
+        val target = date(header); val origin = date(dates[0])
+        val difference = if (target <= origin) 0L else Math.subtractExact(target, origin)
+        return checkedRateMillis(difference)
+    }
+    /** Reject parser extensions and duplicate object names before org.json.
+     * This deliberately rejects escaped strings; uncertain input is retained. */
+    private fun requireUnambiguousJson(text: String, allowEscapes: Boolean = false) {
+        var pos = 0
+        fun space() { while (pos < text.length && text[pos] in charArrayOf(' ', '\t', '\r', '\n')) pos++ }
+        fun string(): String {
+            require(pos < text.length && text[pos++] == '"')
+            val out = StringBuilder()
+            while (pos < text.length) {
+                val c = text[pos++]
+                if (c == '"') return out.toString()
+                require(c.code >= 32)
+                if (c != '\\') { out.append(c); continue }
+                require(allowEscapes && pos < text.length)
+                when (val e = text[pos++]) {
+                    '"', '\\', '/' -> out.append(e)
+                    'b' -> out.append('\b')
+                    'f' -> out.append('\u000c')
+                    'n' -> out.append('\n')
+                    'r' -> out.append('\r')
+                    't' -> out.append('\t')
+                    'u' -> {
+                        require(pos + 4 <= text.length)
+                        val hex = text.substring(pos, pos + 4)
+                        require(hex.all { it in "0123456789abcdefABCDEF" })
+                        out.append(hex.toInt(16).toChar()); pos += 4
+                    }
+                    else -> error("VEIL_MATRIX_JSON_ESCAPE_INVALID")
+                }
+            }
+            error("VEIL_MATRIX_JSON_STRING_INCOMPLETE")
+        }
+        lateinit var value: (Int) -> Unit
+        value = { depth ->
+            require(depth <= if (allowEscapes) 64 else 32); space(); require(pos < text.length)
+            when (text[pos]) {
+                '{' -> {
+                    pos++; space(); val keys = mutableSetOf<String>()
+                    if (pos < text.length && text[pos] == '}') pos++ else {
+                        while (true) {
+                            space(); require(keys.add(string())); space()
+                            require(pos < text.length && text[pos++] == ':'); value(depth + 1); space()
+                            require(pos < text.length)
+                            val separator = text[pos++]
+                            if (separator == '}') break
+                            require(separator == ',')
+                        }
+                    }
+                }
+                '[' -> {
+                    pos++; space()
+                    if (pos < text.length && text[pos] == ']') pos++ else {
+                        while (true) {
+                            value(depth + 1); space(); require(pos < text.length)
+                            val separator = text[pos++]
+                            if (separator == ']') break
+                            require(separator == ',')
+                        }
+                    }
+                }
+                '"' -> { string(); Unit }
+                else -> {
+                    val start = pos
+                    while (pos < text.length && text[pos] !in charArrayOf(' ', '\t', '\r', '\n', ',', ']', '}')) pos++
+                    val token = text.substring(start, pos)
+                    require(token == "true" || token == "false" || token == "null" ||
+                        token.matches(Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")))
+                }
+            }
+        }
+        value(0); space(); require(pos == text.length)
+    }
+    private fun legacyRateNanos(response: okhttp3.Response, source: okio.BufferedSource, checkCurrent: () -> Long): Long {
+        require(response.headers.values("Content-Encoding").all { it.equals("identity", ignoreCase = true) })
+        val body = checkNotNull(response.body)
+        val declared = body.contentLength()
+        require(declared in -1..8192)
+        val bytes = java.io.ByteArrayOutputStream()
+        val scratch = ByteArray(1024)
+        try {
+            val stream = source.inputStream()
+            var reads = 0
+            while (true) {
+                check(checkCurrent() > 0)
+                check(++reads <= 8193)
+                val count = stream.read(scratch, 0, minOf(scratch.size, 8193 - bytes.size()))
+                if (count < 0) break
+                check(count > 0 && bytes.size() + count <= 8192)
+                bytes.write(scratch, 0, count)
+            }
+            val data = bytes.toByteArray()
+            try {
+                if (declared >= 0) require(data.size.toLong() == declared)
+                val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(data)).toString()
+                // Reject escaped keys and duplicate names rather than letting a
+                // platform JSON parser silently choose an ambiguous value.
+                requireUnambiguousJson(text)
+                val obj = objectJson(text)
+                require(obj.opt("errcode") == "M_LIMIT_EXCEEDED")
+                val value = obj.get("retry_after_ms")
+                require(value is Int || value is Long)
+                return checkedRateMillis((value as Number).toLong())
+            } finally { data.fill(0) }
+        } finally { scratch.fill(0) }
+    }
+    internal fun rateLimitObservation(): String {
         checked()
+        val start = readOnlyRateStartNanos ?: return "UNKNOWN"
+        val elapsed = System.nanoTime() - start
+        if (elapsed < 0) return "UNKNOWN"
+        return if (elapsed < readOnlyRateWaitNanos) "RATE_WAITING" else "RATE_READY"
+    }
+    private sealed class ReadOnly503 {
+        data object Sync : ReadOnly503()
+        data class History(val room: String, val from: String) : ReadOnly503()
+    }
+    private fun exchange(request: Request, limit: Int, checkCurrent: () -> Long): ByteArray =
+        exchange(request, limit, null, false, false, checkCurrent)
+    private fun exchange(request: Request, limit: Int, readOnly503: ReadOnly503?,
+                         requireSourceClose: Boolean = false, deferValidation: Boolean = false, checkCurrent: () -> Long): ByteArray {
+        checked()
+        check(responseCloseDebt == null) { "VEIL_MATRIX_RESPONSE_CLOSE_RETAINED" }
+        if (readOnly503 != null) check(request.method == "GET")
+        if (requireSourceClose) check(request.method in setOf("GET", "POST", "PUT"))
+        when (readOnly503) {
+            ReadOnly503.Sync -> check(request.url.encodedPath.endsWith("/_matrix/client/v3/sync"))
+            is ReadOnly503.History -> check(request.url.pathSegments.takeLast(6) ==
+                listOf("_matrix", "client", "v3", "rooms", readOnly503.room, "messages") &&
+                request.url.queryParameterValues("from") == listOf(readOnly503.from) &&
+                request.url.queryParameterValues("dir") == listOf("b"))
+            null -> Unit
+        }
+        if (readOnly503 != null) {
+            check(!readOnlyActive) { "VEIL_MATRIX_READ_REENTRY" }
+            readOnlyActive = true
+        }
+        try {
         val remaining = checkCurrent()
         check(remaining > 0)
+        if (readOnly503 != null) {
+            readOnlyRateStartNanos?.let { start ->
+                val elapsed = System.nanoTime() - start
+                check(elapsed >= 0) { "VEIL_MATRIX_RATE_CLOCK_UNKNOWN" }
+                if (elapsed < readOnlyRateWaitNanos) {
+                    throw if (readOnly503 === ReadOnly503.Sync) SyncRateLimited() else HistoryRateLimited()
+                }
+                readOnlyRateStartNanos = null
+                readOnlyRateWaitNanos = 0
+            }
+        }
         val guarded = request.newBuilder().tag(NetworkFence::class.java, NetworkFence(checkCurrent)).build()
         val call = http.newCall(guarded)
         call.timeout().timeout(remaining, TimeUnit.NANOSECONDS)
         var value: ByteArray? = null
         try {
-            call.execute().use { response ->
-                check(response.request.url == request.url && response.priorResponse == null &&
-                    response.code == 200) { "VEIL_MATRIX_HTTP_NOT_OBSERVED" }
+            val response = call.execute()
+            val selected = if (readOnly503 != null || requireSourceClose) selectResponseSource(response) else null
+            if (readOnly503 != null && (response.code == 429 || (response.code == 503 && response.headers.values("Retry-After").isNotEmpty()))) {
+                var first: Throwable? = null
+                var wait: Long? = null
+                try {
+                    check(response.request.url == request.url && response.priorResponse == null)
+                    val headers = response.headers.values("Retry-After")
+                    require(headers.size <= 1)
+                    wait = if (headers.isEmpty()) {
+                        require(response.code == 429)
+                        legacyRateNanos(response, checkNotNull(selected?.source), checkCurrent)
+                    } else rateHeaderNanos(response, headers[0])
+                } catch (failure: Throwable) { first = failure }
+                first = closeSelectedResponse(checkNotNull(selected), first).first
+                if (first == null) try { confirmClosedResponseCurrent(checkNotNull(selected), checkCurrent) }
+                catch (failure: Throwable) { first = failure }
+                if (first != null) throw IllegalStateException("VEIL_MATRIX_RATE_LIMIT_UNRESOLVED", first)
+                readOnlyRateStartNanos = System.nanoTime()
+                readOnlyRateWaitNanos = checkNotNull(wait)
+                throw if (readOnly503 === ReadOnly503.Sync) SyncRateLimited() else HistoryRateLimited()
+            }
+            if (readOnly503 != null && response.code == 503) {
+                var first: Throwable? = null
+                try {
+                    check(response.request.url == request.url && response.priorResponse == null) { "VEIL_MATRIX_HTTP_NOT_OBSERVED" }
+                } catch (failure: Throwable) { first = failure }
+                // Select one response-source close call. Its return is not
+                // proof of physical release. ResponseBody.close() can suppress
+                // IOException, so do not wrap this branch in use.
+                first = closeSelectedResponse(checkNotNull(selected), first).first
+                if (first == null) try { confirmClosedResponseCurrent(checkNotNull(selected), checkCurrent) }
+                catch (failure: Throwable) { first = failure }
+                if (first != null) throw IllegalStateException(
+                    if (readOnly503 === ReadOnly503.Sync) "VEIL_MATRIX_SYNC_503_UNRESOLVED" else "VEIL_MATRIX_HISTORY_503_UNRESOLVED", first)
+                throw if (readOnly503 === ReadOnly503.Sync) SyncTemporarilyUnavailable() else HistoryTemporarilyUnavailable()
+            }
+            fun readResponse() {
+                check(response.request.url == request.url && response.priorResponse == null) { "VEIL_MATRIX_HTTP_NOT_OBSERVED" }
+                check(response.code == 200) { "VEIL_MATRIX_HTTP_NOT_OBSERVED" }
                 require(response.headers.values("Content-Encoding").all { it.equals("identity", ignoreCase = true) })
                 val body = checkNotNull(response.body)
                 val declared = body.contentLength()
@@ -455,7 +756,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 val buffer = java.io.ByteArrayOutputStream()
                 val scratch = ByteArray(8192)
                 try {
-                    val stream = body.byteStream()
+                    val stream = if (selected == null) body.byteStream() else checkNotNull(selected.source).inputStream()
                     var reads = 0
                     while (true) {
                         check(checkCurrent() > 0)
@@ -470,9 +771,29 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                     check(checkCurrent() > 0)
                 } finally { scratch.fill(0) }
             }
-            check(checkCurrent() > 0) // Cancellation/current after response close.
+            if (readOnly503 == null && !requireSourceClose) {
+                response.use { readResponse() }
+            } else {
+                // Select this response source's close once. ResponseBody.close
+                // may swallow IOException, so a second use/finally is unsafe.
+                var first: Throwable? = null
+                try { readResponse() } catch (failure: Throwable) { first = failure }
+                val closed = closeSelectedResponse(checkNotNull(selected), first)
+                first = closed.first
+                val retainedUnknown = closed.second
+                if (first != null) {
+                    // Selected read/current or close uncertainty retains the
+                    // original, so it cannot take the ordinary network retry branch.
+                    if (retainedUnknown && first is java.io.IOException)
+                        throw IllegalStateException("VEIL_MATRIX_READ_CLOSE_UNKNOWN", first)
+                    throw first
+                }
+            }
+            if (selected == null) check(checkCurrent() > 0)
+            else confirmClosedResponseCurrent(selected, checkCurrent, deferValidation)
             return checkNotNull(value)
         } catch (failure: Throwable) { value?.fill(0); throw failure }
+        } finally { if (readOnly503 != null) readOnlyActive = false }
     }
     /** Remote media always goes through the configured homeserver, never an
      * arbitrary URL from ciphertext metadata. Bytes stay opaque until Native. */
@@ -482,13 +803,18 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         val parts = mxc(content.media)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMS)
         val bytes = exchange(request(url("_matrix", "client", "v1", "media", "download", parts.first, parts.second)).get().build(),
-            content.bytes) { guard.checkCurrent(); deadline - System.nanoTime() }
+            content.bytes, null, true, true) { guard.checkCurrent(); deadline - System.nanoTime() }
+        var validating = true
         try {
             require(bytes.size == content.bytes && sha256(bytes) == content.sha256)
-            guard.checkCurrent()
-            check(System.nanoTime() - deadline < 0)
+            validating = false
+            confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), { guard.checkCurrent(); deadline - System.nanoTime() })
             return bytes
-        } catch (failure: Throwable) { bytes.fill(0); throw failure }
+        } catch (failure: Throwable) {
+            bytes.fill(0)
+            if (validating) retainSelectedValidationFailure(failure) { guard.checkCurrent(); deadline - System.nanoTime() }
+            throw failure
+        }
     }
 
     internal data class GapBoundary(val room: String, val previous: String?)
@@ -519,16 +845,18 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             .addQueryParameter("filter", filter.toString())
         if (since != null) target.addQueryParameter("since", since)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMS)
-        val bytes = exchange(request(target.build()).get().build(), 524288) {
+        val bytes = exchange(request(target.build()).get().build(), 524288, ReadOnly503.Sync, deferValidation = true) {
             guard.checkCurrent(); deadline - System.nanoTime()
         }
+        var validating = true
         try {
             val decoded = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            requireUnambiguousJson(decoded, allowEscapes = true)
             val parser = JSONTokener(decoded)
             val raw = parser.nextValue()
             require(raw is JSONObject && parser.nextClean() == '\u0000')
-            val next = raw.getString("next_batch"); text(next, 2048)
+            val next = raw.get("next_batch"); require(next is String); text(next, 2048)
             val events = mutableListOf<SyncEvent>()
             val gaps = mutableListOf<GapBoundary>()
             val roomData = if (raw.has("rooms")) raw.getJSONObject("rooms") else JSONObject()
@@ -541,7 +869,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 if (timeline.has("limited")) {
                     require(timeline.get("limited") is Boolean)
                     if (timeline.getBoolean("limited")) {
-                        val previous = if (timeline.has("prev_batch")) timeline.getString("prev_batch") else null
+                        val previous = if (timeline.has("prev_batch")) timeline.get("prev_batch").also { require(it is String) } as String else null
                         previous?.let { text(it, 2048) }
                         gaps.add(GapBoundary(room, previous))
                     }
@@ -549,7 +877,8 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
                 val rows = timeline.getJSONArray("events"); require(rows.length() <= 32)
                 for (index in 0 until rows.length()) {
                     val event = rows.getJSONObject(index)
-                    if (event.getString("type") != EVENT) continue
+                    val type = event.get("type"); require(type is String)
+                    if (type != EVENT) continue
                     val eventId = event.getString("event_id"); identifier(eventId, '$')
                     val sender = event.getString("sender"); identifier(sender, '@')
                     if (event.has("room_id")) require(event.getString("room_id") == room)
@@ -561,14 +890,23 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             }
             require(events.map { it.roomId to it.eventId }.distinct().size == events.size)
             check(next != since || (events.isEmpty() && gaps.isEmpty())) { "VEIL_MATRIX_SYNC_CURSOR_CONFLICT" }
-            guard.checkCurrent(); check(System.nanoTime() - deadline < 0)
+            validating = false
+            confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), { guard.checkCurrent(); deadline - System.nanoTime() })
             if (gaps.isNotEmpty()) throw SyncGap(since, next, gaps.first().room, gaps.first().previous,
                 events.toList(), gaps.toList())
             // Preserve every event in the already bounded authenticated response.
             // The product persists per-room pages before admitting <=128 at a time.
             if (events.size > 128) throw SyncBacklog(since, next, events.toList())
             return SyncBatch(since, next, events.toList())
-        } finally { bytes.fill(0) }
+        } catch (window: SyncWindow) { throw window }
+        catch (failure: Throwable) {
+            if (validating) {
+                retainSelectedValidationFailure(failure) { guard.checkCurrent(); deadline - System.nanoTime() }
+                throw failure
+            }
+            throw failure
+        }
+        finally { bytes.fill(0) }
     }
 
 
@@ -583,33 +921,42 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
             .addQueryParameter("dir", "b").addQueryParameter("limit", "32").addQueryParameter("from", from)
             .addQueryParameter("filter", JSONObject().put("types", org.json.JSONArray().put(EVENT)).toString())
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMS)
-        val bytes = exchange(request(target.build()).get().build(), 524288) {
+        val bytes = exchange(request(target.build()).get().build(), 524288, ReadOnly503.History(room, from), deferValidation = true) {
             guard.checkCurrent(); deadline - System.nanoTime()
         }
+        var validating = true
         try {
             val decoded = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            requireUnambiguousJson(decoded, allowEscapes = true)
             val parser = JSONTokener(decoded); val raw = parser.nextValue()
             require(raw is JSONObject && parser.nextClean() == '\u0000')
-            val start = raw.getString("start"); text(start, 2048)
+            val start = raw.get("start"); require(start is String); text(start, 2048)
             require(start == from)
-            val end = if (raw.has("end")) raw.getString("end").also { text(it, 2048) } else null
+            val end = if (raw.has("end")) raw.get("end").also { require(it is String); text(it, 2048) } as String else null
             check(end == null || end != start) { "VEIL_MATRIX_HISTORY_CURSOR_STALLED" }
             val rows = raw.getJSONArray("chunk"); require(rows.length() <= 32)
             val events = mutableListOf<SyncEvent>()
             for (index in 0 until rows.length()) {
                 val event = rows.getJSONObject(index)
                 require(event.getString("room_id") == room)
-                if (event.getString("type") != EVENT) continue
+                val type = event.get("type"); require(type is String)
+                if (type != EVENT) continue
                 val id = event.getString("event_id"); identifier(id, '$')
                 val sender = event.getString("sender"); identifier(sender, '@')
                 val content = event.getJSONObject("content"); parseContent(content)
                 events.add(SyncEvent(room, id, sender, content.toString()))
             }
             require(events.map { it.eventId }.distinct().size == events.size)
-            guard.checkCurrent(); check(System.nanoTime() - deadline < 0)
-            return HistoryPage(from, end, events.toList(), sha256(bytes))
-        } finally { bytes.fill(0) }
+            val page = HistoryPage(from, end, events.toList(), sha256(bytes))
+            validating = false
+            confirmClosedResponseCurrent(checkNotNull(responseCloseDebt), { guard.checkCurrent(); deadline - System.nanoTime() })
+            return page
+        } catch (failure: Throwable) {
+            if (validating) retainSelectedValidationFailure(failure) { guard.checkCurrent(); deadline - System.nanoTime() }
+            throw failure
+        }
+        finally { bytes.fill(0) }
     }
 
     private class NetworkFence(private val current: () -> Long) {
@@ -707,3 +1054,4 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         internal fun control(baseUrl: String, token: CharArray, http: OkHttpClient) = construct(baseUrl, token, http)
     }
 }
+
