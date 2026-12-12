@@ -5,6 +5,12 @@ const number = value => new Intl.NumberFormat(locale).format(value);
 let page = 1;
 let lastQuery = "";
 let lastResult = null;
+let externalGeneration = 0;
+let externalController = null;
+let submittedParams = null;
+let localRequest = 0;
+let resultContext = 0;
+let revisionProbe = null;
 let aiController = null;
 let aiSources = [];
 let externalStatus = null;
@@ -55,15 +61,73 @@ function setState(kind, detail) {
   if (kind === "failure") state.append(retryButton());
 }
 
-function clearResults() {
+function clearLocalResults() {
+  resultContext++;
+  aiController?.abort();
+  aiController = null;
+  aiSources = [];
+  const dialog = $("#ai-dialog");
+  if (dialog.open) dialog.close();
+  $("#ai-preview").textContent = "";
+  $("#ai-output").textContent = "";
   $("#results").replaceChildren();
   $("#pages").replaceChildren();
   $("#summary").textContent = "";
   $("#ai-entry").replaceChildren();
+}
+
+function clearResults() {
+  clearLocalResults();
+  clearExternalResults();
+}
+
+function clearExternalResults() {
+  externalGeneration++;
+  externalController?.abort();
+  externalController = null;
   $("#external-results").replaceChildren();
   $("#external-state").textContent = "";
   $("#external-meta").textContent = "";
   $("#external-shell").hidden = true;
+}
+
+// Keep only the submitted local query controls in this browser history entry.
+// Result rows and external-provider consent are deliberately not stored here.
+function rememberSearch() {
+  history.replaceState({ ...history.state, ynxSearchNavigation: {
+    version: 1, query: lastQuery, page,
+    source: $("#source").value, freshness: $("#freshness").value, type: $("#type").value,
+  } }, "");
+}
+
+function restoreSearch({ returnedFromCache = false } = {}) {
+  const saved = history.state?.ynxSearchNavigation;
+  if (saved?.version !== 1 || typeof saved.query !== "string" || saved.query.length > 256 ||
+      !Number.isSafeInteger(saved.page) || saved.page < 1 || saved.page > 1000 ||
+      ![saved.source, saved.freshness, saved.type].every(value => typeof value === "string")) return false;
+  if (![...$("#freshness").options].some(option => option.value === saved.freshness) ||
+      ![...$("#type").options].some(option => option.value === saved.type)) return false;
+  // An unavailable former source must not silently turn into "all sources".
+  if (saved.source && ![...$("#source").options].some(option => option.value === saved.source)) {
+    $("#source").add(new Option("Unavailable source", saved.source));
+  }
+  if (returnedFromCache) {
+    // WebKit queues an autocomplete=off reset against the suspended input
+    // instance after pageshow. Retire that instance synchronously: no timer may
+    // subsequently replace a user's new draft or external-provider choice.
+    const original = $("#query");
+    const restored = original.cloneNode(true);
+    restored.defaultValue = saved.query;
+    restored.value = saved.query;
+    original.replaceWith(restored); // Submit handling belongs to the unchanged form.
+  }
+  $("#query").value = saved.query;
+  $("#source").value = saved.source;
+  $("#freshness").value = saved.freshness;
+  $("#type").value = saved.type;
+  $("#external-opt-in").checked = false;
+  void search(saved.page, { query: saved.query });
+  return true;
 }
 
 function freshness(value) {
@@ -125,6 +189,11 @@ function externalResultCard(result) {
 }
 
 async function searchExternal(query) {
+  clearExternalResults();
+  if (externalStatus?.status !== "configured" || !$("#external-opt-in").checked || query !== lastQuery || !query) return;
+  const generation = externalGeneration;
+  const controller = new AbortController();
+  externalController = controller;
   const shell = $("#external-shell");
   shell.hidden = false;
   $("#external-state").textContent = text(locale, "externalLoading");
@@ -135,8 +204,10 @@ async function searchExternal(query) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ query, pageSize: 10 }),
+      signal: controller.signal,
     });
     const data = await response.json();
+    if (generation !== externalGeneration) return;
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     const rate = data.rateLimit?.status === "reported" ? `${data.rateLimit.remaining ?? "?"}/${data.rateLimit.limit ?? "?"}` : text(locale, "unknown");
     $("#external-meta").textContent = `${data.provider} · ${text(locale, "externalAsOf")} ${freshness(data.asOf)} · ${text(locale, "rateLimit")}: ${rate}`;
@@ -147,6 +218,7 @@ async function searchExternal(query) {
     $("#external-state").textContent = "";
     $("#external-results").replaceChildren(...data.results.map(externalResultCard));
   } catch (error) {
+    if (generation !== externalGeneration) return;
     $("#external-state").textContent = `${text(locale, "externalFailure")} ${error.message}`;
   }
 }
@@ -158,6 +230,7 @@ async function loadStatus({ open = false } = {}) {
     const data = await response.json();
     const current = $("#source").value;
     $("#source").replaceChildren(new Option(text(locale, "allSources"), ""), ...data.sources.map(source => new Option(source.label, source.id)));
+    if (current && !data.sources.some(source => source.id === current)) $("#source").add(new Option("Unavailable source", current));
     $("#source").value = current;
     $("#status-list").replaceChildren(...data.sources.map(source => {
       const item = document.createElement("div");
@@ -178,31 +251,80 @@ async function loadStatus({ open = false } = {}) {
   }
 }
 
-async function search(nextPage = 1) {
-  const query = $("#query").value.trim();
-  if (!query) return;
+async function search(nextPage = 1, { query = lastQuery, external = false } = {}) {
+  localRequest++;
+  submittedParams = null;
+  lastResult = null;
+  clearLocalResults();
+  if (external || query !== lastQuery || !query) clearExternalResults();
+  if (!query) { lastQuery = ""; page = 1; rememberSearch(); setState("initial"); return; }
   lastQuery = query;
   page = nextPage;
-  clearResults();
+  rememberSearch();
   setState("loading");
-  if ($("#external-opt-in").checked) void searchExternal(query);
+  // Only an explicit form submission or provider toggle may send externally.
+  // Paging, filters, locale, refresh and restoration never submit input drafts.
+  if (external && $("#external-opt-in").checked) void searchExternal(query);
   const params = new URLSearchParams({ q: query, page: String(page) });
   if ($("#source").value) params.set("source", $("#source").value);
   if ($("#freshness").value) params.set("freshnessDays", $("#freshness").value);
   if ($("#type").value) params.set("type", $("#type").value);
+  submittedParams = params;
+  await loadLocalResults(params);
+}
+
+function localSearchFailed(detail) {
+  lastResult = null;
+  clearLocalResults();
+  setState("failure", detail);
+}
+
+async function loadLocalResults(params, { timed = true, clamp = true } = {}) {
+  const request = ++localRequest;
   let response;
   let data;
   try {
-    response = await fetch(`/api/search?${params}`);
+    response = await fetch(`/api/search?${params}`, {
+      cache: "no-store", signal: timed ? AbortSignal.timeout(10_000) : undefined,
+    });
     data = await response.json();
   } catch {
-    setState("failure");
+    if (request === localRequest) localSearchFailed();
     return;
   }
+  // A previously requested snapshot must not replace a newer result, including
+  // a newer empty response after an approved URL withdrawal.
+  if (request !== localRequest) return;
   if (!response.ok) {
-    setState("failure", data.error);
+    localSearchFailed(data.error);
     return;
   }
+  // A withdrawal can remove the former last page while leaving earlier results.
+  // Refetch at most once, using the same committed query and filters.
+  if (clamp && data.total > 0 && data.page > data.totalPages) {
+    const current = new URLSearchParams(params);
+    page = Math.min(data.totalPages, 1000);
+    current.set("page", String(page));
+    submittedParams = current;
+    lastResult = null;
+    clearLocalResults();
+    rememberSearch();
+    setState("loading");
+    return loadLocalResults(current, { timed, clamp: false });
+  }
+  page = data.total === 0 ? 1 : data.page;
+  submittedParams = new URLSearchParams(params);
+  submittedParams.set("page", String(page));
+  rememberSearch();
+  // An unrelated store write must not move focus or interrupt an open AI
+  // dialog when the current page and its source permissions are unchanged.
+  if (lastResult && lastResult.page === data.page && lastResult.total === data.total &&
+      JSON.stringify(lastResult.results) === JSON.stringify(data.results) &&
+      JSON.stringify(lastResult.indexStatus) === JSON.stringify(data.indexStatus)) {
+    lastResult = data;
+    return;
+  }
+  clearLocalResults();
   lastResult = data;
   const unfinished = data.indexStatus.filter(source => source.indexingStatus !== "ready" && source.indexingStatus !== "disabled");
   if (unfinished.length) showNotice(stateCopy().partial);
@@ -252,7 +374,21 @@ async function search(nextPage = 1) {
     return article;
   }));
   const pages = [];
-  for (let index = 1; index <= Math.min(data.totalPages, 20); index++) {
+  const maximum = Math.min(data.totalPages, 1000); // Existing service page limit.
+  const start = Math.max(1, Math.min(data.page - 9, maximum - 19));
+  const navigationLabels = {
+    en: ["Previous page", "Next page"], "zh-Hans": ["上一页", "下一页"], "zh-Hant": ["上一頁", "下一頁"],
+    ja: ["前のページ", "次のページ"], ko: ["이전 페이지", "다음 페이지"], es: ["Página anterior", "Página siguiente"],
+    fr: ["Page précédente", "Page suivante"], de: ["Vorherige Seite", "Nächste Seite"], pt: ["Página anterior", "Próxima página"],
+    ru: ["Предыдущая страница", "Следующая страница"], ar: ["الصفحة السابقة", "الصفحة التالية"], id: ["Halaman sebelumnya", "Halaman berikutnya"],
+  }[locale] || ["Previous page", "Next page"];
+  function navigationButton(label, target) {
+    const button = document.createElement("button");
+    button.type = "button"; button.textContent = label; button.onclick = () => search(target);
+    return button;
+  }
+  if (data.page > 1) pages.push(navigationButton(navigationLabels[0], data.page - 1));
+  for (let index = start; index <= Math.min(start + 19, maximum); index++) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = number(index);
@@ -261,10 +397,12 @@ async function search(nextPage = 1) {
     button.onclick = () => search(index);
     pages.push(button);
   }
+  if (data.page < maximum) pages.push(navigationButton(navigationLabels[1], data.page + 1));
   $("#pages").replaceChildren(...pages);
 }
 
 async function prepareAi() {
+  const generation = resultContext;
   const filters = { sourceId: $("#source").value || null, freshnessDays: $("#freshness").value ? Number($("#freshness").value) : null, contentType: $("#type").value || null };
   let response;
   let data;
@@ -273,9 +411,11 @@ async function prepareAi() {
     data = await response.json();
     if (!response.ok) throw new Error(data.error);
   } catch (error) {
+    if (generation !== resultContext) return;
     showNotice(`${text(locale, "providerUnavailable")} ${error.message}`);
     return;
   }
+  if (generation !== resultContext) return;
   aiSources = data.sources || [];
   $("#ai-preview").textContent = `Provider: ${data.providerStatus}\nModel: ${data.model}\nOutput: ${locales[aiLocale]}\nContext: ${number(aiSources.length)} current result snippets\nSent: source URL, title, snippet and fetched time\nExcluded: browsing history, Wallet identity, private content and unrelated tabs\nEstimated maximum: ${number(data.estimate.maximum)} snippets; monetary cost is provider-dependent.`;
   $("#ai-approve").disabled = data.providerStatus !== "configured";
@@ -284,10 +424,14 @@ async function prepareAi() {
   $("#ai-dialog").showModal();
 }
 
-$("#search-form").onsubmit = event => { event.preventDefault(); search(1); };
-for (const selector of ["#source", "#freshness", "#type", "#external-opt-in"]) $(selector).onchange = () => lastQuery && search(1);
+$("#search-form").onsubmit = event => { event.preventDefault(); search(1, { query: $("#query").value.trim(), external: true }); };
+for (const selector of ["#source", "#freshness", "#type"]) $(selector).onchange = () => lastQuery && search(1);
+$("#external-opt-in").onchange = () => {
+  if ($("#external-opt-in").checked && lastQuery) void searchExternal(lastQuery);
+  else clearExternalResults();
+};
 $("#status-button").onclick = () => loadStatus({ open: true });
-$("#locale").onchange = () => { locale = $("#locale").value; localStorage.setItem("ynx-search-locale", locale); apply(locale); updateExternalBoundary(); if ($("#source").options.length) $("#source").options[0].textContent = text(locale, "allSources"); if (!lastResult) setState("initial"); else search(page); };
+$("#locale").onchange = () => { locale = $("#locale").value; localStorage.setItem("ynx-search-locale", locale); apply(locale); updateExternalBoundary(); if ($("#source").options.length) $("#source").options[0].textContent = text(locale, "allSources"); if (!lastQuery) setState("initial"); else search(page); };
 $("#ai-locale").onchange = () => { aiLocale = $("#ai-locale").value; localStorage.setItem("ynx-search-ai-locale", aiLocale); };
 
 const savedTheme = localStorage.getItem("ynx-search-theme") || "system";
@@ -332,18 +476,27 @@ $("#case-form").onsubmit = async event => {
 
 $("#ai-close").onclick = () => $("#ai-dialog").close();
 $("#ai-approve").onclick = async () => {
-  aiController = new AbortController();
+  aiController?.abort();
+  const controller = new AbortController();
+  aiController = controller;
   $("#ai-output").textContent = "Connecting to YNX AI Gateway…\n";
   try {
     const filters = { sourceId: $("#source").value || null, freshnessDays: $("#freshness").value ? Number($("#freshness").value) : null, contentType: $("#type").value || null };
     const response = await fetch("/api/ai/stream", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: lastQuery, filters, model: "default", outputLocale: aiLocale, consent: { approved: true, reviewer: "user" } }), signal: aiController.signal });
+    if (controller !== aiController) return;
     if (!response.ok) { const data = await response.json(); throw new Error(data.error); }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     $("#ai-output").textContent = "";
-    while (true) { const { done, value } = await reader.read(); if (done) break; $("#ai-output").textContent += decoder.decode(value, { stream: true }); }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (controller !== aiController) return;
+      if (done) break;
+      $("#ai-output").textContent += decoder.decode(value, { stream: true });
+    }
     $("#ai-review").hidden = false;
   } catch (error) {
+    if (controller !== aiController) return;
     $("#ai-output").textContent = error.name === "AbortError" ? "Generation cancelled. Retry uses the same visible context." : `Provider unavailable: ${error.message}`;
   }
 };
@@ -353,7 +506,7 @@ document.querySelectorAll("[data-review]").forEach(button => button.onclick = as
   $("#ai-dialog").close();
 });
 
-function retryButton() { const button = document.createElement("button"); button.type = "button"; button.className = "secondary"; button.textContent = text(locale, "retry"); button.onclick = () => search(page); return button; }
+function retryButton() { const button = document.createElement("button"); button.type = "button"; button.className = "secondary"; button.textContent = text(locale, "retry"); button.onclick = refreshSubmittedQuery; return button; }
 function showNotice(message) { $("#network").textContent = message; $("#network").hidden = false; }
 function hideNotice() { $("#network").hidden = true; $("#network").textContent = ""; }
 
@@ -390,11 +543,50 @@ $("#clear-private").onclick = async () => {
   const data = await response.json();
   showNotice(response.ok ? `Cleared sign-in and AI audit data. Retained: ${data.retained.join(", ")}.` : data.error);
 };
-function network() { if (navigator.onLine) hideNotice(); else showNotice(text(locale, "offline")); }
-addEventListener("online", () => showNotice(text(locale, "online")));
-addEventListener("offline", network);
-network();
+function refreshSubmittedQuery() {
+  if (submittedParams && !document.hidden) return loadLocalResults(submittedParams, { timed: true });
+}
+
+async function checkDisplayedIndex() {
+  if (document.hidden || !lastResult?.results.length || revisionProbe !== null) return;
+  const request = localRequest;
+  revisionProbe = request;
+  try {
+    const response = await fetch("/api/index/status?view=revision", { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+    if (!response.ok) throw new Error("Index status unavailable");
+    const { revision, indexInstance } = await response.json();
+    if (request !== localRequest) return;
+    if (!Number.isSafeInteger(revision) || revision !== lastResult.indexRevision || indexInstance !== lastResult.indexInstance) {
+      await refreshSubmittedQuery();
+    }
+  } catch {
+    if (request === localRequest) localSearchFailed();
+  } finally {
+    revisionProbe = null;
+  }
+}
+
+setInterval(checkDisplayedIndex, 15_000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && navigator.onLine) void refreshSubmittedQuery();
+});
+addEventListener("online", () => { showNotice(text(locale, "online")); void refreshSubmittedQuery(); });
+addEventListener("offline", () => {
+  localRequest++;
+  if (submittedParams) localSearchFailed();
+  showNotice(text(locale, "offline"));
+});
+if (!navigator.onLine) showNotice(text(locale, "offline"));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+addEventListener("pagehide", () => {
+  // Frozen pages must not retain an in-flight response capable of painting old
+  // results after return. Preserve controls in history, never result contents.
+  localRequest++;
+  submittedParams = null;
+  lastResult = null;
+  clearResults();
+});
+addEventListener("pageshow", event => { if (event.persisted) restoreSearch({ returnedFromCache: true }); });
 await Promise.all([loadStatus(), loadExternalStatus()]);
 const initial = new URLSearchParams(location.search).get("q");
-if (initial) { $("#query").value = initial; search(); }
+if (!restoreSearch() && initial) { $("#query").value = initial; search(1, { query: initial.trim() }); }

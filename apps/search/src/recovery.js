@@ -3,7 +3,7 @@ import { chmod, link, lstat, mkdir, open, readFile, realpath, unlink } from "nod
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { canonicalDigest, validateIndexReceipt } from "../../../packages/web4-permissions/src/index.js";
 import { SEARCH_DATA_POLICY, SEARCH_SOURCE_USE_POLICY, assertPublicIndexContent, validateAllowedDataClasses, validateDocumentDataClass } from "./data-policy.js";
-import { SearchStore, validateSource } from "./store.js";
+import { SearchStore, validateSource, canonicalDocumentUrl, removedDocumentUrls, snapshotWithRemovals } from "./store.js";
 
 export const SEARCH_BACKUP_FORMAT = Object.freeze({
   schemaVersion: "1.0.0",
@@ -136,11 +136,15 @@ export function validateSearchSnapshot(input) {
   const sources = requireRecord(snapshot.sources, "sources");
   const documents = requireRecord(snapshot.documents, "documents");
   requireRecord(snapshot.cases, "cases");
+  const removed = removedDocumentUrls(snapshot);
   requireArray(snapshot.aiAudit, "aiAudit");
   requireArray(snapshot.privacyAudit, "privacyAudit");
   requireRecord(snapshot.walletChallenges, "walletChallenges");
   for (const [sourceId, source] of Object.entries(sources)) validateSourceRecord(source, sourceId);
-  for (const [documentId, document] of Object.entries(documents)) validateDocumentRecord(document, documentId, sources);
+  for (const [documentId, document] of Object.entries(documents)) {
+    validateDocumentRecord(document, documentId, sources);
+    if (removed.has(canonicalDocumentUrl(document.url))) throw new Error("backup contains an approved removed document");
+  }
   for (const [sourceId, source] of Object.entries(sources)) {
     const expected = Object.values(documents).filter(document => document.sourceId === sourceId).length;
     if ((source.documentCount ?? 0) !== expected) throw new Error(`source ${sourceId} document count mismatch`);
@@ -338,18 +342,70 @@ export async function verifySearchBackup(manifestPath) {
   return { manifestPath: manifestPhysical, dataPath, manifest, snapshot, bytes, manifestDigest: canonicalDigest("YNX_SEARCH_BACKUP_MANIFEST_V1", manifest) };
 }
 
-export async function restoreSearchBackup({ manifestPath, destinationPath }) {
+async function currentRecoveryContext(verified, currentIndexPath) {
+  if (!currentIndexPath) return null; // Exact historical artifact compatibility only.
+  const physical = await realpath(currentIndexPath);
+  const bytes = await readRegularFile(currentIndexPath);
+  if (pathDigest(physical) !== verified.manifest.sourcePathDigest) throw new Error("current index is not the original backup source");
+  const snapshot = parseSnapshot(bytes);
+  if (snapshot.revision < verified.manifest.sourceRevision) throw new Error("current index predates the backup revision");
+  // Do not roll source permissions back together with the historical documents.
+  if (Object.keys(snapshot.sources).length !== Object.keys(verified.snapshot.sources).length) {
+    throw new Error("current source governance differs; explicit source review required before runtime recovery");
+  }
+  for (const [id, source] of Object.entries(verified.snapshot.sources)) {
+    const current = snapshot.sources[id];
+    if (!current || canonicalDigest("YNX_SEARCH_SOURCE_REGISTRY_V4", sourceContractRecord(current)) !==
+        canonicalDigest("YNX_SEARCH_SOURCE_REGISTRY_V4", sourceContractRecord(source))) {
+      throw new Error("current source governance differs; explicit source review required before runtime recovery");
+    }
+  }
+  return { path: physical, sha256: sha256(bytes), revision: snapshot.revision, removed: [...removedDocumentUrls(snapshot)] };
+}
+
+async function requireCurrentUnchanged(context) {
+  if (context && sha256(await readRegularFile(context.path)) !== context.sha256) {
+    throw new Error("current index changed during recovery; quiesce writes and retry from the current state");
+  }
+}
+
+async function publishRecoveryCandidate(path, bytes, context) {
+  await requireCurrentUnchanged(context);
+  await atomicWriteNew(path, bytes);
+  try {
+    await requireCurrentUnchanged(context);
+  } catch (error) {
+    // Only the new candidate from this call may be removed. Never modify the backup
+    // or current source, and do not delete a file whose bytes no longer match ours.
+    if (sha256(await readRegularFile(path)) === sha256(bytes)) await unlink(path);
+    throw error;
+  }
+}
+
+function recoveryBoundary(context) {
+  return context ? { archiveOnly: false, runtimeReady: false, snapshotReady: true, requiresQuiescentCutover: true,
+    currentIndexBinding: { sha256: context.sha256, revision: context.revision },
+    effectiveRemovedUrlCount: context.removed.length } : { archiveOnly: true, runtimeReady: false };
+}
+
+export async function restoreSearchBackup({ manifestPath, destinationPath, currentIndexPath }) {
   if (!destinationPath) throw new Error("destinationPath is required");
   const verified = await verifySearchBackup(manifestPath);
+  const context = await currentRecoveryContext(verified, currentIndexPath);
   const destinationResolved = await resolveNewDestination(destinationPath);
   if (pathDigest(destinationResolved) === verified.manifest.sourcePathDigest) throw new Error("in-place Search restore is prohibited");
   if (isPathWithin(dirname(verified.manifestPath), destinationResolved)) throw new Error("Search restore destination must be outside the backup bundle");
-  await atomicWriteNew(destinationResolved, verified.bytes);
+  const projected = context ? snapshotWithRemovals(verified.snapshot, context.removed) : verified.snapshot;
+  if (context) projected.revision = Math.max(projected.revision, context.revision) + 1;
+  const expectedBytes = context ? Buffer.from(`${JSON.stringify(projected, null, 2)}\n`) : verified.bytes;
+  await publishRecoveryCandidate(destinationResolved, expectedBytes, context);
   const restoredBytes = await readRegularFile(destinationResolved);
-  if (sha256(restoredBytes) !== verified.manifest.sha256) throw new Error("restored Search database hash mismatch");
+  if (sha256(restoredBytes) !== sha256(expectedBytes)) throw new Error("restored Search database hash mismatch");
   const snapshot = parseSnapshot(restoredBytes);
-  if (publicIndexProjectionDigest(snapshot) !== verified.manifest.publicIndexProjectionDigest) throw new Error("restored Search public index projection mismatch");
-  return { destinationPath: destinationResolved, bytes: restoredBytes.byteLength, sha256: sha256(restoredBytes), revision: snapshot.revision, publicIndexProjectionDigest: publicIndexProjectionDigest(snapshot) };
+  if (publicIndexProjectionDigest(snapshot) !== publicIndexProjectionDigest(projected)) throw new Error("restored Search public index projection mismatch");
+  return { destinationPath: destinationResolved, bytes: restoredBytes.byteLength, sha256: sha256(restoredBytes),
+    backupSHA256: verified.manifest.sha256, revision: snapshot.revision,
+    publicIndexProjectionDigest: publicIndexProjectionDigest(snapshot), ...recoveryBoundary(context) };
 }
 
 function registrationInput(source) {
@@ -383,33 +439,50 @@ function registrationInput(source) {
   };
 }
 
-export async function reindexSearchBackup({ manifestPath, destinationPath, clock }) {
+export async function reindexSearchBackup({ manifestPath, destinationPath, clock, currentIndexPath }) {
   if (!destinationPath) throw new Error("destinationPath is required");
   const verified = await verifySearchBackup(manifestPath);
+  const context = await currentRecoveryContext(verified, currentIndexPath);
+  const projected = context ? snapshotWithRemovals(verified.snapshot, context.removed) : verified.snapshot;
   const destinationResolved = await resolveNewDestination(destinationPath);
   if (pathDigest(destinationResolved) === verified.manifest.sourcePathDigest) throw new Error("in-place Search reindex is prohibited");
   if (isPathWithin(dirname(verified.manifestPath), destinationResolved)) throw new Error("Search reindex destination must be outside the backup bundle");
   await ensureDestinationAbsent(destinationResolved);
-  const store = new SearchStore(destinationResolved, { clock: clock ?? (() => verified.manifest.createdAt) });
-  const sources = Object.values(verified.snapshot.sources).sort((left, right) => left.id.localeCompare(right.id));
-  for (const source of sources) await store.registerSource(registrationInput(source));
-  const documents = Object.values(verified.snapshot.documents)
-    .filter(document => verified.snapshot.sources[document.sourceId]?.enabled === true)
-    .sort((left, right) => left.id.localeCompare(right.id));
-  for (const document of documents) {
-    await store.indexDocument(document.sourceId, {
-      url: document.url,
-      title: document.title,
-      text: document.text,
-      dataClass: document.dataClass,
-      language: document.language,
-      contentType: document.contentType,
-      publishedAt: document.publishedAt,
-      fetchedAt: document.fetchedAt,
-    });
+  const buildPath = context ? `${destinationResolved}.${randomUUID()}.reindex-tmp` : destinationResolved;
+  const store = new SearchStore(buildPath, { clock: clock ?? (() => verified.manifest.createdAt) });
+  try {
+    const sources = Object.values(projected.sources).sort((left, right) => left.id.localeCompare(right.id));
+    for (const source of sources) await store.registerSource(registrationInput(source));
+    // Public rebuilding intentionally omits private cases, but must retain their URL
+    // denial effect. The verified backup's full data hash binds this minimal projection.
+    const removed = [...removedDocumentUrls(projected)];
+    if (removed.length) await store.retainRemovedUrls(removed);
+    const documents = Object.values(projected.documents)
+      .filter(document => projected.sources[document.sourceId]?.enabled === true)
+      .sort((left, right) => left.id.localeCompare(right.id));
+    for (const document of documents) {
+      await store.indexDocument(document.sourceId, {
+        url: document.url,
+        title: document.title,
+        text: document.text,
+        dataClass: document.dataClass,
+        language: document.language,
+        contentType: document.contentType,
+        publishedAt: document.publishedAt,
+        fetchedAt: document.fetchedAt,
+      });
+    }
+    const rebuilt = await store.snapshot();
+    const rebuiltDigest = publicIndexProjectionDigest(rebuilt);
+    if (rebuiltDigest !== publicIndexProjectionDigest(projected)) throw new Error("deterministic Search reindex projection mismatch");
+    if (context) {
+      rebuilt.revision = Math.max(rebuilt.revision, context.revision) + 1;
+      await publishRecoveryCandidate(destinationResolved, Buffer.from(`${JSON.stringify(rebuilt, null, 2)}\n`), context);
+    }
+    return { destinationPath: destinationResolved, sourceCount: sources.filter(source => source.enabled === true).length,
+      documentCount: documents.length, removedUrlCount: removed.length, publicIndexProjectionDigest: rebuiltDigest,
+      ...recoveryBoundary(context) };
+  } finally {
+    if (context) await unlink(buildPath).catch(error => { if (error.code !== "ENOENT") throw error; });
   }
-  const rebuilt = await store.snapshot();
-  const rebuiltDigest = publicIndexProjectionDigest(rebuilt);
-  if (rebuiltDigest !== verified.manifest.publicIndexProjectionDigest) throw new Error("deterministic Search reindex projection mismatch");
-  return { destinationPath: destinationResolved, sourceCount: sources.filter(source => source.enabled === true).length, documentCount: documents.length, publicIndexProjectionDigest: rebuiltDigest };
 }

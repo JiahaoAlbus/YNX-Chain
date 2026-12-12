@@ -7,7 +7,75 @@ import { ENTITY_REGISTRY, inferQueryIntent, normalizeEntityQuery, resolveEntitie
 import { SEARCH_DATA_POLICY, SEARCH_SOURCE_USE_POLICY, assertPublicIndexContent, validateAllowedDataClasses, validateDocumentDataClass } from "./data-policy.js";
 
 export const SEARCH_SNIPPET_STORAGE_LIMIT = SEARCH_SOURCE_USE_POLICY.snippetStorageLimit;
-const EMPTY = { version: 4, revision: 0, sources: {}, documents: {}, cases: {}, aiAudit: [], privacyAudit: [], walletChallenges: {} };
+const EMPTY = { version: 4, revision: 0, sources: {}, documents: {}, cases: {}, removedUrls: [], aiAudit: [], privacyAudit: [], walletChallenges: {} };
+
+// Normalize only equivalent URL spellings. Query order, reserved escapes, path case,
+// trailing slashes and HTTP vs HTTPS remain distinct resources.
+export function canonicalDocumentUrl(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("document URL must be HTTP(S) without credentials");
+  url.hash = "";
+  url.hostname = url.hostname.replace(/\.$/, "");
+  const normalizeEscapes = text => text.replace(/%[0-9a-f]{2}/gi, escape => {
+    const character = String.fromCharCode(Number.parseInt(escape.slice(1), 16));
+    return /[A-Za-z0-9._~-]/.test(character) ? character : escape.toUpperCase();
+  });
+  url.pathname = normalizeEscapes(url.pathname);
+  url.search = normalizeEscapes(url.search);
+  return url.href;
+}
+
+export function removedDocumentUrls(db) {
+  if (db.removedUrls !== undefined && !Array.isArray(db.removedUrls)) throw new Error("invalid removed URL registry");
+  const removed = new Set((db.removedUrls ?? []).map(canonicalDocumentUrl));
+  for (const item of Object.values(db.cases ?? {})) {
+    if (item.status === "removed" || item.audit?.some(event => event.event === "removed")) {
+      removed.add(canonicalDocumentUrl(item.sourceUrl));
+    }
+  }
+  return removed;
+}
+
+function applyRemovals(db) {
+  const removed = removedDocumentUrls(db);
+  db.removedUrls = [...removed].sort();
+  for (const [id, document] of Object.entries(db.documents)) {
+    if (removed.has(canonicalDocumentUrl(document.url))) delete db.documents[id];
+  }
+  const counts = new Map();
+  for (const document of Object.values(db.documents)) counts.set(document.sourceId, (counts.get(document.sourceId) ?? 0) + 1);
+  for (const source of Object.values(db.sources)) source.documentCount = counts.get(source.id) ?? 0;
+}
+
+export function snapshotWithRemovals(snapshot, urls) {
+  const result = structuredClone(snapshot);
+  result.removedUrls = [...new Set([...removedDocumentUrls(result), ...urls.map(canonicalDocumentUrl)])];
+  applyRemovals(result);
+  return result;
+}
+
+function requireIndexableUrl(db, value) {
+  const url = canonicalDocumentUrl(value);
+  if (removedDocumentUrls(db).has(url)) {
+    throw Object.assign(new Error("approved URL removal blocks indexing"), { status: 409, code: "SEARCH_DOCUMENT_REMOVED" });
+  }
+  return url;
+}
+function requireCurrentSource(db, sourceId, expected) {
+  const current = db.sources[sourceId];
+  if (current?.enabled !== true) {
+    throw Object.assign(new Error("enabled source required"), { status: 409, code: "SEARCH_SOURCE_DISABLED" });
+  }
+  // A registration is one ingestion incarnation, even when an operator later
+  // explicitly reapproves identical rights. Old responses cannot adopt that grant.
+  // Existing v4 records without a generation remain compatible until re-registered.
+  if (expected && (expected.id !== sourceId || current.registrationGeneration !== expected.registrationGeneration
+      || current.url !== expected.url || current.origin !== expected.origin
+      || current.authorization?.referenceDigest !== expected.authorization?.referenceDigest)) {
+    throw Object.assign(new Error("source registration changed during indexing"), { status: 409, code: "SEARCH_SOURCE_CHANGED" });
+  }
+  return current;
+}
 function sourceRightsError(source, documents = []) {
   if (!source?.dataRights || !source?.terms) return null;
   const use = source.terms.permittedUse;
@@ -20,8 +88,33 @@ function sourceRightsError(source, documents = []) {
   if (use === "index-snippet-link" && documents.some(document => String(document.text ?? "").length > SEARCH_SNIPPET_STORAGE_LIMIT)) return "stored document exceeds snippet limit";
   return null;
 }
+function documentMatchesCurrentSource(document, source) {
+  // Re-registration does not rewrite history. Apply the same receipt/source
+  // correspondence required by recovery before any historical row is scored.
+  try {
+    if (source?.enabled !== true || source.dataRights?.storage !== true
+        || sourceRightsError(source, [document]) || document.sourceId !== source.id
+        || typeof document.title !== "string" || typeof document.text !== "string"
+        || !source.languages?.includes(document.language)
+        || validateDocumentDataClass(source, document.dataClass) !== document.dataClass) return false;
+    const url = new URL(document.url);
+    if (url.origin !== source.origin || document.id !== idFor(url.href)) return false;
+    const contentDigest = idFor(document.text);
+    if (contentDigest !== document.contentDigest) return false;
+    const { digest, ...input } = document.indexReceipt;
+    const receipt = validateIndexReceipt(input);
+    return receipt.sourceId === document.sourceId && receipt.sourceUrl === url.href
+      && receipt.authorizationRef === source.authorization?.referenceDigest
+      && receipt.contentDigest === contentDigest && receipt.fetchedAt === document.fetchedAt
+      && receipt.indexedAt === document.indexedAt && receipt.status === "ready"
+      && canonicalDigest("YNX_INDEX_RECEIPT_V1", receipt) === digest;
+  } catch { return false; }
+}
 function migrateDatabase(input) {
   const db = { ...structuredClone(EMPTY), ...input };
+  // Older snapshots may already contain a reindexed removed document. Hide it and
+  // repair its count on read; the next normal atomic mutation persists this projection.
+  applyRemovals(db);
   if ((input?.version ?? 0) < 4) {
     for (const source of Object.values(db.sources)) {
       if (!source.authorization || !source.robots || !source.crawlPolicy || !source.dataRights || !source.dataPolicy?.allowedClasses?.length || !source.dataPolicy?.defaultClass) {
@@ -46,7 +139,7 @@ function migrateDatabase(input) {
   return db;
 }
 async function read(path) { try { return migrateDatabase(JSON.parse(await readFile(path, "utf8"))); } catch (e) { if (e.code === "ENOENT") return structuredClone(EMPTY); throw e; } }
-async function write(path, data) { data.revision=(data.revision??0)+1;await mkdir(dirname(path), { recursive: true }); const temp=`${path}.${process.pid}.tmp`; await writeFile(temp,`${JSON.stringify(data,null,2)}\n`,{mode:0o600}); await rename(temp,path); }
+async function write(path, data) { applyRemovals(data);data.revision=(data.revision??0)+1;await mkdir(dirname(path), { recursive: true }); const temp=`${path}.${process.pid}.tmp`; await writeFile(temp,`${JSON.stringify(data,null,2)}\n`,{mode:0o600}); await rename(temp,path); }
 const words = value => (value.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).slice(0, 100_000);
 const idFor = value => createHash("sha256").update(value).digest("hex");
 const countTerm = (values, term) => values.reduce((count, value) => count + (value === term ? 1 : 0), 0);
@@ -168,13 +261,18 @@ export function validateSource(input) {
 export class SearchStore {
   constructor(path,{clock=()=>new Date().toISOString()}={}) { this.path=path; this.clock=clock; this.queue=Promise.resolve(); }
   async snapshot(){await this.queue;return read(this.path)}
+  async assertIndexableUrl(url){await this.queue;requireIndexableUrl(await read(this.path),url)}
+  async assertSourceCurrent(source){await this.queue;requireCurrentSource(await read(this.path),source.id,source)}
+  // Internal recovery entry, not an HTTP permission grant. A verified backup rebuild
+  // retains URL denials without copying private moderation reasons or operator notes.
+  async retainRemovedUrls(urls){const removed=urls.map(canonicalDocumentUrl);return this.mutate(db=>{db.removedUrls=[...new Set([...db.removedUrls,...removed])];applyRemovals(db)})}
   async mutate(operation){const run=this.queue.catch(()=>{}).then(async()=>{const db=await read(this.path);const result=await operation(db);await write(this.path,db);return result});this.queue=run.then(()=>undefined,()=>undefined);return run}
-  async registerSource(input){const source=validateSource(input);return this.mutate(db=>{db.sources[source.id]={...source,indexingStatus:"registered",lastAttemptAt:null,lastIndexedAt:null,nextEligibleAt:null,lastError:null,documentCount:db.sources[source.id]?.documentCount??0};return db.sources[source.id]})}
-  async setSourceStatus(id,status,details={}){if(!['registered','checking-robots','indexing','ready','blocked-by-robots','backoff','failed','disabled'].includes(status))throw new Error("invalid indexing status");return this.mutate(db=>{if(!db.sources[id])throw new Error("source not found");Object.assign(db.sources[id],{indexingStatus:status,...details});return db.sources[id]})}
-  async indexDocument(sourceId,input){
+  async registerSource(input){const source=validateSource(input);return this.mutate(db=>{db.sources[source.id]={...source,registrationGeneration:randomUUID(),indexingStatus:source.enabled?"registered":"disabled",lastAttemptAt:null,lastIndexedAt:null,nextEligibleAt:null,lastError:null,documentCount:db.sources[source.id]?.documentCount??0};return db.sources[source.id]})}
+  async setSourceStatus(id,status,details={},expectedSource){if(!['registered','checking-robots','indexing','ready','blocked-by-robots','backoff','failed','disabled'].includes(status))throw new Error("invalid indexing status");return this.mutate(db=>{if(!db.sources[id])throw new Error("source not found");if(status!=="disabled"||expectedSource)requireCurrentSource(db,id,expectedSource);Object.assign(db.sources[id],{indexingStatus:status,...details});return db.sources[id]})}
+  async indexDocument(sourceId,input,expectedSource){
     return this.mutate(db=>{
-      const source=db.sources[sourceId];
-      if(!source||!source.enabled)throw new Error("enabled source required");
+      const source=requireCurrentSource(db,sourceId,expectedSource);
+      requireIndexableUrl(db,input.url);
       const url=new URL(input.url);
       if(url.origin!==source.origin)throw new Error("document origin is outside registered source");
       if(source.dataRights.storage!==true)throw new Error("source storage right required");
@@ -204,10 +302,10 @@ export class SearchStore {
     const terms=words(q),normalizedQuery=normalizeEntityQuery(q),entityMatches=resolveEntities(q),queryIntent=inferQueryIntent(q,entityMatches);
     await this.queue;
     const db=await read(this.path),clockMs=Date.parse(this.clock()),nowMs=Number.isFinite(clockMs)?clockMs:Date.now(),cutoff=freshnessDays?nowMs-freshnessDays*86400000:null;
-    const candidates=Object.values(db.documents).filter(doc=>{const source=db.sources[doc.sourceId];return source?.enabled===true&&(!aiRetrievalOnly||(source.dataRights?.aiRetrieval===true&&source.dataRights?.snippets===true&&source.terms?.permittedUse!=="metadata-only"))&&(!sourceId||doc.sourceId===sourceId)&&(!contentType||doc.contentType===contentType)&&(!language||doc.language===language||source.languages?.includes(language))&&(!dataClassFilter||doc.dataClass===dataClassFilter)&&(!cutoff||Date.parse(doc.publishedAt??doc.fetchedAt)>=cutoff)}).map(doc=>{
-      const source=db.sources[doc.sourceId],titleTerms=words(doc.title),normalizedDocument=normalizeEntityQuery(`${doc.title} ${doc.text}`);
+    const candidates=Object.values(db.documents).filter(doc=>{const source=db.sources[doc.sourceId];return documentMatchesCurrentSource(doc,source)&&(!aiRetrievalOnly||(source.dataRights?.aiRetrieval===true&&source.dataRights?.snippets===true&&source.terms?.permittedUse!=="metadata-only"))&&(!sourceId||doc.sourceId===sourceId)&&(!contentType||doc.contentType===contentType)&&(!language||doc.language===language||source.languages?.includes(language))&&(!dataClassFilter||doc.dataClass===dataClassFilter)&&(!cutoff||Date.parse(doc.publishedAt??doc.fetchedAt)>=cutoff)}).map(doc=>{
+      const source=db.sources[doc.sourceId],titleTerms=words(doc.title),documentTerms=words(`${doc.title} ${doc.text}`),normalizedDocument=normalizeEntityQuery(`${doc.title} ${doc.text}`);
       const factors={
-        lexical:terms.reduce((score,term)=>score+countTerm(doc.terms,term),0),
+        lexical:terms.reduce((score,term)=>score+countTerm(documentTerms,term),0),
         title:terms.reduce((score,term)=>score+countTerm(titleTerms,term)*4,0),
         exactPhrase:normalizedQuery.length>1&&normalizedDocument.includes(normalizedQuery)?12:0,
         exactEntity:entityScore(doc,entityMatches),
@@ -234,6 +332,7 @@ export class SearchStore {
     const start=(page-1)*pageSize;
     return{
       query:q,
+      indexRevision:db.revision,
       retrieval:"explainable-ranked-index",
       retrievalVersion:"4",
       inference:false,
@@ -267,8 +366,8 @@ export class SearchStore {
       indexStatus:Object.values(db.sources).map(({id,label,url,indexingStatus,lastIndexedAt,lastError,nextEligibleAt,migrationRequired,documentCount})=>({id,label,url,indexingStatus,lastIndexedAt,lastError,nextEligibleAt,migrationRequired,documentCount}))
     }
   }
-  async createCase(kind,input){if(!['removal','correction','appeal'].includes(kind))throw new Error("invalid case kind");const sourceUrl=new URL(input.sourceUrl).href;const reason=String(input.reason??"").trim();if(reason.length<8||reason.length>2000)throw new Error("case reason length invalid");return this.mutate(db=>{if(kind==='appeal'&&(!input.parentCaseId||!db.cases[input.parentCaseId]))throw new Error("appeal requires existing parent case");const item={id:randomUUID(),kind,sourceUrl,reason,evidenceUrls:(input.evidenceUrls??[]).slice(0,10).map(value=>new URL(value).href),parentCaseId:input.parentCaseId??null,status:"submitted",createdAt:this.clock(),updatedAt:this.clock(),audit:[{event:"submitted",at:this.clock()}]};db.cases[item.id]=item;return item})}
-  async updateCase(id,status,note,actor="operator"){if(!['under-review','accepted','rejected','corrected','removed'].includes(status))throw new Error("invalid case status");return this.mutate(db=>{const item=db.cases[id];if(!item)throw new Error("case not found");item.status=status;item.updatedAt=this.clock();item.audit.push({event:status,note:String(note??"").slice(0,1000),actor,at:this.clock()});if(status==='removed'){const affectedSources=new Set();for(const [docId,doc] of Object.entries(db.documents))if(doc.url===item.sourceUrl){affectedSources.add(doc.sourceId);delete db.documents[docId]}for(const sourceId of affectedSources)if(db.sources[sourceId])db.sources[sourceId].documentCount=Object.values(db.documents).filter(document=>document.sourceId===sourceId).length}return item})}
+  async createCase(kind,input){if(!['removal','correction','appeal'].includes(kind))throw new Error("invalid case kind");const sourceUrl=canonicalDocumentUrl(input.sourceUrl);const reason=String(input.reason??"").trim();if(reason.length<8||reason.length>2000)throw new Error("case reason length invalid");return this.mutate(db=>{if(kind==='appeal'&&(!input.parentCaseId||!db.cases[input.parentCaseId]))throw new Error("appeal requires existing parent case");const item={id:randomUUID(),kind,sourceUrl,reason,evidenceUrls:(input.evidenceUrls??[]).slice(0,10).map(value=>new URL(value).href),parentCaseId:input.parentCaseId??null,status:"submitted",createdAt:this.clock(),updatedAt:this.clock(),audit:[{event:"submitted",at:this.clock()}]};db.cases[item.id]=item;return item})}
+  async updateCase(id,status,note,actor="operator"){if(!['under-review','accepted','rejected','corrected','removed'].includes(status))throw new Error("invalid case status");return this.mutate(db=>{const item=db.cases[id];if(!item)throw new Error("case not found");item.status=status;item.updatedAt=this.clock();item.audit.push({event:status,note:String(note??"").slice(0,1000),actor,at:this.clock()});applyRemovals(db);return item})}
   async auditAi(record){return this.mutate(db=>{db.aiAudit.unshift({id:randomUUID(),...record,at:this.clock()});db.aiAudit=db.aiAudit.slice(0,1000)})}
   async createWalletChallenge(record){return this.mutate(db=>{db.walletChallenges[record.nonce]={...record,status:"pending",createdAt:this.clock()};return db.walletChallenges[record.nonce]})}
   async consumeWalletChallenge(nonce,{chainId,productClientId,bundleId}){return this.mutate(db=>{const item=db.walletChallenges[nonce];if(!item||item.status!=="pending")throw new Error("wallet callback replay or unknown nonce");if(Date.parse(item.expiresAt)<=Date.now())throw new Error("wallet callback expired");if(chainId!==item.chainId||productClientId!==item.productClientId||bundleId!==item.bundleId)throw new Error("wallet callback product binding mismatch");item.status="gateway-verification-required";item.consumedAt=this.clock();return{verified:false,status:item.status}})}

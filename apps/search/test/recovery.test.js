@@ -239,19 +239,22 @@ test("operator recovery CLI executes backup, verify, restore, reindex, and bound
   assert.equal(verified.sha256, backup.sha256);
 
   const restoredPath = join(root, "cli-restored", "index.json");
-  const restoreRun = await execute(process.execPath, [recoveryCli, "restore", "--manifest", backup.manifestPath, "--destination", restoredPath]);
+  const restoreRun = await execute(process.execPath, [recoveryCli, "restore", "--manifest", backup.manifestPath, "--destination", restoredPath, "--archive-only", "true"]);
   const restored = JSON.parse(restoreRun.stdout);
   assert.equal(restored.action, "restore");
   assert.equal(restored.sha256, backup.sha256);
+  assert.equal(restored.archiveOnly, true);
+  assert.equal(restored.runtimeReady, false);
 
   const reindexedPath = join(root, "cli-reindexed", "index.json");
-  const reindexRun = await execute(process.execPath, [recoveryCli, "reindex", "--manifest", backup.manifestPath, "--destination", reindexedPath]);
+  const reindexRun = await execute(process.execPath, [recoveryCli, "reindex", "--manifest", backup.manifestPath, "--destination", reindexedPath, "--archive-only", "true"]);
   const reindexed = JSON.parse(reindexRun.stdout);
   assert.equal(reindexed.action, "reindex");
   assert.equal(reindexed.publicIndexProjectionDigest, backup.publicIndexProjectionDigest);
+  assert.equal(reindexed.archiveOnly, true);
 
   await assert.rejects(
-    execute(process.execPath, [recoveryCli, "restore", "--manifest", backup.manifestPath, "--destination", restoredPath]),
+    execute(process.execPath, [recoveryCli, "restore", "--manifest", backup.manifestPath, "--destination", restoredPath, "--archive-only", "true"]),
     error => {
       const failure = JSON.parse(error.stderr);
       assert.equal(failure.result, "failed");

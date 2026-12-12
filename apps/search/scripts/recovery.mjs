@@ -45,6 +45,13 @@ function publicVerification(verified) {
   };
 }
 
+function recoveryMode(options) {
+  if (options["archive-only"] !== undefined && options["archive-only"] !== "true") throw new Error("--archive-only must be true when supplied");
+  if (options["archive-only"] && options["current-index"]) throw new Error("archive-only and current-index are mutually exclusive");
+  if (!options["archive-only"] && !options["current-index"]) throw new Error("runtime recovery requires --current-index; historical copies require --archive-only true");
+  return options["current-index"];
+}
+
 async function run() {
   const action = process.argv[2];
   const options = parseArguments(process.argv.slice(3));
@@ -74,13 +81,13 @@ async function run() {
       return { action, result: "pass", ...publicVerification(await verifySearchBackup(required(options, "manifest"))) };
     }
     case "restore": {
-      assertOnly(options, ["manifest", "destination"]);
-      const result = await restoreSearchBackup({ manifestPath: required(options, "manifest"), destinationPath: required(options, "destination") });
+      assertOnly(options, ["manifest", "destination", "current-index", "archive-only"]);
+      const result = await restoreSearchBackup({ manifestPath: required(options, "manifest"), destinationPath: required(options, "destination"), currentIndexPath: recoveryMode(options) });
       return { action, result: "pass", ...result };
     }
     case "reindex": {
-      assertOnly(options, ["manifest", "destination"]);
-      const result = await reindexSearchBackup({ manifestPath: required(options, "manifest"), destinationPath: required(options, "destination") });
+      assertOnly(options, ["manifest", "destination", "current-index", "archive-only"]);
+      const result = await reindexSearchBackup({ manifestPath: required(options, "manifest"), destinationPath: required(options, "destination"), currentIndexPath: recoveryMode(options) });
       return { action, result: "pass", ...result };
     }
     default:

@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SearchStore } from "./store.js";
@@ -11,6 +12,8 @@ import { SearchObservability } from "./observability.js";
 import { createTrustReferral, validateWalletAuthorizationV1 } from "../../../packages/web4-permissions/src/index.js";
 
 const dataPath=process.env.YNX_SEARCH_DATA_PATH??join(process.cwd(),"var","search-index.json");
+const indexInstance = randomUUID();
+let revisionRead;
 const store=new SearchStore(dataPath),port=Number(process.env.PORT??4313),publicDir=join(import.meta.dirname,"public"),sharedI18n=fileURLToPath(new URL("../../../packages/web4-permissions/src/i18n.js",import.meta.url));
 const build={version:process.env.YNX_BUILD_VERSION??"0.6.0",commit:process.env.YNX_BUILD_COMMIT??"development",builtAt:process.env.YNX_BUILD_TIME??null,releaseChannel:process.env.YNX_RELEASE_CHANNEL??"local"};
 const securityHeaders={"x-content-type-options":"nosniff","x-frame-options":"DENY","referrer-policy":"no-referrer","permissions-policy":"camera=(), microphone=(), geolocation=(), payment=(), usb=()","cross-origin-resource-policy":"same-origin"};
@@ -26,14 +29,39 @@ function origin(req){const value=process.env.YNX_PUBLIC_ORIGIN??`http://${req.he
 const rates=new Map();function rate(req,bucket,limit){const now=Date.now(),key=`${bucket}:${req.socket.remoteAddress??"unknown"}`,prior=rates.get(key)??{start:now,count:0};if(now-prior.start>=60_000){prior.start=now;prior.count=0}prior.count++;rates.set(key,prior);if(prior.count>limit)throw Object.assign(new Error("rate limit exceeded; retry after one minute"),{status:429})}
 async function createCase(kind,input){const item=await store.createCase(kind,input),trustReferral=createTrustReferral({product:"search",kind:kind==="removal"?"abuse-removal":kind,objectId:item.id,sourceUrl:item.sourceUrl,reason:item.reason,evidenceUrls:item.evidenceUrls});return{case:item,trustReferral,trustStatus:process.env.YNX_TRUST_API_URL?"referral-ready":"central-trust-unavailable"}}
 
+// The store replaces the index file atomically. Unchanged tabs share the last
+// revision read without reparsing the entire index once per tab and interval.
+async function currentIndexRevision() {
+  let file;
+  try { file = await stat(dataPath, { bigint: true }); }
+  catch (error) { if (error.code === "ENOENT") return 0; throw error; }
+  const key = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("/");
+  if (revisionRead?.key === key) return revisionRead.pending;
+  const pending = store.snapshot().then(db => db.revision);
+  revisionRead = { key, pending };
+  try { return await pending; }
+  catch (error) {
+    if (revisionRead?.pending === pending) revisionRead = null;
+    throw error;
+  }
+}
+
 const server=createServer(async(req,res)=>{const observation=telemetry.begin(req,res);try{
   const url=new URL(req.url,`http://${req.headers.host??"localhost"}`);
   if(req.method==="GET"&&url.pathname==="/api/health")return json(res,200,{status:"available",build,provider:SEARCH_PROVIDER_CONTRACT,index:SEARCH_INDEX_CONTRACT,externalSearch:externalSearch.status(),observability:{requestIds:true,traceIds:true,errorIds:true,structuredLogs:true,metrics:process.env.YNX_SEARCH_METRICS_TOKEN?"protected":"unavailable"},aiGateway:process.env.YNX_AI_GATEWAY_URL&&process.env.YNX_AI_GATEWAY_CLIENT_TOKEN?"configured":"unavailable",walletGateway:process.env.YNX_WALLET_GATEWAY_URL?"configured":"unavailable",trustGateway:process.env.YNX_TRUST_API_URL?"configured":"unavailable",offline:"cached shell only; search requires local service/index"});
   if(req.method==="GET"&&url.pathname==="/api/metrics"){monitor(req);return text(res,200,telemetry.prometheus(),"text/plain; version=0.0.4; charset=utf-8")}
   if(req.method==="GET"&&url.pathname==="/api/external/status")return json(res,200,externalSearch.status());
   if(req.method==="POST"&&url.pathname==="/api/external/search"){origin(req);rate(req,"external-query",30);const input=await body(req);return json(res,200,await externalSearch.search(input.query,{pageSize:Number(input.pageSize??10)}))}
-  if(req.method==="GET"&&url.pathname==="/api/search"){rate(req,"query",120);return json(res,200,await store.search(url.searchParams.get("q"),{page:Number(url.searchParams.get("page")??1),pageSize:Number(url.searchParams.get("pageSize")??10),sourceId:url.searchParams.get("source")||null,freshnessDays:url.searchParams.get("freshnessDays")?Number(url.searchParams.get("freshnessDays")):null,contentType:url.searchParams.get("type")||null,language:url.searchParams.get("language")||null,dataClass:url.searchParams.get("dataClass")||null}))}
-  if(req.method==="GET"&&url.pathname==="/api/index/status"){const db=await store.snapshot();return json(res,200,{contract:SEARCH_INDEX_CONTRACT,coverageClaim:SEARCH_PROVIDER_CONTRACT.coverage,sources:Object.values(db.sources).map(publicSource),documentCount:Object.keys(db.documents).length,revision:db.revision})}
+  if(req.method==="GET"&&url.pathname==="/api/search"){
+    rate(req,"query",120);
+    const result=await store.search(url.searchParams.get("q"),{page:Number(url.searchParams.get("page")??1),pageSize:Number(url.searchParams.get("pageSize")??10),sourceId:url.searchParams.get("source")||null,freshnessDays:url.searchParams.get("freshnessDays")?Number(url.searchParams.get("freshnessDays")):null,contentType:url.searchParams.get("type")||null,language:url.searchParams.get("language")||null,dataClass:url.searchParams.get("dataClass")||null});
+    return json(res,200,{...result,indexInstance});
+  }
+  if(req.method==="GET"&&url.pathname==="/api/index/status"){
+    if(url.searchParams.get("view")==="revision")return json(res,200,{revision:await currentIndexRevision(),indexInstance});
+    const db=await store.snapshot();
+    return json(res,200,{contract:SEARCH_INDEX_CONTRACT,coverageClaim:SEARCH_PROVIDER_CONTRACT.coverage,sources:Object.values(db.sources).map(publicSource),documentCount:Object.keys(db.documents).length,revision:db.revision});
+  }
   if(req.method==="POST"&&url.pathname==="/api/sources"){admin(req);return json(res,201,await store.registerSource(await body(req)))}
   if(req.method==="POST"&&/^\/api\/sources\/[^/]+\/index$/.test(url.pathname)){admin(req);const id=url.pathname.split("/")[3],source=(await store.snapshot()).sources[id];if(!source)throw Object.assign(new Error("source not found"),{status:404});return json(res,200,await indexRegisteredSource(store,source))}
   if(req.method==="POST"&&/^\/api\/(removal|correction|appeal)$/.test(url.pathname)){origin(req);rate(req,"case",10);return json(res,201,await createCase(url.pathname.split("/").at(-1),await body(req)))}
