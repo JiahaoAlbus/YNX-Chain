@@ -1,0 +1,6 @@
+Network source preservation snapshot, unfinished WIP
+Original revision: a934615aecbea4c73777c261c253ec97be894013
+Public base: abea0a4be441cf63d26e66bef2f4d8c6c9b1d93e
+Includes tracked text source and tests under apps/network, cmd/ynx-network-helper and network workflow.
+Excluded binary resources (git blob IDs in original repository; not in this snapshot):
+No claim of deployability, signed release, working production integration or completeness of untracked overlays.
