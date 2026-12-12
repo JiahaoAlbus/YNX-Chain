@@ -109,3 +109,11 @@ test("ID, network, checksums, safe units, delimiters, dates and version-specific
 test("invalid signature cannot pass with correct registered key",()=>{
   assert.throws(()=>verifySignedPayInvoice(fixture(1),id,policy,()=>{},now),/SIGNATURE_INVALID/);
 });
+for(const version of [3,4,5])test(`v${version} Native and Desktop accept an omitted signed zero tip only`,()=>{
+ const signed=sign({...fixture(version),baseAmount:25,tipAmount:0}),wire={...signed};delete wire.tipAmount;
+ const mobile=verifySignedPayInvoice(wire,id,policy,()=>{},now),desktop=desktopVerify(wire);
+ assert.equal(mobile.invoice.tipAmount,0);assert.equal(mobile.signatureVerified,true);assert.equal(mobile.paymentAuthorized,false);assert.deepEqual(desktop.result,mobile);
+ for(const tipAmount of [null,undefined,-1,0.5,'0'])assert.throws(()=>verifySignedPayInvoice({...wire,tipAmount},id,policy,()=>{},now),/PAY_SIGNED_INVOICE_INVALID/);
+ const wrong={...wire,signature:'0'.repeat(128)};assert.throws(()=>verifySignedPayInvoice(wrong,id,policy,()=>{},now),/SIGNATURE_INVALID/);assert.equal(desktopVerify(wrong).error,'PAY_SIGNED_SIGNATURE_INVALID');
+ const changed=sign(fixture(version));delete changed.tipAmount;assert.throws(()=>verifySignedPayInvoice(changed,id,policy,()=>{},now));
+});

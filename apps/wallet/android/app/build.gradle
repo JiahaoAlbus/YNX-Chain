@@ -19,6 +19,7 @@ react {
     // works correctly with Expo projects.
     cliFile = new File(["node", "--print", "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })"].execute(null, rootDir).text.trim())
     bundleCommand = "export:embed"
+    extraPackagerArgs = ["--max-workers", "2"]
 
     /* Folders */
      //   The root of your project, i.e. where "package.json" lives. Default is '../..'
@@ -127,7 +128,20 @@ android {
             }
         }
     }
+    // Device-only QA of account creation and receive. The normal debug
+    // and release variants always require the full strong-linked PQ archive.
+    sourceSets {
+        debug.java.srcDir 'src/withCustody/java'
+        release.java.srcDir 'src/withCustody/java'
+    }
     buildTypes {
+        offline {
+            applicationIdSuffix ".offline"
+            versionNameSuffix "-offline"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
         debug {
             signingConfig signingConfigs.debug
         }
@@ -204,5 +218,8 @@ dependencies {
 }
 
 // YNX_PQ_NATIVE_DEPENDENCY_BEGIN
-dependencies { implementation project(':ynx-pq-custody') }
+dependencies {
+    debugImplementation project(':ynx-pq-custody')
+    releaseImplementation project(':ynx-pq-custody')
+}
 // YNX_PQ_NATIVE_DEPENDENCY_END

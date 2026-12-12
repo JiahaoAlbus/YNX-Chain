@@ -4,7 +4,7 @@ import {bytesToHex} from "@noble/hashes/utils.js";
 import type {SecureStorageAdapter} from "../storage/walletRepository";
 import {NativeChainClient} from "../chain/nativeTransfer";
 import {verifyNativeDurability} from "../chain/nativeDurability";
-import {NativeTransferOutbox,type NativeTransferOutboxEntry,type NativeTransferPrepared} from "../chain/nativeTransferOutbox";
+import {NativeTransferOutbox,NativePreparationFailure,type NativeTransferOutboxEntry,type NativeTransferPrepared} from "../chain/nativeTransferOutbox";
 import {WalletPayInvoiceClient,WalletPayError,assertWalletPayReview,parseWalletPayInvoice,parseWalletPaySettlement,type WalletPayInvoice,type WalletPaySettlement} from "../chain/walletPayInvoice";
 import {buildWalletPayReview,type WalletPayReview} from "./walletPayReview";
 import {SIGNED_PAY_BINDING_PREFIX} from "./walletSignedPayRecord";
@@ -44,7 +44,7 @@ export class WalletPayFlow {
    * queries a QR origin, signs, resends or creates a settlement session. */
   recovery(account:string,guard:Guard):Promise<WalletPayReview|null>{return this.serial(async()=>{
     guard();const binding=await this.load(account);guard();if(!binding)return null;
-    const original=await this.outbox.read(account);guard();
+    const original=await this.outbox.readOriginal(account,binding.hash);guard();
     return buildWalletPayReview(account,binding.invoice,binding,original,this.now());
   })}
   receipt(account:string,hash:string):Promise<WalletPayReceipt|null>{return this.serial(async()=>{
@@ -121,18 +121,26 @@ export class WalletPayFlow {
       // inherited from an old QR or from an earlier version of the invoice.
       if(JSON.stringify(fresh)!==JSON.stringify(invoice))throw new WalletPayError("PAY_INVOICE_CHANGED_REVIEW_AGAIN");
       return this.outbox.sendNew(account,chain,guard,async()=>{
-        guard();assertWalletPayReview(fresh,account,this.now());const signed=await prepare(fresh);guard();
-        const tx=parseSignedNativeTransfer(signed.payload);
-        if(JSON.stringify(tx)!==JSON.stringify(signed.transaction)||nativeTransferHash(signed.payload)!==signed.hash||
-          tx.from!==evmAddressFromYNX(account)||tx.to!==evmAddressFromYNX(fresh.payoutAddress)||tx.amount!==fresh.amount||tx.fee!==1)
-          throw new WalletPayError("PAY_SIGNED_TRANSFER_REVIEW_MISMATCH");
-        let used:string|null;try{used=await this.storage.getItem(this.receiptKey(account,signed.hash))}
-        catch{throw new WalletPayError("PAY_RECEIPT_STORAGE_UNAVAILABLE")}
-        guard();if(used!==null)throw new WalletPayError("PAY_SIGNED_TRANSFER_ALREADY_USED");
-        assertWalletPayReview(fresh,account,this.now());
-        const idempotencyKey="wallet-pay-"+bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([account,fresh.id,signed.hash]))));
-        await this.save(Object.freeze({version:1,account,invoice:fresh,origin:chain.origin,hash:signed.hash,phase:"prepared",idempotencyKey,settlement:null}));
-        guard();return signed;
+        guard();assertWalletPayReview(fresh,account,this.now());
+        const signed=await prepare(fresh);
+        // A completed signature survives loss of the operation lease or the
+        // invoice journal. Preserve it for exact lookup, never for redispatch.
+        try {
+          guard();
+          const tx=parseSignedNativeTransfer(signed.payload);
+          if(JSON.stringify(tx)!==JSON.stringify(signed.transaction)||nativeTransferHash(signed.payload)!==signed.hash||
+            tx.from!==evmAddressFromYNX(account)||tx.to!==evmAddressFromYNX(fresh.payoutAddress)||tx.amount!==fresh.amount||tx.fee!==1)
+            throw new WalletPayError("PAY_SIGNED_TRANSFER_REVIEW_MISMATCH");
+          let used:string|null;try{used=await this.storage.getItem(this.receiptKey(account,signed.hash))}
+          catch{throw new WalletPayError("PAY_RECEIPT_STORAGE_UNAVAILABLE")}
+          guard();if(used!==null)throw new WalletPayError("PAY_SIGNED_TRANSFER_ALREADY_USED");
+          assertWalletPayReview(fresh,account,this.now());
+          const idempotencyKey="wallet-pay-"+bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([account,fresh.id,signed.hash]))));
+          await this.save(Object.freeze({version:1,account,invoice:fresh,origin:chain.origin,hash:signed.hash,phase:"prepared",idempotencyKey,settlement:null}));
+          guard();return signed;
+        } catch (error) {
+          throw new NativePreparationFailure(error,signed);
+        }
       });
     });
   }

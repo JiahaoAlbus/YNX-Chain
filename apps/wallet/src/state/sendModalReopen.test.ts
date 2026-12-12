@@ -22,7 +22,7 @@ function mount({locked=false,owner='original',outbox,chain,onSent}: {locked?:boo
   if(!locked){const unlock=operations.scope().begin({requireUnlocked:false});operations.unlock(unlock);unlock.finish()}
   const scope=operations.scope(),read=defer(),recover=defer(),calls:string[]=[],ui:Record<string,any>={};
   const context:any={useEffect:(fn:()=>void|(()=>void))=>{cleanup=fn()??undefined},recipientInput:{cancel(){}},scope,visible:true,account:{account:owner},scannedRecipient:'reviewed-recipient',reload:0,operations,onSentRef:{current:()=>{calls.push('sent');onSent?.()}},message:(e:Error)=>e.message,nativeOutbox:outbox??{read:()=>{calls.push('read');return read.promise},recover:(account:string,client:any,guard:()=>void)=>{guard();assert.equal(account,owner);assert.equal(client.origin,'https://original.example');calls.push('recover');return recover.promise}},storedChainClient:chain??((origin:string)=>({origin}))};
-  for(const key of ['To','Amount','Review','Busy','Pasting','RecipientAdded','Error','Stored','Loaded'])context['set'+key]=(value:any)=>{ui[key]=value};
+  for(const key of ['To','Amount','Review','Busy','Pasting','RecipientAdded','Error','Stored','Preparation','Loaded'])context['set'+key]=(value:any)=>{ui[key]=value};
   vm.runInNewContext(source,context);
   return {operations,scope,read,recover,calls,ui,close:()=>cleanup?.(),expire:()=>{now+=120_000}};
 }
@@ -83,4 +83,26 @@ test('corrupt stored original cannot become a loaded empty form or perform RPC',
 });
 test('onSent account invalidation cannot publish accepted state or reviewed prefill afterward',async()=>{
   let x:ReturnType<typeof mount>;x=mount({onSent:()=>x.operations.setAccount('other')});x.read.resolve({phase:'unknown',origin:'https://original.example'});await flush();x.recover.resolve({phase:'accepted',origin:'https://original.example'});await flush();assert.deepEqual(x.calls,['read','recover','sent']);assert.equal(x.ui.Loaded,false);assert.equal(x.ui.Stored,null);assert.equal(x.ui.To,'');
+});
+
+test('reopening a prepared transfer reads the original binding before displaying first submit',async()=>{
+  for(const outcome of ['signed','signed_failed','unavailable']){
+    const record={phase:'prepared',origin:'https://original.example',hash:'original-hash',attempts:0};
+    const calls:string[]=[];
+    const outbox={
+      read:async()=>record,recover:async()=>record,
+      preparationReview:async(account:string,hash:string,guard:()=>void)=>{
+        guard();calls.push(account,hash);
+        if(outcome==='unavailable')throw Error('journal unavailable');
+        return {account,hash,bindingFailed:outcome==='signed_failed',storageConfirmed:true};
+      },
+    };
+    const x=mount({outbox:outbox as unknown as NativeTransferOutbox});
+    await until(()=>x.ui.Loaded);
+    assert.deepEqual(calls,['original','original-hash']);
+    assert.equal(x.ui.Stored.hash,record.hash);
+    assert.equal(x.ui.Preparation?.bindingFailed,outcome==='unavailable'?undefined:outcome==='signed_failed');
+    assert.equal(x.ui.Error,outcome==='unavailable'?'journal unavailable':null);
+    assert.deepEqual(x.calls,[]);
+  }
 });

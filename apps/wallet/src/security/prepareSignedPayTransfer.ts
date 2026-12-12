@@ -2,6 +2,7 @@ import {
   canonicalJSON,createSignedPayPaymentResult,parseProductSession,verifyPayPaymentResult,
   type ProductSessionV2,type PayPaymentIntent,type PayPaymentResult,type createPayInvoiceSignerPolicy,
 } from "@ynx-chain/wallet-auth";
+type ProductSession = ReturnType<typeof parseProductSession>;
 import type {WalletOperationLease} from "./operationLifecycle";
 import {prepareNativeTransferWithBinding,type NativeTransferReview} from "./prepareNativeTransfer";
 import type {NativeChainClient} from "../chain/nativeTransfer";
@@ -18,9 +19,9 @@ import {bytesToHex} from "@noble/hashes/utils.js";
  * Parsing a session, a bearer token, QR or identity-only connection is NOT an
  * implementation of this port. There is intentionally no default adapter. */
 export type WalletPayAuthorityLease=Readonly<{
-  session:ProductSessionV2;
+  session:ProductSession;
   assertCurrent:()=>void;
-  refresh:()=>Promise<ProductSessionV2>;
+  refresh:()=>Promise<ProductSession>;
   /** Canonical business read/reservation for THIS actor, original intent digest
    * and request ID. Must reject paid/cancelled/expired invoices and conflicting
    * requests. Unsigned invoice status or session introspection alone is NOT
@@ -34,14 +35,17 @@ const approvedScopes=["account:read","pay:case:create","pay:settlement:submit"];
 
 /** Structural narrowing of an ALREADY authority-verified full session. This
  * cannot authenticate a session or grant registration from persisted fields. */
-export function assertSignedPaySessionBinding(captured:ProductSessionV2,intent:PayPaymentIntent,account:string){
+export function assertSignedPaySessionBinding(captured:ProductSession,intent:PayPaymentIntent,account:string):asserts captured is ProductSessionV2{
   assertSignedPayProductSession(captured,account);
   if(captured.clientId!==intent.productClientId||captured.applicationId!==intent.bundleId||captured.sessionBinding!==intent.sessionBinding)
     return fail("PAY_CURRENT_SESSION_BINDING_MISMATCH");
   if(Date.parse(intent.quoteIssuedAt)<Date.parse(captured.issuedAt)||Date.parse(intent.quoteExpiresAt)>Date.parse(captured.expiresAt))
     return fail("PAY_QUOTE_EXCEEDS_SESSION_LIFETIME");
 }
-export function assertSignedPayProductSession(captured:ProductSessionV2,account:string){
+export function assertSignedPayProductSession(captured:ProductSession,account:string):asserts captured is ProductSessionV2{
+  // The legacy Pay invoice/result contract is V2 only. Parsing a PQ V3 session
+  // does not adapt its signing domain or grant this classical payment path.
+  if(captured.version!=="2")return fail("PAY_SESSION_VERSION_UNSUPPORTED");
   if(captured.account!==account||captured.productId!=="pay"||captured.clientId!=="ynx-pay-v1"||captured.applicationId!=="com.ynxweb4.pay"||
     captured.origin!=="https://pay.ynxweb4.com"||captured.callback!=="ynxpay://wallet-auth/callback"||captured.serviceConsent||
     canonicalJSON([...captured.scopes].sort())!==canonicalJSON([...approvedScopes].sort())||
@@ -60,6 +64,9 @@ export async function prepareSignedPayTransfer(input:Readonly<{
   policy:ReturnType<typeof createPayInvoiceSignerPolicy>;authority:WalletPayAuthorityLease|null;
   lease:WalletOperationLease;client:Pick<NativeChainClient,"account"|"requireDurabilityCapability">;
   repository:Pick<WalletRepository,"accountSecret">;authorize:()=>Promise<void>;now?:()=>number;
+  /** Retain a verified public original before any late lease assertion.
+   * This observer grants no key access or submission authority. */
+  retainProduced?:(signed:SignedPayTransferPrepared)=>Promise<void>;
 }>):Promise<SignedPayTransferPrepared>{
   const {lease,authority}=input,now=input.now??Date.now;
   lease.assert();if(!authority||typeof authority.refresh!=="function"||typeof authority.assertCurrent!=="function")return fail("PAY_CURRENT_AUTHORITY_REQUIRED");
@@ -95,8 +102,10 @@ export async function prepareSignedPayTransfer(input:Readonly<{
       // signed. Both signatures use the same existing key read and lease.
       await refresh();await payable();keyGuard();
       const result=createSignedPayPaymentResult({accountSecret:secret,intent:quote.intent,transferPayload:signed.payload,issuedAt:new Date(now()).toISOString()},new Date(now()));
-      keyGuard();const paymentResult=verifyPayPaymentResult(result,quote.intent,review.account,new Date(now()));keyGuard();
+      const paymentResult=verifyPayPaymentResult(result,quote.intent,review.account,new Date(now()));
       if(paymentResult.transactionHash!==signed.hash||paymentResult.accountPublicKey!==review.accountPublicKey)return fail("PAY_SIGNED_RESULT_MISMATCH");
-      return Object.freeze({...signed,paymentResult});
+      const prepared=Object.freeze({...signed,paymentResult});
+      if(input.retainProduced)await input.retainProduced(prepared);
+      keyGuard();return prepared;
     });
 }

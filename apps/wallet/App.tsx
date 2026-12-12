@@ -1,3 +1,4 @@
+import {applicationId as walletApplicationId} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -18,7 +19,8 @@ import { NativeChainClient, loadNativeChainState, isNativeReadCancelled, nativeC
 import { walletDashboardCopy } from "./src/i18n/dashboardCopy";
 import { walletAppFlowCopy } from "./src/i18n/appFlowCopy";
 import { networkRecoveryCopy } from "./src/i18n/networkRecoveryCopy";
-import { NativeTransferOutbox, type NativeTransferOutboxEntry, type NativeTransferHistoryRecord } from "./src/chain/nativeTransferOutbox";
+import { nativePreparationPresentation } from "./src/state/nativePreparationPresentation";
+import { NativeTransferOutbox, type NativePreparationReview, type NativeTransferOutboxEntry, type NativeTransferHistoryRecord } from "./src/chain/nativeTransferOutbox";
 import { WalletPayInvoiceClient, type WalletPayInvoice } from "./src/chain/walletPayInvoice";
 import { WalletScanner } from "./src/state/WalletScanner";
 import { WalletScanSession } from "./src/state/walletScanSession";
@@ -28,7 +30,6 @@ import { offerWalletConnectDeepLink } from "./src/walletConnect/inbox";
 import { WalletPayFlow, type WalletPayReceipt } from "./src/state/walletPayFlow";
 import type { WalletPayReview } from "./src/state/walletPayReview";
 import { ModalActionGate } from "./src/state/modalActionGate";
-import { PublicChainWatchModal } from "./src/state/PublicChainWatchModal";
 import { WalletSignedPayFlow, type SignedPayRecovery } from "./src/state/walletSignedPayFlow";
 import type { WalletSignedPayIntegration } from "./src/state/walletSignedPayIntegration";
 import type { WalletSignedPayReceipt } from "./src/state/walletSignedPaySettlement";
@@ -114,6 +115,7 @@ function WalletRoot({payIntegration}:{payIntegration:WalletSignedPayIntegration|
   return <WalletSignedPayIntegrationContext.Provider value={payIntegration}><SafeAreaProvider><WalletApp/></SafeAreaProvider></WalletSignedPayIntegrationContext.Provider>;
 }
 
+const offlineQA=walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
   const [highContrast,setHighContrast]=useState(false);
@@ -167,7 +169,7 @@ function WalletApp(){
   const financeOrderApprovals=useMemo(()=>new FinanceOrderApprovalController({storage:platformSecureStorage,selectedAccount:()=>selectedRef.current,withAccountSecret:createProductSessionKeyAccess({operations,repository,checkBiometrics:assertStrongBiometrics,authorizeLegacyMigration:()=>authorizeLocalKeyUse("wallet-authorization")}),currentTime:(assertCurrent)=>walletSessionInventoryClient().currentTime(assertCurrent),openURL:(url)=>Linking.openURL(url)}),[operations]);
   const cancelAuthorization=useCallback(()=>{++linkRevision.current;linkIntake.current=false;productSessions.cancel();applicationActions.cancel();cardApprovals.cancel();financeOrderApprovals.cancel();setAuthorization(null);setApplicationAction(null);setCardApproval(null);setFinanceOrderApproval(null)},[productSessions,applicationActions,cardApprovals,financeOrderApprovals]);
   const lock=()=>{if(selected)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selected.account));operations.lock();rootScope.cancel();cancelAuthorization();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);dispatchLock({type:"lock",reason:"user"})};
-  useEffect(()=>{if(!selected||!lockState.locked||storageRestartRequired||platformStorageHealth.requiresRestart)return;walletConnectRuntime.pauseForLock(evmAddressFromYNX(selected.account));void walletConnectRuntime.restore().catch(()=>{});},[selected?.account,lockState.locked,storageRestartRequired]);
+  useEffect(()=>{if(offlineQA||!selected||!lockState.locked||storageRestartRequired||platformStorageHealth.requiresRestart)return;walletConnectRuntime.pauseForLock(evmAddressFromYNX(selected.account));void walletConnectRuntime.restore().catch(()=>{});},[selected?.account,lockState.locked,storageRestartRequired]);
   const updateManifest=useCallback((next:WalletManifest,preserveUnchangedReload=false)=>{if(!preserveUnchangedReload||JSON.stringify(next)!==JSON.stringify(manifestRef.current))void walletConnectRuntime.rejectPendingForLock().catch(()=>{});operations.invalidate();operations.setAccount(next.selectedAccountId);selectedRef.current=next.accounts.find(item=>item.account===next.selectedAccountId)??null;cancelAuthorization();setManifest(next)},[operations,cancelAuthorization]);
 
   useEffect(()=>platformStorageHealth.subscribe(()=>{
@@ -203,7 +205,7 @@ function WalletApp(){
   },[locale,productSessions,applicationActions,cardApprovals,financeOrderApprovals]);
 
   useEffect(()=>{void load()},[load]);
-  useEffect(()=>{if(!initialLinkRead.current){initialLinkRead.current=true;void Linking.getInitialURL().then((url)=>{if(url)handleLink(url)})}const sub=Linking.addEventListener("url",({url})=>handleLink(url));return()=>sub.remove()},[handleLink]);
+  useEffect(()=>{if(offlineQA)return;if(!initialLinkRead.current){initialLinkRead.current=true;void Linking.getInitialURL().then((url)=>{if(url)handleLink(url)})}const sub=Linking.addEventListener("url",({url})=>handleLink(url));return()=>sub.remove()},[handleLink]);
   useEffect(()=>{if(!storageRestartRequired&&!loading&&manifest&&queuedLink.current){const url=queuedLink.current;queuedLink.current=null;handleLink(url)}},[storageRestartRequired,loading,manifest,handleLink]);
   useEffect(()=>{operations.setAppState(AppState.currentState);let reloadOnActive=AppState.currentState==="background";const sub=AppState.addEventListener("change",(next)=>{operations.setAppState(next);if(next==="background"){if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));reloadOnActive=true;rootScope.cancel();dispatchLock({type:"lock",reason:"background"});cancelAuthorization();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false)}else if(next==="active"&&reloadOnActive){reloadOnActive=false;void loadHandler.current();void walletConnectRuntime.restore().catch(()=>{})}});return()=>{if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));operations.lock();rootScope.cancel();sub.remove()}},[cancelAuthorization,operations,rootScope]);
   useEffect(()=>{if(!pendingRecovery)return;const ticket=setupAttempt.current;const timer=setTimeout(()=>{if(ticket!==setupAttempt.current)return;rootScope.cancel();operations.invalidate();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);setNotice("Recovery display expired. Generate a new account if it was not saved.")},RECOVERY_DISPLAY_MS);return()=>clearTimeout(timer)},[pendingRecovery,operations,rootScope]);
@@ -297,6 +299,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
+    {offlineQA?<Text accessibilityRole="alert" style={styles.error}>{locale.startsWith("zh")?"离线测试版 · 仅用测试账户，切勿导入真实密钥或转入资金。":"Offline QA · Test accounts only. Never import a real key or send funds."}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -338,7 +341,6 @@ function Dashboard({locale,manifest,selected,select,add,create,lock,onManifest,o
   const [contracts,setContracts]=useState(false);
   const [payHistory,setPayHistory]=useState(false);
   const [nativeHistory,setNativeHistory]=useState(false);
-  const [publicWatch,setPublicWatch]=useState(false);
   const [accountsOpen,setAccountsOpen]=useState(false),[copied,setCopied]=useState(false),[qr,setQR]=useState(false),[send,setSend]=useState(false),[evm,setEvm]=useState(false),[center,setCenter]=useState(false),[controls,setControls]=useState(false),[remove,setRemove]=useState(false),[rename,setRename]=useState(false),[recovery,setRecovery]=useState(false),[auditOpen,setAuditOpen]=useState(false),[records,setRecords]=useState<readonly AuthorizationAuditRecord[]>([]),[auditError,setAuditError]=useState<string|null>(null);
   const [chainState,setChainState]=useState<NativeChainState>({phase:"loading",activityPhase:"loading",activity:[]});
   const chainRefreshGeneration=useRef(0),chainMounted=useRef(false);
@@ -354,6 +356,7 @@ function Dashboard({locale,manifest,selected,select,add,create,lock,onManifest,o
     finally{if(chainReadAbort.current===controller)chainReadAbort.current=null}
   },[selected.account]);
   useEffect(()=>{
+    if(offlineQA)return;
     chainMounted.current=true;void refreshChain();
     const sub=AppState.addEventListener("change",state=>{if(state!=="active"){chainRefreshGeneration.current++;chainReadAbort.current?.abort()}else void refreshChain()});
     return()=>{chainMounted.current=false;chainRefreshGeneration.current++;chainReadAbort.current?.abort();sub.remove()};
@@ -365,24 +368,29 @@ function Dashboard({locale,manifest,selected,select,add,create,lock,onManifest,o
     <Text style={styles.eyebrow}>{translate(locale,"nativeAccount")}</Text>
     <Pressable accessibilityLabel={walletCopy(locale,"Switch Wallet account")} accessibilityState={{expanded:accountsOpen}} onPress={()=>setAccountsOpen(!accountsOpen)} style={styles.accountPicker}><View><Text style={styles.accountLabel}>{selected.label}</Text><Text style={styles.address}>{short(selected.account)}</Text></View><ChevronDown color={ACTIVE_COLORS.ink}/></Pressable>
     {accountsOpen?<View style={styles.accountMenu}>{manifest.accounts.map((item)=><Pressable accessibilityRole="radio" accessibilityState={{checked:item.account===selected.account}} accessibilityLabel={`${translate(locale,"account")} ${item.label}`} key={item.account} onPress={()=>{select(item.account);setAccountsOpen(false)}} style={styles.accountRow}><View><Text style={styles.accountLabel}>{item.label}</Text><Text style={styles.smallAddress}>{short(item.account)}</Text></View>{item.account===selected.account?<Check color={ACTIVE_COLORS.blue}/>:null}</Pressable>)}<Pressable accessibilityLabel={translate(locale,"createAnother")} onPress={create} style={styles.accountRow}><Plus color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"createAnother")}</Text></Pressable><Pressable accessibilityLabel={translate(locale,"importAnother")} onPress={add} style={styles.accountRow}><KeyRound color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"importAnother")}</Text></Pressable></View>:null}
+    {offlineQA?<><InfoCard title="YNX Testnet · Offline" body={locale.startsWith("zh")?"网络已停用。此版本可验证账户和收款地址，无法读取余额或提交交易。":"Network disabled. Check your account and receive address. Balance and payments are unavailable."}/><Button label={translate(locale,"receive")} onPress={()=>setQR(true)}/></>:<>
     <View style={styles.balanceCard}><Text style={styles.balanceLabel}>{walletCopy(locale,"Native asset · authoritative testnet")}</Text><Text style={styles.balance}>{chainState.account?formatYNXT(locale,chainState.account.balance):"— YNXT"}</Text><Text style={styles.balanceMeta}>{chainState.phase==="loading"?walletCopy(locale,"Loading balance and nonce…"):chainState.phase==="unrecorded"?`${walletCopy(locale,"This address has no on-chain account record yet. Receive testnet YNXT to get started. Balance and nonce are not available yet.")} ${walletCopy(locale,"Sending becomes available after balance and nonce are confirmed.")}`:chainState.phase==="failed"?`${walletCopy(locale,"Balance unavailable")}: ${networkRecoveryCopy(locale,chainState.error??"")}`:`${walletCopy(locale,"Nonce {nonce}",{nonce:chainState.account?chainState.account.nonce:"—"})} · ${chainState.activityPhase==="ready"?walletCopy(locale,"{count} matching transactions in the latest 25 chain transactions",{count:chainState.activity.length}):walletCopy(locale,"Activity · unavailable")}`}</Text></View>
     <SecondaryButton label={walletCopy(locale,"Refresh balance and activity")} disabled={chainState.phase==="loading"||chainState.activityPhase==="loading"} onPress={()=>void refreshChain()}/>
     <View style={styles.quickRow}><Quick icon={<ArrowUpRight color={ACTIVE_COLORS.blue}/>} label={translate(locale,"send")} onPress={()=>setSend(true)}/><Quick icon={<QrCode color={ACTIVE_COLORS.blue}/>} label={translate(locale,"receive")} onPress={()=>setQR(true)}/><Quick icon={<History color={ACTIVE_COLORS.blue}/>} label={translate(locale,"activity")} onPress={()=>setCenter(true)}/></View>
     <SecondaryButton label={walletCopy(locale,"Test YNXT")} onPress={()=>setFaucet(true)}/>
     <SecondaryButton label={walletDashboardCopy(locale,"scan")} onPress={openScan}/>
     <WalletConnectButton locale={locale} account={selected} withAccountSecret={walletConnectKeyAccess}/>
+    </>}
     <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
     <FaucetButton secondary label={walletCopy(locale,copied?"Native ynx1 address copied":"Copy native ynx1 address")} onPress={()=>void copy()}/>
     <FaucetButton secondary label={walletCopy(locale,"Rename account")} onPress={()=>setRename(true)}/>
     <FaucetButton secondary label={walletCopy(locale,"View offline recovery key")} onPress={()=>setRecovery(true)}/>
+    {offlineQA?null:<>
     <SecondaryButton label={walletDashboardCopy(locale,"contracts")} onPress={()=>setContracts(true)}/>
     <FaucetButton secondary label={walletCopy(locale,"0x EVM compatibility and contract simulation")} onPress={()=>setEvm(true)}/>
-    <SecondaryButton label={locale.startsWith("zh")?"BTC / TRON · 只读观察地址":"BTC / TRON · watch-only addresses"} onPress={()=>setPublicWatch(true)}/>
     <SecondaryButton label={walletCopy(locale,"Connected Apps, Sessions and Devices")} onPress={()=>setCenter(true)}/>
     <SecondaryButton label={walletCopy(locale,"Review stored transfer")} onPress={()=>setSend(true)}/>
+    </>}
     <SecondaryButton label={walletDashboardCopy(locale,"confirmedHistory")} onPress={()=>setNativeHistory(true)}/>
     <SecondaryButton label={walletDashboardCopy(locale,"payReceipts")} onPress={()=>setPayHistory(true)}/>
+    {offlineQA?null:<>
     <SecondaryButton label={controlCopy(locale,"open")} onPress={()=>setControls(true)}/>
+    </>}
     <SecondaryButton label={translate(locale,"lockWallet")} onPress={lock}/>
     <SecondaryButton label={translate(locale,"audit")} onPress={()=>void openAudit()}/>
     <DangerButton label={translate(locale,"removeAccountFromDevice")} onPress={()=>setRemove(true)}/>
@@ -394,7 +402,6 @@ function Dashboard({locale,manifest,selected,select,add,create,lock,onManifest,o
     {nativeHistory?<NativeTransferHistoryModal key={selected.account} account={selected} close={()=>setNativeHistory(false)}/>:null}
     {faucet?<FaucetModal account={selected} close={()=>{setFaucet(false);void refreshChain()}}/>:null}
     <EvmCompatibilityModal visible={evm} account={selected} close={()=>setEvm(false)}/>
-    {publicWatch?<PublicChainWatchModal key={selected.account} account={selected.account} operations={operations} storage={platformSecureStorage} locale={locale} textScale={styles.sheetText.fontSize/14} colors={ACTIVE_COLORS} close={()=>setPublicWatch(false)}/>:null}
     <NativeContractModal visible={contracts} account={selected} close={()=>setContracts(false)}/>
     <WalletCenter visible={center} account={selected} chainState={chainState} close={()=>setCenter(false)} openAudit={()=>void openAudit()} retry={()=>void refreshChain()}/>
     <WalletControlCenter visible={controls} locale={locale} close={()=>setControls(false)}/>
@@ -587,6 +594,11 @@ function SendModal({visible,account,scannedRecipient="",close,onSent}:{visible:b
   const locale=useContext(WalletLocaleContext);
   const scope=useOperationScope(visible,account.account),[to,setTo]=useState(""),[amount,setAmount]=useState(""),[review,setReview]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
   const [stored,setStored]=useState<NativeTransferOutboxEntry|null>(null),[loaded,setLoaded]=useState(false),[reload,setReload]=useState(0);
+  const [preparation,setPreparation]=useState<NativePreparationReview|null>(null);
+  const prepared=stored?.phase==="prepared"?nativePreparationPresentation({
+    account:account.account,hash:stored.hash,localRetention:!!stored.localRetention,review:preparation,
+  },locale):null;
+  const canSubmitFirst=!!prepared&&!prepared.hideResend&&stored?.attempts===0&&!stored.localRetention;
   const operations=useWalletOperations(),recipientInput=useMemo(()=>new PaymentRecipientInput(operations),[operations]),actionGate=useModalActionGate(account.account);
   const draftRevision=useRef(0),actionContext=useRef(""),actionContextKey=JSON.stringify([visible,account.account,scannedRecipient,reload]);
   // An A→closed→B round trip can have the same key. Retain a distinct object
@@ -605,7 +617,7 @@ function SendModal({visible,account,scannedRecipient="",close,onSent}:{visible:b
   const cancelInput=()=>{if(!ownsView())return;recipientInput.cancel();setPasting(false);setRecipientAdded(false)};
   const invalidateDraft=()=>{if(!ownsView())return;draftRevision.current++;actionGate.close();scope.cancel();actionGate.open();setBusy(false)};
   const dismiss=()=>{if(!ownsView())return;cancelInput();capturedView.open=false;actionGate.close();scope.cancel();setBusy(false);close()};
-  useEffect(()=>{recipientInput.cancel();scope.cancel();setTo("");setAmount("");setReview(false);setBusy(false);setPasting(false);setRecipientAdded(false);setError(null);setStored(null);setLoaded(false);if(!visible)return;let current=true,lease:WalletOperationLease|undefined;
+  useEffect(()=>{recipientInput.cancel();scope.cancel();setTo("");setAmount("");setReview(false);setBusy(false);setPasting(false);setRecipientAdded(false);setError(null);setStored(null);setPreparation(null);setLoaded(false);if(!visible)return;let current=true,lease:WalletOperationLease|undefined;
     void (async()=>{try{
       lease=scope.begin({account:account.account});const activeLease=lease;setBusy(true);
       const value=await activeLease.step(()=>nativeOutbox.read(account.account));activeLease.assert();if(!current)return;
@@ -614,6 +626,15 @@ function SendModal({visible,account,scannedRecipient="",close,onSent}:{visible:b
         const recovered=await activeLease.step(()=>nativeOutbox.recover(account.account,storedChainClient(pending!.origin),activeLease.assert));
         activeLease.assert();if(!current)return;pending=recovered?.phase!=="done"?recovered:null;
         if(recovered?.phase==="observed"||recovered?.phase==="accepted")onSentRef.current();
+      }
+      if(pending?.phase==="prepared"){
+        const hash=pending.hash;
+        try{
+          const state=await activeLease.step(()=>nativeOutbox.preparationReview(account.account,hash,activeLease.assert));
+          activeLease.assert();if(!current)return;setPreparation(state);
+        }catch(caught){
+          activeLease.assert();if(!current)return;setError(message(caught));
+        }
       }
       activeLease.assert();if(!current)return;setStored(pending);setLoaded(true);
       if(!pending&&scannedRecipient){activeLease.assert();setTo(scannedRecipient);setRecipientAdded(true)}
@@ -633,6 +654,7 @@ function SendModal({visible,account,scannedRecipient="",close,onSent}:{visible:b
   let valid=false;try{valid=evmAddressFromYNX(to)!==evmAddressFromYNX(account.account)&&/^\d+$/.test(amount)&&Number.isSafeInteger(Number(amount)+1)&&Number(amount)>0}catch{valid=false}
   const act=async(mode:"new"|"retry"|"done"|"check")=>{
     if(!ownsView()||!loaded||busy||actionContext.current!==actionContextKey||draftRevision.current!==reviewedRevision||mode==="new"&&(!review||!valid||stored))return;
+    if(mode==="retry"&&!canSubmitFirst)return;
     const action=actionGate.acquire();if(!action)return;
     const currentAction=()=>ownsView()&&action.isCurrent()&&actionContext.current===actionContextKey&&draftRevision.current===reviewedRevision;
     let lease:WalletOperationLease|undefined;setBusy(true);setError(null);const request=Object.freeze({account:account.account,accountPublicKey:account.accountPublicKey,to,amount:Number(amount)});
@@ -665,10 +687,10 @@ function SendModal({visible,account,scannedRecipient="",close,onSent}:{visible:b
   const title=stored?walletCopy(locale,stored.phase==="accepted"?"Transfer durably confirmed":"Stored transfer needs confirmation"):review?"Send Review":"Send YNXT";
   return <Modal visible={visible} transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}><Sheet title={title} close={dismiss}>{!loaded?<><Text style={styles.sheetText}>{walletCopy(locale,"Checking the stored transfer before allowing a new signature.")}</Text>{problem}<SecondaryButton label={walletCopy(locale,"Reload stored transfer")} disabled={busy} onPress={()=>{if(ownsView())setReload(value=>value+1)}}/></>:stored?<>
     <ReviewRow label={translate(locale,"account")} value={stored.account}/><ReviewRow label="To" value={ynxAddressFromEVM(stored.transaction.to)}/><ReviewRow label="Amount" value={`${stored.transaction.amount} YNXT`}/><ReviewRow label="Network fee" value={`${stored.transaction.fee} YNXT`}/><ReviewRow label="Nonce" value={String(stored.transaction.nonce)}/><ReviewRow label="Transaction" value={stored.hash}/><ReviewRow label="RPC" value={stored.origin}/>
-    <Text style={styles.sheetText}>{stored.localRetention?(locale.startsWith("zh")?"原签名结果仅保留在本次运行中，尚未确认保存成功。退出程序可能丢失原文；重启后的未知记录仍会阻止重新签名。请勿重发或另签替代交易。":"The original signed result is retained only in this running Wallet. Durable saving failed. Quitting may lose these bytes; the cold unknown record still blocks replacement signing. Do not resend or sign a replacement."):walletCopy(locale,stored.phase==="accepted"?"This mined transfer is covered by the node’s verified local snapshot checkpoint. This is not a consensus finality claim. Done acknowledges this result before another transfer can be signed.":stored.phase==="observed"||stored.replayed!==null?"The node reported this exact transfer as accepted. Durable confirmation is still unavailable. Keep this original transaction; do not create a replacement.":stored.phase==="prepared"?"The signed transfer was saved before sending. Closing Wallet preserves it. Review and authorize sending these same bytes.":"This transfer may already have reached the node. Its outcome is not durably confirmed. Closing or restarting Wallet preserves the original transaction.")}</Text>
+    <Text style={styles.sheetText}>{prepared?.notice??(stored.localRetention?(locale.startsWith("zh")?"原签名结果仅保留在本次运行中，尚未确认保存成功。退出程序可能丢失原文；重启后的未知记录仍会阻止重新签名。请勿重发或另签替代交易。":"The original signed result is retained only in this running Wallet. Durable saving failed. Quitting may lose these bytes; the cold unknown record still blocks replacement signing. Do not resend or sign a replacement."):walletCopy(locale,stored.phase==="accepted"?"This mined transfer is covered by the node’s verified local snapshot checkpoint. This is not a consensus finality claim. Done acknowledges this result before another transfer can be signed.":stored.phase==="observed"||stored.replayed!==null?"The node reported this exact transfer as accepted. Durable confirmation is still unavailable. Keep this original transaction; do not create a replacement.":stored.phase==="prepared"?"The signed transfer was saved before sending. Closing Wallet preserves it. Review and authorize sending these same bytes.":"This transfer may already have reached the node. Its outcome is not durably confirmed. Closing or restarting Wallet preserves the original transaction."))}</Text>
     {stored.localRetention?<View><Text accessibilityRole="alert" style={styles.error}>{locale.startsWith("zh")?"仅本次运行中保留 · 不是节点的内存状态":"Retained in this process only · not node memory state"}</Text>{stored.localRetention.originalCause?<ReviewRow label={locale.startsWith("zh")?"原操作原因":"Original operation cause"} value={stored.localRetention.originalCause.message}/>:null}{stored.localRetention.storageCause?<ReviewRow label={locale.startsWith("zh")?"保存失败原因":"Storage failure cause"} value={stored.localRetention.storageCause.message}/>:null}</View>:null}
     {stored.phase==="pending_durable"?<InfoCard title={walletCopy(locale,"Awaiting a mined block")} body={walletCopy(locale,"The node has saved the pending transfer locally. It has not confirmed mined inclusion. Keep this transaction and check again.")}/>:stored.phase==="memory_only"?<InfoCard title={walletCopy(locale,"Local durability unavailable")} body={walletCopy(locale,"This node only reports memory state. The original transfer remains unconfirmed and stored.")}/>:stored.phase==="not_found"?<InfoCard title={walletCopy(locale,"Transaction not observed by this node")} body={walletCopy(locale,"Not found does not prove rejection or allow a replacement transaction. Keep the original and check again.")}/>:stored.phase==="unsupported"?<InfoCard title={walletCopy(locale,"Durability capability unavailable")} body={walletCopy(locale,"This node does not provide the required versioned durability capability. The original transfer stays unconfirmed.")}/>:null}
-    {problem}{stored.localRetention?null:stored.phase==="accepted"?<Button label="Done" disabled={busy} onPress={()=>void act("done")}/>:<><InfoCard title={walletCopy(locale,"Retry the original transaction")} body={walletCopy(locale,"After system biometric confirmation, Wallet resends only the stored signed request. It does not sign again or change its amount, recipient or nonce.")}/><Button label={walletCopy(locale,busy?"Waiting for the original transaction…":"Check transaction status")} disabled={busy} onPress={()=>void act("check")}/><SecondaryButton label={walletCopy(locale,"Authorize and resend original transaction")} disabled={busy} onPress={()=>void act("retry")}/></>}<SecondaryButton label={stored.localRetention?(locale.startsWith("zh")?"关闭此窗口（不退出 Wallet）":"Close this window (keep Wallet running)"):walletCopy(locale,"Close and keep transfer")} onPress={dismiss}/>
+    {problem}{stored.localRetention?null:stored.phase==="accepted"?<Button label="Done" disabled={busy} onPress={()=>void act("done")}/>:<><Button label={walletCopy(locale,busy?"Waiting for the original transaction…":"Check transaction status")} disabled={busy} onPress={()=>void act("check")}/>{canSubmitFirst?<SecondaryButton label={locale.startsWith("zh")?"审核并首次提交已保存的交易":"Review and submit saved transaction for the first time"} disabled={busy} onPress={()=>void act("retry")}/>:<Text style={styles.sheetText}>{locale.startsWith("zh")?"仅可按原交易哈希查询，请勿再次付款。":"Check the original transaction hash only. Do not pay again."}</Text>}</>}<SecondaryButton label={stored.localRetention?(locale.startsWith("zh")?"关闭此窗口（不退出 Wallet）":"Close this window (keep Wallet running)"):walletCopy(locale,"Close and keep transfer")} onPress={dismiss}/>
   </>:review?<><ReviewRow label="From" value={`${account.label}\n${account.account}`}/><ReviewRow label="To" value={to}/><ReviewRow label="Amount" value={`${amount} YNXT`}/><ReviewRow label="Network fee" value="1 YNXT"/><ReviewRow label="Network" value="ynx_6423-1"/><InfoCard title="Final biometric confirmation" body="Wallet will fetch the current authoritative nonce and balance, sign the exact canonical transfer, store and verify its original bytes, and POST it only to the configured YNX RPC origin."/>{problem}<SecondaryButton label="Edit transfer" disabled={busy} onPress={()=>{if(!ownsView())return;invalidateDraft();cancelInput();setReview(false)}}/><Button label={busy?"Signing and broadcasting…":"Sign and broadcast"} disabled={busy||!valid} onPress={()=>void act("new")}/></>:<><Text style={styles.sheetText}>{walletCopy(locale,"Copy a receiving link from a QR code, then paste it here.")}</Text>{problem}<SecondaryButton label={walletCopy(locale,pasting?"Reading clipboard…":"Paste address or receiving link")} disabled={pasting||busy} onPress={()=>void pasteRecipient()}/>{recipientAdded?<InfoCard title="YNX Testnet · YNXT" body={walletCopy(locale,"Recipient added. Enter an amount and review the transfer.")}/>:null}<Field label={walletCopy(locale,"Recipient ynx1 address")} value={to} onChangeText={changeRecipient}/><Field label={walletCopy(locale,"Whole YNXT amount")} value={amount} onChangeText={changeAmount}/><Button label={walletCopy(locale,"Review transfer")} disabled={!valid||pasting||busy} onPress={()=>{if(!ownsView())return;invalidateDraft();cancelInput();setReview(true)}}/></>}</Sheet></Modal>
 }
 

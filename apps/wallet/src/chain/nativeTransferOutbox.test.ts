@@ -3,7 +3,7 @@ import test from "node:test";
 import { createSignedNativeTransfer, ynxAddressFromEVM } from "@ynx-chain/wallet-auth";
 import { NativeBroadcastUnknown, NativeChainClient } from "./nativeTransfer";
 import { NATIVE_DURABILITY_MODEL,createNativeDurabilityEvidence } from "./nativeDurability";
-import { NATIVE_OUTBOX_PREFIX,NATIVE_HISTORY_PREFIX,NATIVE_OUTBOX_HISTORY_PREFIX, NativeOutboxBlocked, NativeOutboxStorageError, NativeTransferOutbox } from "./nativeTransferOutbox";
+import { NATIVE_PREPARATION_PREFIX,NativePreparationFailure,NativeSigningResultUnknown,NATIVE_OUTBOX_PREFIX,NATIVE_HISTORY_PREFIX,NATIVE_OUTBOX_HISTORY_PREFIX, NativeOutboxBlocked, NativeOutboxStorageError, NativeTransferOutbox } from "./nativeTransferOutbox";
 import { WalletOperationLifecycle } from "../security/operationLifecycle";
 import type { SecureStorageAdapter } from "../storage/walletRepository";
 import {WalletRepository,WalletSecretRecoveryRequired} from "../storage/walletRepository";
@@ -12,10 +12,85 @@ const account=ynxAddressFromEVM("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"),to
 const signed=createSignedNativeTransfer({accountSecret:"0".repeat(63)+"1",to,amount:25,nonce:7});
 const storageKey=NATIVE_OUTBOX_PREFIX+account;
 const noGuard=()=>{};
+for(const arm of ["normal","typed"] as const)for(const fault of ["before-write","after-write","readback","mismatch"] as const)test(`r2 post-sign second marker ${arm} ${fault} keeps original in normal owner read after lock`,async()=>{
+ const storage=new MemoryStorage(),set=storage.setItem.bind(storage),get=storage.getItem.bind(storage);let markers=0,prepares=0,posts=0;const operations=lifecycle(),lease=operations.scope().begin();
+ storage.setItem=async(k,v)=>{if(k.startsWith(NATIVE_PREPARATION_PREFIX)&&++markers===2){if(fault==="before-write")throw Error('QA_SECOND_MARKER_BEFORE');await set(k,v);if(fault==="after-write")throw Error('QA_SECOND_MARKER_AFTER');return}await set(k,v)};
+ storage.getItem=async k=>{if(k.startsWith(NATIVE_PREPARATION_PREFIX)&&markers===2){if(fault==="readback")throw Error('QA_SECOND_MARKER_READ');if(fault==="mismatch")return 'wrong'}return get(k)};
+ const remote=client(async()=>{posts++;throw Error('unexpected broadcast')}),owner=new NativeTransferOutbox(storage);let original:any,caught:any;
+ try{await owner.sendNew(account,remote,lease.assert,async()=>{prepares++;original=createSignedNativeTransfer({accountSecret:'0'.repeat(63)+'1',to,amount:25,nonce:7});operations.lock();if(arm==='typed')throw new NativePreparationFailure(Error('QA_ORIGINAL_CAUSE'),original);return original})}catch(e){caught=e}finally{lease.finish()}
+ assert.ok(caught instanceof NativeOutboxStorageError);assert.equal(caught.retainedOriginal?.payload,original.payload);assert.ok(caught.storageCause);
+ const retained=(await new NativeTransferOutbox(storage).read(account))!;assert.equal(retained.payload,original.payload);assert.equal(retained.hash,original.hash);assert.equal(retained.localRetention?.durable,false);
+ if(arm==='typed')assert.equal(retained.localRetention?.originalCause?.message,'QA_ORIGINAL_CAUSE');
+ assert.ok(retained.localRetention?.storageCause);assert.equal(operations.isUnlocked(),false);assert.equal(prepares,1);assert.equal(posts,0);
+ const recovered=await owner.recover(account,remote,noGuard);assert.equal(recovered?.payload,original.payload);
+ if(recovered?.localRetention||arm==='typed')await assert.rejects(owner.retry(account,original.hash,remote,noGuard,async()=>{throw Error('must not prompt')}),NativeOutboxBlocked);
+ else{const stop=Error('Fresh explicit authorization still required');await assert.rejects(owner.retry(account,original.hash,remote,noGuard,async()=>{throw stop}),e=>e===stop);}
+ await assert.rejects(owner.sendNew(account,remote,noGuard,async()=>{prepares++;return original}),NativeOutboxBlocked);assert.equal(prepares,1);
+ const cold=new MemoryStorage();cold.values=new Map(storage.values);
+ if(recovered?.localRetention){await assert.rejects(new NativeTransferOutbox(cold).read(account),NativeSigningResultUnknown);await assert.rejects(new NativeTransferOutbox(cold).sendNew(account,remote,noGuard,async()=>{prepares++;return original}),NativeSigningResultUnknown);}
+ else{assert.equal((await new NativeTransferOutbox(cold).read(account))?.payload,original.payload);await assert.rejects(new NativeTransferOutbox(cold).sendNew(account,remote,noGuard,async()=>{prepares++;return original}),NativeOutboxBlocked);}
+ assert.equal(prepares,1);assert.equal(posts,0);
+});
+test("r2 unresolved public-owner capacity is checked before signing and never evicts originals",async()=>{
+ const storage=new MemoryStorage();const set=storage.setItem.bind(storage);storage.setItem=async(k,v)=>{if(k.startsWith(NATIVE_PREPARATION_PREFIX)&&JSON.parse(v).phase!=='preparing')throw Error('QA_FAIL_AFTER_SIGN');await set(k,v)};let signs=0;
+ const owner=new NativeTransferOutbox(storage),remote=client(async()=>{throw Error('must not broadcast')});
+ const originals:any[]=[];
+ for(let i=1;i<=8;i++){
+  const prepared=createSignedNativeTransfer({accountSecret:i.toString(16).padStart(64,'0'),to,amount:25,nonce:7}),a=ynxAddressFromEVM(prepared.transaction.from);originals.push({a,prepared});
+  await assert.rejects(owner.sendNew(a,remote,noGuard,async()=>{signs++;return prepared}),NativeOutboxStorageError);
+ }
+ const ninth=createSignedNativeTransfer({accountSecret:'9'.padStart(64,'0'),to,amount:25,nonce:7});
+ await assert.rejects(owner.sendNew(ynxAddressFromEVM(ninth.transaction.from),remote,noGuard,async()=>{signs++;return ninth}),NativeOutboxBlocked);assert.equal(signs,8);
+ for(const {a,prepared} of originals)assert.equal((await owner.read(a))?.payload,prepared.payload);
+});
+test("durable preparation persisted marker ACK loss never invokes a signer and blocks after cold reopen",async()=>{
+ const storage=new MemoryStorage();storage.setItem=async(k,v)=>{storage.values.set(k,v);throw Error('marker persisted but acknowledgement lost')};let signs=0;
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeOutboxStorageError);
+ await assert.rejects(new NativeTransferOutbox(storage).read(account),NativeSigningResultUnknown);
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeSigningResultUnknown);assert.equal(signs,0);
+});
+test("durable preparation typed native-only failure blocks retry without prompting or POST",async()=>{
+ const storage=new MemoryStorage();let posts=0,prompts=0;
+ const remote=client(async()=>{posts++;throw Error('unexpected')});
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,remote,noGuard,async()=>{throw new NativePreparationFailure(Error('Pay binding failed'),signed)}));
+ const cold=new NativeTransferOutbox(storage);assert.equal((await cold.read(account))?.hash,signed.hash);
+ await assert.rejects(cold.retry(account,signed.hash,remote,noGuard,async()=>{prompts++}),NativeOutboxBlocked);
+ assert.equal(prompts,0);assert.equal(posts,0);
+});
+test("durable preparation marker rejection prevents even the first signer invocation",async()=>{
+ const storage=new MemoryStorage();storage.setItem=async()=>{throw Error('preparation marker denied')};let signs=0,posts=0;
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{posts++;throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeOutboxStorageError);
+ assert.equal(signs,0);assert.equal(posts,0);
+});
+test("durable preparation process death and cold null block replacement signing",async()=>{
+ const storage=new MemoryStorage();let signs=0;
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;throw Error('simulated process death after unknown producer result')}));
+ assert.equal(storage.values.has(storageKey),false);assert.ok(storage.values.has(NATIVE_PREPARATION_PREFIX+account));
+ await assert.rejects(new NativeTransferOutbox(storage).read(account),NativeSigningResultUnknown);
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeSigningResultUnknown);
+ assert.equal(signs,1);
+});
+test("durable preparation late lock and producer error retain public original without POST",async()=>{
+ for(const typed of [false,true]){
+  const storage=new MemoryStorage();let locked=false,posts=0;
+  await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{posts++;throw Error('unexpected')}),()=>{if(locked)throw Error('locked')},async()=>{locked=true;if(typed)throw new NativePreparationFailure(Error('locked'),signed);return signed}));
+  const retained=await new NativeTransferOutbox(storage).read(account);assert.equal(retained?.phase,'prepared');assert.equal(retained?.hash,signed.hash);assert.equal(posts,0);
+ }
+});
+test("durable preparation signed-record write rejection preserves UNKNOWN barrier after restart",async()=>{
+ const storage=new MemoryStorage();storage.failWrite=1;let signs=0;
+ await assert.rejects(new NativeTransferOutbox(storage).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeOutboxStorageError);
+ const warm=await new NativeTransferOutbox(storage).read(account);assert.equal(warm?.hash,signed.hash);assert.equal(warm?.localRetention?.durable,false);
+ const cold=new MemoryStorage();cold.values=new Map(storage.values);
+ await assert.rejects(new NativeTransferOutbox(cold).read(account),NativeSigningResultUnknown);
+ await assert.rejects(new NativeTransferOutbox(cold).sendNew(account,client(async()=>{throw Error('unexpected')}),noGuard,async()=>{signs++;return signed}),NativeSigningResultUnknown);assert.equal(signs,1);
+});
 class MemoryStorage implements SecureStorageAdapter {
   values=new Map<string,string>();events:string[]=[];writes=0;failWrite=0;failRead=0;reads=0;afterRead:(key:string)=>void=()=>{};
-  async getItem(key:string){this.events.push("read");const value=this.values.get(key)??null;this.afterRead(key);if(++this.reads===this.failRead)throw new Error("synthetic read failure");return value}
-  async setItem(key:string,value:string){this.events.push("write");if(++this.writes===this.failWrite)throw new Error("synthetic write failure");this.values.set(key,value)}
+  // Legacy numbered fault injection remains scoped to original outbox/history
+  // I/O. The new preparation namespace has separate targeted fault controls.
+  async getItem(key:string){const preparation=key.startsWith(NATIVE_PREPARATION_PREFIX);if(!preparation)this.events.push("read");const value=this.values.get(key)??null;if(!preparation)this.afterRead(key);if(!preparation&&++this.reads===this.failRead)throw new Error("synthetic read failure");return value}
+  async setItem(key:string,value:string){const preparation=key.startsWith(NATIVE_PREPARATION_PREFIX);if(!preparation){this.events.push("write");if(++this.writes===this.failWrite)throw new Error("synthetic write failure")}this.values.set(key,value)}
   async deleteItem(){throw new Error("Outbox must never delete the record")}
 }
 function response(value:unknown,status=200){return new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}})}
@@ -238,12 +313,13 @@ test("HTTP uncertainty preserves status and reported hash while keeping the expe
   await assert.rejects(()=>client(async()=>response({status:"transaction_durability_uncertain",transactionHash:reported},503)).broadcast(signed.payload,signed.transaction,signed.hash),(error:unknown)=>{assert.ok(error instanceof NativeBroadcastUnknown);assert.equal(error.hash,signed.hash);assert.equal(error.reportedHash,reported);assert.equal(error.httpStatus,503);return true});
 });
 
-test("retry after unknown authorizes and posts identical body with no new signature or GET; later rejection never clears it",async()=>{
+test("lost acknowledgment stays query-only even with a new authorization callback",async()=>{
   const storage=new MemoryStorage(),outbox=fixtureOutbox(storage),calls:string[]=[];let count=0,authorizations=0;
   const remote=client(async(url,init)=>{calls.push(String(init?.body));assert.equal(init?.method,"POST");assert.equal(url.endsWith("/transactions/broadcast"),true);if(++count===1)throw new Error("lost");return response({error:"nonce already used"},409)});
   await outbox.sendNew(account,remote,noGuard,async()=>signed);
-  const result=await fixtureOutbox(storage).retry(account,signed.hash,remote,noGuard,async()=>{authorizations++});
-  assert.equal(result.phase,"unknown");assert.equal(result.attempts,2);assert.equal(authorizations,1);assert.deepEqual(calls,[signed.payload,signed.payload]);
+  await assert.rejects(fixtureOutbox(storage).retry(account,signed.hash,remote,noGuard,async()=>{authorizations++}),NativeOutboxBlocked);
+  const result=await fixtureOutbox(storage).read(account);
+  assert.equal(result?.phase,"unknown");assert.equal(result.attempts,1);assert.equal(authorizations,0);assert.deepEqual(calls,[signed.payload]);
 });
 
 test("closing or locking during POST preserves observed ACK despite a cancelled UI lease and never promotes it to mined confirmation",async()=>{
@@ -263,7 +339,8 @@ test("confirmed result requires explicit Done before any new signature, includin
   await assert.rejects(()=>restarted.acknowledge(account,"0x"+"0".repeat(64),noGuard),NativeOutboxBlocked);
   assert.equal((await restarted.acknowledge(account,signed.hash,noGuard)).phase,"done");
   assert.equal((await restarted.read(account))?.hash,signed.hash,"acknowledgement retains the last original receipt");
-  let signedAgain=false;await restarted.sendNew(account,remote,noGuard,async()=>{signedAgain=true;return signed});assert.equal(signedAgain,true);
+  const next=createSignedNativeTransfer({accountSecret:"0".repeat(63)+"1",to,amount:25,nonce:8});
+  let signedAgain=false;await restarted.sendNew(account,remote,noGuard,async()=>{signedAgain=true;return next});assert.equal(signedAgain,true);
 });
 
 test("identity-extended receipt recovers a saved transfer, survives restart, and Done releases the next preparation without rebroadcast",async()=>{
@@ -282,7 +359,7 @@ test("identity-extended receipt recovers a saved transfer, survives restart, and
   const restarted=fixtureOutbox(storage);assert.equal((await restarted.read(account))?.phase,"accepted");
   assert.equal((await restarted.acknowledge(account,signed.hash,noGuard)).phase,"done");
   let preparations=0;const stop=new Error("stop at next preparation; do not sign or send");
-  await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,remote,noGuard,async()=>{preparations++;throw stop}),error=>error===stop);
+  await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,remote,noGuard,async()=>{preparations++;throw new NativePreparationFailure(stop,null)}),error=>error instanceof NativePreparationFailure&&error.failure===stop);
   assert.equal(preparations,1);assert.equal(broadcasts,0);assert.equal((await restarted.read(account))?.hash,signed.hash);
 });
 
@@ -309,12 +386,18 @@ test("persisted accepted/done bits without a presently verified proof never rele
 for(const fail of ["prepared write","prepared readback","dispatch write","dispatch readback"] as const)test(`${fail} failure stops network dispatch and does not remove a stored original`,async()=>{
   const storage=new MemoryStorage();if(fail==="prepared write")storage.failWrite=1;if(fail==="dispatch write")storage.failWrite=2;if(fail==="prepared readback")storage.failRead=2;if(fail==="dispatch readback")storage.failRead=3;
   let broadcasts=0;await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,client(async()=>{broadcasts++;return response(success())}),noGuard,async()=>signed),NativeOutboxStorageError);assert.equal(broadcasts,0);
-  const record=await fixtureOutbox(storage).read(account);if(fail!=="prepared write"){assert.equal(record?.hash,signed.hash);assert.equal(record?.payload,signed.payload)}
+  if(fail==="prepared write"){
+    const held=await fixtureOutbox(storage).read(account);assert.equal(held?.hash,signed.hash);assert.equal(held?.localRetention?.durable,false);
+    const cold=new MemoryStorage();cold.values=new Map(storage.values);await assert.rejects(fixtureOutbox(cold).read(account),NativeSigningResultUnknown);
+  }
+  else{const record=await fixtureOutbox(storage).read(account);assert.equal(record?.hash,signed.hash);assert.equal(record?.payload,signed.payload)}
 });
 
 test("observed ACK storage failure leaves the durable unknown marker and blocks new signing",async()=>{
   const storage=new MemoryStorage();storage.failWrite=3;const outbox=fixtureOutbox(storage),remote=client(async()=>response({...success(),fixtureDurabilityProof:"verified-test-checkpoint"}),true);
-  await assert.rejects(()=>outbox.sendNew(account,remote,noGuard,async()=>signed),NativeOutboxStorageError);assert.equal((await fixtureOutbox(storage).read(account))?.phase,"unknown");
+  await assert.rejects(()=>outbox.sendNew(account,remote,noGuard,async()=>signed),NativeOutboxStorageError);
+  const held=await fixtureOutbox(storage).read(account);assert.equal(held?.phase,"observed");assert.equal(held?.localRetention?.durable,false);
+  const cold=new MemoryStorage();cold.values=new Map(storage.values);assert.equal((await fixtureOutbox(cold).read(account))?.phase,"unknown");
   await assert.rejects(()=>outbox.sendNew(account,remote,noGuard,async()=>signed),NativeOutboxBlocked);
 });
 
@@ -323,11 +406,16 @@ test("readback mismatch stops dispatch, and corrupted signed bytes cannot become
   let calls=0;const outbox=fixtureOutbox(storage),remote=client(async()=>{calls++;return response(success())});
   await assert.rejects(()=>outbox.sendNew(account,remote,noGuard,async()=>signed),NativeOutboxStorageError);assert.equal(calls,0);
   const raw=JSON.parse(storage.values.get(storageKey)!);raw.payload=raw.payload.replace('"amount":25','"amount":26');storage.values.set(storageKey,JSON.stringify(raw));
-  await assert.rejects(()=>outbox.read(account),NativeOutboxStorageError);await assert.rejects(()=>outbox.retry(account,signed.hash,remote,noGuard,async()=>{}),NativeOutboxStorageError);assert.equal(calls,0);
+  const held=await outbox.read(account);assert.equal(held?.payload,signed.payload);assert.equal(held?.localRetention?.durable,false);
+  await assert.rejects(()=>outbox.retry(account,signed.hash,remote,noGuard,async()=>{}),NativeOutboxBlocked);
+  const cold=new MemoryStorage();cold.values=new Map(storage.values);await assert.rejects(()=>fixtureOutbox(cold).read(account),NativeOutboxStorageError);await assert.rejects(()=>fixtureOutbox(cold).retry(account,signed.hash,remote,noGuard,async()=>{}),NativeOutboxStorageError);assert.equal(calls,0);
 });
 
-test("cancel during OS authorization leaves original untouched and never calls network",async()=>{
-  const storage=new MemoryStorage(),outbox=fixtureOutbox(storage),remote=client(async()=>{throw new Error("lost")});await outbox.sendNew(account,remote,noGuard,async()=>signed);
+test("cancel during first-send authorization leaves prepared original untouched and never calls network",async()=>{
+  const storage=new MemoryStorage(),outbox=fixtureOutbox(storage),remote=client(async()=>{throw new Error("unexpected")});
+  let live=true;
+  await assert.rejects(outbox.sendNew(account,remote,()=>{if(!live)throw Error("lock")},async()=>{live=false;return signed}),/lock/);
+  assert.equal((await outbox.read(account))?.phase,"prepared");
   const before=storage.values.get(storageKey),operations=lifecycle(),lease=operations.scope().begin();let calls=0;
   await assert.rejects(()=>outbox.retry(account,signed.hash,client(async()=>{calls++;return response(success())}),lease.assert,async()=>{operations.lock()}),/cancelled/);
   assert.equal(storage.values.get(storageKey),before);assert.equal(calls,0);
@@ -361,7 +449,9 @@ test("unsafe whole-YNXT totals and mismatched locally signed identity stop befor
   const storage=new MemoryStorage();
   await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,remote,noGuard,async()=>excessive),/identity/);
   await assert.rejects(()=>fixtureOutbox(storage).sendNew(to,remote,noGuard,async()=>signed),/identity/);
-  assert.equal(calls,0);assert.equal(storage.values.size,0);
+  assert.equal(calls,0);assert.equal(storage.values.has(storageKey),false);assert.equal(storage.values.has(NATIVE_OUTBOX_PREFIX+to),false);
+  await assert.rejects(fixtureOutbox(storage).read(account),NativeSigningResultUnknown);
+  await assert.rejects(fixtureOutbox(storage).read(to),NativeSigningResultUnknown);
 });
 
 test("body-read timeout remains unknown even if fetch ignores abort",async t=>{
@@ -484,7 +574,8 @@ test("proof write/readback and Done failures never lose original bytes or permit
     const storage=new MemoryStorage();await unknown(storage);
     if(failure==="write")storage.failWrite=storage.writes+1;else storage.failRead=storage.reads+2;
     await assert.rejects(()=>fixtureOutbox(storage).checkStatus(account,signed.hash,rpcClient(),noGuard),NativeOutboxStorageError);
-    const loaded=await fixtureOutbox(storage).read(account);assert.equal(loaded?.payload,signed.payload);assert.equal(loaded?.phase,failure==="write"?"unknown":"accepted");
+    const loaded=await fixtureOutbox(storage).read(account);assert.equal(loaded?.payload,signed.payload);assert.equal(loaded?.phase,"accepted");assert.equal(loaded?.localRetention?.durable,false);
+    const cold=new MemoryStorage();cold.values=new Map(storage.values);assert.equal((await fixtureOutbox(cold).read(account))?.phase,failure==="write"?"unknown":"accepted");
     await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,rpcClient(),noGuard,async()=>signed),NativeOutboxBlocked);
   }
   const storage=new MemoryStorage();await unknown(storage);await fixtureOutbox(storage).checkStatus(account,signed.hash,rpcClient(),noGuard);
@@ -533,7 +624,7 @@ for(const failure of ["missing model","unknown model","wrong chain"] as const)te
   await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,remote,noGuard,async()=>{prepares++;return signed}),NativeOutboxBlocked);assert.equal(prepares,1);
 });
 
-test("missing new-send capability never hides existing queries or explicitly authorized original-byte replay",async()=>{
+test("missing new-send capability keeps queries available and forbids replay",async()=>{
   const storage=new MemoryStorage();await unknown(storage);const original=storage.values.get(storageKey);let posts=0,prompts=0,modelReads=0;
   const remote=new NativeChainClient("https://rpc.ynxweb4.com",async(url,init)=>{
     if(url.endsWith("/transactions/broadcast")){posts++;assert.equal(init?.body,signed.payload);return response(success(true))}
@@ -542,7 +633,8 @@ test("missing new-send capability never hides existing queries or explicitly aut
   });
   const outbox=fixtureOutbox(storage);await assert.rejects(()=>outbox.sendNew(account,remote,noGuard,async()=>{throw new Error("must never sign replacement")}),NativeOutboxBlocked);assert.equal(storage.values.get(storageKey),original);
   const checked=await outbox.checkStatus(account,signed.hash,remote,noGuard);assert.equal(checked.phase,"unsupported");assert.equal(checked.payload,signed.payload);
-  const result=await fixtureOutbox(storage).retry(account,signed.hash,remote,noGuard,async()=>{prompts++});assert.equal(result.phase,"observed");assert.equal(result.payload,signed.payload);assert.equal(posts,1);assert.equal(prompts,1);assert.equal(modelReads,1,"the existing reviewed replay does not depend on the new-send gate");
+  await assert.rejects(fixtureOutbox(storage).retry(account,signed.hash,remote,noGuard,async()=>{prompts++}),NativeOutboxBlocked);
+  assert.equal((await outbox.read(account))?.payload,signed.payload);assert.equal(posts,0);assert.equal(prompts,0);assert.equal(modelReads,1);
 });
 
 test("capability change during final dispatch-marker storage readback stops the new-send POST",async()=>{
@@ -555,4 +647,24 @@ test("capability change during final dispatch-marker storage readback stops the 
   await assert.rejects(()=>fixtureOutbox(storage).sendNew(account,remote,noGuard,async()=>{signatures++;return createSignedNativeTransfer({accountSecret:"0".repeat(63)+"1",to,amount:25,nonce:7})}));
   assert.equal(downgraded,true);assert.equal(signatures,1);assert.equal(posts,0);
   const original=await fixtureOutbox(storage).read(account);assert.equal(original?.phase,"unknown");assert.equal(original?.payload,signed.payload);assert.equal(original?.hash,signed.hash);
+});
+
+for (const phase of ["unknown","uncertain","memory_only","pending_durable","not_found","unsupported","observed"]) {
+  test(`cold ${phase} never prompts or dispatches a replacement`,async()=>{
+    const first=new MemoryStorage();await unknown(first);
+    const storage=new MemoryStorage();storage.values=new Map(first.values);
+    const retained=JSON.parse(storage.values.get(storageKey)!);
+    storage.values.set(storageKey,JSON.stringify({...retained,phase,replayed:phase==="observed"?false:null}));
+    const before=new Map(storage.values);let prompts=0,posts=0;
+    const remote=client(async()=>{posts++;return response(success())});
+    await assert.rejects(fixtureOutbox(storage).retry(account,signed.hash,remote,noGuard,async()=>{prompts++}),NativeOutboxBlocked);
+    assert.deepEqual(storage.values,before);assert.equal(prompts,0);assert.equal(posts,0);
+  });
+}
+test("Pay original read refuses a different hash instead of returning the active slot",async()=>{
+  const storage=new MemoryStorage();await unknown(storage);
+  const outbox=fixtureOutbox(storage),before=new Map(storage.values);
+  await assert.rejects(outbox.readOriginal(account,"0x"+"a".repeat(64)),NativeOutboxBlocked);
+  assert.equal((await outbox.readOriginal(account,signed.hash))?.payload,signed.payload);
+  assert.deepEqual(storage.values,before);
 });

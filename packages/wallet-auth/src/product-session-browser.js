@@ -6,7 +6,7 @@ import { RecoverableProductSessionClient } from "./product-session-recovery.js";
 import { createProductSessionProofV2With } from "./product-session-proof-v2.js";
 import { encodeProductSessionGatewayProofHeaderV2, productSessionGatewayAuthority } from "./product-session-gateway-client.js";
 import { httpBodyDigest } from "./session-proof.js";
-import { createRevocationIntent, parseRevocationIntent, revocationSessionMatches } from "./product-session-revocation-intent.js";
+import { createRevocationIntent, parseRevocationIntent, revocationSessionMatches, createRevocationCompletion, parseRevocationCompletion, readRevocationCompletions, appendRevocationCompletion } from "./product-session-revocation-intent.js";
 import { parseCompletionRecord } from "./product-session-completion-record.js";
 
 export const BROWSER_PRODUCT_SESSION_SECURITY_LEVEL = "webcrypto-nonextractable";
@@ -15,8 +15,8 @@ const DEVICE_STORE = "devices", STATE_STORE = "state";
 
 // The browser protects key export, not access by scripts executing in this origin.
 export async function createBrowserProductSessionClient(config) {
-  const { registry, productId, scopes, purpose, gateway, environment = globalThis, clock = () => new Date() } = config ?? {};
-  if (!config || Object.keys(config).some(key => !["registry", "productId", "scopes", "purpose", "gateway", "environment", "clock"].includes(key))) fail("INVALID_DEVICE", "Browser Product Session configuration is invalid");
+  const { registry, productId, scopes, purpose, gateway, finiteServiceSeconds, environment = globalThis, clock = () => new Date() } = config ?? {};
+  if (!config || Object.keys(config).some(key => !["registry", "productId", "scopes", "purpose", "gateway", "environment", "clock", "finiteServiceSeconds"].includes(key))) fail("INVALID_DEVICE", "Browser Product Session configuration is invalid");
   const binding = productPlatformBinding(registry, productId, "web");
   const authority = productSessionGatewayAuthority(gateway);
   if (environment?.isSecureContext !== true || environment.location?.origin !== binding.origin) fail("ORIGIN_NOT_ALLOWED", "Browser Product Sessions require the registered product HTTPS origin");
@@ -30,7 +30,8 @@ export async function createBrowserProductSessionClient(config) {
   const namespace = canonicalJSON({ authority, chainId: binding.chainId, productId, clientId: binding.clientId, applicationId: binding.applicationId, origin: binding.origin, callback: binding.callback, scopes: approvedScopes });
   const storageKey = `ynx.product-session.v2:${productId}:web:${binding.applicationId}`;
   const revocationKey = `${storageKey}:revoke`;
-  const allowedKeys = new Set([storageKey, `${storageKey}:pending`, `${storageKey}:return`, `${storageKey}:completion`, revocationKey]);
+  const completionKey = `${storageKey}:revoke-completions`;
+  const allowedKeys = new Set([completionKey, storageKey, `${storageKey}:pending`, `${storageKey}:return`, `${storageKey}:completion`, revocationKey]);
   const randomToken = () => encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
   const db = await openDatabase(environment.indexedDB);
   let closed = false, revocationAttempted = false;
@@ -55,12 +56,17 @@ export async function createBrowserProductSessionClient(config) {
         devices.add(candidate, namespace); states.add(initial, namespace); return candidate;
       });
     }
+    // Negative-only, synchronous sign-out signals contain no session or key material.
+    // Each operation owns distinct keys: a late finish cannot remove a newer signal.
+    const signals = browserRevocationSignals(environment.localStorage ?? globalThis.localStorage, namespace, record.deviceId, randomToken);
     // Read structured-cloned CryptoKeys back before accepting the persistence capability.
     const persisted = await currentRecord();
     await verifyKeyPair(crypto, persisted);
     const device = Object.freeze({ id: record.deviceId, key: record.deviceKey, scopes: approvedScopes, purpose, sign });
     const storage = Object.freeze({
       securityLevel: BROWSER_PRODUCT_SESSION_SECURITY_LEVEL,
+      requestRevocation: () => signals.request(),
+      revocationRequested: () => signals.pending(),
       async get(key) { assertStorageKey(key); return stateOperation("readonly", ({ state }) => { const value = state.values[key] ?? null; if (value !== null) assertStoredValue(key, value); return value; }); },
       async set(key, value) { assertStorageKey(key); assertStoredValue(key, value); return stateOperation("readwrite", ({ state, states }) => {
         const pending = readIntent(state);
@@ -85,6 +91,39 @@ export async function createBrowserProductSessionClient(config) {
           const value = canonicalJSON(intent); state.values[revocationKey] = value; states.put(state, namespace); return value;
         });
       },
+      async getRevocationCompletions(key) {
+        if (key !== completionKey) fail("CROSS_PRODUCT_SESSION", "Invalid revocation history key");
+        return stateOperation("readonly", ({ state }) => { const raw = state.values[key] ?? null; readRevocationCompletions(raw, binding, device); return raw; });
+      },
+      async getRevocationCompletion(key, intentId) {
+        if (key !== completionKey) fail("CROSS_PRODUCT_SESSION", "Invalid revocation history key");
+        return stateOperation("readonly", ({ state }) => { const receipt = readRevocationCompletions(state.values[key] ?? null, binding, device).find(r => r.intentId === intentId); return receipt ? canonicalJSON(receipt) : null; });
+      },
+      async acknowledgeRevocationCompletion(key, raw) {
+        if (key !== completionKey) fail("CROSS_PRODUCT_SESSION", "Invalid revocation history key");
+        const receipt = parseRevocationCompletion(raw, binding, device);
+        return stateOperation("readwrite", ({ state, states }) => {
+          const records = readRevocationCompletions(state.values[key] ?? null, binding, device);
+          const existing = records.find(r => r.intentId === receipt.intentId);
+          if (existing && canonicalJSON(existing) !== raw) fail("REVOCATION_CHANGED", "Cannot acknowledge a different completion");
+          state.values[key] = canonicalJSON(records.filter(r => r.intentId !== receipt.intentId)); states.put(state, namespace);
+        });
+      },
+      async finishRevocationIntentWithCompletion(key, raw, receiptRaw) {
+        if (key !== revocationKey) fail("CROSS_PRODUCT_SESSION", "Invalid sign-out intent key");
+        const receipt = parseRevocationCompletion(receiptRaw, binding, device);
+        if (canonicalJSON(createRevocationCompletion(raw, binding, device, receipt.outcome)) !== receiptRaw) fail("REVOCATION_CHANGED", "Completion does not match the original target");
+        const intent = parseRevocationIntent(raw, binding, device);
+        await stateOperation("readwrite", ({ state, states }) => {
+          if (state.values[key] !== raw) fail("REVOCATION_CHANGED", "Sign-out target changed before atomic completion");
+          const history = appendRevocationCompletion(state.values[completionKey] ?? null, receiptRaw, binding, device);
+          const current = state.values[storageKey] ?? null;
+          if (revocationSessionMatches(current, intent.session)) delete state.values[storageKey];
+          if (current === null || revocationSessionMatches(current, intent.session)) for (const suffix of ["pending", "return", "completion"]) delete state.values[`${storageKey}:${suffix}`];
+          state.values[completionKey] = history; delete state.values[key]; states.put(state, namespace);
+        });
+        signals.finish(); revocationAttempted = false; return receiptRaw;
+      },
       async finishRevocationIntent(key, raw) {
         if (key !== revocationKey) fail("CROSS_PRODUCT_SESSION", "Sign-out intent key is invalid");
         const intent = parseRevocationIntent(raw, binding, device);
@@ -98,16 +137,19 @@ export async function createBrowserProductSessionClient(config) {
           }
           delete state.values[revocationKey]; states.put(state, namespace);
         });
+        signals.finish();
         revocationAttempted = false;
       },
     });
-    const client = new RecoverableProductSessionClient({ registry, productId, platform: "web", storage, gateway, device, tokenFactory: randomToken, clock });
-    const capabilities = Object.freeze({ securityLevel: BROWSER_PRODUCT_SESSION_SECURITY_LEVEL, privateKeyExtractable: false, persistedCryptoKey: true, osProtected: false, hardwareBacked: false, origin: binding.origin, productId, scopes: approvedScopes });
-    return Object.freeze({ client, device, storage, capabilities, createIntrospectionProof, close });
+    const client = new RecoverableProductSessionClient({ registry, productId, platform: "web", storage, gateway, device, tokenFactory: randomToken, clock, ...(Object.hasOwn(config,"finiteServiceSeconds")?{finiteServiceSeconds}:{}) });
+    const capabilities = Object.freeze({ securityLevel: BROWSER_PRODUCT_SESSION_SECURITY_LEVEL, privateKeyExtractable: false, persistedCryptoKey: true, osProtected: false, hardwareBacked: false, durableRevocationCompletion: true, origin: binding.origin, productId, scopes: approvedScopes });
+    return Object.freeze({ client, device, storage, capabilities, createIntrospectionProof, createSocialAudienceProof: input => client.createSocialAudienceProof(input), createBusinessProof: input => client.createBusinessProof(input),
+    createBusinessProofCommitment: input => client.createBusinessProofCommitment(input), close });
 
     function assertStorageKey(key) { if (!allowedKeys.has(key)) fail("CROSS_PRODUCT_SESSION", "Browser storage key is outside this product binding"); }
     function assertStoredValue(key, value) {
-      if (typeof value !== "string" || value.length > 16_384) fail("INSECURE_STORAGE", "Browser Product Session storage value is invalid");
+      if (typeof value !== "string" || value.length > (key === completionKey ? 131072 : 16_384)) fail("INSECURE_STORAGE", "Browser Product Session storage value is invalid");
+      if (key === completionKey) { readRevocationCompletions(value, binding, device); return; }
       if (key === `${storageKey}:return`) return;
       if (key === revocationKey) { parseRevocationIntent(value, binding, device); return; }
       let input; try { input = JSON.parse(value); } catch { fail("INVALID_SESSION_STORE", "Browser Product Session storage is invalid JSON"); }
@@ -150,7 +192,7 @@ export async function createBrowserProductSessionClient(config) {
     function signingRecord(subject, purpose) {
       return stateOperation("readonly", ({ device: current, state }) => {
         const pending = readIntent(state);
-        if (pending || revocationAttempted) {
+        if (pending || revocationAttempted || signals.pending()) {
           const target = pending?.session;
           if (purpose !== "http-proof" || subject.path !== "/v2/product-sessions/revoke" || subject.method !== "POST" || subject.bodyDigest !== httpBodyDigest("{}") || !target || subject.sessionBinding !== target.sessionBinding || subject.account !== target.account) fail("REVOCATION_PENDING", "Pending sign-out permits only the exact target revocation proof");
         } else if (purpose === "http-proof") {
@@ -163,7 +205,7 @@ export async function createBrowserProductSessionClient(config) {
     async function assertAPIActive(expected) {
       if (client.current !== expected) fail("SESSION_INACTIVE", "Product Session changed during API authorization");
       await stateOperation("readonly", ({ state }) => {
-        if (readIntent(state) !== null || revocationAttempted || !revocationSessionMatches(state.values[storageKey] ?? null, expected.session)) fail("SESSION_INACTIVE", "Pending sign-out or a changed stored session blocks API authorization");
+        if (readIntent(state) !== null || revocationAttempted || signals.pending() || !revocationSessionMatches(state.values[storageKey] ?? null, expected.session)) fail("SESSION_INACTIVE", "Pending sign-out or a changed stored session blocks API authorization");
       });
     }
     async function createIntrospectionProof(requiredScopes) {
@@ -199,7 +241,7 @@ function assertRecord(device, state, namespace, allowedKeys, authority) {
   for (const [key, type, usage] of [[device.privateKey, "private", "sign"], [device.publicKey, "public", "verify"]]) {
     if (!key || key.type !== type || key.algorithm?.name !== "ECDSA" || key.algorithm.namedCurve !== "P-256" || key.usages?.length !== 1 || key.usages[0] !== usage || (type === "private" && key.extractable !== false)) fail("INSECURE_STORAGE", "Persisted browser key must be a non-extractable P-256 signing key");
   }
-  if (!state.values || typeof state.values !== "object" || Array.isArray(state.values) || Object.keys(state.values).some(key => !allowedKeys.has(key) || typeof state.values[key] !== "string" || state.values[key].length > 16_384)) fail("INVALID_SESSION_STORE", "Persisted browser session state crosses its storage binding");
+  if (!state.values || typeof state.values !== "object" || Array.isArray(state.values) || Object.keys(state.values).some(key => !allowedKeys.has(key) || typeof state.values[key] !== "string" || state.values[key].length > (key.endsWith(":revoke-completions") ? 131072 : 16_384))) fail("INVALID_SESSION_STORE", "Persisted browser session state crosses its storage binding");
 }
 async function publicDeviceKey(crypto, key) {
   let raw; try { raw = new Uint8Array(await crypto.subtle.exportKey("raw", key)); } catch { fail("INSECURE_STORAGE", "Browser device public key cannot be verified"); }
@@ -223,30 +265,77 @@ function p1363ToDER(signature) {
 function validateScopes(scopes, allowed) {
   if (!Array.isArray(scopes) || scopes.length < 1 || scopes.length > 8 || scopes.some(scope => typeof scope !== "string" || !allowed.includes(scope)) || new Set(scopes).size !== scopes.length || [...scopes].sort().join("\n") !== scopes.join("\n")) fail("SCOPE_WIDENING", "Browser Product Session scopes must be an exact sorted registered subset");
 }
+function browserRevocationSignals(storage, namespace, deviceId, token) {
+  const prefix = 'ynx.product-session.signout.v1:' + encodeBase64url(new TextEncoder().encode(canonicalJSON({namespace, deviceId}))) + ':';
+  let owned = [];
+  function keys() {
+    try {
+      if (!storage || !Number.isInteger(storage.length)) throw Error('unavailable');
+      const found = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (typeof key === 'string' && key.startsWith(prefix)) {
+          if (storage.getItem(key) !== 'pending-v1') throw Error('invalid');
+          found.push(key);
+        }
+      }
+      return found;
+    } catch { fail('INSECURE_STORAGE', 'Synchronous sign-out protection is unavailable'); }
+  }
+  return Object.freeze({
+    pending() { return keys().length !== 0; },
+    request() {
+      const prior = keys(), key = prefix + token();
+      try {
+        storage.setItem(key, 'pending-v1');
+        if (storage.getItem(key) !== 'pending-v1') throw Error('not saved');
+      } catch { fail('INSECURE_STORAGE', 'Sign-out signal could not be saved'); }
+      owned = [...prior, key];
+    },
+    finish() {
+      // Invoked only after original IDB intent cleanup has committed. Unique
+      // signal keys avoid read/remove races with another tab's new sign-out.
+      try { for (const key of owned) storage.removeItem(key); }
+      catch { fail('INSECURE_STORAGE', 'Committed sign-out still has a pending signal'); }
+      owned = [];
+    },
+  });
+}
+
 function openDatabase(indexedDB) {
   return new Promise((resolve, reject) => {
     let settled = false, request;
-    const rejected = () => { settled = true; reject(new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device storage is unavailable")); };
+    const timer = setTimeout(() => rejected(), 10000);
+    const rejected = () => { if (settled) return; settled = true; clearTimeout(timer); reject(new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device storage is unavailable")); };
     try { request = indexedDB.open(DATABASE, 1); } catch { rejected(); return; }
-    request.onupgradeneeded = () => { const db = request.result; for (const name of [DEVICE_STORE, STATE_STORE]) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name); };
+    request.onupgradeneeded = () => { if (settled) { try { request.transaction?.abort(); } catch { /* A late upgrade may already be inactive. */ } return; } const db = request.result; for (const name of [DEVICE_STORE, STATE_STORE]) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name); };
     request.onerror = rejected; request.onblocked = rejected;
-    request.onsuccess = () => { if (settled) request.result.close(); else { settled = true; resolve(request.result); } };
+    request.onsuccess = () => { if (settled) request.result.close(); else { settled = true; clearTimeout(timer); resolve(request.result); } };
   });
 }
 // No async work is performed inside IndexedDB transactions; resolve only after commit.
 function transact(db, mode, namespace, operation) {
   return new Promise((resolve, reject) => {
-    let transaction, result, caught;
+    let transaction, result, caught, settled = false, timer;
+    const finish = error => { if (settled) return; settled = true; clearTimeout(timer); if (error) reject(error); else resolve(result); };
     try {
       transaction = db.transaction([DEVICE_STORE, STATE_STORE], mode);
+      // A stalled read cannot mutate state. Abort it and fence every late
+      // callback so the caller's serialized work can settle safely. Writes
+      // still resolve only at the original commit/abort boundary.
+      if (mode === "readonly") timer = setTimeout(() => {
+        caught = new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device read timed out");
+        try { transaction.abort(); } catch { /* A read may already be inactive. */ }
+        finish(caught);
+      }, 10000);
       const devices = transaction.objectStore(DEVICE_STORE), states = transaction.objectStore(STATE_STORE);
       const deviceRequest = devices.get(namespace), stateRequest = states.get(namespace);
       let received = 0;
-      const ready = () => { if (++received !== 2) return; try { result = operation({ device: deviceRequest.result, state: stateRequest.result, devices, states }); } catch (error) { caught = error; transaction.abort(); } };
+      const ready = () => { if (settled || ++received !== 2) return; try { result = operation({ device: deviceRequest.result, state: stateRequest.result, devices, states }); } catch (error) { caught = error; transaction.abort(); } };
       deviceRequest.onsuccess = ready; stateRequest.onsuccess = ready;
-      transaction.oncomplete = () => resolve(result);
-      transaction.onabort = transaction.onerror = () => reject(caught ?? new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device transaction failed"));
-    } catch { reject(new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device transaction is unavailable")); }
+      transaction.oncomplete = () => finish();
+      transaction.onabort = transaction.onerror = () => finish(caught ?? new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device transaction failed"));
+    } catch { finish(new WalletAuthError("INSECURE_STORAGE", "Browser IndexedDB device transaction is unavailable")); }
   });
 }
 function fail(code, message) { throw new WalletAuthError(code, message); }

@@ -57,7 +57,16 @@ test("Pay binding storage readback failure prevents broadcast and cannot erase n
   storage.setItem=async(key,value)=>{if(key.startsWith("ynx.wallet.pay-binding"))return;await set(key,value)};
   const f=setup(storage);
   await assert.rejects(()=>f.flow.payReviewed(invoice,account,f.chain,guard,async()=>signed),/PAY_BINDING_STORAGE_UNAVAILABLE/);
-  assert.equal(f.broadcasts(),0);assert.equal(await f.outbox.read(account),null);
+  assert.equal(f.broadcasts(),0);
+  assert.equal(await f.flow.read(account),null);
+  const reopened=new NativeTransferOutbox(storage);
+  const kept=await reopened.readOriginal(account,signed.hash);
+  assert.equal(kept?.hash,signed.hash);
+  assert.equal(kept?.attempts,0);
+  assert.equal((await reopened.preparationReview(account,signed.hash,guard)).bindingFailed,true);
+  let signs=0;
+  await assert.rejects(()=>reopened.sendNew(account,f.chain,guard,async()=>{signs++;return signed}));
+  assert.equal(signs,0);assert.equal(f.broadcasts(),0);
 });
 async function durableFixture(f:ReturnType<typeof setup>,reviewed=invoice,prepared=signed){
   const invoice=reviewed,signed=prepared;
@@ -88,6 +97,8 @@ test("normal recovery reads retained truth across restart without signing or set
   await f.storage.deleteItem(NATIVE_OUTBOX_PREFIX+account);
   assert.equal((await restarted.recovery(account,guard))?.state,"original_unavailable");
   assert.deepEqual((await restarted.recovery(account,guard))?.actions,[]);
+  await assert.rejects(()=>f.outbox.read(account),{code:"NATIVE_SIGNING_RESULT_UNKNOWN"});
+  assert.equal((await restarted.recovery(account,guard))?.hash,signed.hash);
   await f.storage.setItem(NATIVE_OUTBOX_PREFIX+account,JSON.stringify(original));
   assert.equal(f.broadcasts(),1);
 });

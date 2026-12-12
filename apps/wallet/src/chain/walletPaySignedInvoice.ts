@@ -29,7 +29,9 @@ export function parseSignedPayInvoice(value:unknown,expectedInvoiceID:string):Si
   const amount=natural(value.amount,true);if(!Number.isSafeInteger(amount+1))return fail();
   const fees=version>=2?fee(value.feeBreakdown):undefined;
   if(fees&&(fees.networkFee!==1||fees.merchantNet!==amount))return fail("PAY_SIGNED_FEE_MISMATCH");
-  const baseAmount=version>=3?natural(value.baseAmount,true):undefined,tipAmount=version>=3?natural(value.tipAmount):undefined;
+  // The original Go JSON omits a zero tip, although the signature binds zero.
+  // A present null, undefined or malformed tip remains invalid.
+  const baseAmount=version>=3?natural(value.baseAmount,true):undefined,tipAmount=version>=3?("tipAmount" in value?natural(value.tipAmount):0):undefined;
   if(baseAmount!==undefined&&tipAmount!==undefined&&(baseAmount+tipAmount!==amount||tipAmount>baseAmount))return fail("PAY_SIGNED_TIP_MISMATCH");
   const createdAt=date(value.createdAt),expiresAt=date(value.expiresAt);if(Date.parse(expiresAt)<=Date.parse(createdAt))return fail();
   return Object.freeze({version,id,centralInvoiceId:text(value.centralInvoiceId),intentId:text(value.intentId),merchantId:text(value.merchantId),merchantName:text(value.merchantName,256),payoutAddress,amount,asset:"YNXT",network:"ynx_6423-1",fee:1,

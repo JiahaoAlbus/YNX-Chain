@@ -4,7 +4,7 @@ import { createProductSessionProofV2, createProductSessionProofV2With } from "./
 import { createProductSessionChallenge, createProductSessionRequest, parseProductSession, parseProductSessionChallenge, parseProductSessionRequest, signProductSessionChallenge, signProductSessionChallengeWith } from "./product-session-v2.js";
 import { parseProductSessionRegistry, productPlatformBinding } from "./product-session-registry.js";
 import { parseProductSessionReturnURL, prepareWalletAttempt, prepareWalletOpen, walletConnectionChoices, WALLET_ROUTE_STATUS } from "./product-session-router.js";
-import { createRevocationIntent, parseRevocationIntent, revocationSessionMatches } from "./product-session-revocation-intent.js";
+import { createRevocationIntent, parseRevocationIntent, revocationSessionMatches, createRevocationCompletion, parseRevocationCompletion, readRevocationCompletions } from "./product-session-revocation-intent.js";
 import { deriveCompletionTarget, parseCompletionRecord } from "./product-session-completion-record.js";
 import { encodeProductSessionGatewayProofHeaderV2 } from "./product-session-gateway-client.js";
 
@@ -13,21 +13,26 @@ export const PRODUCT_SESSION_CLIENT_STATE = Object.freeze({
   NETWORK_UNAVAILABLE: "network-unavailable", RETRY_REQUIRED: "retry-required",
 });
 
-const REVOCATION_PENDING = state(PRODUCT_SESSION_CLIENT_STATE.RETRY_REQUIRED, "Product Session revocation is pending; API authorization is suspended", { actions: ["retry"] });
+const REVOCATION_PENDING = state(PRODUCT_SESSION_CLIENT_STATE.RETRY_REQUIRED, "Product Session revocation is pending; API authorization is suspended", { actions: ["retry"], revocationPending: true });
 
 export class RecoverableProductSessionClient {
-  #registry; #binding; #storage; #gateway; #device; #tokens; #clock; #state; #autoReconnectAttempted; #networkAvailable; #networkEpoch; #disconnectPromise; #returnOperation; #recoveryPromise;
+  #finiteServiceSeconds; #registry; #binding; #storage; #gateway; #device; #tokens; #clock; #state; #autoReconnectAttempted; #networkAvailable; #networkEpoch; #disconnectPromise; #returnOperation; #recoveryPromise;
   #revocationRequested = false; #revocationIntent = null;
   #beginEpoch = 0; #beginMutation = Promise.resolve();
   constructor(config) {
-    exactFields(config, ["registry", "productId", "platform", "storage", "gateway", "device", "tokenFactory", "clock"], "Recoverable Product Session client configuration");
+    exactFields(config, ["registry", "productId", "platform", "storage", "gateway", "device", "tokenFactory", "clock", ...(Object.hasOwn(config??{},"finiteServiceSeconds")?["finiteServiceSeconds"]:[])], "Recoverable Product Session client configuration");
     this.#registry = parseProductSessionRegistry(config.registry);
     this.#binding = productPlatformBinding(this.#registry, config.productId, config.platform);
     this.#storage = secureStorage(config.storage, config.platform, config.device);
+    this.#revocationRequested = this.#storage.revocationRequested?.() === true;
     this.#gateway = gateway(config.gateway);
     this.#device = device(config.device);
     this.#tokens = tokenFactory(config.tokenFactory);
     this.#clock = clock(config.clock);
+    if(Object.hasOwn(config,"finiteServiceSeconds")){
+      if(!Number.isInteger(config.finiteServiceSeconds)||config.finiteServiceSeconds<300||config.finiteServiceSeconds>7200)fail("INVALID_SERVICE_CONSENT_TIME","Explicit finite service duration is outside the approved bounds");
+      this.#finiteServiceSeconds=config.finiteServiceSeconds;
+    }
     this.#state = state(PRODUCT_SESSION_CLIENT_STATE.DISCONNECTED, "No authoritative Product Session is active");
     this.#autoReconnectAttempted = false;
     this.#networkAvailable = true;
@@ -39,7 +44,7 @@ export class RecoverableProductSessionClient {
 
   // Suspend outward authority as soon as disconnect starts, including while its
   // clock lookup or a prior recovery is pending. Keep protected state for Retry.
-  get current() { return this.#disconnectPromise !== null || this.#revocationRequested && [PRODUCT_SESSION_CLIENT_STATE.CONNECTED, PRODUCT_SESSION_CLIENT_STATE.CONNECTING, PRODUCT_SESSION_CLIENT_STATE.GUEST].includes(this.#state.status) ? REVOCATION_PENDING : this.#state; }
+  get current() { if (this.#storage.revocationRequested?.() === true) this.#revocationRequested = true; return this.#disconnectPromise !== null || this.#revocationRequested && [PRODUCT_SESSION_CLIENT_STATE.DISCONNECTED, PRODUCT_SESSION_CLIENT_STATE.CONNECTED, PRODUCT_SESSION_CLIENT_STATE.CONNECTING, PRODUCT_SESSION_CLIENT_STATE.GUEST].includes(this.#state.status) ? REVOCATION_PENDING : this.#state; }
   get storageKey() { return `ynx.product-session.v2:${this.#binding.productId}:${this.#binding.platform}:${this.#binding.applicationId}`; }
   get connectionBinding() { return Object.freeze({ productId: this.#binding.productId, platform: this.#binding.platform, applicationId: this.#binding.applicationId }); }
 
@@ -135,7 +140,7 @@ export class RecoverableProductSessionClient {
     let now;
     try {
       if (typeof this.#gateway.currentTime !== "function") fail("CLOCK_UNAVAILABLE", "Pending request recovery requires authority time");
-      now = await this.#now();
+      now = await this.#now("restore");
     } catch {
       if (epoch !== this.#beginEpoch) return this.current;
       return this.#offline("Authority time is unavailable; the original Wallet request was retained for Retry");
@@ -160,6 +165,10 @@ export class RecoverableProductSessionClient {
     catch (error) { if (epoch !== this.#beginEpoch) return this.current; throw error; }
   }
   async #beginRequest(environment, automatic, explicit, epoch) {
+    if(this.#finiteServiceSeconds!==undefined&&automatic){
+      if(this.#state.status!==PRODUCT_SESSION_CLIENT_STATE.EXPIRED)this.#state=state(PRODUCT_SESSION_CLIENT_STATE.RETRY_REQUIRED,"Finite service access requires explicit Wallet approval",{actions:["retry","guest"]});
+      return this.current;
+    }
     const revoking = await this.#loadRevocationIntent();
     if (epoch !== this.#beginEpoch) return this.current;
     if (revoking) return this.#pendingRevocation();
@@ -168,7 +177,7 @@ export class RecoverableProductSessionClient {
     let now;
     try {
       if (explicit && typeof this.#gateway.currentTime !== "function") fail("CLOCK_UNAVAILABLE", "Explicit Wallet opening requires the authority-time adapter");
-      now = await this.#now();
+      now = await this.#now("beginYNX");
     }
     catch (error) {
       if (epoch !== this.#beginEpoch) return this.current;
@@ -184,6 +193,7 @@ export class RecoverableProductSessionClient {
       productId: this.#binding.productId, platform: this.#binding.platform,
       deviceId: this.#device.id, deviceKey: this.#device.key, scopes: this.#device.scopes,
       purpose: this.#device.purpose, nonce: this.#tokens(), state: this.#tokens(),
+      ...(this.#finiteServiceSeconds===undefined?{}:{finiteServiceSeconds:this.#finiteServiceSeconds}),
     }, now);
     // Serialize the write phase, not time lookup: a newer attempt can supersede
     // a stalled clock, but must wait for an already-started storage mutation.
@@ -247,7 +257,7 @@ export class RecoverableProductSessionClient {
     const raw = await this.#storage.get(`${this.storageKey}:pending`);
     if (raw === null) { await this.#storage.remove(`${this.storageKey}:return`); this.#state = state(PRODUCT_SESSION_CLIENT_STATE.RETRY_REQUIRED, "No pending Wallet request matches this callback", { actions: ["retry", "guest"] }); return this.#state; }
     let now;
-    try { now = await this.#now(); }
+    try { now = await this.#now("handleReturn"); }
     catch (error) {
       if (isNetworkUnavailable(error)) {
         // Retain the bounded callback as pending data; Retry still verifies every
@@ -282,7 +292,7 @@ export class RecoverableProductSessionClient {
         if (networkEpoch !== this.#networkEpoch) return this.#networkTransition("Network changed while receiving the Gateway challenge; protected callback was retained for Retry");
         const expectedChallenge = createProductSessionChallenge(this.#registry, request, returned.approval, { challenge: challenge.challenge }, new Date(challenge.issuedAt));
         if (canonicalJSON(challenge) !== canonicalJSON(expectedChallenge)) fail("SESSION_BINDING_MISMATCH", "Gateway challenge did not match the exact product request and Wallet approval");
-        if (challenge.expiresAt <= (await this.#now()).toISOString()) fail("SESSION_EXPIRED", "Gateway challenge expired before product device signing");
+        if (challenge.expiresAt <= (await this.#now("handleReturn")).toISOString()) fail("SESSION_EXPIRED", "Gateway challenge expired before product device signing");
         if (networkEpoch !== this.#networkEpoch || !this.#networkAvailable) return this.#networkTransition("Network changed while reading challenge time; protected callback was retained for Retry");
         if (await this.#loadRevocationIntent()) return this.#pendingRevocation();
         completion = this.#device.sign
@@ -343,6 +353,8 @@ export class RecoverableProductSessionClient {
     if (this.#disconnectPromise !== null) return this.#disconnectPromise;
     this.#beginEpoch += 1;
     this.#revocationRequested = true;
+    try { this.#storage.requestRevocation?.(); }
+    catch { return this.#pendingRevocation("Sign-out could not be saved synchronously; authorization remains suspended."); }
     const operation = this.#disconnect();
     this.#disconnectPromise = operation;
     try { return await operation; }
@@ -376,7 +388,7 @@ export class RecoverableProductSessionClient {
       try {
         const networkEpoch = this.#networkEpoch;
         if (!this.#networkAvailable) fail("NETWORK_UNAVAILABLE", "Network unavailable before Product Session revocation");
-        const now = await this.#now();
+        const now = await this.#now("disconnect");
         if (networkEpoch !== this.#networkEpoch || !this.#networkAvailable) fail("NETWORK_UNAVAILABLE", "Network changed while reading revocation authority time");
         // Only the authenticated authority-time adapter can establish expiry;
         // a custom/local clock must never resolve a pending logout by itself.
@@ -397,14 +409,57 @@ export class RecoverableProductSessionClient {
       }
     }
     if (session === null && await this.#storage.get(`${this.storageKey}:return`) !== null) return this.#pendingRevocation("A prior completion has not yielded its exact target; sign-out confirmation is still pending.");
-    try { await this.#finishRevocationIntent(); }
+    let revocationCompletion;
+    try { revocationCompletion = await this.#finishRevocationIntent(session === null ? "local-only" : sessionExpired ? "authority-expired" : "server-revoked"); }
     catch { return this.#pendingRevocation("The authority result was received but secure cleanup is pending; Retry the same sign-out target."); }
     this.#revocationRequested = false; this.#revocationIntent = null;
-    this.#state = state(sessionExpired ? PRODUCT_SESSION_CLIENT_STATE.EXPIRED : PRODUCT_SESSION_CLIENT_STATE.DISCONNECTED, session === null ? "No authoritative Product Session was present; local connection request was removed" : sessionExpired ? "Auth confirmed that the exact Product Session expired; no revocation receipt was claimed" : "Auth confirmed revocation of the exact Product Session", { revocationConfirmed: session !== null && !sessionExpired, ...(session ? { sessionBinding: session.sessionBinding } : {}) });
+    this.#state = state(sessionExpired ? PRODUCT_SESSION_CLIENT_STATE.EXPIRED : PRODUCT_SESSION_CLIENT_STATE.DISCONNECTED, session === null ? "No authoritative Product Session was present; local connection request was removed" : sessionExpired ? "Auth confirmed that the exact Product Session expired; no revocation receipt was claimed" : "Auth confirmed revocation of the exact Product Session", { ...(revocationCompletion ? { revocationCompletion } : {}), revocationConfirmed: session !== null && !sessionExpired, ...(session ? { sessionBinding: session.sessionBinding } : {}) });
     return this.#state;
   }
 
-  async createIntrospectionProof(requiredScopes) {
+  async createIntrospectionProof(requiredScopes) { return this.#createAPIProof(requiredScopes); }
+
+  // Two separate proofs: fresh identity introspection and the exact business body.
+  // The server must atomically consume the action nonce with its own transaction.
+  async createSocialAudienceProof(input) {
+    exactFields(input, ["path", "body"], "Social audience action");
+    const path = input.path, raw = input.body;
+    if (this.#binding.productId !== "social" || !["/social/v3/matrix/audience/resolve", "/social/v3/matrix/audience/authorize"].includes(path)) fail("HTTP_BINDING_MISMATCH", "Social audience proof requires an exact registered action path");
+    if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 16_384) fail("INVALID_FIELD", "Social action body must be bounded canonical JSON");
+    let body;
+    try { body = JSON.parse(raw); } catch { fail("INVALID_FIELD", "Social action body is invalid JSON"); }
+    if (body === null || typeof body !== "object" || Array.isArray(body) || canonicalJSON(body) !== raw) fail("INVALID_FIELD", "Social action body must be a canonical JSON object");
+    assertActionUnicode(body);
+    return this.#createAPIProof(["social.contacts", "social.feed", "social.messaging", "social.profile"], Object.freeze({ path, body }));
+  }
+
+  // Generic business request proof: independent from one-shot introspection.
+  // The server supplies route-required scopes and consumes the returned nonce
+  // with its original actor/object transaction; proof alone is not permission.
+  async createBusinessProof(input) {
+    exactFields(input, ["method", "path", "body", "requiredScopes"], "Product business request");
+    const method = input.method, path = input.path, raw = input.body instanceof Uint8Array ? Uint8Array.from(input.body) : input.body;
+    if (typeof method !== "string" || !/^(GET|POST|PUT|PATCH|DELETE)$/.test(method) || typeof path !== "string" || !/^\/[A-Za-z0-9._~!$&'()*+,;=:@\/-]{1,255}$/.test(path) || path.includes("//") || path.endsWith("/") || path.split("/").some(part => part === "." || part === "..") || path.startsWith("/v2/product-sessions/") || path.startsWith("/v2/browser-sessions/")) fail("HTTP_BINDING_MISMATCH", "Business proof requires an exact product route");
+    if ((typeof raw !== "string" && !(raw instanceof Uint8Array)) || (typeof raw === "string" ? new TextEncoder().encode(raw).length : raw.length) > 16_777_216) fail("INVALID_FIELD", "Business request body is not bounded");
+    if (method === "GET") { if (raw.length !== 0) fail("HTTP_BINDING_MISMATCH", "GET business proof binds an empty HTTP body"); }
+    // The signed proof remains canonical; the product validates its own body
+    // schema. Never rewrite actual HTTP bytes to accommodate this verifier.
+    return this.#createAPIProof(input.requiredScopes, Object.freeze({ method, path, body: null, rawBody: raw }));
+  }
+
+  // Hash FINAL wire serialization, including multipart boundaries. The server
+  // hashes its bounded actual incoming stream before accepting the proof.
+  // A caller-supplied hash is never evidence that actual bytes were delivered.
+  async createBusinessProofCommitment(input) {
+    exactFields(input, ["method", "path", "bodyDigest", "bodyBytes", "requiredScopes"], "Product business commitment");
+    const {method, path, bodyDigest, bodyBytes} = input;
+    if (typeof method !== "string" || !/^(GET|POST|PUT|PATCH|DELETE)$/.test(method) || typeof path !== "string" || !/^\/[A-Za-z0-9._~!$&'()*+,;=:@\/-]{1,255}$/.test(path) || path.includes("//") || path.endsWith("/") || path.split("/").some(part => part === "." || part === "..") || path.startsWith("/v2/product-sessions/") || path.startsWith("/v2/browser-sessions/")) fail("HTTP_BINDING_MISMATCH", "Business proof requires an exact product route");
+    if (typeof bodyDigest !== "string" || !/^[0-9a-f]{64}$/.test(bodyDigest) || !Number.isSafeInteger(bodyBytes) || bodyBytes < 0 || bodyBytes > 536_870_912) fail("INVALID_FIELD", "Commitment requires SHA-256 and bounded final wire byte count");
+    if (method === "GET" && (bodyBytes !== 0 || bodyDigest !== httpBodyDigest(""))) fail("HTTP_BINDING_MISMATCH", "GET commitment must bind an empty body");
+    return this.#createAPIProof(input.requiredScopes, Object.freeze({method,path,body:null,bodyDigest,bodyBytes}));
+  }
+
+  async #createAPIProof(requiredScopes, action = null) {
     const expected = this.current, epoch = this.#beginEpoch, networkEpoch = this.#networkEpoch;
     const active = () => {
       if (this.#revocationRequested || this.#disconnectPromise !== null) fail("REVOCATION_PENDING", "Pending sign-out blocks Product Session API proofs");
@@ -446,7 +501,7 @@ export class RecoverableProductSessionClient {
     await readback(); active();
     if (typeof this.#gateway.currentTime !== "function") fail("CLOCK_UNAVAILABLE", "Product Session API proofs require authority time");
     let now;
-    try { now = new Date((await this.#now()).getTime()); }
+    try { now = new Date((await this.#now("restore")).getTime()); }
     catch (error) {
       active();
       if (isNetworkUnavailable(error)) throw error;
@@ -456,7 +511,9 @@ export class RecoverableProductSessionClient {
     if (now.toISOString() < session.issuedAt || now.toISOString() >= session.expiresAt) fail("SESSION_EXPIRED", "Product Session is outside its authority-time validity window");
     const proof = await this.#proof(session, "/v2/product-sessions/introspect", body, now, { active, readback });
     const result = Object.freeze({ proof, proofHeader: encodeProductSessionGatewayProofHeaderV2(proof), requestId: gatewayRequestId("i", this.#tokens()), body: canonicalJSON(body) });
+    const actionProof = action === null ? null : await this.#proof(session, action.path, action.body, now, { active, readback }, action.method ?? "POST", action.rawBody ?? null, action.bodyDigest ?? null);
     await readback(); active();
+    if (actionProof !== null) return Object.freeze({ introspection: result, proof: actionProof, proofHeader: encodeProductSessionGatewayProofHeaderV2(actionProof), body: action.bodyDigest ? null : action.rawBody ?? canonicalJSON(action.body), ...(action.bodyDigest ? {commitment: Object.freeze({bodyDigest: action.bodyDigest, bodyBytes: action.bodyBytes})} : {}) });
     // This proof remains unused. The consumer sends the exact returned body
     // and header once; calling Gateway introspect here would consume it early.
     return result;
@@ -474,15 +531,15 @@ export class RecoverableProductSessionClient {
     if (result?.active !== true || canonicalJSON(parseProductSession(result.session)) !== canonicalJSON(session)) fail("SESSION_INACTIVE", "Gateway did not confirm the exact Product Session");
     return result;
   }
-  async #proof(session, path, body, authorityTime, guard = null) {
+  async #proof(session, path, body, authorityTime, guard = null, method = "POST", rawBody = null, committedDigest = null) {
     if (path !== "/v2/product-sessions/revoke" && await this.#loadRevocationIntent()) fail("REVOCATION_PENDING", "Pending sign-out blocks Product Session authorization");
     const networkEpoch = this.#networkEpoch;
-    const now = authorityTime ?? await this.#now();
+    const now = authorityTime ?? await this.#now(path === "/v2/product-sessions/revoke" ? "disconnect" : "restore");
     if (networkEpoch !== this.#networkEpoch || !this.#networkAvailable) fail("NETWORK_UNAVAILABLE", "Network changed while reading proof authority time");
     const expiresAt = new Date(Math.min(now.getTime() + 30_000, Date.parse(session.expiresAt))).toISOString();
     if (expiresAt <= now.toISOString()) fail("SESSION_EXPIRED", "Product Session expired before sender-constrained authorization");
     const input = {
-      method: "POST", path, bodyDigest: httpBodyDigest(canonicalJSON(body)),
+      method, path, bodyDigest: committedDigest ?? httpBodyDigest(rawBody ?? canonicalJSON(body)),
       nonce: this.#tokens(), issuedAt: now.toISOString(), expiresAt,
     };
     if (guard !== null) { await guard.readback(); guard.active(); }
@@ -492,8 +549,10 @@ export class RecoverableProductSessionClient {
     if (guard !== null) { await guard.readback(); guard.active(); }
     return proof;
   }
-  async #now() {
-    const value = typeof this.#gateway.currentTime === "function"
+  async #now(operation) {
+    const value = typeof this.#gateway.currentTimeForOperation === "function"
+      ? await this.#gateway.currentTimeForOperation(operation, { requestId: gatewayRequestId("t", this.#tokens()) })
+      : typeof this.#gateway.currentTime === "function"
       ? await this.#gateway.currentTime({ requestId: gatewayRequestId("t", this.#tokens()) })
       : this.#clock();
     if (!(value instanceof Date) || !Number.isFinite(value.getTime())) fail("CLOCK_UNAVAILABLE", "Product Session authority time is invalid");
@@ -536,6 +595,7 @@ export class RecoverableProductSessionClient {
     return mutation;
   }
   async #loadRevocationIntent() {
+    if (this.#storage.revocationRequested?.() === true) this.#revocationRequested = true;
     const raw = await this.#storage.get(`${this.storageKey}:revoke`);
     if (raw !== null) { this.#revocationRequested = true; this.#revocationIntent = parseRevocationIntent(raw, this.#binding, this.#device); }
     return this.#revocationRequested;
@@ -571,8 +631,36 @@ export class RecoverableProductSessionClient {
       this.#revocationIntent = intent;
     }
   }
-  async #finishRevocationIntent() {
+  async getRevocationCompletions() {
+    if (typeof this.#storage.getRevocationCompletions !== "function") fail("DURABLE_REVOCATION_COMPLETION_UNSUPPORTED", "This protected runtime has no atomic completion history");
+    return Object.freeze(readRevocationCompletions(await this.#storage.getRevocationCompletions(`${this.storageKey}:revoke-completions`), this.#binding, this.#device));
+  }
+  async getRevocationCompletion(intentId) {
+    if (typeof intentId !== "string" || !/^[A-Za-z0-9_-]{32,64}$/.test(intentId)) fail("INVALID_FIELD", "Original revocation intent ID is required");
+    if (typeof this.#storage.getRevocationCompletion !== "function") fail("DURABLE_REVOCATION_COMPLETION_UNSUPPORTED", "This protected runtime has no atomic completion readback");
+    const raw = await this.#storage.getRevocationCompletion(`${this.storageKey}:revoke-completions`, intentId);
+    if (raw === null) return null;
+    const receipt = parseRevocationCompletion(raw, this.#binding, this.#device);
+    if (receipt.intentId !== intentId) fail("REVOCATION_CHANGED", "Completion readback returned another intent");
+    return receipt;
+  }
+  async acknowledgeRevocationCompletion(receipt) {
+    const raw = canonicalJSON(receipt); parseRevocationCompletion(raw, this.#binding, this.#device);
+    if (typeof this.#storage.acknowledgeRevocationCompletion !== "function") fail("DURABLE_REVOCATION_COMPLETION_UNSUPPORTED", "This runtime cannot acknowledge an exact completion");
+    const parsed = parseRevocationCompletion(raw, this.#binding, this.#device);
+    const current = await this.getRevocationCompletion(parsed.intentId);
+    if (current === null) return;
+    if (canonicalJSON(current) !== raw) fail("REVOCATION_CHANGED", "Cannot acknowledge a different original completion");
+    await this.#storage.acknowledgeRevocationCompletion(`${this.storageKey}:revoke-completions`, raw);
+  }
+  async #finishRevocationIntent(outcome) {
     const intent = this.#revocationIntent, key = `${this.storageKey}:revoke`, raw = canonicalJSON(intent);
+    if (typeof this.#storage.finishRevocationIntentWithCompletion === "function") {
+      const receiptRaw = canonicalJSON(createRevocationCompletion(raw, this.#binding, this.#device, outcome));
+      const saved = await this.#storage.finishRevocationIntentWithCompletion(key, raw, receiptRaw);
+      if (saved !== receiptRaw || canonicalJSON(await this.getRevocationCompletion(intent.intentId)) !== receiptRaw) fail("REVOCATION_CHANGED", "Atomic cleanup did not preserve the exact completion");
+      return parseRevocationCompletion(receiptRaw, this.#binding, this.#device);
+    }
     if (typeof this.#storage.finishRevocationIntent === "function") return this.#storage.finishRevocationIntent(key, raw);
     if (await this.#storage.get(key) !== raw) fail("REVOCATION_CHANGED", "Pending sign-out target changed during confirmation");
     if (revocationSessionMatches(await this.#storage.get(this.storageKey), intent.session)) await this.#storage.remove(this.storageKey);
@@ -614,6 +702,21 @@ function device(value) {
 }
 function tokenFactory(value) { if (typeof value !== "function") fail("INVALID_RANDOM_SOURCE", "Product Session client requires a cryptographic token factory"); return () => { const token = value(); if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32,64}$/.test(token)) fail("INVALID_RANDOM_SOURCE", "Product Session token factory returned an invalid token"); return token; }; }
 function clock(value) { if (typeof value !== "function") fail("INVALID_TIME", "Product Session client requires a clock"); return () => { const result = value(); if (!(result instanceof Date) || !Number.isFinite(result.getTime())) fail("INVALID_TIME", "Product Session clock returned invalid time"); return result; }; }
-function isNetworkUnavailable(error) { return error instanceof WalletAuthError && ["NETWORK_UNAVAILABLE", "CLOCK_UNAVAILABLE"].includes(error.code); }
+function isNetworkUnavailable(error) { return error instanceof WalletAuthError && ["NETWORK_UNAVAILABLE", "CLOCK_UNAVAILABLE", "ORIGINAL_PRIVATE_OUTCOME_UNKNOWN", "ORIGINAL_PRIVATE_SERVICE_NOT_SUPPLIED"].includes(error.code); }
 function gatewayRequestId(kind, token) { return `req_ps_${kind}_${token}`; }
 function fail(code, message) { throw new WalletAuthError(code, message); }
+
+// Unlike JSON strings, an action body is transmitted as exact UTF-8 bytes.
+// Reject unpaired UTF-16 surrogates instead of depending on decoder replacement.
+function assertActionUnicode(value) {
+  if (typeof value === "string") {
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        const next = value.charCodeAt(++i);
+        if (!(next >= 0xDC00 && next <= 0xDFFF)) fail("INVALID_FIELD", "Social action body contains an unpaired Unicode surrogate");
+      } else if (code >= 0xDC00 && code <= 0xDFFF) fail("INVALID_FIELD", "Social action body contains an unpaired Unicode surrogate");
+    }
+  } else if (Array.isArray(value)) { for (const child of value) assertActionUnicode(child); }
+  else if (value !== null && typeof value === "object") { for (const key of Object.keys(value)) { assertActionUnicode(key); assertActionUnicode(value[key]); } }
+}

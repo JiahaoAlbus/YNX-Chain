@@ -7,6 +7,17 @@ project(':ynx-pq-custody').projectDir = new File(rootProject.projectDir, '../mod
 const dependency=`// YNX_PQ_NATIVE_DEPENDENCY_BEGIN
 dependencies { implementation project(':ynx-pq-custody') }
 // YNX_PQ_NATIVE_DEPENDENCY_END`;
+// Existing projects with the separate offline app use variant-specific
+// registration. A clean Expo generation still gets the mandatory full module.
+const variantDependency=`// YNX_PQ_NATIVE_DEPENDENCY_BEGIN
+dependencies {
+    debugImplementation project(':ynx-pq-custody')
+    releaseImplementation project(':ynx-pq-custody')
+}
+// YNX_PQ_NATIVE_DEPENDENCY_END`;
+const variantPackage=`// YNX_PQ_NATIVE_PACKAGE_BEGIN
+          registerCustody(this)
+          // YNX_PQ_NATIVE_PACKAGE_END`;
 const kotlinImport='import com.ynx.wallet.pq.YNXPQCustodyPackage';
 const kotlinPackage=`// YNX_PQ_NATIVE_PACKAGE_BEGIN
           add(YNXPQCustodyPackage())
@@ -28,6 +39,10 @@ function exactBlock(source,block,marker,anchor){
   return source+'\n'+block+'\n';
 }
 function patchMainApplication(source){
+  if(source.includes('registerCustody(this)')){
+    if(source.includes(kotlinImport)||!source.includes(variantPackage))throw Error('Unrecognized PQ package registration');
+    return exactBlock(source,variantPackage,'// YNX_PQ_NATIVE_PACKAGE_BEGIN');
+  }
   if(!source.includes(kotlinImport)){
     if(!/^package [^\n]+\n/.test(source))throw Error('PQ registration requires Kotlin package');
     source=source.replace(/^(package [^\n]+\n)/,'$1\n'+kotlinImport+'\n');
@@ -35,7 +50,16 @@ function patchMainApplication(source){
   return exactBlock(source,kotlinPackage,'// YNX_PQ_NATIVE_PACKAGE_BEGIN','PackageList(this).packages.apply {');
 }
 const patchSettings=source=>exactBlock(source,settings,'// YNX_PQ_NATIVE_SETTINGS_BEGIN');
-const patchDependency=source=>exactBlock(source,dependency,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
+function patchDependency(source){
+  if(source.includes('src/withCustody/')||source.includes('applicationIdSuffix ".offline"')){
+    for(const variant of ['debug','release']){
+      if(source.split(variant+".java.srcDir 'src/withCustody/java'").length!==2)throw Error('Unrecognized PQ variant');
+    }
+    if(!source.includes(variantDependency))throw Error('Unrecognized PQ dependency registration');
+    return exactBlock(source,variantDependency,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
+  }
+  return exactBlock(source,dependency,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
+}
 const patchPodfile=source=>exactBlock(source,pod,'# YNX_PQ_NATIVE_POD_BEGIN','use_expo_modules!');
 
 module.exports=function withYnxPQCustody(config){

@@ -1,6 +1,6 @@
-// Desktop mirror of Native walletPaySignedInvoice.ts; same wire and policy.
-// Uses Node built-in Ed25519 verification, not a new dependency or signing API.
-import { verify } from "node:crypto";
+// Desktop parser for the original signed invoice wire and signer policy.
+// Uses strict Ed25519 verification consistent with the Native Wallet verifier.
+import { ed25519 } from "@noble/curves/ed25519";
 import "./wallet-auth-contract.mjs";
 import { evmAddressFromYNX, ynxAddressFromEVM } from "@ynx-chain/wallet-auth";
 export class SignedPayInvoiceError extends Error {
@@ -19,8 +19,19 @@ function natural(v, positive = false) { if (typeof v !== "number" || !Number.isS
     return fail(); return v; }
 function hash(v, size) { const value = text(v, size); if (!new RegExp(`^[a-f0-9]{${size}}$`).test(value))
     return fail(); return value; }
-function date(v) { const value = text(v, 40), parsed = Date.parse(value); if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 19) !== value.slice(0, 19))
-    return fail(); return value; }
+function date(v) {
+    const value = text(v, 40), match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+    if (!match) return fail();
+    const local = Date.parse(match[1] + "Z");
+    if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== match[1]) return fail();
+    if (match[3] === "Z") return value;
+    const hours = Number(match[5]), minutes = Number(match[6]);
+    if (hours > 23 || minutes > 59) return fail();
+    const utc = new Date(local - (match[4] === "+" ? 1 : -1) * (hours * 60 + minutes) * 60_000).toISOString();
+    if (!/^\d{4}-/.test(utc)) return fail();
+    const digits = (match[2] ?? "").slice(1).replace(/0+$/, "");
+    return utc.slice(0, 19) + (digits ? "." + digits : "") + "Z";
+}
 function patterned(v, pattern) { const value = text(v); if (!pattern.test(value))
     return fail(); return value; }
 const invoiceID = (v) => patterned(v, /^inv_[a-f0-9]{20}$/);
@@ -49,7 +60,9 @@ export function parseSignedPayInvoice(value, expectedInvoiceID) {
     const fees = version >= 2 ? fee(value.feeBreakdown) : undefined;
     if (fees && (fees.networkFee !== 1 || fees.merchantNet !== amount))
         return fail("PAY_SIGNED_FEE_MISMATCH");
-    const baseAmount = version >= 3 ? natural(value.baseAmount, true) : undefined, tipAmount = version >= 3 ? natural(value.tipAmount) : undefined;
+    // The original Go JSON wire omits a zero tip; its signature still binds
+    // the numeric zero. Present null/undefined/malformed values remain invalid.
+    const baseAmount = version >= 3 ? natural(value.baseAmount, true) : undefined, tipAmount = version >= 3 ? ('tipAmount' in value ? natural(value.tipAmount) : 0) : undefined;
     if (baseAmount !== undefined && tipAmount !== undefined && (baseAmount + tipAmount !== amount || tipAmount > baseAmount))
         return fail("PAY_SIGNED_TIP_MISMATCH");
     const createdAt = date(value.createdAt), expiresAt = date(value.expiresAt);
@@ -83,7 +96,7 @@ export function verifySignedPayInvoice(value, expectedInvoiceID, policy, guard, 
         return fail("PAY_SIGNED_SIGNER_MISMATCH");
     let valid = false;
     try {
-        valid = verify(null, Buffer.from(signedPayInvoiceMaterial(invoice)), { key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(signer.publicKey, "hex")]), format: "der", type: "spki" }, Buffer.from(invoice.signature, "hex"));
+        valid = ed25519.verify(Buffer.from(invoice.signature, "hex"), Buffer.from(signedPayInvoiceMaterial(invoice)), Buffer.from(signer.publicKey, "hex"), {zip215:false});
     }
     catch { }
     if (!valid)
