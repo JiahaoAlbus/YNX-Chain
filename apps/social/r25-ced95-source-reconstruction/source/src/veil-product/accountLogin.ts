@@ -85,6 +85,47 @@ export class AccountLoginGate {
     this.snapshot = Object.freeze({intent: this.originalIntent, status: this.status, pending: this.active !== null, originalState: this.originalState, ...(this.diagnostic ? {diagnostic: this.diagnostic} : {}), ...(this.failureDiagnostic ? {failureDiagnostic: this.failureDiagnostic} : {})});
     for (const listener of this.listeners) { try { listener(); } catch { /* UI cannot release native custody. */ } }
   }
+  private readDiagnostics(module: AccountLoginModule) {
+    // Separate low-sensitivity observation; cannot delay or change login outcome.
+    if (module.readAccountLoginDiagnostic) void Promise.resolve().then(() => module.readAccountLoginDiagnostic!()).then(value => {
+      const diagnostic = decodeReturnLinkDiagnostic(value);
+      if (this.diagnostic?.state !== 'REJECTED' && (!this.diagnostic || diagnostic.state === 'REJECTED' || diagnostic.completedChecks >= this.diagnostic.completedChecks && !(this.diagnostic.state === 'PASSED' && diagnostic.state !== 'PASSED'))) { this.diagnostic = diagnostic; this.changed(); }
+    }).catch(() => {});
+    if (module.readAccountLoginFailureDiagnostic) void Promise.resolve().then(() => module.readAccountLoginFailureDiagnostic!()).then(value => {
+      const diagnostic = decodeLoginFailureDiagnostic(value);
+      if (!this.failureDiagnostic || this.failureDiagnostic.state === 'NOT_RECORDED') { this.failureDiagnostic = diagnostic; this.changed(); }
+    }).catch(() => {});
+  }
+
+  // Read the existing local selection only. observeAccountLogin may recover an
+  // HTTP request. It remains a separate action, never called by this timer.
+  private checkingProgress = false;
+  private actionEpoch = 0;
+  async readPendingProgress(intent: AccountEntryCase, visible: () => boolean): Promise<boolean> {
+    const epoch = this.actionEpoch;
+    const current = () => visible() && !this.active && this.actionEpoch === epoch &&
+      this.originalIntent === intent && this.originalState === 'RETAINED' &&
+      this.status === 'OBSERVATION_PENDING';
+    if (!current()) return false;
+    if (this.checkingProgress) return true;
+    this.checkingProgress = true;
+    try {
+      const module = await this.module; // Never create a new bridge for a poll.
+      if (!module?.readAccountLoginOriginal || !current()) return false;
+      const local = decodeAccountLoginOriginal(await module.readAccountLoginOriginal());
+      if (!current() || local.originalState !== 'RETAINED' || local.intent !== intent) return false;
+      if (local.status === 'OBSERVATION_PENDING' || local.status === 'BUSY') return true;
+      this.status = local.status;
+      this.changed();
+      this.readDiagnostics(module);
+    } catch {
+      // An unreadable result cannot release the existing selection. Manual
+      // observation remains available even when the bridge does not respond.
+    } finally {
+      this.checkingProgress = false;
+    }
+    return false;
+  }
   /** Foreground/remount observation never infers a new intent or begins login. */
   async observeOriginal(timeoutMs = 31_000): Promise<AccountLoginResult> {
     return this.originalIntent === null ? result('REVIEW_REQUIRED') : this.execute('observe', this.originalIntent, timeoutMs);
@@ -108,6 +149,7 @@ export class AccountLoginGate {
         }
         return result(observed.status);
       }).catch(() => { this.originalState = 'UNAVAILABLE'; return result('REVIEW_REQUIRED'); });
+      this.actionEpoch++;
       this.active = call; this.activeKey = 'recover'; this.originalState = 'PENDING'; this.status = 'OBSERVATION_PENDING'; this.changed();
       void call.then(reply => { if (this.active === call) { this.status = reply.status; this.active = null; this.activeKey = null; this.changed(); } });
     }
@@ -153,17 +195,10 @@ export class AccountLoginGate {
           if (original.scope !== 'NATIVE_STORAGE' || original.originalState !== 'RETAINED' || original.intent !== intent || original.status === 'CANCELLED' || original.status === 'CLOSED') return result('REVIEW_REQUIRED');
         }
         const raw = await (key === 'begin' || key === 'resume' ? module.beginAccountLogin(intents[intent]) : key === 'observe' ? module.observeAccountLogin() : module.cancelAccountLogin());
-        // Separate low-sensitivity observation; cannot delay or change login outcome.
-        if (module.readAccountLoginDiagnostic) void Promise.resolve().then(() => module.readAccountLoginDiagnostic!()).then(value => {
-          const diagnostic = decodeReturnLinkDiagnostic(value);
-          if (this.diagnostic?.state !== 'REJECTED' && (!this.diagnostic || diagnostic.state === 'REJECTED' || diagnostic.completedChecks >= this.diagnostic.completedChecks && !(this.diagnostic.state === 'PASSED' && diagnostic.state !== 'PASSED'))) { this.diagnostic = diagnostic; this.changed(); }
-        }).catch(() => {});
-        if (module.readAccountLoginFailureDiagnostic) void Promise.resolve().then(() => module.readAccountLoginFailureDiagnostic!()).then(value => {
-          const diagnostic = decodeLoginFailureDiagnostic(value);
-          if (!this.failureDiagnostic || this.failureDiagnostic.state === 'NOT_RECORDED') { this.failureDiagnostic = diagnostic; this.changed(); }
-        }).catch(() => {});
+        this.readDiagnostics(module);
         return decodeAccountLogin(raw);
       }).catch(() => result('REVIEW_REQUIRED'));
+      this.actionEpoch++;
       this.active = call; this.activeKey = key; this.status = 'OBSERVATION_PENDING'; this.changed();
       void call.then(reply => { if (this.active === call) { this.status = reply.status; this.active = null; this.activeKey = null; this.changed(); } });
     }

@@ -1,0 +1,56 @@
+// Bound to M1 QA only. Keep local development builds possible, while identifying
+// a broken login before an Android run. This check never modifies trust stores.
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
+import java.security.cert.X509Certificate
+
+def tlsInput = file('../../modules/native-matrix/android/src/main/java/com/ynx/social/matrix/VeilSocialQaLoopbackTls.kt')
+def inspectAuthority = {
+    String source = tlsInput.getText('UTF-8')
+    def matches = (source =~ /(?s)-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n/)
+    if (matches.count != 1) throw new GradleException('QA_LOGIN_CA_COUNT')
+    String pem = matches[0]
+    def sha = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+    byte[] bytes = pem.getBytes('US-ASCII')
+    if (!source.contains('private const val CA_SHA256 = "' + sha(bytes) + '"') ||
+        !source.contains('private const val LEAF_PIN = "sha256/GB35yv2o7znkcGVzLR2b3mGTTOrSXpXA/uPrneq04U8="')) {
+        throw new GradleException('QA_LOGIN_TLS_PIN_MISMATCH')
+    }
+    X509Certificate ca = (X509Certificate) CertificateFactory.getInstance('X.509')
+        .generateCertificate(new ByteArrayInputStream(bytes))
+    if (ca.basicConstraints != 0 || sha(ca.publicKey.encoded) != 'cbfbdf39a1030d21d0172d8df12ff22ac6a8288a5ee7c9d404c279b7b9c2f500') {
+        throw new GradleException('QA_LOGIN_UNEXPECTED_AUTHORITY')
+    }
+    ca.verify(ca.publicKey)
+    try {
+        ca.checkValidity()
+    } catch (CertificateExpiredException expired) {
+        return "QA_LOGIN_CA_EXPIRED at ${ca.notAfter.toInstant()}"
+    } catch (CertificateNotYetValidException future) {
+        return "QA_LOGIN_CA_NOT_YET_VALID until ${ca.notBefore.toInstant()}"
+    }
+    return null
+}
+
+def warning = tasks.register('reportM1QaLoginAuthority') {
+    // A certificate can expire without any file changing. Never cache this check.
+    inputs.file(tlsInput)
+    doLast {
+        def issue = inspectAuthority()
+        if (issue) logger.warn("${issue}. Local UI testing only. Renew the isolated QA authority before login testing.")
+    }
+}
+
+tasks.register('verifyM1QaLoginAuthority') {
+    group = 'verification'
+    description = 'Check the current QA login authority before account acceptance tests.'
+    inputs.file(tlsInput)
+    doLast {
+        def issue = inspectAuthority()
+        if (issue) throw new GradleException(issue)
+    }
+}
+
+tasks.matching { it.name == 'preM1QaBuild' }.configureEach { dependsOn(warning) }

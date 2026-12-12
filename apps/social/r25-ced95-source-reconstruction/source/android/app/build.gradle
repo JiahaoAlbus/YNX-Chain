@@ -365,5 +365,6 @@ dependencies {
 
 // Frozen same-product frontend; normal security and native carrier gates remain.
 if (normalProductQa) {
+    apply from: file('ynx-login-material.gradle')
     apply from: file('ynx-frozen-frontend-current.gradle')
 }
