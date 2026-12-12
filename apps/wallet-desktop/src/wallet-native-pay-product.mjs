@@ -1,4 +1,18 @@
 const fail=code=>{throw Object.assign(Error(code),{code});};
+// The private client selects a bill operation by map key. Check the echoed
+// native hash in its summary too, before making the original visible to IPC.
+function assertOriginalRead(input,result){
+  if(result?.ok===false||!['recover','recover-archive'].includes(input?.action))return;
+  const archive=input.action==='recover-archive';
+  const fields=archive?['productId','sourceOrder','merchant','invoiceId','nativeHash']:['merchant','invoiceId'];
+  const original=archive?result?.archiveReceipt:result?.bill;
+  if(result?.queryOnly!==true||result.canRetry!==false||result.approvalRequired!==false||result.walletRequest||
+     !/^0x[0-9a-f]{64}$/.test(input.nativeHash??'')||result.reference?.nativeHash!==input.nativeHash||
+     fields.some(field=>result.reference?.[field]!==input[field]||original?.[field]!==input[field])||
+     (!archive&&(!Array.isArray(result.operations)||result.operations.filter(row=>row?.nativeHash===input.nativeHash).length!==1))){
+    fail('NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED');
+  }
+}
 // P06 owns orchestration. Main only publishes its SAME pending request into
 // the existing approval UI; summary DATA never becomes an approval packet.
 export function createWalletNativePayProduct({entry,getMain,getGuard,publishReview}){
@@ -10,7 +24,7 @@ export function createWalletNativePayProduct({entry,getMain,getGuard,publishRevi
     current();let pending;const ticket={};active.add(ticket);
     try{
       const result=await (original?entry.invokeOriginalOrderResult(input,original.operation,current):entry.invoke(input));
-      if(!original)guard.assert();
+      if(!original){guard.assert();assertOriginalRead(input,result);}
       if(result?.walletRequest){
         const id=result.walletRequest.id;
         const candidate=main.pendingRequests().find(request=>request.id===id);

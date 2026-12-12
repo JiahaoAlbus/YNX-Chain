@@ -1,3 +1,4 @@
+import { isolatedLedger } from './isolated-ledger.mjs';
 import {projectWalletPolicyFailure} from './original-policy-supplier/transaction-diagnostic.mjs';
 import {createMainStandalonePayNavigationSteps} from './main-standalone-pay-navigation.mjs';
 import {recordWalletTransactionPolicyFailure} from './transaction-policy-failure-record.mjs';
@@ -128,6 +129,8 @@ function handleWalletIPC(channel, handler) {
 // Only explicit developer maintenance can load the old network tools.
 // A packaged Wallet ignores this flag, including protocol activation argv.
 const localAccountQA = !app.isPackaged && process.env.YNX_WALLET_LOCAL_ACCOUNT_QA === "1";
+const observeLocal = localAccountQA && process.env.YNX_WALLET_LOCAL_LEDGER
+  ? isolatedLedger(process.env.YNX_WALLET_LOCAL_LEDGER) : null;
 const accountChannels = new Set([
   'app-info','status','security-status','account-status','password-setup','unlock','lock',
   'prepare-mnemonic-account','commit-mnemonic-account','cancel-mnemonic-account',
@@ -135,6 +138,7 @@ const accountChannels = new Set([
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
   'cross-chain-original-history','walletconnect-status'
 ].map(name => 'wallet:'+name));
+if (observeLocal) accountChannels.add('wallet:balance');
 const nativeOnly = app.isPackaged || localAccountQA || process.env.YNX_WALLET_LEGACY_DEVELOPMENT !== '1';
 const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
 if (localAccountQA && !isolatedProfile) throw Error("QA_ISOLATED_PROFILE_REQUIRED");
@@ -706,7 +710,9 @@ handleWalletIPC("wallet:import-account", async (_event, input) => {
   });
   return importView?{...response,importView}:response;
 });
-handleWalletIPC("wallet:balance", () => safeIPC(() => nativeWallet.balance()));
+handleWalletIPC("wallet:balance", () => safeIPC(() => observeLocal
+  ? observeLocal(keyAccess, () => walletAuthority.accountStatus())
+  : nativeWallet.balance()));
 handleWalletIPC("wallet:native-contract", (_event, input) => safeIPC(() => readNativeContract(input)));
 handleWalletIPC("wallet:invoice-reference",(_event,reference)=>safeIPC(()=>readInvoiceReference(reference)));
 handleWalletIPC("wallet:invoice-reference-qr",(_event,input)=>safeIPC(()=>{
@@ -1411,7 +1417,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     metadata: { name: "YNX Wallet", description: "YNX Testnet self-custody Wallet", url: "https://wallet.ynxweb4.com", icons: ["https://www.ynxweb4.com/ynx-icon-512.png"], redirect: { native: "ynxwallet://wc" } }
   });
   const brand=configureWalletRuntimeBranding({app,Menu,nativeImage,directory});
-  const branding=localAccountQA ? {...brand,title:brand.title+' · 离线账户测试，勿用真实密钥 / Test accounts only'} : brand;
+  const branding=localAccountQA ? {...brand,title:brand.title+(observeLocal?' · 本机隔离链只读 / Test accounts only':' · 离线账户测试，勿用真实密钥 / Test accounts only')} : brand;
   walletWindowTitle=branding.title;
   // Approved desktop design targets 1440 × 900. Keep the initial window
   // inside the real display work area, including smaller laptop screens.

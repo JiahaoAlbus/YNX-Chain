@@ -123,3 +123,103 @@ test('pending terms signed_not_submitted preserves original phase and invents no
 test('pending terms late lock suppresses actual normal Main response and never auto-runs recovery',async()=>{
  let release;const gate=new Promise(r=>release=r),main=pendingTermsConsumer({pauseRead:gate}),f=fixture(main.api);await f.ui.open();await send(f,'order-invoice',main.ref);assert.deepEqual(main.calls,['product','lookup','bill']);f.set({locked:true,keyRevision:2});await f.ui.invalidate();const before=text(f.ui.element);release();await new Promise(r=>setImmediate(r));assert.equal(text(f.ui.element),before);assert(!text(f.ui.element).includes(main.hash));assert.equal(main.calls.length,3);assert.equal(f.reviews(),0);
 });
+
+// Public receipt DATA and a controlled private transport. No real Source,
+// account or network. Exercise the normal Main, IPC and UI read path.
+const receiptRef = {productId:'shop.order', sourceOrder:'order:public', merchant:account,
+ invoiceId:'public-invoice', nativeHash:hash};
+const archiveButton = f => all(f.ui.element,n=>n.tagName==='button'&&n.type==='button'&&n.textContent.startsWith('Recover original archive'))[0];
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+test('lost archive IPC retains the exact refund GET and 100/30/70 requires an explicit original read',async()=>{
+ const {createPrivateNativeProductPayClient}=await import('../src/native-pay-client/merchant-invoice-approval.mjs');
+ const {productId,sourceOrder}=receiptRef, genesis='a'.repeat(64), nativeChainId='6423';
+ const reads=[],expected='/v5/pay/products/shop.order/order%3Apublic/invoices/'+account+'/public-invoice/originals/'+hash+'/receipt';
+ const receipt={...receiptRef,genesis,nativeChainId,version:'ynx.pay.native.archive-receipt/v1',sessionId:'public-session',
+  kind:'invoice_refund',status:'confirmed',abciHash:'0x'+'3'.repeat(64),executionHeight:'9007199254740993',
+  settlementNativeHash:'0x'+'4'.repeat(64),eventClaim:'5'.repeat(64),termsHash:'6'.repeat(64),archiveDigest:'7'.repeat(64),
+  principalAtoms:'30',paidAtoms:'100',refundedAtoms:'30',netPaidAtoms:'70',proofVerification:'original-independent-core-verifier',
+  dataOnly:true,queryOnly:true,canRetry:false,SourceAdmission:false,nativeGrant:false};
+ const pay=createPrivateNativeProductPayClient({origin:'https://public.invalid',async requestPrivate(req){
+  req.assertCurrent();reads.push([req.method,req.path,req.body]);
+  return {method:req.method,requestPath:req.path,status:200,contentType:'application/json',body:Buffer.from(JSON.stringify(receipt))};
+ }});
+ const entry=createNativePayMainEntry({getContext:()=>({account,revision:1,locked:false,focused:true}),getMain:()=>null});
+ entry.compose({pay,current(){},readOriginalInvoiceIntent(selected,current){
+  current();assert.deepEqual(selected,{productId,sourceOrder});
+  return {productId,sourceOrder,merchant:account,recipient:account,genesis,nativeChainId,assetId:'YNXT',unitVersion:'1',amountAtoms:'100',domainData:{}};
+ },readOriginalArchiveReceipt:pay.readOriginalArchiveReceipt});
+ const service=createWalletNativePayProduct({entry:{invoke:entry.invokeResult},getMain:()=>null,getGuard:()=>({account,assert(){}}),
+  publishReview(){assert.fail('read cannot publish a review');}});
+ const handlers=new Map();
+ installWalletNativePayProductIPC({handleWalletIPC:(k,fn)=>handlers.set(k,fn),sensitiveIPC:async fn=>ok(await fn()),service});
+ const f=fixture({nativePayInvoke:async request=>{
+  const reply=await handlers.get('wallet:native-pay-invoke')({},request);
+  if(reads.length===1)throw Error('PUBLIC_LOST_REPLY');
+  return reply;
+ }});
+ await f.ui.open();await send(f,'recover-archive',receiptRef);
+ assert.deepEqual(reads,[['GET',expected,undefined]]);
+ assert.ok(archiveButton(f));assert.ok(node(f,'select').disabled);assert.ok(text(f.ui.element).includes(hash));
+ await f.ui.close();await f.ui.open();assert.ok(text(f.ui.element).includes(sourceOrder));
+ assert.equal(reads.length,1);await archiveButton(f).fire('click');await tick();
+ assert.deepEqual(reads,[['GET',expected,undefined],['GET',expected,undefined]]);
+ for(const [field,amount] of [['paidAtoms','100'],['refundedAtoms','30'],['netPaidAtoms','70']]){
+  assert.ok(text(f.ui.element).includes('archiveReceipt.'+field+'  '+amount));
+ }
+ assert.match(text(f.ui.element),/UNKNOWN/);assert.ok(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+test('closing during archive read keeps its hash for the original account only; a late reply cannot take over',async()=>{
+ let finish;const f=fixture({nativePayInvoke:request=>{f.calls.push(request);return new Promise(resolve=>finish=resolve);}});
+ await f.ui.open();await send(f,'recover-archive',receiptRef);await f.ui.close();
+ f.set({account:'0x'+'a'.repeat(40),keyRevision:2});await f.ui.open();
+ finish(result({archiveReceipt:{status:'LATE_VALUE'}}));await tick();
+ assert.equal(archiveButton(f),undefined);assert.ok(!text(f.ui.element).includes(hash));assert.ok(!text(f.ui.element).includes('LATE_VALUE'));
+ await f.ui.close();f.set({account,keyRevision:3});await f.ui.open();
+ const saved=archiveButton(f);assert.ok(saved);assert.ok(text(f.ui.element).includes(hash));assert.equal(f.calls.length,1);
+ f.set({keyRevision:4});await saved.fire('click');assert.equal(f.calls.length,1);
+});
+test('UNKNOWN archive query cannot redirect the original order, invoice or native hash',async()=>{
+ const request={action:'recover-archive',...receiptRef};
+ for(const patch of [{sourceOrder:'other-order'},{productId:'cloud.ide-usage'},{merchant:'0x'+'a'.repeat(40)},{invoiceId:'other-invoice'},{nativeHash:'0x'+'3'.repeat(64)}]){
+  const f=fixture({nativePayInvoke:async input=>{
+   f.calls.push(input);return result({ok:false,reference:receiptRef,recoveryActions:[{...request,...patch}]});
+  }});
+  await f.ui.open();await send(f,'recover-archive',receiptRef);await archiveButton(f).fire('click');await tick();
+  assert.deepEqual(f.calls,[request,request]);assert.equal(f.reviews(),0);
+ }
+});
+test('a selected original operation outside the preview still shows its actual index, ABCI hash and pending status',()=>{
+ const operations=Array.from({length:53},(_,i)=>({nativeHash:'0x'+i.toString(16).padStart(64,'0'),kind:'invoice_refund',status:'unknown'}));
+ const abciHash='0x'+'b'.repeat(64);
+ operations[52]={nativeHash:hash,abciHash,kind:'invoice_refund',status:'submitted'};
+ const pendingOriginals=operations.map(op=>op.nativeHash);
+ const {facts}=nativePayUIDisplay(result({reference:{merchant:account,invoiceId:'public-invoice',nativeHash:hash},operations,pendingOriginals,queryOnly:true,outcomeUnknown:true}));
+ const rows=Object.fromEntries(facts);
+ assert.equal(rows['operations[52].nativeHash'],hash);
+ assert.equal(rows['operations[52].abciHash'],abciHash);
+ assert.equal(rows['operations[52].status'],'submitted');
+ assert.equal(rows['pendingOriginals[52]'],hash);
+ assert.equal(facts.filter(([key])=>key.startsWith('operations[')&&key.endsWith('.nativeHash')).length,50);
+ assert.equal(facts.filter(([key])=>key.startsWith('pendingOriginals[')).length,50);
+});
+test('a missing Source or failed readiness never grants a read or review from a retained selector',async()=>{
+ const forbidden=()=>assert.fail('missing source must not open Main, review or read');
+ const entry=createNativePayMainEntry({getMain:forbidden,getContext:forbidden});
+ const f=fixture({nativePayInvoke:async request=>{f.calls.push(request);return ok(await entry.invokeResult(request));}});
+ await f.ui.open();await send(f,'recover-archive',receiptRef);
+ assert.match(text(f.ui.element),/NATIVE_PAY_MAIN_SOURCE_UNAVAILABLE/);
+ assert.match(text(f.ui.element),/UNKNOWN/);assert.equal(f.calls.length,1);
+ const stale=archiveButton(f);assert.ok(stale);
+ await f.ui.close();f.api.nativePayStatus=async()=>ok({normalMainEntry:true,canRequest:false,paymentAuthorized:false});
+ await f.ui.open();await stale.fire('click');await tick();
+ assert.equal(archiveButton(f),undefined);assert.equal(f.calls.length,1);assert.equal(f.reviews(),0);
+});
+test('lost order reconciliation reply never constructs a GET from partial fields or replays its POST',async()=>{
+ const f=fixture({nativePayInvoke:async request=>{f.calls.push(request);throw Error('PUBLIC_LOST_REPLY');}});
+ await f.ui.open();await send(f,'order-reconcile-operation',receiptRef);
+ await f.ui.close();await f.ui.open();
+ assert.equal(archiveButton(f),undefined);
+ assert.equal(all(f.ui.element,n=>n.tagName==='button'&&n.type==='button'&&n.textContent.startsWith('Read original order receipt')).length,0);
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].action,'order-reconcile-operation');
+ assert.ok(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});

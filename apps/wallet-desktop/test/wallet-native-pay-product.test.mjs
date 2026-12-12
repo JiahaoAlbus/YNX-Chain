@@ -60,3 +60,32 @@ test('private original-order call expires the same review if the host changes be
   assert.deepEqual(f.expired, [request.id]);
   f.service.assertSafeToClose();
 });
+
+test('recover reads only the requested native operation, not an unrelated row indexed by that hash',async()=>{
+ const input={action:'recover',merchant:account,invoiceId:'public-invoice',nativeHash:'0x'+'2'.repeat(64)};
+ const original={nativeHash:input.nativeHash,abciHash:'0x'+'3'.repeat(64),kind:'invoice_refund',status:'unknown'};
+ const entry=createNativePayMainEntry({getMain:()=>null,getContext:()=>({account,revision:1,locked:false,focused:true})});
+ let row=original,reads=0;
+ entry.compose({current(){},pay:{readInvoice(merchant,invoiceId,current){
+  current();reads++;return {merchant,invoiceId,operations:{[input.nativeHash]:row}};
+ }}});
+ const f=fixture({invoke:entry.invokeResult});
+ const result=await f.service.invoke(input);
+ assert.equal(result.queryOnly,true);assert.equal(result.outcomeUnknown,true);assert.equal(result.canRetry,false);
+ row={...original,nativeHash:original.abciHash,status:'confirmed'};
+ await assert.rejects(f.service.invoke(input),{code:'NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED'});
+ assert.equal(reads,2);assert.deepEqual(f.published,[]);
+});
+test('original archive read cannot retarget its receipt or publish Main review',async()=>{
+ const reference={productId:'shop.order',sourceOrder:'order:public',merchant:account,invoiceId:'public-invoice',nativeHash:'0x'+'2'.repeat(64)};
+ const input={action:'recover-archive',...reference};
+ const request={id:'public-review',method:'ynx_signPQNativeAction',review:{account}};
+ for(const patch of [{reference:{...reference,nativeHash:'0x'+'3'.repeat(64)}},{archiveReceipt:{...reference,sourceOrder:'another-order'}},
+   {archiveReceipt:{...reference,merchant:'0x'+'4'.repeat(40)}},{archiveReceipt:{...reference,invoiceId:'foreign'}},
+   {walletRequest:request,approvalRequired:true},{queryOnly:false},{canRetry:true}]){
+  const f=fixture({invoke:async()=>({ok:true,reference,archiveReceipt:reference,approvalRequired:false,queryOnly:true,canRetry:false,...patch})});
+  f.requests.push(request);
+  await assert.rejects(f.service.invoke(input),{code:'NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED'});
+  assert.deepEqual(f.published,[]);assert.deepEqual(f.expired,[]);
+ }
+});

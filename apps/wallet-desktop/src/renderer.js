@@ -1248,6 +1248,18 @@ async function refreshAssets() {
     if (!current()) return;
     if (!result.ok) throw new Error("Balance unavailable");
     const value=result.value;
+    if (value?.kind === 'isolated-ledger') {
+      const row = value.observation;
+      if (value.account !== account || row?.owner !== account || value.transferEnabled !== false ||
+          row.accountAuthorized !== false || row.independentFinality !== false || row.sourceAdmission !== false) throw Error('Invalid observation');
+      // Never project lab data into the available amount or a send/max value.
+      lastBalanceCheckedAt = null;
+      document.querySelector("#balance-value").textContent = "—";
+      document.querySelector("#asset-balance").textContent = "—";
+      const amount = row.accountAbsent ? '未收录该账户 / Account absent' : row.balance+' YNXT · nonce '+row.nonce;
+      document.querySelector("#balance-status").textContent = '本机隔离链 · 只读，不能支付 / Local test only · '+amount+' · 区块 / Block '+row.stateHeight+' · '+new Date().toLocaleTimeString();
+      return;
+    }
     if(value?.account!==account||typeof value.formatted!=="string"||value.formatted.length>80||!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,18})?$/.test(value.formatted)||typeof value.transferEnabled!=="boolean"||!["wei","whole-YNXT"].includes(value.unit)||value.unit==="whole-YNXT"&&(value.transferEnabled||value.formatted.includes("."))||typeof value.checkedAt!=="string"||!Number.isFinite(Date.parse(value.checkedAt))||![new Date(value.checkedAt).toISOString(),new Date(value.checkedAt).toISOString().replace(/\.000Z$/,"Z")].includes(value.checkedAt))throw new Error("Invalid balance projection");
     document.querySelector("#balance-value").textContent = value.formatted;
     document.querySelector("#asset-balance").textContent = `${value.formatted} YNXT`;

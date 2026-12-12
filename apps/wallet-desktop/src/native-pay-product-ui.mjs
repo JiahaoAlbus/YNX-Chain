@@ -16,8 +16,22 @@ export function nativePayUIRequest(action,values){
  return Object.freeze(result);
 }
 const recoveryNames=new Set(['invoice','intent','lookup-intent','recover','recover-archive','reconcile-archive','order-invoice','order-receipt','order-reconcile']);
+// Only these two already selected hash reads have an exact GET fallback.
+// In particular, order-reconcile-operation and intent lookup are not GETs.
+const isHashRead = action => action==='recover'||action==='recover-archive';
 const refFields=['merchant','invoiceId','intentId','productId','sourceOrder','nativeHash','refundId'];
 const primitive=v=>typeof v==='string'&&v.length<=512||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v);
+// Keep the display bounded without hiding the requested operation among
+// older refunds. Use the real array indices even when the preview has a gap.
+function originalPreview(rows,nativeHash){
+ if(!Array.isArray(rows))return [];
+ const preview=Array.from(rows.slice(0,50).entries());
+ if(rows.length>50&&typeof nativeHash==='string'&&/^0x[0-9a-f]{64}$/.test(nativeHash)){
+  const selected=rows.findIndex(row=>(typeof row==='string'?row:row?.nativeHash)===nativeHash);
+  if(selected>=50)preview[49]=[selected,rows[selected]];
+ }
+ return preview;
+}
 export function nativePayUIDisplay(reply){
  if(reply?.ok!==true){const error=Error('Main request failed. Original result is unconfirmed.');if(typeof reply?.error?.code==='string'&&/^[A-Z0-9_]{1,128}$/.test(reply.error.code))error.code=reply.error.code;throw error;}
  const value=reply.value;if(value?.version!=='ynx.pay.main-result/v1'||typeof value.ok!=='boolean'||value.canRetry!==false)throw Error('Unrecognized original Pay result. Do not retry.');
@@ -26,11 +40,19 @@ export function nativePayUIDisplay(reply){
  for(const section of ['reference','intent','bill'])for(const key of section==='bill'?['merchant','invoiceId','sourceOrder','status','refundStatus','assetId','unitVersion','principalAtoms','paidAtoms','refundedAtoms','netPaidAtoms','termsFeeAtoms','paymentFeeAtoms','refundFeeAtoms','maxFeeAtoms','expiresAtHeight','termsNativeHash','settlementNativeHash']:section==='intent'?['intentId','originalOperation','state','phase','termsNativeHash']:refFields)if(primitive(value[section]?.[key]))facts.push([section+'.'+key,String(value[section][key])]);
  const archiveFields=["version","productId","storeId","sourceOrder","merchant","invoiceId","sessionId","nativeHash","abciHash","kind","status","archiveDigest","termsHash","settlementNativeHash","eventClaim","executionHeight","executionIndex","executionMember","executionEvent","assetId","unitVersion","refundId","payer","recipient","principalAtoms","paidAtoms","refundedAtoms","netPaidAtoms","proofVerification","dataOnly","queryOnly","canRetry","SourceAdmission","nativeGrant","completeKnownOriginals"];
  for(const section of ['archive','archiveReceipt','reconciliation']){const item=value[section];if(!item||typeof item!=='object')continue;for(const key of archiveFields)if(primitive(item[key]))facts.push([section+'.'+key,String(item[key])]);if(Array.isArray(item.receipts))for(const [i,row]of item.receipts.slice(0,50).entries())for(const key of archiveFields)if(primitive(row?.[key]))facts.push([section+'.receipts['+i+'].'+key,String(row[key])]);}
- for(const [i,op]of (Array.isArray(value.operations)?value.operations:[]).slice(0,50).entries())for(const key of ['nativeHash','abciHash','kind','status','failure'])if(primitive(op?.[key]))facts.push(['operations['+i+'].'+key,String(op[key])]);
- if(Array.isArray(value.pendingOriginals))for(const [i,hash]of value.pendingOriginals.slice(0,50).entries())if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash))facts.push(['pendingOriginals['+i+']',hash]);
+ for(const [i,op]of originalPreview(value.operations,value.reference?.nativeHash))for(const key of ['nativeHash','abciHash','kind','status','failure'])if(primitive(op?.[key]))facts.push(['operations['+i+'].'+key,String(op[key])]);
+ for(const [i,hash]of originalPreview(value.pendingOriginals,value.reference?.nativeHash))if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash))facts.push(['pendingOriginals['+i+']',hash]);
  for(const key of ['id','method','approvalRequired'])if(primitive(value.walletRequest?.[key]))facts.push(['walletRequest.'+key,String(value.walletRequest[key])]);
  for(const key of ['merchant','invoiceId','nativeHash','abciHash','kind','owner','status'])if(primitive(value.reconciledOriginal?.[key]))facts.push(['reconciledOriginal.'+key,String(value.reconciledOriginal[key])]);
- const recoveries=[];if(Array.isArray(value.recoveryActions))for(const item of value.recoveryActions.slice(0,8))try{if(!recoveryNames.has(item.action))continue;const request=nativePayUIRequest(item.action,item);if(Object.keys(item).length!==Object.keys(request).length)continue;if(item.action==='lookup-intent'&&(request.productId!==value.reference?.productId||request.sourceOrder!==value.reference?.sourceOrder))continue;recoveries.push(request);}catch{}
+ const recoveries=[];
+ if(Array.isArray(value.recoveryActions))for(const item of value.recoveryActions.slice(0,8))try{
+  if(!recoveryNames.has(item.action))continue;
+  const request=nativePayUIRequest(item.action,item);
+  if(Object.keys(item).length!==Object.keys(request).length)continue;
+  if((isHashRead(item.action)||item.action==='lookup-intent')&&
+     NATIVE_PAY_UI_ACTIONS[item.action].some(field=>request[field]!==value.reference?.[field]))continue;
+  recoveries.push(request);
+ }catch{}
  return {failed:value.ok===false,unknown:value.ok===false||value.outcomeUnknown===true,review:value.ok===true&&value.approvalRequired===true&&typeof value.walletRequest?.id==='string',facts,recoveries};
 }
 const signingKinds=Object.freeze({
@@ -97,22 +119,47 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  const readinessCurrent=(before,token)=>{const after=context();return opened&&epoch===token&&before.account===after.account&&before.keyRevision===after.keyRevision&&before.locked===after.locked&&before.focused===after.focused;};
  function paint(){submit.disabled=!ready||busy||held||unknown||debt;select.disabled=busy||held||unknown||debt;for(const input of inputs.values())input.disabled=select.disabled;cancel.disabled=!!cancelFlight;close.disabled=!!cancelFlight;}
  function fieldForm(){fields.replaceChildren();inputs.clear();for(const name of NATIVE_PAY_UI_ACTIONS[select.value]){const label=make('label',fieldLabels[name]),input=make('input');input.id='native-pay-'+name;input.maxLength=256;input.autocomplete='off';input.spellcheck=false;input.required=true;label.setAttribute('for',input.id);fields.append(label,input);inputs.set(name,input);}if(select.value==='order-reconcile-operation')fields.append(make('p','Use the retained original native hash. Reconciliation does not create or resend a Member. A lost reply permits only original queries, never an automatic repeat. / 仅使用已保留的原生哈希；对账不创建或重发 Member。回执丢失后仅查询原件，不自动重复对账。'));submit.textContent=labels[select.value];paint();}
- function showRecoveries(items,before,token){recoveries.replaceChildren();for(const item of items){const button=make('button',labels[item.action]);button.type='button';button.addEventListener('click',()=>{if(live(before,token))void run(item,true);});recoveries.append(button);}}
+ function showRecoveries(items,before,token){
+  recoveries.replaceChildren();
+  for(const item of items){
+   if(isHashRead(item.action)){
+    const reference=make('p',NATIVE_PAY_UI_ACTIONS[item.action].map(key=>fieldLabels[key]+' · '+item[key]).join(' · '));
+    reference.dir='ltr';recoveries.append(reference);
+   }
+   const button=make('button',labels[item.action]);button.type='button';
+   button.addEventListener('click',()=>{if(live(before,token))void run(item,true);});
+   recoveries.append(button);
+  }
+ }
  select.addEventListener('change',fieldForm);fieldForm();
  async function invalidate(reason='Pay context changed. Original results are retained. / Pay 上下文已变更，原结果保留。'){
-  if(busy&&flight){retainUnknown(flight.account);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;facts.replaceChildren();recoveries.replaceChildren();for(const input of inputs.values())input.value='';status.textContent=reason;
+  if(busy&&flight){retainUnknown(flight.account,flight.reads);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;facts.replaceChildren();recoveries.replaceChildren();for(const input of inputs.values())input.value='';status.textContent=reason;
   if(cancelFlight)return cancelFlight;
   if(!touched){paint();return true;}
   if(typeof api.nativePayCancel!=='function'){debt=true;status.textContent='Cancel unavailable; cleanup is unconfirmed. / 无取消接口，清理未确认。';paint();return false;}
   cancelFlight=(async()=>{try{const reply=await api.nativePayCancel();if(reply?.ok!==true||reply.value?.cancelled!==true||reply.value?.originalRetained!==true)throw Error();debt=false;touched=false;return true;}catch{debt=true;status.textContent='Cancellation failed or is unconfirmed. Keep original records; do not retry the operation. / 取消失败或未确认，请保留原记录，勿重试业务。';return false;}finally{cancelFlight=null;paint();}})();paint();return cancelFlight;
  }
  async function run(request,recovery=false){
-  if(busy||debt||!ready||held||(!recovery&&unknown))return;const before=context(),token=epoch;if(!live(before,token))return;const owner={account:before.account};flight=owner;busy=true;touched=true;facts.replaceChildren();recoveries.replaceChildren();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
+  if(busy||debt||!ready||held||(!recovery&&unknown))return;
+  const before=context(),token=epoch;
+  if(!live(before,token))return;
+  // This is an immutable renderer selector, not a receipt, Source or journal.
+  // Main must obtain the current account's Source again for each explicit click.
+  const owner={account:before.account,reads:isHashRead(request.action)?[request]:[]};
+  flight=owner;busy=true;touched=true;facts.replaceChildren();recoveries.replaceChildren();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
   try{const reply=await api.nativePayInvoke(request);if(!live(before,token))return;const view=nativePayUIDisplay(reply);unknown=unknown||view.unknown;held=view.review;signSelection=view.review&&reply.value.walletRequest.method==='ynx_signPQNativeAction'&&Object.hasOwn(signingKinds,request.action)?{reviewId:reply.value.walletRequest.id,request,context:before,token,consumed:false,orderBinding:request.action.startsWith('order-')?orderReviewBinding(request,reply.value):null}:null;facts.replaceChildren();recoveries.replaceChildren();for(const [key,value]of view.facts){const dt=make('dt',key),dd=make('dd',value);dd.dir='ltr';facts.append(dt,dd);}review.hidden=!view.review;
    status.textContent=(view.failed||view.unknown)?'Pay failed or outcome UNKNOWN. No automatic retry; use only original recovery below. / Pay 失败或结果未知，不自动重试；仅用下列原件恢复。':view.review?'Original Main review requested; nothing is approved by this screen. / 已请求主进程原审核，本页面未批准任何操作。':'Original Pay query completed. This is not payment or consensus finality. / 原 Pay 查询已返回，不代表付款或共识最终性。';
-   if(view.unknown)retainUnknown(before.account,view.recoveries);
-   showRecoveries(view.recoveries,before,token);
-  }catch(error){if(live(before,token)){unknown=true;retainUnknown(before.account);status.textContent=(error.code?error.code+' · ':'')+'Original result is unconfirmed. Preserve references; no automatic retry or new signature. / 原结果未确认，请保留标识；不自动重试或重新签名。';}}
+   const reads=owner.reads.length?owner.reads:view.recoveries;
+   if(view.unknown)retainUnknown(before.account,reads);
+   if(unknown&&!view.unknown)status.textContent+=' Original outcome remains UNKNOWN. / 原结果仍未知。';
+   showRecoveries(reads,before,token);
+  }catch(error){
+   if(live(before,token)){
+    unknown=true;retainUnknown(before.account,owner.reads);
+    showRecoveries(unknownAccounts.get(before.account),before,token);
+    status.textContent=(error.code?error.code+' · ':'')+'Original result is unconfirmed. Preserve references; no automatic retry or new signature. / 原结果未确认，请保留标识；不自动重试或重新签名。';
+   }
+  }
   finally{if(flight===owner)flight=null;if(live(before,token)){busy=false;paint();}}
  }
  form.addEventListener('submit',event=>{event.preventDefault();try{const request=nativePayUIRequest(select.value,Object.fromEntries([...inputs].map(([k,v])=>[k,v.value])));void run(request);}catch(error){status.textContent=error.message;}});
