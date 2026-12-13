@@ -170,3 +170,60 @@ test("actual Native approval handler keeps failed authentication undecided, retr
  }
  }
 });
+
+for(const action of ["reject","disconnect","disconnect-paused","reject-on-lock"]){
+ test(`${action} durably closes the original review despite a lost SDK reply and cold restart`,async()=>{
+  const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s);
+  await recovery.capture("request",f.event as any,account,pendingSessionBinding(f.session),new Date(f.now),f.now+120000);
+  const sdk=client(f,[f.event]);
+  let rejected=0,disconnected=0;
+  sdk.respondSessionRequest=async(response:any)=>{
+   assert.equal(response.topic,topic);assert.equal(response.response.id,f.event.id);
+   assert(response.response.error);rejected++;throw Error("lost reply");
+  };
+  sdk.disconnectSession=async()=>{disconnected++;throw Error("lost disconnect");};
+  const runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+  await runtime.start();await runtime.resumeAfterUnlock(account);assert(runtime.snapshot().request);
+  if(action.endsWith("paused")||action==="reject-on-lock")runtime.pauseForLock(account);
+  if(action==="reject")await assert.rejects(runtime.rejectRequest(),/lost reply/);
+  else if(action==="reject-on-lock")await runtime.rejectPendingForLock();
+  else await assert.rejects(runtime.disconnect(topic),/could not disconnect/);
+  assert.equal(runtime.snapshot().request,null);
+  const coldSDK=client(f,[f.event]);
+  const cold=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>coldSDK) as any,30000,new WalletConnectPairingJournal(s),new PendingReviewRecovery(s));
+  await cold.start();await cold.resumeAfterUnlock(account);
+  assert.equal(cold.snapshot().request,null);
+  assert.equal((await recovery.get(f.event as any))?.state,"outcome-unconfirmed");
+  assert.equal(rejected,1);assert.equal(disconnected,action.startsWith("disconnect")?1:0);
+  assert.equal(coldSDK.approves,0);
+ });
+}
+
+test("temporary lock preserves an undecided proposal; explicit locked rejection ends it before a cold reconnect",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s);
+ await recovery.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000,true);
+ await journal.review(pairTopic,f.expiry);
+ const sdk=client(f,[],[f.proposal.params]);
+ const runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);assert(runtime.snapshot().proposal);
+ runtime.pauseForLock(account);
+ assert.equal((await recovery.recover("proposal",f.proposal,account,null)).state,"undecided");
+ assert.equal(await runtime.resumeAfterUnlock(account),true);
+ assert.equal(runtime.snapshot().proposal?.id,f.proposal.id);
+ runtime.pauseForLock(account);await runtime.rejectPendingForLock();
+ await assert.rejects(new PendingReviewRecovery(s).recover("proposal",f.proposal,account,null),
+   {code:"WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE"});
+ assert.equal(sdk.approves,0);assert.equal(sdk.rejections.length,1);
+});
+
+test("a failed durable rejection cannot prevent SDK disconnects or report local success",async()=>{
+ const s=storage(),f=fixture(),recovery=new PendingReviewRecovery(s);
+ await recovery.capture("request",f.event as any,account,pendingSessionBinding(f.session),new Date(f.now),f.now+120000);
+ const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),recovery);
+ await runtime.start();await runtime.resumeAfterUnlock(account);assert(runtime.snapshot().request);
+ let disconnects=0;sdk.disconnectSession=async()=>{disconnects++};
+ s.setItem=async()=>{throw Error("storage unavailable")};
+ await assert.rejects(runtime.disconnectSessions([topic,"f".repeat(64)]),/storage unavailable/);
+ assert.equal(disconnects,2);assert.equal(runtime.snapshot().request,null);
+ assert.equal(sdk.approves,0);assert.equal(sdk.responses.length,1);
+});

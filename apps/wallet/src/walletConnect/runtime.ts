@@ -244,8 +244,7 @@ export class WalletConnectRuntime {
   }
   async rejectRequest(code = 5000, message = "User rejected the request."): Promise<void> {
     const pending = this.#snapshot.request; if (!pending) return;
-    this.#set({request:null});
-    await this.#require().respondSessionRequest({ topic: pending.topic, response: { jsonrpc: "2.0", id: pending.id, error: { code, message } } });
+    await this.rejectReviewedEvent(pending,code,message);
   }
   async rejectReviewedEvent(event: WalletConnectRequest, code: number, message: string): Promise<void> {
     if (this.#snapshot.request !== event) return;
@@ -256,8 +255,7 @@ export class WalletConnectRuntime {
     await this.#require().respondSessionRequest({ topic: event.topic, response: { jsonrpc: "2.0", id: event.id, error: { code, message } } });
   }
   async rejectRequestForSession(topic:string,code=5000,message="WalletConnect session is no longer authorized."):Promise<void>{
-    const pending=this.#snapshot.request?.topic===topic?this.#snapshot.request:this.#paused?.request;if(!pending||pending.topic!==topic)return;
-    this.#clearRequestForTopic(topic);
+    const pending=this.#takeRequestForTopic(topic);if(!pending)return;
     this.pendingRecovery&&await this.pendingRecovery.end("request",pending);
     await this.#require().respondSessionRequest({topic:pending.topic,response:{jsonrpc:"2.0",id:pending.id,error:{code,message}}});
   }
@@ -265,14 +263,20 @@ export class WalletConnectRuntime {
   async disconnectSessions(topics:readonly string[]):Promise<void>{
     if(topics.length>50)throw new Error("WalletConnect disconnect limit exceeded.");
     const unique=[...new Set(topics)];if(unique.length!==topics.length)throw new Error("WalletConnect disconnect topics must be unique.");
-    const client=this.#require(),pending=this.#snapshot.request;
-    if(pending&&unique.includes(pending.topic)){
-      this.#set({request:null});
+    const client=this.#require(),visible=this.#snapshot.request??this.#paused?.request;
+    const pending=visible&&unique.includes(visible.topic)?this.#takeRequestForTopic(visible.topic):null;
+    let writeFailure:{cause:unknown}|null=null;
+    if(pending){
+      // Detach before any await. If the SDK retains a disconnected session
+      // after a lost reply, the old review must no longer be undecided.
+      if(this.pendingRecovery)try{await this.pendingRecovery.end("request",pending)}
+      catch(error){writeFailure={cause:error}}
       try{void client.respondSessionRequest({topic:pending.topic,response:{jsonrpc:"2.0",id:pending.id,error:{code:5103,message:"WalletConnect session authorization changed; resend after reconnecting."}}}).catch(()=>{})}catch{}
     }
     const failures:string[]=[];
     try{for(const topic of unique){try{await client.disconnectSession({topic,reason:getSdkError("USER_DISCONNECTED")})}catch{failures.push(topic)}}}
     finally{this.#refreshSessions(client)}
+    if(writeFailure)throw writeFailure.cause;
     if(failures.length)throw new Error(`WalletConnect could not disconnect ${failures.length} session${failures.length===1?"":"s"}.`);
   }
   clearSensitiveReview(): void { if (this.#snapshot.request) this.#set({ request: null }); }
@@ -303,14 +307,25 @@ export class WalletConnectRuntime {
     if(!request&&!proposal)await this.#restorePending();return Boolean(this.#snapshot.request||this.#snapshot.proposal);
   }
   async rejectPendingForLock(): Promise<void> {
-    this.cancelPair();
+    // Detach the reviewed proposal first. cancelPair otherwise consumes it
+    // with fire-and-forget cleanup before this path can await the journal.
     const request = this.#snapshot.request??this.#paused?.request, proposal = this.#snapshot.proposal??this.#paused?.proposal;
     this.#paused=null;this.#reviewGeneration++;
     // Invalidate the old approval before awaiting transport. Later SDK events
     // belong to a fresh review and must not be cleared by this operation.
     this.#set({ request: null, proposal: null });
+    this.cancelPair();
     if (!request && !proposal) return;
     const client = this.#require();
+    // Explicit rejection ends both original reviews. pauseForLock() alone
+    // deliberately keeps them eligible for the same account after unlock.
+    if(this.pendingRecovery){
+      const writes=await Promise.allSettled([
+        request&&this.pendingRecovery.end("request",request),
+        proposal&&this.pendingRecovery.end("proposal",proposal)
+      ]);
+      for(const write of writes)if(write.status==="rejected")throw write.reason;
+    }
     if (request) await client.respondSessionRequest({ topic: request.topic, response: { jsonrpc: "2.0", id: request.id, error: { code: 5000, message: "Wallet locked before approval." } } }).catch(() => {});
     if (proposal) await client.rejectSession({ id: proposal.id, reason: getSdkError("USER_REJECTED") }).catch(() => {});
   }
@@ -439,7 +454,16 @@ export class WalletConnectRuntime {
     })();return this.#relayRetry;
   }
   #emitSessionEvent(event: Omit<WalletConnectSessionEvent, "revision">): void { this.#revision += 1; this.#set({ sessionEvent: Object.freeze({ ...event, revision: this.#revision }) }); }
-  #clearRequestForTopic(topic:string):void{const request=this.#snapshot.request?.topic===topic?this.#snapshot.request:this.#paused?.request?.topic===topic?this.#paused.request:null;if(request)void this.pendingRecovery?.end("request",request).catch(()=>{});if(this.#paused?.request?.topic===topic)this.#paused.request=null;if(this.#snapshot.request?.topic===topic)this.#set({request:null})}
+  #takeRequestForTopic(topic:string):WalletConnectRequest|null{
+    const request=this.#snapshot.request?.topic===topic?this.#snapshot.request:this.#paused?.request?.topic===topic?this.#paused.request:null;
+    if(this.#paused?.request?.topic===topic)this.#paused.request=null;
+    if(this.#snapshot.request?.topic===topic)this.#set({request:null});
+    return request;
+  }
+  #clearRequestForTopic(topic:string):void{
+    const request=this.#takeRequestForTopic(topic);
+    if(request)void this.pendingRecovery?.end("request",request).catch(()=>{});
+  }
   #updateSession(topic:string,namespaces:SessionTypes.Namespaces,client:WalletKitClient):void{const sessions=Object.values(client.getActiveSessions()).map(session=>session.topic===topic?{...session,namespaces}:session);this.#set({sessions:Object.freeze(sessions)})}
   #removeSession(topic:string,client:WalletKitClient):void{const sessions=Object.values(client.getActiveSessions()).filter(session=>session.topic!==topic);this.#set({sessions:Object.freeze(sessions)})}
   #refreshSessions(client: WalletKitClient | null = this.#client): void { const sessions: SessionTypes.Struct[] = client ? Object.values(client.getActiveSessions()) : []; this.#set({ sessions: Object.freeze(sessions) }); }
