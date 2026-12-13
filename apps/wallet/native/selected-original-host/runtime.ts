@@ -156,7 +156,7 @@ function inspectOriginal(out:PQPublicOutcome,account:string){
 
 // The native picker validates the original network and device registration.
 // Never merge this local evidence into a selected network's balance or finality.
-// A retained submission receipt may be checkpointed locally by Native.
+// Android cold mode reads the retained submission receipt without writing a query record.
 export function querySelectedOriginal(account:string,assertCurrent:()=>void):Promise<OriginalObservation>{
   const check=()=>{assertCurrent();assertPQNativeHostCurrent()};
   check();
@@ -184,6 +184,11 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void):Pro
         first.submitEntered!==out.submitEntered)throw Error('PQ_ORIGINAL_CHANGED');
       const retained=out.storageConfirmed===true&&out.memberRetained===true;
       if(!out.submitEntered&&(!retained||out.state!=='signed-unsubmitted'))throw Error('PQ_ORIGINAL_UNCONFIRMED');
+      // When the original submission response is absent, the native journal
+      // must independently supply the same original Member hash at both reads.
+      if(out.submitEntered&&out.queryObserved!==true&&
+        (out.queryObserved!==false||!prior.transactionHash||out.storageConfirmed!==true))
+        throw Error('PQ_ORIGINAL_UNCONFIRMED');
       result=Object.freeze({...current,retainedSignature:retained,submissionEntered:out.submitEntered,
         localResponse:out.submitEntered&&out.queryObserved===true,consensusFinality:false,canRetry:false});
     }finally{

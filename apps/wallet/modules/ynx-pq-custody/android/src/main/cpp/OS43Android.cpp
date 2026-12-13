@@ -34,7 +34,7 @@ struct Result {
  Result()=default;Result(const Result&)=delete;Result&operator=(const Result&)=delete;
  Result(Result&&)=default;
 };
-jbyteArray array(JNIEnv* e,const uint8_t* p,size_t n){if(n>65536)return nullptr;auto a=e->NewByteArray(jsize(n));if(a&&n)e->SetByteArrayRegion(a,0,jsize(n),reinterpret_cast<const jbyte*>(p));return a;}
+jbyteArray array(JNIEnv* e,const uint8_t* p,size_t n,size_t limit=65536){if(n>limit)return nullptr;auto a=e->NewByteArray(jsize(n));if(a&&n)e->SetByteArrayRegion(a,0,jsize(n),reinterpret_cast<const jbyte*>(p));return a;}
 void clearArray(JNIEnv* e,jbyteArray a){if(!a)return;auto n=e->GetArrayLength(a);std::vector<jbyte> zero(size_t(n),0);if(n)e->SetByteArrayRegion(a,0,n,zero.data());e->DeleteLocalRef(a);}
 Result unpack(Environment& scope,jobject object){
  Result out;auto e=scope.env;if(!object||scope.clear())return out;
@@ -54,11 +54,17 @@ Result inspect(const YNXMobileOS43Descriptor& d){
 }
 bool bindAndroid(JNIEnv* e){std::lock_guard<std::mutex> lock(bindingMutex);if(api)return true;if(e->GetJavaVM(&machine)!=JNI_OK)return false;auto local=e->FindClass("com/ynx/wallet/pq/NativeSecure43");if(!local){e->ExceptionClear();return false;}api=static_cast<jclass>(e->NewGlobalRef(local));e->DeleteLocalRef(local);return api!=nullptr;}
 int32_t platformSHA256(const uint8_t* p,size_t n,uint8_t* out){
- Environment s;if(!s.env||!api||!p||!n||n>65536||!out)return unsupported;
+ // Hash-only input covers the entire public Core Member (up to 96 KiB).
+ // Credential, storage and other JNI arrays keep their original limits.
+ constexpr size_t digestLimit=98304;
+ Environment s;if(!s.env||!api||!p||!n||n>digestLimit||!out)return unsupported;
  auto method=s.env->GetStaticMethodID(api,"digest","([B)[B");if(!method||s.clear())return denied;
- auto input=array(s.env,p,n);auto output=static_cast<jbyteArray>(s.env->CallStaticObjectMethod(api,method,input));clearArray(s.env,input);
+ auto input=array(s.env,p,n,digestLimit);
+ if(s.clear()||!input){if(input)s.env->DeleteLocalRef(input);return denied;}
+ auto output=static_cast<jbyteArray>(s.env->CallStaticObjectMethod(api,method,input));clearArray(s.env,input);
  if(s.clear()||!output||s.env->GetArrayLength(output)!=32){if(output)clearArray(s.env,output);return denied;}
- s.env->GetByteArrayRegion(output,0,32,reinterpret_cast<jbyte*>(out));clearArray(s.env,output);return 0;
+ s.env->GetByteArrayRegion(output,0,32,reinterpret_cast<jbyte*>(out));
+ const bool failed=s.clear();clearArray(s.env,output);return (s.clear()||failed)?denied:0;
 }
 int32_t platformInput(const YNXMobileOS43Descriptor& d,Credential& out){
  Environment s;if(!s.env||!api)return unsupported;auto method=s.env->GetStaticMethodID(api,"inputOriginal","(I)Lcom/ynx/wallet/pq/NativeSecure43$Result;");if(!method||s.clear())return denied;

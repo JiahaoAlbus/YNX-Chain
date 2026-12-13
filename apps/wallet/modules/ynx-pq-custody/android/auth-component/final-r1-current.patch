@@ -246,7 +246,20 @@
 -extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
 +extern "C" int32_t ynx_auth_mobile_pq_dispatch_once_v1(YNXMobilePQCapture*p){p=get(p);if(auto e=live(p,3))return e;if(!p->submitAttempt||p->dispatchAttempt||p->flags!=7||!p->ioDebt)return fail(p,duplicate);p->dispatchAttempt=true;Bytes response;bool selected=false;auto e=p->source->dispatch(p,response,selected);if(e)fail(p,e);if(response.size()>2097152)return fail(p,bounds);if(selected){p->response=std::move(response);p->responseSelected=true;auto ack=p->source->retainResponse(1,p->response);if(!ack)p->ioDebt=false;else return fail(p,ack);}if(e)return e;if(!selected)return fail(p,unknown);return live(p,3);}
  extern "C" int32_t ynx_auth_mobile_pq_query_original_v1(YNXMobilePQCapture*p){
-@@ -176,3 +210,3 @@
+@@ -161,2 +195,12 @@
+  p=get(p);if(auto e=live(p,5))return e;if(p->queryAttempt)return fail(p,duplicate);
++ if(p->mode==YNX_MOBILE_PQ_ORIGINAL_QUERY&&p->flags==7){
++  p->queryAttempt=true;
++  auto journal=originalJournal(p);
++  if(!journal||p->source->originalOSJournal()!=p->journal||p->queryDebt||p->ioDebt)return fail(p,binding);
++  Bytes observed;bool selected=false;
++  if(auto e=readSubmittedObservation(*journal,p->original.originalOperationID,
++       p->original.projection,observed,selected))return fail(p,e);
++  if(auto e=live(p,YNX_MOBILE_PQ_CURRENT_QUERY))return e;
++  p->query=std::move(observed);p->querySelected=selected;return 0;
++ }
+  if(!p->flags){
+@@ -176,3 +220,3 @@
  extern "C" int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*p,uint32_t kind,uint8_t*out,size_t cap,size_t*n,uint32_t*selected){p=get(p);if(auto e=actor(p))return e;if(!n||!selected||kind>2||cap>2097152)return invalid;const Bytes*b=kind==0?&p->original.review:kind==1?&p->response:&p->query;bool has=kind==0|| (kind==1?p->responseSelected:p->querySelected);*n=has?b->size():0;*selected=has;if(*n>cap||(*n&&!out))return bounds;if(*n)std::memcpy(out,b->data(),*n);return 0;}
 -extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;*out=p->original.projection;return 0;}
 +extern "C" int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*p,YNXMobilePQProjection*out){p=get(p);if(auto e=actor(p))return e;if(!out||out->version!=1||out->size!=sizeof(*out))return invalid;if(!p->source)return closed;*out=p->source->originals().projection;return 0;}

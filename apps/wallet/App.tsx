@@ -788,7 +788,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
   };
   return <View style={styles.auditRow}>
     <Text style={styles.infoTitle}>{c("Original transfer","原交易查询")}</Text>
-    <Text style={styles.infoBody}>{c("Select a registered transfer on this device. A local receipt can be saved. This does not send funds or verify settlement.","从设备中选择已登记的交易。查询可以保存本地回执，不发送资金，也不代表链上确认。")}</Text>
+    <Text style={styles.infoBody}>{c("Read the original signature or receipt on this device. This will not send funds or confirm settlement.","从设备选择原交易，查看已保存的签名状态或回执。查询不会发送资金，也不代表链上确认。")}</Text>
     <SecondaryButton disabled={state==="reading"} label={state==="reading"?c("Reading…","读取中…"):c("Check original transfer","查询原交易")} onPress={()=>void lookup()}/>
     {state==="unknown"?<Text accessibilityRole="alert" style={styles.error}>{c("Result unknown. Check the original device and enrollment. Do not pay again.","结果未知，请核对原设备与登记状态。请勿再次付款。")}</Text>:null}
     {typeof state==="object"?<>
@@ -798,6 +798,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
       <ReviewRow label={c("Original network","原网络标识")} value={state.networkId}/>
       <ReviewRow label={c("Request digest","原请求摘要")} value={state.requestDigest}/>
       {state.transactionHash?<ReviewRow label={c("Transaction hash","交易哈希")} value={state.transactionHash}/>:null}
+      {state.submissionEntered&&!state.localResponse?<Text style={styles.footnote}>{c("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
       {state.localResponse?<Text style={styles.footnote}>{c("Local response found. Check the chain for confirmation.","已找到本地回执，仍须核对链上确认。")}</Text>:null}
     </>:null}
   </View>

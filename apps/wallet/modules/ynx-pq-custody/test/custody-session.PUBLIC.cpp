@@ -74,11 +74,17 @@ int32_t ynx_auth_pq_native_release_closed_v1(uint64_t id){assert(owners.at(id));
 }
 #if defined(__ANDROID__)
 #include "AndroidOriginalV2.h"
+#include "platform-digest.PUBLIC.hpp"
 #include "AndroidOriginalSubmit.h"
 // Host dispatch controls only. Never provide a successful signer or approval.
 extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*){std::abort();}
 int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){std::abort();}
-int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer&){return 98;}
+// PUBLIC already-retained bytes only. No signing implementation.
+static size_t recoveredLength=0;
+int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes){
+ if(!recoveredLength)return 98;
+ bytes.assign(recoveredLength,42);return 0;
+}
 extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t mode,YNXMobilePQCapture**out){
  assert(mode==YNX_MOBILE_PQ_ORIGINAL_QUERY&&out&&!*out);++f.picks;
  if(f.retainPartial){*out=new YNXMobilePQCapture;f.liveCaptures++;}
@@ -131,6 +137,24 @@ int main(){
   auto out=x.copyProjection();assert(out.state=="signing-unknown"&&!out.memberRetained);
   assert(!x.signOnce()&&!x.submitSignedOnce()&&!x.restoreRegisteredEmptyOnce());
   assert(f.picks==1&&!f.captures&&!f.dispatches&&!f.borrows&&!f.queries&&!f.restores&&x.close());
+ });
+ control("cold V2 result recovers hash before outer ACK, with no sign, send or replay after revocation",[]{
+  f.retainPartial=true;f.coldFlags=1;recoveredLength=98304;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery()&&x.queryOriginal());
+  auto out=x.copyProjection();assert(out.member.empty()&&out.memberRetained&&out.storageConfirmed);
+  assert(out.state=="signed-unsubmitted"&&out.projection.transaction_hash_present);
+  const uint8_t expected[]={246,35,87,203,103,115,5,138,161,111,7,62,42,214,154,122,34,183,81,8,35,207,81,189,143,131,64,129,120,249,6,207};
+  assert(!std::memcmp(out.projection.transaction_hash,expected,32));
+  f.failPhase=YNX_MOBILE_PQ_CURRENT_QUERY;
+  assert(!x.queryOriginal()&&x.copyProjection().firstCause.code==91);
+  assert(!f.queries&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+  recoveredLength=0;
+ });
+ control("a mismatched previously projected hash cannot be replaced by a retained result",[]{
+  f.retainPartial=true;f.coldFlags=3;f.saves=1;recoveredLength=3;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery()&&!x.queryOriginal());
+  auto out=x.copyProjection();assert(out.projection.transaction_hash[0]==4&&!out.memberRetained);
+  assert(!f.dispatches&&!f.signs&&!f.borrows&&x.close());recoveredLength=0;
  });
  control("app retirement disallows a new picker",[]{
   SerialCustodyWorker worker;worker.requestRetire();std::promise<bool> result;auto done=result.get_future();

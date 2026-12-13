@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <iostream>
 #include <unistd.h>
+#include <sys/wait.h>
+#include "platform-digest.PUBLIC.hpp"
 
 #include "AndroidTransferReview.hpp"
 #include "../android/src/main/cpp/auth-ordinary/OriginalWireV2.h"
@@ -201,6 +203,26 @@ int main(int argc,char**argv) {
  assert(p.journal->transition(0,1,{})==binding); // cannot replay SIGN
  assert(!p.journal->transition(3,7,p.member));
  assert(!matches()); // no signed-only phase after submit admission
+ // Reopen the actual original directory in a second process with a durable
+ // SUBMIT_ENTERED and no response. No proof or signer is manufactured.
+ YNXMobilePQProjection expected{};
+ assert(ynx::mobilepq::original::matchOrFillHash(expected,p.member));
+ assert(!p.journal->close());
+ auto child=fork();assert(child>=0);
+ if(!child){
+  auto j=openOriginal();Bytes response;bool found=false;
+  if(readSubmittedObservation(*j,operation,expected,response,found)||found||!response.empty())_exit(41);
+  if(readSubmittedObservation(*j,"other",expected,response,found)!=binding)_exit(42);
+  expected.transaction_hash[0]^=1;
+  if(readSubmittedObservation(*j,operation,expected,response,found)!=binding)_exit(43);
+  if(j->close())_exit(44);
+  _exit(0);
+ }
+ int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+ p.journal=openOriginal();
+ Bytes snapshot;uint32_t stage=0;
+ assert(!p.journal->read(stage,snapshot)&&stage==7&&snapshot==p.member);
+ std::cout<<"PASS cross-process original SUBMIT_ENTERED without ACK, unchanged stage and exact hash\n";
  // No HTTP authority here. Verify the fixed observation survives a cold
  // journal reopen and cannot be swapped for different bytes or resubmitted.
  Bytes observation(71,0);observation[0]=0x59;
@@ -208,6 +230,10 @@ int main(int argc,char**argv) {
  assert(!p.journal->close());p.journal=openOriginal();
  Bytes retained;bool present=false;
  assert(!p.journal->readOriginalResponse(retained,present)&&present&&retained==observation);
+ Bytes response;bool found=false;
+ assert(!readSubmittedObservation(*p.journal,operation,expected,response,found)&&found&&response==observation);
+ struct stat absent{};
+ assert(fstatat(fd,(slot+".query-response").c_str(),&absent,AT_SYMLINK_NOFOLLOW)==-1&&errno==ENOENT);
  observation.back()^=1;
  assert(p.journal->retainResponse(1,observation)!=0);
  assert(p.journal->transition(3,7,p.member)!=0);

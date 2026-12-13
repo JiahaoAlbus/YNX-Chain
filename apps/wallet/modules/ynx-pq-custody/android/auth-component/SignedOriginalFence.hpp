@@ -1,6 +1,7 @@
 #pragma once
 #include "MobileOriginalJournal.hpp"
 #include "SignedOriginalCurrent.h"
+#include "AndroidMemberDigest.h"
 
 namespace ynx::auth::mobile::capture {
 // The durable signed state is 3 (SIGN_ENTERED + SIGNED_ACK). It confers no
@@ -31,5 +32,25 @@ bool retainedHere(const Capture& p) {
         p.primitiveCleanup==2 && !p.primitiveMember.empty() &&
         p.primitiveMember.size()<=98304 && p.primitiveMember==p.member &&
         p.journal && p.journal->matchesOperation(p.original.originalOperationID);
+}
+}
+
+namespace ynx::auth::mobile::capture {
+// Cold mode 3 observes local bytes only. An absent ACK is a valid observation
+// of UNKNOWN. A partial or unreadable record is an error. Neither path
+// selects transport or incurs a write obligation to a second response file.
+inline int32_t readSubmittedObservation(OriginalJournal& journal,
+                                       const std::string& operation,
+                                       YNXMobilePQProjection expected,
+                                       Bytes& out, bool& selected) {
+ if(!journal.matchesOperation(operation)||expected.transaction_hash_present!=1||
+    !out.empty()||selected)return binding;
+ uint32_t flags=0;Bytes before,after,response;bool found=false;
+ if(auto rc=journal.read(flags,before))return rc;
+ if(flags!=7||!ynx::mobilepq::original::matchOrFillHash(expected,before))return binding;
+ if(auto rc=journal.readOriginalResponse(response,found))return rc;
+ if(auto rc=journal.read(flags,after))return rc;
+ if(flags!=7||before!=after||response.size()>2097152||(!found&&!response.empty()))return unknown;
+ out=std::move(response);selected=found;return 0;
 }
 }

@@ -44,7 +44,7 @@ const driver=join(output,'public-journal-controls');
 run('clang++',[...authInc,'-ffunction-sections','-fdata-sections',
  process.platform==='darwin'?'-Wl,-dead_strip':'-Wl,--gc-sections',
  '-fsanitize=address,undefined','-fno-omit-frame-pointer',
- 'test/auth-current.PUBLIC.cpp',join(stage,'MobileOriginalJournal.cpp'),'-o',driver]);
+ 'test/auth-current.PUBLIC.cpp',join(stage,'MobileOriginalJournal.cpp'),...(process.platform==='darwin'?[]:['-lcrypto']),'-o',driver]);
 mkdirSync(journal,{mode:0o700});
 run(driver,[journal]);
 if(ndkBin){

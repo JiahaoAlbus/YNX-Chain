@@ -156,6 +156,35 @@ test('Android picker reads the original retained member or submission ACK withou
     assert.equal(host.readPQNativeHostStatus().retainedChildren,0);
   }
 });
+test('interrupted submission without local ACK retains its exact lookup hash, no new action',async()=>{
+  const original={...selected,submitEntered:true,state:'submission-unknown',memberRetained:false,
+    queryEntered:false,storageConfirmed:true,transactionHash:'0x'+'56'.repeat(32)};
+  const observed={...original,queryEntered:true,queryObserved:false};
+  const {host,actions}=localRead(original,observed);
+  const result=await host.querySelectedOriginal(user,()=>{});
+  assert.equal(result.transactionHash,original.transactionHash);
+  assert.equal(result.submissionEntered,true);assert.equal(result.localResponse,false);
+  assert.equal(result.consensusFinality,false);assert.equal(result.canRetry,false);
+  assert.equal(host.readPQNativeHostStatus().retainedChildren,0);
+  assert.deepEqual(actions,['copyOriginalPublicOutcome','queryOriginal','copyOriginalPublicOutcome','cancel','retire','join','close']);
+  for(const change of [{transactionHash:'0x'+'78'.repeat(32)},{storageConfirmed:false},{queryObserved:undefined}]){
+    const f=localRead(original,{...observed,...change});
+    await assert.rejects(f.host.querySelectedOriginal(user,()=>{}));assert.ok(f.actions.includes('close'));
+  }
+  const missing=localRead({...original,transactionHash:null},observed);
+  await assert.rejects(missing.host.querySelectedOriginal(user,()=>{}));
+});
+
+test('the original signer may return its retained hash before the outer journal acknowledged it',async()=>{
+  const first={...selected,state:'signing-unknown',memberRetained:false,storageConfirmed:false,queryEntered:false};
+  const hash='0x'+'78'.repeat(32);
+  const f=localRead(first,{...selected,transactionHash:hash,queryObserved:false});
+  const result=await f.host.querySelectedOriginal(user,()=>{});
+  assert.equal(result.transactionHash,hash);assert.equal(result.submissionEntered,false);
+  assert.equal(result.retainedSignature,true);assert.equal(result.canRetry,false);
+  assert.equal(f.host.readPQNativeHostStatus().retainedChildren,0);
+});
+
 test('selection failure, wrong account and changed original all fail closed and drain their own child',async()=>{
   for(const change of [{account:'0x'+'56'.repeat(20)},{firstCause:{code:1}},{networkId:null}]){
     const f=localRead({...selected,...change},selected);

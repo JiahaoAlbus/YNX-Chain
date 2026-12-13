@@ -2,6 +2,7 @@
 #if defined(__ANDROID__)
 #include "AndroidOriginalSubmit.h"
 #include "AndroidOriginalV2.h"
+#include "AndroidMemberDigest.h"
 // Private, required Auth ABI from MobileQualifiedOriginal.hpp. Only the
 // registered Native picker may select this capture, never a JS reference.
 extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t,YNXMobilePQCapture**);
@@ -222,9 +223,11 @@ bool CustodySession::queryOriginal(){
  if(busy_)return fail(Invalid);Busy busy(busy_);
  // Failed captures remain owned for cleanup only.
  if(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.state=="unprepared")return fail(NotEntered);
- if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected||
-  (mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&!outcome_.submitEntered&&outcome_.memberRetained);
  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
+ // A prior transport failure is retained as the first cause. It must not
+ // prevent a still-current caller from reading the same recorded response.
+ if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected||
+  (mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.memberRetained&&!outcome_.firstCause.present);
  if(!osProjection())return false;
  const bool heldSignUnknown=signAdmissionAttempted_&&outcome_.state=="signing-unknown";
  const bool heldRestoreUnknown=restoreAdmissionAttempted_&&outcome_.state=="restore-unknown";
@@ -240,6 +243,12 @@ bool CustodySession::queryOriginal(){
   auto result=original::readOriginalV2(capture_,member);
   if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
   if(!result&&!member.empty()){
+   // A V2 signer can have durably retained the result even if the outer
+   // process stopped before SIGNED_ACK. Recover only its public hash.
+   auto bound=outcome_.projection;
+   if(!outcome_.projectionAvailable||!original::matchOrFillHash(bound,member))return fail(Unconfirmed);
+   if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
+   outcome_.projection=bound;
    outcome_.member=std::move(member);
    outcome_.primitiveStatus=0;outcome_.primitiveCleanup=2;
    outcome_.memberRetained=true;outcome_.storageConfirmed=true;
@@ -254,7 +263,9 @@ bool CustodySession::queryOriginal(){
  const bool copied=copyPublic(2,outcome_.query,outcome_.querySelected);
  projection();
  osProjection();
- if(code)fail(code);return copied&&code==0;
+ if(code)fail(code);
+ if(!copied||code)return false;
+ return current(YNX_MOBILE_PQ_CURRENT_QUERY);
 }
 bool CustodySession::restoreRegisteredEmptyOnce(){
  if(!thread())return fail(WrongThread);

@@ -35,8 +35,8 @@
     "android/auth-component/AndroidOriginalDirectory.h": "99d6214ee698ca79fe9fe6addfaec7128db18fd01396b0b55452da5d05681293",
     "android/auth-component/AndroidSelectedOriginal.cpp": "f9572a23a662fefceff1fbc208c30feddf016b46d915953c0bf10e1466985b29",
     "android/auth-component/AndroidTransferReview.hpp": "7a76bb7f8be0533b038a2bac6473937a103bfd1fa26286cc3fb3d8934a4a8d98",
-    "android/auth-component/SignedOriginalFence.hpp": "0ef5ac9270a3b24667bffb7e38fdc91cefca0bfe659dd33519b43bc3c1b514d0",
-    "android/auth-component/final-r1-current.patch": "d5dbf925961679ceaf53e0f0fdb24cb8c8ffe3ee5404b812086d3e71d436ed9b",
+    "android/auth-component/SignedOriginalFence.hpp": "da7d05e57f853efa54613ab91c41d3aa78a3616ee197c7814920997c74017e3f",
+    "android/auth-component/final-r1-current.patch": "1f1b65cd511e3eb73b33e40129d1fa4e3acb3b8f20152c3985f110da0d3c0516",
     "native/AndroidReviewBind.h": "25b57f7ffd7e697f47a72bb8264e3beac8efab39b3ad32b010f2604e337ab9d4",
     "native/AndroidOriginalSubmit.h": "e64b1e3c2624f04b209397723d1fa31a39a5aa350141a493e4e2eed60bba8952",
     "native/NativeAccountPicker.h": "8b464647f0d892bedac0538b655650c2141de65808784d1f5ec2dc1bfbe13c31",
@@ -44,12 +44,13 @@
     "native/SelectedDirectoryInventory.h": "ea865a57c2d68a6a1a1743da029c7b5fc0394fd429c5a6f684e6851e07084734",
     "native/SignedOriginalCurrent.h": "b21d2537b8a147486f58be15c02e153354a4e2ab0c51a4fbd1eeaa1bd4a9b7a9",
     "native/AndroidGateway.h": "3db9a24e3bc7b777f656e0e389de35ed54e4da8caf6a6ce67fab671de1a591a9",
-    "native/AndroidTransferIntent.h": "8613a339f14f05486cfb2e3ffd1ef15e1cf8e5b981812e587bc14632898c454d"
+    "native/AndroidTransferIntent.h": "8613a339f14f05486cfb2e3ffd1ef15e1cf8e5b981812e587bc14632898c454d",
+    "native/AndroidMemberDigest.h": "83767496667e98d3bc387a65455ed611b2f025151797fdfae0294d049343010a"
   },
   "patched": {
     "MobileCapturePrivate.hpp": "4b204c3a7893e5e62b89419d24c3191efeb049862d5e173cd676a89f1f7ba9e8",
     "MobileQualifiedOriginal.cpp": "2d1f58ee2c9a9e02c1d988d6663916f60741297307ab560703513f6d9f5014a1",
-    "MobileRegisteredCapture.cpp": "db953cf5d5c951b22b7cff0280099ea2564b23fc3fdd1992de220a168b233768",
+    "MobileRegisteredCapture.cpp": "721e0cf45488024e6ef53188923c4b60a1ee389ad5c441ae2b2a21c20446cacd",
     "MobileQualifiedOriginal.hpp": "24917051c5aa3068293e8b4596107cab6806a6b327a92bbd37df9cf6caedb040"
   }
 }

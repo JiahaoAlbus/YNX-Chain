@@ -244,3 +244,18 @@ HTTP code, correlation flag, Member digest and response digest. No raw HTTP
 error or response body is returned to the UI. Loss of acknowledgement, no
 reply, or a mismatch stays UNKNOWN. Query never POSTs. Reading a stored
 observation does not fetch fresh consensus evidence.
+
+## Android cold transaction reads
+
+With outer SIGN_ENTERED and an exact V2 result, compute the lookup hash
+over the retained Member in Native even if the process exited before the
+outer acknowledgement. Reject a conflict with a previously projected hash.
+No Member or private credential passes to the UI.
+
+For an original-query capture already at SUBMIT_ENTERED, read only the
+original journal and any retained response. Check the original operation,
+Member hash and stage, then require the same live selection again. Missing
+response data leaves settlement unknown. A malformed record fails closed.
+This read never creates a second response record or an acknowledgement
+debt. It cannot clear a preexisting claim or a previous dispatch obligation.
+Only a separately verified chain result can establish settlement.
