@@ -1,3 +1,4 @@
+import {explainDeviceCheck} from "./src/i18n/approvalReadiness";
 import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -389,7 +390,32 @@ function WalletApp(){
   </SafeAreaView></WalletRecoveryContext.Provider></WalletLocaleContext.Provider></WalletOperationsContext.Provider>;
 }
 
-function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){return <Screen><View style={styles.heroIcon}><KeyRound color={ACTIVE_COLORS.blue} size={34}/></View><Text style={styles.eyebrow}>{translate(locale,"welcome")}</Text><Text style={styles.title}>{translate(locale,"ownAccount")}</Text><Text style={styles.centerText}>{translate(locale,"privacy")}</Text><Button label={translate(locale,"createWallet")} onPress={create}/><SecondaryButton label={translate(locale,"importWallet")} onPress={importAccount}/><SecondaryButton label={translate(locale,"recoverReplacement")} onPress={recover}/><InfoCard title={translate(locale,"beforeBegin")} body={setupCopy(locale,"previousFailure")}/><SecondaryButton label={setupCopy(locale,"restorePrevious")} disabled={busy} onPress={restoreLegacy}/></Screen>}
+function DeviceApprovalCheck({locale}:{locale:WalletLocale}){
+  const [checking,setChecking]=useState(false);
+  const revision=useRef(0);
+  useEffect(()=>{
+    const sub=AppState.addEventListener("change",state=>{
+      if(state!=="active"){revision.current++;setChecking(false)}
+    });
+    return ()=>{revision.current++;sub.remove()};
+  },[]);
+  const setup=NativeModules.YNXApprovalSetup;
+  if(!custodyPreview||custodyLab||typeof setup?.inspectDevice!=="function")return null;
+  const zh=locale.startsWith("zh");
+  async function inspect(){
+    if(checking||AppState.currentState!=="active")return;
+    const ticket=++revision.current;
+    setChecking(true);
+    let facts:unknown;
+    try{facts=await setup.inspectDevice()}catch{facts=null}
+    if(ticket!==revision.current)return;
+    setChecking(false);
+    if(AppState.currentState==="active")Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh));
+  }
+  return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={checking} onPress={()=>void inspect()}/>;
+}
+
+function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){return <Screen><View style={styles.heroIcon}><KeyRound color={ACTIVE_COLORS.blue} size={34}/></View><Text style={styles.eyebrow}>{translate(locale,"welcome")}</Text><Text style={styles.title}>{translate(locale,"ownAccount")}</Text><Text style={styles.centerText}>{translate(locale,"privacy")}</Text><Button label={translate(locale,"createWallet")} onPress={create}/><SecondaryButton label={translate(locale,"importWallet")} onPress={importAccount}/><DeviceApprovalCheck locale={locale}/><SecondaryButton label={translate(locale,"recoverReplacement")} onPress={recover}/><InfoCard title={translate(locale,"beforeBegin")} body={setupCopy(locale,"previousFailure")}/><SecondaryButton label={setupCopy(locale,"restorePrevious")} disabled={busy} onPress={restoreLegacy}/></Screen>}
 
 function Locked({locale,account,busy,unlock,recovery}:{locale:WalletLocale;account:WalletAccount;busy:boolean;unlock:()=>void;recovery:()=>void}){return <Screen><View style={styles.heroIcon}><Lock color={ACTIVE_COLORS.blue} size={32}/></View><Text style={styles.eyebrow}>{translate(locale,"walletLocked")}</Text><Text style={styles.title}>{account.label}</Text><Text style={styles.address}>{short(account.account)}</Text><Button label={busy?translate(locale,"checkingBiometrics"):translate(locale,"unlock")} disabled={busy} onPress={unlock} icon={<Fingerprint color={ACTIVE_COLORS.white} size={19}/>}/><SecondaryButton label={translate(locale,"lostDeviceRecovery")} onPress={recovery}/><Text style={styles.footnote}>{translate(locale,"recovery")}</Text></Screen>}
 
@@ -497,7 +523,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
 
       {section==="account"?<>
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
-        <NativeCustodyStatus locale={locale}/>
+        <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
         {Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
           ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
               onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(

@@ -1,0 +1,27 @@
+// Display only. None of these observations are accepted as proof of registration.
+export function explainDeviceCheck(value:unknown,zh:boolean):string {
+  const pick=(a:string,b:string)=>zh?a:b;
+  const unknown=pick("无法判断，请稍后复查","Unavailable. Check again later");
+  if(!value||typeof value!=="object")return unknown;
+  const row=value as Record<string,unknown>;
+  if(!Number.isSafeInteger(row.api))return unknown;
+  const check=(field:string,yes:string,no:string)=>row[field]==="yes"?yes:row[field]==="no"?no:unknown;
+  const biometrics=row.strong==="enrolled"?pick("已设置","Set up"):
+    row.strong==="setup"?pick("请在系统设置中录入","Enroll in system settings"):
+    row.strong==="missing"?pick("缺少兼容传感器","No compatible sensor"):unknown;
+  const issuer=row.issuer==="present"?pick("已内置签发公钥，仍须核验设备","Issuer key included. Device proof still required"):
+    row.issuer==="legacy"?pick("仅限指定设备的申请","Device-specific challenge only"):
+    row.issuer==="missing"?pick("此安装包缺少签发配置，无法登记","This build has no issuer setup. Enrollment is unavailable"):
+    row.issuer==="expired"?pick("挑战已过期，请联系原签发方","Challenge expired. Contact the original issuer"):
+    row.issuer==="invalid"?pick("配置无法验证，请联系原签发方","Invalid configuration. Contact the original issuer"):
+    row.issuer==="unsupported"?pick("需 Android 9 或更高版本","Requires Android 9 or later"):unknown;
+  const yes=pick("可用","Available");
+  return [
+    pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),
+    pick("强生物识别 · ","Strong biometrics · ")+biometrics,
+    pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易","Unavailable. Cannot approve transfers")),
+    pick("三级保护所需 StrongBox · ","StrongBox for level 3 · ")+check("strongBox",pick("设备报告支持","Reported"),pick("当前不可用","Unavailable")),
+    issuer,
+    pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
+  ].join("\n\n");
+}

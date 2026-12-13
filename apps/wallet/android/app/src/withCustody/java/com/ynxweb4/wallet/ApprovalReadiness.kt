@@ -1,0 +1,49 @@
+package com.ynxweb4.wallet
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.pm.PackageManager
+import android.os.Build
+import android.security.ConfirmationPrompt
+import androidx.biometric.BiometricManager
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableMap
+
+// A point-in-time device check. No access to aliases, claims or the selected account.
+// The native approval code always performs its own checks when the user proceeds.
+internal fun approvalReadiness(host: Activity): WritableMap {
+    val api = Build.VERSION.SDK_INT
+    val strong = runCatching {
+        when (BiometricManager.from(host).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> "enrolled"
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "setup"
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "missing"
+            else -> "unknown"
+        }
+    }.getOrDefault("unknown")
+    val pin = runCatching {
+        val assets = checkNotNull(host.assets.list(""))
+        when {
+            DeviceChallenge.ASSET !in assets && IssuerChallenge.ASSET !in assets -> "missing"
+            api < 28 -> "unsupported"
+            useLegacy(assets) -> {
+                val challenge = host.assets.open(DeviceChallenge.ASSET).use { DeviceChallenge.read(it) }
+                if (challenge.live(now())) "legacy" else "expired"
+            }
+            else -> {
+                host.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }
+                "present"
+            }
+        }
+    }.getOrDefault("invalid")
+    fun probe(check: () -> Boolean): String =
+        runCatching { if (check()) "yes" else "no" }.getOrDefault("unknown")
+    return Arguments.createMap().apply {
+        putInt("api", api)
+        putString("lock", probe { checkNotNull(host.getSystemService(KeyguardManager::class.java)).isDeviceSecure })
+        putString("strong", strong)
+        putString("confirmation", probe { api >= 28 && ConfirmationPrompt.isSupported(host) })
+        putString("strongBox", probe { api >= 31 && host.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE) })
+        putString("issuer", pin)
+    }
+}

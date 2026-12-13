@@ -30,6 +30,21 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
     override fun getName() = "YNXApprovalSetup"
     override fun getConstants(): MutableMap<String, Any> =
         mutableMapOf("available" to runCatching { EnrollmentStore.open(ctx) }.isSuccess)
+    @ReactMethod fun inspectDevice(promise: Promise) {
+        ctx.runOnUiQueueThread {
+            try {
+                val host = checkNotNull(ctx.currentActivity)
+                check(ctx.lifecycleState == LifecycleState.RESUMED && host.hasWindowFocus() && !host.isFinishing)
+                val result = approvalReadiness(host)
+                check(ctx.currentActivity === host && ctx.lifecycleState == LifecycleState.RESUMED &&
+                    host.hasWindowFocus() && !host.isFinishing)
+                promise.resolve(result)
+            } catch (_: Exception) {
+                promise.reject("DEVICE_CHECK_UNAVAILABLE", "Bring Wallet to the foreground and check again")
+            }
+        }
+    }
+
     @ReactMethod fun open(promise: Promise) {
         ctx.runOnUiQueueThread {
             try {
