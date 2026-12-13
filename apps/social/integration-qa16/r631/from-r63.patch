@@ -1,0 +1,163 @@
+diff --git a/internal/social/kernel/matrix_courier.go b/internal/social/kernel/matrix_courier.go
+index 01551e700..585900b96 100644
+--- a/internal/social/kernel/matrix_courier.go
++++ b/internal/social/kernel/matrix_courier.go
+@@ -327,15 +327,34 @@ func newMatrixCourierProducer(config MatrixCourierConfig) (*matrixCourierProduce
+ 	}
+ 	return &matrixCourierProducer{config: config, ledger: ledger, api: api}, nil
+ }
+-func (p *matrixCourierProducer) record(b *matrixCourierBinding, row *matrixCourierJournalRow) ([]byte, error) {
+-	if row.Version != 2 || row.Account != b.account || row.Device != b.device || !matrixCourierDeviceID(row.MatrixDeviceID) || row.Phase != "issued" || row.ExpiresAtMS <= time.Now().UnixMilli() || row.ExpiresAtMS > (1<<53)-1 || !matrixCourierToken(row.Token) {
++
++// deliverIssued is the only exit for an issued journal row, including a new
++// one. A lease check may block past expiry. Never re-enter issuance on expiry.
++func (p *matrixCourierProducer) deliverIssued(ctx context.Context, b *matrixCourierBinding, row *matrixCourierJournalRow) ([]byte, error) {
++	now := time.Now().UnixMilli()
++	if row.ExpiresAtMS <= now {
++		return nil, ErrMatrixCourierRenewalRequired
++	}
++	if row.Version != 2 || row.Account != b.account || row.Device != b.device || !matrixCourierDeviceID(row.MatrixDeviceID) || row.Phase != "issued" || row.ExpiresAtMS > (1<<53)-1 || !matrixCourierToken(row.Token) {
+ 		return nil, ErrMatrixCourierCorrupt
+ 	}
+ 	record := &matrixCourierSessionRecord{Version: 2, Account: b.account, Homeserver: row.Homeserver, Sender: row.Sender, MatrixDeviceID: row.MatrixDeviceID, ExpiresAtMS: row.ExpiresAtMS, Token: row.Token}
+-	if err := record.validate(time.Now().UnixMilli()); err != nil {
++	if err := record.validate(now); err != nil {
++		return nil, err
++	}
++	out, err := json.Marshal(record)
++	if err != nil {
+ 		return nil, err
+ 	}
+-	return json.Marshal(record)
++	if _, err = b.current(ctx); err != nil {
++		clear(out)
++		return nil, err
++	}
++	if row.ExpiresAtMS <= time.Now().UnixMilli() {
++		clear(out)
++		return nil, ErrMatrixCourierRenewalRequired
++	}
++	return out, nil
+ }
+ func (p *matrixCourierProducer) produce(ctx context.Context, lease matrixCompletedDeviceLease) (out []byte, resultErr error) {
+ 	if p == nil || p.ledger == nil || p.api == nil {
+@@ -399,18 +418,8 @@ func (p *matrixCourierProducer) produce(ctx context.Context, lease matrixComplet
+ 		// Existing success remains immutable even when expired and a different
+ 		// enrollment request is presented. Refuse BEFORE replacing the journal,
+ 		// querying a user, logging in again, or invalidating a prior device token.
+-		if row.Phase == "issued" && row.ExpiresAtMS <= time.Now().UnixMilli() {
+-			return nil, ErrMatrixCourierRenewalRequired
+-		}
+-		if row.Phase == "issued" && row.ExpiresAtMS > time.Now().UnixMilli() {
+-			out, err = p.record(binding, row)
+-			if err != nil {
+-				return nil, err
+-			}
+-			if _, err = binding.current(ctx); err != nil {
+-				return out, err
+-			}
+-			return out, nil
++		if row.Phase == "issued" {
++			return p.deliverIssued(ctx, binding, row)
+ 		}
+ 		if row.RequestRef == binding.requestRef {
+ 			return nil, ErrMatrixCourierConflict
+@@ -545,14 +554,7 @@ func (p *matrixCourierProducer) produce(ctx context.Context, lease matrixComplet
+ 	if err = persist(); err != nil {
+ 		return nil, err
+ 	}
+-	out, err = p.record(binding, row)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if _, err = binding.current(ctx); err != nil {
+-		return out, err
+-	}
+-	return out, nil
++	return p.deliverIssued(ctx, binding, row)
+ }
+ func (p *matrixCourierProducer) Close() error {
+ 	if p == nil {
+diff --git a/internal/social/kernel/matrix_courier_expiry_test.go b/internal/social/kernel/matrix_courier_expiry_test.go
+new file mode 100644
+index 000000000..a01f4ed9f
+--- /dev/null
++++ b/internal/social/kernel/matrix_courier_expiry_test.go
+@@ -0,0 +1,77 @@
++//go:build darwin || linux
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++// Use the real wall clock. The original encrypted ledger stays on disk while
++// the final device-current check completes across the expiry boundary.
++type courierSlowCurrent struct {
++	*courierLease151
++	checks  int
++	expiry  int64
++	delayed bool
++}
++
++func (l *courierSlowCurrent) CheckCurrent(ctx context.Context) error {
++	l.checks++
++	if l.checks == 4 {
++		if time.Now().UnixMilli() >= l.expiry {
++			return errors.New("expiry reached before last lease check")
++		}
++		l.delayed = true
++		time.Sleep(time.Until(time.UnixMilli(l.expiry + 1)))
++	}
++	return l.courierLease151.CheckCurrent(ctx)
++}
++func TestCourierQAExpiryWhileRecheckingDevice(t *testing.T) {
++	ctx := context.Background()
++	p, calls := producer151(t, false)
++	lease := &courierLease151{deadline: time.Now().Add(20 * time.Second)}
++	if _, err := p.produce(ctx, lease); err != nil {
++		t.Fatal("setup failed")
++	}
++	id := p.ledger.subject("qa-account", "qa-social-device")
++	row, err := p.ledger.read(id)
++	if err != nil || row == nil {
++		t.Fatal("missing issued record")
++	}
++	row.ExpiresAtMS = time.Now().Add(time.Second).UnixMilli()
++	if p.ledger.write(id, row) != nil {
++		t.Fatal("expiry setup failed")
++	}
++	file := filepath.Join(p.ledger.directory, id+".record")
++	before, err := os.ReadFile(file)
++	if err != nil {
++		t.Fatal("read before")
++	}
++	count := calls()
++	lease.request = "new-approved-request"
++	delayed := &courierSlowCurrent{courierLease151: lease, expiry: row.ExpiresAtMS}
++	out, err := p.produce(ctx, delayed)
++	if !delayed.delayed || time.Now().UnixMilli() < row.ExpiresAtMS {
++		t.Fatal("test did not cross expiry")
++	}
++	if !errors.Is(err, ErrMatrixCourierRenewalRequired) || len(out) != 0 {
++		t.Error("credential escaped after expiry during final check")
++	}
++	out, err = p.produce(ctx, lease)
++	if !errors.Is(err, ErrMatrixCourierRenewalRequired) || len(out) != 0 {
++		t.Error("expired original not held for explicit renewal")
++	}
++	after, err := os.ReadFile(file)
++	if err != nil || !bytes.Equal(before, after) || calls() != count {
++		t.Error("original replaced or an external effect repeated")
++	}
++	if p.Close() != nil {
++		t.Fatal("close")
++	}
++}
