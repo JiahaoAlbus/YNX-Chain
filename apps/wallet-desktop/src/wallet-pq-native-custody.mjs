@@ -2,6 +2,8 @@ import {createRequire} from 'node:module';
 import {types} from 'node:util';
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {pqRegisteredPublicBinding} from '@ynx-chain/wallet-auth/pq-wallet-policy';
+import {refreshWalletImage} from './wallet-main-runtime.mjs';
+import {loadOriginalAuthIdentityNativeImage} from '../../../packages/wallet-auth/src/original-auth-identity-fixed-native-image.js';
 import {takeWalletTransferObservation} from './wallet-v4-current.mjs';
 import {pqTransferV2PublicOperandsDATA,inspectPQTransferV2SignDATA,inspectPQTransferV2ReadDATA,parsePQTransferV2OriginalDATA} from './wallet-pq-v2-original.mjs';
 import {validatePQPublicBinding,exactPQRecord} from '@ynx-chain/wallet-auth/pq-wallet-contract';
@@ -39,25 +41,67 @@ export function takeVerifiedTransferRead(marker,ticket){
 export function createOriginalNativePQCustody({load=fixedNative}={}){
  let native;const held=new Set();
  function available(initial=false){native??=load();const required=initial?[...names,'originalPQOpenInitial','originalPQInitialOnce']:names,capability=initial?3:1;if(required.some(name=>typeof native?.[name]!=='function')||(native.originalPQCapabilities()&capability)!==capability)throw failure('PQ_NATIVE_MATCHED_BINDING_REQUIRED');return native;}
- function availableV2(){const api=available();assertPQTransactionV2Available(api);return api;}
+ function availableV2(){
+   // Check the fixed image BEFORE a require, including if the original PQ
+   // compatibility API was loaded earlier for a different account operation.
+   const pinned=load===fixedNative?loadOriginalAuthIdentityNativeImage():null;
+   const api=available();
+   if(load===fixedNative&&api!==pinned)throw failure('WALLET_MAIN_NATIVE_IMAGE_CHANGED');
+   assertPQTransactionV2Available(api);return api;
+ }
+ async function renewV2(guard){
+   guard.assert();if(load===fixedNative)await refreshWalletImage();
+   guard.assert();
+ }
+ const confirmations=new WeakMap();
  function assertCanPublishV2(){
    if(typeof availableV2().originalPQPublishV2!=='function')throw failure('PQ_NATIVE_V2_PROFILE_NOT_SUPPLIED');
+   if(typeof native.originalPQConfirmationSignV1!=='function')throw failure('PQ_CONFIRMATION_NOT_SUPPLIED');
  }
- function publishOriginalV2(marker,ticket,guard){
-   guard.assert();assertCanPublishV2();
+ // Obtain the distinct, user-present confirmation *before* unsealing the
+ // transaction keys. A cancelled or late dialog can never publish or sign.
+ async function confirmOriginalV2(marker,ticket,guard){
+   await renewV2(guard);assertCanPublishV2();
    const {packet,check}=takeWalletTransferObservation(ticket,marker);
    const operation=Buffer.from(marker.operationId,'ascii');
-   if(operation.length<1||operation.length>128||!buffer(packet,8388608))
-     throw failure('PQ_NATIVE_V2_PUBLICATION_INVALID');
+   let signature;
    try{
+     if(!operation.length||operation.length>128||!buffer(packet,8388608-144))
+       throw failure('PQ_NATIVE_V2_PUBLICATION_INVALID');
      guard.assert();check();
-     const result=native.originalPQPublishV2(operation,packet);
+     const pending=native.originalPQConfirmationSignV1(operation,packet);
+     if(!types.isPromise(pending))throw failure('PQ_CONFIRMATION_RESULT_REQUIRED');
+     signature=await pending;
+     check();guard.assert();
+     await renewV2(guard);check();assertCanPublishV2();
+     if(!buffer(signature,72)||signature.length<8||signature[0]!==0x30||signature[1]!==signature.length-2)
+       throw failure('PQ_CONFIRMATION_RESULT_REQUIRED');
+     const proposal=JSON.parse(packet.toString('utf8'));
+     if(canonicalJSON(proposal.original)!==canonicalJSON(marker.v2Original)||
+        !Buffer.from(canonicalJSON(proposal)).equals(packet))throw failure('PQ_CONFIRMATION_CHANGED');
+     const delivery=Buffer.from(canonicalJSON({approval:signature.toString('base64url'),proposal}));
+     const key=Object.freeze(Object.create(null));
+     confirmations.set(key,{marker,check,delivery,operation,guard});
+     return key;
+   }finally{packet.fill(0);if(buffer(signature,72))signature.fill(0);}
+ }
+ function publishOriginalV2(marker,ticket,guard){
+   const state=confirmations.get(ticket);confirmations.delete(ticket);
+   if(!state)throw failure('PQ_CONFIRMATION_REQUIRED');
+   const {delivery,operation,check}=state;
+   try{
+     if(marker!==state.marker||state.guard!==guard||marker.operationId!==operation.toString('ascii')||
+        canonicalJSON(JSON.parse(delivery.toString('utf8')).proposal.original)!==canonicalJSON(marker.v2Original))
+       throw failure('PQ_CONFIRMATION_CHANGED');
+     assertCanPublishV2();guard.assert();check();
+     const result=native.originalPQPublishV2(operation,delivery);
      if(result!==0)throw failure('PQ_NATIVE_V2_PUBLICATION_UNRESOLVED',result);
      check();guard.assert();
-   }finally{packet.fill(0);}
+   }finally{delivery.fill(0);}
  }
- function readOriginalV2(marker,guard){
+ async function readOriginalV2(marker,guard){
    guard.assert();const data=parsePQTransferV2OriginalDATA(marker,marker.v2Original);
+   await renewV2(guard);
    const api=availableV2();guard.assert();
    const packet=api.originalPQReadOriginalV2(Buffer.from(data.operationId,'ascii'));
    const {member,result}=checkedOriginal(packet,marker,true);guard.assert();
@@ -132,7 +176,7 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
      cleanupStatus:result.originalCleanup,selected:true,member},capture,readbackOnly);
   }
   function transactionV2(request,capture){
-   assertPQTransactionV2Available(api);
+   if(availableV2()!==api)throw failure('WALLET_MAIN_NATIVE_IMAGE_CHANGED');
    exactPQRecord(request,['v2Marker','messageOriginal','policyOriginal','nativeChainId','keyVersion','executionHeight']);
    const m=request.v2Marker,data=parsePQTransferV2OriginalDATA(m,m.v2Original);
    const operands=pqTransferV2PublicOperandsDATA(m,data);
@@ -186,5 +230,5 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
   const initial=Object.freeze({...request,messageOriginal:Buffer.from(request.messageOriginal),genesisOriginal:Buffer.from(request.genesisOriginal),genesisPin:Buffer.from(request.genesisPin)});
   return openOwner(wire,credential,expected,initial);
  }
- return Object.freeze({readOriginalV2,assertCanPublishV2,publishOriginalV2,assertAvailableV2:()=>{availableV2();},assertAvailable:()=>{available();},assertInitialAvailable:()=>{available(true);},open:(wire,credential,expected)=>openOwner(wire,credential,expected),openInitial,cleanupUnresolved:()=>held.size!==0});
+ return Object.freeze({readOriginalV2,assertCanPublishV2,confirmOriginalV2,publishOriginalV2,assertAvailableV2:()=>{availableV2();},assertAvailable:()=>{available();},assertInitialAvailable:()=>{available(true);},open:(wire,credential,expected)=>openOwner(wire,credential,expected),openInitial,cleanupUnresolved:()=>held.size!==0});
 }

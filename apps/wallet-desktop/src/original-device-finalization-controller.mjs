@@ -6,6 +6,7 @@ import {parseProductSessionRequest} from '@ynx-chain/wallet-auth';
 import {productPlatformBinding} from '../../../packages/wallet-auth/src/product-session-registry.js';
 import {PRODUCT_SESSION_REGISTRY} from './wallet-auth-contract.mjs';
 import {captureOriginalDeviceV4RegisteredFinalizationSelection,readOriginalDeviceV4RegisteredFinalizationForNative} from './original-policy-supplier/device-registered-finalization-selection.mjs';
+import {originalMainNamespaceStartup,refreshWalletImage} from './wallet-main-runtime.mjs';
 import {createOriginalRuntimeImagePreloadController} from './original-runtime-image-preload.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 const descriptor=(value,key)=>value&&['object','function'].includes(typeof value)&&!types.isProxy(value)?Object.getOwnPropertyDescriptor(value,key):null;
@@ -76,7 +77,13 @@ export function createOriginalDeviceFinalizationController({vault,networkId,...e
   r.unsubscribe=vault.authorization.subscribe(s=>{if(s.locked||s.account!==r.security.account||s.revision!==r.security.revision)retire(r);});
   const task=(async()=>{let failed=false,cause;
    try{
-    await imagePreload.ensureCurrent();current(r);imagePreload.assertCurrent();
+    if(originalMainNamespaceStartup.statusDATA().selected){
+      // Only borrow the process-wide admission. Shutdown drains these children
+      // before the namespace parent retains responsibility for its one close.
+      await refreshWalletImage();current(r);
+    }else{
+      await imagePreload.ensureCurrent();current(r);imagePreload.assertCurrent();
+    }
     const native=loadOriginalAuthIdentityNativeImage(),fn=own(native,'acquireOriginalProductSessionDeviceV4RegisteredFinalizationSource');
     if(typeof fn!=='function')fail('DEVICE_FINALIZATION_NATIVE_SOURCE_NOT_SUPPLIED');
     let envelope;

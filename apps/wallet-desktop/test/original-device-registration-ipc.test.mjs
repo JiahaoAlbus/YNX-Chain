@@ -2,7 +2,7 @@ import test from'node:test';import assert from'node:assert/strict';import{readFi
 const source=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
 function fixture(publishFails=false){
  const handlers=new Map(),calls=[],selection={identityBinding:{deviceId:'PUBLIC-original'},publicPair:{},generation:'1'},request={id:'PUBLIC-registration-review',method:'ynx_registerProductDeviceV4',review:{productId:'developer'}};
- const context={handleWalletIPC:(n,f)=>handlers.set(n,f),sensitiveIPC:f=>f(),safeIPC:f=>f(),accountChangeInProgress:false,keyAccess:{current:()=>({assert(){}})},mainWindow:{isDestroyed:()=>false,webContents:{send(n,v){if(publishFails)throw Error('PUBLIC publish');calls.push(['publish',n,v]);}}},originalDeviceCreation:{readStatusDATA:()=>({requestId:'PUBLIC-create'}),readOriginalRegistrationSelectionDATA(id){assert.equal(id,'PUBLIC-create');calls.push(['select']);return selection;}},originalDeviceRegistration:{async prepareReview(value){assert.equal(value,selection);calls.push(['prepare']);return request;},async rejectOriginal(id){calls.push(['reject',id]);return{phase:'cancelled-before-account'};},readStatusDATA:()=>({requestId:request.id,phase:'review'})},Object,Error};
+ const context={refreshInstalledImage:async()=>{if(context.imageFailure)throw context.imageFailure;},handleWalletIPC:(n,f)=>handlers.set(n,f),sensitiveIPC:f=>f(),safeIPC:f=>f(),accountChangeInProgress:false,keyAccess:{current:()=>({assert(){}})},mainWindow:{isDestroyed:()=>false,webContents:{send(n,v){if(publishFails)throw Error('PUBLIC publish');calls.push(['publish',n,v]);}}},originalDeviceCreation:{readStatusDATA:()=>({requestId:'PUBLIC-create'}),readOriginalRegistrationSelectionDATA(id){assert.equal(id,'PUBLIC-create');calls.push(['select']);return selection;}},originalDeviceRegistration:{async prepareReview(value){assert.equal(value,selection);calls.push(['prepare']);return request;},async rejectOriginal(id){calls.push(['reject',id]);return{phase:'cancelled-before-account'};},readStatusDATA:()=>({requestId:request.id,phase:'review'})},Object,Error};
  const start=source.indexOf("handleWalletIPC('wallet:prepare-device-registration'"),end=source.indexOf("handleWalletIPC('wallet:query-original-device'",start);assert(start>=0&&end>start);runInNewContext(source.slice(start,end),context);return{handlers,calls,context,request};
 }
 test('normal Main registration opens a separate original review and refuses renderer terms',async()=>{const f=fixture(),fn=f.handlers.get('wallet:prepare-device-registration');assert.equal((await fn({})).requestId,f.request.id);assert.deepEqual(f.calls,[['select'],['prepare'],['publish','wallet:provider-request',f.request]]);await assert.rejects(fn({}, {approved:true}),e=>e.code==='DEVICE_REGISTRATION_ZERO_INPUT');const g=fixture();g.context.accountChangeInProgress=true;await assert.rejects(g.handlers.get('wallet:prepare-device-registration')({}));assert.equal(g.calls.length,0);});
@@ -46,4 +46,10 @@ test('Main retains an ordinary Wallet request before presenting its review or ca
    assert.deepEqual(f.calls,[['select'],['prepare'],['persist'],['current'],['publish','wallet:provider-request',f.request]]);
   }
  }
+});
+test('a stale image stops before preparing a device review or effect',async()=>{
+ const f=fixture(),error=Error('PUBLIC stale');
+ f.context.imageFailure=error;
+ await assert.rejects(f.handlers.get('wallet:prepare-device-registration')({}),error);
+ assert.deepEqual(f.calls,[]);
 });

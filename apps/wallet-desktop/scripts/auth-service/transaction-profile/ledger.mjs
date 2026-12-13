@@ -29,7 +29,9 @@ function namespace(fields){
  const {uid,serviceUid,registrationDigest,realmId}=fields;
  check(positive(uid)&&positive(serviceUid)&&uid!==serviceUid&&serviceUid===String(process.getuid())&&
     digest(registrationDigest)&&digest(realmId));
- return [realmId,format,uid,serviceUid,registrationDigest];
+ const original=fields.initialRegistration??registrationDigest;
+ check(digest(original));
+ return [realmId,format,uid,serviceUid,original];
 }
 function location(directory){
  const parent=lstatSync(directory,{bigint:true});
@@ -64,6 +66,7 @@ function descriptor(path,dbStat){
 // empty-DB inference. A failed first use keeps the new file for inspection.
 export function provisionJournal(directory,fields){
  const {file,parent}=location(directory),values=namespace(fields);
+ check(values.at(-1)===fields.registrationDigest);
  const fd=openSync(file,F.O_CREAT|F.O_EXCL|F.O_WRONLY|F.O_NOFOLLOW,0o600);
  let db;
  try{
@@ -116,13 +119,19 @@ export function openJournal(directory,fields){
      throw e;
    }
  };
- const previous=()=>{
+ // Final image and short-lived device read profiles have independent
+ // source heads. Reusing a sequence across roles is not permitted.
+ function stream(kind){
+   check(kind==='installed'||kind==='device');
+   return kind==='installed'?reg:sha('YNX-DEVICE-READ/'+reg);
+ }
+ const previous=(kind='installed')=>{
    live();
-   const row=db.prepare('SELECT sequence,floor,head,timeFloor,executionHeight FROM observations WHERE registration=?').get(reg);
+   const row=db.prepare('SELECT sequence,floor,head,timeFloor,executionHeight FROM observations WHERE registration=?').get(stream(kind));
    return row?{...row}:{sequence:0,floor:0,head:'',timeFloor:0,executionHeight:'0'};
  };
- const observe=(old,copy,currentDigest)=>transaction(()=>{
-   const p=previous();
+ const observe=(old,copy,currentDigest,kind='installed')=>transaction(()=>{
+   const p=previous(kind);
    const {sequence,floor,head,timeFloor,executionHeight}=copy;
    check(digest(currentDigest)&&digest(head)&&[sequence,floor,timeFloor].every(Number.isSafeInteger)&&
     sequence>=floor&&sequence>=p.sequence&&floor>=p.floor&&timeFloor>=p.timeFloor&&
@@ -130,7 +139,7 @@ export function openJournal(directory,fields){
     (sequence!==p.sequence||p.head===''||head===p.head)&&
     Object.keys(p).every(k=>p[k]===old[k]),'PQ_SERVICE_CURRENT_ROLLBACK');
    db.prepare('INSERT OR REPLACE INTO observations VALUES(?,?,?,?,?,?,?)')
-     .run(reg,sequence,floor,head,timeFloor,executionHeight,currentDigest);
+     .run(stream(kind),sequence,floor,head,timeFloor,executionHeight,currentDigest);
  });
  function lookup(op){
    live();check(validID(op));
@@ -139,10 +148,10 @@ export function openJournal(directory,fields){
    const claim=db.prepare('SELECT * FROM claims WHERE operation=?').get(op);
    const bytes=Buffer.from(row.original);
    check(bytes.length>0&&bytes.length<=8388608&&sha(bytes)===row.digest&&
-     row.realm===realm&&row.registration===reg&&(!claim||
-       (claim.digest===row.digest&&claim.registration===reg&&claim.claimed_at>=row.selected_at&&
+     row.realm===realm&&digest(row.registration)&&(!claim||
+       (claim.digest===row.digest&&claim.registration===row.registration&&claim.claimed_at>=row.selected_at&&
         claim.claimed_at<row.valid_until&&digest(claim.challenge))));
-   return {digest:row.digest,bytes,account:row.account,peer:row.peer,
+   return {digest:row.digest,bytes,account:row.account,peer:row.peer,registration:row.registration,
      at:row.selected_at,expires:row.valid_until,claimed:!!claim};
  }
  const publish=(op,peer,account,bytes,at,expires)=>transaction(()=>{
@@ -156,7 +165,7 @@ export function openJournal(directory,fields){
  });
  const claim=(op,peer,expected,challenge,at)=>transaction(()=>{
    const selected=lookup(op);
-   check(selected&&!selected.claimed&&digest(challenge)&&Number.isSafeInteger(at)&&
+   check(selected&&!selected.claimed&&selected.registration===reg&&digest(challenge)&&Number.isSafeInteger(at)&&
      selected.digest===expected&&selected.peer===peer&&at>=selected.at&&at<selected.expires,
      'PQ_SERVICE_ORIGINAL_ONLY');
    db.prepare('INSERT INTO claims VALUES(?,?,?,?,?)').run(op,reg,expected,challenge,at);

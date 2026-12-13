@@ -47,10 +47,10 @@ test('R11 PUBLIC normal main initializes fixed private owner with the same Vault
  let selected=0,warnings=0,read,controllers=0;
  const vault={PUBLIC:'same-vault'},code='AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED';
  const controller=({vault:value,networkId})=>{assert.equal(value,vault);assert.equal(networkId,'PUBLIC');controllers++;return {};};
- const context={passwordVault:vault,PQ_CANONICAL_NETWORK_ID:'PUBLIC',localAccountQA:false,runtimeReadiness,
+ const context={process:{platform:'darwin'},userData:'PUBLIC',walletClientIntake:({vault:v})=>{assert.equal(v,vault);return ()=>assert.fail('not an intake test');},passwordVault:vault,PQ_CANONICAL_NETWORK_ID:'PUBLIC',localAccountQA:false,runtimeReadiness,
   createOriginalDeviceCreationController:controller,createOriginalDeviceQueryController:controller,createOriginalDeviceFinalizationController:controller,
   originalMainNamespaceStartup:{statusDATA:()=>({startupErrorPresent:true,startupError:{code,message:'untrusted'}})},
-  handleWalletIPC:(channel,handler)=>{assert.equal(channel,'wallet:runtime-readiness');read=handler;},safeIPC:fn=>fn(),
+  handleWalletIPC:(channel,handler)=>{if(channel==='wallet:device-application'){assert.equal(typeof handler,'function');return;}assert.equal(channel,'wallet:runtime-readiness');read=handler;},safeIPC:fn=>fn(),
   initializeOriginalAuthIdentityStartup:value=>{assert.equal(value,vault);selected++;return {implementingModuleAvailable:false,nativeQualified:false};},
   console:{warn:value=>{assert.equal(value,code);warnings++;}}};
  runInNewContext('let originalAdmissionVault=null,originalDeviceCreation,originalDeviceQuery,originalDeviceFinalization;'+main.slice(start,end)+'\nthis.selected=originalAdmissionVault;',context);
@@ -89,7 +89,10 @@ function publicRealKey(){
 }
 function publicRenderer(api={}){
  const text=source('renderer.js'),nodes=new Map(),node=()=>({rows:[],replaceChildren(){this.rows=[];},append(...values){this.rows.push(...values);},dataset:{},close(){},addEventListener(){}}),noop=()=>{};
- const context={window:{ynxWallet:api},keyState:{locked:true,authenticating:false,revision:0,account:null},securityViewRevision:0,accountSecurityIntent:0,accountState:null,activeAccount:null,signingShort:{},accountOperationOwners:new Map(),document:{querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},querySelectorAll:()=>[],createElement:()=>node()},invalidateWalletConnectSessions:noop,clearInvoiceInput:noop,invalidatePaymentInput:noop,contractUI:{clear:noop},familyUI:{invalidate:noop},multichainUI:{render:noop},passwordUI:{render:noop,cancel:noop},renderKeyDetail:noop,copyUI:noop,presentApproval:noop,approvalQueue:{clear:noop,suspend:noop},authorizationChoices:new Map()};
+ const context={transferReviewSummaryUI:null,aiTaskReviewObserver:{invalidate:noop},originalRecoveryUI:null,
+  clearAssetBalance:noop,accountStatusObserved:false,nativePayProductUI:null,desktopHistoryUI:null,clearTransactionResolution:noop,
+  deviceRegistrationUI:null,ideIdentityUI:null,projectControlUI:null,renderDeviceCreationStatus:noop,refreshDeviceCreationStatus:noop,
+  window:{ynxWallet:api},keyState:{locked:true,authenticating:false,revision:0,account:null},securityViewRevision:0,accountSecurityIntent:0,accountState:null,activeAccount:null,signingShort:{},accountOperationOwners:new Map(),document:{querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},querySelectorAll:()=>[],createElement:()=>node()},invalidateWalletConnectSessions:noop,clearInvoiceInput:noop,invalidatePaymentInput:noop,contractUI:{clear:noop},familyUI:{invalidate:noop},multichainUI:{render:noop},passwordUI:{render:noop,cancel:noop},renderKeyDetail:noop,copyUI:noop,presentApproval:noop,approvalQueue:{clear:noop,suspend:noop},authorizationChoices:new Map()};
  const a=text.indexOf('let originalAdmissionState='),b=text.indexOf("document.querySelector('#original-admission-review').addEventListener",a),c=text.indexOf('function renderKeyState('),d=text.indexOf('\npasswordUI =',c);
  assert.ok(a>=0&&b>a&&c>=0&&d>c);
  runInNewContext(text.slice(a,b)+'\n'+text.slice(c,d)+'\nthis.api={renderKeyState,renderOriginalAdmission,originalAdmissionAction,state:()=>originalAdmissionState};',context);
@@ -174,7 +177,7 @@ test('R13 PUBLIC real key finally notification and normal renderer status route 
  const renderer=publicRenderer({originalAdmissionStatus:()=>{requests++;if(requests>12)return Promise.resolve({ok:false});return routes.get('wallet:original-admission-status')();}});
  const main=source('main.mjs'),routeStart=main.indexOf("handleWalletIPC('wallet:original-admission-status'"),routeEnd=main.indexOf('\n',main.indexOf("handleWalletIPC('wallet:original-admission-cancel'",routeStart));
  const subStart=main.indexOf('let lastReviewAccount = null;'),subEnd=main.indexOf('\nconst sensitiveIPC',subStart);
- const context={originalAdmissionEntry:f.entry,keyAccess:key,handleWalletIPC:(name,handler)=>routes.set(name,handler),safeIPC:async action=>{try{return {ok:true,value:await action()};}catch{return {ok:false};}},mainWindow:{webContents:{send:(channel,value)=>frames.push(['security',value])}},multichainSecurityContext:null,multichain:null,familyBitcoinTransfer:null,familyBitcoinSubmission:null,familyTronTransfer:null,familyTronSubmission:null,recipientCameraPermission:{invalidate(){}},authorizationController:null,walletConnectInbox:{pending:()=>[]},walletConnectProposalAccounts:new Map(),walletConnect:null,nativeWallet:null,drainWalletConnectInbox(){}};
+ const context={walletClient:null,nativePayMainEntry:null,originalAdmissionEntry:f.entry,keyAccess:key,handleWalletIPC:(name,handler)=>routes.set(name,handler),safeIPC:async action=>{try{return {ok:true,value:await action()};}catch{return {ok:false};}},mainWindow:{webContents:{send:(channel,value)=>frames.push(['security',value])}},multichainSecurityContext:null,multichain:null,familyBitcoinTransfer:null,familyBitcoinSubmission:null,familyTronTransfer:null,familyTronSubmission:null,recipientCameraPermission:{invalidate(){}},authorizationController:null,walletConnectInbox:{pending:()=>[]},walletConnectProposalAccounts:new Map(),walletConnect:null,nativeWallet:null,drainWalletConnectInbox(){}};
  runInNewContext(main.slice(routeStart,routeEnd)+'\n'+main.slice(subStart,subEnd),context);
  key.setAccount('PUBLIC-A');await key.unlock();
  const flush=async()=>{for(let i=0;i<60;i++){await ticks(4);const frame=frames.shift();if(frame){if(frame[0]==='security')renderer.renderKeyState(frame[1]);else renderer.renderOriginalAdmission(frame[1]);}}};

@@ -2,11 +2,11 @@
 // not own a Native profile, authenticate an approval, or open a signer. Only
 // Main can acquire the live permission and reserve its original in the journal.
 import {types} from 'node:util';
-import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {canonicalJSON} from './wallet-canonical.mjs';
 import {decodePQTransferRequest,encodePQNativeTransfer,pqPublicBindingToRegistrationKeys} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {parsePQAccountAuthorization,planPQNativeTransfer,pqRegisteredPublicBinding} from '@ynx-chain/wallet-auth/pq-wallet-policy';
 import {verifyPQRegisteredMemberData} from '@ynx-chain/wallet-auth/pq-registered-member';
-import {exactData} from './features/pq-transaction/transfer-binding.mjs';
+import {exactData} from './features/pq-transaction/transfer-review-data.mjs';
 import {bindTransactionPermissionRequest} from './original-policy-supplier/transaction-permission-kernel.mjs';
 import {encodeObservedPolicyOriginal,decodeObservedPolicyOriginal} from './original-policy-supplier/operator-policy-original.mjs';
 import {parsePQTransferPreviewIntent} from './wallet-pq-transfer-preview.mjs';

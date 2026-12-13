@@ -7,7 +7,9 @@ extern "C" {
 #endif
 
 // Main-thread, one-shot delivery of the reviewed canonical envelope.
-// original = UTF-8 canonicalJSON({version:2,original:v2Original,salt,proofHeader})
+// original = UTF-8 canonicalJSON({approval,proposal})
+// proposal = {version:2,original:v2Original,salt,proofHeader}
+// approval = unpadded base64url of the device confirmation DER signature
 // The independent service verifies the device proof and its nonce binding.
 // The SHA256 acknowledgement covers all envelope bytes, up to 8 MiB.
 // Zero acknowledges receipt under the same authenticated peer and challenge.

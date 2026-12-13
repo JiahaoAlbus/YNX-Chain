@@ -412,11 +412,11 @@ export class PasswordWalletVault {
   /** Original reviewed TX-BATCH only. Encrypted backup+credential enter the
    * same-process private Native module; no portable handle/DER is produced.
    * Main's capture callback must adopt PUBLIC output before late checks. */
-  readPQTransactionOriginalV2(marker,guard){
+  async readPQTransactionOriginalV2(marker,guard){
     guard.assert();
     if(!marker?.account||marker.account!==guard.account||this.authorization.status().account!==marker.account)
       fail('ACCOUNT_CHANGED','The original belongs to a different account.');
-    const result=this.#pqNativeCustody.readOriginalV2(marker,guard);
+    const result=await this.#pqNativeCustody.readOriginalV2(marker,guard);
     guard.assert();return result;
   }
   assertPQNativeTransactionAvailable(version=1){
@@ -451,8 +451,11 @@ export class PasswordWalletVault {
     let staged=null,client=null;
     if(!initial&&request?.v2Marker){
       client=this.#currentTransferDevice();
-      staged=await client.prepareTransfer(request.v2Marker,()=>guard.assert());
-      guard.assert();
+      const observed=await client.prepareTransfer(request.v2Marker,()=>guard.assert());
+      guard.assert();client.assertTransferDevice();
+      staged=await this.#pqNativeCustody.confirmOriginalV2(request.v2Marker,observed,guard);
+      if(!staged||this.#currentTransferDevice()!==client)throw cancelled();
+      guard.assert();client.assertTransferDevice();
     }
     const current=await this.#readUnlocked(guard),account=current.vault.activeAccount;
     if(guard.account!==account||expectedBinding?.owner!==account)throw cancelled();

@@ -104,8 +104,7 @@ import { decodeInvoiceReferenceQR } from "./wallet-invoice-reference-qr.mjs";
 import {createDesktopPayService,installDesktopPayIPC} from "./wallet-pay-service.mjs";
 import {createWalletNativePayProductStartup} from './wallet-native-pay-product-startup.mjs';
 import {createWalletNativePayProduct,installWalletNativePayProductIPC} from './wallet-native-pay-product.mjs';
-import {initializeOriginalWalletMainNamespaceV1} from '@ynx-chain/wallet-auth/original-wallet-main-namespace-bootstrap';
-import {createWalletMainNamespaceStartup} from './wallet-main-namespace-startup.mjs';
+import {originalMainNamespaceStartup,refreshWalletImage} from './wallet-main-runtime.mjs';
 import {DesktopNativePayChain} from "./native-pay-chain.mjs";
 import { parsePaymentRecipient, decodePaymentRecipientQR } from "./native-payment-recipient.mjs";
 import { canonicalizeWindowsYNXWalletProtocolUrl, extractYNXWalletProtocolUrl, parsePayInvoiceActivation } from "./protocol-activation.mjs";
@@ -168,7 +167,12 @@ let originalDeviceRegistration;
 let pqTransactionSubmission;
 let originalPQPaySupply=null,originalPQPayComposition=null,originalPQPayCompositionCause,originalPQPayBootEntered=false;
 let nativePayMainEntry=null,nativePayProduct=null,standalonePayNavigationSteps=null;
-const originalMainNamespaceStartup=createWalletMainNamespaceStartup({initialize:initializeOriginalWalletMainNamespaceV1});
+async function refreshInstalledImage(){
+ if(process.platform!=='darwin'||localAccountQA||isolatedProfile||!app.isPackaged)return;
+ const guard=keyAccess.current();guard.assert();
+ await refreshWalletImage();guard.assert();
+ if(accountChangeInProgress)throw Error('WALLET_CLIENT_CHANGED');
+}
 let pqFinalityCollection;
 let originalIDEIdentityPeer;
 const originalIDEIdentityPeerOwner=createWalletIDEIdentityPeerOwner({
@@ -740,6 +744,7 @@ handleWalletIPC('wallet:prepare-device-create',(_event,...args)=>sensitiveIPC(as
  if(args.length)throw Object.assign(Error('Device creation uses only the original app request.'),{code:'DEVICE_CREATE_ZERO_INPUT'});
  if(!originalDeviceCreation)throw Error('Wallet is starting.');if(accountChangeInProgress)throw Error('The selected account is changing.');let request;
  try{
+  await refreshInstalledImage();
   request=await originalDeviceCreation.prepareReview();keyAccess.current().assert();
   if(!mainWindow||mainWindow.isDestroyed())throw Error('Wallet review window is unavailable.');
   mainWindow.webContents.send('wallet:provider-request',request);keyAccess.current().assert();return Object.freeze({requestId:request.id,phase:'review'});
@@ -749,6 +754,7 @@ handleWalletIPC('wallet:device-create-status',()=>safeIPC(()=>originalDeviceCrea
 handleWalletIPC('wallet:prepare-device-registration',(_event,...args)=>sensitiveIPC(async()=>{
  if(args.length)throw Object.assign(Error('Use the original prepared device.'),{code:'DEVICE_REGISTRATION_ZERO_INPUT'});
  if(!originalDeviceCreation||!originalDeviceRegistration||accountChangeInProgress)throw Object.assign(Error('The original device selection is unavailable.'),{code:'DEVICE_REGISTRATION_ORIGINAL_SELECTION_REQUIRED'});
+ await refreshInstalledImage();
  const state=originalDeviceCreation.readStatusDATA(),selection=originalDeviceCreation.readOriginalRegistrationSelectionDATA(state.requestId);let request;
  try{
   request=await originalDeviceRegistration.prepareReview(selection);keyAccess.current().assert();
@@ -767,6 +773,7 @@ handleWalletIPC('wallet:prepare-device-completion',(_event,...args)=>sensitiveIP
  if(!originalDeviceRegistration||accountChangeInProgress)throw Object.assign(Error('The original account is unavailable.'),{code:'DEVICE_REGISTRATION_ORIGINAL_SELECTION_REQUIRED'});
  if(typeof originalDeviceRegistration.prepareCompletionReview!=='function')throw Object.assign(Error('The original completion stage is unavailable.'),{code:'DEVICE_COMPLETION_STAGE_NOT_SUPPLIED'});
  let request;try{
+  await refreshInstalledImage();
   request=await originalDeviceRegistration.prepareCompletionReview(args[0]);keyAccess.current().assert();
   if(!mainWindow||mainWindow.isDestroyed())throw Error('Wallet review window is unavailable.');
   mainWindow.webContents.send('wallet:provider-request',request);keyAccess.current().assert();return Object.freeze({requestId:request.id,phase:'review'});
@@ -774,6 +781,7 @@ handleWalletIPC('wallet:prepare-device-completion',(_event,...args)=>sensitiveIP
 }));
 handleWalletIPC('wallet:manage-original-session',(_event,...args)=>sensitiveIPC(async()=>{
   if(args.length!==2||!walletClient||accountChangeInProgress)throw Error('WALLET_CLIENT_ORIGINAL_REQUIRED');
+  if(args[0]==='finish'||args[0]==='current')await refreshInstalledImage();
   return walletClient.manage(...args);
 }));
 handleWalletIPC('wallet:device-registration-history',(_event,...args)=>sensitiveIPC(async()=>{
@@ -809,12 +817,16 @@ handleWalletIPC('wallet:finalize-original-device',(_event,...args)=>sensitiveIPC
  if(args.length)throw Object.assign(Error('Use the original app request.'),{code:'DEVICE_FINALIZATION_ZERO_INPUT'});
  const review=authorizationController?.pending;
  if(!originalDeviceFinalization||accountChangeInProgress||!review||review.loadingAccount||review.account!==keyAccess.status().account)throw Object.assign(Error('请从原应用发起连接，再完成原设备记录。 / Start from the original app, then finish its device record.'),{code:'DEVICE_FINALIZATION_ORIGINAL_REQUEST_REQUIRED'});
+ await refreshInstalledImage();
+ if(authorizationController.pending!==review)throw Error('DEVICE_FINALIZATION_ORIGINAL_REQUEST_REQUIRED');
  return originalDeviceFinalization.finalizeOriginal(review.request);
 }));
 handleWalletIPC('wallet:query-original-device',(_event,...args)=>sensitiveIPC(async()=>{
  if(args.length)throw Object.assign(Error('Use the original app request.'),{code:'DEVICE_QUERY_ZERO_INPUT'});
  const review=authorizationController?.pending;
  if(!originalDeviceQuery||accountChangeInProgress||!review||review.loadingAccount||review.account!==keyAccess.status().account)throw Object.assign(Error('请从原应用重新发起连接，再查询该设备。 / Start the connection from the original app, then check its device.'),{code:'DEVICE_QUERY_ORIGINAL_REQUEST_REQUIRED'});
+ await refreshInstalledImage();
+ if(authorizationController.pending!==review)throw Error('DEVICE_QUERY_ORIGINAL_REQUEST_REQUIRED');
  return originalDeviceQuery.queryOriginal(review.request);
 }));
 handleWalletIPC('wallet:cancel-device-create',()=>safeIPC(async()=>{
@@ -1108,6 +1120,7 @@ handleWalletIPC("wallet:provider-action", (event, id, action) => sensitiveIPC(as
     else if(action==='approve'&&walletAuthority.isPendingPQTransactionReview(id))capsule=captureOriginalWalletTransactionApprovalIPC(event,id,'sign');
     else if(action==='approve'&&walletAuthority.isPendingPQMigrationBroadcastReview(id)){capsule=captureOriginalWalletMigrationBroadcastApprovalIPC(event,id);migrationCapsule=true;}
     else if(action==='approve'&&walletAuthority.isPendingPQBroadcastReview(id))capsule=captureOriginalWalletTransactionApprovalIPC(event,id,'broadcast');
+    if(capsule){await refreshInstalledImage();lease.assert();}
     response = action === "approve" ? await walletAuthority.approve(id,capsule) : rejectProviderRequest(id);
   } catch (error) {
     response = { status: "error", code: Number.isInteger(error?.code) ? error.code : 4001, message: error?.message ?? "Provider request failed", ...(error?.data ? { data: error.data } : {}) };
@@ -1297,6 +1310,10 @@ if (singleInstanceLock) app.whenReady().then(async () => {
       if(!walletClient)throw Object.assign(Error('WALLET_CLIENT_CHECK_CURRENT_FIRST'),{code:'WALLET_CLIENT_CHECK_CURRENT_FIRST'});
       return walletClient;
     }, pqSDK:Object.freeze({...pqKeySDK,...pqBackupSDK,...pqContractSDK}) });
+  if(process.platform==='darwin'&&app.isPackaged&&!localAccountQA&&!isolatedProfile){
+    try{await refreshWalletImage();}catch{/* fixed SDK below denies an unadmitted image */}
+    if(originalMainNamespaceStartup.isClosing())return;
+  }
   originalAdmissionVault=passwordVault;
   if(process.platform==='darwin'){
     const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA});

@@ -162,8 +162,12 @@ Main calls the one-shot function in `ProfilePublish.h` on the same native
 main thread, outside an active lease. The existing checks on registration,
 held directory, exclusive lock, endpoint, audit token and lifetime all apply.
 The operation locator uses the acquisition syntax. Supply the exact UTF-8
-bytes of `canonicalJSON({version:2, original:v2Original, salt, proofHeader})`
-in the original buffer. Total length is at most 8 MiB. The salt is 32 fresh
+bytes of `canonicalJSON({approval,proposal})` in the original buffer.
+The proposal is `{version:2,original:v2Original,salt,proofHeader}`.
+The approval is the unpadded base64url DER signature on the exact confirmation
+message in `scripts/auth-service/transaction-profile/review.mjs`. The selected
+approval key is bound to the registration and requires user presence.
+It cannot substitute for either post-quantum signature. Total length is at most 8 MiB. The salt is 32 fresh
 random bytes in unpadded base64url. The proof header is the independent V4
 GET device-state proof. Its nonce binds the original, selection, salt and
 signature domain. Verify the full proof, canonical bytes, currentness and

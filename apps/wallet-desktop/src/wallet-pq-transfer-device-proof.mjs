@@ -2,7 +2,7 @@
 // signature authenticates only a current-session read. The independent,
 // single-use transaction approval is retained and checked separately.
 import {createHash} from 'node:crypto';
-import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {canonicalJSON} from './wallet-canonical.mjs';
 import {decodeProductSessionProofHeaderV4} from '@ynx-chain/wallet-auth/product-session-proof-v4';
 import {inspectProductSessionHTTPProofForDeviceRecordV4Data} from '@ynx-chain/wallet-auth/product-session-device-registration-v4';
 import {parsePQTransferV2OriginalDATA} from './wallet-pq-v2-original.mjs';

@@ -386,6 +386,7 @@ async function approvalFixture(t,{onRecheck,acquire,migration=false,activeMigrat
    Object.assign(api,{
      originalPQV2Capabilities:()=>2,
      originalPQPublishV2:()=>assert.fail('No real daemon in a control'),
+     originalPQConfirmationSignV1:()=>assert.fail('No hardware dialog in a control'),
      originalPQReadOriginalV2:()=>assert.fail('Sign cannot silently read an earlier operation'),
      originalPQTransactionOnceV2(id,op){
        assert.equal(id,1n);assert.equal(op.toString('ascii'),selected.operationId);
@@ -394,8 +395,13 @@ async function approvalFixture(t,{onRecheck,acquire,migration=false,activeMigrat
      originalPQCopyOutcomeV2:project,
    });
  }
- const custody=native?Object.freeze({...native.custody,publishOriginalV2(marker,token,guard){
+ let observedGuard,confirmed;
+ const custody=native?Object.freeze({...native.custody,async confirmOriginalV2(marker,token,guard){
    guard.assert();assert.equal(marker,selected);assert.equal(token,selected);
+   assert.equal(observedGuard,undefined);observedGuard=guard;
+   confirmed=Object.freeze({testOnly:true});return confirmed;
+ },publishOriginalV2(marker,token,guard){
+   guard.assert();assert.equal(guard,observedGuard);assert.equal(marker,selected);assert.equal(token,confirmed);
  }}):undefined;
  const f=await fixture(t,SDK,custody,native?()=>DEVICE:null),snapshot=migration&&!activeMigration?parsePQAccountAuthorization({owner:f.account,executionHeight:'30',ledgerNonce:'9007199254740993',algorithmVersion:'legacy',enabled:true,policyVersion:'YNX-ACCOUNT-POLICY/v1',networkId:CHAIN,enableAt:'10',records:[]},{chainId:CHAIN,nativeChainId:'6423',owner:f.account}):syntheticTransfer(f).snapshot;await f.lifecycle.run(()=>f.vault.savePQKeys({handle:f.handle,publicBinding:f.binding,operationId:'QA-sign-source'}));
  // Synthetic PUBLIC policy producer only. Production never rebuilds this
@@ -596,13 +602,14 @@ test('normal shutdown waits for late original acquisition and selects one cleanu
 test('mounted normal UI click reaches actual original main request and approval bodies with QA crypto',async t=>{
  const f=await approvalFixture(t,{nativeTransaction:true,transactionPermission:true}),main=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),handlers=new Map(),events=[];
  const {normalizeWalletPQTransferInput}=await import('../src/wallet-pq-transfer-input.mjs');
- const context={...transactionAuth,normalizeWalletPQTransferInput,handleWalletIPC:(name,callback)=>handlers.set(name,callback),walletAuthority:f.authority,keyAccess:f.lifecycle,mainWindow:{isDestroyed:()=>false,webContents:{send:(...args)=>events.push(args)}},sensitiveIPC:(action,options)=>f.lifecycle.run(action,options),walletConnectRequests:new Map(),accountChangeInProgress:false,originalDeviceRegistration:null,originalDeviceCreation:null};
+ let imageChecks=0;
+ const context={refreshInstalledImage:async()=>{imageChecks++;f.lifecycle.current().assert();},...transactionAuth,normalizeWalletPQTransferInput,handleWalletIPC:(name,callback)=>handlers.set(name,callback),walletAuthority:f.authority,keyAccess:f.lifecycle,mainWindow:{isDestroyed:()=>false,webContents:{send:(...args)=>events.push(args)}},sensitiveIPC:(action,options)=>f.lifecycle.run(action,options),walletConnectRequests:new Map(),accountChangeInProgress:false,originalDeviceRegistration:null,originalDeviceCreation:null};
  const start=main.indexOf("async function prepareLocalPQTransferReview"),end=main.indexOf('\nhandleWalletIPC("wallet:transaction-history"',start),a=main.indexOf('handleWalletIPC("wallet:provider-action"'),b=main.indexOf('\nasync function handleCallback',a);
  assert.ok(start>=0&&end>start&&a>=0&&b>a);runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),Object.assign(context,{installLocalRecordReaders,PQ_CANONICAL_NETWORK_ID:CHAIN,safeIPC:fn=>fn()}));
  const nodes=new Map(),node=()=>({value:'',textContent:'',disabled:false,append(value){this.child??=value;},addEventListener(name,callback){this[name]=callback;}}),doc={querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},createElement:node};doc.querySelector('#transfer-to').value='0x'+'2'.repeat(40);doc.querySelector('#transfer-amount').value='3';
  const ui=createPQTransferReviewUI({document:doc,getKeyState:()=>f.lifecycle.status(),api:{preparePQTransfer:async input=>({ok:true,value:await handlers.get('wallet:pq-transfer-review')({},input)})}});ui.render();assert.equal(doc.querySelector('#transfer-form').child.disabled,false);assert.equal(doc.querySelector('#transfer-form').child.type,'button');
  await doc.querySelector('#transfer-form').child.click();assert.match(doc.querySelector('#transfer-result').textContent,/Waiting for the original approval window/);assert.equal(events.length,1);assert.equal(events[0][0],'wallet:provider-request');assert.equal(f.native.counts.once,0);
- const result=await handlers.get('wallet:provider-action')(createPublicWalletEvent(),events[0][1].id,'approve');assert.equal(result.status,'success');assert.equal(result.result.submitted,false);assert.equal(result.responseDelivered,false);assert.equal((await f.store.readPQOriginals(f.account,()=>{})).length,1);assert.equal(f.native.counts.once,1);
+ const result=await handlers.get('wallet:provider-action')(createPublicWalletEvent(),events[0][1].id,'approve');assert.equal(imageChecks,1);assert.equal(result.status,'success');assert.equal(result.result.submitted,false);assert.equal(result.responseDelivered,false);assert.equal((await f.store.readPQOriginals(f.account,()=>{})).length,1);assert.equal(f.native.counts.once,1);
 });
 async function exerciseBufferedTransfer(t,full){
  const f=await approvalFixture(t,{nativeTransaction:true,transactionPermission:true}),main=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),renderer=await fs.readFile(new URL('../src/renderer.js',import.meta.url),'utf8'),handlers=new Map();

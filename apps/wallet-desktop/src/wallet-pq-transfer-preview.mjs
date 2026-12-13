@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
-import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {canonicalJSON} from './wallet-canonical.mjs';
 import {encodePQNativeTransfer,decodePQTransferRequest} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
-import {pqTransferReviewBinding,exactData} from './features/pq-transaction/transfer-binding.mjs';
+import {pqTransferReviewBinding,exactData} from './features/pq-transaction/transfer-review-data.mjs';
 
 const bind=bytes=>Object.freeze({bytes:String(bytes.length),sha3_512:createHash('sha3-512').update(bytes).digest('hex'),sha512:createHash('sha512').update(bytes).digest('hex')});
 /** Public immutable display DATA from the existing trusted pending review.

@@ -25,7 +25,7 @@ export async function readInterruptedTransfer({operationId,networkId,store,vault
     fail('PQ_NATIVE_ORIGINAL_BINDING');
   const base={operationId,account,networkId,queryOnly:true,canRetry:false,submissionUnknown:true};
   if(originalReadHash)return Object.freeze({...base,observation:'recorded-member',hash:originalReadHash});
-  const ticket=vault.readPQTransactionOriginalV2(prior.marker,guard);
+  const ticket=await vault.readPQTransactionOriginalV2(prior.marker,guard);
   current();
   if(ticket?.operationId!==operationId||ticket.authorized!==false||ticket.canRetry!==false||
      ticket.submissionUnknown!==true||!['recorded-member','unknown','recorded-failure'].includes(ticket.observation))

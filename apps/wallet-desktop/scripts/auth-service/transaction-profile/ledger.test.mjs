@@ -63,3 +63,23 @@ test('a cold current guard cannot accept an older signed head, lower height or w
  }
  db=open();assert.deepEqual(db.previous(),view);db.close();
 });
+
+test('same protected history is read across a reviewed image change, never used for a second sign',supported,t=>{
+ const {dir,open,selection}=space(t);
+ let db=open();
+ db.publish(op,peer,owner,bytes,100,130);
+ const p0=db.previous();
+ db.observe(p0,{sequence:1,floor:0,head:sha('profile'),timeFloor:2,executionHeight:'5'},sha('current'));
+ assert.deepEqual(db.previous('device'),p0);
+ db.observe(p0,{sequence:3,floor:1,head:sha('session'),timeFloor:4,executionHeight:'7'},sha('other current'),'device');
+ assert.equal(db.previous().sequence,1);
+ assert.equal(db.previous('device').sequence,3);
+ assert.throws(()=>db.previous('caller-chosen'));
+ db.close();
+ const reviewed={...selection,initialRegistration:selection.registrationDigest,registrationDigest:sha('new-app')};
+ db=openJournal(dir,reviewed);
+ assert.equal(db.lookup(op).registration,selection.registrationDigest);
+ assert.throws(()=>db.claim(op,peer,sha(bytes),challenge,110));db.close();
+ db=openJournal(dir,reviewed);
+ assert.throws(()=>db.publish(op,peer,owner,bytes,120,150));db.close();
+});

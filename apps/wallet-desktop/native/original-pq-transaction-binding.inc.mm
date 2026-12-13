@@ -1,5 +1,6 @@
 // Main-only synchronous NAPI -> original Auth C exports. All calls stay
-// on the same Node main thread. No async pool, DER, provider or IPC interface.
+// on the same Node main thread. The separate asynchronous confirmation only
+// checks consent; it never acquires a transaction owner or a Core handle.
 #include "pq-transaction/NativePQCustody.h"
 static bool PQTXArgs(napi_env env,napi_callback_info info,size_t want,napi_value *out){
  size_t count=want+1;napi_value a[10];if(want>8||napi_get_cb_info(env,info,&count,a,nullptr,nullptr)!=napi_ok||count!=want)return false;for(size_t i=0;i<want;i++)out[i]=a[i];return true;
@@ -50,6 +51,7 @@ static napi_value PQInitialOnce(napi_env env,napi_callback_info info){napi_value
 template<int32_t (*Call)(uint64_t)>static napi_value PQTXStatus(napi_env env,napi_callback_info info){napi_value a[1],result;uint64_t id;if(!PQTXArgs(env,info,1,a)||!PQTXID(env,a[0],&id))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");if(napi_create_int32(env,Call(id),&result)!=napi_ok)return nullptr;return result;}
 #if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
 #include "pq-transaction/profile-v2/ProfilePublish.h"
+#include "pq-transaction/confirmation-v1/WalletConfirmation.h"
 static napi_value PQTXPublishV2(napi_env env,napi_callback_info info){
  napi_value args[2],result;
  const uint8_t *op=nullptr,*original=nullptr;size_t n=0,m=0;
@@ -103,6 +105,9 @@ static napi_value PQTXCapabilitiesV2(napi_env env,napi_callback_info info){
 }
 #endif
 static bool RegisterOriginalPQTransaction(napi_env env,napi_value exports){
+#if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
+ if(YNXInstallWalletConfirmationV1(env,exports)!=napi_ok)return false;
+#endif
  struct Entry{const char*name;napi_callback callback;};
  Entry rows[]={{"originalPQOpen",PQTXOpen},{"originalPQCurrent",PQTXStatus<ynx_auth_pq_native_current_v1>},{"originalPQRetire",PQTXStatus<ynx_auth_pq_native_retire_v1>},{"originalPQTransactionOnce",PQTXOnce},{"originalPQCopyOutcome",PQTXCopy},{"originalPQClose",PQTXStatus<ynx_auth_pq_native_close_v1>},{"originalPQReleaseClosed",PQTXStatus<ynx_auth_pq_native_release_closed_v1>},{"originalPQCapabilities",PQTXCapabilities},{"originalPQOpenInitial",PQInitialOpen},{"originalPQInitialOnce",PQInitialOnce},
 #if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
