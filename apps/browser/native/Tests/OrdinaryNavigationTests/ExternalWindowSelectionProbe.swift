@@ -48,6 +48,10 @@ typealias BrowserController = ExternalWindowController
     var activeID: UUID?
     var documentGenerations: [UUID: UInt64] = [:]
     var pendingTargets: [UUID: URL] = [:]
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
+    var nextAddressSearch: SearchEngineChoice?
+    var searchPresentationUpdates = 0
+    func refreshSearchPresentation() { searchPresentationUpdates += 1 }
     var webViews: [UUID: WKWebView] = [:]
     var showingLibrary = false
     var walletCallbacks: [URL] = []
@@ -113,7 +117,11 @@ typealias BrowserController = ExternalWindowController
                         expected target: ExternalWindowController) async throws {
         let counts = ([root] + root.ownedWindows).map { ($0, $0.tabs.count, $0.window.frontCalls, $0.activeID) }
         let finish = target.finished
+        let updates = target.searchPresentationUpdates
+        target.nextAddressSearch = .init(tab: target.activeID!, provider: nil)
         root.application(NSApplication.shared, open: [base.appendingPathComponent(path)])
+        try check(target.nextAddressSearch == nil && target.searchPresentationUpdates == updates + 1,
+                  "new-tab-cleared-old-one-shot-choice-" + path)
         try check(target.tabs.last?.url == base.appendingPathComponent(path).absoluteString,
                   "external-link-target-" + path)
         try check(target.tabs.count == counts.first(where: { $0.0 === target })!.1 + 1 &&

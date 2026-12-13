@@ -128,3 +128,79 @@ struct RoutedNormalProofLeaseState {
     }
     func live(now: UInt64) -> Bool { childSession != nil && now >= lastHeartbeat && now - lastHeartbeat < 750_000_000 }
 }
+
+// A distinct selector, value domain, Root and target for one signed network
+// measurement. These DTOs are lookup data only, never a production capability.
+@objc protocol ScopedNetworkProofControl {
+    func registerMeasurementProof(_ request: Data, withReply reply: @escaping (Data?, String?) -> Void)
+    func authorizeMeasurementProof(_ request: Data, withReply reply: @escaping (Data?, String?) -> Void)
+}
+public struct RoutedMeasurementProofBinding: Codable, Equatable, Sendable {
+    public let purpose, rootRunID, epoch, providerGeneration, rootAuditTokenSHA256: String
+    public let scopeID, scopeSHA256, stageSHA256: String
+    public var proofRunID: String { scopeID }
+    public init(purpose: String, rootRunID: String, epoch: String, providerGeneration: String,
+                rootAuditTokenSHA256: String, scopeID: String, scopeSHA256: String, stageSHA256: String) throws {
+        self.purpose = purpose; self.rootRunID = rootRunID; self.epoch = epoch
+        self.providerGeneration = providerGeneration; self.rootAuditTokenSHA256 = rootAuditTokenSHA256
+        self.scopeID = scopeID; self.scopeSHA256 = scopeSHA256; self.stageSHA256 = stageSHA256
+        try validate()
+    }
+    public func validate() throws {
+        guard purpose == "nym-runtime-proof", rootRunID != scopeID,
+              [rootRunID,scopeID].allSatisfy({ UUID(uuidString:$0)?.uuidString.lowercased() == $0 }),
+              [epoch,providerGeneration].allSatisfy({ UUID(uuidString:$0)?.uuidString == $0 }),
+              [rootAuditTokenSHA256,scopeSHA256,stageSHA256].allSatisfy(Self.isHash)
+        else { throw RoutedNormalProofFailure.invalidBinding }
+    }
+    static func isHash(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.contains(where: { $0 != 48 }) &&
+            value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    }
+}
+struct RoutedMeasurementProofTarget: Codable, Equatable, Sendable {
+    let proofURL: URL, reviewedOrigin: URL
+    let responseSHA256: String
+    func validate(binding: RoutedMeasurementProofBinding) throws {
+        try binding.validate()
+        guard RoutedMeasurementProofBinding.isHash(responseSHA256),
+              let host = reviewedOrigin.host, RoutedNormalProofTarget.publicHostname(host),
+              reviewedOrigin.absoluteString == "https://" + host,
+              proofURL.absoluteString == "https://" + host + "/ynx-route-probe/" + binding.scopeID + "/proof"
+        else { throw RoutedNormalProofFailure.invalidScope }
+    }
+}
+public struct RoutedMeasurementProofScope: Codable, Equatable, Sendable {
+    public let proofURL: URL, reviewedOrigin: URL
+    public let responseSHA256: String
+    public let routePort: UInt16
+    func validate(binding: RoutedMeasurementProofBinding) throws {
+        guard routePort >= 1024 else { throw RoutedNormalProofFailure.invalidScope }
+        try RoutedMeasurementProofTarget(proofURL:proofURL, reviewedOrigin:reviewedOrigin,
+            responseSHA256:responseSHA256).validate(binding:binding)
+    }
+    func validate(_ request: URLRequest, binding: RoutedMeasurementProofBinding) throws {
+        try validate(binding:binding)
+        guard request.url?.absoluteString == proofURL.absoluteString, (request.httpMethod ?? "GET") == "GET",
+              request.httpBody == nil, request.httpBodyStream == nil else { throw RoutedNormalProofFailure.invalidScope }
+    }
+}
+struct RoutedMeasurementProofRequest: Codable, Sendable {
+    let schema: String, operation: String, nonce: String
+    let sequence: UInt64
+    let binding: RoutedMeasurementProofBinding
+    let ownAuditToken: Data
+    let helperAuditTokenSHA256: String
+    let readyBackendAuditTokenSHA256: String?, readyMarkerSHA256: String?
+    let scope: RoutedMeasurementProofTarget?
+    let requestURL: URL?, requestMethod: String?
+}
+struct RoutedMeasurementProofReply: Codable, Sendable {
+    let schema: String, nonce: String
+    let sequence: UInt64
+    let binding: RoutedMeasurementProofBinding
+    let helperAuditTokenSHA256: String, providerSHA256: String
+    let graphRevision: UInt64
+    let scope: RoutedMeasurementProofScope
+    let leaseMilliseconds: UInt32
+}

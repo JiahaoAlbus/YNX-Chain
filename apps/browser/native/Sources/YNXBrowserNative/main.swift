@@ -55,8 +55,10 @@ final class LibraryDocumentView: NSView {
     private let searchEngineButton = NSButton()
     private struct SearchEngineChoice {
         let tab: UUID
-        let provider: BrowserSearchProvider
+        // nil denotes the embedded index. No made-up URL can escape to WebKit.
+        let provider: BrowserSearchProvider?
     }
+    private var localResultPanels: [UUID:BrowserLocalSearchPanel] = [:]
     private var nextAddressSearch: SearchEngineChoice?
     private var menuAddressChoice: SearchEngineChoice?
     private var addressFeedback: (previous: String, hint: String)?
@@ -152,9 +154,24 @@ final class LibraryDocumentView: NSView {
     private func searchName(_ provider: BrowserSearchProvider) -> String {
         standardSearchProviders.first(where: { $0.template == provider.template })?.name ?? provider.destinationHost
     }
-    private var addressSearchProvider: BrowserSearchProvider? {
+    private var activeAddressChoice: SearchEngineChoice? {
         guard let choice = nextAddressSearch, activeID == choice.tab else { return nil }
-        return choice.provider
+        return choice
+    }
+    private var addressSearchProvider: BrowserSearchProvider? { activeAddressChoice?.provider }
+    private var embeddedByDefault: Bool {
+        !isPrivateWindow && effectiveLocalPort == nil && defaults.bool(forKey:"ordinaryEmbeddedSearch")
+    }
+    private var addressUsesEmbeddedSearch: Bool {
+        if let choice = activeAddressChoice { return choice.provider == nil }
+        return embeddedByDefault
+    }
+    private var addressEngineName: String {
+        addressUsesEmbeddedSearch ? "YNX Search" : addressSearchProvider.map(searchName) ?? providerDisplayName
+    }
+    private var addressEngineHost: String {
+        addressUsesEmbeddedSearch ? "Python documentation · On this Mac" :
+            addressSearchProvider?.destinationHost ?? searchDestination
     }
     // A remembered destination is not consent to send text to a replacement
     // process after a restart. Confirmation is deliberately window-local.
@@ -165,11 +182,13 @@ final class LibraryDocumentView: NSView {
     }
     private var effectiveLocalPort: UInt16? { localSearchPort ?? pendingLocalPort }
     private var searchDestination: String {
+        if embeddedByDefault { return "Python documentation · On this Mac" }
         if let port = effectiveLocalPort { return "127.0.0.1:\(port)" }
         return searchProvider.destinationHost
     }
     private var providerDisplayName: String {
-        if effectiveLocalPort != nil { return "YNX Search" }
+        if embeddedByDefault { return "YNX Search" }
+        if effectiveLocalPort != nil { return "Local server" }
         return searchName(searchProvider)
     }
     private func resolveOrdinaryInput(_ input: String, provider: BrowserSearchProvider? = nil) throws -> (url: URL, isSearch: Bool) {
@@ -331,14 +350,18 @@ final class LibraryDocumentView: NSView {
         buildMenu()
         // Initial makeKeyAndOrderFront precedes restoration: do not overwrite the
         // saved session with the still-empty startup controller.
-        if launchCompleted { persistTabs() }
+        if launchCompleted {
+            persistTabs()
+            if let id = activeID, !showingLibrary { localResultPanels[id]?.refresh() }
+        }
         if window.frame.width < minimumWindowSize.width || window.frame.height < minimumWindowSize.height {
             enforceUsableWindowFrame()
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        clearNextAddressSearch()
+        // Menu tracking can briefly take key focus. The tab-scoped choice
+        // stays visible until submit, Escape, cancellation or a tab change.
         pageFinder.dismiss()
     }
 
@@ -652,7 +675,7 @@ final class LibraryDocumentView: NSView {
     }
     private func makeHomeView() -> BrowserHomeView {
         BrowserHomeView(
-            navigate: { [weak self] input in _ = self?.navigate(input) },
+            navigate: { [weak self] input in self?.submitAddressText(input) },
             retry: { [weak self] in
                 guard let self, let id = self.activeID, self.failedTargets[id] != nil,
                       let target = self.pendingTargets[id], self.retryableGETTargets[id] == target else { return }
@@ -664,7 +687,7 @@ final class LibraryDocumentView: NSView {
     private func updateHomeData() {
         guard let id = activeID else { return }
         homeView.updatePrivateMode(tabs.first(where: { $0.id == id })?.isPrivate ?? isPrivateWindow)
-        homeView.updateSearchProvider(name: providerDisplayName, host: searchDestination)
+        homeView.updateSearchProvider(name:addressEngineName,host:addressEngineHost)
         let failed = failedTargets[id] != nil && !homeOverlayTabIDs.contains(id)
         let canRetry = pendingTargets[id].map { retryableGETTargets[id] == $0 } ?? false
         let canGoBack = recoverableFailureView(for: id) != nil || webViews[id]?.canGoBack == true
@@ -673,6 +696,7 @@ final class LibraryDocumentView: NSView {
     @objc private func showHomeAction() {
         guard window.isKeyWindow else { return }
         guard let id = activeID else { openHomeTab(isPrivate: isPrivateWindow); return }
+        localResultPanels.removeValue(forKey:id)?.invalidate()
         showingLibrary = false
         if !homeTabIDs.contains(id) {
             homeOverlayTabIDs.insert(id)
@@ -886,6 +910,12 @@ final class LibraryDocumentView: NSView {
     private func renderActivePage() {
         guard let id = activeID, let tab = tabs.first(where: { $0.id == id }) else { return }
         if showingLibrary { attachToPageHost(libraryPanel); return }
+        if let results = localResultPanels[id], homeTabIDs.contains(id) {
+            attachToPageHost(results)
+            selectSidebar("search")
+            security.stringValue = "YNX Search · Local Python documentation · No query sent online"
+            return
+        }
         if homeOverlayTabIDs.contains(id) {
             updateHomeData()
             attachToPageHost(homeView)
@@ -937,7 +967,7 @@ final class LibraryDocumentView: NSView {
             ? webViews[id]?.backForwardList.currentItem?.url.absoluteString : nil
         let location = loaded ?? pendingTargets[id]?.absoluteString ?? (homeTabIDs.contains(id) ? "" : tab.url)
         address.displayLocation(showingLibrary || homeOverlayTabIDs.contains(id) ? "" : location, for: id)
-        backButton?.isEnabled = showingLibrary || homeOverlayTabIDs.contains(id) || recoverableFailureView(for: id) != nil || provisionalReturnView(for: id) != nil || webViews[id]?.canGoBack == true
+        backButton?.isEnabled = showingLibrary || localResultPanels[id] != nil || homeOverlayTabIDs.contains(id) || recoverableFailureView(for: id) != nil || provisionalReturnView(for: id) != nil || webViews[id]?.canGoBack == true
         forwardButton?.isEnabled = !showingLibrary && webViews[id]?.canGoForward == true
         updateLoadingControl()
         refreshTabStrip()
@@ -955,7 +985,7 @@ final class LibraryDocumentView: NSView {
         let presentation = tabs.map { item in
             let title = pendingTargets[item.id].map {
                 (failedTargets[item.id] == nil ? "Loading · " : "Connection failed · ") + ($0.host ?? "page")
-            } ?? item.title
+            } ?? (localResultPanels[item.id] == nil ? item.title : "YNX Search")
             return PresentedTab(id: item.id, title: title, selected: item.id == id, isPrivate: item.isPrivate)
         }
         guard presentation != lastTabStrip else { return }
@@ -1051,7 +1081,48 @@ final class LibraryDocumentView: NSView {
         persistTabs()
         if activeID == id { renderActivePage(); refreshChrome() }
     }
-    @discardableResult private func navigate(_ input: String, provider: BrowserSearchProvider? = nil) -> Bool {
+    // Results live only on a clean native tab. Never replace an existing
+    // document or send an address draft to a different window.
+    private func searchDocuments(_ input:String) -> Bool {
+        guard !isPrivateWindow, window.isKeyWindow, let initial = activeID,
+              !BrowserOmnibox.isOnionInput(input) else { return false }
+        let query = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !homeTabIDs.contains(initial) || webViews[initial] != nil || pendingTargets[initial] != nil {
+            openHomeTab(isPrivate:false)
+        }
+        guard let id = activeID, homeTabIDs.contains(id), webViews[id] == nil else { return false }
+        localResultPanels.removeValue(forKey:id)?.invalidate()
+        // Forget the text entered on Home so Back never offers to send it
+        // again with another (possibly internet) provider.
+        homeViews.removeValue(forKey:id)
+        homeOverlayTabIDs.remove(id)
+        showingLibrary = false
+        let editor: () -> Void = { [weak self] in
+            guard let self, self.activeID == id, self.window.isKeyWindow else { return }
+            self.nextAddressSearch = SearchEngineChoice(tab:id,provider:nil)
+            self.refreshSearchPresentation()
+            _ = self.address.restoreDraft(query,selection:NSRange(location:0,length:query.utf16.count))
+        }
+        let panel = BrowserLocalSearchPanel(query:query,isolated:environment["YNX_BROWSER_PROFILE_SUITE"] != nil,
+            openHit:{ [weak self] url in
+                guard let self, !self.isPrivateWindow, self.activeID == id, self.window.isKeyWindow,
+                      !self.showingLibrary, self.localResultPanels[id]?.superview === self.pageHost,
+                      !BrowserOmnibox.isOnionInput(url.absoluteString), BrowserOmnibox.isNavigable(url) else { return }
+                self.openTab(url:url,isPrivate:false)
+            },edit:editor,choose:{ [weak self] in
+                guard let self, self.activeID == id, self.window.isKeyWindow else { return }
+                editor()
+                self.showSearchEngineMenu(self.searchEngineButton)
+            })
+        localResultPanels[id] = panel
+        address.displayLocation("",for:id,replacingDraft:true)
+        renderActivePage()
+        refreshChrome()
+        return true
+    }
+
+    @discardableResult private func navigate(_ input: String, provider: BrowserSearchProvider? = nil,
+                                             embedded: Bool = false) -> Bool {
         #if YNX_STANDARD_TIMING
         submittedAt = .now()
         defer { submittedAt = nil }
@@ -1063,6 +1134,7 @@ final class LibraryDocumentView: NSView {
         }
         do {
             let target = try resolveOrdinaryInput(input, provider: provider)
+            if target.isSearch, embedded { return searchDocuments(input) }
             if target.isSearch, provider == nil, localSearchPort == nil, let port = pendingLocalPort {
                 let original = activeID
                 let confirmation = NSAlert()
@@ -1107,6 +1179,7 @@ final class LibraryDocumentView: NSView {
         guard BrowserOmnibox.isNavigable(target) else { return }
         security.stringValue = "Loading \(target.host ?? "page")…"
         guard let id = activeID, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+        localResultPanels.removeValue(forKey:id)?.invalidate()
         homeOverlayTabIDs.remove(id)
         // A failed provisional request did not replace its retained document.
         // Clear that ended request before testing a fragment-only return: WebKit
@@ -1155,8 +1228,9 @@ final class LibraryDocumentView: NSView {
     }
     private func submitAddressText(_ input: String) {
         let provider = addressSearchProvider
+        let embedded = addressUsesEmbeddedSearch
+        guard navigate(input, provider: provider, embedded:embedded) else { return }
         clearNextAddressSearch()
-        guard navigate(input, provider: provider) else { return }
         if let view = activeWebView(), view.window === window { window.makeFirstResponder(view) }
         else { window.makeFirstResponder(nil) }
     }
@@ -1194,6 +1268,8 @@ final class LibraryDocumentView: NSView {
         retryableGETTargets.removeAll()
         failedProvisionalDocuments.removeAll()
         homeOverlayTabIDs.removeAll()
+        for panel in localResultPanels.values { panel.invalidate() }
+        localResultPanels.removeAll()
     }
     func windowWillClose(_ notification: Notification) {
         nextAddressSearch = nil
@@ -1271,16 +1347,24 @@ final class LibraryDocumentView: NSView {
                 item.target = self
                 item.representedObject = SearchEngineChoice(tab: tab, provider: provider)
                 let selected = action == #selector(useEngineOnce(_:)) ? addressSearchProvider : searchProvider
-                item.state = selected?.template == provider.template && (action == #selector(useEngineOnce(_:)) || effectiveLocalPort == nil) ? .on : .off
+                item.state = selected?.template == provider.template && (action == #selector(useEngineOnce(_:)) || (effectiveLocalPort == nil && !embeddedByDefault)) ? .on : .off
+            }
+            if !isPrivateWindow {
+                submenu.addItem(.separator())
+                let row = submenu.addItem(withTitle:"YNX Search · Python docs",action:action,keyEquivalent:"")
+                row.target = self
+                row.representedObject = SearchEngineChoice(tab:tab,provider:nil)
+                let chosen = action == #selector(useEngineOnce(_:)) ? activeAddressChoice != nil && addressUsesEmbeddedSearch : embeddedByDefault
+                row.state = chosen ? .on : .off
             }
         }
-        if addressSearchProvider != nil {
+        if activeAddressChoice != nil {
             menu.addItem(withTitle: "Cancel One-Time Choice", action: #selector(cancelNextAddressSearch), keyEquivalent: "").target = self
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Custom Search Template…", action: #selector(setSearchProvider), keyEquivalent: "").target = self
         if !isPrivateWindow {
-            let local = menu.addItem(withTitle: "YNX Search on This Mac…", action: #selector(chooseLocalSearch), keyEquivalent: "")
+            let local = menu.addItem(withTitle: "Advanced · Connect a local server…", action: #selector(chooseLocalSearch), keyEquivalent: "")
             local.target = self
             local.state = effectiveLocalPort == nil ? .off : .on
         }
@@ -1298,7 +1382,7 @@ final class LibraryDocumentView: NSView {
         }
         nextAddressSearch = choice
         refreshSearchPresentation()
-        showAddressFeedback("Next address-bar search uses \(searchName(choice.provider)).")
+        showAddressFeedback("Next search uses \(addressEngineName).")
     }
     @objc private func useEngineOnce(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab else { return }
@@ -1306,9 +1390,23 @@ final class LibraryDocumentView: NSView {
     }
     @objc private func useDefaultEngine(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? SearchEngineChoice, activeID == choice.tab, window.isKeyWindow else { return }
-        do { try saveDefaultSearchProvider(choice.provider) }
+        guard let provider = choice.provider else { useEmbeddedAsDefault(); return }
+        do { try saveDefaultSearchProvider(provider) }
         catch { showBoundary(title: "Search settings", message: "The search provider could not be saved.") }
     }
+    private func useEmbeddedAsDefault() {
+        guard !isPrivateWindow else { return }
+        nextAddressSearch = nil
+        defaults.removeObject(forKey:"ordinaryLocalSearchPort")
+        defaults.set(true,forKey:"ordinaryEmbeddedSearch")
+        let root = coordinator ?? self
+        for controller in [root] + root.ownedWindows {
+            controller.localSearchPort = nil
+            controller.refreshSearchPresentation()
+        }
+        security.stringValue = "YNX Search · Local Python documentation"
+    }
+
     private func saveDefaultSearchProvider(_ provider: BrowserSearchProvider) throws {
         guard BrowserOmnibox.isNavigable(try provider.searchURL("test")) else { throw BrowserOmniboxError.invalidProvider }
         let builtins = standardSearchProviders
@@ -1317,6 +1415,7 @@ final class LibraryDocumentView: NSView {
         let encoded = try JSONEncoder().encode(provider)
         if let custom { defaults.set(try JSONEncoder().encode(custom), forKey: "ordinaryCustomSearchProvider") }
         defaults.set(encoded, forKey: "ordinarySearchProvider")
+        defaults.removeObject(forKey:"ordinaryEmbeddedSearch")
         nextAddressSearch = nil
         defaults.removeObject(forKey: "ordinaryLocalSearchPort")
         localSearchPort = nil
@@ -1333,7 +1432,7 @@ final class LibraryDocumentView: NSView {
         let field = NSTextField(string: template); field.frame = NSRect(x: 0, y: 0, width: 480, height: 24); alert.accessoryView = field
         alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Use DuckDuckGo")
         if !isPrivateWindow {
-            alert.addButton(withTitle: "YNX Search on This Mac…")
+            alert.addButton(withTitle: "YNX Search · Python docs")
         }
         let result = alert.runModal()
         switch result {
@@ -1341,7 +1440,7 @@ final class LibraryDocumentView: NSView {
         case .alertSecondButtonReturn: return
         default:
             if result.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3 {
-                selectLocalSearch()
+                useEmbeddedAsDefault()
             }
             return
         }
@@ -1375,24 +1474,27 @@ final class LibraryDocumentView: NSView {
         }
         nextAddressSearch = nil
         localSearchPort = port
-        if remember.state == .on { defaults.set(Int(port), forKey: "ordinaryLocalSearchPort") }
+        if remember.state == .on {
+            defaults.removeObject(forKey:"ordinaryEmbeddedSearch")
+            defaults.set(Int(port), forKey: "ordinaryLocalSearchPort")
+        }
         else { defaults.removeObject(forKey: "ordinaryLocalSearchPort") }
         let root = coordinator ?? self
         for controller in [root] + root.ownedWindows { controller.refreshSearchPresentation() }
         security.stringValue = "YNX Search · \(searchDestination)"
     }
     private func refreshSearchPresentation() {
-        let name = addressSearchProvider.map(searchName) ?? providerDisplayName
+        let name = addressEngineName
         let label = "Search \(name) or enter URL"
         searchEngineButton.title = name
-        let engineLabel = addressSearchProvider == nil ? "Search engine: \(name)" : "One-time search engine: \(name)"
+        let engineLabel = activeAddressChoice == nil ? "Search engine: \(name)" : "One-time search engine: \(name)"
         searchEngineButton.setAccessibilityLabel(engineLabel)
         searchEngineButton.toolTip = engineLabel
         address.placeholderAttributedString = NSAttributedString(string: label, attributes: [.foregroundColor: BrowserChromeTheme.muted])
         address.setAccessibilityLabel("Address or \(name) search query")
         // Hidden Home views are refreshed by renderActivePage when selected.
         if let id = activeID, let home = homeViews[id], home.superview === pageHost {
-            home.updateSearchProvider(name: providerDisplayName, host: searchDestination)
+            home.updateSearchProvider(name:addressEngineName,host:addressEngineHost)
         }
     }
     @objc private func useLightTheme() { setAppearance("light") }
@@ -1554,7 +1656,6 @@ final class LibraryDocumentView: NSView {
     }
     func controlTextDidEndEditing(_ obj: Notification) {
         guard obj.object as? NSTextField === address else { return }
-        clearNextAddressSearch()
         if let feedback = addressFeedback, security.stringValue == feedback.hint {
             security.stringValue = feedback.previous
         }
@@ -1567,6 +1668,10 @@ final class LibraryDocumentView: NSView {
         } else if BrowserOmnibox.isOnionInput(field.stringValue) {
             showAddressFeedback(validTorOnion(field.stringValue) ? "Press Return for Tor window options." : "Enter a complete Tor v3 address.")
         } else if let target = try? resolveOrdinaryInput(field.stringValue, provider: addressSearchProvider) {
+            if target.isSearch && addressUsesEmbeddedSearch {
+                showAddressFeedback("Press Return to search local Python documentation.")
+                return
+            }
             let host = target.url.host ?? ""
             showAddressFeedback(target.isSearch ? "Press Return to search \(host)." : "Press Return to open \(host).")
         } else {
@@ -1589,7 +1694,7 @@ final class LibraryDocumentView: NSView {
         }
         let provider = addressSearchProvider
         if (try? resolveOrdinaryInput(textView.string, provider: provider)) != nil {
-            if provider != nil {
+            if activeAddressChoice != nil || addressUsesEmbeddedSearch {
                 submitAddressText(textView.string)
                 return true
             }
@@ -1628,6 +1733,12 @@ final class LibraryDocumentView: NSView {
         guard window.isKeyWindow, let id = activeID else { return }
         if showingLibrary {
             showingLibrary = false
+            renderActivePage()
+            refreshChrome()
+            return
+        }
+        if let panel = localResultPanels.removeValue(forKey:id) {
+            panel.invalidate()
             renderActivePage()
             refreshChrome()
             return
@@ -1755,6 +1866,7 @@ final class LibraryDocumentView: NSView {
     @objc private func reload() {
         guard window.isKeyWindow, let id = activeID else { return }
         if showingLibrary { refreshLibrary(); return }
+        if let results = localResultPanels[id] { results.refresh(); return }
         guard !homeTabIDs.contains(id), !homeOverlayTabIDs.contains(id) else { homeView.focusSearch(); return }
         guard let view = webViews[id] else { homeView.focusSearch(); return }
         if let target = pendingTargets[id] {
@@ -1885,6 +1997,7 @@ final class LibraryDocumentView: NSView {
         pendingStarts.removeValue(forKey: id)
         stoppedNavigations.removeValue(forKey: id)
         failedProvisionalDocuments.removeValue(forKey: id)
+        localResultPanels.removeValue(forKey:id)?.invalidate()
         homeOverlayTabIDs.remove(id)
         let wasActive = activeID == id
         pageResponses.removeValue(forKey: id)
@@ -1937,6 +2050,10 @@ final class LibraryDocumentView: NSView {
         }
         guard let id = activeID, let tab = tabs.first(where: { $0.id == id }) else {
             showBoundary(title: "Page information", message: "No loaded website. No connection information is available.")
+            return
+        }
+        if localResultPanels[id] != nil {
+            showBoundary(title:"YNX Search", message:"This tab shows public Python documentation titles and links from the local index. The query stays on this Mac. A link opens online only when selected.")
             return
         }
         if homeOverlayTabIDs.contains(id) || (homeTabIDs.contains(id) && pendingTargets[id] == nil && failedTargets[id] == nil) {
@@ -2155,7 +2272,7 @@ final class LibraryDocumentView: NSView {
             security.stringValue = "Wallet request failed. No session was created."
         }
     }
-    @objc private func showAbout() { showBoundary(title: "YNX Browser · Testnet Preview", message: "Engine: Apple WebKit (WKWebView)\nOrdinary search: \(searchProvider.name) (\(searchProvider.destinationHost))\nPrivacy: no claim of perfect privacy\nSigning: the browser never signs; YNX Wallet performs final review.") }
+    @objc private func showAbout() { showBoundary(title: "YNX Browser · Testnet Preview", message: "Engine: Apple WebKit (WKWebView)\nOrdinary search: \(providerDisplayName) (\(searchDestination))\nPrivacy: no claim of perfect privacy\nSigning: the browser never signs; YNX Wallet performs final review.") }
     @objc private func clearData() {
         let alert = NSAlert()
         alert.messageText = "Clear browsing data?"
@@ -2176,6 +2293,12 @@ final class LibraryDocumentView: NSView {
         defaults.removeObject(forKey: "history")
         defaults.removeObject(forKey: "permissions")
         let root = coordinator ?? self
+        for controller in [root] + root.ownedWindows where !controller.isPrivateWindow {
+            for panel in controller.localResultPanels.values { panel.invalidate() }
+            let active = controller.activeID.map { controller.localResultPanels[$0] != nil } == true
+            controller.localResultPanels.removeAll()
+            if active { controller.renderActivePage(); controller.refreshChrome() }
+        }
         _ = root.sessionPersistence.clear()
         defaults.removeObject(forKey: "tabs")
         defaults.removeObject(forKey: BrowserLocalProfile.activeTabKey)
@@ -2863,11 +2986,18 @@ if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix(measurementM
     FileHandle.standardError.write(Data("Measurement requires an installed production artifact.\n".utf8))
     exit(78)
     #else
-    guard CommandLine.arguments.count == 3, [measurementMarker, measurementMarker + "-network"].contains(CommandLine.arguments[1]),
+    // This requests a succession of independent reviews, never permission
+    // to run a second operation on the first scope.
+    let proposingNymStages = CommandLine.arguments.count == 4 &&
+        CommandLine.arguments[1] == measurementMarker + "-network" &&
+        CommandLine.arguments[3] == "--request-nym-stages"
+    guard (CommandLine.arguments.count == 3 || proposingNymStages),
+          [measurementMarker, measurementMarker + "-network"].contains(CommandLine.arguments[1]),
           !publicDiagnosticRoleRequested, !interactiveExperimentRoleRequested,
           Bundle.main.object(forInfoDictionaryKey: "YNXNymProofHelper") == nil,
           let name = Bundle.main.object(forInfoDictionaryKey: "YNXPrivacyRouteMode") as? String,
           let mode = PrivacyRouteMode(launchValue: name), mode.bundleIdentifier == Bundle.main.bundleIdentifier,
+          !proposingNymStages || mode == .nym,
           CommandLine.arguments[2].wholeMatch(of: #/^[a-f0-9]{64}$/#) != nil,
           CommandLine.arguments[2].contains(where: { $0 != "0" }) else {
         FileHandle.standardError.write(Data("Invalid measurement role or scope digest.\n".utf8))
@@ -2875,7 +3005,7 @@ if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix(measurementM
     }
     let scope = CommandLine.arguments[2]
     if CommandLine.arguments[1] == measurementMarker + "-network" {
-        ControlledMeasurementRunner.runAndExit(mode:mode,scope:scope)
+        ControlledMeasurementRunner.runAndExit(mode:mode,scope:scope,requestNymStages:proposingNymStages)
     }
     Task { @MainActor in
         do {

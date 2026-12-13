@@ -217,8 +217,11 @@ def package(binary: Path, output: Path, tor_supply: Path = None, nym_supply: Pat
     info.pop('YNXStandardBrowserOnly', None)
     if standard_only:
         info['YNXStandardBrowserOnly'] = True
-    supplies = {mode: read_supply(mode, directory, require_release_licenses=reviewed_signer is not None and mode == 'tor')
+    supplies = {mode: read_supply(mode, directory, require_release_licenses=reviewed_signer is not None)
                 for mode, directory in [('tor', tor_supply), ('nym', nym_supply)] if directory is not None}
+    if 'nym' in supplies and json.loads(supplies['nym']['manifest.json'][0]).get('distribution') == 'presign-inactive':
+        if reviewed_signer is not None or proof_configuration is not None or route_filter_provider is not None:
+            raise ValueError('The Nym pre-sign inventory cannot carry activation or proof inputs')
     gate_bytes = None
     if spawn_gate_helper is not None:
         if spawn_gate_helper.is_symlink() or not spawn_gate_helper.is_file() or not 0 < spawn_gate_helper.stat().st_size <= 8_000_000:

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Exercise production Edit menu and page-find lifecycle without user pasteboards or visible windows."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 import json
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--module-cache', type=Path)
 args = parser.parse_args()
 source = NATIVE / 'Sources/YNXBrowserNative/main.swift'
 raw = source.read_bytes()
@@ -106,9 +108,10 @@ with tempfile.TemporaryDirectory(prefix='p05-edit-menu-', dir='/tmp') as tempora
     env = dict(os.environ, TMPDIR=str(alias / 'tmp'))
     argv = ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
             '-target', platform.machine() + '-apple-macosx14.0',
-            '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library']
+            '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library']
     argv += [str(alias / name) for name in ['Probe.swift', 'Actual.swift'] + list(sources)[1:]]
     argv += ['-o', str(alias / 'probe')]
+    search_pins = include_local_search(argv, alias)
     code, _ = run('compile', argv, env)
     if code == 0:
         code, stdout = run('probe', [str(alias / 'probe')], env)
@@ -116,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix='p05-edit-menu-', dir='/tmp') as tempora
             if line.startswith('RESULT '):
                 observed = json.loads(line[7:])
 text = source.read_text()
-drift = any(block(signature, text) != method for signature, method in zip(signatures, methods))
+drift = local_search_changed(search_pins) or any(block(signature, text) != method for signature, method in zip(signatures, methods))
 drift = drift or block('static func makeTextEditMenu()', menu_source.read_text()) != edit_builder
 drift = drift or any(hashlib.sha256(path.read_bytes()).hexdigest() != pins[name]
                      for name, path in sources.items())

@@ -40,6 +40,7 @@ import WebKit
     let pageFinder = BrowserPageFinder()
     let pageSelections = MenuProbeSelections(), security = MenuProbeSecurity()
     var tabs: [Tab] = [], activeID: UUID?
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
     var webViews: [UUID: WKWebView] = [:], homeViews: [UUID: NSView] = [:]
     var homeTabIDs = Set<UUID>(), homeOverlayTabIDs = Set<UUID>()
     var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]

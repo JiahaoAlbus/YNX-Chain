@@ -3,6 +3,8 @@ import Darwin
 import Security
 
 @objc private protocol YNXRouteApprovalRPC {
+    func proposeNymStage(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
+    func nymProposalStatus(_ digest: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewNetworkMeasurement(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewRouteSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
@@ -104,6 +106,38 @@ private final class SessionHandler: NSObject, YNXRouteApprovalRPC, @unchecked Se
     func stop() { observer.stop() }
     private var measuring = false
     private var networkSession: NetworkMeasurementSession?
+    private var proposal: NymPendingReview?
+    func proposeNymStage(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            guard let client, !measuring, boundToken == nil, observer.alive, auditToken.count == 32
+            else { throw MeasurementError.replay }
+            measuring = true
+            let peer = try RoutePeer.authenticate(connection:client,team:source.team,auditToken:auditToken)
+            let pending = try NymPendingReview.create(request,peer:peer,source:source)
+            proposal = pending
+            reply(Data(pending.requested.utf8))
+        } catch {
+            stop()
+            reply(nil)
+        }
+    }
+    func nymProposalStatus(_ digest: Data, withReply reply: @escaping (Data?) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            guard let proposal, client != nil, measuring, boundToken == nil, observer.alive,
+                  digest == Data(proposal.requested.utf8) else { throw MeasurementError.protection }
+            let state = try proposal.poll(source)
+            if state == digest { self.proposal = nil }
+            reply(state)
+        } catch {
+            proposal = nil
+            stop()
+            reply(nil)
+        }
+    }
     private let renewalQueue = DispatchQueue(label:"com.ynxweb4.browser.measurement-renewal")
     private func renewLater() {
         renewalQueue.asyncAfter(deadline:.now() + .milliseconds(200)) { [weak self] in

@@ -17,7 +17,7 @@ import tempfile
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 INTAKE_SHA256 = '75baeb5e587253516502e0709eea53bd7764f26204d3e8fbe5a6922bf18ce27c'
-TOR_SELECTION_SHA256 = '9f0d6b690288f6049225dc0a731649f288ff9e77e95e96660e2d2c21c06cab4c'
+TOR_SELECTION_SHA256 = '47feb7ebe9a228c7676525ac88a6ae4b6b348d49140dee9141af3563fb4e1b62'
 PROJECTION_SHA256 = 'e1f22a7be44850edde03b7db6bbae3aa03e65f38a558428cfa03ee64a1e8fd06'
 SOURCE_PATHS = {
     'BundledNymBuildPins.swift': 'apps/browser/native/Sources/YNXBrowserCore/BundledNymBuildPins.swift',

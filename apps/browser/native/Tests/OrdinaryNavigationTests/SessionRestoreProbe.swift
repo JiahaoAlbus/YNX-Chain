@@ -33,6 +33,7 @@ typealias TabRecord = BrowserSessionTab
     let providerDisplayName = "DuckDuckGo"
     var tabs: [TabRecord] = []
     var activeID: UUID?
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
     var webViews: [UUID: WKWebView] = [:]
     var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
     var failedTargets: [UUID: String] = [:]

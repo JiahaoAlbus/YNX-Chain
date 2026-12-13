@@ -47,6 +47,7 @@ enum NetworkMeasurementWire {
         let issuedAt, expiresAt: Int64
         let peers: [String]
         let responseSHA256: String
+        var nymStage: Data? = nil
 
         // Independently pinned from the numeric v2 bootstrap policy. Neither
         // a signed challenge nor a later graph may add a gateway or a proof.
@@ -56,17 +57,21 @@ enum NetworkMeasurementWire {
             "[2a04:c46:e00:6f28:4b3:68ff:fe00:460]:443"
         ].sorted()
         static let successorSHA256 = "bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761"
+        var continuation: NymStageBinding? {
+            guard let nymStage, (1...4096).contains(nymStage.count) else { return nil }
+            return try? NetworkMeasurementWire.decode(NymStageBinding.self, nymStage)
+        }
         var permittedOperation: Bool {
             guard surface == "resources" else { return false }
-            switch (mode, purpose) {
-            case ("tor", "single-https-get"):
-                return Set(componentSHA256.keys) == ["arti","lyrebird","bridges","manifest"]
-            case ("nym", "nym-directory-only"):
-                return Set(componentSHA256.keys) == ["manifest","nym","probe","successor","proofResponse"] &&
-                    componentSHA256["successor"] == Self.successorSHA256 &&
-                    componentSHA256["proofResponse"] == responseSHA256 && peers == Self.directoryPeers
-            default: return false
+            if mode == "tor" {
+                return nymStage == nil && purpose == "single-https-get" &&
+                    Set(componentSHA256.keys) == ["arti","lyrebird","bridges","manifest"]
             }
+            guard mode == "nym", Set(componentSHA256.keys) == ["manifest","nym","probe","successor","proofResponse"],
+                  componentSHA256["successor"] == Self.successorSHA256,
+                  componentSHA256["proofResponse"] == responseSHA256 else { return false }
+            if purpose == "nym-directory-only" { return nymStage == nil && peers == Self.directoryPeers }
+            return continuation?.matches(self) == true
         }
     }
     struct Lease: Codable {
@@ -79,7 +84,7 @@ enum NetworkMeasurementWire {
         let challenge: String
     }
     static func decode<T: Codable>(_ type: T.Type, _ bytes: Data) throws -> T {
-        guard (1...49152).contains(bytes.count) else { throw NetworkMeasurementError.rejected }
+        guard (1...32768).contains(bytes.count) else { throw NetworkMeasurementError.rejected }
         let result = try JSONDecoder().decode(T.self, from: bytes)
         guard try NormalCaptureWire.encode(result) == bytes else { throw NetworkMeasurementError.rejected }
         return result
@@ -137,6 +142,210 @@ enum NetworkMeasurementWire {
     }
 }
 
+// A finite continuation is a new signed operation, never an update to the
+// original graph. The administrator and the authenticated client bind the
+// private result and its selected directory row. The filter independently
+// pins the entire numeric edge set and the previous, locally observed Root.
+struct NymStageBinding: Codable {
+    struct Endpoint: Codable, Equatable {
+        let purpose, scheme, host: String
+        let port: UInt16
+        let addresses: [String]
+    }
+    static let bootstrap: [Endpoint] = [
+        .init(purpose: "directoryHTTPS", scheme: "https", host: "validator.nymtech.net",
+              port: 443, addresses: ["92.39.63.14"]),
+        .init(purpose: "chainRPC", scheme: "https", host: "rpc.nymtech.net", port: 443,
+              addresses: ["194.182.169.49","91.92.200.116","2a04:c43:e00:6f28:400:d8ff:fe00:1483",
+                          "2a04:c46:e00:6f28:4b3:68ff:fe00:460"])
+    ]
+    let schema: String
+    let sequence: UInt64
+    let operation: String
+    let operationArguments: [String]
+    let components: [String:String]
+    let endpoints: [Endpoint]
+    let directoryEpoch: UInt64
+    let directorySHA256: [String]
+    let entryIdentity, requester, profileID: String
+    let profileSHA256: String?
+    let socksPort: UInt16
+    let previousRequestSHA256, previousRootClosureSHA256, previousResultSHA256: String
+
+    var stage: String? {
+        switch operation {
+        case "nym-profile-init": return "initializeProfile"
+        case "nym-gateway-list": return "listGateways"
+        case "nym-gateway-add": return "addGateway"
+        case "nym-gateway-switch": return "switchGateway"
+        case "nym-runtime-proof": return "runtime"
+        default: return nil
+        }
+    }
+    func matches(_ scope: NetworkMeasurementWire.Scope) -> Bool {
+        let prefix = "ynx-route-bundled-"
+        let suffix = String(profileID.dropFirst(prefix.count))
+        guard schema == "YNX_NYM_MEASUREMENT_CONTINUATION_1", (2...8).contains(sequence),
+              operation == scope.purpose, components == scope.componentSHA256,
+              directoryEpoch > 0, directorySHA256.count == 3, Set(directorySHA256).count == 3, socksPort >= 1024,
+              (directorySHA256 + [previousRequestSHA256,previousRootClosureSHA256,previousResultSHA256])
+                .allSatisfy({ NetworkMeasurementWire.hex($0) }),
+              profileID.hasPrefix(prefix), UUID(uuidString: suffix)?.uuidString.lowercased() == suffix,
+              entryIdentity.wholeMatch(of: #/[1-9A-HJ-NP-Za-km-z]{32,44}/#) != nil,
+              requester.wholeMatch(of: #/[1-9A-HJ-NP-Za-km-z]{32,44}\.[1-9A-HJ-NP-Za-km-z]{32,44}@[1-9A-HJ-NP-Za-km-z]{32,44}/#) != nil,
+              !requester.hasSuffix("@" + entryIdentity),
+              operation == "nym-profile-init" ? profileSHA256 == nil : NetworkMeasurementWire.hex(profileSHA256 ?? "")
+        else { return false }
+        switch operation {
+        case "nym-profile-init":
+            guard sequence == 2, operationArguments == [
+                "init","--id",profileID,"--provider",requester,"--gateway",entryIdentity,
+                "--host","127.0.0.1","--port",String(socksPort),"--force-tls-gateway",
+                "--enabled-credentials-mode","false","--use-reply-surbs","true","--output","json"
+            ] else { return false }
+        case "nym-gateway-list":
+            return [3,5,7].contains(sequence) && endpoints.isEmpty && scope.peers.isEmpty &&
+                operationArguments == ["list-gateways","--id",profileID,"--output","json"]
+        case "nym-gateway-add":
+            guard sequence == 4, operationArguments == [
+                "add-gateway","--id",profileID,"--gateway-id",entryIdentity,"--force-tls-gateway","--output","json"
+            ] else { return false }
+        case "nym-gateway-switch":
+            guard [4,6].contains(sequence), operationArguments == [
+                "switch-gateway","--id",profileID,"--gateway-id",entryIdentity
+            ] else { return false }
+        case "nym-runtime-proof":
+            guard [4,6,8].contains(sequence), operationArguments == [
+                "run","--ynx-runtime-contract","ynx-protected-numeric-v2","--id",profileID,
+                "--provider",requester,"--host","127.0.0.1","--port",String(socksPort),
+                "--enabled-credentials-mode","false","--use-anonymous-replies","true"
+            ] else { return false }
+        default: return false
+        }
+        guard endpoints.count == 3, Array(endpoints.prefix(2)) == Self.bootstrap, let gateway = endpoints.last,
+              gateway.purpose == "gatewayWSS", gateway.scheme == "wss", NetworkMeasurementWire.validHost(gateway.host),
+              !Self.bootstrap.contains(where: { $0.host == gateway.host }),
+              (1...8).contains(gateway.addresses.count),
+              let peers = try? gateway.addresses.map({
+                  try NetworkMeasurementWire.peer(.init(host:$0, port:gateway.port, transport:6))
+              }) else { return false }
+        let all = NetworkMeasurementWire.Scope.directoryPeers + peers
+        return Set(all).count == all.count && all.sorted() == scope.peers
+    }
+}
+
+// The full request includes the newly allocated scope and stage nonce. The
+// preceding request digest is reconstructed locally, never accepted on faith.
+private struct NymFullStage: Encodable {
+    let schema = "YNX_NYM_MEASUREMENT_STAGE_REQUEST_1"
+    let scopeID, stageNonce: String
+    let sequence: UInt64
+    let stage: String
+    let operationArguments: [String]
+    let components: [String:String]
+    let endpoints: [NymStageBinding.Endpoint]
+    let bootstrapSourceSHA256: String?
+    let directoryEpoch: UInt64?
+    let directorySHA256: [String]?
+    let previousRequestSHA256, previousRootClosureSHA256, previousResultSHA256: String?
+    let entryIdentity, requester, profileID, profileSHA256: String?
+    let socksPort: UInt16?
+
+    init(scope: NetworkMeasurementWire.Scope, runID: String) throws {
+        let next = scope.continuation
+        guard next?.stage != nil || scope.purpose == "nym-directory-only" else { throw NetworkMeasurementError.rejected }
+        scopeID = scope.scopeID; stageNonce = runID; sequence = next?.sequence ?? 1
+        stage = next?.stage ?? "directory"
+        operationArguments = next?.operationArguments ?? ["ynx-reviewed-directory"]
+        components = scope.componentSHA256
+        endpoints = next?.endpoints ?? NymStageBinding.bootstrap
+        bootstrapSourceSHA256 = next == nil ? "596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b" : nil
+        directoryEpoch = next?.directoryEpoch; directorySHA256 = next?.directorySHA256
+        previousRequestSHA256 = next?.previousRequestSHA256
+        previousRootClosureSHA256 = next?.previousRootClosureSHA256
+        previousResultSHA256 = next?.previousResultSHA256
+        entryIdentity = next?.entryIdentity; requester = next?.requester
+        profileID = next?.profileID; profileSHA256 = next?.profileSHA256; socksPort = next?.socksPort
+    }
+}
+
+struct NymStageChain {
+    let started: UInt64
+    let issued: Int64
+    let generation, audit, runID, epoch, requestSHA256: String
+    let scope: NetworkMeasurementWire.Scope
+    private let nonces: Set<String>
+    private let epochs: Set<String>
+    private let gateway: NymStageBinding.Endpoint?
+    private let priorOperations: Set<String>
+    private(set) var closedDigest: String?
+    func current(now: UInt64, wall: Double) -> Bool {
+        now >= started && now - started < 300_000_000_000 &&
+            wall >= Double(issued) && wall - Double(issued) < 300 && wall < Double(scope.expiresAt)
+    }
+    func allowsPreparation(run: String, epoch: String, audit: String, generation: String,
+                           now: UInt64, wall: Double) -> Bool {
+        closedDigest != nil && current(now: now, wall: wall) && self.generation == generation &&
+            self.audit == audit && UUID(uuidString: run)?.uuidString.lowercased() == run &&
+            UUID(uuidString: epoch)?.uuidString == epoch && !nonces.contains(run) && !epochs.contains(epoch)
+    }
+    mutating func confirm(_ receipt: RootControlClosureReceipt) throws {
+        guard receipt.schema == "P05_OBSERVED_CONTROL_CLOSURE_V1", receipt.mode == .nym,
+              receipt.runID == runID, receipt.epoch == epoch, receipt.providerGeneration == generation,
+              receipt.rootAuditTokenSHA256 == audit, receipt.ownerControlClosed, receipt.preparationControlClosed,
+              receipt.state == .closedDenyOnly else { throw NetworkMeasurementError.rejected }
+        closedDigest = ProtectionLease.hash(try NormalCaptureWire.encode(receipt))
+    }
+    init(scope s: NetworkMeasurementWire.Scope, generation: String, audit: String, runID: String,
+         epoch: String, now: UInt64, wall: Double, prior: Self?) throws {
+        guard s.mode == "nym", s.permittedOperation, runID != s.scopeID,
+              UUID(uuidString: runID)?.uuidString.lowercased() == runID,
+              UUID(uuidString: epoch)?.uuidString == epoch else { throw NetworkMeasurementError.rejected }
+        if let prior {
+            let original = prior.scope
+            guard prior.allowsPreparation(run: runID, epoch: epoch, audit: audit, generation: generation, now: now, wall: wall),
+                  !prior.nonces.contains(s.scopeID), s.buildNumber == original.buildNumber,
+                  s.issuedAt == original.issuedAt, s.expiresAt == original.expiresAt,
+                  s.deviceBinding == original.deviceBinding, s.parentCodeHash == original.parentCodeHash,
+                  s.bindingSHA256 == original.bindingSHA256, s.componentSHA256 == original.componentSHA256,
+                  s.reviewPublicKeySHA256 == original.reviewPublicKeySHA256,
+                  s.decisionPublicKeySHA256 == original.decisionPublicKeySHA256,
+                  s.host == original.host, s.responseSHA256 == original.responseSHA256,
+                  let next = s.continuation, next.previousRequestSHA256 == prior.requestSHA256,
+                  next.previousRootClosureSHA256 == prior.closedDigest,
+                  next.sequence == (original.continuation?.sequence ?? 1) + 1
+            else { throw NetworkMeasurementError.rejected }
+            if let last = original.continuation {
+                guard next.directorySHA256 == last.directorySHA256, next.directoryEpoch == last.directoryEpoch,
+                      next.profileID == last.profileID, next.requester == last.requester,
+                      next.entryIdentity == last.entryIdentity, next.socksPort == last.socksPort,
+                      last.profileSHA256 == nil || next.profileSHA256 == last.profileSHA256,
+                      next.endpoints.isEmpty || next.endpoints.last == prior.gateway else {
+                    throw NetworkMeasurementError.rejected
+                }
+            } else if next.profileID != "ynx-route-bundled-" + original.scopeID {
+                throw NetworkMeasurementError.rejected
+            }
+            switch (original.purpose, s.purpose) {
+            case ("nym-directory-only", "nym-profile-init"), ("nym-profile-init","nym-gateway-list"),
+                 ("nym-gateway-list","nym-runtime-proof"),
+                 ("nym-gateway-add","nym-gateway-list"), ("nym-gateway-switch","nym-gateway-list"): break
+            case ("nym-gateway-list","nym-gateway-add"), ("nym-gateway-list","nym-gateway-switch"):
+                guard !prior.priorOperations.contains(s.purpose),
+                      !prior.priorOperations.contains("nym-gateway-switch") else { throw NetworkMeasurementError.rejected }
+            default: throw NetworkMeasurementError.rejected
+            }
+        } else if s.purpose != "nym-directory-only" { throw NetworkMeasurementError.rejected }
+        self.scope = s; self.generation = generation; self.audit = audit; self.runID = runID; self.epoch = epoch
+        started = prior?.started ?? now; issued = prior?.issued ?? s.issuedAt
+        nonces = (prior?.nonces ?? []).union([runID,s.scopeID])
+        epochs = (prior?.epochs ?? []).union([epoch])
+        gateway = prior?.gateway ?? s.continuation?.endpoints.last
+        priorOperations = (prior?.priorOperations ?? []).union([s.purpose])
+        requestSHA256 = ProtectionLease.hash(try NormalCaptureWire.encode(NymFullStage(scope:s,runID:runID)))
+    }
+}
+
 // Monotonic renewal plus independent wall limits. A service message cannot
 // increase the hard deadline, change the scope, or restart a closed channel.
 struct ProviderNetworkLease {
@@ -154,9 +363,11 @@ struct ProviderNetworkLease {
          binding: NormalArtifactBinding, build: String, pins: NetworkMeasurementPins,
          started: UInt64, wall: Double) throws {
         let message = try NetworkMeasurementWire.decode(NetworkMeasurementWire.Commit.self, commit)
+        guard message.question.count <= 8192, message.scopeEnvelope.count <= 16384,
+              message.leaseEnvelope.count <= 8192 else { throw NetworkMeasurementError.rejected }
         let offline = try NetworkMeasurementWire.decode(NetworkMeasurementWire.Envelope.self, message.scopeEnvelope)
         let online = try NetworkMeasurementWire.decode(NetworkMeasurementWire.Envelope.self, message.leaseEnvelope)
-        guard pins.valid, ProtectionLease.hash(message.question) == expectedQuestion,
+        guard pins.valid, offline.payload.count <= 8192, ProtectionLease.hash(message.question) == expectedQuestion,
               ProtectionLease.hash(offline.payload) == expectedScope else { throw NetworkMeasurementError.rejected }
         try offline.verify(pins.review, domain: "YNX/P05/measurement-network-scope/v1")
         try online.verify(pins.decision, domain: "YNX/P05/measurement-network-lease/v1")
@@ -172,7 +383,8 @@ struct ProviderNetworkLease {
               NetworkMeasurementWire.hex(s.deviceBinding), NetworkMeasurementWire.hex(s.parentCodeHash, length: 40),
               NetworkMeasurementWire.hex(s.responseSHA256),
               s.componentSHA256.values.allSatisfy({ NetworkMeasurementWire.hex($0) }),
-              (1...32).contains(s.peers.count), Array(Set(s.peers)).sorted() == s.peers,
+              (s.purpose == "nym-gateway-list" ? s.peers.isEmpty : (1...32).contains(s.peers.count)),
+              Array(Set(s.peers)).sorted() == s.peers,
               try s.peers.allSatisfy(NetworkMeasurementWire.validPeer),
               s.issuedAt > 0, s.expiresAt > s.issuedAt, s.expiresAt - s.issuedAt <= 300,
               wall >= Double(s.issuedAt), wall < Double(s.expiresAt),
@@ -276,22 +488,42 @@ struct NetworkMeasurementSOCKS {
 struct NetworkMeasurementGraph {
     private var tor: TorMeasurementGraph?
     private var directory: NymDirectoryGraph?
+    private var runtime: NymProofGraph?
+    var runtimeHelper: ProcessPin? { runtime?.helper }
     init(_ review: ReviewedFilterRun, scope: NetworkMeasurementWire.Scope) throws {
         guard scope.permittedOperation else { throw NetworkMeasurementError.rejected }
         switch scope.mode {
         case "tor": tor = try .init(review, scope: scope)
-        case "nym": directory = try .init(review, scope: scope)
+        case "nym":
+            if scope.purpose == "nym-runtime-proof" { runtime = try .init(review, scope: scope) }
+            else { directory = try .init(review, scope: scope) }
         default: throw NetworkMeasurementError.rejected
         }
     }
     func verifyInstalled(team: String) throws {
         if let tor {
             try Self.verifyInstalled(root: tor.root, children: [tor.arti, tor.transport], team: team)
+        } else if let runtime {
+            let backend = runtime.vendor
+            try Self.verifyInstalled(root: backend.root, children: [backend.vendor,runtime.helper], team: team)
+            _ = try PublicIdentity.inspectCode(token:runtime.helper.token, requirement:FilterCaller.nymProof.requirement)
+            try backend.verifySupply(team:team)
         } else if let directory {
             try Self.verifyInstalled(root: directory.root, children: [directory.vendor], team: team)
             try directory.verifySupply(team: team)
         } else { throw NetworkMeasurementError.rejected }
     }
+    mutating func armDirectoryExit(live: (ProcessPin) -> Bool) throws {
+        try directory?.armExit(live: live)
+    }
+    func directoryState(live: (ProcessPin) -> Bool) -> NymExitWatch.State {
+        guard let directory, let watch = directory.exitWatch else { return .lost }
+        return NymExitWatch.observe(poll: watch.poll, live: { live(directory.vendor) },
+            listenerFree: { NymListenerObservation.noListener(directory.vendor) },
+            canFinish: directory.mayFinish)
+    }
+    var hasDirectoryResponse: Bool { directory?.hasResponse == true }
+    var localListOwner: ProcessPin? { directory?.localListOwner }
     private static func verifyInstalled(root: ProcessPin, children: [ProcessPin], team: String) throws {
         let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
         let browser = try root.verifyLive()
@@ -307,6 +539,7 @@ struct NetworkMeasurementGraph {
     }
     mutating func link(_ proposed: RoutedBackendReview, generation: (ProcessPin,FilterEndpoint) -> UInt64?) throws {
         if tor != nil { try tor?.link(proposed, generation: generation) }
+        else if runtime != nil { try runtime?.link(proposed, generation:generation) }
         else if directory != nil { try directory?.acknowledge(proposed) }
         else { throw NetworkMeasurementError.rejected }
     }
@@ -314,30 +547,101 @@ struct NetworkMeasurementGraph {
         guard tor != nil else { throw NetworkMeasurementError.rejected }
         try tor?.connect(generation: generation)
     }
-    func current(live: (ProcessPin) -> Bool, generation: (ProcessPin,FilterEndpoint) -> UInt64?,
-                 listenerFree: (ProcessPin) -> Bool = NymListenerObservation.noListener) -> Bool {
+    func current(live: (ProcessPin) -> Bool, generation: (ProcessPin,FilterEndpoint) -> UInt64?) -> Bool {
+        // Directory ownership additionally requires its kernel exit watch.
         if let tor { return tor.current(live: live, generation: generation) }
-        guard let directory else { return false }
-        // The enrollment entry is a placeholder. Check every TCP descriptor
-        // of this exact live child and revalidate its incarnation after the read.
-        return live(directory.vendor) && listenerFree(directory.vendor) && live(directory.vendor)
+        if let runtime { return runtime.current(live:live,generation:generation) }
+        return directoryState(live: live) == .running
     }
     mutating func open(id: UUID, source: Data?, app: Data?, remote: FilterEndpoint?, local: FilterEndpoint?,
-                       outbound: Bool) -> Bool {
+                       outbound: Bool, proofAuthorized: Bool = false) -> Bool {
         if let allowed = tor?.open(id: id, source: source, app: app, remote: remote, local: local, outbound: outbound) {
             return allowed
         }
+        if let allowed = runtime?.open(id:id,source:source,app:app,remote:remote,local:local,
+                                       outbound:outbound,authorized:proofAuthorized) { return allowed }
         return directory?.open(id: id, source: source, app: app, remote: remote, outbound: outbound) == true
     }
     mutating func closed(id: UUID) {
         tor?.closed(id: id)
+        runtime?.closed(id:id)
         directory?.closed(id: id)
     }
     mutating func data(id: UUID, source: Data?, inbound: Bool, offset: Int, bytes: Data) -> Bool {
         if let allowed = tor?.data(id: id, source: source, inbound: inbound, offset: offset, bytes: bytes) {
             return allowed
         }
-        return directory?.allowsData(id: id, source: source) == true
+        if let allowed = runtime?.data(id:id,source:source,inbound:inbound,offset:offset,bytes:bytes) { return allowed }
+        return directory?.acceptData(id: id, source: source, inbound: inbound, count: bytes.count) == true
+    }
+}
+
+// No process identifier lookup after disappearance. Register the suspended,
+// authenticated child once, with its audit incarnation checked on both sides.
+// NOTE_EXIT only attests that the watched task exited. The owning gate still
+// has to prove waitpid, exit status, captured output and EOF independently.
+final class NymExitWatch {
+    enum State { case running, exited, lost }
+    private let queue: Int32
+    private let pid: Int32
+    private var terminal: State?
+
+    init(pid: Int32) throws {
+        guard pid > 1 else { throw NetworkMeasurementError.rejected }
+        let fd = kqueue()
+        guard fd >= 0 else { throw NetworkMeasurementError.rejected }
+        var change = kevent64_s(), receipt = kevent64_s(), timeout = timespec()
+        change.ident = UInt64(pid)
+        change.filter = Int16(EVFILT_PROC)
+        change.flags = UInt16(EV_ADD | EV_ENABLE | EV_CLEAR | EV_RECEIPT)
+        change.fflags = NOTE_EXIT | UInt32(NOTE_EXEC) | UInt32(NOTE_FORK)
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
+              kevent64(fd, &change, 1, &receipt, 1, 0, &timeout) == 1,
+              receipt.filter == change.filter, receipt.ident == change.ident,
+              receipt.flags & UInt16(EV_ERROR) != 0, receipt.data == 0 else {
+            Darwin.close(fd)
+            throw NetworkMeasurementError.rejected
+        }
+        self.pid = pid; queue = fd
+    }
+    deinit { Darwin.close(queue) }
+    static func classify(_ event: kevent64_s, count: Int32, pid: Int32) -> State {
+        if count == 0 { return .running }
+        guard count == 1, pid > 1, event.ident == UInt64(pid), event.filter == Int16(EVFILT_PROC),
+              event.flags & UInt16(EV_ERROR) == 0, event.fflags == NOTE_EXIT else { return .lost }
+        return .exited
+    }
+    static func observe(poll: () -> State, live: () -> Bool, listenerFree: () -> Bool, canFinish: Bool) -> State {
+        var state = poll()
+        if state == .running {
+            // A failed identity or descriptor read remains a failure, even
+            // if a subsequent event were to announce that the child exited.
+            guard live(), listenerFree(), live() else { return .lost }
+            state = poll()
+        }
+        return state == .exited && !canFinish ? .lost : state
+    }
+    func poll() -> State {
+        if let terminal { return terminal }
+        var event = kevent64_s(), timeout = timespec()
+        let n = kevent64(queue, nil, 0, &event, 1, 0, &timeout)
+        let observed = Self.classify(event, count: n, pid: pid)
+        if observed != .running { terminal = observed }
+        return observed
+    }
+}
+
+// The helper's original post-waitpid output drain has a two-second bound.
+// This independent, non-renewable window accommodates the last owner poll.
+// It never extends the graph lifetime, lease deadline or heartbeat.
+struct NymDirectoryClosing {
+    let owner: UUID
+    let graphExpiry: Double
+    let started: UInt64
+    let wallStarted: Double
+    func current(owner: UUID?, now: UInt64, wall: Double) -> Bool {
+        owner == self.owner && now >= started && now - started < 3_000_000_000 &&
+            wall >= wallStarted && wall - wallStarted < 3 && wall < graphExpiry
     }
 }
 
@@ -377,7 +681,7 @@ enum NymListenerObservation {
     }
 }
 
-// One suspended ynx-reviewed-directory child. The signed client and start
+// One suspended, finite Nym child. The signed client and start
 // gate own argv and the hashed policy. NE can attest the resulting process,
 // bundle and sockets, not the command line or the contents of encrypted TCP.
 private struct NymDirectoryGraph {
@@ -387,11 +691,15 @@ private struct NymDirectoryGraph {
     private let scope: NetworkMeasurementWire.Scope
     private var acknowledged = false
     private var flows = Set<UUID>()
+    private var sent = Set<UUID>()
+    private var receivedResponse = false
+    private(set) var exitWatch: NymExitWatch?
 
     init(_ review: ReviewedFilterRun, scope: NetworkMeasurementWire.Scope) throws {
         try review.validate()
         guard review.runID != scope.scopeID, UUID(uuidString: review.runID)?.uuidString.lowercased() == review.runID,
               review.entries.count == 1, let placeholder = review.entries.first, placeholder.host == "127.0.0.1",
+              scope.continuation.map({ $0.socksPort == placeholder.port }) ?? true,
               review.backends.count == 1, let child = review.backends.first, child.role == "nym",
               child.process == review.entryOwner, child.process.pid != review.browser.pid,
               child.process.sha256 == scope.componentSHA256["nym"], child.listeningEntries == [],
@@ -452,6 +760,21 @@ private struct NymDirectoryGraph {
               try NormalCaptureArtifactReader.digest(probe) == scope.componentSHA256["probe"]
         else { throw NetworkMeasurementError.rejected }
     }
+    mutating func armExit(live: (ProcessPin) -> Bool) throws {
+        guard !acknowledged, exitWatch == nil, live(vendor) else { throw NetworkMeasurementError.rejected }
+        let watch = try NymExitWatch(pid: vendor.pid)
+        guard live(vendor), watch.poll() == .running else { throw NetworkMeasurementError.rejected }
+        exitWatch = watch
+    }
+    var hasResponse: Bool { acknowledged && receivedResponse }
+    var mayFinish: Bool {
+        // The directory must show an actual exchange. List and switch can be
+        // entirely local. Their kernel exit is never evidence of a mutation.
+        hasResponse || (acknowledged && ["nym-gateway-list","nym-gateway-switch"].contains(scope.purpose))
+    }
+    var localListOwner: ProcessPin? {
+        acknowledged && scope.purpose == "nym-gateway-list" && destinations.isEmpty ? vendor : nil
+    }
     mutating func acknowledge(_ proposed: RoutedBackendReview) throws {
         // enrollBootstrapGraph performs enrollment followed by an ACK of the
         // same graph. No mutation, listener, or second ACK may ever follow.
@@ -467,11 +790,165 @@ private struct NymDirectoryGraph {
               let remote, destinations.contains(remote), flows.count < 256 else { return false }
         return flows.insert(id).inserted
     }
-    mutating func closed(id: UUID) { flows.remove(id) }
-    func allowsData(id: UUID, source: Data?) -> Bool {
+    mutating func closed(id: UUID) { flows.remove(id); sent.remove(id) }
+    mutating func acceptData(id: UUID, source: Data?, inbound: Bool, count: Int) -> Bool {
         // Inbound *data* is the reply on an already attributed outbound TCP
         // socket. A new inbound connection is always rejected by open().
-        source == vendor.token && flows.contains(id)
+        guard source == vendor.token, flows.contains(id), count > 0 else { return false }
+        if !inbound { sent.insert(id) }
+        else if sent.contains(id) { receivedResponse = true }
+        return true
+    }
+}
+
+// Only the measured two-child runtime may publish an internal listener edge.
+// It never enters connected state, never serves the Browser or a WebView, and
+// cannot reuse the ordinary Nym proof authorization.
+private struct NymProofGraph {
+    private(set) var vendor: NymDirectoryGraph
+    let helper: ProcessPin
+    private let destinations: [FilterEndpoint]
+    private var prepared = false
+    private var stamp: UInt64?
+    private var request: UUID?
+    private var accepted: UUID?
+    private var sourcePort: FilterEndpoint?
+    private var socks: NetworkMeasurementSOCKS
+
+    init(_ review: ReviewedFilterRun, scope: NetworkMeasurementWire.Scope) throws {
+        try review.validate()
+        guard scope.purpose == "nym-runtime-proof", review.backends.count == 2,
+              let runtime = review.backends.first(where: { $0.role == "nym" }),
+              let probe = review.backends.first(where: { $0.role == "nym-helper" }),
+              Set([runtime.process.pid,probe.process.pid,review.browser.pid]).count == 3,
+              probe.listeningEntries == [], probe.destinations.isEmpty,
+              probe.process.sha256 == scope.componentSHA256["probe"],
+              probe.responsibleAppTokens == [review.browser.auditTokenHex,probe.process.auditTokenHex]
+        else { throw NetworkMeasurementError.rejected }
+        let contents = URL(fileURLWithPath:review.browser.path).deletingLastPathComponent().deletingLastPathComponent()
+        guard probe.process.path == contents.appendingPathComponent(
+            "Helpers/YNX Nym Probe.app/Contents/MacOS/YNXBrowserNative").path else { throw NetworkMeasurementError.rejected }
+        vendor = try NymDirectoryGraph(.init(schema:review.schema,runID:review.runID,epoch:review.epoch,
+            expiresAt:review.expiresAt,browser:review.browser,entryOwner:review.entryOwner,entries:review.entries,
+            backends:[runtime]),scope:scope)
+        helper = probe.process; destinations = runtime.destinations
+        socks = try .init(host:scope.host)
+    }
+    mutating func link(_ graph:RoutedBackendReview, generation:(ProcessPin,FilterEndpoint) -> UInt64?) throws {
+        let entry = vendor.placeholder
+        guard stamp == nil, graph.entryOwner == vendor.vendor, graph.entries == [entry], graph.backends.count == 2,
+              let runtime = graph.backends.first(where: { $0.role == "nym" && $0.process == vendor.vendor }),
+              let probe = graph.backends.first(where: { $0.role == "nym-helper" && $0.process == helper }),
+              graph.backends.allSatisfy({ $0.responsibleAppTokens == [vendor.root.auditTokenHex,$0.process.auditTokenHex] }),
+              runtime.destinations == destinations, probe.listeningEntries == []
+        else { throw NetworkMeasurementError.rejected }
+        if !prepared {
+            guard probe.destinations.isEmpty else { throw NetworkMeasurementError.rejected }
+            try vendor.acknowledge(.init(entryOwner:graph.entryOwner,entries:graph.entries,backends:[runtime]))
+            prepared = true
+        } else {
+            guard runtime.listeningEntries == [entry], probe.destinations == [entry],
+                  let current = generation(vendor.vendor,entry), current != 0 else { throw NetworkMeasurementError.rejected }
+            stamp = current
+        }
+    }
+    func current(live:(ProcessPin) -> Bool, generation:(ProcessPin,FilterEndpoint) -> UInt64?) -> Bool {
+        guard live(vendor.vendor), live(helper) else { return false }
+        if let stamp { return generation(vendor.vendor,vendor.placeholder) == stamp }
+        return true
+    }
+    mutating func open(id:UUID, source:Data?, app:Data?, remote:FilterEndpoint?, local:FilterEndpoint?,
+                       outbound:Bool, authorized:Bool) -> Bool {
+        if source == vendor.vendor.token && outbound {
+            return vendor.open(id:id,source:source,app:app,remote:remote,outbound:true)
+        }
+        guard authorized, stamp != nil, let remote, let local, let source,
+              app == source || app == vendor.root.token else { return false }
+        if source == helper.token {
+            guard outbound, remote == vendor.placeholder, local.host == "127.0.0.1",
+                  local.transport == 6, local.port >= 1024, local != remote, request == nil else { return false }
+            request = id; sourcePort = local
+            return true
+        }
+        guard !outbound, source == vendor.vendor.token, local == vendor.placeholder,
+              remote == sourcePort, request != nil, accepted == nil else { return false }
+        accepted = id
+        return true
+    }
+    mutating func closed(id:UUID) {
+        vendor.closed(id:id)
+        if request == id || accepted == id { sourcePort = nil }
+    }
+    mutating func data(id:UUID, source:Data?, inbound:Bool, offset:Int, bytes:Data) -> Bool {
+        if source == helper.token {
+            return id == request && sourcePort != nil && socks.consume(bytes,offset:offset,inbound:inbound)
+        }
+        if source == vendor.vendor.token && id == accepted { return sourcePort != nil }
+        return vendor.acceptData(id:id,source:source,inbound:inbound,count:bytes.count)
+    }
+}
+
+struct ProviderMeasurementProof {
+    let binding: RoutedMeasurementProofBinding, scope: RoutedMeasurementProofScope
+    let helper: ProcessPin, parentSession: UUID
+    private(set) var childSession: UUID?
+    private(set) var authorized = false
+    private var parentTick: UInt64
+    private var childTick: UInt64 = 0
+    private var parentSequence: UInt64 = 1
+    private var childSequence: UInt64 = 0
+    private var nonces: Set<String>
+    init(_ q:RoutedMeasurementProofRequest, parent:UUID, helper:ProcessPin, ready:ProcessPin, port:UInt16,
+         signed:NetworkMeasurementWire.Scope, now:UInt64) throws {
+        guard q.schema == "P05_MEASUREMENT_PROOF_REQUEST_V1", q.operation == "register", q.sequence == 1,
+              UUID(uuidString:q.nonce)?.uuidString == q.nonce,
+              q.helperAuditTokenSHA256 == ProtectionLease.hash(helper.token),
+              q.readyBackendAuditTokenSHA256 == ProtectionLease.hash(ready.token),
+              q.readyMarkerSHA256.map(RoutedMeasurementProofBinding.isHash) == true,
+              q.requestMethod == nil, q.requestURL == nil, let target = q.scope,
+              signed.purpose == "nym-runtime-proof", signed.scopeID == q.binding.scopeID,
+              signed.responseSHA256 == target.responseSHA256,
+              target.reviewedOrigin.absoluteString == "https://" + signed.host
+        else { throw NetworkMeasurementError.rejected }
+        scope = .init(proofURL:target.proofURL,reviewedOrigin:target.reviewedOrigin,
+                      responseSHA256:target.responseSHA256,routePort:port)
+        try scope.validate(binding:q.binding)
+        binding = q.binding; self.helper = helper; parentSession = parent
+        parentTick = now; nonces = [q.nonce]
+    }
+    func current(_ now:UInt64) -> Bool {
+        now >= parentTick && now - parentTick < 750_000_000 &&
+            (childSession == nil || (now >= childTick && now - childTick < 750_000_000))
+    }
+    func owns(_ session:UUID) -> Bool { session == parentSession || session == childSession }
+    mutating func accept(_ q:RoutedMeasurementProofRequest, parent:Bool, session:UUID, now:UInt64) throws {
+        guard current(now), q.schema == "P05_MEASUREMENT_PROOF_REQUEST_V1", q.binding == binding, q.scope == nil,
+              q.readyBackendAuditTokenSHA256 == nil, q.readyMarkerSHA256 == nil,
+              q.helperAuditTokenSHA256 == ProtectionLease.hash(helper.token),
+              UUID(uuidString:q.nonce)?.uuidString == q.nonce, nonces.count < 8192, nonces.insert(q.nonce).inserted,
+              q.operation == "authorize" || (q.requestMethod == nil && q.requestURL == nil)
+        else { throw NetworkMeasurementError.rejected }
+        if parent {
+            guard q.operation == "parent-status", session == parentSession, q.sequence == parentSequence + 1
+            else { throw NetworkMeasurementError.rejected }
+            parentSequence = q.sequence; parentTick = now
+            return
+        }
+        guard q.ownAuditToken == helper.token, session != parentSession, q.sequence == childSequence + 1
+        else { throw NetworkMeasurementError.rejected }
+        switch q.operation {
+        case "begin":
+            guard childSession == nil, childSequence == 0 else { throw NetworkMeasurementError.rejected }
+            childSession = session
+        case "authorize":
+            guard session == childSession, !authorized, q.requestMethod == "GET",
+                  q.requestURL?.absoluteString == scope.proofURL.absoluteString else { throw NetworkMeasurementError.rejected }
+            authorized = true
+        case "heartbeat":
+            guard session == childSession else { throw NetworkMeasurementError.rejected }
+        default: throw NetworkMeasurementError.rejected
+        }
+        childTick = now; childSequence = q.sequence
     }
 }
 

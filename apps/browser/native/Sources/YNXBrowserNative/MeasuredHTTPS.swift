@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 import Darwin
+import Network
 
 enum MeasuredHTTPSFailure: String, Error {
     case invalidRequest, alreadyUsed, cancelled, timedOut, socketFailed
@@ -12,52 +13,24 @@ enum MeasuredHTTPSFailure: String, Error {
 /// system proxy, redirects, credentials, retries or production qualification.
 @MainActor final class MeasuredHTTPS {
     private var used = false
-    private var connection: MeasuredHTTPSSocket?
-    private var worker: Task<Data, Error>?
-    private var timeout: Task<Void, Never>?
-    private var pending: CheckedContinuation<Data, Error>?
-
+    private var exchange: MeasuredHTTPSExchange?
     init() {}
-
     func get(port: UInt16, host: String, scopeID: UUID, responseSHA256: String) async throws -> Data {
         guard !used else { throw MeasuredHTTPSFailure.alreadyUsed }
         used = true
         try Task.checkCancellation()
         let request = try MeasuredHTTPSRequest(port: port, host: host, scopeID: scopeID, responseSHA256: responseSHA256)
-        let socket = MeasuredHTTPSSocket()
-        connection = socket
+        let operation = MeasuredHTTPSExchange(request)
+        exchange = operation
+        defer { exchange = nil }
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                pending = continuation
-                timeout = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                    self?.finish(.failure(MeasuredHTTPSFailure.timedOut))
-                }
-                let work = Task.detached(priority: .userInitiated) { try socket.perform(request) }
-                worker = work
-                Task { @MainActor [weak self] in self?.finish(await work.result) }
+                operation.start { continuation.resume(with: $0) }
             }
-        } onCancel: { [weak self] in
-            socket.cancel() // Close before waiting for the main actor or trust service.
-            Task { @MainActor in self?.finish(.failure(MeasuredHTTPSFailure.cancelled)) }
-        }
+        } onCancel: { operation.cancel() }
     }
-
-    func cancel() {
-        used = true
-        connection?.cancel()
-        finish(.failure(MeasuredHTTPSFailure.cancelled))
-    }
-
-    private func finish(_ result: Result<Data, Error>) {
-        connection?.cancel(); connection = nil
-        worker?.cancel(); worker = nil
-        timeout?.cancel(); timeout = nil
-        guard let pending else { return }
-        self.pending = nil
-        pending.resume(with: result)
-    }
+    func cancel() { used = true; exchange?.cancel() }
 }
 
 struct MeasuredHTTPSRequest: Sendable {
@@ -141,208 +114,247 @@ struct MeasuredHTTPSResponse {
     }
 }
 
-/// All socket syscalls which can use the descriptor run under the lock. cancel
-/// shuts down AND closes it; a worker waking from poll can never use a recycled FD.
-/// TLS/context state is confined to the one detached worker.
-private final class MeasuredHTTPSSocket: @unchecked Sendable {
+/// The only network endpoint is literal loopback. SOCKS runs BELOW TLS in
+/// this connection's protocol stack, so the destination name is never resolved
+/// by Network.framework and the first plaintext bytes remain the SOCKS greeting.
+private final class MeasuredSOCKSContext: @unchecked Sendable {
+    let request: MeasuredHTTPSRequest
     private let lock = NSLock()
-    private var descriptor: Int32 = -1
+    private var stopped = false
+    private var firstFailure: MeasuredHTTPSFailure?
+    private var socksStarted = false, socks = false, trust = false
+    init(_ request: MeasuredHTTPSRequest) { self.request = request }
+    var live: Bool { lock.withLock { !stopped } }
+    var failure: MeasuredHTTPSFailure? { lock.withLock { firstFailure } }
+    var authenticated: Bool { lock.withLock { !stopped && socks && trust } }
+    var socksReady: Bool { lock.withLock { socks } }
+    var handshakeStarted: Bool { lock.withLock { socksStarted } }
+    func fail(_ failure: MeasuredHTTPSFailure) { lock.withLock { if firstFailure == nil { firstFailure = failure } } }
+    func close() { lock.withLock { stopped = true } }
+    func markSOCKS() { lock.withLock { if !stopped { socks = true } } }
+    func markStarted() { lock.withLock { if !stopped { socksStarted = true } } }
+    func verify(_ incoming: sec_trust_t) -> Bool {
+        guard live else { return false }
+        let value = sec_trust_copy_ref(incoming).takeRetainedValue()
+        guard let offline = SecPolicyCreateRevocation(kSecRevocationUseAnyAvailableMethod | kSecRevocationNetworkAccessDisabled),
+              SecTrustSetPolicies(value, [SecPolicyCreateSSL(true, request.host as CFString), offline] as CFArray) == errSecSuccess,
+              SecTrustSetNetworkFetchAllowed(value, false) == errSecSuccess,
+              SecTrustEvaluateWithError(value, nil) else { fail(.tlsTrustRejected); return false }
+        return lock.withLock { guard !stopped else { return false }; trust = true; return true }
+    }
+}
+
+private final class MeasuredSOCKSFramer: NWProtocolFramerImplementation {
+    static let label = "YNX single measurement SOCKS5"
+    static let definition = NWProtocolFramer.Definition(implementation: MeasuredSOCKSFramer.self)
+    private enum Stage { case greeting, header, domainLength, bound(Int), ready, failed }
+    private let context: MeasuredSOCKSContext?
+    private var stage = Stage.greeting
+    required init(framer: NWProtocolFramer.Instance) { context = framer.options["context"] as? MeasuredSOCKSContext }
+    func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
+        guard context?.live == true else { reject(framer); return .willMarkReady }
+        context?.markStarted()
+        framer.writeOutput(data: Data([5, 1, 0]))
+        return .willMarkReady
+    }
+    private func reject(_ framer: NWProtocolFramer.Instance) {
+        context?.fail(.socksRejected); stage = .failed
+        framer.markFailed(error: .posix(.ECONNABORTED))
+    }
+    private func take(_ count: Int, from framer: NWProtocolFramer.Instance) -> Data? {
+        var value: Data?, ended = false
+        _ = framer.parseInput(minimumIncompleteLength: count, maximumLength: count) { buffer, complete in
+            guard let buffer, buffer.count >= count else { ended = complete; return 0 }
+            value = Data(buffer.prefix(count)); return count
+        }
+        if ended { reject(framer) }
+        return value
+    }
+    func handleInput(framer: NWProtocolFramer.Instance) -> Int {
+        while true {
+            guard let context, context.live else { reject(framer); return 0 }
+            switch stage {
+            case .greeting:
+                guard let bytes = take(2, from: framer) else { return 2 }
+                guard bytes == Data([5, 0]),
+                      case .hostPort(let local, let sourcePort)? = framer.local,
+                      local == .ipv4(.loopback), sourcePort.rawValue >= 1024,
+                      sourcePort.rawValue != context.request.port,
+                      case .hostPort(let remote, let entryPort)? = framer.remote,
+                      remote == .ipv4(.loopback), entryPort.rawValue == context.request.port else {
+                    reject(framer); return 0
+                }
+                framer.writeOutput(data: context.request.socksConnect); stage = .header
+            case .header:
+                guard let bytes = take(4, from: framer) else { return 4 }
+                guard bytes[0] == 5, bytes[1] == 0, bytes[2] == 0 else { reject(framer); return 0 }
+                switch bytes[3] {
+                case 1: stage = .bound(6)
+                case 4: stage = .bound(18)
+                case 3: stage = .domainLength
+                default: reject(framer); return 0
+                }
+            case .domainLength:
+                guard let bytes = take(1, from: framer) else { return 1 }
+                guard bytes[0] > 0 else { reject(framer); return 0 }
+                stage = .bound(Int(bytes[0]) + 2)
+            case .bound(let count):
+                guard take(count, from: framer) != nil else { return count }
+                context.markSOCKS(); stage = .ready
+                // TLS above us starts only after the complete SOCKS reply. Its
+                // encrypted records pass through unchanged on this SAME connection.
+                framer.passThroughInput(); framer.passThroughOutput(); framer.markReady()
+                return 0
+            case .ready: return 0
+            case .failed: return 0
+            }
+        }
+    }
+    func handleOutput(framer: NWProtocolFramer.Instance, message: NWProtocolFramer.Message, messageLength: Int, isComplete: Bool) {
+        guard case .ready = stage, context?.live == true else { reject(framer); return }
+        do { try framer.writeOutputNoCopy(length: messageLength) } catch { reject(framer) }
+    }
+    func wakeup(framer: NWProtocolFramer.Instance) {}
+    func stop(framer: NWProtocolFramer.Instance) -> Bool { context?.close(); return true }
+    func cleanup(framer: NWProtocolFramer.Instance) {}
+}
+
+/// Network/TLS callback state is confined to queue. The cancellation fence is
+/// locked and set on its calling thread before forceCancel; completion waits for
+/// Network.framework's cancelled state, including on successful exact-body reads.
+private final class MeasuredHTTPSExchange: @unchecked Sendable {
+    private let context: MeasuredSOCKSContext
+    private let connection: NWConnection
+    private let queue = DispatchQueue(label: "YNX measured HTTPS")
+    private let lock = NSLock()
     private var failure: MeasuredHTTPSFailure?
-    private var alarm: DispatchSourceTimer?
+    private var networkStartInvoked = false
+    private var done = false
+    private var completion: (@Sendable (Result<Data, Error>) -> Void)?
+    private var timer: DispatchSourceTimer?
     private let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-    private var wantedEvents = Int16(POLLIN) // Worker only, including TLS callbacks.
-
-    init() {
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-        alarm = timer
-        timer.setEventHandler { [weak self] in self?.terminate(.timedOut) }
-        timer.schedule(deadline: .now() + .seconds(20))
-        timer.resume()
+    private var response: MeasuredHTTPSResponse
+    private var body: Data?
+    private var tlsReady = false // queue only; a viable TCP path is not TLS readiness.
+    init(_ request: MeasuredHTTPSRequest) {
+        context = MeasuredSOCKSContext(request)
+        response = MeasuredHTTPSResponse(expectedSHA256: request.responseSHA256)
+        let options = NWProtocolTLS.Options(), security = options.securityProtocolOptions
+        sec_protocol_options_set_tls_server_name(security, request.host)
+        sec_protocol_options_set_min_tls_protocol_version(security, .TLSv12)
+        sec_protocol_options_set_max_tls_protocol_version(security, .TLSv13)
+        sec_protocol_options_add_tls_application_protocol(security, "http/1.1")
+        sec_protocol_options_set_tls_resumption_enabled(security, false)
+        sec_protocol_options_set_tls_tickets_enabled(security, false)
+        sec_protocol_options_set_tls_false_start_enabled(security, false)
+        sec_protocol_options_set_tls_renegotiation_enabled(security, false)
+        sec_protocol_options_set_peer_authentication_required(security, true)
+        let context = self.context
+        sec_protocol_options_set_verify_block(security, { _, trust, complete in
+            complete(context.verify(trust))
+        }, .global(qos: .userInitiated))
+        sec_protocol_options_set_challenge_block(security, { _, complete in
+            context.fail(.tlsTrustRejected); complete(nil) // Never select client credentials.
+        }, .global(qos: .userInitiated))
+        let parameters = NWParameters(tls: options, tcp: NWProtocolTCP.Options())
+        let socks = NWProtocolFramer.Options(definition: MeasuredSOCKSFramer.definition)
+        socks["context"] = context
+        parameters.defaultProtocolStack.applicationProtocols.append(socks) // Below existing TLS.
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        parameters.allowLocalEndpointReuse = false
+        parameters.requiredInterfaceType = .loopback
+        parameters.preferNoProxies = true
+        parameters.includePeerToPeer = false
+        parameters.multipathServiceType = .disabled
+        connection = NWConnection(to: .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: request.port)!), using: parameters)
     }
-    func cancel() { terminate(.cancelled) }
-    private func terminate(_ reason: MeasuredHTTPSFailure) {
-        let timer = lock.withLock { () -> DispatchSourceTimer? in
-            if failure == nil { failure = reason }
-            if descriptor >= 0 { _ = shutdown(descriptor, SHUT_RDWR); _ = Darwin.close(descriptor); descriptor = -1 }
-            let timer = alarm; alarm = nil; return timer
-        }
-        timer?.cancel()
-    }
-    deinit { cancel() }
-    private func check() throws {
-        if let reason = lock.withLock({ failure }) { throw reason }
-        guard ContinuousClock.now < deadline else { throw MeasuredHTTPSFailure.timedOut }
-    }
-    private func use<T>(_ body: (Int32) throws -> T) throws -> T {
-        try lock.withLock {
-            if let failure { throw failure }
-            guard descriptor >= 0 else { throw MeasuredHTTPSFailure.cancelled }
-            guard ContinuousClock.now < deadline else { throw MeasuredHTTPSFailure.timedOut }
-            return try body(descriptor)
-        }
-    }
-    private func wait(_ events: Int16) throws {
-        while true {
-            try check()
-            let fd = try use { $0 }
-            var event = pollfd(fd: fd, events: events, revents: 0)
-            let result = Darwin.poll(&event, 1, 50)
-            try check()
-            if result < 0 { if errno == EINTR { continue }; throw MeasuredHTTPSFailure.socketFailed }
-            if result == 0 { continue }
-            guard event.revents & Int16(POLLNVAL | POLLERR) == 0 else { throw MeasuredHTTPSFailure.socketFailed }
-            if event.revents & (events | Int16(POLLHUP)) != 0 { return }
-        }
-    }
-    private func writePlain(_ data: Data) throws {
-        var offset = 0
-        while offset < data.count {
-            let count = try data.withUnsafeBytes { bytes in try use { Darwin.send($0, bytes.baseAddress!.advanced(by: offset), data.count - offset, 0) } }
-            if count > 0 { offset += count; continue }
-            guard count < 0, [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) else { throw MeasuredHTTPSFailure.socketFailed }
-            try wait(Int16(POLLOUT))
-        }
-    }
-    private func readPlain(_ length: Int) throws -> Data {
-        var data = Data()
-        while data.count < length {
-            var buffer = [UInt8](repeating: 0, count: length - data.count)
-            let count = try use { Darwin.recv($0, &buffer, buffer.count, 0) }
-            if count > 0 { data.append(contentsOf: buffer.prefix(count)); continue }
-            guard count < 0, [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) else { throw MeasuredHTTPSFailure.socksRejected }
-            try wait(Int16(POLLIN))
-        }
-        return data
-    }
-    func perform(_ request: MeasuredHTTPSRequest) throws -> Data {
-        defer { cancel() }
-        try check()
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw MeasuredHTTPSFailure.socketFailed }
-        let adopted = lock.withLock { () -> Bool in
-            guard failure == nil else { return false }; descriptor = fd; return true
-        }
-        guard adopted else { _ = Darwin.close(fd); throw MeasuredHTTPSFailure.cancelled }
-        try use { fd in
-            var one: Int32 = 1
-            let flags = fcntl(fd, F_GETFL)
-            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
-                  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout.size(ofValue: one))) == 0 else {
-                throw MeasuredHTTPSFailure.socketFailed
+    func start(_ completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
+        lock.withLock { self.completion = completion }
+        queue.async { [self] in
+            guard current() else { finish(); return }
+            connection.stateUpdateHandler = { [weak self] state in self?.state(state) }
+            connection.viabilityUpdateHandler = { [weak self] viable in
+                guard let self, !viable else { return }
+                cancel(boundaryFailure())
             }
-            var address = sockaddr_in(); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET); address.sin_port = request.port.bigEndian
-            address.sin_addr = in_addr(s_addr: UInt32(0x7f000001).bigEndian)
-            var local = address; local.sin_port = 0
-            let bound = withUnsafePointer(to: &local) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-            var localLength = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let inspected = withUnsafeMutablePointer(to: &local) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &localLength) } }
-            guard bound == 0, inspected == 0, localLength == MemoryLayout<sockaddr_in>.size,
-                  local.sin_family == sa_family_t(AF_INET), local.sin_addr.s_addr == address.sin_addr.s_addr,
-                  local.sin_port != 0, local.sin_port != address.sin_port else { throw MeasuredHTTPSFailure.socketFailed }
-            let result = withUnsafePointer(to: &address) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-            guard result == 0 || errno == EINPROGRESS else { throw MeasuredHTTPSFailure.socketFailed }
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+            timer.setEventHandler { [weak self] in self?.cancel(.timedOut) }
+            timer.schedule(deadline: .now() + .seconds(20))
+            lock.withLock { self.timer = timer; networkStartInvoked = true }
+            timer.resume()
+            connection.start(queue: queue)
+            if !current() { connection.forceCancel() }
         }
-        try wait(Int16(POLLOUT))
-        try use { fd in
-            var error: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
-            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { throw MeasuredHTTPSFailure.socketFailed }
-        }
-        try writePlain(Data([5, 1, 0]))
-        guard try readPlain(2) == Data([5, 0]) else { throw MeasuredHTTPSFailure.socksRejected }
-        try writePlain(request.socksConnect)
-        let reply = try readPlain(4)
-        guard reply[0] == 5, reply[1] == 0, reply[2] == 0 else { throw MeasuredHTTPSFailure.socksRejected }
-        switch reply[3] {
-        case 1: _ = try readPlain(6)
-        case 4: _ = try readPlain(18)
-        case 3:
-            let length = Int(try readPlain(1)[0])
-            guard length > 0 else { throw MeasuredHTTPSFailure.socksRejected }
-            _ = try readPlain(length + 2) // Opaque BND.ADDR, never resolved or connected.
-        default: throw MeasuredHTTPSFailure.socksRejected
-        }
-        return try tls(request)
     }
-
-    private static let readTLS: SSLReadFunc = { connection, data, length in
-        let owner = Unmanaged<MeasuredHTTPSSocket>.fromOpaque(connection).takeUnretainedValue()
-        owner.wantedEvents = Int16(POLLIN)
-        let requested = length.pointee
-        do {
-            let count = try owner.use { Darwin.recv($0, data, requested, 0) }
-            length.pointee = max(0, count)
-            if count == 0 { return errSSLClosedGraceful }
-            if count > 0 { return count == requested ? noErr : errSSLWouldBlock }
-            return [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) ? errSSLWouldBlock : errSSLClosedAbort
-        } catch { length.pointee = 0; return errSSLClosedAbort }
-    }
-    private static let writeTLS: SSLWriteFunc = { connection, data, length in
-        let owner = Unmanaged<MeasuredHTTPSSocket>.fromOpaque(connection).takeUnretainedValue()
-        owner.wantedEvents = Int16(POLLOUT)
-        let requested = length.pointee
-        do {
-            let count = try owner.use { Darwin.send($0, data, requested, 0) }
-            length.pointee = max(0, count)
-            if count >= 0 { return count == requested ? noErr : errSSLWouldBlock }
-            return [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) ? errSSLWouldBlock : errSSLClosedAbort
-        } catch { length.pointee = 0; return errSSLClosedAbort }
-    }
-    private func tls(_ request: MeasuredHTTPSRequest) throws -> Data {
-        guard let context = SSLCreateContext(nil, .clientSide, .streamType),
-              SSLSetConnection(context, Unmanaged.passUnretained(self).toOpaque()) == noErr,
-              SSLSetIOFuncs(context, Self.readTLS, Self.writeTLS) == noErr,
-              SSLSetProtocolVersionMin(context, .tlsProtocol12) == noErr,
-              SSLSetALPNProtocols(context, ["http/1.1"] as CFArray) == noErr,
-              SSLSetSessionOption(context, .breakOnServerAuth, true) == noErr,
-              SSLSetSessionOption(context, .breakOnCertRequested, true) == noErr,
-              SSLSetSessionOption(context, .falseStart, false) == noErr,
-              request.host.withCString({ SSLSetPeerDomainName(context, $0, request.host.utf8.count) }) == noErr else {
-            throw MeasuredHTTPSFailure.tlsFailed
+    func cancel(_ reason: MeasuredHTTPSFailure = .cancelled) {
+        context.close()
+        let started = lock.withLock { () -> Bool in
+            if failure == nil { failure = ContinuousClock.now >= deadline ? .timedOut : reason }
+            return networkStartInvoked
         }
-        var verified = false
-        while true {
-            try check()
-            let status = SSLHandshake(context)
-            if status == errSSLPeerAuthCompleted {
-                // The documented break defers all trust evaluation. Use only system
-                // anchors/policy, exact hostname, no exceptions and no fetches.
-                guard !verified else { throw MeasuredHTTPSFailure.tlsTrustRejected }
-                var trust: SecTrust?
-                guard SSLCopyPeerTrust(context, &trust) == noErr, let trust,
-                      let offlineRevocation = SecPolicyCreateRevocation(kSecRevocationUseAnyAvailableMethod | kSecRevocationNetworkAccessDisabled),
-                      SecTrustSetPolicies(trust, [SecPolicyCreateSSL(true, request.host as CFString), offlineRevocation] as CFArray) == errSecSuccess,
-                      SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
-                      SecTrustEvaluateWithError(trust, nil) else { throw MeasuredHTTPSFailure.tlsTrustRejected }
-                try check(); verified = true
-            } else if status == errSSLWouldBlock { try wait(wantedEvents) }
-            else if status == noErr { guard verified else { throw MeasuredHTTPSFailure.tlsTrustRejected }; break }
-            else { try check(); throw MeasuredHTTPSFailure.tlsFailed }
-        }
-        var negotiated: Unmanaged<CFArray>?
-        guard SSLCopyALPNProtocols(context, &negotiated) == noErr else { throw MeasuredHTTPSFailure.tlsFailed }
-        if let negotiated {
-            guard let protocols = negotiated.takeRetainedValue() as? [String], protocols.isEmpty || protocols == ["http/1.1"] else {
-                throw MeasuredHTTPSFailure.tlsFailed
+        connection.forceCancel()
+        if !started { queue.async { [self] in finish() } }
+    }
+    private func current() -> Bool {
+        lock.withLock { !done && failure == nil } && context.live && ContinuousClock.now < deadline
+    }
+    private func state(_ state: NWConnection.State) {
+        switch state {
+        case .ready:
+            guard current(), context.authenticated else { cancel(context.failure ?? .tlsTrustRejected); return }
+            guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
+                cancel(.tlsFailed); return
             }
-        }
-        var offset = 0
-        while offset < request.http.count {
-            try check()
-            var processed = 0
-            let status = request.http.withUnsafeBytes { SSLWrite(context, $0.baseAddress!.advanced(by: offset), request.http.count - offset, &processed) }
-            offset += processed
-            if status == errSSLWouldBlock { try wait(wantedEvents) }
-            else if status != noErr { try check(); throw MeasuredHTTPSFailure.tlsFailed }
-        }
-        var parser = MeasuredHTTPSResponse(expectedSHA256: request.responseSHA256)
-        while true {
-            try check()
-            var buffer = [UInt8](repeating: 0, count: 4096), processed = 0
-            let status = SSLRead(context, &buffer, buffer.count, &processed)
-            if processed > 0, let body = try parser.append(Data(buffer.prefix(processed))) { try check(); return body }
-            if status == errSSLWouldBlock { try wait(wantedEvents) }
-            else if status != noErr || processed == 0 { try check(); throw MeasuredHTTPSFailure.httpRejected }
+            let version = sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata.securityProtocolMetadata)
+            guard version == .TLSv12 || version == .TLSv13 else { cancel(.tlsFailed); return }
+            if let protocolName = sec_protocol_metadata_get_negotiated_protocol(metadata.securityProtocolMetadata),
+               String(cString: protocolName) != "http/1.1" { cancel(.tlsFailed); return }
+            tlsReady = true
+            connection.send(content: context.request.http, completion: .contentProcessed { [weak self] error in
+                guard let self else { return }
+                guard current() else { cancel(); return }
+                if error != nil { cancel(.socketFailed) } else { read() }
+            })
+        case .waiting: cancel(boundaryFailure()) // Preserve protocol/trust failure; never retry.
+        case .failed: cancel(boundaryFailure())
+        case .cancelled: finish()
+        default: break
         }
     }
+    private func boundaryFailure() -> MeasuredHTTPSFailure {
+        if let original = context.failure { return original }
+        if tlsReady { return .socketFailed }
+        if context.socksReady { return .tlsFailed }
+        return context.handshakeStarted ? .socksRejected : .socketFailed
+    }
+    private func read() {
+        guard current() else { cancel(); return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
+            guard let self else { return }
+            guard current() else { cancel(); return }
+            guard error == nil else { cancel(.httpRejected); return }
+            do {
+                if let data, !data.isEmpty, let verified = try response.append(data) {
+                    body = verified; context.close(); connection.forceCancel(); return
+                }
+                if complete { cancel(.httpRejected) } else { read() }
+            } catch { cancel((error as? MeasuredHTTPSFailure) ?? .httpRejected) }
+        }
+    }
+    private func finish() {
+        context.close()
+        let final: ((@Sendable (Result<Data, Error>) -> Void), Result<Data, Error>, DispatchSourceTimer?)? = lock.withLock {
+            guard !done, let completion else { return nil }
+            done = true; self.completion = nil
+            let timer = self.timer; self.timer = nil
+            let result: Result<Data, Error>
+            if let failure { result = .failure(failure) }
+            else if ContinuousClock.now >= deadline { result = .failure(MeasuredHTTPSFailure.timedOut) }
+            else if let body { result = .success(body) }
+            else { result = .failure(context.failure ?? .cancelled) }
+            return (completion, result, timer)
+        }
+        if let final { final.2?.cancel(); final.0(final.1) }
+    }
+    deinit { connection.forceCancel(); timer?.cancel() }
 }

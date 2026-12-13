@@ -126,6 +126,8 @@ public struct BackendOutputDiscardAcknowledgement: Sendable {
     private var controlReader: FileHandle?
     private var pending = Data()
     private var events: [[String: Any]] = []
+    private var childExitSeen = false
+    private var controlEOF = false
     private var stopped = false
     private let stopWork = OwnedBackendStopTask()
     private var helperLaunched = false
@@ -215,8 +217,31 @@ public struct BackendOutputDiscardAcknowledgement: Sendable {
     public func poll() async throws -> BackendProcessExit? {
         if let observedExit { return observedExit }
         guard let helper, helperLaunched else { return nil }
-        if !helper.isRunning { return .init(pid: prepared?.pid ?? 0, code: helper.terminationReason == .exit ? helper.terminationStatus : nil, signal: helper.terminationReason == .uncaughtSignal ? helper.terminationStatus : nil, childReaped: false) }
-        try send("STATUS"); _ = try await waitFor("status", checkPreparation: false); return observedExit
+        if helper.isRunning, !childExitSeen, !controlEOF {
+            do {
+                try send("STATUS")
+                _ = try await waitFor("status", checkPreparation: false)
+                return observedExit
+            } catch {
+                // The same helper can finish between STATUS and its reply.
+                // Never mask cancellation, a refused operation or a live IPC failure.
+                try Task.checkCancellation()
+                guard !events.contains(where: { $0["kind"] as? String == "refused" }),
+                      observedExit != nil || childExitSeen || controlEOF || !helper.isRunning else { throw error }
+            }
+        }
+        // Process.isRunning may already be false while the final receipt is
+        // still queued on this actor. Its exit code belongs to the wrapper.
+        // The helper has its own two-second EOF drain after child-exit.
+        let window: UInt64 = childExitSeen && helper.isRunning ? 2_300_000_000 : 300_000_000
+        let deadline = DispatchTime.now().uptimeNanoseconds + window
+        while observedExit == nil && !controlEOF && DispatchTime.now().uptimeNanoseconds < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard let exit = observedExit else {
+            throw BackendStartGateFailure(operation: "owned-gate-receipt", detail: "Final child receipt remains unknown")
+        }
+        return exit
     }
     /// Bounded auxiliary output, not process health or route authority. The child can
     /// exit successfully while its last pipe bytes are still pending or were refused.
@@ -360,6 +385,7 @@ public struct BackendOutputDiscardAcknowledgement: Sendable {
         if data.isEmpty {
             // This is the helper control pipe. Vendor stdout has an independent lifetime.
             controlReader?.readabilityHandler = nil
+            controlEOF = true
             liveness.receive(.controlClosed)
             return
         }
@@ -384,6 +410,7 @@ public struct BackendOutputDiscardAcknowledgement: Sendable {
                 let exit = BackendProcessExit(pid: (value["pid"] as? Int32) ?? 0, code: value["code"] as? Int32,
                                               signal: value["signal"] as? Int32, childReaped: value["childReaped"] as? Bool == true)
                 if kind == "child-exit" {
+                    childExitSeen = true
                     liveness.receive(.childExited(exit))
                     continue
                 }
@@ -402,12 +429,20 @@ public struct BackendOutputDiscardAcknowledgement: Sendable {
     }
     private func waitFor(_ kind: String, checkPreparation: Bool = true) async throws -> [String: Any] {
         let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        var drainUntil: UInt64?
         while DispatchTime.now().uptimeNanoseconds < deadline {
             try Task.checkCancellation()
             if stopped && checkPreparation { throw ProtectionLeaseFailure.cancelled }
             if checkPreparation { try preparation.requireValidPreparation() }
             if let index = events.firstIndex(where: { $0["kind"] as? String == kind }) { return events.remove(at: index) }
-            if events.contains(where: { $0["kind"] as? String == "refused" }) || observedExit != nil || helper?.isRunning != true || (stopped && checkPreparation) { throw BackendStartGateFailure(operation: kind, detail: "Owned helper/child refused or exited") }
+            if helper?.isRunning != true && drainUntil == nil {
+                drainUntil = DispatchTime.now().uptimeNanoseconds + 300_000_000
+            }
+            if events.contains(where: { $0["kind"] as? String == "refused" }) || observedExit != nil ||
+                controlEOF || (kind == "status" && childExitSeen) ||
+                drainUntil.map({ DispatchTime.now().uptimeNanoseconds >= $0 }) == true || (stopped && checkPreparation) {
+                throw BackendStartGateFailure(operation: kind, detail: "Owned helper/child refused or exited")
+            }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         throw ProtectionLeaseFailure.replyTimeout

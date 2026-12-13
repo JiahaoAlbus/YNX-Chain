@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Same-source native bookmarks across cold processes and a private Cancel boundary."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +21,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--source-root', type=Path, default=NATIVE)
 parser.add_argument('--phase', choices=['site-information'])
+parser.add_argument('--module-cache', type=Path)
 args = parser.parse_args()
 phases = [args.phase] if args.phase else ['add', 'read-delete', 'private-empty', 'library-pages', 'site-information']
 NATIVE = args.source_root.resolve()
@@ -81,7 +83,7 @@ signatures += [
     '@objc private func bookmarkAction()', 'private func pageDocument(',
     'private func selectLibrary(', 'private func refreshLibrary()',
     '@objc private func showBookmarks()', '@objc private func openLibraryPage(',
-    'private func navigate(_ input:', '@objc private func showSecurity()',
+    'private func navigate(_ input:', 'private func searchDocuments(', '@objc private func showSecurity()',
 ]
 if 'private func loadingPageView()' in text:
     signatures.append('private func loadingPageView()')
@@ -96,6 +98,7 @@ if 'private func resolveOrdinaryInput(' in text:
 if 'private func stoppableState(' in text:
     signatures.append('private func stoppableState(')
 methods = [block(signature) for signature in signatures]
+choice = block('private struct SearchEngineChoice').removeprefix('private ')
 back_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('backButton?.isEnabled ='))
 forward_line = next(line.strip() for line in text.splitlines() if line.strip().startswith('forwardButton?.isEnabled ='))
 chrome = block('private func refreshChrome()')
@@ -114,7 +117,7 @@ clear_recovery_lines = [
 ]
 clear_recovery_body = '\n'.join(clear_recovery_lines)
 stop_line = next(line.strip() for line in block('private func buildMenu()').splitlines() if 'withTitle: "Stop Loading"' in line)
-extension = ('import AppKit\nimport WebKit\n' + block('struct PermissionRecord:') + '\ntypealias VisitRecord = BrowserVisitRecord\n' + block('final class LibraryPageButton:') + '\nextension ActualBookmarkController {\n'
+extension = ('import AppKit\nimport WebKit\n' + choice + '\n' + block('struct PermissionRecord:') + '\ntypealias VisitRecord = BrowserVisitRecord\n' + block('final class LibraryPageButton:') + '\nextension ActualBookmarkController {\n'
              + '\n'.join(methods) + '\n'
              + 'func openHomeFixture() { openHomeTab(isPrivate: isPrivateWindow) }\n'
              + 'func navigateFixture(_ url: URL) { navigateTab(url) }\n'
@@ -156,6 +159,7 @@ func clickBookmarkFixture() {{
 func showBookmarksFixture() {{ showBookmarks() }}
 func showHistoryFixture() {{ showHistory() }}
 func showSecurityFixture() {{ showSecurity() }}
+func searchFixture(_ input: String) -> Bool {{ navigate(input, embedded:true) }}
 func clickReloadStopFixture() {{ reloadButton!.performClick(nil) }}
 func stopFixture() {{ stopLoading() }}
 func closeFixture(_ id: UUID) {{ closeTab(id) }}
@@ -266,12 +270,13 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
     argv = [
         '/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
         '-target', platform.machine() + '-apple-macosx14.0',
-        '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library',
+        '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library',
         str(alias / 'Probe.swift'), str(alias / 'Actual.swift'),
         str(alias / 'BrowserSession.swift'), str(alias / 'Omnibox.swift'),
         str(alias / 'BrowserDownloadDecision.swift'), str(alias / 'BookmarkDocument.swift'), str(alias / 'BrowserPageFinder.swift'), '-o', str(alias / 'probe'),
     ]
     argv.insert(-2, str(alias / 'BrowserChromeComponents.swift'))
+    search_pins = include_local_search(argv, alias)
     code, _ = run('compile', argv, env)
     if code == 0:
         with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
@@ -300,7 +305,8 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
                 thread.join()
                 server.server_close()
 text = source.read_text()
-drift = any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = local_search_changed(search_pins) or any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = drift or block('private struct SearchEngineChoice').removeprefix('private ') != choice
 new_factory = block('private func makeWebView(configuration:')
 new_observers = new_factory[new_factory.index('documentURLObservers['):new_factory.index('return view')]
 drift = drift or observers != new_observers or any(line not in text for line in [address_block, back_line, forward_line, site_info_line])

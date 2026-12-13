@@ -84,6 +84,7 @@ except (ValueError, OSError, plistlib.InvalidFileException, subprocess.CalledPro
 PY
 node "$ROOT/scripts/verify-route-protection-sources.mjs"
 /usr/bin/python3 -B "$ROOT/scripts/nym_build_pins.py"
+/usr/bin/python3 -B "$ROOT/scripts/embedded_search.py"
 VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ynx-routed-package.XXXXXX")"
 PACKAGE_COMPLETE=false
 CANDIDATE_STAGE=""

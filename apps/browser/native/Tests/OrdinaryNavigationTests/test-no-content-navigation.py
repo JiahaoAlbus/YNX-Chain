@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual ordinary HTTP 204 navigation using the existing local WK controller fixture."""
+from local_search_inputs import include_local_search
 import argparse
 import hashlib
 import json
@@ -85,6 +86,7 @@ def main():
             alias=Path(tmp)/'work';alias.symlink_to(out)
             env=dict(os.environ,TMPDIR=str(alias/'tmp')+'/',PYTHONDONTWRITEBYTECODE='1')
             argv=['/usr/bin/xcrun','swiftc','-swift-version','6','-j','1','-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(args.module_cache or out/'cache'),'-parse-as-library',str(alias/'Probe.swift'),str(alias/'Actual.swift')]+[str(alias/n) for n in ['Omnibox.swift','BrowserSession.swift','BrowserDownloadDecision.swift','BrowserPageFinder.swift']]+['-o',str(alias/'probe')]
+            inputs.update(include_local_search(argv, alias))
             for name, command, limit in [('compile',argv,60),('probe',[str(alias/'probe'),'http://127.0.0.1:'+str(server.server_port)],30)]:
                 with (out/(name+'.stdout')).open('xb') as stdout,(out/(name+'.stderr')).open('xb') as stderr:
                     child=subprocess.Popen(command,stdout=stdout,stderr=stderr,stdin=subprocess.DEVNULL,env=env,start_new_session=True)

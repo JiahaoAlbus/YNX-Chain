@@ -20,13 +20,27 @@ import WebKit
 @MainActor final class ActualTabController: NSObject, NSMenuItemValidation, NSTextFieldDelegate {
     let searchProvider = try! BrowserSearchProvider(name: "Test Search", template: "https://search.example/?q={query}")
     var lastTabStrip: [PresentedTab] = []
-    var nextAddressSearch: (tab: UUID, provider: BrowserSearchProvider)?
+    var nextAddressSearch: SearchEngineChoice?
+    struct ProbePreferences {
+        var embedded = false
+        func bool(forKey key: String) -> Bool {
+            precondition(key == "ordinaryEmbeddedSearch")
+            return embedded
+        }
+    }
+    var defaults = ProbePreferences()
     let effectiveLocalPort: UInt16? = nil
     func refreshSearchPresentation() {}
-    // This fixture exercises Standard address editing without a one-shot or Tor selection.
+    // Record only the destination selected by the actual address submission.
+    // No search request or Tor window can leave this fixture.
     func validTorOnion(_ input: String) -> Bool { preconditionFailure("Unexpected Tor address") }
     func offerTorForOnion(_ input: String) { preconditionFailure("Unexpected Tor window") }
-    func submitAddressText(_ input: String) { preconditionFailure("Unexpected one-shot engine") }
+    var dispatches: [(text: String, embedded: Bool, provider: BrowserSearchProvider?)] = []
+    var allowDispatch = true
+    func navigate(_ input: String, provider: BrowserSearchProvider?, embedded: Bool) -> Bool {
+        dispatches.append((input, embedded, provider))
+        return allowDispatch
+    }
     var addressFeedback: (previous: String, hint: String)?
     var submissions: [String] = []
     @objc func addressSubmitted(_ sender: NSTextField) { submissions.append(sender.stringValue) }
@@ -60,6 +74,7 @@ import WebKit
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 450, width: 430, height: 45))
     let pageSelections = TabProbeSelections(), security = TabProbeSecurity()
     var tabs: [Tab] = [], activeID: UUID?
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
     var webViews: [UUID: WKWebView] = [:], homeViews: [UUID: NSView] = [:]
     var homeTabIDs = Set<UUID>(), homeOverlayTabIDs = Set<UUID>()
     var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
@@ -151,6 +166,7 @@ import WebKit
     }
     static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        try checkAddressChoice()
         let c = ActualTabController()
         let menu = c.tabMenuFixture()
         let config = WKWebViewConfiguration()
@@ -221,6 +237,7 @@ import WebKit
         typeDraft("https://example.org/fixed")
         draftEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try check(c.submissions == ["https://example.org/fixed"], "corrected-address-submitted-once")
+        try check(c.dispatches.isEmpty, "ordinary-return-not-redirected")
         try check(c.security.stringValue == "Page loaded", "ending-edit-restores-page-status")
         c.window.makeFirstResponder(c.address)
         c.address.selectText(nil)
@@ -293,7 +310,56 @@ import WebKit
         c.activateFixture(orphan)
         try closeThroughButton(orphan, controller: c)
         try check(c.activeID == neighbor, "missing-opener-keeps-normal-close-selection")
+        try check(c.dispatches.isEmpty && other.dispatches.isEmpty, "tab-controls-never-dispatched-search")
         c.retireFixture()
-        print("RESULT {\"status\":\"PASS\",\"actualAppKitMenus\":true,\"actualWKDocuments\":10,\"sourceDraftsRetained\":true,\"backgroundCloseDraftRetained\":true,\"horizontalRevealAndRefresh\":true,\"popupControlsReturnToOpener\":true,\"visibleGUI\":false}")
+        print("RESULT {\"status\":\"PASS\",\"actualAppKitMenus\":true,\"actualWKDocuments\":10,\"sourceDraftsRetained\":true,\"backgroundCloseDraftRetained\":true,\"horizontalRevealAndRefresh\":true,\"popupControlsReturnToOpener\":true,\"isolatedAddressDispatch\":true,\"localPanelCleanup\":true,\"visibleGUI\":false}")
+    }
+    static func checkAddressChoice() throws {
+        let c = ActualTabController(), id = UUID()
+        c.tabs = [.init(id: id)]
+        c.activeID = id
+        let editor = NSTextView()
+        editor.string = "SQLite 查询"
+        c.address.stringValue = editor.string
+        func submit() -> Bool {
+            c.control(c.address, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        }
+        c.nextAddressSearch = .init(tab: UUID(), provider: nil)
+        try check(!submit() && c.dispatches.isEmpty, "unrelated-tab-choice-ignored")
+        c.nextAddressSearch = .init(tab: id, provider: nil)
+        _ = c.control(c.address, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        try check(c.nextAddressSearch == nil && c.dispatches.isEmpty, "escape-cancels-choice-without-submit")
+        c.nextAddressSearch = .init(tab: id, provider: nil)
+        c.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: c.address))
+        try check(c.security.stringValue.contains("local Python") && !c.security.stringValue.contains("search.example"),
+                  "local-preview-keeps-query-offline")
+        c.allowDispatch = false
+        try check(submit() && c.nextAddressSearch != nil && c.dispatches.count == 1, "rejected-local-choice-retained")
+        c.allowDispatch = true
+        try check(submit() && c.nextAddressSearch == nil && c.dispatches.count == 2
+                  && c.dispatches.allSatisfy({ $0.text == editor.string && $0.embedded && $0.provider == nil }),
+                  "local-choice-consumed-only-on-success")
+        c.defaults.embedded = true
+        c.nextAddressSearch = .init(tab: id, provider: c.searchProvider)
+        try check(submit() && c.dispatches.last?.provider?.template == c.searchProvider.template
+                  && c.dispatches.last?.embedded == false, "explicit-provider-precedes-local-default")
+        try check(submit() && c.dispatches.last?.embedded == true, "next-submit-uses-local-default")
+        c.isPrivateWindow = true
+        try check(!submit() && c.dispatches.count == 4, "local-default-excluded-in-private-window")
+        c.isPrivateWindow = false
+        let sibling = UUID()
+        c.tabs.append(.init(id: sibling))
+        for tabID in [id, sibling] {
+            c.homeTabIDs.insert(tabID)
+            c.localResultPanels[tabID] = BrowserLocalSearchPanel(query: editor.string, isolated: true,
+                openHit: { _ in preconditionFailure("Unexpected result navigation") },
+                edit: { preconditionFailure("Unexpected edit") }, choose: { preconditionFailure("Unexpected menu") })
+        }
+        c.refreshTabStripFixture()
+        try check(c.lastTabStrip.map(\.title) == ["YNX Search", "YNX Search"], "tab-strip-omits-queries")
+        c.closeFixture(sibling)
+        try check(c.localResultPanels.count == 1 && c.localResultPanels[id] != nil, "close-only-retires-own-search")
+        c.retireFixture()
+        try check(c.localResultPanels.isEmpty, "window-retirement-clears-search-panels")
     }
 }

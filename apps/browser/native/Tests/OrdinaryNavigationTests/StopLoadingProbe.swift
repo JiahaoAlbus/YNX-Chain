@@ -83,6 +83,7 @@ typealias TabRecord = BrowserSessionTab
   var tabs: [TabRecord] = []
   var activeID: UUID?
   var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
+  var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
   var webViews: [UUID: WKWebView] = [:]
   var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
   var failedTargets: [UUID: String] = [:]

@@ -13,8 +13,22 @@ import Foundation
         for (role, path) in [("ordinary", application), ("nym", application + "/Contents/Helpers/YNX Nym Route.app")] {
             guard let fields = identities[role], let identifier = fields["identifier"] as? String, let hash = fields["codeDirectoryHash"] as? String else { throw CocoaError(.fileReadCorruptFile) }
             let expected = try NymCodeSignatureIdentity(identifier: identifier, codeDirectoryHash: hash, teamIdentifier: fields["teamIdentifier"] as? String)
-            let supply = try BundledNymSupply.load(application: URL(fileURLWithPath: path), expectedPackageIdentity: expected)
-            precondition(supply.artifactClass == "YNX_NYM_OVERLAY_NOT_OFFICIAL_ORIGINAL")
+            let app = URL(fileURLWithPath: path)
+            if BundledNymSupply.isInactivePresign {
+                let profile = bundled["nym"] as? [String: Any]
+                guard profile?["distribution"] as? String == "presign-inactive",
+                      profile?["launchEligible"] as? Bool == false else { throw CocoaError(.fileReadCorruptFile) }
+                try BundledNymSupply.auditInstalledResources(application: app, expectedPackageIdentity: expected)
+                do {
+                    _ = try BundledNymSupply.load(application: app, expectedPackageIdentity: expected)
+                    throw CocoaError(.fileReadCorruptFile)
+                } catch BundledNymSupplyError.inactivePresign {
+                    print("VERIFIED inventory only, launch denied for \(role)")
+                }
+            } else {
+                let supply = try BundledNymSupply.load(application: app, expectedPackageIdentity: expected)
+                precondition(supply.artifactClass == "YNX_NYM_OVERLAY_NOT_OFFICIAL_ORIGINAL")
+            }
         }
         precondition(!RoutedPlatformIsolationAdmission.current.permitsWebContent)
         print("PASS actual ordinary/Nym helper sealed resource intake against packaging receipt; no keys/profile/backend/network accessed")

@@ -6,14 +6,25 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNymProofSite } from './normal-proof-site.mjs';
 
-export async function startNymProofServer({ origin, responseSHA256, port }) {
-  const site = createNymProofSite({ origin, responseSHA256 });
+export async function startNymProofServer({ origin, responseSHA256, port, scopedSite }) {
+  const normal = createNymProofSite({ origin, responseSHA256 });
+  const site = scopedSite ?? normal;
+  if (site.configuration.origin !== normal.configuration.origin
+      || site.configuration.responseSHA256 !== normal.configuration.responseSHA256) {
+    throw new Error('Scoped handler must retain the same fixed proof contract');
+  }
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Explicit valid loopback port required');
   let requests = 0;
+  let responsesFinished = 0;
+  let responsesClosedEarly = 0;
   let stopped = false;
   let stopping;
   const server = http.createServer({ maxHeaderSize: 8192 }, (request, response) => {
     requests = Math.min(Number.MAX_SAFE_INTEGER, requests + 1);
+    response.once('finish', () => { responsesFinished = Math.min(Number.MAX_SAFE_INTEGER, responsesFinished + 1); });
+    response.once('close', () => {
+      if (!response.writableFinished) responsesClosedEarly = Math.min(Number.MAX_SAFE_INTEGER, responsesClosedEarly + 1);
+    });
     const fail = status => {
       response.writeHead(status, { 'cache-control': 'no-store', 'content-length': '0', connection: 'close',
         ...(status === 405 ? { allow: 'GET, HEAD' } : {}) });
@@ -59,7 +70,8 @@ export async function startNymProofServer({ origin, responseSHA256, port }) {
   const address = server.address();
   const snapshot = () => ({ schema: 'YNX_NYM_PROOF_LOOPBACK_SERVER_V1', pid: process.pid,
     origin: site.configuration.origin, responseSHA256, loopbackPort: address.port,
-    requests, listenerStopped: stopped, publicDeploymentStarted: false, normalTLSValidated: false,
+    requests, responsesFinished, responsesClosedEarly, responseDeliveryProved: false,
+    listenerStopped: stopped, publicDeploymentStarted: false, normalTLSValidated: false,
     productionEligibility: false });
   async function stop() {
     if (stopping) return stopping;

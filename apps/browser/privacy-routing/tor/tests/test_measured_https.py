@@ -50,18 +50,35 @@ final class Server: @unchecked Sendable {
   }
   func write(_ d:Data)throws {let n=d.withUnsafeBytes{send(fd,$0.baseAddress,d.count,0)};guard n==d.count else{throw MeasuredHTTPSFailure.socketFailed}}
   let greeting=try read(3)
-  lock.withLock{recorded["greeting"]=greeting;recorded["sourcePort"]=Data(String(UInt16(bigEndian:remote.sin_port)).utf8);hasGreeting=true}
+  lock.withLock{recorded["greeting"]=greeting;recorded["sourcePort"]=Data(String(UInt16(bigEndian:remote.sin_port)).utf8);hasGreeting = mode=="cancel" || mode=="timeout"}
+  func awaitClosed(_ permitsRemainingHello:Bool=false)throws {
+   var total=0
+   while true {
+    var b=[UInt8](repeating:0,count:4096);let n=recv(fd,&b,b.count,0)
+    if n==0 {lock.withLock{recorded["closed"]=Data("EOF".utf8)};break}
+    if n<0 && errno==ECONNRESET {lock.withLock{recorded["closed"]=Data("ECONNRESET".utf8)};break}
+    guard n>0,permitsRemainingHello,total+n<=65536 else {throw MeasuredHTTPSFailure.socketFailed}
+    total+=n
+   }
+  }
   if mode=="cancel" || mode=="timeout" {
-   var b:UInt8=0;let n=recv(fd,&b,1,0);guard n==0 else{throw MeasuredHTTPSFailure.socketFailed};lock.withLock{recorded["EOF"]=Data([1])};return
+   try awaitClosed();return
   }
   if mode=="auth" {try write(Data([5,2]));return}
   try write(Data([5,0]))
   let prefix=try read(5),rest=try read(Int(prefix[4])+2)
   lock.withLock{recorded["connect"]=prefix+rest}
+  if mode=="cancelConnect" || mode=="cancelBound" {
+   try write(mode=="cancelConnect" ? Data([5,0]):Data([5,0,0,4,0]))
+   lock.withLock{hasGreeting=true};try awaitClosed();return
+  }
   if mode=="reject" {try write(Data([5,5,0,1]));return}
   if mode=="badBound" {try write(Data([5,0,0,3,0]));return}
   try write(Data([5,0,0,1,127,0,0,1,0x4a,0x38]))
   let hello=try read(1);lock.withLock{recorded["TLS"]=hello}
+  if mode=="cancelTLS" || mode=="cancelTaskTLS" {
+   lock.withLock{hasGreeting=true};try awaitClosed(true);return
+  }
   try write(Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".utf8))
  }
 }
@@ -108,23 +125,28 @@ final class Server: @unchecked Sendable {
   checks["excess-body-rejected"]=rejects{_=try excess.append(good+Data([0]))}
   var huge=MeasuredHTTPSResponse(expectedSHA256:sha)
   checks["header-budget-bounded"]=rejects{_=try huge.append(Data(repeating:65,count:8193))}
-  for mode in ["auth","reject","badBound","plaintext","cancel","timeout"] {
+  let protocolOnly=CommandLine.arguments.contains("--protocol-errors-only")
+  for mode in protocolOnly ? ["auth","reject","badBound","plaintext"] : ["auth","reject","badBound","plaintext","cancel","cancelConnect","cancelBound","cancelTLS","cancelTaskTLS","timeout"] {
    let server=try Server(),service=Task.detached{try server.serve(mode)},client=MeasuredHTTPS()
    let started=ContinuousClock.now
    let work=Task{@MainActor in try await client.get(port:server.port,host:q.host,scopeID:scope,responseSHA256:sha)}
-   if mode=="cancel" {
+   let cancelling=mode.hasPrefix("cancel")
+   if cancelling {
     let deadline=ContinuousClock.now.advanced(by:.seconds(3))
     while !server.greetingReady {guard ContinuousClock.now<deadline else{throw MeasuredHTTPSFailure.timedOut};try await Task.sleep(for:.milliseconds(2))}
-    client.cancel()
+    if mode=="cancelTaskTLS" {work.cancel()} else {client.cancel();client.cancel()}
    }
-   let expected:MeasuredHTTPSFailure = mode=="cancel" ? .cancelled : mode=="timeout" ? .timedOut : mode=="plaintext" ? .tlsFailed:.socksRejected
-   do{_=try await work.value;checks[mode+"-failure"]=false}catch let f as MeasuredHTTPSFailure {checks[mode+"-failure"]=f==expected}
+   let expected:MeasuredHTTPSFailure = cancelling ? .cancelled : mode=="timeout" ? .timedOut : mode=="plaintext" ? .tlsFailed:.socksRejected
+   do{_=try await work.value;checks[mode+"-failure"]=false}catch let f as MeasuredHTTPSFailure {
+    checks[mode+"-failure"]=f==expected
+    if f != expected {FileHandle.standardError.write(Data((mode+" actual="+f.rawValue+" expected="+expected.rawValue+"\n").utf8))}
+   }
    try await service.value
    checks[mode+"-only-noauth-socks-greeting"]=server.row("greeting")==Data([5,1,0])
    if let portData=server.row("sourcePort"),let p=UInt16(String(decoding:portData,as:UTF8.self)) {checks[mode+"-bound-source-port"]=p>0 && p != server.port}
-   if mode=="reject" || mode=="badBound" || mode=="plaintext" {checks[mode+"-exact-atyp3-domain"]=server.row("connect")==q.socksConnect}
+   if mode=="reject" || mode=="badBound" || mode=="plaintext" || (cancelling && mode != "cancel") {checks[mode+"-exact-atyp3-domain"]=server.row("connect")==q.socksConnect}
    if mode=="plaintext" {checks["plaintext-cannot-bypass-tls"]=server.row("TLS")==Data([0x16])}
-   if mode=="cancel" || mode=="timeout" {checks[mode+"-actual-original-socket-closed"]=server.row("EOF")==Data([1])}
+   if cancelling || mode=="timeout" {checks[mode+"-actual-original-socket-closed"]=[Data("EOF".utf8),Data("ECONNRESET".utf8)].contains(server.row("closed") ?? Data())}
    if mode=="timeout" {let elapsed=started.duration(to:.now);checks["actual-whole-deadline-20s"]=elapsed >= .seconds(19) && elapsed < .seconds(22)}
    do{_=try await client.get(port:server.port,host:q.host,scopeID:scope,responseSHA256:sha);checks[mode+"-no-retry"]=false}catch MeasuredHTTPSFailure.alreadyUsed{checks[mode+"-no-retry"]=true}
   }
@@ -137,10 +159,10 @@ final class Server: @unchecked Sendable {
 '''
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('output',type=Path);args=ap.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=False,mode=0o700)
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('output',type=Path);ap.add_argument('--protocol-errors-only',action='store_true');args=ap.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=False,mode=0o700)
     browser=Path(__file__).resolve().parents[3];source=browser/'native/Sources/YNXBrowserNative/MeasuredHTTPS.swift';raw=source.read_bytes();probe=out/'MeasuredHTTPSProbe.swift';probe.write_text(PROBE);actual=out/source.name;actual.write_bytes(raw)
     sdk=subprocess.check_output(['/usr/bin/xcrun','--show-sdk-path'],text=True).strip();binary=out/'probe';rows=[]
-    stages=[('compile',['/usr/bin/xcrun','swiftc','-swift-version','6','-parse-as-library','-sdk',sdk,'-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(out/'module-cache'),str(actual),str(probe),'-o',str(binary)],35),('actual',[str(binary)],29)]
+    stages=[('compile',['/usr/bin/xcrun','swiftc','-swift-version','6','-parse-as-library','-sdk',sdk,'-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(out/'module-cache'),str(actual),str(probe),'-o',str(binary)],35),('actual',[str(binary)]+(['--protocol-errors-only'] if args.protocol_errors_only else []),29)]
     for name,argv,budget in stages:
         with (out/(name+'.stdout')).open('wb') as stdout,(out/(name+'.stderr')).open('wb') as stderr:
             start=time.monotonic();child=subprocess.Popen(argv,stdout=stdout,stderr=stderr,env={**os.environ,'TMPDIR':'/tmp'});print(name,'pid',child.pid,flush=True)
@@ -149,6 +171,6 @@ def main():
         rows.append(dict(stage=name,argv=argv,pid=child.pid,originalWait=code,reaped=True,timeout=expired,seconds=time.monotonic()-start))
         if code or expired:break
     checks=json.loads((out/'actual.stdout').read_text()) if (out/'actual.stdout').exists() and (out/'actual.stdout').stat().st_size else {}
-    result=dict(status='PASS' if len(rows)==2 and checks and all(checks.values()) and source.read_bytes()==raw and all(r['originalWait']==0 and not r['timeout'] for r in rows) else 'FAIL',stages=rows,checks=checks,sourceSHA256=hashlib.sha256(raw).hexdigest(),testSHA256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),sourceDrift=source.read_bytes()!=raw,scope='Whole actual MeasuredHTTPS source; actual loopback SOCKS rejection, framing, TLS plaintext rejection, cancellation/close and original20s timeout. Pure DATA strict HTTP parser controls. No public network/DNS/system proxy/real TLS proof/production authorization.')
+    result=dict(status='PASS' if len(rows)==2 and checks and all(checks.values()) and source.read_bytes()==raw and all(r['originalWait']==0 and not r['timeout'] for r in rows) else 'FAIL',stages=rows,checks=checks,sourceSHA256=hashlib.sha256(raw).hexdigest(),testSHA256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),sourceDrift=source.read_bytes()!=raw,scope='Whole actual MeasuredHTTPS source; actual loopback SOCKS rejection, framing, TLS plaintext rejection, cancellation across SOCKS/TLS states (original peer EOF or ECONNRESET, never timeout/EAGAIN) and original20s timeout. Pure DATA strict HTTP parser controls. No public network/DNS/system proxy/real TLS proof/production authorization.')
     (out/'RESULT.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2));raise SystemExit(result['status']!='PASS')
 if __name__=='__main__':main()

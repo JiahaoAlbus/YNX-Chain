@@ -119,6 +119,107 @@ import Darwin
         }
         precondition(count == 60)
         print("18 more scope substitutions, prohibited peers and expired grants rejected. No real traffic.")
+        // Unsigned structures only. Exercise each admissible edge before checking
+        // substitutions. These bytes never enter XPC, Keychain or the signed journal.
+        let entry = String(repeating: "C",count:44), key = String(repeating:"D",count:44)
+        let recipient = key + "." + key + "@" + key
+        let profile = "ynx-route-bundled-" + nonce
+        let parts = Dictionary(uniqueKeysWithValues:["manifest","nym","probe","successor","proofResponse"].map { ($0,hash) })
+        let endpoints: [NymStageDescriptor.Endpoint] = [
+            .init(purpose:"directoryHTTPS",scheme:"https",host:"validator.nymtech.net",
+                  port:443,addresses:["92.39.63.14"]),
+            .init(purpose:"chainRPC",scheme:"https",host:"rpc.nymtech.net",port:443,addresses:[
+                 "194.182.169.49","91.92.200.116","2a04:c43:e00:6f28:400:d8ff:fe00:1483","2a04:c46:e00:6f28:4b3:68ff:fe00:460"]),
+            .init(purpose:"gatewayWSS",scheme:"wss",host:"gateway.example.org",port:443,addresses:["1.1.1.1"])]
+        let now = Date(timeIntervalSince1970:Double(stamp))
+        let initOp = "nym-profile-init", list = "nym-gateway-list", add = "nym-gateway-add"
+        let change = "nym-gateway-switch", proof = "nym-runtime-proof"
+        let arguments = [
+            initOp:["init","--id",profile,"--provider",recipient,"--gateway",entry,"--host","127.0.0.1",
+                    "--port","19160","--force-tls-gateway","--enabled-credentials-mode","false",
+                    "--use-reply-surbs","true","--output","json"],
+            list:["list-gateways","--id",profile,"--output","json"],
+            add:["add-gateway","--id",profile,"--gateway-id",entry,"--force-tls-gateway","--output","json"],
+            change:["switch-gateway","--id",profile,"--gateway-id",entry],
+            proof:["run","--ynx-runtime-contract","ynx-protected-numeric-v2","--id",profile,"--provider",recipient,
+                   "--host","127.0.0.1","--port","19160","--enabled-credentials-mode","false","--use-anonymous-replies","true"]]
+        func stage(_ op:String, _ n:UInt64, peers:[String]? = nil, extra:[String] = [],
+                   port:UInt16 = 19160, epoch:UInt64 = 1, expires:Int64 = 300,
+                   origin:String = "example.org", target:String? = nil,
+                   gateway:NymStageDescriptor.Endpoint? = nil, unchangedID:Bool = false) throws -> NetworkMeasurementScope {
+            let addresses = op == list ? [] : Array(endpoints.prefix(2)) + [gateway ?? endpoints[2]]
+            let unsigned = NymStageDescriptor(schema:"YNX_NYM_MEASUREMENT_CONTINUATION_1",sequence:n,
+                operation:op,operationArguments:(arguments[op] ?? [])+extra,components:parts,endpoints:addresses,
+                directoryEpoch:epoch,directorySHA256:[hash,other,Wire.hash(Data("epoch".utf8))],
+                entryIdentity:entry,requester:recipient,profileID:profile,
+                profileSHA256:op == initOp ? nil:hash,socksPort:port,
+                previousRequestSHA256:hash,previousRootClosureSHA256:other,previousResultSHA256:Wire.hash(Data()))
+            let id = n == 1 || unchangedID ? nonce : UUID().uuidString.lowercased()
+            let value = NetworkMeasurementScope(schema:"P05_MEASUREMENT_NETWORK_SCOPE_1",scopeID:id,mode:"nym",
+                buildNumber:"80",deviceBinding:hash,bindingSHA256:hash,parentCodeHash:String(hash.prefix(40)),
+                componentSHA256:parts,decisionPublicKeySHA256:hash,reviewPublicKeySHA256:other,host:origin,
+                surface:"resources",purpose:op,issuedAt:stamp,expiresAt:stamp+expires,
+                peers:peers ?? addresses.flatMap(\.peers).sorted(),responseSHA256:target ?? hash,
+                nymStage:n == 1 ? nil : try MeasurementWire.bytes(unsigned))
+            let raw = try MeasurementWire.bytes(value)
+            precondition(raw.count <= 8192)
+            let parsed = try MeasurementWire.decode(NetworkMeasurementScope.self,raw)
+            try parsed.validate(now:now)
+            return parsed
+        }
+        let first = try stage("nym-directory-only",1,peers:directoryPeers)
+        let second = try stage(initOp,2)
+        let third = try stage(list,3)
+        for path in [[initOp,list,proof], [initOp,list,change,list,proof],
+                     [initOp,list,add,list,proof],[initOp,list,add,list,change,list,proof]] {
+            var prior = first
+            for (i,op) in path.enumerated() {
+                let next = try stage(op,UInt64(i+2))
+                try NymPendingReview.validateTransition(previous:prior,next:next)
+                prior = next
+            }
+            reject { try NymPendingReview.validateTransition(previous:prior,next:second) }
+        }
+        reject { _ = try stage(initOp,2,extra:["--unsafe"]) }
+        reject { _ = try stage(initOp,2,port:1023) }
+        reject { _ = try stage(list,3,peers:directoryPeers) }
+        reject { _ = try stage(list,3,extra:["run"]) }
+        reject { _ = try stage(proof,2) }
+        reject { _ = try stage(proof,9) }
+        reject { _ = try stage(proof,4,peers:[]) }
+        reject { _ = try stage(proof,4,target:other) }
+        reject { _ = try stage(add,6) }
+        reject { _ = try stage(change,4,expires:301) }
+        reject { _ = try stage(initOp,2,gateway:.init(purpose:"gatewayWSS",scheme:"ws",host:"gateway.example.org",port:443,addresses:["1.1.1.1"])) }
+        reject { _ = try stage(initOp,2,gateway:.init(purpose:"gatewayWSS",scheme:"wss",host:"gateway.example.org",port:53,addresses:["127.0.0.1"])) }
+        reject { try NymPendingReview.validateTransition(previous:first,next:third) }
+        reject { try NymPendingReview.validateTransition(previous:first,next:stage(initOp,2,unchangedID:true)) }
+        reject { try NymPendingReview.validateTransition(previous:first,next:stage(initOp,2,origin:"other.example.org")) }
+        reject { try NymPendingReview.validateTransition(previous:first,next:stage(initOp,2,expires:299)) }
+        reject { try NymPendingReview.validateTransition(previous:second,next:stage(list,3,epoch:2)) }
+        reject { try NymPendingReview.validateTransition(previous:second,next:stage(list,3,port:19161)) }
+        reject { try NymPendingReview.validateTransition(previous:third,next:stage(proof,6)) }
+        reject { _ = try ReviewQuestion.parse(MeasurementWire.bytes(second)) }
+        precondition(count == 84)
+        for barrier in ["issuer-transition.json","issuer-paused.json","key-transition.json","nym-scope-transition.json"] {
+            try ApprovalSource.checkNoTransitions(fd,networkMode:"nym")
+            let mark = directory.appendingPathComponent(barrier)
+            try Data().write(to:mark,options:.withoutOverwriting)
+            reject { try ApprovalSource.checkNoTransitions(fd,networkMode:"nym") }
+            if barrier.hasPrefix("nym-") {
+                try ApprovalSource.checkNoTransitions(fd,networkMode:"tor")
+                try ApprovalSource.checkNoTransitions(fd,networkMode:nil)
+            } else {
+                reject { try ApprovalSource.checkNoTransitions(fd,networkMode:nil) }
+                reject { try ApprovalSource.checkNoTransitions(fd,networkMode:"tor") }
+            }
+            try FileManager.default.removeItem(at:mark)
+        }
+        reject { try ApprovalSource.checkNoTransitions(-1,networkMode:"nym") }
+        reject { try ApprovalSource.checkNoTransitions(fd,networkMode:"../") }
+        precondition(count == 96)
+        print("Managed issuer pause, partial transactions, scope isolation and unreadable markers checked.")
+        print("4 unsigned stage sequences checked, 24 Nym scope/transition errors rejected. No signatures, route or keys.")
     }
 }
 #endif

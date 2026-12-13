@@ -198,6 +198,33 @@ struct RoutedQualificationContinuity {
             throw RoutedMeasurementFailure.alreadyAttempted
         }
         measurementAttempted = true
+        return try await acquireMeasurement(mode:mode,scopeSHA256:scopeSHA256, prior:nil)
+    }
+
+    /// The only second acquisition available to a measurement process. A closed
+    /// owner may submit one review request, never a new URL or a production grant.
+    /// No controls are held or backends running while the review is outstanding.
+    public static func nextNymMeasurement(after previous:ControlledNetworkMeasurement,
+        closure:RootControlClosureReceipt, stage:Data, purpose:String, peers:[String])
+        async throws -> ControlledNetworkMeasurement {
+        guard measurementAttempted, !acquiring, captureCustody.held == nil,
+              measurementRoot == nil, measurementCapture == nil else { throw RoutedMeasurementFailure.alreadyAttempted }
+        let identity = try RoutedQualificationIdentity.inspect(mode:.nym)
+        let proposal = try previous.propose(after:closure,stage:stage,purpose:purpose,peers:peers)
+        let review = try RouteMeasurementChannel(team:identity.team)
+        defer { review.close() }
+        try await review.submitNymDraft(proposal.encoded, expected:proposal.digest, before:previous.deadline)
+        try Task.checkCancellation()
+        guard ContinuousClock.now < previous.deadline, measurementRoot == nil, measurementCapture == nil,
+              try RoutedQualificationIdentity.inspect(mode:.nym) == identity else {
+            throw RoutedMeasurementFailure.invalidBinding
+        }
+        return try await acquireMeasurement(mode:.nym,scopeSHA256:proposal.digest,prior:previous)
+    }
+
+    private static func acquireMeasurement(mode:PrivacyRouteMode,scopeSHA256:String,
+        prior:ControlledNetworkMeasurement?) async throws -> ControlledNetworkMeasurement {
+        try Task.checkCancellation()
         let identity = try RoutedQualificationIdentity.inspect(mode:mode)
         guard scopeSHA256.wholeMatch(of: #/^[0-9a-f]{64}$/#) != nil,
               scopeSHA256.contains(where: { $0 != "0" }) else { throw RoutedMeasurementFailure.invalidScope }
@@ -216,8 +243,19 @@ struct RoutedQualificationContinuity {
             try root.requireValidPreparation()
             try capture.requireLocalCurrent(installation:identity)
             guard let receipt = root.receipt else { throw RoutedMeasurementFailure.invalidBinding }
+            if let prior {
+                guard mode == .nym, ContinuousClock.now < prior.deadline,
+                      let old = prior.preparation.receipt, old.runID != receipt.runID, old.epoch != receipt.epoch,
+                      old.providerGeneration == receipt.providerGeneration,
+                      old.rootAuditTokenSHA256 == receipt.rootAuditTokenSHA256 else {
+                    throw RoutedMeasurementFailure.invalidBinding
+                }
+            }
             let binding = try await channel.network(installation:identity,observation:observation,root:receipt,
                 scopeSHA256:scopeSHA256)
+            guard (prior == nil) == (binding.scope.nymStage == nil) else {
+                throw RoutedMeasurementFailure.invalidScope
+            }
             try capture.requireLocalCurrent(installation:identity)
             guard await capture.retire() == .observedRetired, capture.localChannelDisposed else {
                 throw RoutedMeasurementFailure.cleanupUnknown
@@ -228,7 +266,8 @@ struct RoutedQualificationContinuity {
             guard try RoutedQualificationIdentity.inspect(mode:mode) == identity else {
                 throw RoutedQualificationFailure.installationChanged
             }
-            let authorized = try ControlledNetworkMeasurement(channel:channel,binding:binding,root:root)
+            let authorized = try ControlledNetworkMeasurement(channel:channel,binding:binding,root:root,
+                chainDeadline:prior?.deadline)
             measurementRoot = nil
             return authorized
         } catch {
@@ -726,10 +765,44 @@ public enum ControlledMeasurementError: Error {
     public var bodyDigest:String { binding.scope.responseSHA256 }
     public var questionDigest:String { binding.questionSHA256 }
     public var commitDigest:String { binding.commitSHA256 }
-    public var deadline:ContinuousClock.Instant { binding.deadline }
+    public let deadline:ContinuousClock.Instant
+    private var proposed = false
+    public var scopeDigest:String { binding.scopeSHA256 }
+    public var authorizedNymStage:Data? { binding.scope.nymStage }
+
+    /// Create a DATA draft with an exact successor binding. Input digests and
+    /// the previous authenticated exit are checked again in Native and the
+    /// Provider. No prior scope can authorize a new launch.
+    fileprivate func propose(after receipt:RootControlClosureReceipt, stage:Data, purpose:String,
+                             peers:[String]) throws -> (encoded:Data,digest:String) {
+        guard finished, !proposed, binding.scope.mode == "nym", !channel.isOpen,
+              let original = preparation.receipt, receipt.schema == "P05_OBSERVED_CONTROL_CLOSURE_V1",
+              receipt.state == .closedDenyOnly, receipt.ownerControlClosed, receipt.preparationControlClosed,
+              receipt.runID == original.runID, receipt.mode == .nym, receipt.epoch == original.epoch,
+              receipt.providerGeneration == original.providerGeneration,
+              receipt.rootAuditTokenSHA256 == original.rootAuditTokenSHA256,
+              ContinuousClock.now < deadline else { throw RoutedMeasurementFailure.invalidBinding }
+        proposed = true
+        let old = binding.scope
+        let next = NetworkMeasurementBinding.Scope(schema:old.schema,scopeID:UUID().uuidString.lowercased(),
+            mode:old.mode,buildNumber:old.buildNumber,deviceBinding:old.deviceBinding,bindingSHA256:old.bindingSHA256,
+            parentCodeHash:old.parentCodeHash,componentSHA256:old.componentSHA256,
+            decisionPublicKeySHA256:old.decisionPublicKeySHA256,reviewPublicKeySHA256:old.reviewPublicKeySHA256,
+            host:old.host,surface:old.surface,purpose:purpose,issuedAt:old.issuedAt,expiresAt:old.expiresAt,
+            peers:peers,responseSHA256:old.responseSHA256,nymStage:stage)
+        let bytes = try NormalCaptureWire.encode(next)
+        guard next.shapeOK, (1...8192).contains(bytes.count), peers.count <= 32, peers == Set(peers).sorted(),
+              let body = try JSONSerialization.jsonObject(with:stage) as? [String:Any],
+              body["previousRootClosureSHA256"] as? String == ProtectionLease.hash(try NormalCaptureWire.encode(receipt)),
+              body["operation"] as? String == purpose, body["components"] as? [String:String] == old.componentSHA256
+        else { throw RoutedMeasurementFailure.invalidScope }
+        return (try NormalCaptureWire.encode(NetworkMeasurementBinding.Submission(
+            previousQuestion:binding.question,proposal:bytes)),ProtectionLease.hash(bytes))
+    }
 
     fileprivate init(channel:RouteMeasurementChannel,binding:NetworkMeasurementBinding,
-                     root:RoutedRootPreparation) throws {
+                     root:RoutedRootPreparation,chainDeadline:ContinuousClock.Instant?) throws {
+        deadline = min(binding.deadline,chainDeadline ?? binding.deadline)
         self.channel = channel
         self.binding = binding
         self.preparation = root

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Production external-link dispatch across unordered AppKit windows and real WK."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,6 +45,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--controller', type=Path)
+    parser.add_argument('--module-cache', type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     native = here.parents[1]
@@ -58,7 +60,7 @@ def main():
         'func applicationShouldHandleReopen(', 'func windowDidBecomeKey(',
         '@objc private func showOrdinaryWindow()', '@objc private func newOrdinaryWindow()',
         'private func createWindow(', 'private func openTab(', 'private func attachTab(',
-        'private func activate(',
+        'private func activate(', 'private func clearNextAddressSearch()',
     ]
     methods = [block(text, signature) for signature in signatures]
     launch = block(text, 'func applicationDidFinishLaunching(')
@@ -68,7 +70,8 @@ def main():
                                   'for target in externalTargets {']]
     wallet = native / 'Sources/YNXBrowserCore/WalletCallbackPolicy.swift'
     bindings = block(wallet.read_text(), 'public struct BrowserWalletCallbackBindings:')
-    actual = ('import AppKit\nimport WebKit\n' + bindings
+    choice = block(text, 'private struct SearchEngineChoice').removeprefix('private ')
+    actual = ('import AppKit\nimport WebKit\n' + choice + '\n' + bindings
               + '\nextension ExternalWindowController {\n' + '\n'.join(methods) + '\n'
               + 'func showOrdinaryFixture() { showOrdinaryWindow() }\n'
               + 'func completeLaunchFixture() { launchCompleted = true\n'
@@ -126,10 +129,11 @@ def main():
         env = dict(os.environ, TMPDIR=str(alias / 'tmp'))
         argv = ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
                 '-target', platform.machine() + '-apple-macosx14.0',
-                '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library',
+                '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library',
                 str(alias / probe.name), str(alias / 'Actual.swift'),
                 str(alias / 'BrowserSession.swift'), str(alias / 'Omnibox.swift'),
                 '-o', str(alias / 'probe')]
+        search_pins = include_local_search(argv, alias)
         if run('compile', argv, env, 90):
             failure = 'Production external-window fixture compile failed'
         else:
@@ -149,7 +153,7 @@ def main():
                 '/new-standard', '/cold-one', '/cold-two', '/after-invalid']
     if not failure and sorted(requests) != sorted(expected):
         failure = 'Unexpected actual WK requests or external-link replay'
-    drift = source.read_bytes() != raw
+    drift = local_search_changed(search_pins) or source.read_bytes() != raw
     receipt = dict(status='FAIL' if failure or drift else 'PASS', firstCause=failure,
                    controllerSHA256=hashlib.sha256(raw).hexdigest(), sourceDrift=drift,
                    productionMethodSHA256={s: hashlib.sha256(m.encode()).hexdigest()

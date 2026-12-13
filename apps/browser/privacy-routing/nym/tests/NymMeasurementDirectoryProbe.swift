@@ -9,6 +9,8 @@ import Darwin
 // PRODUCT_SELECTION
 // PRODUCT_GATEWAY
 // PRODUCT_SELECTOR
+// PRODUCT_LATEST_DIRECTORY
+// PRODUCT_DIRECTORY_SNAPSHOT
 // PRODUCT_OUTPUT_IDENTITY
 // PRODUCT_NETWORK_POLICY
 // PRODUCT_STAGE_REQUEST
@@ -32,9 +34,20 @@ enum NymProtectedGraph {
 }
 struct BackendProcessExit { let pid: Int32; let code: Int32?; let signal: Int32?; let childReaped: Bool }
 struct PreparedBackendIdentity { let pid: Int32; let processPinJSON: Data }
-enum TestMode { case nym }
-struct TestConfiguration { let mode = TestMode.nym; let runID: String }
-struct TestRootReceipt { let rootAuditTokenSHA256: String }
+enum TestMode: String, Codable { case nym }
+struct TestConfiguration { let mode = TestMode.nym; let runID: String; let epoch = UUID() }
+struct TestRootReceipt {
+    let rootAuditTokenSHA256: String
+    let providerGeneration = "A50D2EA8-D31F-4AA6-9C79-465EF2A1BE68"
+}
+struct RootControlClosureReceipt: Encodable {
+    enum State: String, Codable { case closedDenyOnly = "closed-deny-only" }
+    let schema = "P05_OBSERVED_CONTROL_CLOSURE_V1"
+    let state = State.closedDenyOnly
+    let ownerControlClosed = true, preparationControlClosed = true
+    let runID, epoch, providerGeneration, rootAuditTokenSHA256: String
+    let mode = TestMode.nym
+}
 @MainActor final class RoutedRootPreparation {
     let configuration: TestConfiguration
     let receipt: TestRootReceipt? = TestRootReceipt(rootAuditTokenSHA256: NymModeProfileReceipt.hash(Data(repeating: 1, count: 32)))
@@ -48,11 +61,12 @@ struct TestRootReceipt { let rootAuditTokenSHA256: String }
 enum RoutedOwnAuditToken { static func copy() throws -> Data { Data(repeating: 1, count: 32) } }
 struct TestLease { enum Phase { case blocked }; let phase = Phase.blocked }
 @MainActor enum RootClosureObserver {
-    static func awaitClosed(preparation: RoutedRootPreparation) async throws -> Int {
+    static func awaitClosed(preparation: RoutedRootPreparation) async throws -> RootControlClosureReceipt {
         Fixture.events.append("root-observed")
         if Fixture.scenario == "cancel-after-seal" { try await Task.sleep(for: .milliseconds(100)) }
         guard preparation.closed, Fixture.scenario != "root-unknown" else { throw NymProtectedFailure.cleanupUnconfirmed }
-        return 1
+        return .init(runID: preparation.configuration.runID, epoch: preparation.configuration.epoch.uuidString,
+            providerGeneration: preparation.receipt!.providerGeneration, rootAuditTokenSHA256: preparation.receipt!.rootAuditTokenSHA256)
     }
 }
 @MainActor final class BrowserRouteProtection {
@@ -65,6 +79,7 @@ struct TestLease { enum Phase { case blocked }; let phase = Phase.blocked }
     }
     func measurementScopeID() throws -> UUID { scopeID }
     func measurementRunID() throws -> String { runID }
+    func measurementOperation() throws -> String { "nym-directory-only" }
     func measurementComponents() throws -> [String: String] { Fixture.components }
     func requireMeasurementPeers(_ peers: [String]) throws {
         guard peers == Fixture.stage(owner: self).numericPeers else { throw NymProtectedFailure.identityRejected }
@@ -78,6 +93,15 @@ struct TestLease { enum Phase { case blocked }; let phase = Phase.blocked }
         Fixture.events.append("ack")
         if Fixture.scenario == "ack-failure" { throw CancellationError() }
         return value
+    }
+    func beginMeasurementNymStage(stage: NymMeasurementStageRequest, priorClosure: RootControlClosureReceipt,
+                                 onAcknowledged: (RoutedRootPreparation) -> Void) async throws -> RoutedRootPreparation {
+        throw NymProtectedFailure.unsupportedRuntime // This driver tests only directory.
+    }
+    func observeNymStageExit(stage: NymMeasurementStageRequest, gate: OwnedBackendStartGate,
+                            exit: BackendProcessExit) async throws { Fixture.events.append("exit-observed") }
+    func sealNymStage(stage: NymMeasurementStageRequest, gate: OwnedBackendStartGate, exit: BackendProcessExit) throws {
+        throw NymProtectedFailure.unsupportedRuntime
     }
     func trackBackendGate(_ child: OwnedBackendStartGate) { Fixture.events.append("track") }
     func enrollBootstrapGraph(review: Data) async throws -> Int {
@@ -178,6 +202,27 @@ struct TestSpecification {
         guard owner === protection else { throw NymProtectedFailure.identityRejected }
         try owner.requireMeasurementBackendStartup(mode: .nym)
     }
+}
+@MainActor final class NymMeasurementProfileContext {
+    func releaseAfterConfirmedCleanup() {}
+}
+struct NymModeGatewayState {}
+@MainActor final class NymMeasurementStageResult {
+    let directory: NymMeasurementDirectorySnapshot
+    init(request: NymMeasurementStageRequest, directory: NymMeasurementDirectorySnapshot,
+         profile: NymMeasurementProfileContext?, gateway: NymModeGatewayState?, closure: RootControlClosureReceipt,
+         resultSHA256: String, supply: BundledNymSupply, bundle: Bundle, gateSHA256: String) { self.directory = directory }
+}
+@MainActor final class NymMeasurementContinuation {
+    let sequence = UInt64(2)
+    let prior: NymMeasurementStageResult
+    let priorClosure: RootControlClosureReceipt
+    let profile = NymMeasurementProfileContext()
+    init(prior: NymMeasurementStageResult, closure: RootControlClosureReceipt) { self.prior = prior; priorClosure = closure }
+    func requireCurrent() throws { throw NymProtectedFailure.unsupportedRuntime }
+    func beforeResume(scopeID: String) throws { throw NymProtectedFailure.unsupportedRuntime }
+    func complete(bytes: Data, exit: BackendProcessExit, stage: NymMeasurementStageRequest,
+                  closure: RootControlClosureReceipt) throws -> NymMeasurementStageResult { throw NymProtectedFailure.unsupportedRuntime }
 }
 @MainActor // PRODUCT_DIRECTORY_OPERATION
 

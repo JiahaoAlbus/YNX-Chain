@@ -808,6 +808,11 @@ struct TorProtectedBackendGraph {
                 return
             }
         }
+        do { try transport.requireNoObservedExit() }
+        catch {
+            fenceObservedStatusFailure(error, expected: expected)
+            return
+        }
         if !available { fence(.networkUnavailable) }
         else if initialPath { fence(.networkPathChanged) }
         else { initialPath = true }
@@ -823,6 +828,11 @@ struct TorProtectedBackendGraph {
                 fenceObservedStatusFailure(error, expected: expected)
                 return
             }
+        }
+        do { try transport.requireNoObservedExit() }
+        catch {
+            fenceObservedStatusFailure(error, expected: expected)
+            return
         }
         fence(failure)
     }

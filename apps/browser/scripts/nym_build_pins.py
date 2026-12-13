@@ -58,6 +58,23 @@ def read_contract(raw):
     return data
 
 
+# The linker-signed input is only an exact, inspectable payload for pre-sign QA.
+# Never use this parser for signed intake or to construct a release identity.
+INACTIVE_QA_MANIFEST = 'b1378f980624e779d06ba4fc421603237885fc9a88b1c346f984c2bc49e8497e'
+
+
+def read_source_contract(raw):
+    if hashlib.sha256(raw).hexdigest() != INACTIVE_QA_MANIFEST:
+        return read_contract(raw)
+    data = json.loads(raw)
+    if (data.get('distribution') != 'presign-inactive' or 'runtimeTeamIdentifier' in data
+            or data.get('runtimeSHA256') != PROGRESS_ORIGINAL
+            or data.get('preSignRuntimeSHA256') != PROGRESS_ORIGINAL
+            or any(data.get(k) != v for k, v in BASE.items())):
+        raise ValueError('Inconsistent inactive Nym supply')
+    return data
+
+
 def resource_pins(contract):
     fields = dict(RESOURCE_FIELDS)
     if 'successorPatchSHA256' in contract:
@@ -100,7 +117,7 @@ def export_sources(directory, raw):
 
 def check_source_set():
     raw = CONTRACT.read_bytes()
-    data = read_contract(raw)
+    data = read_source_contract(raw)
     if SWIFT.read_text()!=swift_pins(raw,data) or json.loads(SCHEMA.read_bytes())!=schema(data):
         raise ValueError('Nym source manifest, package schema and compiled pins disagree')
 
@@ -230,7 +247,7 @@ def check_runtime_compatibility():
     the same pinned protected-numeric V2 wire protocol. The successor changes
     directory body progress/deadline handling, not these policy/DTO bindings.
     """
-    data = read_contract(CONTRACT.read_bytes())
+    data = read_source_contract(CONTRACT.read_bytes())
     overlay = BROWSER / 'privacy-routing/nym/protected-numeric/protected-numeric.patch'
     try:
         patch = overlay.read_bytes().decode()

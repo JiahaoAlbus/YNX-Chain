@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Execute production ordinary reload/action policy with real WebKit POSTs."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,6 +58,7 @@ def main():
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--controller',type=Path)
     parser.add_argument('--counterexample',action='store_true')
+    parser.add_argument('--module-cache', type=Path)
     args = parser.parse_args(); out = args.output.resolve(); out.mkdir(mode=0o700,parents=True,exist_ok=False)
     here = Path(__file__).resolve().parent; source = args.controller or here.parents[1]/'Sources/YNXBrowserNative/main.swift'
     raw = source.read_bytes(); text = raw.decode(); probe = here/'ReloadPostProbe.swift'
@@ -93,8 +95,9 @@ def main():
         alias = Path(temporary)/'work'; alias.symlink_to(out)
         env = dict(os.environ,TMPDIR=str(alias/'tmp'))
         compile_argv = ['/usr/bin/xcrun','swiftc','-swift-version','6','-j','1','-target',platform.machine()+'-apple-macosx14.0',
-                        '-module-cache-path',str(alias/'module-cache'),'-parse-as-library',str(alias/probe.name),
+                        '-module-cache-path',str(args.module_cache or alias / 'module-cache'),'-parse-as-library',str(alias/probe.name),
                         str(alias/'ActualOrdinaryReload.swift'),str(alias/'Omnibox.swift'),str(alias/'BrowserPageFinder.swift'),'-o',str(alias/'probe')]
+        search_pins = include_local_search(compile_argv, alias)
         code,_ = run('compile',compile_argv,env,60)
         if code: failure = 'Production method fixture compile failed'
         else:
@@ -122,7 +125,7 @@ def main():
         valid = rows == expected if args.counterexample else rows[:7] == expected[:7] and len(rows[7:]) >= 2 and all(row == ('GET','/get-fail','') for row in rows[7:])
         if not valid: failure = 'Unexpected actual WK request method/body sequence'
     current = source.read_bytes()
-    drift = any(block(current.decode(),signature)!=method for signature,method in zip(signatures,methods))
+    drift = local_search_changed(search_pins) or any(block(current.decode(),signature)!=method for signature,method in zip(signatures,methods))
     receipt = dict(status='FAIL' if failure or drift else observed['status'] if observed else 'FAIL',firstCause=failure,
                    controllerSHA256=hashlib.sha256(raw).hexdigest(),productionMethodSHA256={s:hashlib.sha256(m.encode()).hexdigest()for s,m in zip(signatures,methods)},
                    sourceDrift=drift,controllerChangedOutsideMethods=current!=raw,processes=processes,observed=observed,cancelReadback=counterReadback,

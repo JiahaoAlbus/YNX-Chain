@@ -30,6 +30,8 @@ private struct ReviewedApprover {
 // Measurement never sends a production review selector. The same reviewed peer
 // is authenticated, but its wire schema, signature domain and result are distinct.
 @objc private protocol YNXRouteMeasurementRPC {
+    func proposeNymStage(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
+    func nymProposalStatus(_ digest: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewNetworkMeasurement(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
 }
@@ -130,6 +132,7 @@ enum RouteMeasurementEnvelopeVerifier {
     private var pending: CheckedContinuation<Data, Error>?
     private var timeout: Task<Void, Never>?
     private var used = false
+    private var maxReplySize = 8192
     private(set) var responseSHA256: String?
     private var invalidated: (@MainActor () -> Void)?
     var isOpen: Bool { used && !owner.closed && proxy != nil }
@@ -178,7 +181,12 @@ enum RouteMeasurementEnvelopeVerifier {
         let token = try RoutedOwnAuditToken.copy()
         var question = try RouteMeasurementQuestion.make(installation: installation, observation: observation,
             root: root, scopeSHA256: scopeSHA256, token: token)
-        if network { question.schema = "P05_MEASUREMENT_NETWORK_REVIEW_1" }
+        if network {
+            // Nested, separately signed network scope and lease. No change
+            // to the ordinary approval or deny-only wire limits.
+            question.schema = "P05_MEASUREMENT_NETWORK_REVIEW_1"
+            maxReplySize = 32768
+        }
         let bytes = try NormalCaptureWire.encode(question)
         let owner = self.owner
         let lost: @Sendable () -> Void = { [weak self, weak owner] in
@@ -225,8 +233,69 @@ enum RouteMeasurementEnvelopeVerifier {
     private func finish(_ data: Data?) {
         guard let pending else { return }
         self.pending = nil; timeout?.cancel(); timeout = nil
-        if let data, (1...8192).contains(data.count), !owner.closed { pending.resume(returning: data) }
+        if let data, (1...maxReplySize).contains(data.count), !owner.closed { pending.resume(returning: data) }
         else { pending.resume(throwing: RouteApprovalRejection.unavailable) }
+    }
+
+    // This IPC instance can only request review of one unsigned draft. It
+    // never mints a lease and cannot be reused to start a child.
+    func submitNymDraft(_ submit: Data, expected: String, before limit: ContinuousClock.Instant) async throws {
+        guard !used, !owner.closed, pending == nil, submit.count <= 32768 else {
+            throw RoutedMeasurementFailure.alreadyAttempted
+        }
+        used = true
+        maxReplySize = 64
+        let token = try RoutedOwnAuditToken.copy()
+        let owner = self.owner
+        let lost: @Sendable () -> Void = { [weak self, weak owner] in
+            owner?.stop()
+            Task { @MainActor in self?.close() }
+        }
+        owner.connection.invalidationHandler = lost
+        owner.connection.interruptionHandler = lost
+        guard let remote = owner.connection.remoteObjectProxyWithErrorHandler({ _ in lost() }) as? YNXRouteMeasurementRPC
+        else { close(); throw RouteApprovalRejection.unavailable }
+        proxy = remote
+        owner.connection.resume()
+        defer { close() }
+        let digest = Data(expected.utf8)
+        var first = true
+        while ContinuousClock.now < limit {
+            try Task.checkCancellation()
+            guard isOpen else { throw RoutedQualificationFailure.revoked }
+            let response = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    pending = continuation
+                    timeout = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(until: min(limit, .now.advanced(by:.seconds(3))), clock:.continuous) }
+                        catch { return }
+                        self?.close()
+                    }
+                    let finish: @Sendable (Data?) -> Void = { [weak self] bytes in
+                        Task { @MainActor in self?.finish(bytes) }
+                    }
+                    if first { remote.proposeNymStage(submit,auditToken:token,withReply:finish) }
+                    else { remote.nymProposalStatus(digest,withReply:finish) }
+                }
+            } onCancel: { [weak self] in
+                owner.stop()
+                Task { @MainActor in self?.close() }
+            }
+            try Task.checkCancellation()
+            guard isOpen, ContinuousClock.now < limit else { throw ControlledMeasurementError.deadline }
+            if first {
+                guard response == digest else { throw RoutedMeasurementFailure.invalidScope }
+                first = false
+            } else if response == digest {
+                // The dedicated network method still needs to authenticate
+                // a fresh signed lease, the new Root and the exact digest.
+                return
+            } else if response != Data("pending".utf8) {
+                throw RoutedMeasurementFailure.invalidScope
+            }
+            try await Task.sleep(for:.milliseconds(500))
+        }
+        throw ControlledMeasurementError.deadline
     }
 }
 
@@ -252,12 +321,13 @@ public struct RoutedMeasurementPreflightError: Error, Encodable, Sendable {
     public let leaseEnvelopeSHA256: String?
     public let cleanupFinishedUnixMilliseconds: Int64
     public let networkPermissionGranted = false
-    static func reason(_ error: Error) -> String {
+    public static func reason(_ error: Error) -> String {
         if let value = error as? RoutedMeasurementFailure { return value.rawValue }
         if let value = error as? RoutedQualificationFailure { return value.rawValue }
         if let value = error as? RoutedNormalCaptureFailure { return value.rawValue }
         if let value = error as? ProtectionLeaseFailure { return value.rawValue }
         if let value = error as? RouteApprovalRejection { return value.rawValue }
+        if let value = error as? RoutedNormalProofFailure { return value.rawValue }
         return error is CancellationError ? "cancelled" : "measurement-preflight-failed"
     }
 }
@@ -512,7 +582,28 @@ struct NetworkMeasurementBinding {
         let issuedAt, expiresAt: Int64
         let peers:[String]
         let responseSHA256:String
+        var nymStage:Data? = nil
+        var shapeOK: Bool {
+            switch (mode,purpose) {
+            case ("tor","single-https-get"):
+                return nymStage == nil && !peers.isEmpty
+            case ("nym","nym-directory-only"):
+                return nymStage == nil && !peers.isEmpty && componentSHA256["proofResponse"] == responseSHA256
+            case ("nym","nym-profile-init"), ("nym","nym-gateway-list"),
+                 ("nym","nym-gateway-add"), ("nym","nym-gateway-switch"), ("nym","nym-runtime-proof"):
+                guard let nymStage else { return false }
+                return (1...4096).contains(nymStage.count) && componentSHA256["proofResponse"] == responseSHA256 &&
+                    (peers.isEmpty == (purpose == "nym-gateway-list"))
+            default: return false
+            }
+        }
     }
+    struct Submission: Encodable {
+        let schema = "P05_NYM_STAGE_PROPOSAL_1"
+        let previousQuestion, proposal: Data
+    }
+    let question:Data
+    let scopeSHA256:String
     let scope:Scope
     let action:UUID
     let deadline:ContinuousClock.Instant
@@ -520,9 +611,13 @@ struct NetworkMeasurementBinding {
     let questionSHA256,commitSHA256:String
     static func verify(_ data:Data, question:Data, scope hash:String, publicKey:Data,
                        sent:ContinuousClock.Instant) throws -> Self {
-        let commit = try NormalCaptureWire.decode(Commit.self,data)
+        guard (1...32768).contains(data.count) else { throw RoutedMeasurementFailure.invalidLease }
+        let commit = try JSONDecoder().decode(Commit.self,from:data)
+        guard try NormalCaptureWire.encode(commit) == data, commit.scopeEnvelope.count <= 16384
+        else { throw RoutedMeasurementFailure.invalidLease }
         let envelope = try NormalCaptureWire.decode(RouteApprovalEnvelope.self,commit.leaseEnvelope)
-        let review = try NormalCaptureWire.decode(RouteApprovalEnvelope.self,commit.scopeEnvelope)
+        let review = try JSONDecoder().decode(RouteApprovalEnvelope.self,from:commit.scopeEnvelope)
+        guard try NormalCaptureWire.encode(review) == commit.scopeEnvelope else { throw RoutedMeasurementFailure.invalidScope }
         let key = try Curve25519.Signing.PublicKey(rawRepresentation:publicKey)
         let signed = Data("YNX/P05/measurement-network-lease/v1\0".utf8) + envelope.payload
         guard commit.question == question, review.signature.count == 64,
@@ -532,9 +627,7 @@ struct NetworkMeasurementBinding {
         let scope = try NormalCaptureWire.decode(Scope.self,review.payload)
         let now = Date().timeIntervalSince1970
         guard scope.schema == "P05_MEASUREMENT_NETWORK_SCOPE_1", scope.surface == "resources",
-              (scope.mode == "tor" && scope.purpose == "single-https-get") ||
-              (scope.mode == "nym" && scope.purpose == "nym-directory-only" &&
-               scope.componentSHA256["proofResponse"] == scope.responseSHA256), !scope.peers.isEmpty,
+              scope.shapeOK,
               scope.peers.count <= 32, Set(scope.peers).sorted() == scope.peers,
               let id = UUID(uuidString:scope.scopeID), id.uuidString.lowercased() == scope.scopeID,
               scope.decisionPublicKeySHA256 == ProtectionLease.hash(publicKey),
@@ -549,7 +642,7 @@ struct NetworkMeasurementBinding {
               (1...300000).contains(lease.remainingMilliseconds) else { throw RoutedMeasurementFailure.invalidLease }
         let deadline = sent.advanced(by:.milliseconds(Int64(lease.remainingMilliseconds)))
         guard ContinuousClock.now < deadline else { throw RoutedQualificationFailure.expired }
-        return Self(scope:scope,action:id,deadline:deadline,grantID:lease.grantID,
+        return Self(question:question,scopeSHA256:hash,scope:scope,action:id,deadline:deadline,grantID:lease.grantID,
             questionSHA256:lease.questionDigest,commitSHA256:ProtectionLease.hash(data))
     }
 }

@@ -30,6 +30,7 @@ import WebKit
     let window = FixtureWindow(), security = FixtureSecurity(), homeView = FixtureHome(), pageSelections = FixtureSelections()
     var tabs = [Tab()]
     var activeID: UUID?
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
     var webViews: [UUID: WKWebView] = [:]
     var pendingTargets: [UUID: URL] = [:]
     var retryableGETTargets: [UUID: URL] = [:]

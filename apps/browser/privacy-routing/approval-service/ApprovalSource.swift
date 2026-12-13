@@ -53,6 +53,38 @@ struct ApprovalSource: Sendable {
               SecCodeCheckValidity(own, [], rule) == errSecSuccess else { throw ApprovalFailure.rejected }
     }
 
+    enum ManagedTransition: Error { case publishingNetworkScope }
+    // Check both before and after reading each lease input. A paused job can
+    // still be resident, so stopping launchd alone is not a revocation check.
+    static func checkNoTransitions(_ dir:Int32, networkMode:String?) throws {
+        func absent(_ name:String) throws -> Bool {
+            var st = stat()
+            if fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW) == 0 { return false }
+            guard errno == ENOENT else { throw ApprovalFailure.rejected }
+            return true
+        }
+        for name in ["issuer-transition.json","issuer-paused.json","key-transition.json"] {
+            guard try absent(name) else { throw ApprovalFailure.rejected }
+        }
+        if let mode = networkMode {
+            guard ["tor","nym"].contains(mode) else { throw ApprovalFailure.rejected }
+            if try !absent(mode + "-scope-transition.json") { throw ManagedTransition.publishingNetworkScope }
+        }
+    }
+
+    private static func checkManaged(_ parent:Int32, networkMode:String?) throws {
+        let fd = openat(parent,"managed",O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw ApprovalFailure.rejected }
+        defer { close(fd) }
+        var st = stat(), place = stat()
+        guard fstat(fd,&st) == 0, st.st_uid == 0, st.st_gid == 0, st.st_mode & 0o7777 == 0o700
+        else { throw ApprovalFailure.rejected }
+        try checkNoTransitions(fd,networkMode:networkMode)
+        guard fstatat(parent,"managed",&place,AT_SYMLINK_NOFOLLOW) == 0, st.st_dev == place.st_dev,
+              st.st_ino == place.st_ino, st.st_mode == place.st_mode, st.st_uid == place.st_uid,
+              st.st_gid == place.st_gid else { throw ApprovalFailure.rejected }
+    }
+
     // Root-owned, regular, bounded policy inputs. Use openat all the way from /
     // and re-check inode/metadata after reading so a partial update fails closed.
     private static func readEvidence(_ mode: String, measuring: Bool = false, network: Bool = false) throws -> Data {
@@ -70,6 +102,7 @@ struct ApprovalSource: Sendable {
                   (s.st_mode & 0o020) == 0 || (s.st_gid == 80 && (name == "Application Support" || name == "Library"))
                 else { throw ApprovalFailure.rejected }
         }
+        try checkManaged(parent,networkMode:network ? mode:nil)
         let name = mode + (network ? ".network-measurement.json" : measuring ? ".measurement.json" : ".evidence.json")
         let fd = openat(parent, name, O_CLOEXEC | O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw ApprovalFailure.rejected }
@@ -84,6 +117,7 @@ struct ApprovalSource: Sendable {
               after.st_dev == s.st_dev, after.st_ino == s.st_ino, after.st_size == s.st_size,
               after.st_ctimespec.tv_sec == s.st_ctimespec.tv_sec, after.st_ctimespec.tv_nsec == s.st_ctimespec.tv_nsec
             else { throw ApprovalFailure.rejected }
+        try checkManaged(parent,networkMode:network ? mode:nil)
         return bytes
     }
     func current(mode: String) throws -> ReviewedEvidence {
@@ -111,6 +145,13 @@ struct ApprovalSource: Sendable {
         try sign(payload, domain: Data("YNX/P05/route-review/v1\0".utf8))
     }
 
+    func reviewedNetworkDigest(mode: String) throws -> String {
+        let wrap = try MeasurementWire.decode(MeasurementEnvelope.self, Self.readEvidence(mode,network:true))
+        let digest = MeasurementWire.hash(wrap.payload)
+        guard try networkScope(mode:mode,digest:digest).1 == MeasurementWire.bytes(wrap)
+        else { throw MeasurementError.scope }
+        return digest
+    }
     func networkScope(mode: String, digest: String) throws -> (NetworkMeasurementScope,Data) {
         #if YNX_APPROVAL_RELEASE
         guard ["tor","nym"].contains(mode) else { throw MeasurementError.protection }

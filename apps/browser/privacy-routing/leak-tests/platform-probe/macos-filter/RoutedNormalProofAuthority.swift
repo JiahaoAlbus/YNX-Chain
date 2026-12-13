@@ -303,3 +303,252 @@ private final class NormalProofPending: @unchecked Sendable {
     }
     func result() throws -> Data { lock.lock(); defer { lock.unlock() }; guard !failed, let response else { throw RoutedNormalProofFailure.revoked }; return response }
 }
+
+// Dedicated single-operation channel. Only the signing checks, receipt clock
+// and bounded XPC wait are shared with the production proof implementation.
+// In particular, the normal proof selectors and data types are not used.
+private final class MeasurementProofRPC: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: NSXPCConnection?
+    private var proxy: ScopedNetworkProofControl?
+    private var callback: (@Sendable () -> Void)?
+    private let providerPin: String
+    init() throws {
+        let team = try NormalProofWire.selfTeam()
+        providerPin = try NormalProofWire.providerPin()
+        let id = "com.ynxweb4.browser.routefilter.provider"
+        let xpc = NSXPCConnection(machServiceName: team + "." + id, options: .privileged)
+        xpc.setCodeSigningRequirement(RoutedIsolationConfiguration.requirement(team:team,identifier:id))
+        xpc.remoteObjectInterface = NSXPCInterface(with:ScopedNetworkProofControl.self)
+        connection = xpc
+        let lost: @Sendable () -> Void = { [weak self] in self?.close() }
+        xpc.interruptionHandler = lost
+        xpc.invalidationHandler = lost
+        guard let server = xpc.remoteObjectProxyWithErrorHandler({ _ in lost() }) as? ScopedNetworkProofControl
+        else { close(); throw RoutedNormalProofFailure.transportLost }
+        proxy = server
+        xpc.resume()
+    }
+    func onLoss(_ action: @escaping @Sendable () -> Void) throws {
+        try lock.withLock {
+            guard connection != nil, callback == nil else { throw RoutedNormalProofFailure.revoked }
+            callback = action
+        }
+    }
+    func call(_ q:RoutedMeasurementProofRequest, parent:Bool) throws -> RoutedMeasurementProofReply {
+        let bytes = try NormalCaptureWire.encode(q)
+        guard bytes.count <= 8192, let peer = lock.withLock({ proxy }) else { throw RoutedNormalProofFailure.revoked }
+        let pending = NormalProofPending()
+        let reply:@Sendable (Data?,String?) -> Void = { pending.finish($0,error:$1) }
+        if parent { peer.registerMeasurementProof(bytes,withReply:reply) }
+        else { peer.authorizeMeasurementProof(bytes,withReply:reply) }
+        guard pending.completed.wait(timeout:.now() + .milliseconds(700)) == .success else {
+            close()
+            throw RoutedNormalProofFailure.timeout
+        }
+        let result = try NormalCaptureWire.decode(RoutedMeasurementProofReply.self,pending.result())
+        guard result.schema == "P05_MEASUREMENT_PROOF_LEASE_V1", result.nonce == q.nonce,
+              result.sequence == q.sequence, result.binding == q.binding, result.providerSHA256 == providerPin,
+              result.helperAuditTokenSHA256 == q.helperAuditTokenSHA256, result.graphRevision > 0,
+              (1...750).contains(result.leaseMilliseconds), lock.withLock({ connection != nil })
+        else { throw RoutedNormalProofFailure.invalidBinding }
+        try result.scope.validate(binding:q.binding)
+        return result
+    }
+    func close() {
+        let (channel,notify) = lock.withLock {
+            defer { connection = nil; proxy = nil; callback = nil }
+            return (connection,callback)
+        }
+        channel?.invalidate()
+        notify?()
+    }
+    deinit { connection?.invalidate() }
+}
+
+@MainActor public final class RoutedMeasurementProofParentRegistration {
+    private let grant: ControlledNetworkMeasurement
+    public let binding: RoutedMeasurementProofBinding
+    private let client: RoutedIsolationClient
+    private let backend: OwnedBackendStartGate
+    private let original: RoutedMeasurementProofReply
+    private let rpc: MeasurementProofRPC
+    private var checking = false, closed = false
+    private var sequence: UInt64 = 1
+
+    private init(grant: ControlledNetworkMeasurement, client:RoutedIsolationClient, backend:OwnedBackendStartGate,
+                 original:RoutedMeasurementProofReply, rpc:MeasurementProofRPC) {
+        self.grant = grant; self.client = client; self.backend = backend
+        self.original = original; self.binding = original.binding; self.rpc = rpc
+    }
+
+    public static func register(grant: ControlledNetworkMeasurement, client:RoutedIsolationClient,
+        binding: RoutedMeasurementProofBinding, proofURL: URL, responseSHA256: String,
+        helper:PreparedBackendIdentity, readyBackend: OwnedBackendStartGate) async throws -> RoutedMeasurementProofParentRegistration {
+        try Task.checkCancellation()
+        try binding.validate()
+        try grant.requireLive()
+        try grant.preparation.requireValidPreparation()
+        let lease = try client.requireLiveControlLease()
+        guard grant.operation == "nym-runtime-proof", grant.scopeID.uuidString.lowercased() == binding.scopeID,
+              grant.scopeDigest == binding.scopeSHA256, grant.bodyDigest == responseSHA256,
+              let descriptor = grant.authorizedNymStage,
+              let item = try JSONSerialization.jsonObject(with:descriptor) as? [String:Any],
+              let port = item["socksPort"] as? UInt16, port >= 1024,
+              let info = grant.preparation.receipt,
+              info.mode == .nym, info.rootAuditTokenSHA256 == binding.rootAuditTokenSHA256,
+              info.runID == binding.rootRunID, info.epoch == binding.epoch, info.providerGeneration == binding.providerGeneration,
+              lease.phase == .blocked, lease.providerGeneration == binding.providerGeneration,
+              readyBackend.isRunning, let vendor = readyBackend.prepared, vendor.pid != helper.pid,
+              let ack = readyBackend.outputDiscardAcknowledgement, ack.pid == vendor.pid,
+              ack.runID == info.runID, ack.providerGeneration == info.providerGeneration, ack.epoch == info.epoch,
+              ack.backendTokenSHA256 == (try NormalProofWire.pinTokenHash(vendor)),
+              RoutedMeasurementProofBinding.isHash(ack.markerSHA256),
+              let origin = URL(string:"https://" + grant.host)
+        else { throw RoutedNormalProofFailure.invalidBinding }
+        let target = RoutedMeasurementProofTarget(proofURL:proofURL,reviewedOrigin:origin,responseSHA256:responseSHA256)
+        try target.validate(binding:binding)
+        let request = RoutedMeasurementProofRequest(schema:"P05_MEASUREMENT_PROOF_REQUEST_V1",operation:"register",
+            nonce:UUID().uuidString,sequence:1,binding:binding,ownAuditToken:try RoutedOwnAuditToken.copy(),
+            helperAuditTokenSHA256:try NormalProofWire.pinTokenHash(helper),
+            readyBackendAuditTokenSHA256:ack.backendTokenSHA256,readyMarkerSHA256:ack.markerSHA256,
+            scope:target,requestURL:nil,requestMethod:nil)
+        let rpc = try MeasurementProofRPC()
+        do {
+            let sent = ContinuousClock.now
+            let reply = try await Task.detached { try rpc.call(request,parent:true) }.value
+            try Task.checkCancellation()
+            guard reply.scope == RoutedMeasurementProofScope(proofURL:proofURL,reviewedOrigin:origin,
+                    responseSHA256:responseSHA256,routePort:port) else { throw RoutedNormalProofFailure.invalidScope }
+            let registration = RoutedMeasurementProofParentRegistration(grant:grant,client:client,backend:readyBackend,
+                                                                         original:reply,rpc:rpc)
+            try rpc.onLoss { [weak registration] in
+                Task { @MainActor in registration?.close() }
+            }
+            try registration.check()
+            try NormalProofReplyLease(sentAt:sent,milliseconds:reply.leaseMilliseconds).requireLive(at:.now)
+            return registration
+        } catch { rpc.close(); grant.close(); throw error }
+    }
+
+    private func check() throws {
+        try grant.requireLive()
+        try grant.preparation.requireValidPreparation()
+        let live = try client.requireLiveControlLease()
+        guard !closed, backend.isRunning, live.phase == .blocked, live.providerGeneration == binding.providerGeneration
+        else { throw RoutedNormalProofFailure.revoked }
+    }
+    public func requireLive() async throws {
+        guard !checking, !closed else { throw RoutedNormalProofFailure.revoked }
+        checking = true
+        defer { checking = false }
+        do {
+            try Task.checkCancellation()
+            try check()
+            guard sequence < UInt64.max else { throw RoutedNormalProofFailure.invalidBinding }
+            sequence += 1
+            let request = RoutedMeasurementProofRequest(schema:"P05_MEASUREMENT_PROOF_REQUEST_V1",operation:"parent-status",
+                nonce:UUID().uuidString,sequence:sequence,binding:binding,ownAuditToken:try RoutedOwnAuditToken.copy(),
+                helperAuditTokenSHA256:original.helperAuditTokenSHA256,
+                readyBackendAuditTokenSHA256:nil,readyMarkerSHA256:nil,scope:nil,requestURL:nil,requestMethod:nil)
+            let channel = rpc, sent = ContinuousClock.now
+            let reply = try await Task.detached { try channel.call(request,parent:true) }.value
+            try Task.checkCancellation()
+            guard reply.scope == original.scope, reply.graphRevision == original.graphRevision
+            else { throw RoutedNormalProofFailure.revoked }
+            try check()
+            try NormalProofReplyLease(sentAt:sent,milliseconds:reply.leaseMilliseconds).requireLive(at:.now)
+        } catch { close(); throw error }
+    }
+    public func close() {
+        guard !closed else { return }
+        closed = true
+        rpc.close()
+        grant.close()
+    }
+    deinit { rpc.close() }
+}
+
+public final class RoutedMeasurementProofChildAuthority: @unchecked Sendable {
+    public let binding: RoutedMeasurementProofBinding, scope: RoutedMeasurementProofScope
+    private let rpc: MeasurementProofRPC, ownToken: Data
+    private let helperHash: String, graphRevision: UInt64
+    private let state = NSLock(), operations = NSLock()
+    private var consumed = false
+    private var revoked = false, sequence: UInt64 = 1, lease: NormalProofReplyLease
+    private var timer: DispatchSourceTimer?, handlers: [@Sendable () -> Void] = []
+    private init(binding: RoutedMeasurementProofBinding, reply: RoutedMeasurementProofReply, token: Data, rpc: MeasurementProofRPC, started: ContinuousClock.Instant) {
+        self.binding = binding; scope = reply.scope; self.rpc = rpc; ownToken = token
+        helperHash = ProtectionLease.hash(token); graphRevision = reply.graphRevision
+        lease = NormalProofReplyLease(sentAt: started, milliseconds: reply.leaseMilliseconds)
+    }
+    // Same signed helper binary and role check. A production capability
+    // cannot be created, injected or consumed by this class.
+    public static func preflight() throws { try RoutedNormalProofChildAuthority.preflight() }
+    public static func begin(binding: RoutedMeasurementProofBinding) throws -> RoutedMeasurementProofChildAuthority {
+        try preflight(); try binding.validate()
+        let token = try RoutedOwnAuditToken.copy()
+        let rpc = try MeasurementProofRPC()
+        let request = RoutedMeasurementProofRequest(schema: "P05_MEASUREMENT_PROOF_REQUEST_V1", operation: "begin", nonce: UUID().uuidString,
+            sequence: 1, binding: binding, ownAuditToken: token, helperAuditTokenSHA256: ProtectionLease.hash(token),
+            readyBackendAuditTokenSHA256: nil, readyMarkerSHA256: nil, scope: nil, requestURL: nil, requestMethod: nil)
+        do {
+            let started = ContinuousClock.now
+            let reply = try rpc.call(request,parent:false)
+            let authority = RoutedMeasurementProofChildAuthority(binding: binding, reply: reply, token: token, rpc: rpc, started: started)
+            try rpc.onLoss { [weak authority] in authority?.revoke() }
+            try authority.requireLive()
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+            timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+            timer.setEventHandler { [weak authority] in do { try authority?.refresh(operation: "heartbeat", request: nil) } catch { authority?.revoke() } }
+            authority.state.lock(); authority.timer = timer; let lost = authority.revoked; authority.state.unlock()
+            timer.resume(); if lost { timer.cancel() }
+            try authority.requireLive(); return authority
+        } catch { rpc.close(); throw error }
+    }
+    public func requireLive() throws {
+        do {
+            try state.withLock {
+                guard !revoked else { throw RoutedNormalProofFailure.revoked }
+                try lease.requireLive(at: .now)
+            }
+        } catch { revoke(); throw error }
+    }
+    public func authorize(request: URLRequest) throws {
+        do {
+            try scope.validate(request, binding: binding)
+            try state.withLock {
+                guard !revoked, !consumed else { throw RoutedNormalProofFailure.revoked }
+                consumed = true
+            }
+            try refresh(operation: "authorize", request: request)
+        } catch { revoke(); throw error }
+    }
+    public func installRevocationHandler(_ callback: @escaping @Sendable () -> Void) {
+        state.lock(); let lost = revoked; if !lost { handlers.append(callback) }; state.unlock(); if lost { callback() }
+    }
+    private func refresh(operation: String, request: URLRequest?) throws {
+        operations.lock(); defer { operations.unlock() }
+        do {
+            try requireLive(); state.lock(); let next = sequence + 1; state.unlock()
+            let query = RoutedMeasurementProofRequest(schema: "P05_MEASUREMENT_PROOF_REQUEST_V1", operation: operation, nonce: UUID().uuidString,
+                sequence: next, binding: binding, ownAuditToken: ownToken, helperAuditTokenSHA256: helperHash,
+                readyBackendAuditTokenSHA256: nil, readyMarkerSHA256: nil, scope: nil,
+                requestURL: request?.url, requestMethod: request == nil ? nil : "GET")
+            let started = ContinuousClock.now
+            let reply = try rpc.call(query,parent:false)
+            guard reply.scope == scope, reply.graphRevision == graphRevision else { throw RoutedNormalProofFailure.invalidBinding }
+            try state.withLock {
+                guard !revoked else { throw RoutedNormalProofFailure.revoked }
+                try lease.renew(sentAt: started, milliseconds: reply.leaseMilliseconds, at: .now)
+                sequence = next
+            }
+        } catch { revoke(); throw error }
+    }
+    public func revoke() {
+        state.lock(); guard !revoked else { state.unlock(); return }; revoked = true
+        let callbacks = handlers; handlers.removeAll(); let oldTimer = timer; timer = nil; state.unlock()
+        oldTimer?.cancel(); rpc.close(); for callback in callbacks { callback() }
+    }
+    deinit { timer?.cancel(); rpc.close() }
+}

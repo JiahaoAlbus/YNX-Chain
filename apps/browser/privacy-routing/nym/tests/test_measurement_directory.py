@@ -23,6 +23,7 @@ def main():
     paths = {
         'provider': ROOT / 'native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift',
         'adapter': ROOT / 'native/Sources/YNXBrowserCore/NymRouteAdapter.swift',
+        'supply': ROOT / 'native/Sources/YNXBrowserCore/BundledNymSupply.swift',
         'fixture': HERE / 'NymMeasurementDirectoryProbe.swift',
     }
     raw = {key: path.read_bytes() for key, path in paths.items()}
@@ -35,6 +36,8 @@ def main():
         '// PRODUCT_SELECTION': block(adapter, 'public struct NymActiveDirectorySelection:'),
         '// PRODUCT_GATEWAY': block(adapter, 'public struct NymDirectoryGatewayEndpoint:'),
         '// PRODUCT_SELECTOR': block(adapter, 'public enum NymActiveDirectorySelector {'),
+        '// PRODUCT_LATEST_DIRECTORY': block(source['supply'], 'public struct NymLatestDirectoryInput:'),
+        '// PRODUCT_DIRECTORY_SNAPSHOT': block(provider, 'struct NymMeasurementDirectorySnapshot {'),
         '// PRODUCT_OUTPUT_IDENTITY': block(provider, 'struct NymOwnedOutputIdentity {'),
         '// PRODUCT_NETWORK_POLICY': block(provider, 'struct NymReviewedNetworkPolicy:'),
         '// PRODUCT_STAGE_REQUEST': block(provider, 'struct NymMeasurementStageRequest:'),

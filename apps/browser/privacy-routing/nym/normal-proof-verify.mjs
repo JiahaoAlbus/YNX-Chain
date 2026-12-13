@@ -9,9 +9,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNymProofSite, PROOF_RESPONSE_SHA256 } from './normal-proof-site.mjs';
 
-export function verificationPlan(input) {
+export function verificationPlan(input, { selfCheckScopeID = randomUUID() } = {}) {
   const { configuration } = createNymProofSite(input);
-  return Object.freeze({ url: configuration.origin + '/ynx-route-probe/' + randomUUID() + '/proof',
+  if (typeof selfCheckScopeID !== 'string'
+      || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(selfCheckScopeID)) throw new Error('Independent canonical self-check scope required');
+  return Object.freeze({ url: configuration.origin + '/ynx-route-probe/' + selfCheckScopeID + '/proof',
     responseSHA256: configuration.responseSHA256, maximumBytes: 4096, timeoutMilliseconds: 20000 });
 }
 
@@ -38,8 +40,8 @@ function requireDefaultTLSRuntime() {
       || process.env.NODE_OPTIONS) throw new Error('Unreviewed TLS runtime override refused');
 }
 
-export async function verifyNymProofOrigin(input, { signal } = {}) {
-  const plan = verificationPlan(input);
+export async function verifyNymProofOrigin(input, { signal, selfCheckScopeID } = {}) {
+  const plan = verificationPlan(input, { selfCheckScopeID });
   requireDefaultTLSRuntime();
   const started = performance.now();
   const deadline = started + plan.timeoutMilliseconds;
@@ -136,13 +138,14 @@ async function command(args) {
   const options = {};
   for (let i = 1; i < args.length; i += 2) {
     const name = args[i];
-    if (!['--origin', '--response-sha256', '--receipt'].includes(name)
+    if (!['--origin', '--response-sha256', '--receipt', '--self-check-scope-id'].includes(name)
         || options[name] !== undefined || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('Exact explicit verifier options required');
     options[name] = args[i + 1];
   }
-  if (Object.keys(options).length !== 3) throw new Error('Origin, fixed hash and fresh receipt required');
+  if (!options['--origin'] || !options['--response-sha256'] || !options['--receipt']) throw new Error('Origin, fixed hash and fresh receipt required');
   const input = { origin: options['--origin'], responseSHA256: options['--response-sha256'] };
-  verificationPlan(input); // All input/trust checks precede file or socket creation.
+  const selfCheckScopeID = options['--self-check-scope-id'];
+  verificationPlan(input, { selfCheckScopeID }); // All input/trust checks precede file or socket creation.
   requireDefaultTLSRuntime();
   const path = options['--receipt'];
   const parent = dirname(path);
@@ -155,7 +158,7 @@ async function command(args) {
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   try {
-    const result = await verifyNymProofOrigin(input, { signal: controller.signal });
+    const result = await verifyNymProofOrigin(input, { signal: controller.signal, selfCheckScopeID });
     await receipt.writeFile(JSON.stringify(result) + '\n');
     await receipt.sync();
     process.stdout.write(JSON.stringify(result) + '\n');

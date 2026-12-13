@@ -156,6 +156,9 @@ struct NetworkMeasurementScope: Codable {
     let issuedAt, expiresAt: Int64
     let peers: [String]
     let responseSHA256: String
+    // Omitted on both original network capabilities. An exact, independently
+    // signed successor is required for every further Nym child.
+    var nymStage: Data? = nil
 
     var target: String { "https://\(host)/ynx-route-probe/\(scopeID)/proof" }
 
@@ -214,11 +217,20 @@ struct NetworkMeasurementScope: Codable {
     func validate(now: Date) throws {
         guard schema == "P05_MEASUREMENT_NETWORK_SCOPE_1",
               surface == "resources", MeasurementWire.validDigest(responseSHA256),
-              (1...32).contains(peers.count), peers == Set(peers).sorted(), peers.allSatisfy(Self.endpoint),
-              (mode == "tor" && purpose == "single-https-get") ||
-              (mode == "nym" && purpose == "nym-directory-only" && peers == Self.directoryPeers &&
-                responseSHA256 == componentSHA256["proofResponse"])
+              peers.count <= 32, peers == Set(peers).sorted(), peers.allSatisfy(Self.endpoint)
         else { throw MeasurementError.scope }
+        switch (mode, purpose) {
+        case ("tor", "single-https-get"):
+            guard nymStage == nil, !peers.isEmpty else { throw MeasurementError.scope }
+        case ("nym", "nym-directory-only"):
+            guard nymStage == nil, peers == Self.directoryPeers,
+                  responseSHA256 == componentSHA256["proofResponse"] else { throw MeasurementError.scope }
+        case ("nym", _):
+            guard responseSHA256 == componentSHA256["proofResponse"], let nymStage,
+                  (1...4096).contains(nymStage.count) else { throw MeasurementError.scope }
+            try MeasurementWire.decode(NymStageDescriptor.self, nymStage).validate(scope: self)
+        default: throw MeasurementError.scope
+        }
         // Reuse structural checks only. This value is never signed or sent.
         try MeasurementScope(schema: "P05_MEASUREMENT_SCOPE_1", scopeID: scopeID, mode: mode,
             buildNumber: buildNumber, deviceBinding: deviceBinding, bindingSHA256: bindingSHA256,
@@ -226,5 +238,116 @@ struct NetworkMeasurementScope: Codable {
             decisionPublicKeySHA256: decisionPublicKeySHA256, reviewPublicKeySHA256: reviewPublicKeySHA256,
             host: host, surface: surface, purpose: "observe-deny-only", issuedAt: issuedAt,
             expiresAt: expiresAt).validate(now:now)
+    }
+}
+
+// Describes the next operation only. It is neither a network lease nor
+// authority to reuse a previous child's Root. The independent signer signs
+// the whole surrounding scope (including these canonical bytes).
+struct NymStageDescriptor: Codable {
+    struct Endpoint: Codable, Equatable {
+        let purpose, scheme, host: String
+        let port: UInt16
+        let addresses: [String]
+        var peers: [String] {
+            addresses.map { ($0.contains(":") ? "[" + $0 + "]" : $0) + ":" + String(port) }
+        }
+    }
+    let schema: String
+    let sequence: UInt64
+    let operation: String
+    let operationArguments: [String]
+    let components: [String:String]
+    let endpoints: [Endpoint]
+    let directoryEpoch: UInt64
+    let directorySHA256: [String]
+    let entryIdentity, requester, profileID: String
+    let profileSHA256: String?
+    let socksPort: UInt16
+    let previousRequestSHA256, previousRootClosureSHA256, previousResultSHA256: String
+
+    func validate(scope: NetworkMeasurementScope) throws {
+        let base58 = #/^[1-9A-HJ-NP-Za-km-z]{32,44}$/#
+        let recipient = requester.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "." || $0 == "@" })
+        let profile = String(profileID.dropFirst("ynx-route-bundled-".count))
+        guard schema == "YNX_NYM_MEASUREMENT_CONTINUATION_1", operation == scope.purpose,
+              (2...8).contains(sequence), components == scope.componentSHA256,
+              directorySHA256.count == 3, directorySHA256.allSatisfy(MeasurementWire.validDigest),
+              Set(directorySHA256).count == 3, directoryEpoch > 0,
+              [previousRequestSHA256,previousRootClosureSHA256,previousResultSHA256].allSatisfy(MeasurementWire.validDigest),
+              entryIdentity.wholeMatch(of: base58) != nil, recipient.count == 3,
+              recipient.allSatisfy({ String($0).wholeMatch(of: base58) != nil }),
+              requester == "\(recipient[0]).\(recipient[1])@\(recipient[2])", String(recipient[2]) != entryIdentity,
+              profileID == "ynx-route-bundled-" + profile,
+              UUID(uuidString: profile)?.uuidString.lowercased() == profile, socksPort >= 1024
+        else { throw MeasurementError.scope }
+        if operation == "nym-profile-init" {
+            guard sequence == 2, profileSHA256 == nil else { throw MeasurementError.scope }
+        } else {
+            guard sequence > 2, let profileSHA256, MeasurementWire.validDigest(profileSHA256)
+            else { throw MeasurementError.scope }
+        }
+        let expected: [String]
+        switch operation {
+        case "nym-profile-init":
+            expected = ["init","--id",profileID,"--provider",requester,"--gateway",entryIdentity,
+                        "--host","127.0.0.1","--port",String(socksPort),"--force-tls-gateway",
+                        "--enabled-credentials-mode","false","--use-reply-surbs","true","--output","json"]
+        case "nym-gateway-list":
+            guard [3,5,7].contains(sequence) else { throw MeasurementError.scope }
+            expected = ["list-gateways","--id",profileID,"--output","json"]
+        case "nym-gateway-add":
+            guard sequence == 4 else { throw MeasurementError.scope }
+            expected = ["add-gateway","--id",profileID,"--gateway-id",entryIdentity,"--force-tls-gateway","--output","json"]
+        case "nym-gateway-switch":
+            guard [4,6].contains(sequence) else { throw MeasurementError.scope }
+            expected = ["switch-gateway","--id",profileID,"--gateway-id",entryIdentity]
+        case "nym-runtime-proof":
+            guard [4,6,8].contains(sequence) else { throw MeasurementError.scope }
+            expected = ["run","--ynx-runtime-contract","ynx-protected-numeric-v2","--id",profileID,
+                        "--provider",requester,"--host","127.0.0.1","--port",String(socksPort),
+                        "--enabled-credentials-mode","false","--use-anonymous-replies","true"]
+        default: throw MeasurementError.scope
+        }
+        guard operationArguments == expected, endpoints.flatMap(\.peers).sorted() == scope.peers
+        else { throw MeasurementError.scope }
+        if operation == "nym-gateway-list" {
+            guard endpoints.isEmpty, scope.peers.isEmpty else { throw MeasurementError.scope }
+        } else {
+            let api = Endpoint(purpose:"directoryHTTPS",scheme:"https",host:"validator.nymtech.net",
+                               port:443,addresses:["92.39.63.14"])
+            let rpc = Endpoint(purpose:"chainRPC",scheme:"https",host:"rpc.nymtech.net",port:443,
+                               addresses:["194.182.169.49","91.92.200.116",
+                                          "2a04:c43:e00:6f28:400:d8ff:fe00:1483","2a04:c46:e00:6f28:4b3:68ff:fe00:460"])
+            guard endpoints.count == 3, Array(endpoints.prefix(2)) == [api,rpc],
+                  let gateway = endpoints.last, gateway.purpose == "gatewayWSS",
+                  ![api.host,rpc.host].contains(gateway.host),
+                  gateway.scheme == "wss", (1...8).contains(gateway.addresses.count)
+            else { throw MeasurementError.scope }
+            try MeasurementScope.checkTarget(gateway.host,surface:"resources")
+        }
+    }
+
+    /// The transition is checked at draft intake as well as by the real owner
+    /// and Provider. A list may create neither a second profile nor a new peer.
+    func follow(_ prior: NetworkMeasurementScope) throws {
+        let transitions: [String:Set<String>] = [
+            "nym-directory-only":["nym-profile-init"],
+            "nym-profile-init":["nym-gateway-list"],
+            "nym-gateway-list":["nym-gateway-add","nym-gateway-switch","nym-runtime-proof"],
+            "nym-gateway-add":["nym-gateway-list"],
+            "nym-gateway-switch":["nym-gateway-list"]]
+        guard transitions[prior.purpose]?.contains(operation) == true else { throw MeasurementError.scope }
+        guard let previous = prior.nymStage else {
+            guard prior.purpose == "nym-directory-only", sequence == 2,
+                  profileID == "ynx-route-bundled-" + prior.scopeID else { throw MeasurementError.scope }
+            return
+        }
+        let item = try MeasurementWire.decode(Self.self, previous)
+        guard sequence == item.sequence + 1, entryIdentity == item.entryIdentity,
+              directoryEpoch == item.directoryEpoch, directorySHA256 == item.directorySHA256,
+              requester == item.requester, profileID == item.profileID,
+              item.profileSHA256 == nil || item.profileSHA256 == profileSHA256,
+              socksPort == item.socksPort, components == item.components else { throw MeasurementError.scope }
     }
 }

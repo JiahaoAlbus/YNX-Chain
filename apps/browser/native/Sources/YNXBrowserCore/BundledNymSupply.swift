@@ -4,7 +4,7 @@ import Security
 import Darwin
 
 public enum BundledNymSupplyError: Error, Equatable {
-    case invalidManifest, invalidProvenance, invalidSignature, packageIdentityMismatch
+    case invalidManifest, invalidProvenance, invalidSignature, packageIdentityMismatch, inactivePresign
     case unsafePath, unexpectedResource, missingResource, runtimeMismatch
     case invalidProfile, missingProfile, unsafeProfilePermissions, staleDirectory
 }
@@ -85,6 +85,21 @@ public struct BundledNymSupply: Sendable {
         try load(application: bundle.bundleURL, expectedPackageIdentity: expectedPackageIdentity)
     }
     public static func load(application: URL, expectedPackageIdentity: NymCodeSignatureIdentity) throws -> Self {
+        // A pre-sign inventory can be inspected but cannot issue a process handle,
+        // including to the initial-directory or helper paths which precede makePlan.
+        guard !isInactivePresign else { throw BundledNymSupplyError.inactivePresign }
+        return try verifiedSupply(application: application, expectedPackageIdentity: expectedPackageIdentity)
+    }
+
+    static var isInactivePresign: Bool {
+        BundledNymBuildPins.team == nil && BundledNymBuildPins.preSignRuntimeSHA256 != nil
+    }
+
+    static func auditInstalledResources(application: URL, expectedPackageIdentity: NymCodeSignatureIdentity) throws {
+        _ = try verifiedSupply(application: application, expectedPackageIdentity: expectedPackageIdentity)
+    }
+
+    private static func verifiedSupply(application: URL, expectedPackageIdentity: NymCodeSignatureIdentity) throws -> Self {
         try canonical(application)
         let actual = try signatureIdentity(at: application)
         guard actual == expectedPackageIdentity else { throw BundledNymSupplyError.packageIdentityMismatch }
@@ -166,10 +181,18 @@ public struct BundledNymSupply: Sendable {
                        "sourceTreeSHA256":sourceTreeSHA256, "overlayPinSHA256":overlayPinSHA256,
                        "overlayPatchSHA256":patchSHA256, "buildReceiptSHA256":receiptSHA256,
                        "licenseSHA256":licenseSHA256, "license":"Apache-2.0", "runtimeFile":"nym-socks5-client", "runtimeSHA256":runtimeSHA256]
-        if let team = BundledNymBuildPins.team {
+        if BundledNymBuildPins.team != nil || isInactivePresign {
             strings["runtimeIdentifier"] = BundledNymBuildPins.identifier
             strings["runtimeCDHash"] = BundledNymBuildPins.cdHash
-            strings["runtimeTeamIdentifier"] = team
+            if isInactivePresign {
+                guard manifestSHA256 == "b1378f980624e779d06ba4fc421603237885fc9a88b1c346f984c2bc49e8497e",
+                      BundledNymBuildPins.preSignRuntimeSHA256 == runtimeSHA256 else {
+                    throw BundledNymSupplyError.invalidManifest
+                }
+                strings["distribution"] = "presign-inactive"
+            } else {
+                strings["runtimeTeamIdentifier"] = BundledNymBuildPins.team
+            }
             strings["preSignRuntimeSHA256"] = BundledNymBuildPins.preSignRuntimeSHA256
             strings["successorPatchSHA256"] = BundledNymBuildPins.successorPatchSHA256
         }

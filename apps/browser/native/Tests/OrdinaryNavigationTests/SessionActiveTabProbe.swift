@@ -49,6 +49,7 @@ typealias TabRecord = BrowserSessionTab
     var tabs: [TabRecord] = []
     var activeID: UUID?
     var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
+    var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
     var webViews: [UUID: WKWebView] = [:]
     var homeViews: [UUID: NSView] = [:]
     var homeTabIDs = Set<UUID>(), homeOverlayTabIDs = Set<UUID>()

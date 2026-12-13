@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Exercise production tab navigation and scroll lifecycle without user pasteboards or visible windows."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 import json
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--module-cache', type=Path)
 args = parser.parse_args()
 source = NATIVE / 'Sources/YNXBrowserNative/main.swift'
 raw = source.read_bytes()
@@ -41,11 +43,14 @@ signatures = [
     '@objc private func closeTabAction()', 'func controlTextDidChange(', 'func controlTextDidEndEditing(',
     'func control(_ control: NSControl, textView:', 'private func showAddressFeedback(',
     'private func resolveOrdinaryInput(', 'private func clearNextAddressSearch()',
-    'private var addressSearchProvider:',
+    'private var activeAddressChoice:', 'private var addressSearchProvider:',
+    'private var embeddedByDefault:', 'private var addressUsesEmbeddedSearch:',
+    'private func submitAddressText(', 'private func activeWebView()',
 ]
 if 'private func closeTabFromControls(' in text:
     signatures.append('private func closeTabFromControls(')
 methods = [block(signature) for signature in signatures]
+choice = block('private struct SearchEngineChoice').removeprefix('private ')
 close_menu_line = next(line.strip() for line in block('private func buildMenu()').splitlines()
                        if 'withTitle: "Close Tab"' in line)
 wrappers = '''
@@ -64,7 +69,7 @@ out = args.output.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
 (out / 'tmp').mkdir(mode=0o700)
 presentation = block('private struct PresentedTab:').removeprefix('private ')
-(out / 'Actual.swift').write_text('import AppKit\nimport WebKit\n' + presentation + '\n' + block('final class TabButton:') + '\n' + block('final class TabCloseButton:') + '\nextension ActualTabController {\n' + '\n'.join(methods) + '\n' + wrappers + '\n}\n')
+(out / 'Actual.swift').write_text('import AppKit\nimport WebKit\n' + presentation + '\n' + choice + '\n' + block('final class TabButton:') + '\n' + block('final class TabCloseButton:') + '\nextension ActualTabController {\n' + '\n'.join(methods) + '\n' + wrappers + '\n}\n')
 (out / 'controller.swift').write_bytes(raw)
 (out / 'driver.py').write_bytes(Path(__file__).read_bytes())
 sources = {
@@ -110,9 +115,10 @@ with tempfile.TemporaryDirectory(prefix='p05-tab-navigation-', dir='/tmp') as te
     env = dict(os.environ, TMPDIR=str(alias / 'tmp'))
     argv = ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
             '-target', platform.machine() + '-apple-macosx14.0',
-            '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library']
+            '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library']
     argv += [str(alias / name) for name in ['Probe.swift', 'Actual.swift'] + list(sources)[1:]]
     argv += ['-o', str(alias / 'probe')]
+    search_pins = include_local_search(argv, alias)
     code, _ = run('compile', argv, env)
     if code == 0:
         code, stdout = run('probe', [str(alias / 'probe')], env)
@@ -120,7 +126,8 @@ with tempfile.TemporaryDirectory(prefix='p05-tab-navigation-', dir='/tmp') as te
             if line.startswith('RESULT '):
                 observed = json.loads(line[7:])
 text = source.read_text()
-drift = any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = local_search_changed(search_pins) or any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = drift or block('private struct SearchEngineChoice').removeprefix('private ') != choice
 drift = drift or any(hashlib.sha256(path.read_bytes()).hexdigest() != pins[name]
                      for name, path in sources.items())
 result = {
@@ -129,7 +136,7 @@ result = {
     'methodSHA256': {s: hashlib.sha256(m.encode()).hexdigest() for s, m in zip(signatures, methods)},
     'selectedMethodDrift': drift, 'processes': processes, 'observed': observed,
     'closeMenuProductionLine': close_menu_line,
-    'fixtureBoundary': 'Unordered AppKit window provides key/visibility/sheet gates; production menu/activation/close/scroll methods, actual native address field and ten nonpersistent WK documents. No installed App acceptance.',
+    'fixtureBoundary': 'Unordered AppKit window provides key/visibility/sheet gates; production menu/activation/close/scroll and address dispatch methods, actual native address field and ten nonpersistent WK documents. Search preferences and dispatch destination are isolated; no installed App acceptance.',
     'installedApp': 'NOT_RUN', 'clipboardRead': False, 'clipboardWritten': False,
 }
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')

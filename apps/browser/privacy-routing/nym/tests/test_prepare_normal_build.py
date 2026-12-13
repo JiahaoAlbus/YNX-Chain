@@ -53,7 +53,9 @@ class NormalBuildSelectionTests(unittest.TestCase):
         self.intake = tool.intake_module()
         self.reader = self.intake.shared_reader()
         names = [*tool.SOURCE_PATHS.values(), *['apps/browser/scripts/' + name for name in (
-            'nym_build_pins.py', 'privacy_backend_supply.py', 'build-macos-app.sh', 'package-macos-native.py')],
+            'nym_build_pins.py', 'privacy_backend_supply.py', 'build-macos-app.sh', 'package-macos-native.py',
+            'embedded_search.py')],
+            'apps/browser/native/Sources/YNXBrowserNative/BrowserLocalSearchData.swift',
             'apps/browser/native/AppBundle/Info.plist',
             'apps/browser/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift',
             'apps/browser/privacy-routing/nym/protected-numeric/protected-numeric.patch']

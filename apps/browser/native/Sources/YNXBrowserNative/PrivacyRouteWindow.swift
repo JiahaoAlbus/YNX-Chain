@@ -158,7 +158,9 @@ import YNXBrowserCore
     func showDownloads() { commandPage?.showDownloadsFromMenu() }
 
     var canNewTab: Bool { commandPage?.canCreateSiblingTab == true }
-    var canCloseTab: Bool { canNewTab && !tabs.isEmpty }
+    // Retiring a local tab never needs a new network qualification. Keep the
+    // exact active-window/container ownership checks, even after its route failed.
+    var canCloseTab: Bool { commandPage != nil && !tabs.isEmpty }
     var canSwitchTab: Bool { canNewTab && tabs.count > 1 }
     func newTab() {
         guard canNewTab, let session, let protection, let window else { return }
@@ -242,7 +244,7 @@ import YNXBrowserCore
     }
     private func rebuildTabBar() {
         let mayCreate = canNewTab
-        let mayClose = mayCreate && !tabs.isEmpty
+        let mayClose = canCloseTab
         for item in tabBar.arrangedSubviews { tabBar.removeArrangedSubview(item); item.removeFromSuperview() }
         for tab in tabs {
             let select = NSButton(title: tab.tabTitle, target: self, action: #selector(chooseTab(_:)))
@@ -383,7 +385,7 @@ import YNXBrowserCore
         if protection == nil {
             let missing = RouteApprovalInventory.missingPackageInputs
             if !missing.isEmpty {
-                protectionDetail = "\n\n安装包缺少" + missing.joined(separator: "、")
+                protectionDetail += "\n\n安装包缺少" + missing.joined(separator: "、")
                     + "。需要发行方提供匹配的版本。尚未发出网页请求。"
             } else {
                 protectionDetail += "\n\n可在主窗口的 Settings 查看 Route Filter Setup。"
@@ -425,10 +427,12 @@ import YNXBrowserCore
             guard let self, let reason, self.isCurrentAttempt(expected) else { return }
             let outcome = self.backendFailureDetail()
             let summary: String
-            if incompletePackage {
-                summary = "此版本尚未配齐网络保护组件。请安装带有完整保护组件的签名版本，再打开此窗口。"
-            } else if let outcome {
+            if let outcome {
                 summary = outcome
+            } else if let failure = self.session?.qualificationFailure {
+                summary = Self.qualificationMessage(failure)
+            } else if incompletePackage {
+                summary = "此版本尚未配齐网络保护组件。请安装带有完整保护组件的签名版本，再打开此窗口。"
             } else if !detail.isEmpty {
                 summary = detail
             } else {
@@ -569,6 +573,24 @@ import YNXBrowserCore
         let title = "\(mode.rawValue) · \(status)"
         statusLabel.stringValue = title
         window?.title = title
+    }
+    private static func qualificationMessage(_ failure: RoutedQualificationFailure) -> String {
+        switch failure {
+        case .signingNotConfigured:
+            "此安装版尚未配置 Apple 开发者签名。请安装发行方提供的完整签名版本。"
+        case .qualificationIssuerNotSupplied:
+            "此安装版尚未绑定批准服务。需要发行方提供匹配的服务和安装配置。"
+        case .wrongMode, .invalidSignature, .helperNotBound:
+            "应用或路由组件的身份校验未通过。请从发行方取得同版完整安装包。"
+        case .installationChanged:
+            "应用、组件或系统版本绑定已变化。请确认同版组件完整后重新连接。"
+        case .expired:
+            "本次连接许可已到期。保护组件就绪后，可重新连接取得新许可。"
+        case .revoked:
+            "连接许可尚未取得或已撤销，网页请求保持阻断。展开详情检查批准服务和过滤状态。"
+        case .closed:
+            "旧保护连接已关闭。重新连接会先等待旧路线和下载退出，再检查资格。"
+        }
     }
     private static func failureMessage(_ reason: String, mode: PrivacyRouteMode) -> String {
         switch (mode, reason) {

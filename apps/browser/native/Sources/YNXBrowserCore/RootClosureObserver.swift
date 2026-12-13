@@ -41,7 +41,60 @@ struct RootClosureReplyBinding {
     }
 }
 
+// Keep both controls held until the signed Provider has observed NOTE_EXIT
+// and fenced the child. Owner closure is a separate, later observation.
+struct NymExitObservation: Decodable {
+    let schema, runID, epoch, providerGeneration, state: String
+    let graphRevision: UInt64
+    let controlClosure: RootControlClosureReceipt
+    let ownFlowCounts: [String:Int]
+    let productionRouteAdmission: Bool
+    func validate(_ receipt: RootDenyReceipt) throws -> Bool {
+        let child = controlClosure
+        guard receipt.mode == .nym, schema == "P05_FILTER_RUNTIME_STATUS_V3",
+              state == "blocked", !productionRouteAdmission, graphRevision == 2,
+              runID == receipt.runID, epoch == receipt.epoch,
+              providerGeneration == receipt.providerGeneration,
+              child.schema == "P05_OBSERVED_CONTROL_CLOSURE_V1",
+              child.mode == receipt.mode, child.runID == receipt.runID,
+              child.epoch == epoch, child.providerGeneration == providerGeneration,
+              child.rootAuditTokenSHA256 == receipt.rootAuditTokenSHA256,
+              !child.ownerControlClosed, !child.preparationControlClosed,
+              child.state == .controlsOpen else { throw ProtectionLeaseFailure.bindingMismatch }
+        guard let count = ownFlowCounts["directoryChildExitDenyOnly"] else { return false }
+        guard count == 1 else { throw ProtectionLeaseFailure.bindingMismatch }
+        return true
+    }
+}
+
 @MainActor public enum RootClosureObserver {
+    /// Inspects a finite child only. The owner subsequently closes the
+    /// two controls and authenticates a separate .closedDenyOnly receipt.
+    public static func awaitNymChildExit(preparation: RoutedRootPreparation) async throws {
+        let config = preparation.configuration
+        try preparation.requireValidPreparation()
+        guard let receipt = preparation.receipt, config.mode == .nym,
+              receipt.mode == config.mode, receipt.runID == config.runID,
+              receipt.schema == "P05_ROOT_DENY_ACK_V1", receipt.epoch == config.epoch.uuidString,
+              ProtectionLease.hash(try RoutedOwnAuditToken.copy()) == receipt.rootAuditTokenSHA256
+        else { throw ProtectionLeaseFailure.bindingMismatch }
+        let transport = RootClosureTransport(configuration: config)
+        defer { transport.close() }
+        try transport.open()
+        let limit = ContinuousClock.now.advanced(by: .milliseconds(1500))
+        while ContinuousClock.now < limit {
+            try Task.checkCancellation()
+            let data = try await transport.status(run: receipt.runID, epoch: receipt.epoch)
+            try Task.checkCancellation()
+            try preparation.requireValidPreparation()
+            guard ContinuousClock.now < limit else { throw ProtectionLeaseFailure.replyTimeout }
+            guard (1...16384).contains(data.count) else { throw ProtectionLeaseFailure.malformedReply }
+            if try JSONDecoder().decode(NymExitObservation.self, from: data).validate(receipt) { return }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        throw ProtectionLeaseFailure.replyTimeout
+    }
+
     public static func awaitClosed(preparation: RoutedRootPreparation, timeoutMilliseconds: UInt32 = 5000) async throws -> RootControlClosureReceipt {
         let configuration = preparation.configuration
         guard (100...10000).contains(timeoutMilliseconds), let receipt = preparation.receipt,

@@ -19,8 +19,10 @@ import Darwin
 
 enum PrivacyRouteMode { case tor, nym }
 enum ProtectionLeaseFailure: String, Error { case signingNotConfigured }
+enum RouteApprovalRejection: Error { case capture, evidence, protection, signer, unavailable }
+@MainActor enum RouteApprovalInventory { static let missingPackageInputs: [String] = [] }
 enum RoutedQualificationFailure: String, Error {
-    case signingNotConfigured, qualificationIssuerNotSupplied, invalidSignature, closed
+    case signingNotConfigured, qualificationIssuerNotSupplied, invalidSignature, closed, revoked
 }
 @MainActor final class Label { var stringValue = "" }
 @MainActor final class Button { var isEnabled = true }
@@ -37,6 +39,22 @@ enum RoutedQualificationFailure: String, Error {
     static var foreignPorts: Set<UInt16> = []
     static var observedPorts: [UInt16] = []
     static var refusedForeign = 0
+    static var acquireHook: (@MainActor () -> Void)?
+    static var lastAcquired: BrowserRouteProtection?
+    static var suspendAcquire = false
+    static var acquireWaiting = false
+    static var acquireContinuation: CheckedContinuation<Void, Never>?
+    static func acquire(mode: PrivacyRouteMode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) async throws -> BrowserRouteProtection {
+        let owner = try BrowserRouteProtection(mode: mode, onLeaseLost: onLeaseLost)
+        lastAcquired = owner
+        if suspendAcquire {
+            await withCheckedContinuation { continuation in
+                acquireContinuation = continuation; acquireWaiting = true
+            }
+        }
+        acquireHook?()
+        return owner
+    }
     var closed = false
     init(mode: PrivacyRouteMode, onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) throws {
         if Self.noTeam { throw ProtectionLeaseFailure.signingNotConfigured }
@@ -92,18 +110,20 @@ __LEDGER__
     var refreshReadiness: @MainActor () -> Void = {}
     let reconnectButton = Button()
     init(_ mode: PrivacyRouteMode) { self.mode = mode }
-    func isCurrentAttempt(_ expected: UUID) -> Bool { true }
+    var current = true
+    func isCurrentAttempt(_ expected: UUID) -> Bool { current }
+    func retireCurrentPages(_ reason: String) { page?.block(reason) }
     func setStatus(_ value: String) {}
     func recordRefusal(_ failure: RoutedQualificationFailure) {}
     static func failureMessage(_ value: String, mode: PrivacyRouteMode) -> String { value }
-    func configure() {
+    func configure() async {
         let expected = UUID()
 __SETUP__
         _ = protectionDetail
     }
 }
 @main struct Probe {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         var checks: [String: Bool] = [:]
         let full = RoutedGenerationSOCKSPorts.Ledger(start: 65535)
         var fullSet: Set<UInt16> = []
@@ -123,14 +143,40 @@ __SETUP__
 
         let before = try RoutedGenerationSOCKSPorts.process.take()
         BrowserRouteProtection.noTeam = true
-        let noTeam = ActualWindowSetup(.tor); noTeam.configure()
+        let noTeam = ActualWindowSetup(.tor); await noTeam.configure()
         BrowserRouteProtection.noTeam = false
         let after = try RoutedGenerationSOCKSPorts.process.take()
         func successor(_ p: UInt16) -> UInt16 { p == 65535 ? 49152 : p + 1 }
         checks["noTeamBeforeAllocationOrProvider"] = noTeam.session == nil && BrowserRouteProtection.observedPorts.isEmpty && after == successor(before)
 
+        // Qualification completion belongs to the same attempt. Inject delivery
+        // after revocation/cancel; no port or provider may be created afterward.
+        let staleBefore = try RoutedGenerationSOCKSPorts.process.take()
+        let stale = ActualWindowSetup(.tor)
+        BrowserRouteProtection.acquireHook = { stale.current = false }
+        await stale.configure()
+        BrowserRouteProtection.acquireHook = nil
+        let staleOwner = BrowserRouteProtection.lastAcquired
+        let staleAfter = try RoutedGenerationSOCKSPorts.process.take()
+        checks["staleAcquisitionClosesExactOwnerBeforeAllocation"] = staleOwner?.closed == true && stale.protection == nil && stale.session == nil && staleAfter == successor(staleBefore) && BrowserRouteProtection.observedPorts.isEmpty
+
+        let cancelBefore = try RoutedGenerationSOCKSPorts.process.take()
+        let cancelled = ActualWindowSetup(.nym)
+        BrowserRouteProtection.suspendAcquire = true
+        let task = Task { @MainActor in await cancelled.configure() }
+        while !BrowserRouteProtection.acquireWaiting { await Task.yield() }
+        task.cancel()
+        BrowserRouteProtection.acquireContinuation?.resume()
+        BrowserRouteProtection.acquireContinuation = nil
+        BrowserRouteProtection.acquireWaiting = false
+        await task.value
+        BrowserRouteProtection.suspendAcquire = false
+        let cancelOwner = BrowserRouteProtection.lastAcquired
+        let cancelAfter = try RoutedGenerationSOCKSPorts.process.take()
+        checks["cancelledAcquisitionClosesExactOwnerBeforeAllocation"] = cancelOwner?.closed == true && cancelled.protection == nil && cancelled.session == nil && cancelAfter == successor(cancelBefore) && BrowserRouteProtection.observedPorts.isEmpty
+
         let windows = [ActualWindowSetup(.tor), ActualWindowSetup(.nym), ActualWindowSetup(.tor), ActualWindowSetup(.nym)]
-        for window in windows { window.configure() }
+        for window in windows { await window.configure() }
         let normal = BrowserRouteProtection.observedPorts
         checks["bothModesShareProcessLedgerAcrossWindows"] = normal.count == 4 && Set(normal).count == 4 && windows.allSatisfy { $0.session != nil } && normal.allSatisfy { $0 >= 49152 }
         let direct = try NymModeRouteFactory.make(protection: windows[1].protection!, explicitUserAction: UUID(), port: 50432)
@@ -139,15 +185,15 @@ __SETUP__
 
         let expectedBusy = successor(try RoutedGenerationSOCKSPorts.process.take())
         BrowserRouteProtection.foreignPorts = [expectedBusy]
-        let busy = ActualWindowSetup(.tor); busy.configure()
+        let busy = ActualWindowSetup(.tor); await busy.configure()
         BrowserRouteProtection.foreignPorts = []
-        let nextWindow = ActualWindowSetup(.nym); nextWindow.configure()
+        let nextWindow = ActualWindowSetup(.nym); await nextWindow.configure()
         checks["foreignListenerRefusalBurnsNumberNoAdoption"] = busy.session == nil && busy.startupRefused && busy.protection?.closed == true && BrowserRouteProtection.refusedForeign == 1 && BrowserRouteProtection.observedPorts.suffix(2) == [expectedBusy, successor(expectedBusy)]
 
         while (try? RoutedGenerationSOCKSPorts.process.take()) != nil {}
         let count = BrowserRouteProtection.observedPorts.count
-        let exhausted = ActualWindowSetup(.nym); exhausted.configure()
-        let again = ActualWindowSetup(.tor); again.configure()
+        let exhausted = ActualWindowSetup(.nym); await exhausted.configure()
+        let again = ActualWindowSetup(.tor); await again.configure()
         checks["exhaustedNormalAttemptBlockedBeforeProviderAndRemainsClosed"] = exhausted.startupRefused && exhausted.protection?.closed == true && exhausted.session == nil && again.startupRefused && BrowserRouteProtection.observedPorts.count == count
         for name in checks.keys.sorted() { print("\(name)=\(checks[name]!)") }
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
@@ -167,9 +213,30 @@ def main():
     setup_window = setup_bytes.decode()
     nym = inputs["NymProtectedRouteProvider.swift"].decode()
     ledger = segment(window, "@MainActor private enum RoutedGenerationSOCKSPorts {")
-    setup = setup_window[setup_window.index('        var protectionDetail = ""'):setup_window.index("        let status = statusLabel")]
+    if "    private func startProtectedAttempt(" in setup_window:
+        attempt = segment(setup_window, "    private func startProtectedAttempt(")
+        start = attempt.index('        var protectionDetail = ""')
+        backend = segment(attempt, "        if let protection {")
+        end = attempt.index("        if let protection {") + len(backend)
+        setup = attempt[start:end]
+        # Test the actual qualification/ownership guards and actual provider block.
+        # UI formatting below this block does not govern allocation or admission.
+        assert setup.count("try await BrowserRouteProtection.acquire(") == 1
+        assert setup.index("try await BrowserRouteProtection.acquire(") < setup.index("RoutedGenerationSOCKSPorts.process.take()")
+        assert "guard isCurrentAttempt(expected), !Task.isCancelled else { owner.close(); return }" in setup
+        setup_shape = "actual async startProtectedAttempt prefix through provider admission"
+    else:
+        # Historical comparison retains the original synchronous setup verbatim.
+        setup = setup_window[setup_window.index('        var protectionDetail = ""'):setup_window.index("        let status = statusLabel")]
+        setup_shape = "historical synchronous normal setup"
+        # Async-custody controls apply only to implementations that acquire asynchronously.
     factory = segment(nym[nym.index("@MainActor enum NymModeRouteFactory {"):], "    static func make(")
-    text = FIXTURE.replace("__LEDGER__", ledger).replace("__SETUP__", setup).replace("__FACTORY__", factory)
+    fixture = FIXTURE
+    if setup_shape == "historical synchronous normal setup":
+        first = fixture.index("        // Qualification completion belongs")
+        last = fixture.index("        let windows = [ActualWindowSetup(.tor),", first)
+        fixture = fixture[:first] + fixture[last:]
+    text = fixture.replace("__LEDGER__", ledger).replace("__SETUP__", setup).replace("__FACTORY__", factory)
     output = args.output.resolve(); output.mkdir(parents=True, mode=0o700, exist_ok=False)
     swift = output / "ActualGenerationPorts.swift"; swift.write_text(text)
     binary = output / "generation-ports"
@@ -182,7 +249,7 @@ def main():
         drift.append("baseline-window")
     passed = not drift and "probe" in steps and all(step["originalWait"] == 0 and step["reaped"] for step in steps.values())
     (output / "RESULT.json").write_text(json.dumps(dict(passed=passed, steps=steps, sourceSHA256={name: hashlib.sha256(data).hexdigest() for name, data in inputs.items()}, setupSHA256=hashlib.sha256(setup_bytes).hexdigest(), baselineWindow=str(args.baseline_window) if args.baseline_window else None, sourceDrift=drift,
-        noNetwork=True, fixture="actual ledger/normal-window setup/Nym factory, controlled qualification and listener admission", systemReservation=False, realWKAndCrossProcess="NOT_TESTED"), indent=2) + "\n")
+        setupShape=setup_shape, noNetwork=True, fixture="actual ledger/normal-window setup/Nym factory, controlled qualification and listener admission", systemReservation=False, realWKAndCrossProcess="NOT_TESTED"), indent=2) + "\n")
     raise SystemExit(0 if passed else 1)
 
 if __name__ == "__main__":

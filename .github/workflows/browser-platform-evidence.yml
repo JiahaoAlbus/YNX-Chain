@@ -207,6 +207,18 @@ jobs:
           /usr/bin/python3 -B apps/browser/native/Tests/BrowserRoutedLaunchTests/test-route-lifetime.py
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_receipt_atomic_write.py
           /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh
+          /usr/bin/python3 -I -B -S apps/browser/privacy-routing/approval-service/test_managed_issuer.py
+          /usr/bin/python3 -I -B -S apps/browser/privacy-routing/approval-service/test_managed_scope_install.py
+          /usr/bin/python3 -I -B -S apps/browser/privacy-routing/approval-service/test_managed_sidecars.py
+          /usr/bin/python3 -B apps/browser/scripts/test_nym_inactive_package.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/test_provider_closing_delta.py --output "$RUNNER_TEMP/ynx-filter-closing"
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measured_https_tls_capability.py "$RUNNER_TEMP/ynx-tor-measurement-tls"
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measured_https_trust.py "$RUNNER_TEMP/ynx-tor-measurement-trust"
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_measurement_continuation.py --output "$RUNNER_TEMP/ynx-nym-continuation"
+          node --test apps/browser/privacy-routing/nym/scoped-proof-site.test.mjs
+          /usr/bin/python3 -B apps/browser/scripts/embedded_search.py
+          /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserEmbeddedSearch.swift apps/browser/native/Sources/YNXBrowserNative/BrowserLocalSearchData.swift apps/browser/test/EmbeddedSearchProbe.swift -o "$RUNNER_TEMP/ynx-embedded-search"
+          "$RUNNER_TEMP/ynx-embedded-search"
           /usr/bin/python3 -B apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/test_provider_network_measurement.py --output "$RUNNER_TEMP/ynx-network-measurement"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measurement_backend_adapter.py "$RUNNER_TEMP/ynx-tor-measurement-adapter"
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measured_https.py "$RUNNER_TEMP/ynx-measured-https"

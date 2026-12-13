@@ -4,7 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import stat
-from nym_build_pins import CONTRACT as NYM_CONTRACT, read_contract, resource_pins
+from nym_build_pins import CONTRACT as NYM_CONTRACT, read_contract, read_source_contract, resource_pins
 
 PINS = {
     'tor': {'arti': 'fbb7d956875f58b5bf25f329c3066d437d9a223098d450a1c7209970634d8e6a',
@@ -41,7 +41,8 @@ def read_supply(mode: str, directory: Path, *, require_release_licenses: bool = 
         raise ValueError('backend supply root must be an actual directory without symlink ancestors')
     if mode == 'nym':
         contract_bytes = NYM_CONTRACT.read_bytes()
-        pins = resource_pins(read_contract(contract_bytes))
+        source = read_contract(contract_bytes) if require_release_licenses else read_source_contract(contract_bytes)
+        pins = resource_pins(source)
     elif mode == 'tor':
         tor_contract, contract_bytes, contract_data = _tor_build_contract()
         pins = tor_contract.resource_pins(contract_data)
@@ -101,4 +102,6 @@ def stage_supply(mode: str, files, application: Path):
     receipt = {'resourcePath': RESOURCE_PATHS[mode], 'filesSHA256': {name: entry[2] for name, entry in files.items()},
                'runtimeActivated': False, 'productionIsolationAdmitted': False}
     if mode == 'tor': receipt['licenseCoverage'] = license_coverage
+    if mode == 'nym' and json.loads(files['manifest.json'][0]).get('distribution') == 'presign-inactive':
+        receipt.update(distribution='presign-inactive', launchEligible=False)
     return receipt

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Run actual ordinary session restoration against real loopback WK form POSTs."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +59,7 @@ def main():
     parser.add_argument('--controller', type=Path)
     parser.add_argument('--session', type=Path)
     parser.add_argument('--counterexample', action='store_true')
+    parser.add_argument('--module-cache', type=Path)
     args = parser.parse_args(); out = args.output.resolve(); out.mkdir(mode=0o700, parents=True, exist_ok=False)
     here = Path(__file__).resolve().parent; native = here.parents[1]
     source = args.controller or native/'Sources/YNXBrowserNative/main.swift'
@@ -102,8 +104,9 @@ def main():
         alias = Path(temporary)/'work'; alias.symlink_to(out)
         env = dict(os.environ, TMPDIR=str(alias/'tmp'))
         argv = ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1', '-target', platform.machine()+'-apple-macosx14.0',
-                '-module-cache-path', str(alias/'module-cache'), '-parse-as-library', str(alias/probe.name),
+                '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library', str(alias/probe.name),
                 str(alias/'ActualSessionController.swift'), str(alias/'BrowserSession.swift'), str(alias/'Omnibox.swift'), '-o', str(alias/'probe')]
+        search_pins = include_local_search(argv, alias)
         code, _ = run('compile', argv, env, 60)
         if code: failure = 'Production session fixture compile failed'
         else:
@@ -124,7 +127,7 @@ def main():
                          ('GET','/get-final',''), ('GET','/get-final',''), ('GET','/form-fail',''), ('POST','/fail-post','q=owned'),
                          ('GET','/form-fail',''), ('GET','/form',''), ('POST','/search','q=owned')]
         if rows != expected: failure = 'Unexpected actual WK HTTP method/body sequence'
-    drift = any(block(source.read_text(), s) != m for s, m in zip(signatures, methods)) or core.read_bytes() != coreRaw
+    drift = local_search_changed(search_pins) or any(block(source.read_text(), s) != m for s, m in zip(signatures, methods)) or core.read_bytes() != coreRaw
     receipt = dict(status='FAIL' if failure or drift else observed['status'] if observed else 'FAIL', firstCause=failure,
                    sourceDrift=drift, controllerSHA256=hashlib.sha256(raw).hexdigest(), sessionSHA256=hashlib.sha256(coreRaw).hexdigest(),
                    productionMethodSHA256={s:hashlib.sha256(m.encode()).hexdigest() for s,m in zip(signatures,methods)},

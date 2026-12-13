@@ -48,6 +48,7 @@ def main():
         'provider': ROOT / 'native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift',
         'supply': ROOT / 'native/Sources/YNXBrowserCore/BundledNymSupply.swift',
         'adapter': ROOT / 'native/Sources/YNXBrowserCore/NymRouteAdapter.swift',
+        'proofProtocol': ROOT / 'native/Sources/YNXBrowserCore/RoutedNormalProofProtocol.swift',
         'fixture': HERE / 'NymMeasurementInputsProbe.swift',
     }
     raw = {key: path.read_bytes() for key, path in paths.items()}
@@ -59,6 +60,14 @@ def main():
         '// PRODUCT_DOMAIN': block(source['adapter'], 'public static func socks5DomainConnect('),
         '// PRODUCT_RUN_ARGUMENTS': block(source['adapter'], 'public var runArguments:'),
         '// PRODUCT_CONTROLLED_PROBE': block(source['adapter'], 'public struct NymControlledProbe:'),
+        '// PRODUCT_GATEWAY_ENDPOINT': block(source['adapter'], 'public struct NymDirectoryGatewayEndpoint:'),
+        '// PRODUCT_MEASUREMENT_BINDING': block(source['proofProtocol'], 'public enum RoutedNormalProofFailure:') + '\n'
+            + block(source['proofProtocol'], 'public struct RoutedMeasurementProofBinding:'),
+        '// PRODUCT_PROOF_REQUEST': block(source['provider'], 'struct Request {'),
+        '// PRODUCT_PROOF_PARSE': block(source['provider'], 'static func parse(_ args:'),
+        '// PRODUCT_MEASUREMENT_CLAIMS': block(source['provider'].split('enum NymMeasurementProofHelper {', 1)[1], 'static func claims('),
+        '// PRODUCT_MEASUREMENT_ARGUMENTS': block(source['provider'].split('enum NymMeasurementProofHelper {', 1)[1], 'static func arguments('),
+        '// PRODUCT_MEASUREMENT_PARSE': block(source['provider'].split('enum NymMeasurementProofHelper {', 1)[1], 'static func parse('),
         '// PRODUCT_OPERATION_ARGUMENTS': block(source['provider'], 'enum NymBackendOperationArguments {'),
         '// PRODUCT_STAGE_REQUEST': block(source['provider'], 'struct NymMeasurementStageRequest:'),
         '// PRODUCT_STAGE_LEDGER': block(source['provider'], 'private final class NymMeasurementStageLedger {'),

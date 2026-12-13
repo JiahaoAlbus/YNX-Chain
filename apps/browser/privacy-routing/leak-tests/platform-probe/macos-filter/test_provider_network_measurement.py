@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 SERVICE = HERE.parents[2] / "approval-service"
 CLIENT = HERE.parents[3] / "native/Sources/YNXBrowserNative/MeasuredHTTPS.swift"
 NYM = CLIENT.with_name("NymProtectedRouteProvider.swift")
+ADAPTER = CLIENT.parent.parent / "YNXBrowserCore/NymRouteAdapter.swift"
 
 PROBE = r'''
 import Foundation
@@ -33,7 +34,299 @@ __WIRE__
     static func reject<T>(_ name:String, _ operation:() throws -> T) {
         do { _ = try operation(); fatalError("accepted \(name)") } catch { count += 1 }
     }
+    static func checkExitObservation() throws {
+        // A real, short-lived, network-free child. An exit event is never a
+        // claim about the signed gate's status, EOF or the validity of output.
+        let child = Process(), pipe = Pipe()
+        child.executableURL = URL(fileURLWithPath:"/bin/cat")
+        child.environment = [:]
+        child.standardInput = pipe; child.standardOutput = FileHandle.nullDevice
+        try child.run()
+        var joined = false
+        defer { if !joined { pipe.fileHandleForWriting.closeFile(); child.waitUntilExit() } }
+        let pid = child.processIdentifier
+        let watch = try NymExitWatch(pid:pid)
+        check(watch.poll() == .running,"kernel observer armed")
+        pipe.fileHandleForWriting.closeFile()
+        child.waitUntilExit()
+        joined = true
+        check(child.terminationReason == .exit && child.terminationStatus == 0,"original child reaped")
+        check(watch.poll() == .exited && watch.poll() == .exited,"kernel event is terminal")
+
+        var event = kevent64_s()
+        event.ident = UInt64(pid); event.filter = Int16(EVFILT_PROC)
+        event.fflags = NOTE_EXIT
+        check(NymExitWatch.classify(event,count:1,pid:pid) == .exited,"matching EXIT")
+        check(NymExitWatch.classify(event,count:1,pid:pid+1) == .lost,"foreign PID")
+        check(NymExitWatch.classify(event,count:-1,pid:pid) == .lost,"missing kernel result")
+        event.flags = UInt16(EV_ERROR)
+        check(NymExitWatch.classify(event,count:1,pid:pid) == .lost,"kernel error")
+        event.flags = 0
+        for other in [UInt32(NOTE_EXEC),UInt32(NOTE_FORK)] {
+            for flags in [other,NOTE_EXIT | other] {
+                event.fflags = flags
+                check(NymExitWatch.classify(event,count:1,pid:pid) == .lost,"fork/exec never closes cleanly")
+            }
+        }
+        let yes = { true }, no = { false }
+        check(NymExitWatch.observe(poll:{ .exited },live:no,listenerFree:no,canFinish:false) == .lost,
+              "unacknowledged or no response")
+        check(NymExitWatch.observe(poll:{ .exited },live:no,listenerFree:no,canFinish:true) == .exited,
+              "no lookup after positive kernel exit")
+        check(NymExitWatch.observe(poll:{ .lost },live:yes,listenerFree:yes,canFinish:true) == .lost,
+              "kernel loss wins")
+        var sequence: [NymExitWatch.State] = [.running,.exited]
+        check(NymExitWatch.observe(poll:{sequence.removeFirst()},live:yes,listenerFree:no,canFinish:true) == .lost,
+              "positive listener never hidden by later exit")
+        let owner = UUID(), closing = NymDirectoryClosing(owner:owner,graphExpiry:105,started:10,wallStarted:100)
+        check(closing.current(owner:owner,now:11,wall:100.5),"finite close window")
+        check(!closing.current(owner:nil,now:11,wall:100.5) && !closing.current(owner:UUID(),now:11,wall:100.5),
+              "owner lost/replaced")
+        check(!closing.current(owner:owner,now:3_000_000_010,wall:100.5) && !closing.current(owner:owner,now:11,wall:103),
+              "both clocks independently bounded")
+        check(!closing.current(owner:owner,now:9,wall:100) && !closing.current(owner:owner,now:11,wall:99.5),
+              "backwards clocks")
+        check(!NymDirectoryClosing(owner:owner,graphExpiry:100.1,started:10,wallStarted:100)
+              .current(owner:owner,now:11,wall:100.1),"shorter original graph deadline")
+    }
+    static func checkNymStages(_ first:ProviderNetworkLease, run:String, q:MeasurementQuestion,
+                               now:Date, start:UInt64, nym:ProcessPin, root:ProcessPin) throws {
+        let directory = first.scope
+        let profile = "ynx-route-bundled-" + directory.scopeID
+        let entry = String(repeating:"A",count:43), key = String(repeating:"B",count:43)
+        let recipient = key + "." + key + "@" + key
+        func hash(_ name:String) -> String { MeasurementWire.hash(Data(name.utf8)) }
+        let values = ["basic","described","epoch"].map(hash)
+        let wall = now.timeIntervalSince1970
+        let bootstrap = NymMeasurementStageRequest.measurementBootstrapEndpoints
+        let initial = NymMeasurementStageRequest(schema:"YNX_NYM_MEASUREMENT_STAGE_REQUEST_1",scopeID:directory.scopeID,
+            stageNonce:run,sequence:1,stage:.directory,operationArguments:["ynx-reviewed-directory"],
+            components:directory.componentSHA256,endpoints:bootstrap,bootstrapSourceSHA256:NymMeasurementStageRequest.bootstrapSourceSHA256,
+            directoryEpoch:nil,directorySHA256:nil,previousRequestSHA256:nil,previousRootClosureSHA256:nil)
+        func begin(_ scope:NetworkMeasurementWire.Scope, _ run:String, _ epoch:String, prior:NymStageChain?,
+                   generation:String? = nil, audit:String? = nil, clock:UInt64? = nil) throws -> NymStageChain {
+            try .init(scope:scope,generation:generation ?? q.providerGeneration,audit:audit ?? q.audit,
+                      runID:run,epoch:epoch,now:clock ?? start,wall:wall,prior:prior)
+        }
+        var chain = try begin(directory,run,q.epoch,prior:nil)
+        check(!chain.current(now:start,wall:Double(directory.expiresAt)),"original signed wall deadline")
+        check(chain.requestSHA256 == MeasurementWire.hash(try initial.encoded()),"initial stage digest matches client")
+        let gateway = NymReviewedNetworkPolicy.Endpoint(purpose:"gatewayWSS",scheme:"wss",host:"route.example.org",
+            port:443,addresses:["93.184.216.34"])
+        let initArgs = NymBackendOperationArguments.initialize(profileID:profile,requester:recipient,gateway:entry,port:19160)
+        let listArgs = NymBackendOperationArguments.listGateways(profileID:profile)
+        let stages: [(NymMeasurementStageRequest.Stage,[String])] = [
+            (.initializeProfile, initArgs),(.listGateways,listArgs),
+            (.addGateway,NymBackendOperationArguments.addGateway(profileID:profile,gateway:entry)),
+            (.listGateways,listArgs),
+            (.switchGateway,NymBackendOperationArguments.switchGateway(profileID:profile,gateway:entry)),
+            (.listGateways,listArgs)]
+        for (i,pair) in stages.enumerated() {
+            let (stage,arguments) = pair
+            let original = chain
+            let receipt = RootControlClosureReceipt(schema:"P05_OBSERVED_CONTROL_CLOSURE_V1",
+                runID:chain.runID,epoch:chain.epoch,mode:.nym,providerGeneration:q.providerGeneration,
+                rootAuditTokenSHA256:q.audit,ownerControlClosed:true,preparationControlClosed:true,state:.closedDenyOnly)
+            reject("pending flow drops") {
+                try chain.confirm(.init(schema:receipt.schema,runID:chain.runID,epoch:chain.epoch,mode:.nym,
+                    providerGeneration:q.providerGeneration,rootAuditTokenSHA256:q.audit,ownerControlClosed:true,
+                    preparationControlClosed:true,state:.flowDropsPending))
+            }
+            try chain.confirm(receipt)
+            let closure = MeasurementWire.hash(try MeasurementWire.bytes(receipt))
+            check(chain.closedDigest == closure,"full root closure receipt")
+            let scopeID = UUID().uuidString.lowercased(), nonce = UUID().uuidString.lowercased(), epoch = UUID().uuidString
+            let local = stage == .listGateways
+            let request = NymMeasurementStageRequest(schema:initial.schema,scopeID:scopeID,stageNonce:nonce,
+                sequence:UInt64(i+2),stage:stage,operationArguments:arguments,components:directory.componentSHA256,
+                endpoints:local ? [] : bootstrap+[gateway],bootstrapSourceSHA256:nil,directoryEpoch:45,
+                directorySHA256:values,previousRequestSHA256:chain.requestSHA256,previousRootClosureSHA256:closure,
+                previousResultSHA256:hash("prior result \(i)"),profileID:profile,profileSHA256:i == 0 ? nil : hash("profile"),
+                entryIdentity:entry,requester:recipient,socksPort:19160)
+            let binding = try request.continuationBinding()
+            var signedShape = NetworkMeasurementScope(schema:directory.schema,scopeID:scopeID,mode:"nym",buildNumber:directory.buildNumber,
+                deviceBinding:directory.deviceBinding,bindingSHA256:directory.bindingSHA256,parentCodeHash:directory.parentCodeHash,
+                componentSHA256:directory.componentSHA256,decisionPublicKeySHA256:directory.decisionPublicKeySHA256,
+                reviewPublicKeySHA256:directory.reviewPublicKeySHA256,host:directory.host,surface:"resources",purpose:request.measurementPurpose,
+                issuedAt:directory.issuedAt,expiresAt:directory.expiresAt,peers:request.numericPeers,responseSHA256:directory.responseSHA256)
+            signedShape.nymStage = binding
+            try signedShape.validate(now:now)
+            let priorShape = try MeasurementWire.decode(NetworkMeasurementScope.self,MeasurementWire.bytes(chain.scope))
+            try MeasurementWire.decode(NymStageDescriptor.self,binding).follow(priorShape)
+            let scope = try NetworkMeasurementWire.decode(NetworkMeasurementWire.Scope.self,MeasurementWire.bytes(signedShape))
+            check(scope.permittedOperation,"client and service finite stage")
+            reject("unclosed previous Root") { try begin(scope,nonce,epoch,prior:original) }
+            reject("missing predecessor") { try begin(scope,nonce,epoch,prior:nil) }
+            reject("replayed run") { try begin(scope,run,epoch,prior:chain) }
+            reject("replayed epoch") { try begin(scope,nonce,q.epoch,prior:chain) }
+            reject("different owner") { try begin(scope,nonce,epoch,prior:chain,audit:hash("other")) }
+            reject("provider changed") { try begin(scope,nonce,epoch,prior:chain,generation:UUID().uuidString) }
+            reject("chain expired") { try begin(scope,nonce,epoch,prior:chain,clock:start+300_000_000_000) }
+            for field in ["issuedAt","expiresAt"] {
+                var changed = try JSONSerialization.jsonObject(with:MeasurementWire.bytes(scope)) as! [String:Any]
+                changed[field] = field == "issuedAt" ? scope.issuedAt - 1 : scope.expiresAt + 1
+                let bytes = try JSONSerialization.data(withJSONObject:changed,options:[.sortedKeys,.withoutEscapingSlashes])
+                let shifted = try NetworkMeasurementWire.decode(NetworkMeasurementWire.Scope.self,bytes)
+                reject("changing inherited time window") { try begin(shifted,nonce,epoch,prior:chain) }
+            }
+            var missing = scope
+            missing.nymStage = nil
+            check(!missing.permittedOperation,"missing continuation")
+            for field in ["previousRootClosureSHA256","previousRequestSHA256","operationArguments","directoryEpoch"] {
+                var obj = try JSONSerialization.jsonObject(with:binding) as! [String:Any]
+                if field == "operationArguments" { obj[field] = arguments + ["extra"] }
+                else if field == "directoryEpoch" { obj[field] = 0 }
+                else { obj[field] = hash("other") }
+                var bad = scope
+                bad.nymStage = try JSONSerialization.data(withJSONObject:obj,options:[.sortedKeys,.withoutEscapingSlashes])
+                reject("tampered \(field)") { try begin(bad,nonce,epoch,prior:chain) }
+            }
+            chain = try begin(scope,nonce,epoch,prior:chain)
+            check(chain.requestSHA256 == MeasurementWire.hash(try request.encoded()),"full stage digest parity")
+            if local {
+                let entry = FilterEndpoint(host:"127.0.0.1",port:19160,transport:6)
+                let backend = BackendPin(role:"nym",process:nym,responsibleAppTokens:[root.auditTokenHex,nym.auditTokenHex],
+                                         destinations:[],listeningEntries:[])
+                var graph = try NetworkMeasurementGraph(.init(schema:"P05_REVIEWED_FILTER_RUN_V1",runID:nonce,epoch:epoch,
+                    expiresAt:wall+90,browser:root,entryOwner:nym,entries:[entry],backends:[backend]),scope:scope)
+                check(graph.localListOwner == nil,"no early ACK")
+                try graph.link(.init(entryOwner:nym,entries:[entry],backends:[backend]),generation:{_,_ in nil})
+                check(graph.localListOwner == nym,"empty-list identity ACK")
+                for endpoint in [entry,FilterEndpoint(host:"92.39.63.14",port:443,transport:6)] {
+                    check(!graph.open(id:UUID(),source:nym.token,app:root.token,remote:endpoint,local:nil,outbound:true),
+                          "no list socket")
+                }
+            }
+        }
+        try chain.confirm(.init(schema:"P05_OBSERVED_CONTROL_CLOSURE_V1",runID:chain.runID,epoch:chain.epoch,mode:.nym,
+            providerGeneration:q.providerGeneration,rootAuditTokenSHA256:q.audit,ownerControlClosed:true,
+            preparationControlClosed:true,state:.closedDenyOnly))
+        try checkRuntime(after:chain,root:root,nym:nym,now:start,wall:wall)
+    }
+    static func checkRuntime(after prior:NymStageChain,root:ProcessPin,nym:ProcessPin,now:UInt64,wall:Double) throws {
+        let base = prior.scope, prev = base.continuation!
+        func hash(_ value:String) -> String { ProtectionLease.hash(Data(value.utf8)) }
+        let binding = NymStageBinding(schema:prev.schema,sequence:8,operation:"nym-runtime-proof",operationArguments:[
+            "run","--ynx-runtime-contract","ynx-protected-numeric-v2","--id",prev.profileID,"--provider",prev.requester,
+            "--host","127.0.0.1","--port",String(prev.socksPort),"--enabled-credentials-mode","false",
+            "--use-anonymous-replies","true"],components:prev.components,endpoints:NymStageBinding.bootstrap+[
+                .init(purpose:"gatewayWSS",scheme:"wss",host:"route.example.org",port:443,addresses:["93.184.216.34"])],
+            directoryEpoch:prev.directoryEpoch,directorySHA256:prev.directorySHA256,entryIdentity:prev.entryIdentity,
+            requester:prev.requester,profileID:prev.profileID,profileSHA256:prev.profileSHA256,socksPort:prev.socksPort,
+            previousRequestSHA256:prior.requestSHA256,previousRootClosureSHA256:prior.closedDigest!,previousResultSHA256:hash("list"))
+        let peers = binding.endpoints.flatMap { endpoint in endpoint.addresses.map { FilterEndpoint(host:$0,port:endpoint.port,transport:6) } }
+        let signed = try NetworkMeasurementWire.Scope(schema:base.schema,scopeID:UUID().uuidString.lowercased(),mode:"nym",
+            buildNumber:base.buildNumber,deviceBinding:base.deviceBinding,bindingSHA256:base.bindingSHA256,
+            parentCodeHash:base.parentCodeHash,componentSHA256:base.componentSHA256,
+            decisionPublicKeySHA256:base.decisionPublicKeySHA256,reviewPublicKeySHA256:base.reviewPublicKeySHA256,
+            host:base.host,surface:"resources",purpose:binding.operation,issuedAt:base.issuedAt,expiresAt:base.expiresAt,
+            peers:peers.map(NetworkMeasurementWire.peer).sorted(),responseSHA256:base.responseSHA256,
+            nymStage:NormalCaptureWire.encode(binding))
+        let chain = try NymStageChain(scope:signed,generation:prior.generation,audit:prior.audit,
+            runID:UUID().uuidString.lowercased(),epoch:UUID().uuidString,now:now,wall:wall,prior:prior)
+        let service = try MeasurementWire.decode(NetworkMeasurementScope.self,NormalCaptureWire.encode(signed))
+        try service.validate(now:Date(timeIntervalSince1970:wall))
+        let previous = try MeasurementWire.decode(NetworkMeasurementScope.self,NormalCaptureWire.encode(prior.scope))
+        try MeasurementWire.decode(NymStageDescriptor.self,service.nymStage!).follow(previous)
+        let requestStage = NymMeasurementStageRequest(schema:"YNX_NYM_MEASUREMENT_STAGE_REQUEST_1",
+            scopeID:signed.scopeID,stageNonce:chain.runID,sequence:binding.sequence,stage:.runtime,
+            operationArguments:binding.operationArguments,components:binding.components,
+            endpoints:binding.endpoints.map {
+                .init(purpose:$0.purpose,scheme:$0.scheme,host:$0.host,port:$0.port,addresses:$0.addresses)
+            },bootstrapSourceSHA256:nil,directoryEpoch:binding.directoryEpoch,directorySHA256:binding.directorySHA256,
+            previousRequestSHA256:binding.previousRequestSHA256,previousRootClosureSHA256:binding.previousRootClosureSHA256,
+            previousResultSHA256:binding.previousResultSHA256,profileID:binding.profileID,profileSHA256:binding.profileSHA256,
+            entryIdentity:binding.entryIdentity,requester:binding.requester,socksPort:binding.socksPort)
+        check(try requestStage.continuationBinding() == signed.nymStage,"runtime binding matches native request")
+        check(try MeasurementWire.hash(requestStage.encoded()) == chain.requestSHA256,"runtime full stage digest parity")
+        check(requestStage.numericPeers == signed.peers,"runtime network peers match native request")
+        let helper = ProcessPin(auditTokenHex:hash("helper-token"),pid:105,pidVersion:1,
+            path:"/isolated/Browser.app/Contents/Helpers/YNX Nym Probe.app/Contents/MacOS/YNXBrowserNative",
+            sha256:hash("probe"),requirement:"isolated")
+        let entry = FilterEndpoint(host:"127.0.0.1",port:binding.socksPort,transport:6)
+        let from = FilterEndpoint(host:"127.0.0.1",port:52001,transport:6)
+        func review(_ linked:Bool) -> RoutedBackendReview {
+            .init(entryOwner:nym,entries:[entry],backends:[
+                .init(role:"nym",process:nym,responsibleAppTokens:[root.auditTokenHex,nym.auditTokenHex],
+                      destinations:peers,listeningEntries:linked ? [entry] : []),
+                .init(role:"nym-helper",process:helper,responsibleAppTokens:[root.auditTokenHex,helper.auditTokenHex],
+                      destinations:linked ? [entry] : [],listeningEntries:[])])
+        }
+        func create(_ linked:Bool) throws -> NetworkMeasurementGraph {
+            try .init(.init(schema:"P05_REVIEWED_FILTER_RUN_V1",runID:chain.runID,epoch:chain.epoch,expiresAt:wall+90,
+                browser:root,entryOwner:nym,entries:[entry],backends:review(linked).backends),scope:signed)
+        }
+        reject("premature proof edge") { try create(true) }
+        var graph = try create(false)
+        check(!graph.open(id:UUID(),source:nym.token,app:root.token,remote:peers[0],local:nil,outbound:true),"runtime before ACK")
+        try graph.link(review(false),generation:{_,_ in nil})
+        check(graph.open(id:UUID(),source:nym.token,app:nym.token,remote:peers[0],local:nil,outbound:true),"exact runtime TCP")
+        check(!graph.open(id:UUID(),source:helper.token,app:root.token,remote:entry,local:from,outbound:true,proofAuthorized:true),
+              "helper cannot begin before listener")
+        reject("listener generation missing") { try graph.link(review(true),generation:{_,_ in nil}) }
+        try graph.link(review(true),generation:{_,_ in 7})
+        reject("runtime update forbidden") { try graph.link(review(true),generation:{_,_ in 7}) }
+        reject("runtime not a WebView grant") { try graph.connect(generation:{_,_ in 7}) }
+        check(graph.current(live:{ _ in true },generation:{_,_ in 7}) &&
+              !graph.current(live:{ $0 != helper },generation:{_,_ in 7}) &&
+              !graph.current(live:{ _ in true },generation:{_,_ in 8}),"live runtime listener and helper")
+        check(!graph.open(id:UUID(),source:helper.token,app:helper.token,remote:entry,local:from,outbound:true),
+              "listener alone does not authorize")
+        let b = try RoutedMeasurementProofBinding(purpose:signed.purpose,rootRunID:chain.runID,epoch:chain.epoch,
+            providerGeneration:chain.generation,rootAuditTokenSHA256:chain.audit,scopeID:signed.scopeID,
+            scopeSHA256:ProtectionLease.hash(NormalCaptureWire.encode(signed)),stageSHA256:chain.requestSHA256)
+        let target = RoutedMeasurementProofTarget(proofURL:URL(string:"https://"+signed.host+"/ynx-route-probe/"+b.scopeID+"/proof")!,
+            reviewedOrigin:URL(string:"https://"+signed.host)!,responseSHA256:signed.responseSHA256)
+        let parent = UUID(), child = UUID()
+        func request(_ operation:String, _ seq:UInt64, url:URL? = nil, method:String? = nil) -> RoutedMeasurementProofRequest {
+            .init(schema:"P05_MEASUREMENT_PROOF_REQUEST_V1",operation:operation,nonce:UUID().uuidString,sequence:seq,binding:b,
+                  ownAuditToken:["register","parent-status"].contains(operation) ? root.token : helper.token,
+                  helperAuditTokenSHA256:ProtectionLease.hash(helper.token),
+                  readyBackendAuditTokenSHA256:operation == "register" ? ProtectionLease.hash(nym.token) : nil,
+                  readyMarkerSHA256:operation == "register" ? hash("marker") : nil,
+                  scope:operation == "register" ? target : nil,requestURL:url,requestMethod:method)
+        }
+        let first = request("register",1)
+        reject("measurement cannot deserialize as normal") {
+            try NormalCaptureWire.decode(RoutedNormalProofRequest.self,NormalCaptureWire.encode(first))
+        }
+        var grant = try ProviderMeasurementProof(first,parent:parent,helper:helper,ready:nym,port:entry.port,signed:signed,now:now)
+        try grant.accept(request("begin",1),parent:false,session:child,now:now)
+        check(!grant.authorized && grant.current(now),"binding alone grants no flow")
+        reject("foreign session") { try grant.accept(request("heartbeat",2),parent:false,session:UUID(),now:now) }
+        reject("wrong URL") { try grant.accept(request("authorize",2,url:target.reviewedOrigin,method:"GET"),parent:false,session:child,now:now) }
+        reject("wrong method") { try grant.accept(request("authorize",2,url:target.proofURL,method:"POST"),parent:false,session:child,now:now) }
+        let get = request("authorize",2,url:target.proofURL,method:"GET")
+        try grant.accept(get,parent:false,session:child,now:now)
+        reject("proof replay") { try grant.accept(get,parent:false,session:child,now:now) }
+        reject("second request") { try grant.accept(request("authorize",3,url:target.proofURL,method:"GET"),parent:false,session:child,now:now) }
+        var parentLost = grant, childLost = grant
+        try parentLost.accept(request("heartbeat",3),parent:false,session:child,now:now+500_000_000)
+        try childLost.accept(request("parent-status",2),parent:true,session:parent,now:now+500_000_000)
+        check(!parentLost.current(now+750_000_000) && !childLost.current(now+750_000_000),"independent parent and child deadlines")
+        let socket = UUID()
+        check(!graph.open(id:UUID(),source:root.token,app:root.token,remote:entry,local:from,outbound:true,proofAuthorized:true),
+              "browser root cannot replace the probe")
+        check(graph.open(id:socket,source:helper.token,app:helper.token,remote:entry,local:from,outbound:true,proofAuthorized:grant.authorized),
+              "one approved loopback")
+        check(graph.open(id:UUID(),source:nym.token,app:root.token,remote:from,local:entry,outbound:false,proofAuthorized:true),
+              "correlated listener")
+        check(!graph.open(id:UUID(),source:helper.token,app:helper.token,remote:entry,local:from,outbound:true,proofAuthorized:true),
+              "no second loopback")
+        check(graph.data(id:socket,source:helper.token,inbound:false,offset:0,bytes:Data([5,1,0])) &&
+              graph.data(id:socket,source:helper.token,inbound:true,offset:0,bytes:Data([5,0])),"probe socks greeting")
+        var bad = graph
+        check(!bad.data(id:socket,source:helper.token,inbound:false,offset:3,bytes:Data([5,1,0,1,127,0,0,1,1,187])),
+              "probe cannot substitute IP")
+        let client = try MeasuredHTTPSRequest(port:entry.port,host:signed.host,scopeID:UUID(uuidString:signed.scopeID)!,
+                                              responseSHA256:signed.responseSHA256)
+        check(graph.data(id:socket,source:helper.token,inbound:false,offset:3,bytes:client.socksConnect),
+              "exact host CONNECT")
+        graph.closed(id:socket)
+        check(!graph.data(id:socket,source:helper.token,inbound:false,offset:0,bytes:Data([5,1,0])),"closure fences queued bytes")
+    }
     static func main() throws {
+        try checkExitObservation()
         // Ephemeral in-memory only. No access to any production signer or profile.
         let a = Curve25519.Signing.PrivateKey(), b = Curve25519.Signing.PrivateKey()
         let keys = NetworkMeasurementPins(review:a.publicKey.rawRepresentation,decision:b.publicKey.rawRepresentation,
@@ -238,6 +531,7 @@ __WIRE__
         check(!directory.current(t,wall:wall),"Nym cancellation")
 
         let nym = process(104,"nym","Resources/NymRuntime/nym-socks5-client")
+        try checkNymStages(directory,run:run,q:q,now:now,start:t,nym:nym,root:root)
         func nymReview(_ child:ProcessPin? = nil, peers:[FilterEndpoint]? = nil, extra:Bool = false,
                        listeners:[FilterEndpoint]? = [], role:String = "nym") -> RoutedBackendReview {
             let pin = child ?? nym
@@ -270,12 +564,13 @@ __WIRE__
         try directoryRoute.link(initial,generation:{_,_ in nil})
         reject("graph update") { try directoryRoute.link(initial,generation:{_,_ in nil}) }
         reject("no connect") { try directoryRoute.connect(generation:{_,_ in 1}) }
+        check(!directoryRoute.current(live:{_ in true},generation:{_,_ in nil}),"missing kernel watch fails closed")
         var identityReads = 0
-        check(directoryRoute.current(live:{ $0 == nym },generation:{_,_ in nil},listenerFree:{ $0 == nym }) &&
-              !directoryRoute.current(live:{_ in false},generation:{_,_ in nil},listenerFree:{_ in fatalError()}) &&
-              !directoryRoute.current(live:{_ in true},generation:{_,_ in nil},listenerFree:{_ in false}) &&
-              !directoryRoute.current(live:{_ in identityReads += 1; return identityReads == 1},
-                                      generation:{_,_ in nil},listenerFree:{_ in true}),"Nym process and forbidden listener")
+        check(NymExitWatch.observe(poll:{.running},live:{true},listenerFree:{true},canFinish:false) == .running &&
+              NymExitWatch.observe(poll:{.running},live:{false},listenerFree:{fatalError()},canFinish:true) == .lost &&
+              NymExitWatch.observe(poll:{.running},live:{true},listenerFree:{false},canFinish:true) == .lost &&
+              NymExitWatch.observe(poll:{.running},live:{identityReads += 1;return identityReads == 1},
+                                   listenerFree:{true},canFinish:true) == .lost,"Nym process and forbidden listener")
         let stride = MemoryLayout<proc_fdinfo>.stride
         for bad in [-1,0,stride-1,stride+1,3*stride,4*stride] {
             check(NymListenerObservation.descriptorCount(bytes:bad,capacity:3) == nil,"failed/truncated descriptor list")
@@ -302,6 +597,19 @@ __WIRE__
             directoryRoute.closed(id:flow)
             check(!directoryRoute.data(id:flow,source:nym.token,inbound:false,offset:0,bytes:Data([1])),"closed socket")
         }
+        check(!directoryRoute.hasDirectoryResponse,"one-way bytes insufficient")
+        let directoryRequest = UUID(), other = UUID()
+        for flow in [directoryRequest,other] {
+            check(directoryRoute.open(id:flow,source:nym.token,app:nym.token,remote:endpoints[0],local:nil,outbound:true),
+                  "new authenticated directory socket")
+        }
+        check(directoryRoute.data(id:directoryRequest,source:nym.token,inbound:false,offset:0,bytes:Data([1])) &&
+              directoryRoute.data(id:other,source:nym.token,inbound:true,offset:0,bytes:Data([2])) &&
+              !directoryRoute.hasDirectoryResponse,"unrelated inbound bytes insufficient")
+        check(directoryRoute.data(id:directoryRequest,source:nym.token,inbound:true,offset:0,bytes:Data([2])) &&
+              directoryRoute.hasDirectoryResponse,"request and reply on same socket")
+        directoryRoute.closed(id:directoryRequest)
+        check(directoryRoute.hasDirectoryResponse,"response evidence survives normal socket close")
         for other in [entry,peer,udp,FilterEndpoint(host:endpoints[0].host,port:53,transport:6)] {
             check(!directoryRoute.open(id:UUID(),source:nym.token,app:nym.token,remote:other,local:nil,outbound:true),
                   "no loopback, web, UDP or DNS")
@@ -352,13 +660,16 @@ def main():
              "RootPreparationClient.swift","OwnedBackendStartGate.swift","RootClosureObserver.swift","RoutedNormalProofProtocol.swift",
              "NormalCaptureProtocol.swift","RootPreparationModel.swift","ProviderNetworkMeasurement.swift","Provider.swift"]
     paths = [HERE / name for name in local + ["IdentityBridge.c","IdentityBridge.h","build.py"]]
-    paths += [Path(__file__).resolve(), CLIENT, NYM, SERVICE / "MeasurementScope.swift", SERVICE / "Evidence.swift",
+    paths += [Path(__file__).resolve(), CLIENT, NYM, ADAPTER, SERVICE / "MeasurementScope.swift", SERVICE / "Evidence.swift",
               SERVICE / "ApprovalSession.swift", SERVICE / "MeasurementSession.swift"]
     src = {p.name:p.read_text() for p in paths}
     contracts = [
-        """enum NymReviewedNetworkPolicy {
-            struct Endpoint { let purpose, scheme, host:String; let port:UInt16; let addresses:[String] }
-        }
+        "enum NymReviewedNetworkPolicy {" + declaration(src[NYM.name].split("struct NymReviewedNetworkPolicy:")[1], "struct Endpoint:") + "}",
+        declaration(src[ADAPTER.name],"public struct NymDirectoryGatewayEndpoint:"),
+        declaration(src[NYM.name],"enum NymBackendOperationArguments "),
+        declaration(src[NYM.name],"struct NymMeasurementStageRequest:"),
+        """struct NymRouteLaunchPlan { let runArguments:[String] }
+        enum NymProtectedFailure:Error { case unsupportedRuntime, identityRejected, controlLeaseLost }
         struct Bootstrap { let endpoints: [NymReviewedNetworkPolicy.Endpoint]
         """ + declaration(src[NYM.name], "static var measurementBootstrapEndpoints:") + "\n" +
         declaration(src[NYM.name], "var numericPeers:") + "\n}",

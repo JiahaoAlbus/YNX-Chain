@@ -48,7 +48,9 @@ enum PrivacyRouteError: Error { case stale, blocked }
 @MainActor final class RoutedBrowserPage: NSObject {
     static var constructed = 0
     let tabID = UUID(), view = NSView()
-    let tabTitle = "Controlled page"
+    private struct Document { let title: String?; let url: URL? }
+    private var web: Document? = Document(title: "Controlled page", url: nil)
+    // ACTUAL_PAGE_TITLE
     let session: PrivacyRouteSession, protection: BrowserRouteProtection
     var isSelectedTab: (@MainActor () -> Bool)?
     var onTitleChanged: (@MainActor () -> Void)?
@@ -78,9 +80,12 @@ enum PrivacyRouteError: Error { case stale, blocked }
     @discardableResult func focusAddress() -> Bool { guard canFocusAddress else { return false }; focusCount += 1; return true }
     func block(_ reason: String) {
         guard !blocked else { return }; blocked = true
+        web = nil
         if !retiringOnlyThisTab { protection.close() }
-        view.removeFromSuperview()
+        // Real Page.block removes its WK view, keeping the root/blocked notice
+        // in the tab container. Keep that distinction in this authority fixture.
         onRetire?()
+        onTitleChanged?()
     }
     func awaitDownloadRetirement() async -> Bool { await Task.yield(); return downloadsClosed }
     // ACTUAL_PAGE_RETIREMENT
@@ -174,6 +179,29 @@ enum PrivacyRouteError: Error { case stale, blocked }
                 let count = RoutedBrowserPage.constructed
                 c.newTab(); c.nextTab(); c.closeTab()
                 checks[prefix + "route-loss-withdraws-all-tabs-before-further-command"] = first.blocked && second.blocked && !c.canNewTab && RoutedBrowserPage.constructed == count
+            }
+            do {
+                let c = try fresh(mode), owner = c.protection!, first = c.page!
+                c.newTab(); let second = c.page!, originalSession = c.session!
+                first.downloadsClosed = false
+                owner.close()
+                let authorizations = owner.authorizations, count = RoutedBrowserPage.constructed
+                checks[prefix + "blocked-tab-local-close-available"] = c.canCloseTab && !c.canNewTab && !c.canSwitchTab
+                let closeButtons = c.tabBar.arrangedSubviews.compactMap { $0 as? NSStackView }
+                    .flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }.filter { $0.title == "×" }
+                checks[prefix + "blocked-tab-close-buttons-available"] = closeButtons.count == 2 && closeButtons.allSatisfy(\.isEnabled)
+                c.closeTab()
+                checks[prefix + "blocked-close-selects-only-retired-notice"] = c.tabs.count == 1 && c.page === first &&
+                    second.blocked && c.window?.title.contains("已阻断") == true && !first.canFocusAddress
+                c.closeTab(); await c.lateRetirementTask?.value
+                checks[prefix + "blocked-last-close-waits-original-route-and-downloads"] = c.tabs.isEmpty && c.page == nil &&
+                    originalSession.stops == 1 && c.retiredPages.count == 2 && !owner.live
+                checks[prefix + "blocked-close-does-not-requalify-or-create"] = owner.authorizations == authorizations && RoutedBrowserPage.constructed == count
+                c.reconnect(); await c.reconnectTask?.value
+                checks[prefix + "blocked-close-unknown-download-prevents-reconnect"] = c.attempts == 0
+                first.downloadsClosed = true
+                c.reconnect(); await c.reconnectTask?.value
+                checks[prefix + "blocked-close-explicit-clean-retry-only"] = c.attempts == 1
             }
             do {
                 let c = try fresh(mode), owner = c.protection!

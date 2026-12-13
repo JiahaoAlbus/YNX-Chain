@@ -63,6 +63,9 @@ struct ReviewedBrowserRouteEntry: Equatable {
     private var measurement: ControlledNetworkMeasurement?
     private var measuredPeers = false
     private var directoryStageBytes: Data?
+    private var observedNymExit: OwnedBackendStartGate?
+    private var measuredProof: RoutedMeasurementProofParentRegistration?
+    private var registeringMeasuredProof = false
     private var measuredGET: MeasuredHTTPS?
     private var normalProofRegistrations: [RoutedNormalProofParentRegistration] = []
     private(set) var qualificationFailure: RoutedQualificationFailure?
@@ -207,6 +210,7 @@ struct ReviewedBrowserRouteEntry: Equatable {
         guard configuration.mode == (mode == .tor ? .tor : .nym) else { throw ProtectionLeaseFailure.bindingMismatch }
         _ = try liveMeasurement()
     }
+    func measurementOperation() throws -> String { try liveMeasurement().operation }
     func measurementRunID() throws -> String { try liveMeasurement().preparation.configuration.runID }
     func measurementScopeID() throws -> UUID { try liveMeasurement().scopeID }
     func measurementComponents() throws -> [String:String] { try liveMeasurement().components }
@@ -244,21 +248,112 @@ struct ReviewedBrowserRouteEntry: Equatable {
         onAcknowledged(current.preparation)
         return current.preparation
     }
-    // A completed finite child is no longer a network endpoint. Consume its
-    // identity exactly once and fence all traffic before draining the local spool.
-    func sealDirectory(stage:NymMeasurementStageRequest,gate:OwnedBackendStartGate,exit:BackendProcessExit) throws {
-        defer { close() }
+    func beginMeasurementNymStage(stage:NymMeasurementStageRequest,priorClosure:RootControlClosureReceipt,
+                                  onAcknowledged:(RoutedRootPreparation) -> Void) async throws -> RoutedRootPreparation {
+        let grant = try liveMeasurement()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys,.withoutEscapingSlashes]
+        let closureSHA = SHA256.hash(data:try encoder.encode(priorClosure)).map { String(format:"%02x",$0) }.joined()
+        guard configuration.mode == .nym, grant.operation == stage.measurementPurpose, stage.stage != .directory,
+              try stage.continuationBinding() == grant.authorizedNymStage, measuredPeers,
+              stage.scopeID == grant.scopeID.uuidString.lowercased(), stage.stageNonce == configuration.runID,
+              stage.components == grant.components, stage.previousRootClosureSHA256 == closureSHA,
+              let receipt = grant.preparation.receipt, priorClosure.mode == .nym,
+              priorClosure.schema == "P05_OBSERVED_CONTROL_CLOSURE_V1",
+              priorClosure.providerGeneration == receipt.providerGeneration,
+              priorClosure.rootAuditTokenSHA256 == receipt.rootAuditTokenSHA256,
+              priorClosure.runID != receipt.runID, priorClosure.epoch != receipt.epoch,
+              priorClosure.state == .closedDenyOnly, priorClosure.ownerControlClosed,
+              priorClosure.preparationControlClosed, preparation == nil, !preparing,
+              client.current.phase == .idle, directoryStageBytes == nil else {
+            throw ProtectionLeaseFailure.bindingMismatch
+        }
+        try grant.requirePeers(stage.numericPeers)
+        directoryStageBytes = try stage.encoded()
+        preparation = grant.preparation
+        onAcknowledged(grant.preparation)
+        return grant.preparation
+    }
+    private func checkFiniteChild(_ stage:NymMeasurementStageRequest,_ gate:OwnedBackendStartGate,
+                                  _ exit:BackendProcessExit) throws -> RoutedRootPreparation {
         let active = try liveMeasurement()
-        guard active.operation == "nym-directory-only", configuration.mode == .nym,
+        guard stage.stage != .runtime, active.operation == stage.measurementPurpose, configuration.mode == .nym,
               preparation === active.preparation, try stage.encoded() == directoryStageBytes,
               stage.stageNonce == configuration.runID, content.backends.count == 1, content.backends.first === gate,
               exit.pid > 0, exit.pid == gate.prepared?.pid, exit.childReaped, exit.code == 0, exit.signal == nil,
               let original = gate.observedExit, original.pid == exit.pid, original.code == exit.code,
-              original.childReaped, original.signal == nil else { throw ProtectionLeaseFailure.bindingMismatch }
+              original.childReaped, original.signal == nil,
+              try client.requireLiveControlLease().phase == .blocked else { throw ProtectionLeaseFailure.bindingMismatch }
+        return active.preparation
+    }
+    // The signed helper's wait status and the Provider's NOTE_EXIT observation
+    // have independent ordering. Neither observation can stand in for the other.
+    func observeNymStageExit(stage:NymMeasurementStageRequest,gate:OwnedBackendStartGate,
+                             exit:BackendProcessExit) async throws {
+        let owner = try checkFiniteChild(stage,gate,exit)
+        guard observedNymExit == nil else { throw ProtectionLeaseFailure.bindingMismatch }
+        try await RootClosureObserver.awaitNymChildExit(preparation:owner)
+        guard observedNymExit == nil, try checkFiniteChild(stage,gate,exit) === owner else {
+            throw ProtectionLeaseFailure.bindingMismatch
+        }
+        observedNymExit = gate
+    }
+    func sealDirectory(stage:NymMeasurementStageRequest,gate:OwnedBackendStartGate,exit:BackendProcessExit) throws {
+        guard stage.stage == .directory else { close(); throw ProtectionLeaseFailure.bindingMismatch }
+        try sealNymStage(stage:stage,gate:gate,exit:exit)
+    }
+    func sealNymStage(stage:NymMeasurementStageRequest,gate:OwnedBackendStartGate,exit:BackendProcessExit) throws {
+        defer { close() }
+        guard observedNymExit === gate else { throw ProtectionLeaseFailure.bindingMismatch }
+        _ = try checkFiniteChild(stage,gate,exit)
         directoryStageBytes = nil
-        // The directory operation retains this already-reaped gate and joins
-        // stop() itself. No second asynchronous stop can race its output drain.
+        observedNymExit = nil
+        // The operation owns this reaped child through the final stdout drain
+        // and Root closure check. A second stop could race its EOF observation.
         content.backends.removeAll()
+    }
+
+    func measurementProofBinding(profileID:String,profileSHA256:String,proofRunID:String) throws -> RoutedMeasurementProofBinding {
+        let grant = try liveMeasurement()
+        guard configuration.mode == .nym, grant.operation == "nym-runtime-proof", measuredPeers,
+              preparation === grant.preparation, let receipt = grant.preparation.receipt,
+              let request = directoryStageBytes, proofRunID == grant.scopeID.uuidString.lowercased(),
+              let signed = grant.authorizedNymStage,
+              let stage = try JSONSerialization.jsonObject(with:signed) as? [String:Any],
+              stage["profileID"] as? String == profileID, stage["profileSHA256"] as? String == profileSHA256
+        else { throw RoutedNormalProofFailure.invalidBinding }
+        let digest = SHA256.hash(data:request).map { String(format:"%02x",$0) }.joined()
+        return try RoutedMeasurementProofBinding(purpose:grant.operation,rootRunID:receipt.runID,
+            epoch:receipt.epoch,providerGeneration:receipt.providerGeneration,
+            rootAuditTokenSHA256:receipt.rootAuditTokenSHA256,scopeID:proofRunID,
+            scopeSHA256:grant.scopeDigest,stageSHA256:digest)
+    }
+    func registerMeasurementProof(binding:RoutedMeasurementProofBinding, proofURL:URL,responseSHA256:String,
+                                  helper:PreparedBackendIdentity,readyBackend:OwnedBackendStartGate)
+        async throws -> RoutedMeasurementProofParentRegistration {
+        let active = try liveMeasurement()
+        guard measuredProof == nil, !registeringMeasuredProof, let entry = reviewedEntry,
+              entry.matches(try client.requireLiveControlLease(),connected:false),
+              let signed = active.authorizedNymStage,
+              let stage = try JSONSerialization.jsonObject(with:signed) as? [String:Any],
+              let profile = stage["profileID"] as? String, let sha = stage["profileSHA256"] as? String,
+              stage["socksPort"] as? UInt16 == entry.endpoint.port,
+              try measurementProofBinding(profileID:profile,profileSHA256:sha,proofRunID:binding.scopeID) == binding,
+              content.backends.contains(where: { $0 === readyBackend }),
+              content.backends.contains(where: { $0 !== readyBackend && $0.prepared?.pid == helper.pid })
+        else { throw RoutedNormalProofFailure.invalidBinding }
+        registeringMeasuredProof = true
+        defer { registeringMeasuredProof = false }
+        let authority = try await RoutedMeasurementProofParentRegistration.register(grant:active,client:client,
+            binding:binding,proofURL:proofURL,responseSHA256:responseSHA256,helper:helper,readyBackend:readyBackend)
+        do {
+            guard try liveMeasurement() === active, entry == reviewedEntry,
+                  entry.matches(try client.requireLiveControlLease(),connected:false) else {
+                throw RoutedNormalProofFailure.revoked
+            }
+            measuredProof = authority
+            return authority
+        } catch { authority.close(); close(); throw error }
     }
     func connectMeasurementReadyBackend(provider:any PrivacyRouteProvider,explicitUserAction:UUID) async throws {
         try requireMeasurementBackendStartup(mode:provider.mode)
@@ -382,6 +477,10 @@ struct ReviewedBrowserRouteEntry: Equatable {
             let currentMeasurement = self.measurement
             self.measurement = nil
             self.measuredGET?.cancel()
+            self.measuredProof?.close()
+            self.measuredProof = nil
+            self.observedNymExit = nil
+            self.directoryStageBytes = nil
             currentMeasurement?.close()
             let proofs = self.normalProofRegistrations; self.normalProofRegistrations.removeAll()
             for proof in proofs { proof.close() }
@@ -445,7 +544,9 @@ struct ReviewedBrowserRouteEntry: Equatable {
     }
     func updateBootstrapGraph(review: Data) async throws -> BackendGraphAcknowledgement {
         try requireBootstrapQualification()
-        guard measurement?.operation != "nym-directory-only" else { close(); throw ProtectionLeaseFailure.bindingMismatch }
+        if let active = measurement, !["single-https-get","nym-runtime-proof"].contains(active.operation) {
+            close(); throw ProtectionLeaseFailure.bindingMismatch
+        }
         guard let preparation, try client.requireLiveControlLease().phase == .blocked else { throw PrivacyRouteError.blocked }
         return try await acknowledgeGraph(review, preparation: preparation, bindEntry: productionQualification != nil || measurement != nil)
     }

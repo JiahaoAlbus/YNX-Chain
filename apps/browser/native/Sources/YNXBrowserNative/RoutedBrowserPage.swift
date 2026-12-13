@@ -94,7 +94,7 @@ import CryptoKit
     var onTitleChanged: (@MainActor () -> Void)?
     private var invalidationObserver: UUID?
     private var retiringOnlyThisTab = false
-    var tabTitle: String { String((web?.title ?? web?.url?.host ?? "新标签页").prefix(40)) }
+    var tabTitle: String { blocked ? "已阻断" : String((web?.title ?? web?.url?.host ?? "新标签页").prefix(40)) }
     private var reconnectButton: NSButton?
     private let addressGETRetry = RoutedAddressGETRetry()
     private let pageLoading = RoutedPageLoadingState()

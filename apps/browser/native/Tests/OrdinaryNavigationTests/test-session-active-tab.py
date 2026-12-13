@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Cold-process ordinary session selection through production lifecycle methods."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +46,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--controller', type=Path)
     parser.add_argument('--session', type=Path)
+    parser.add_argument('--module-cache', type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     native = here.parents[1]
@@ -123,10 +125,11 @@ def main():
         env = dict(os.environ, TMPDIR=str(alias / 'tmp'))
         argv = ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
                 '-target', platform.machine() + '-apple-macosx14.0',
-                '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library',
+                '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library',
                 str(alias / probe.name), str(alias / 'Actual.swift'),
                 str(alias / 'BrowserSession.swift'), str(alias / 'Omnibox.swift'),
                 '-o', str(alias / 'probe')]
+        search_pins = include_local_search(argv, alias)
         if run('compile', argv, env, 90):
             failure = 'Production lifecycle fixture compile failed'
         else:
@@ -154,7 +157,7 @@ def main():
                          'write-close': ['/C', '/A'], 'read-close': ['/A'], 'boundaries': []}
     if not failure and (len(observed) != len(expected_requests) or phase_requests != expected_requests):
         failure = 'Unexpected cold-restore HTTP requests or incomplete phase results'
-    drift = (source.read_bytes() != raw or session.read_bytes() != core)
+    drift = local_search_changed(search_pins) or (source.read_bytes() != raw or session.read_bytes() != core)
     receipt = dict(status='FAIL' if failure or drift else 'PASS', firstCause=failure,
                    controllerSHA256=hashlib.sha256(raw).hexdigest(),
                    sessionSHA256=hashlib.sha256(core).hexdigest(), sourceDrift=drift,

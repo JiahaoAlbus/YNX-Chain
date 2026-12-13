@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Real AppKit actions and nonpersistent WK user Stop/Reload continuity."""
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--module-cache', type=Path)
 args = parser.parse_args()
 source = NATIVE / 'Sources/YNXBrowserNative/main.swift'
 raw = source.read_bytes()
@@ -239,12 +241,13 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
     argv = [
         '/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
         '-target', platform.machine() + '-apple-macosx14.0',
-        '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library',
+        '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library',
         str(alias / 'Probe.swift'), str(alias / 'Actual.swift'),
         str(alias / 'BrowserSession.swift'), str(alias / 'Omnibox.swift'),
         str(alias / 'BrowserDownloadDecision.swift'), str(alias / 'BrowserPageFinder.swift'), '-o', str(alias / 'probe'),
     ]
     argv.insert(-2, str(alias / 'BrowserChromeComponents.swift'))
+    search_pins = include_local_search(argv, alias)
     code, _ = run('compile', argv, env)
     if code == 0:
         with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
@@ -266,7 +269,7 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
                 thread.join()
                 server.server_close()
 text = source.read_text()
-drift = any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = local_search_changed(search_pins) or any(block(signature) != method for signature, method in zip(signatures, methods))
 new_factory = block('private func makeWebView(configuration:')
 new_observers = new_factory[new_factory.index('documentURLObservers['):new_factory.index('return view')]
 drift = drift or observers != new_observers or any(line not in text for line in [address_block, back_line, forward_line])

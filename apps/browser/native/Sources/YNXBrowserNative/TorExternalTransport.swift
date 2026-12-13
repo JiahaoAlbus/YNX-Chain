@@ -465,6 +465,22 @@ struct TorBridgeEntryPeer: Equatable, Hashable {
         bootstrapMarkerSHA256 = nil; outputDiscardAcknowledgement = nil; releaseOwnership(); state = .stopped
     }
 
+    /// Consume only a final receipt already received for the current owned PT.
+    /// During startup no liveness subscriber is attached yet. A later path/power
+    /// callback must not replace this known terminal with a network diagnosis.
+    /// This performs no wait or process probe and grants no cleanup/readiness.
+    func requireNoObservedExit() throws {
+        guard let gate, let exit = gate.observedExit else { return }
+        guard exit.childReaped, exit.pid > 0, exit.pid == gate.cleanupChildPID,
+              identity == nil || identity?.pid == exit.pid else { throw TorTransportFailure.protocolRejected }
+        switch (exit.code, exit.signal) {
+        case (let code?, nil) where (0...255).contains(code): break
+        case (nil, let signal?) where (1...127).contains(signal): break
+        default: throw TorTransportFailure.protocolRejected
+        }
+        throw TorTransportFailure.processExited
+    }
+
     func observeLivenessLoss(_ observer: @escaping @MainActor (OwnedBackendLivenessLoss) -> Void) throws {
         guard case .protocolAvailable = state, let gate else { throw TorTransportFailure.processExited }
         gate.observeLivenessLoss(observer)

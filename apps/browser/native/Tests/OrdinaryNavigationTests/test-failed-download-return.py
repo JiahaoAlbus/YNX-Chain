@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Actual production Back/render/failure chain with owned loopback POST failures."""
 import hashlib
+from local_search_inputs import include_local_search, local_search_changed
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 NATIVE = ROOT.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--module-cache', type=Path)
 args = parser.parse_args()
 source = NATIVE / 'Sources/YNXBrowserNative/main.swift'
 raw = source.read_bytes()
@@ -163,11 +165,12 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
     argv = [
         '/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-j', '1',
         '-target', platform.machine() + '-apple-macosx14.0',
-        '-module-cache-path', str(alias / 'module-cache'), '-parse-as-library',
+        '-module-cache-path', str(args.module_cache or alias / 'module-cache'), '-parse-as-library',
         str(alias / 'Probe.swift'), str(alias / 'Actual.swift'),
         str(alias / 'BrowserSession.swift'), str(alias / 'Omnibox.swift'),
         str(alias / 'BrowserDownloadDecision.swift'), str(alias / 'BrowserPageFinder.swift'), '-o', str(alias / 'probe'),
     ]
+    search_pins = include_local_search(argv, alias)
     code, _ = run('compile', argv, env)
     if code == 0:
         with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
@@ -185,7 +188,7 @@ with tempfile.TemporaryDirectory(prefix='p05-form-return-', dir='/tmp') as tempo
                 thread.join()
                 server.server_close()
 text = source.read_text()
-drift = any(block(signature) != method for signature, method in zip(signatures, methods))
+drift = local_search_changed(search_pins) or any(block(signature) != method for signature, method in zip(signatures, methods))
 drift = drift or back_line not in text
 expected = [
     {'method': 'GET', 'path': '/form'},

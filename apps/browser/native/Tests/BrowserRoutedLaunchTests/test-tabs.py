@@ -44,6 +44,7 @@ def main():
     fixture = inputs[here / "TabsProbe.swift"].decode()
     generated = fixture.replace("// ACTUAL_WINDOW_TABS", "\n".join(declaration(window, marker) for marker in markers))
     generated = generated.replace("// ACTUAL_PAGE_RETIREMENT", declaration(page, "func retireForTabClose()"))
+    generated = generated.replace("// ACTUAL_PAGE_TITLE", declaration(page, "var tabTitle:"))
     actual = output / "ActualProtectedTabs.swift"
     actual.write_text(generated)
     binary = output / "tabs-probe"

@@ -2,6 +2,7 @@
 // application, measurement authority, Provider, proof transport or network test.
 import Foundation
 import CryptoKit
+import Darwin
 
 // PRODUCT_ERRORS
 enum NymRouteAdapterError: Error { case invalidConfiguration, probeFailed }
@@ -13,6 +14,8 @@ struct NymRouteLaunchPlan {
     // PRODUCT_RUN_ARGUMENTS
 }
 // PRODUCT_CONTROLLED_PROBE
+// PRODUCT_GATEWAY_ENDPOINT
+// PRODUCT_MEASUREMENT_BINDING
 struct NymReviewedNetworkPolicy {
     struct Endpoint: Codable {
         let purpose: String
@@ -48,11 +51,20 @@ struct TestPackageIdentity { let teamIdentifier: String? }
 @MainActor enum NymModeRouteFactory {
     // PRODUCT_MEASUREMENT_TARGET
 }
-@MainActor enum NymProofHelper {
+enum NymProofHelper {
     struct Pin { let executable: URL; let sha256: String; let requirement: String }
-    static var pin = Pin(executable: URL(fileURLWithPath: "/DATA-probe"),
+    @MainActor static var pin = Pin(executable: URL(fileURLWithPath: "/DATA-probe"),
                          sha256: String(repeating: "c", count: 64), requirement: "DATA-not-a-code-requirement")
-    static func pinnedExecutable(in bundle: Bundle) throws -> Pin { pin }
+    @MainActor static func pinnedExecutable(in bundle: Bundle) throws -> Pin { pin }
+    static let flag = "--ynx-nym-proof-v1"
+    // PRODUCT_PROOF_REQUEST
+    // PRODUCT_PROOF_PARSE
+}
+enum NymMeasurementProofHelper {
+    static let flag = "--ynx-nym-measurement-proof-v1"
+    // PRODUCT_MEASUREMENT_CLAIMS
+    // PRODUCT_MEASUREMENT_ARGUMENTS
+    // PRODUCT_MEASUREMENT_PARSE
 }
 @MainActor final class BrowserRouteProtection {
     let scopeID = UUID(uuidString: "550e8400-e29b-41d4-a716-446655440000")!
@@ -81,10 +93,12 @@ struct TestPackageIdentity { let teamIdentifier: String? }
 @MainActor private final class NymMeasurementDirectoryOperation {
     let processResumed = false
     let cleanupConfirmed = true
+    var result: NymMeasurementStageResult? { nil }
     func run(inputs: NymMeasurementInputs, stage: NymMeasurementStageRequest) async throws -> String {
         throw NymProtectedFailure.controlLeaseLost // Input-only controls never execute a gate.
     }
 }
+@MainActor final class NymMeasurementStageResult {}
 // PRODUCT_REQUEST
 // PRODUCT_INPUTS
 
@@ -216,6 +230,32 @@ struct TestPackageIdentity { let teamIdentifier: String? }
         var expectedRun = plan.runArguments
         expectedRun[2] = "ynx-protected-numeric-v2"
         try expect { NymBackendOperationArguments.runtime(plan: plan) == expectedRun }
+        let binding = try RoutedMeasurementProofBinding(purpose: "nym-runtime-proof",
+            rootRunID: "550e8400-e29b-41d4-a716-446655440001", epoch: UUID().uuidString,
+            providerGeneration: UUID().uuidString, rootAuditTokenSHA256: hash, scopeID: runID,
+            scopeSHA256: hash, stageSHA256: hash)
+        let proofRequest = NymProofHelper.Request(port: 19160, runID: runID,
+            origin: URL(string: "https://proof.example.org")!, proof: proof)
+        let argv = try ["/DATA-probe"] + NymMeasurementProofHelper.arguments(binding: binding, request: proofRequest)
+        let parsed = try NymMeasurementProofHelper.parse(argv)
+        try expect { parsed.0 == binding && parsed.1.proof.url == proof.url }
+        try expect { NymMeasurementProofHelper.claims(argv) }
+        try expect { !NymMeasurementProofHelper.claims(["/DATA-probe", "--ynx-nym-normal-proof-v1"]) }
+        var mutations: [[String]] = []
+        mutations.append(Array(argv.dropLast()))
+        mutations.append(argv + ["extra"])
+        mutations.append([argv[0], "--ynx-nym-normal-proof-v1"] + Array(argv.dropFirst(2)))
+        var noncanonicalPort = argv
+        noncanonicalPort[3] = "019160"
+        mutations.append(noncanonicalPort)
+        for changed in mutations {
+            reject { _ = try NymMeasurementProofHelper.parse(changed) }
+        }
+        var envelope = try JSONSerialization.jsonObject(with: Data(base64Encoded: argv[2])!) as! [String: Any]
+        envelope["purpose"] = "normal-nym-bootstrap-proof"
+        var crossed = argv
+        crossed[2] = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]).base64EncodedString()
+        reject { _ = try NymMeasurementProofHelper.parse(crossed) }
         print("{\"checks\":\(checks),\"authorityGranted\":false,\"networkUsed\":false}")
     }
 }

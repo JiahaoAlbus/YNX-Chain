@@ -99,7 +99,11 @@ typealias TabRecord = BrowserSessionTab
   var searchProvider = BrowserSearchProvider.duckDuckGo
   var localSearchPort: UInt16?
   func offerTorForOnion(_ input: String) { preconditionFailure("A bookmark fixture unexpectedly requested a Tor window") }
-  let environment: [String: String] = [:]
+  // Search never reads an existing profile and no result link is opened.
+  let environment = ["YNX_BROWSER_PROFILE_SUITE": "bookmark-probe"]
+  let searchEngineButton = NSButton()
+  func showSearchEngineMenu(_ sender: NSButton) { preconditionFailure("Unexpected search menu") }
+  func openTab(url: URL, isPrivate: Bool) { preconditionFailure("Unexpected external search result") }
   let libraryList = NSStackView()
   let libraryTitle = NSTextField(labelWithString: "")
   let libraryBoundary = NSTextField(labelWithString: "")
@@ -111,6 +115,7 @@ typealias TabRecord = BrowserSessionTab
   var tabs: [TabRecord] = []
   var activeID: UUID?
   var pendingStarts: [UUID: (navigation: WKNavigation, url: URL)] = [:]
+  var localResultPanels: [UUID: BrowserLocalSearchPanel] = [:]
   var webViews: [UUID: WKWebView] = [:]
   var pendingTargets: [UUID: URL] = [:], retryableGETTargets: [UUID: URL] = [:]
   var failedTargets: [UUID: String] = [:]
@@ -167,7 +172,7 @@ typealias TabRecord = BrowserSessionTab
 
   func selectSidebar(_ value: String) {}
   func updateHomeData() {}
-  var nextAddressSearch: BrowserSearchProvider?
+  var nextAddressSearch: SearchEngineChoice?
   func refreshSearchPresentation() {} // These navigation fixtures have no engine menu.
   func registerDownload(_ download: WKDownload, context: BrowserDownloadContext) {
     downloadSink.accept(download)
@@ -454,6 +459,22 @@ typealias TabRecord = BrowserSessionTab
             && !emptyMessage.contains("transport is not encrypted")
         empty.openHomeFixture()
         checks["homeIsLocal"] = inspect("home", empty).0 == "Native Home"
+        let homeID = empty.activeID!
+        let searched = empty.searchFixture("SQLite 数据库")
+        let panel = empty.localResultPanels[homeID]
+        let (localTitle, localMessage) = inspect("local-search", empty)
+        checks["localSearchUsesHomeWithoutWebRequest"] = searched && panel != nil
+            && panel?.superview === empty.pageHost && empty.webViews.isEmpty && empty.driver.policies.isEmpty
+            && empty.backButton?.isEnabled == true && empty.address.stringValue.isEmpty
+        checks["localSearchDoesNotClaimWebsiteIdentity"] = localTitle == "YNX Search"
+            && localMessage.contains("local index") && !localMessage.contains("SQLite")
+        empty.reloadFixture()
+        checks["reloadingSearchKeepsLocalPanel"] = empty.localResultPanels[homeID] === panel
+            && empty.webViews.isEmpty && empty.driver.policies.isEmpty
+        empty.dispatchFixture("back")
+        checks["backDismissesSearchWithoutLeavingHome"] = empty.activeID == homeID
+            && empty.localResultPanels.isEmpty && panel?.superview == nil && empty.webViews.isEmpty
+            && inspect("home-after-local-search", empty).0 == "Native Home"
 
         let restored = ActualBookmarkController(defaults: defaults)
         defer { restored.retire() }
