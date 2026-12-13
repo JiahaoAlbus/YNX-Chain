@@ -440,10 +440,16 @@ struct TorProtectedBackendGraph {
             // captured prefix. The gate supplies the real marker/token/epoch-bound receipt.
             try await transport.discardOutput(after: secondAck, review: secondReview, lease: { try protection.bootstrapControlLease })
             try requireGeneration(expected)
+            // A child-exit or control EOF can precede the final capture receipt.
+            // Replay any PT loss before releasing Arti, then keep watching during bootstrap.
+            try observeTransport(expected: expected)
             try upstream.requireApproval(secondAck, for: secondReview)
             try await gate.resume(after: secondAck, lease: try Self.resumeControlLease(protection: protection, upstream: upstream))
             if measurementMode { measurementProcessLaunched = true }
             try requireGeneration(expected)
+            // Resume failure owns its own cleanup. On success, consume even a loss
+            // queued inside resume before waiting for the official marker.
+            try observeArti(gate, expected: expected)
             let readyMarker = try await awaitOfficialReady(gate: gate, protection: protection, expected: expected)
             if measurementMode { measurementBootstrapObserved = true }
             try requireGeneration(expected)
@@ -452,7 +458,6 @@ struct TorProtectedBackendGraph {
             guard discarded.pid == artiIdentity.pid, discarded.markerSHA256 == readyMarker,
                   transport.outputDiscardAcknowledgement != nil else { throw TorCoordinatorFailure.bootstrapOutputRejected }
             try requireGeneration(expected); phase = .backendReady
-            try observeRequiredBackends(gate, expected: expected)
             try upstream.requireApproval(secondAck, for: secondReview)
             try await connectReady(protection: protection)
             try requireGeneration(expected)
@@ -500,7 +505,7 @@ struct TorProtectedBackendGraph {
         }
     }
 
-    private func observeRequiredBackends(_ gate: OwnedBackendStartGate, expected: UUID) throws {
+    private func observeArti(_ gate: OwnedBackendStartGate, expected: UUID) throws {
         gate.observeLivenessLoss { [weak self, weak gate] loss in
             guard let self, let gate, generation == expected, artiGate === gate else { return }
             switch loss {
@@ -511,10 +516,15 @@ struct TorProtectedBackendGraph {
             }
         }
         try requireGeneration(expected)
+    }
+
+    private func observeTransport(expected: UUID) throws {
         try transport.observeLivenessLoss { [weak self] loss in
             guard let self, generation == expected else { return }
             switch loss {
-            case .childExited: fence(.processExited)
+            case .childExited(let exit):
+                do { try transport.requireNoObservedExit(exit) }
+                catch { fenceObservedStatusFailure(error, expected: expected) }
             case .controlClosed: fence(.helperControlClosed)
             }
         }
