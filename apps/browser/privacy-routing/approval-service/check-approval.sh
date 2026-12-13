@@ -17,10 +17,16 @@ for flag in '' '--request'; do
     grep -q 'Release owner public pins unavailable' "$d/refused"
     test ! -e "$d/tor.request.json"
 done
+rc=0
+"$d/disabled/evidence-intake" --measurement-request example.org dns "$d/Route.app" \
+    "$d/Filter.systemextension" "$d/tor.request.json" 2>"$d/refused" || rc=$?
+test "$rc" = 1
+grep -q 'Release owner public pins unavailable' "$d/refused"
+test ! -e "$d/tor.request.json"
 xcrun clang -fobjc-arc -c PeerIdentity.m -o "$d/peer.o"
 xcrun swiftc -swift-version 6 -j1 -parse-as-library -D YNX_DENIAL_TESTS \
     -import-objc-header PeerIdentity.h Peer.swift Evidence.swift ApprovalMain.swift ApprovalSession.swift \
-    ApprovalSource.swift RejectionTests.swift "$d/peer.o" -lbsm -framework Security -framework IOKit -o "$d/denials"
+    ApprovalSource.swift MeasurementScope.swift MeasurementSession.swift RejectionTests.swift "$d/peer.o" -lbsm -framework Security -framework IOKit -o "$d/denials"
 "$d/denials"
 xcrun swiftc -swift-version 6 -j1 -parse-as-library Evidence.swift EvidenceTests.swift -o "$d/evidence"
 "$d/evidence"

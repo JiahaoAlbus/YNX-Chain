@@ -198,6 +198,10 @@ jobs:
           /usr/bin/python3 -B apps/browser/scripts/test_prepare_route_approver.py
           /usr/bin/python3 -B apps/browser/scripts/test_stage_reviewed_route_inputs.py
           /usr/bin/python3 -B apps/browser/privacy-routing/approval-service/test_verify_delivery.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/approval-service/test_verify_observation_files.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/test_filter_deployment_preflight.py
+          /usr/bin/python3 -B apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/test_provider_measurement_observation.py --output "$RUNNER_TEMP/ynx-measurement-observation"
+          node --test apps/browser/privacy-routing/nym/normal-proof-server.test.mjs apps/browser/privacy-routing/nym/normal-proof-verify.test.mjs
           /usr/bin/python3 -B apps/browser/scripts/test_route_suite.py
           /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_frozen_selection_pins.py --output "$RUNNER_TEMP/ynx-reviewed-client-pins"
           /usr/bin/python3 -B apps/browser/native/Tests/BrowserRoutedLaunchTests/test-route-lifetime.py

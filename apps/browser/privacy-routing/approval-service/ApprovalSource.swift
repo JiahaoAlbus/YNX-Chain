@@ -55,7 +55,7 @@ struct ApprovalSource: Sendable {
 
     // Root-owned, regular, bounded policy inputs. Use openat all the way from /
     // and re-check inode/metadata after reading so a partial update fails closed.
-    private static func readEvidence(_ mode: String) throws -> Data {
+    private static func readEvidence(_ mode: String, measuring: Bool = false) throws -> Data {
         guard ["tor","nym"].contains(mode) else { throw ApprovalFailure.rejected }
         var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard parent >= 0 else { throw ApprovalFailure.rejected }
@@ -70,7 +70,7 @@ struct ApprovalSource: Sendable {
                   (s.st_mode & 0o020) == 0 || (s.st_gid == 80 && (name == "Application Support" || name == "Library"))
                 else { throw ApprovalFailure.rejected }
         }
-        let name = mode + ".evidence.json"
+        let name = mode + (measuring ? ".measurement.json" : ".evidence.json")
         let fd = openat(parent, name, O_CLOEXEC | O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw ApprovalFailure.rejected }
         defer { close(fd) }
@@ -90,9 +90,32 @@ struct ApprovalSource: Sendable {
         try ReviewedEvidence.verify(envelope: Self.readEvidence(mode), publicKey: pins.reviewPublicKey, now: Date())
     }
 
+    func measurement(mode: String, digest: String) throws -> MeasurementScope {
+        #if YNX_APPROVAL_RELEASE
+        let wrap = try MeasurementWire.decode(MeasurementEnvelope.self, Self.readEvidence(mode, measuring: true))
+        let scope = try wrap.verified(key: pins.reviewPublicKey, now: Date())
+        guard MeasurementWire.hash(wrap.payload) == digest, scope.mode == mode, scope.deviceBinding == device,
+              scope.buildNumber == ApprovalPins.releaseBuildNumber,
+              scope.decisionPublicKeySHA256 == MeasurementWire.hash(pins.decisionPublicKey) else {
+            throw MeasurementError.scope
+        }
+        return scope
+        #else
+        throw MeasurementError.scope
+        #endif
+    }
+
     // launchd system domain uses the System file-based keychain. No interaction,
     // export files, process arguments, environment credentials, key generation or fallback.
     func signDecision(_ payload: Data) throws -> Data {
+        try sign(payload, domain: Data("YNX/P05/route-review/v1\0".utf8))
+    }
+
+    func signObservation(_ lease: MeasurementLease) throws -> Data {
+        try sign(MeasurementWire.bytes(lease), domain: MeasurementWire.leaseDomain)
+    }
+
+    private func sign(_ payload: Data, domain: Data) throws -> Data {
         var keychain: SecKeychain?
         guard SecKeychainOpen("/Library/Keychains/System.keychain", &keychain) == errSecSuccess,
               let keychain else { throw ApprovalFailure.rejected }
@@ -110,6 +133,6 @@ struct ApprovalSource: Sendable {
         guard bytes.count == 32 else { throw ApprovalFailure.rejected }
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: bytes)
         guard key.publicKey.rawRepresentation == pins.decisionPublicKey else { throw ApprovalFailure.rejected }
-        return try key.signature(for: Data("YNX/P05/route-review/v1\0".utf8) + payload)
+        return try key.signature(for: domain + payload)
     }
 }

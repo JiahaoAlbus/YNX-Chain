@@ -83,6 +83,11 @@ struct RoutedQualificationContinuity {
 /// can qualify a window. An unconfigured peer never creates a qualification.
 @MainActor public final class RoutedProductionQualification {
     private static let captureCustody=NormalCaptureAcquisitionCustody<RoutedNormalArtifactCapture>()
+    // A measurement process is single-use. These owners are deliberately not
+    // the production capture custody or a production qualification.
+    private static var measurementAttempted = false
+    private static var measurementCapture: RoutedNormalArtifactCapture?
+    private static var measurementRoot: RoutedRootPreparation?
     private var continuity: RoutedQualificationContinuity
     private let reviewedAdmission: RoutedPlatformIsolationAdmission
     private let approval: RouteApprovalChannel
@@ -104,6 +109,7 @@ struct RoutedQualificationContinuity {
         try approval.monitor { [weak self] reason in self?.revoke(reason) }
     }
     public static func acquireCurrent(mode: PrivacyRouteMode) throws -> RoutedProductionQualification {
+        guard !measurementAttempted else { throw RoutedQualificationFailure.closed }
         let installation:RoutedQualificationInstallation
         do {installation=try RoutedQualificationIdentity.inspect(mode:mode)}
         catch {captureCustody.held?.rejectPostAcquire(error);throw error}
@@ -127,6 +133,7 @@ struct RoutedQualificationContinuity {
     /// Normal production-only factory. No caller can pass a verdict, peer or key.
     public static func acquireForWindow(mode: PrivacyRouteMode) async throws -> RoutedProductionQualification {
         try Task.checkCancellation()
+        guard !measurementAttempted else { throw RoutedQualificationFailure.closed }
         let installed = try RoutedQualificationIdentity.inspect(mode: mode)
         guard !acquiring else { throw RoutedQualificationFailure.closed }
         acquiring = true
@@ -173,6 +180,7 @@ struct RoutedQualificationContinuity {
     }
     /// Zero caller DATA; a signed-channel artifact observation, never permission.
     public static func captureCurrentArtifact(mode: PrivacyRouteMode) async throws -> RoutedNormalArtifactCapture {
+        guard !measurementAttempted else { throw RoutedQualificationFailure.closed }
         // Actual caller/mode intake precedes even joining an existing owner.
         do {_=try RoutedQualificationIdentity.inspect(mode:mode)}
         catch {captureCustody.held?.rejectPostAcquire(error);throw error}
@@ -182,6 +190,106 @@ struct RoutedQualificationContinuity {
         },validate:{try $0.requireActualCurrent()},refresh:{value in _=try await value.requireCurrent()},create:{adopt in
             try await RoutedNormalArtifactCapture.begin(mode:mode,adopt:adopt)
         })
+    }
+    /// One dedicated process observes a signed, deny-only preflight and exits.
+    /// This never enrolls a backend graph, creates a control lease/WebKit/session,
+    /// returns a qualification, or makes any target request.
+    public static func observeMeasurementPreflight(mode: PrivacyRouteMode, scopeSHA256: String)
+        async throws -> RoutedMeasurementPreflightObservation {
+        guard !measurementAttempted else {
+            throw RoutedMeasurementPreflightError(scopeSHA256: scopeSHA256, firstCause: "alreadyAttempted",
+                rootCleanupState: "not-retried", captureCleanupState: "not-retried", leaseEnvelopeSHA256: nil,
+                cleanupFinishedUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        measurementAttempted = true
+        var channel: RouteMeasurementChannel?
+        var installed: RoutedQualificationInstallation?
+        var current: RoutedNormalArtifactObservation?
+        var lease: RouteMeasurementReceipt?
+        var rootAttempted = false
+        var firstError: Error?
+        do {
+            try Task.checkCancellation()
+            let identity = try RoutedQualificationIdentity.inspect(mode: mode) // NO TEAM before any IPC.
+            installed = identity
+            guard scopeSHA256.wholeMatch(of: #/^[a-f0-9]{64}$/#) != nil else { throw RoutedMeasurementFailure.invalidScope }
+            guard !acquiring, captureCustody.held == nil else { throw RoutedMeasurementFailure.alreadyAttempted }
+            let measurement = try RouteMeasurementChannel(team: identity.team)
+            channel = measurement
+            let capture = try await RoutedNormalArtifactCapture.begin(mode: mode) { owner in
+                guard measurementCapture == nil else { throw RoutedMeasurementFailure.alreadyAttempted }
+                measurementCapture = owner // Before the capture opens or suspends.
+            }
+            let observation = try await capture.requireCurrent()
+            current = observation
+            try Task.checkCancellation()
+            try capture.requireLocalCurrent(installation: identity)
+            let configuration = try RoutedIsolationConfiguration(teamIdentifier: identity.team,
+                mode: mode == .tor ? .tor : .nym, runID: UUID().uuidString.lowercased(),
+                epoch: UUID(), expectedBrowserSHA256: identity.browserSHA256)
+            rootAttempted = true
+            let root = try await RoutedRootPreparation.begin(configuration: configuration)
+            measurementRoot = root
+            // Provider confirmation must see this active CURRENT capture and a
+            // later-created, all-deny root, never a locally retired observation.
+            try capture.requireLocalCurrent(installation: identity)
+            try root.requireValidPreparation()
+            guard let receipt = root.receipt else { throw RoutedMeasurementFailure.invalidBinding }
+            lease = try await measurement.review(installation: identity, observation: observation,
+                root: receipt, scopeSHA256: scopeSHA256)
+            try Task.checkCancellation()
+            try capture.requireLocalCurrent(installation: identity)
+            try root.requireValidPreparation()
+            guard try RoutedQualificationIdentity.inspect(mode: mode) == identity,
+                  let lease, ContinuousClock.now < lease.deadline else { throw RoutedQualificationFailure.expired }
+        } catch { firstError = error }
+
+        channel?.close()
+        measurementRoot?.close() // All-deny is retained before any cleanup await.
+        let root = measurementRoot, capture = measurementCapture
+        // An outer cancellation cannot skip the original owners' cleanup.
+        let cleanup = Task { @MainActor () -> (String, String) in
+            var rootState = rootAttempted ? "unknown" : "not-started"
+            if let root {
+                do {
+                    let observed = try await RootClosureObserver.awaitClosed(preparation: root)
+                    if observed.state == .closedDenyOnly { rootState = "closed-deny-only" }
+                } catch { /* UNKNOWN: local close is not a Provider closure ACK. */ }
+            }
+            var captureState = "not-started"
+            if let capture {
+                let retired = await capture.retire()
+                captureState = retired == .observedRetired && capture.localChannelDisposed ? "observed-retired" : "unknown"
+            }
+            return (rootState, captureState)
+        }
+        let (rootState, captureState) = await cleanup.value
+        if rootState == "closed-deny-only" { measurementRoot = nil }
+        if captureState == "observed-retired" { measurementCapture = nil }
+        let finished = Int64(Date().timeIntervalSince1970 * 1000)
+        if firstError == nil, Task.isCancelled { firstError = CancellationError() }
+        if let firstError {
+            throw RoutedMeasurementPreflightError(scopeSHA256: scopeSHA256,
+                firstCause: RoutedMeasurementPreflightError.reason(firstError), rootCleanupState: rootState,
+                captureCleanupState: captureState, leaseEnvelopeSHA256: channel?.responseSHA256,
+                cleanupFinishedUnixMilliseconds: finished)
+        }
+        guard rootState == "closed-deny-only", captureState == "observed-retired",
+              let installed, let current, let root, let lease else {
+            throw RoutedMeasurementPreflightError(scopeSHA256: scopeSHA256, firstCause: "cleanupUnknown",
+                rootCleanupState: rootState, captureCleanupState: captureState, leaseEnvelopeSHA256: channel?.responseSHA256,
+                cleanupFinishedUnixMilliseconds: finished)
+        }
+        return .init(mode: mode == .tor ? "tor" : "nym", scopeSHA256: scopeSHA256,
+            rootRunID: root.configuration.runID, rootEpoch: root.configuration.epoch.uuidString,
+            captureID: current.captureID, captureEpoch: current.captureEpoch,
+            browserSHA256: installed.browserSHA256, providerSHA256: current.providerSHA256,
+            questionSHA256: lease.questionSHA256, leaseEnvelopeSHA256: lease.envelopeSHA256,
+            leasePayloadSHA256: lease.payloadSHA256, leaseSignatureSHA256: lease.signatureSHA256,
+            remainingMilliseconds: lease.remainingMilliseconds, requestSentUnixMilliseconds: lease.sentUnixMilliseconds,
+            replyReceivedUnixMilliseconds: lease.receivedUnixMilliseconds, cleanupFinishedUnixMilliseconds: finished,
+            requestSentUptimeNanoseconds: lease.sentUptimeNanoseconds, replyReceivedUptimeNanoseconds: lease.receivedUptimeNanoseconds,
+            rootCleanupState: rootState, captureCleanupState: captureState)
     }
     public nonisolated static func currentFailure(mode: PrivacyRouteMode? = nil) -> RoutedQualificationFailure {
         do { _ = try RoutedQualificationIdentity.inspect(mode: mode) }

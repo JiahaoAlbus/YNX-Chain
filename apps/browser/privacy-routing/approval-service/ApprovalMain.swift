@@ -3,10 +3,12 @@ import Darwin
 import Security
 
 @objc private protocol YNXRouteApprovalRPC {
+    func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewRouteSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
 }
 
 @objc private protocol ApprovalObservationRPC {
+    func observeMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
     func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void)
 }
 
@@ -50,6 +52,14 @@ final class ApprovalObservation: @unchecked Sendable {
         if first { channel.invalidate() }
     }
     deinit { channel.invalidate() }
+    func confirmMeasurement(_ bytes: Data) throws {
+        guard alive, pin == nil else { throw MeasurementError.protection }
+        let box = ObservationAnswer()
+        guard let remote = channel.remoteObjectProxyWithErrorHandler({ _ in box.finish(nil) }) as? ApprovalObservationRPC
+            else { throw MeasurementError.protection }
+        remote.observeMeasurementRoot(bytes) { value in box.finish(value) }
+        guard box.matches(bytes), alive else { throw MeasurementError.protection }
+    }
     func confirm(_ bytes: Data, provider: String) throws {
         guard alive, pin == nil || pin == provider else { throw ApprovalFailure.rejected }
         let box = ObservationAnswer()
@@ -75,11 +85,29 @@ private final class SessionHandler: NSObject, YNXRouteApprovalRPC, @unchecked Se
         observer = ApprovalObservation(team:source.team)
     }
     func stop() { observer.stop() }
+    private var measuring = false
+    func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            guard let client, !measuring, boundToken == nil, observer.alive, auditToken.count == 32
+            else { throw MeasurementError.replay }
+            // Burn this connection before authentication. No production RPC can reuse it.
+            measuring = true
+            let peer = try RoutePeer.authenticate(connection: client, team: source.team, auditToken: auditToken)
+            let result = try MeasurementSession.observe(request, peer: peer, source: source, observer: observer)
+            guard observer.alive else { throw MeasurementError.protection }
+            reply(result)
+        } catch {
+            stop()
+            reply(nil)
+        }
+    }
     func reviewRouteSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         do {
-            guard let client, observer.alive, auditToken.count == 32, boundToken == nil || boundToken == auditToken
+            guard !measuring, let client, observer.alive, auditToken.count == 32, boundToken == nil || boundToken == auditToken
                 else { throw ApprovalFailure.rejected }
             let q = try ReviewQuestion.parse(request)
             let peer = try RoutePeer.authenticate(connection:client, team:source.team, auditToken:auditToken)

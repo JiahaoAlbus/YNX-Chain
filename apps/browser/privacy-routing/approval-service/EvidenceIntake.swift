@@ -45,10 +45,12 @@ struct ApprovalPins: Sendable {
         let requiredSurfaces = OfflineEvidenceReport.requiredSurfaces
     }
 
-    private static func export(_ data: Data, to file: URL) throws {
+    private static func export(_ data: Data, to file: URL, measurementMode: String? = nil) throws {
         let directory = file.deletingLastPathComponent()
+        let accepted = measurementMode.map { file.lastPathComponent == $0 + ".measurement.json" }
+            ?? file.lastPathComponent.hasSuffix(".request.json")
         guard directory.resolvingSymlinksInPath().path == directory.path,
-              file.lastPathComponent.hasSuffix(".request.json") else { throw Failure.file }
+              accepted else { throw Failure.file }
         let parent = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard parent >= 0 else { throw Failure.file }
         defer { Darwin.close(parent) }
@@ -145,7 +147,7 @@ struct ApprovalPins: Sendable {
         return .init(executable: executable, codeHash: codeHash, identifier: identifier, info: info)
     }
 
-    private static func run(_ args: [String], requesting: Bool) throws -> String {
+    private static func run(_ args: [String], requesting: Bool, measurement: (String,String)?) throws -> String {
         guard args.count == 3 else { throw Failure.usage }
         let app = URL(fileURLWithPath: args[0]).standardizedFileURL
         let provider = URL(fileURLWithPath: args[1]).standardizedFileURL
@@ -184,7 +186,35 @@ struct ApprovalPins: Sendable {
         guard version == ApprovalPins.releaseBuildNumber else { throw Failure.artifact }
         #endif
         let device = try deviceBinding(pins)
-        if requesting {
+        if let (host, surface) = measurement {
+            try MeasurementScope.checkTarget(host, surface: surface)
+            let parent = app.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            let mainID = ["com.ynxweb4.browser.macos"]
+            let installed = try signed(parent, team: pins.team, identifiers: mainID)
+            let leafName = mode == "tor" ? "YNX Tor Route.app" : "YNX Nym Route.app"
+            guard parent.pathExtension == "app", parent.deletingLastPathComponent().path == "/Applications",
+                  parent.appendingPathComponent("Contents/Helpers/" + leafName).path == app.path,
+                  installed.info["CFBundleVersion"] as? String == version,
+                  installed.info["YNXReviewedTeamIdentifier"] as? String == pins.team,
+                  let routes = installed.info["YNXRoutedExecutableSHA256"] as? [String:String],
+                  routes[mode] == binding["browserSHA256"] else { throw Failure.artifact }
+            let components = try MeasurementComponents.inspect(mode: mode, app: app, team: pins.team)
+            guard try signed(parent, team: pins.team, identifiers: mainID).codeHash == installed.codeHash,
+                  try signed(app, team: pins.team, identifiers: modeIDs).codeHash == appCode.codeHash,
+                  try signed(provider, team: pins.team, identifiers: ["com.ynxweb4.browser.routefilter.provider"])
+                      .codeHash == providerCode.codeHash else { throw Failure.artifact }
+            let now = Int64(Date().timeIntervalSince1970)
+            let scope = MeasurementScope(schema: "P05_MEASUREMENT_SCOPE_1",
+                scopeID: UUID().uuidString.lowercased(), mode: mode, buildNumber: version, deviceBinding: device,
+                bindingSHA256: MeasurementWire.hash(bytes), parentCodeHash: hex(installed.codeHash),
+                componentSHA256: components, decisionPublicKeySHA256: MeasurementWire.hash(pins.decisionPublicKey),
+                reviewPublicKeySHA256: MeasurementWire.hash(pins.reviewPublicKey), host: host, surface: surface,
+                purpose: "observe-deny-only", issuedAt: now, expiresAt: now + 300)
+            try scope.validate(now: Date())
+            let draft = try MeasurementWire.bytes(scope)
+            try export(draft, to: envelope)
+            print("Unsigned observation scope SHA256 " + MeasurementWire.hash(draft))
+        } else if requesting {
             let request = ReviewRequest(binding: binding, bindingSHA256: hex(SHA256.hash(data: bytes)),
                 deviceBinding: device, buildNumber: version,
                 reviewPublicKeySHA256: hex(SHA256.hash(data: pins.reviewPublicKey)),
@@ -199,26 +229,58 @@ struct ApprovalPins: Sendable {
         return mode
     }
 
+    // Attach an independently supplied, detached signature. No signing keys
+    // enter the tool. The daemon authenticates everything again on consumption.
+    private static func attach(_ args: [String]) throws {
+        guard args.count == 4 else { throw Failure.usage }
+        let pins = try releaseConfiguration()
+        var raw = Data(), signature = Data()
+        try read(URL(fileURLWithPath: args[1]), limit: 8192) { raw.append($0) }
+        try read(URL(fileURLWithPath: args[2]), limit: 64) { signature.append($0) }
+        let wrapper = MeasurementEnvelope(payload: raw, signature: signature)
+        let scope = try wrapper.verified(key: pins.reviewPublicKey, now: Date())
+        guard scope.decisionPublicKeySHA256 == MeasurementWire.hash(pins.decisionPublicKey),
+              try deviceBinding(pins) == scope.deviceBinding else { throw ApprovalEvidenceError.wrongDevice }
+        #if YNX_APPROVAL_RELEASE
+        guard scope.buildNumber == ApprovalPins.releaseBuildNumber else { throw Failure.artifact }
+        #endif
+        try export(MeasurementWire.bytes(wrapper), to: URL(fileURLWithPath: args[3]).standardizedFileURL,
+                   measurementMode: scope.mode)
+        print("Independent deny-only scope checked. Not deployed. No network or production grant.")
+    }
+
     static func main() {
         do {
             var args = Array(CommandLine.arguments.dropFirst())
+            if args.first == "--attach-measurement" { try attach(args); return }
             let requesting = args.first == "--request"
             if requesting { args.removeFirst() }
-            let mode = try run(args, requesting: requesting)
-            if requesting {
+            var measurement: (String,String)?
+            if args.first == "--measurement-request" {
+                guard !requesting, args.count == 6 else { throw Failure.usage }
+                measurement = (args[1],args[2])
+                args.removeFirst(3)
+            }
+            let mode = try run(args, requesting: requesting, measurement: measurement)
+            if measurement != nil {
+                print("Draft for " + mode + " deny-only inspection. No connection, decision or qualification.")
+            } else if requesting {
                 print("Created private " + mode + " review request. All tests remain pending. No grant issued.")
             } else {
                 print("Signed evidence matches this device and the supplied " + mode + " release artifacts.")
             }
         } catch Failure.usage {
-            FileHandle.standardError.write(Data("Usage: evidence-intake [--request] MODE.app FILTER.systemextension FILE.json\n".utf8))
+            FileHandle.standardError.write(Data("Usage: evidence-intake [--request | --measurement-request HOST SURFACE] MODE.app FILTER.systemextension FILE.json\n       evidence-intake --attach-measurement FILE.request.json SIGNATURE MODE.measurement.json\n".utf8))
             exit(64)
         } catch {
             let message: String
             switch error {
             case Failure.publicPins: message = "Release owner public pins unavailable or invalid."
             case Failure.device: message = "Local device binding unavailable."
-            case Failure.artifact: message = "Signed artifact, team, helper or provider binding mismatch."
+            case Failure.artifact, MeasurementError.artifact: message = "Signed artifact, team, backend, helper or provider binding mismatch."
+            case MeasurementError.scope: message = "Invalid measurement target or scope."
+            case MeasurementError.expired: message = "Stale or overlong measurement scope."
+            case MeasurementError.signature: message = "Independent measurement signature rejected."
             case Failure.file: message = "Input is unreadable, substituted, oversized or changed."
             case ApprovalEvidenceError.wrongDevice: message = "Evidence belongs to a different device or online-key binding."
             case ApprovalEvidenceError.wrongArtifact: message = "Evidence belongs to a different build or mode."

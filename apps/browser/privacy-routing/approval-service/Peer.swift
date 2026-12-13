@@ -36,6 +36,13 @@ struct RoutePeer {
     private weak var connection: NSXPCConnection?
     private let binding: AcceptedPeer
 
+    var parentCodeHash: String { Self.hex(binding.identity.parentCDHash) }
+    var routeCodeHash: String { Self.hex(binding.identity.cdhash) }
+    var applicationURL: URL {
+        URL(fileURLWithPath: binding.identity.path).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+    }
+
     private static func requirement(_ text: String) throws -> SecRequirement {
         var rule: SecRequirement?
         guard SecRequirementCreateWithString(text as CFString, [], &rule) == errSecSuccess,

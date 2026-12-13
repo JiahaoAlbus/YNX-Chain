@@ -1,5 +1,6 @@
 #if YNX_DENIAL_TESTS
 import Foundation
+import Darwin
 
 @main enum RejectionTests {
     static func main() throws {
@@ -41,6 +42,19 @@ import Foundation
                 } == .evidence)
             }
             let bytes = try Wire.encode(q)
+            let measurement = MeasurementQuestion(schema: "P05_MEASUREMENT_REVIEW_1",
+                binding: binding, audit: q.audit, providerGeneration: q.providerGeneration,
+                captureID: q.captureID, captureEpoch: q.captureEpoch, runID: q.runID, epoch: q.epoch,
+                sequence: 1, challenge: q.challenge, scopeSHA256: hash)
+            let wire = try Wire.encode(measurement)
+            _ = try MeasurementQuestion.parse(wire)
+            reject { _ = try MeasurementQuestion.parse(bytes) }
+            reject { _ = try ReviewQuestion.parse(wire) }
+            reject { _ = try MeasurementQuestion.parse(Data(#"{"previousGrant":null,"#.utf8) + wire.dropFirst()) }
+            reject { _ = try MeasurementQuestion.parse(Data(#"{"sequence":1,"#.utf8) + wire.dropFirst()) }
+            reject { _ = try MeasurementQuestion.parse(Data(String(decoding: wire, as: UTF8.self)
+                .replacingOccurrences(of: #""sequence":1"#, with: #""sequence":2"#).utf8)) }
+            reject { _ = try MeasurementQuestion.parse(wire + Data([10])) }
             let decoded = try ReviewQuestion.parse(bytes)
             try session.validateSequence(decoded, now:.now)
             reject { _ = try ReviewQuestion.parse(try Wire.encode(question(0))) }
@@ -52,8 +66,28 @@ import Foundation
             reject { _ = try ReviewQuestion.parse(Data(#"{"extra":true,"#.utf8) + bytes.dropFirst()) }
             reject { _ = try ReviewQuestion.parse(Data(repeating:0,count:8193)) }
         }
-        precondition(count == 16)
-        print("16 invalid requests rejected. No approval, key access or route.")
+        precondition(count == 28)
+        for bad in ["127.0.0.1", "::1", "localhost", "a.onion", "a.local", "*.org",
+                    "a.org:443", "a.org/path", "a.org.", "a.org@b.org", "example.org\n"] {
+            reject { try MeasurementScope.checkTarget(bad, surface: "dns") }
+        }
+        try MeasurementScope.checkTarget("example.org", surface: "dns")
+        reject { try MeasurementScope.checkTarget("example.org", surface: "../") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fd = open(directory.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        precondition(fd >= 0)
+        defer { close(fd) }
+        let nonce = UUID().uuidString.lowercased(), initial = Data("untrusted observation".utf8)
+        try MeasurementConsumption.persist(directory: fd, scopeID: nonce, request: initial)
+        reject { try MeasurementConsumption.persist(directory: fd, scopeID: nonce, request: Data()) }
+        reject { try MeasurementConsumption.persist(directory: fd, scopeID: "../", request: Data()) }
+        let retained = try Data(contentsOf: directory.appendingPathComponent(nonce))
+        precondition(retained == Data(Wire.hash(initial).utf8))
+        precondition(count == 42)
+        print("42 invalid requests rejected, including cross-channel reuse and replay. No approval, key access or route.")
     }
 }
 #endif

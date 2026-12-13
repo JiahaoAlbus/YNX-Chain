@@ -13,7 +13,8 @@ import tempfile
 
 IDENTIFIER = "com.ynxweb4.browser.routeapproval"
 SOURCE = Path(__file__).resolve().parent
-SWIFT = ("ApprovalMain.swift", "ApprovalSession.swift", "ApprovalSource.swift", "Evidence.swift", "Peer.swift")
+SWIFT = ("ApprovalMain.swift", "ApprovalSession.swift", "ApprovalSource.swift", "Evidence.swift", "Peer.swift",
+         "MeasurementScope.swift", "MeasurementSession.swift")
 INPUTS = (*SWIFT, "PeerIdentity.h", "PeerIdentity.m", "build-approval.py", "EvidenceIntake.swift")
 
 
@@ -79,7 +80,7 @@ def build(args):
         # privileged daemon. Both are built against exactly the same public pins.
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-j1", "-swift-version", "6", "-parse-as-library",
                         "-target", "arm64-apple-macosx15.0", "-module-name", "YNXEvidenceIntake",
-                        "-DYNX_OFFLINE_EVIDENCE_INTAKE", "Evidence.swift", "EvidenceIntake.swift",
+                        "-DYNX_OFFLINE_EVIDENCE_INTAKE", "Evidence.swift", "EvidenceIntake.swift", "MeasurementScope.swift",
                         *extra, "-framework", "Security", "-framework", "IOKit",
                         "-o", str(out / "evidence-intake")], check=True, cwd=temp)
         subprocess.run(["/usr/bin/xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15.0",

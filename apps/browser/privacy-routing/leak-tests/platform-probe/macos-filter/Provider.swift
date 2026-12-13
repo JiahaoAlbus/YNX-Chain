@@ -96,10 +96,11 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
 #endif
 
 #if !YNX_PRIVACY_ACCEPTANCE
-// The approval daemon has exactly one read-only selector. Neither a successful
-// observation nor a connection from uid 0 creates an egress rule.
+// The approval daemon can only observe. A reader is permanently single-purpose.
+// Neither a successful observation nor a connection from uid 0 creates egress.
 @objc private protocol ApprovalObservationRPC {
     func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func observeMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
 }
 private struct ApprovalObservationQuestion: Codable {
     let schema: String
@@ -109,12 +110,66 @@ private struct ApprovalObservationQuestion: Codable {
     let challenge: String
     let previousGrant: String?
 }
+// FM1 has a different selector, wire type and scope. In particular the optional
+// field must be absent, not null, on the first canonical question.
+private struct MeasurementObservationQuestion: Codable {
+    let schema: String
+    let binding: NormalArtifactBinding
+    let audit, providerGeneration, captureID, captureEpoch, runID, epoch: String
+    let sequence: UInt64
+    let challenge: String
+    let previousGrant: String?
+    let scopeSHA256: String
+
+    static func parse(_ bytes: Data) -> Self? {
+        guard let q = try? NormalCaptureWire.decode(Self.self, bytes),
+              q.schema == "P05_MEASUREMENT_REVIEW_1", q.sequence == 1, q.previousGrant == nil,
+              q.scopeSHA256.utf8.count == 64, q.scopeSHA256.utf8.contains(where: { $0 != 48 }),
+              q.scopeSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              UUID(uuidString: q.runID)?.uuidString.lowercased() == q.runID,
+              [q.providerGeneration, q.captureID, q.captureEpoch, q.epoch, q.challenge].allSatisfy({
+                  UUID(uuidString: $0)?.uuidString == $0
+              }) else { return nil }
+        return q
+    }
+}
+private struct MeasurementObservation {
+    let first: MeasurementObservationQuestion
+    let rootSession, preparation, capture: UUID
+    let captureDeadline: UInt64
+    let started: UInt64
+    let wallStarted: Date
+
+    // This deny-only stage is strictly one shot. Waiting for the provider lock
+    // and inspecting the live identity both consume the confirmation interval.
+    func current(_ now: UInt64, wall: Date) -> Bool {
+        let elapsed = wall.timeIntervalSince(wallStarted)
+        return now < captureDeadline && now >= started && now - started < 750_000_000 &&
+            elapsed >= 0 && elapsed < 0.750
+    }
+    func canAnswer(_ now: UInt64, wall: Date) -> Bool {
+        // The independent observer stops waiting after 320 ms. No late success.
+        current(now, wall: wall) && now - started < 320_000_000 && wall.timeIntervalSince(wallStarted) < 0.320
+    }
+    func remaining(_ now: UInt64, wall: Date) -> Int? {
+        guard current(now, wall: wall) else { return nil }
+        let wallRemaining = UInt64((0.750 - wall.timeIntervalSince(wallStarted)) * 1_000_000_000)
+        let interval = min(captureDeadline - now, 750_000_000 - (now - started), wallRemaining)
+        return interval > 0 ? Int(interval) : nil
+    }
+}
 private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     weak var provider: DataProvider?
+    weak var channel: NSXPCConnection?
+    private let lossLock = NSLock()
+    private var lost = false
+    var connected: Bool { lossLock.withLock { !lost && channel != nil } }
+    func transportLost() { lossLock.withLock { lost = true } }
     let epoch: UUID
     // Mutations serialized by the provider lock, including loss of this XPC connection.
     var active = true
     var first: ApprovalObservationQuestion?
+    var measurement: MeasurementObservation?
     var owner: Data?
     var sequence: UInt64 = 0
     var grantID: String?
@@ -124,6 +179,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     init(provider: DataProvider, epoch: UUID) { self.provider = provider; self.epoch = epoch }
     func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
         reply(provider?.observeApprovalCapture(request, reader: self))
+    }
+    func observeMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
+        guard let provider else { reply(nil); return }
+        provider.observeMeasurementRoot(request, reader: self, reply: reply)
     }
 }
 #endif
@@ -299,8 +358,135 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     #if !YNX_PRIVACY_ACCEPTANCE
     // Claim a live observation only once. Never evict an in-use row to admit another.
     private var claimedObservations = Set<String>()
+    // All guarded by lock. A measurement can only REMOVE authority. Keep its
+    // tombstone after loss, timeout, sleep and closure, including a failed reply.
+    // The root quota bounds these sets. No disk state or signed lease is created.
+    private var measurementRoots = Set<Data>()
+    private var measurementScopes = Set<String>()
+    private var measurementChallenges = Set<String>()
+    private var measurementWatches: [Data: ApprovalWatch] = [:]
+    private var productionOwners = Set<Data>()
+    private func noteProduction(_ token: Data) {
+        // A full history closes FM1, never ordinary production admission.
+        if productionOwners.count < 4096 { productionOwners.insert(token) }
+    }
+    private func endMeasurement(_ reader: ApprovalWatch) {
+        reader.active = false
+        defer { reader.owner = nil; reader.measurement = nil }
+        guard let owner = reader.owner, measurementWatches[owner] === reader else { return }
+        measurementWatches.removeValue(forKey: owner)
+        if let c = contexts[owner], c.webKitSession == reader.measurement?.rootSession {
+            c.graphAuthorityValid = false
+            block(c, all: true)
+        }
+        // Tell the observer before it can use a stale response after loss of
+        // the root, capture or provider. Never invalidate another reader.
+        if reader.connected { reader.channel?.invalidate() }
+    }
+    private func measurementCurrent(_ reader: ApprovalWatch) -> Bool {
+        guard reader.active, reader.connected, let record = reader.measurement, let owner = reader.owner,
+              measurementWatches[owner] === reader, measurementRoots.contains(owner),
+              normalProofFilterActive, currentControlEpoch == reader.epoch,
+              record.current(Self.now, wall: Date()) else { return false }
+        let q = record.first
+        guard let row = normalCaptureLedger.rows[q.captureID], row.owner == owner,
+              row.session == record.capture, normalCaptureSessions.contains(row.session),
+              row.deadline == record.captureDeadline, row.sequence >= 2,
+              row.request.binding == q.binding, row.request.captureEpoch == q.captureEpoch,
+              let c = contexts[owner], c.webKitSession == record.rootSession,
+              c.controlEpoch == reader.epoch, c.preparationSession == record.preparation,
+              normalCaptureSessions.contains(record.preparation), c.root.token == owner,
+              c.root.sha256 == q.binding.browserSHA256, c.mode == q.binding.mode,
+              c.runID == q.runID, c.epoch == q.epoch, generation == q.providerGeneration,
+              c.rules == nil, c.ownerSession == nil, !c.graphAuthorityValid, c.graphRevision == 0,
+              c.retained.isEmpty, !retainedFlowOwners.values.contains(where: { $0.root == owner }),
+              !deferredFlowDrops.values.contains(where: { $0.session == record.rootSession }),
+              backendOwners[owner] == nil, c.cache.isCurrent(c.root) else { return false }
+        return reader.connected && record.current(Self.now, wall: Date())
+    }
+    private func expireMeasurements(lostSession: UUID? = nil, all: Bool = false) {
+        for reader in measurementWatches.values {
+            if all || !reader.active || (lostSession != nil &&
+                (reader.measurement?.preparation == lostSession || reader.measurement?.capture == lostSession)) ||
+                !measurementCurrent(reader) {
+                endMeasurement(reader)
+            }
+        }
+    }
+    private func scheduleMeasurementEnd(_ reader: ApprovalWatch) -> Bool {
+        // The capture may have much less time left than the service does.
+        // Do not wait for the periodic watchdog to notify the observer.
+        guard let ns = reader.measurement?.remaining(Self.now, wall: Date()) else { return false }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(ns)) { [weak self, weak reader] in
+            guard let self, let reader else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            if reader.measurement != nil { self.endMeasurement(reader) }
+        }
+        return true
+    }
+    // A current capture checks the installed copy. Also compare the actual
+    // running Provider's CodeDirectory to that copy. No file I/O under lock.
+    private static func measurementCodeCurrent(_ q: MeasurementObservationQuestion, owner: Data) -> Bool {
+        do {
+            guard let executable = Bundle.main.executableURL else { return false }
+            let requirement = FilterBuild.requirement(identifier: FilterBuild.providerIdentifier)
+            let own = try PublicIdentity.inspectCode(token: PublicIdentity.ownToken(), requirement: requirement)
+            let code = withUnsafePointer(to: own.codeDirectoryHash) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            let path = withUnsafePointer(to: own.path) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            let live = try PublicIdentity.inspectCode(token: owner, requirement: FilterCaller.routed(q.binding.mode).requirement)
+            let browser = withUnsafePointer(to: live.codeDirectoryHash) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            guard browser == q.binding.browserCodeHash, own.pid == getpid(), path == executable.path,
+                  try NormalCaptureArtifactReader.digest(executable) == q.binding.providerSHA256,
+                  try NormalCaptureArtifactReader.codeHash(Bundle.main.bundleURL) == code else { return false }
+            try NormalCaptureArtifactReader.seal(Bundle.main.bundleURL, requirement: requirement)
+            return true
+        } catch { return false }
+    }
+    fileprivate func observeMeasurementRoot(_ bytes: Data, reader: ApprovalWatch, reply: (Data?) -> Void) {
+        let started = Self.now, wall = Date()
+        lock.lock(); defer { lock.unlock() }
+        var confirmed = false
+        defer { if !confirmed { endMeasurement(reader); reply(nil) } }
+        guard reader.active, reader.connected, reader.first == nil, reader.measurement == nil, reader.sequence == 0,
+              normalProofFilterActive, currentControlEpoch == reader.epoch,
+              let q = MeasurementObservationQuestion.parse(bytes), q.providerGeneration == generation,
+              !measurementScopes.contains(q.scopeSHA256), !measurementChallenges.contains(q.challenge),
+              !claimedObservations.contains(q.captureID), let row = normalCaptureLedger.rows[q.captureID],
+              row.request.binding == q.binding, row.request.captureEpoch == q.captureEpoch,
+              row.sequence >= 2, row.owner.count == 32, ProtectionLease.hash(row.owner) == q.audit,
+              normalCaptureSessions.contains(row.session), row.deadline > started,
+              productionOwners.count < 4096, !productionOwners.contains(row.owner),
+              !measurementRoots.contains(row.owner), let c = contexts[row.owner],
+              c.mode == q.binding.mode, c.runID == q.runID, c.epoch == q.epoch,
+              c.controlEpoch == reader.epoch, let preparation = c.preparationSession,
+              c.root.token == row.owner, c.root.sha256 == q.binding.browserSHA256,
+              c.ownerSession == nil, c.rules == nil, !c.graphAuthorityValid, c.graphRevision == 0
+        else { return }
+
+        // Serialize the exclusion with enrollment, before any acknowledgement.
+        // Never reuse this process for a regular route, even if delivery fails.
+        measurementRoots.insert(row.owner)
+        measurementScopes.insert(q.scopeSHA256)
+        measurementChallenges.insert(q.challenge)
+        claimedObservations.insert(q.captureID)
+        reader.owner = row.owner
+        reader.measurement = MeasurementObservation(first: q, rootSession: c.webKitSession,
+            preparation: preparation, capture: row.session, captureDeadline: row.deadline,
+            started: started, wallStarted: wall)
+        measurementWatches[row.owner] = reader
+        guard reader.measurement?.canAnswer(Self.now, wall: Date()) == true else { return }
+        lock.unlock()
+        let codeCurrent = Self.measurementCodeCurrent(q, owner: row.owner)
+        let answer = Data(ProtectionLease.hash(bytes).utf8)
+        lock.lock()
+        guard codeCurrent, measurementCurrent(reader), scheduleMeasurementEnd(reader),
+              reader.connected, reader.measurement?.canAnswer(Self.now, wall: Date()) == true else { return }
+        confirmed = true
+        reply(answer)
+    }
     fileprivate func observeApprovalCapture(_ bytes: Data, reader: ApprovalWatch) -> Data? {
         lock.lock(); defer { lock.unlock() }
+        guard reader.measurement == nil else { endMeasurement(reader); return nil }
         guard reader.active else { return nil }
         reader.active = false
         let now = Self.now
@@ -330,9 +516,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             reader.owner = row.owner
             reader.expires = now + 300_000_000_000
         }
-        guard let owner = reader.owner,
+        guard let owner = reader.owner, !measurementRoots.contains(owner),
               (try? PublicIdentity.inspectCode(token: owner, requirement: FilterCaller.routed(q.binding.mode).requirement)) != nil,
               Self.now < reader.expires, reader.sequence == 0 || Self.now < reader.freshUntil else { return nil }
+        noteProduction(owner)
         reader.sequence = q.sequence
         reader.freshUntil = now + 1_500_000_000
         reader.active = true
@@ -350,13 +537,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
                   requirement.withCString({ YNXMatchesCodeForPID(connection.processIdentifier, $0) }) == 0 else { return false }
             connection.setCodeSigningRequirement(requirement)
             let reader = ApprovalWatch(provider: self, epoch: admittedEpoch)
+            reader.channel = connection
             connection.exportedInterface = NSXPCInterface(with: ApprovalObservationRPC.self)
             connection.exportedObject = reader
             let lost: @Sendable () -> Void = { [weak self, weak reader] in
                 guard let self, let reader else { return }
+                reader.transportLost()
                 self.lock.lock(); defer { self.lock.unlock() }
-                reader.active = false
-                reader.owner = nil
+                self.endMeasurement(reader)
             }
             connection.interruptionHandler = lost
             connection.invalidationHandler = lost
@@ -393,6 +581,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             guard !backendDenies.contains(root.token), !webKitResponsibility.contains(root.token) else {
                 throw FilterFailure.rejected("A known backend or WebKit incarnation cannot become a routed root")
             }
+            #if !YNX_PRIVACY_ACCEPTANCE
+            guard !measurementRoots.contains(root.token) else { throw FilterFailure.rejected("Measurement root remains deny-only") }
+            #endif
             if let old = contexts[root.token] {
                 guard closureState(old) == .closedDenyOnly else { throw FilterFailure.rejected("Prior controls and pending flow drops must retire before a new epoch") }
                 block(old, all: true)
@@ -419,6 +610,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             let message = try JSONDecoder().decode(RoutedEnrollment.self, from: data), review = try message.materialize(callerMode: mode, callerPID: caller.pid, callerUID: caller.uid, requirement: caller.role.requirement)
             guard let c = contexts[review.browser.token], c.root == review.browser, c.mode == mode, c.runID == review.runID, c.epoch == review.epoch, c.preparationSession != nil, c.ownerSession == nil else { throw FilterFailure.rejected("A matching prior root-only deny fence is mandatory") }
             guard canEnroll(callerEpoch: caller.controlEpoch, preparationEpoch: c.controlEpoch) else { throw FilterFailure.rejected("Root preparation retired before enrollment") }
+            #if !YNX_PRIVACY_ACCEPTANCE
+            guard !measurementRoots.contains(c.root.token) else { throw FilterFailure.rejected("Measurement cannot enroll a route") }
+            #endif
             for backend in review.backends {
                 let token = backend.process.token
                 // A process must have a single role across both routes. A WebKit
@@ -434,6 +628,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             // Quota/reuse is checked atomically before replacing current policy. Previously known
             // tokens can never become an unrelated allow or be recycled into a new epoch.
             try backendDenies.rememberNew(review.backends.map { $0.process.token })
+            #if !YNX_PRIVACY_ACCEPTANCE
+            noteProduction(c.root.token)
+            #endif
             block(c, all: true)
             c.cache = cache; c.rules = ScopedRunRules(review: review, mode: mode); c.ownerSession = caller.sessionID; c.requestSequence = message.lease.requestSequence; c.lastHeartbeat = Self.now; c.graphRevision = 1; c.graphAuthorityValid = true; rebuildBackendIndex()
             reply(try snapshot(c, message.lease), nil) // Always blocked; never WebKit admission.
@@ -710,11 +907,21 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
                 guard normalProofFilterActive else {throw RoutedNormalCaptureFailure.notCurrent}
                 try normalCaptureSessions.requireCurrent(caller.sessionID)
                 value = try normalCaptureLedger.handle(q, operation: operation, owner: token, session: caller.sessionID, generation: generation, now: Self.now)
+                if operation == "retire" { expireMeasurements(lostSession: caller.sessionID) }
             } catch {lock.unlock();throw error}
             lock.unlock()
             reply(try NormalCaptureWire.encode(value), nil)
             #endif
-        } catch { reply(nil, (error as? RoutedNormalCaptureFailure)?.rawValue ?? RoutedNormalCaptureFailure.invalidReply.rawValue) }
+        } catch {
+            #if !YNX_PRIVACY_ACCEPTANCE
+            lock.lock()
+            if measurementWatches.values.contains(where: { $0.measurement?.capture == caller.sessionID }) {
+                expireMeasurements(lostSession: caller.sessionID)
+            }
+            lock.unlock()
+            #endif
+            reply(nil, (error as? RoutedNormalCaptureFailure)?.rawValue ?? RoutedNormalCaptureFailure.invalidReply.rawValue)
+        }
     }
     private func revokeNormalProofs(root: Data? = nil, session: UUID? = nil) {
         for (token, grant) in normalProofGrants where (root != nil && grant.root == root) ||
@@ -734,6 +941,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     }
     private func invalidateNormalProofs(disable: Bool = false) {
         lock.lock(); if disable { normalProofFilterActive = false; withdrawPublications { _ in true } }
+        #if !YNX_PRIVACY_ACCEPTANCE
+        expireMeasurements(all: true)
+        #endif
         for token in normalProofGrants.keys { revokeNormalProof(token) }
         let connections = Array(normalProofConnections.values); normalProofConnections.removeAll(); lock.unlock()
         for connection in connections { connection.invalidate() }
@@ -1283,6 +1493,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         withdrawPublications { $0.callerSession == session || $0.reader?.session == session }
         normalCaptureLedger.close(session: session)
         normalCaptureSessions.close(session)
+        #if !YNX_PRIVACY_ACCEPTANCE
+        expireMeasurements(lostSession: session)
+        #endif
         revokeNormalProofs(session: session); normalProofConnections.removeValue(forKey: session)
         for c in contexts.values {
             if c.ownerSession == session { c.ownerSession = nil; block(c, all: true) }
@@ -1304,6 +1517,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         lock.lock(); defer { lock.unlock() }
         withdrawPublications { !$0.live(Self.now) }
         normalCaptureLedger.expire(now: Self.now)
+        #if !YNX_PRIVACY_ACCEPTANCE
+        expireMeasurements()
+        #endif
         for (token, grant) in normalProofGrants {
             guard let c = contexts[grant.root], c.graphAuthorityValid, c.ownerSession != nil, c.preparationSession != nil,
                   c.cache.isCurrent(grant.child), grant.lease.graphRevision == c.graphRevision,

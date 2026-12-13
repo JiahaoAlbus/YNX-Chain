@@ -73,3 +73,67 @@ The remaining external input is the original service owner's approved origin and
 its authorized deployment/TLS/HTTP/body readback, followed by the original
 release/qualification process. No private key or user profile belongs in this
 handler or its test inputs.
+
+
+## Loopback server entry for an already authorized TLS host
+
+`normal-proof-server.mjs` adapts the same handler to real HTTP. It binds only
+`127.0.0.1`; there is no public-bind switch and it creates no TLS identity. The
+original host owner must already possess and authorize the HTTPS front end and
+forward only the proof prefix, preserving the approved Host. The adapter maps
+that configured external origin to the loopback request; **this mapping does not
+prove that TLS occurred**. Requests with a different Host fail closed.
+
+The original operator retains the process handle and uses a fresh private0700
+canonical receipt directory (use its real path, not a symlink):
+
+```text
+node apps/browser/privacy-routing/nym/normal-proof-server.mjs
+  --serve-loopback
+  --origin <approved canonical HTTPS origin>
+  --response-sha256 c979ef3cdfb5aae8a69400ba1fd93abd81e5cbe8805b1bef0829ada7f2edee4a
+  --port <approved loopback port, or 0 for an isolated local test>
+  --receipt <fresh absolute private receipt filename>
+```
+
+Ready output is one bounded JSON record with the original PID and actual local
+port. SIGINT/SIGTERM closes the listener and its connections, then writes/syncs
+one final receipt. No request URL, UUID, header, address or body is logged.
+Headers are limited to8KiB, sockets/requests to5seconds and concurrent connections
+to8. The static service has no QA session expiry or128-request lifetime. These
+server limits do not renew or change any native client's deadline or authority.
+
+## Remote HTTPS readback, only after the original owner approves that request
+
+`normal-proof-verify.mjs` is an independent **direct proof-origin health** tool.
+It is not a Nym proxy client and its result cannot prove Nym traversal or admit a
+Browser window. It has no default origin and requires an explicit `--execute`:
+
+```text
+node apps/browser/privacy-routing/nym/normal-proof-verify.mjs
+  --execute
+  --origin <approved canonical HTTPS origin>
+  --response-sha256 c979ef3cdfb5aae8a69400ba1fd93abd81e5cbe8805b1bef0829ada7f2edee4a
+  --receipt <fresh absolute private receipt filename>
+```
+
+It issues one GET with a fresh public UUID, using Node's default CA trust,
+normal hostname verification, TLS1.2-or-newer, an explicit non-proxy HTTPS agent
+and no redirects or retries. It refuses Node trust/runtime override environment
+variables. It requires200, at most4096 bytes, complete declared length when
+present and the exact fixed digest. The immutable total request cap is20seconds
+plus at most2seconds to observe cleanup. Cancellation closes the owned request.
+Receipts preserve a real completed TLS handshake separately from a later
+HTTP/body failure, and successful body bytes separately from cleanup uncertainty.
+They contain only finite reasons, protocol/status/count/timings, never the URL,
+body, certificate identity, credentials or error text. Native URLSession's own
+platform trust and protected-route proof remain separate acceptance steps.
+
+The proof-origin tools have not been granted a public endpoint or deployment.
+Their local tests send only numeric127.0.0.1 HTTP requests and exercise the remote
+tool's plan/body/pre-cancellation controls without opening a remote socket:
+
+```sh
+node --test apps/browser/privacy-routing/nym/normal-proof-server.test.mjs \
+  apps/browser/privacy-routing/nym/normal-proof-verify.test.mjs
+```

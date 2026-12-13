@@ -2855,6 +2855,50 @@ let interactiveExperimentRoleRequested = ["com.ynxweb4.browser.qa.interactive",
                                           "com.ynxweb4.browser.qa.tor.interactive",
                                           "com.ynxweb4.browser.qa.nym.interactive"].contains(Bundle.main.bundleIdentifier ?? "")
     || Bundle.main.object(forInfoDictionaryKey: "YNXInteractiveRouteExperiment") != nil
+// An operator must explicitly launch a fresh, installed mode process. A rejected
+// measurement must never fall through to a routed window or Standard restoration.
+let measurementMarker = "--ynx-routed-measurement"
+if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix(measurementMarker) }) {
+    #if YNX_PRIVACY_ACCEPTANCE
+    FileHandle.standardError.write(Data("Measurement requires an installed production artifact.\n".utf8))
+    exit(78)
+    #else
+    guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == measurementMarker,
+          !publicDiagnosticRoleRequested, !interactiveExperimentRoleRequested,
+          Bundle.main.object(forInfoDictionaryKey: "YNXNymProofHelper") == nil,
+          let name = Bundle.main.object(forInfoDictionaryKey: "YNXPrivacyRouteMode") as? String,
+          let mode = PrivacyRouteMode(launchValue: name), mode.bundleIdentifier == Bundle.main.bundleIdentifier,
+          CommandLine.arguments[2].wholeMatch(of: #/^[a-f0-9]{64}$/#) != nil,
+          CommandLine.arguments[2].contains(where: { $0 != "0" }) else {
+        FileHandle.standardError.write(Data("Invalid measurement role or scope digest.\n".utf8))
+        exit(78)
+    }
+    let scope = CommandLine.arguments[2]
+    Task { @MainActor in
+        do {
+            let record = try await RoutedProductionQualification.observeMeasurementPreflight(
+                mode: mode, scopeSHA256: scope)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(record)
+            try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+            exit(0)
+        } catch let rejection as RoutedMeasurementPreflightError {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            if let data = try? encoder.encode(rejection) {
+                FileHandle.standardError.write(data + Data([10]))
+            }
+            exit(78)
+        } catch {
+            let reason = (error as? RoutedQualificationFailure)?.rawValue ?? "observation-or-retirement-unconfirmed"
+            FileHandle.standardError.write(Data("Measurement refused (\(name)): \(reason). No network access.\n".utf8))
+            exit(78)
+        }
+    }
+    dispatchMain()
+    #endif
+}
 #if !YNX_PRIVACY_ACCEPTANCE
 if publicDiagnosticRoleRequested || publicDiagnosticArgumentRequested {
     FileHandle.standardError.write(Data("Public-search diagnostics are unavailable in this production build.\n".utf8))
