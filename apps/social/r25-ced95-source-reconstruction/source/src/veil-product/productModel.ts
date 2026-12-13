@@ -22,6 +22,13 @@ export type VeilContactRequest = Readonly<{ id: string; peerAccountId: string; d
 export type VeilBlockedContact = Readonly<{ peerAccountId: string; displayName: string }>;
 export type VeilMoment = Readonly<{ id: string; authorLabel: string; body: string; audienceLabel: string }>;
 export type VeilDevice = Readonly<{ id: string; label: string; state: 'approved' | 'pending' | 'revoked' }>;
+// Exact routing namespace of VeilDeviceRevocationEntry. A matching string
+// alone neither grants review nor identifies a device or a registration.
+export function deviceReviewReference(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.length === 40 &&
+    /^f06\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
 export type VeilRecoveryItem = Readonly<{
   originalOperationRef: string; label: string;
   state: 'unknown' | 'review-required' | 'resolved';
@@ -79,7 +86,7 @@ export type VeilProductResult =
   | VeilMessageSearch
   | Readonly<{ kind: 'draft'; conversationId: string; draftRevision: string; body: string; replyToMessageId: string | null; completion: 'read' | 'stored'; originalOperationRef: null }>
   | Readonly<{ kind: 'snapshot'; snapshot: VeilAuthorizedSnapshot; completion: 'read' | 'confirmed'; originalOperationRef: string | null }>
-  | Readonly<{ kind: 'pending'; disposition: 'queued' | 'unknown'; originalOperationRef: string }>
+  | Readonly<{ kind: 'pending'; disposition: 'queued' | 'unknown'; originalOperationRef: string; nextStep?: 'review-only' }>
   | Readonly<{ kind: 'attachmentSelection'; selectionReference: string; displayName: string }>
   | Readonly<{ kind: 'originalReview'; originalOperationRef: string; resolution: 'unresolved' | 'confirmed' | 'aborted'; nextStep: 'review-only' | 'none' | 'new-draft'; eventObservation?: 'present' }>
   | Readonly<{ kind: 'recovery'; state: Extract<VeilProductSnapshot, { kind: 'RECOVERY_REQUIRED' }> }>;

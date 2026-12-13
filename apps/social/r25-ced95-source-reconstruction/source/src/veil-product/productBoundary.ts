@@ -1,4 +1,5 @@
 import { decodeLocalOwnerProjection } from './localOwner';
+import { deviceReviewReference } from './productModel';
 import { decodeAcceptedDeviceObservation, decodeProtectedMessageSession } from './nativeProductPorts';
 import { productLimits, validateProductCommand, validProductSearchQuery, type VeilAuthorizedSnapshot, type VeilProductCommand, type VeilProductResult, type VeilProductSnapshot } from './productModel';
 
@@ -203,6 +204,8 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
   const budget = new Budget(); const envelope = record(raw, ['context', 'result']); context(envelope.context, expected, budget);
   if (!envelope.result || typeof envelope.result !== 'object') return fail();
   const kind = Object.getOwnPropertyDescriptor(envelope.result, 'kind'); if (!kind || !Object.hasOwn(kind, 'value')) return fail();
+  const deviceRead = command.type === 'reviewRecovery' && deviceReviewReference(command.originalOperationRef);
+  if (deviceRead && kind.value !== 'error' && kind.value !== 'originalReview') return fail();
   switch (kind.value) {
     case 'error': {
       const r = record(envelope.result, ['kind', 'code'], ['field']);
@@ -210,8 +213,13 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
     }
     case 'pending': {
       if (!isProductMutation(command)) return fail();
-      const r = record(envelope.result, ['kind', 'disposition', 'originalOperationRef']);
-      return Object.freeze({ kind: 'pending', disposition: choice(r.disposition, ['queued', 'unknown']), originalOperationRef: budget.ref(r.originalOperationRef) });
+      const r = record(envelope.result, ['kind', 'disposition', 'originalOperationRef'], ['nextStep']);
+      const originalOperationRef = budget.ref(r.originalOperationRef);
+      const scoped = Object.hasOwn(r, 'nextStep');
+      if (scoped && (command.type !== 'reviewDevice' || !deviceReviewReference(originalOperationRef) ||
+        r.nextStep !== 'review-only')) return fail();
+      return Object.freeze({ kind: 'pending', disposition: choice(r.disposition, ['queued', 'unknown']), originalOperationRef,
+        ...(scoped && {nextStep:'review-only' as const}) });
     }
     case 'messageSearch': {
       if (command.type !== 'searchLocalMessages') return fail();
@@ -252,6 +260,7 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
       const resolution = choice(r.resolution, ['unresolved', 'confirmed', 'aborted']); const nextStep = choice(r.nextStep, ['review-only', 'none', 'new-draft']);
       if ((resolution === 'unresolved' && nextStep !== 'review-only') || (resolution === 'confirmed' && nextStep !== 'none') || (resolution === 'aborted' && nextStep === 'review-only')) return fail();
       const hasObservation = Object.hasOwn(r, 'eventObservation');
+      if (deviceRead && (hasObservation || (resolution === 'aborted' && nextStep !== 'new-draft'))) return fail();
       if (hasObservation && (r.eventObservation !== 'present' || resolution !== 'unresolved' || nextStep !== 'review-only')) return fail();
       return Object.freeze({ kind: 'originalReview', originalOperationRef, resolution, nextStep,
         ...(hasObservation ? { eventObservation: 'present' as const } : {}) });

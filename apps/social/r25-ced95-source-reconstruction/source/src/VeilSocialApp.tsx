@@ -5,6 +5,7 @@ import {desktopMomentsStyles} from "./veil-product/desktop/DesktopMoments";
 import {DesktopWelcomeBrand, desktopWelcomeStyles} from "./veil-product/desktop/DesktopWelcome";
 import {DesktopRail} from "./veil-product/desktop/DesktopShell";
 import {OwnDirectoryPanel} from './veil-product/OwnDirectoryPanel';
+import {deviceReviewReference} from './veil-product/productModel';
 import { localEntryPresentation } from './veil-product/entryPresentation';
 import {ownerLifecycleGate} from './veil-product/ownerLifecycle';
 import {OwnerLifecyclePanel} from './veil-product/OwnerLifecyclePanel';
@@ -102,6 +103,11 @@ const localAuthenticationCopy: Record<'en' | 'zh' | 'zh-Hant', Record<LocalAuthe
     UNAVAILABLE: '原本機操作或原生認證接口不可用。',
   },
 };
+// Keep unknown captions readable without announcing two placeholder
+// results on initial render or after an account switch.
+const observationLiveRegion = (value?: string): 'none' | 'polite' =>
+  !value || value === 'UNKNOWN' || value === 'NOT_OBSERVED' ? 'none' : 'polite';
+
 const ownerIsClosing = () => {
   const state = ownerLifecycleGate.getSnapshot();
   return state.selected || (!!state.result && state.result.closeStatus !== 'NOT_SELECTED');
@@ -530,7 +536,14 @@ useEffect(() => {
     });
     return () => { alive.current = false; localAuthenticationReadback.current?.(); localAuthenticationReadback.current = null; ++localeRevision.current; removeNativeInvalidation?.(); appState.remove(); controller.deactivate(); void veilProductNativeConsumer.advanceAccountBindingContext().catch(() => {}); };
   }, []);
-  useEffect(() => { if (alive.current && flow.active && !flow.busy && flow.needsRead) void refresh(); }, [flow.active, flow.busy, flow.needsRead, flow.epoch]);
+  // A device-result screen only observes its original. Preserve the normal
+  // fresh-view requirement on exit without advancing the inbox to show it.
+  const currentDeviceResult = flow.deviceReview?.account === currentScope && flow.deviceReview?.epoch === flow.epoch
+    ? flow.deviceReview : null;
+  const showingDeviceResult = !!currentDeviceResult && (
+    (section === 'settings' && settingsPage === 'operation-detail' && currentDeviceResult.reference === selectedOperationDetail?.original) ||
+    (section === 'chats' && snapshot?.kind === 'RECOVERY_REQUIRED'));
+  useEffect(() => { if (alive.current && flow.active && !flow.busy && flow.needsRead && !showingDeviceResult) void refresh(); }, [flow.active, flow.busy, flow.needsRead, flow.epoch, showingDeviceResult]);
   useEffect(() => {
     if (!flow.active || !ready || localClosing) return;
     const account = ready.accountViewRef;
@@ -614,6 +627,8 @@ useEffect(() => {
     if (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() || navigationRevision.current !== renderedNavigation) return;
     const state = controller.getSnapshot();
     if (!state.active || state.epoch !== flow.epoch) return;
+    const checkingDevice = command.type === 'reviewRecovery' && deviceReviewReference(command.originalOperationRef);
+    if (checkingDevice && (state !== flow || activeSection.current !== section)) return;
     if ((chatDetail || readPanel) && ['sendMessage', 'sendAttachment', 'selectAttachment', 'openAttachment', 'loadDraft', 'saveDraft', 'markConversationRead', 'loadEarlierMessages', 'jumpToLatest'].includes(command.type)) return;
     const current = state.snapshot;
     if ((current?.kind !== 'AUTHORIZED' && current?.kind !== 'RECOVERY_REQUIRED') || current.accountViewRef !== currentScope) return;
@@ -652,8 +667,9 @@ useEffect(() => {
     try {
       // Admission notifies observers synchronously. A close, navigation or
       // invalidation there must still prevent a device-originated query.
-      if (operationDevice && command.type === 'reviewRecovery' &&
+      if ((operationDevice || checkingDevice) && command.type === 'reviewRecovery' &&
         (!alive.current || AppState.currentState !== 'active' || ownerIsClosing() ||
+         controller.getSnapshot().snapshot !== state.snapshot || controller.getSnapshot().epoch !== flow.epoch ||
          navigationRevision.current !== renderedNavigation || !deviceOriginalCurrent())) return;
       setFeedback(null);
       setReviewFeedback(null);
@@ -661,6 +677,7 @@ useEffect(() => {
       // Retain the exact receipt, but revoke publication if AppState changed
       // before its listener. completeExecute then records only the original.
       if (AppState.currentState !== 'active' && controller.getSnapshot().active) controller.deactivate();
+      if (checkingDevice && (!alive.current || ownerIsClosing())) return;
       const result = controller.completeExecute(lease, raw);
       if (command.type === 'selectAttachment' && lease.context.accountViewRef &&
           (!result || (result.kind === 'error' && ['OUTCOME_UNKNOWN', 'REVIEW_REQUIRED', 'STALE_VIEW', 'LOCKED'].includes(result.code)))) {
@@ -721,6 +738,9 @@ useEffect(() => {
       } else if (result.kind === 'recovery') {
         setFeedback('recoveryNeeded');
       } else if (result.kind === 'originalReview') {
+        // For F06 the wire values describe the directory or an original stop.
+        // Never turn "new-draft" into advice to resubmit a device action.
+        if (checkingDevice) return;
         setFeedback(result.eventObservation === 'present' ? 'eventPresentPending' : result.resolution === 'unresolved' ? 'unknown' : result.resolution === 'confirmed' ? 'confirmed' : null);
         if (result.resolution === 'aborted') setReviewFeedback(result.nextStep === 'new-draft' ? 'new-draft' : 'aborted');
         const original = pendingOriginals.find(item => item.originalOperationRef === result.originalOperationRef);
@@ -881,8 +901,8 @@ useEffect(() => {
     // The original pending reply can precede the capability projection that
     // exposes its review. An explicit check first refreshes that same native
     // view; neither the old action list nor a local reference grants admission.
-    if (!controller.canExecute('reviewRecovery')) await refresh();
-    if (!retained() || !controller.canExecute('reviewRecovery')) return;
+    if (!controller.canExecute('reviewRecovery') && !deviceReviewReference(reference)) await refresh();
+    if (!retained() || !controller.canExecute('reviewRecovery', reference)) return;
     await run({type: 'reviewRecovery', originalOperationRef: reference});
   };
   const openRetainedSendDetails = (account: string, room: string, local: number) => {
@@ -1350,7 +1370,7 @@ useEffect(() => {
     setChatDetail(null); setSection('friends'); setContactDetail({account: ready.accountViewRef, id, peerAccountId});
   };
   const chatDetailVisible = !!chatDetailConversation && flow.active && !localClosing && !uncertainRead && activeSection.current === 'chats';
-  const syncObservationNotice = ready ? <Text accessibilityLiveRegion="polite" style={styles.caption}>{ready.lastSyncObservation === 'RATE_WAITING' ? (locale === 'en' ? 'The server asked this session to wait before reading again.' : locale === 'zh-Hant' ? '伺服器要求此工作階段在再次讀取前等待。' : '服务器要求此会话在再次读取前等待。') : ready.lastSyncObservation === 'RATE_READY' ? (locale === 'en' ? 'The waiting period observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的等待期已過，可稍後重新整理檢查。' : '此会话观察到的等待期已过，可稍后刷新检查。') : ready.lastSyncObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'The last sync was temporarily unavailable. Saved messages remain; a later refresh can check again.' : locale === 'zh-Hant' ? '上次同步暫時不可用。已儲存的訊息仍在，可稍後重新檢查。' : '上次同步暂时不可用。已保存的消息仍在，可稍后重新检查。') : ready.lastSyncObservation === 'PARTIAL' ? (locale === 'en' ? 'A sync response was received; some history remains to be filled or processed.' : locale === 'zh-Hant' ? '已收到同步回應，部分歷史仍待補全或處理。' : '已收到同步响应，部分历史仍待补全或处理。') : ready.lastSyncObservation === 'COMPLETED' ? (locale === 'en' ? 'The last sync response was received. This does not confirm current service connectivity or delivery.' : locale === 'zh-Hant' ? '已收到上次同步回應，這不代表服務目前連線或訊息已送達。' : '已收到上次同步响应，这不代表服务目前连通或消息已送达。') : (locale === 'en' ? 'The latest sync result is not known in this session.' : locale === 'zh-Hant' ? '此工作階段的最近同步結果未知。' : '此会话的最近同步结果未知。')}</Text> : null;
+  const syncObservationNotice = ready ? <Text accessibilityLiveRegion={observationLiveRegion(ready.lastSyncObservation)} style={styles.caption}>{ready.lastSyncObservation === 'RATE_WAITING' ? (locale === 'en' ? 'The server asked this session to wait before reading again.' : locale === 'zh-Hant' ? '伺服器要求此工作階段在再次讀取前等待。' : '服务器要求此会话在再次读取前等待。') : ready.lastSyncObservation === 'RATE_READY' ? (locale === 'en' ? 'The waiting period observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的等待期已過，可稍後重新整理檢查。' : '此会话观察到的等待期已过，可稍后刷新检查。') : ready.lastSyncObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'The last sync was temporarily unavailable. Saved messages remain; a later refresh can check again.' : locale === 'zh-Hant' ? '上次同步暫時不可用。已儲存的訊息仍在，可稍後重新檢查。' : '上次同步暂时不可用。已保存的消息仍在，可稍后重新检查。') : ready.lastSyncObservation === 'PARTIAL' ? (locale === 'en' ? 'A sync response was received; some history remains to be filled or processed.' : locale === 'zh-Hant' ? '已收到同步回應，部分歷史仍待補全或處理。' : '已收到同步响应，部分历史仍待补全或处理。') : ready.lastSyncObservation === 'COMPLETED' ? (locale === 'en' ? 'The last sync response was received. This does not confirm current service connectivity or delivery.' : locale === 'zh-Hant' ? '已收到上次同步回應，這不代表服務目前連線或訊息已送達。' : '已收到上次同步响应，这不代表服务目前连通或消息已送达。') : (locale === 'en' ? 'The latest sync result is not known in this session.' : locale === 'zh-Hant' ? '此工作階段的最近同步結果未知。' : '此会话的最近同步结果未知。')}</Text> : null;
   const conversationPane = <KeyboardAvoidingView style={styles.pane} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     {ready && conversationId && <View style={styles.conversationHeader}>
       {(!wide || readReturn) && <Pressable style={styles.iconButton} onPress={() => {if (readReturn) returnToReadPanel(); else if (currentConversationView(false, true)) {++navigationRevision.current; setMobileConversation(false);}}} accessibilityRole="button" accessibilityLabel={readReturn ? t('backToReadResults') : t('back')}><ArrowLeft color={colors.ink} size={22} /></Pressable>}
@@ -1359,7 +1379,7 @@ useEffect(() => {
       <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('searchThisConversation')} onPress={() => openReadPanel('conversation')}><Search size={21} color={colors.muted} /></Pressable><Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t('browseSavedHistory')} onPress={() => openReadPanel('history')}><History size={21} color={colors.muted} /></Pressable>
     </View>}
     {ready && conversationId && syncObservationNotice}
-    {ready && conversationId && <Text accessibilityLiveRegion="polite" style={styles.caption}>{ready.lastHistoryObservation === 'RATE_WAITING' ? (locale === 'en' ? 'An account history read is waiting after a server limit; it may concern another conversation.' : locale === 'zh-Hant' ? '帳戶的一次歷史讀取正因伺服器限制等待，可能涉及其他對話。' : '账户的一次历史读取正因服务器限制等待，可能涉及其他会话。') : ready.lastHistoryObservation === 'RATE_READY' ? (locale === 'en' ? 'The account history wait observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的帳戶歷史等待期已過，可稍後重新整理檢查。' : '此会话观察到的账户历史等待期已过，可稍后刷新检查。') : ready.lastHistoryObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'An account history page is temporarily unavailable. It may belong to another conversation; a later refresh can check it.' : locale === 'zh-Hant' ? '帳戶的一個歷史補頁暫時不可用，可能屬於其他對話；稍後可重新檢查。' : '账户的一个历史补页暂时不可用，可能属于其他会话；稍后可重新检查。') : ready.lastHistoryObservation === 'RESPONSE_RECEIVED' ? (locale === 'en' ? 'An account history page response was received; its history boundary may still be incomplete.' : locale === 'zh-Hant' ? '已收到帳戶的一個歷史補頁回應；其歷史邊界可能仍未完成。' : '已收到账户的一个历史补页响应；其历史边界可能仍未完成。') : (locale === 'en' ? 'The account history page status is unknown in this session.' : locale === 'zh-Hant' ? '此工作階段的帳戶歷史補頁狀態未知。' : '此会话的账户历史补页状态未知。')}</Text>}
+    {ready && conversationId && <Text accessibilityLiveRegion={observationLiveRegion(ready.lastHistoryObservation)} style={styles.caption}>{ready.lastHistoryObservation === 'RATE_WAITING' ? (locale === 'en' ? 'An account history read is waiting after a server limit; it may concern another conversation.' : locale === 'zh-Hant' ? '帳戶的一次歷史讀取正因伺服器限制等待，可能涉及其他對話。' : '账户的一次历史读取正因服务器限制等待，可能涉及其他会话。') : ready.lastHistoryObservation === 'RATE_READY' ? (locale === 'en' ? 'The account history wait observed in this session has elapsed. A later refresh can check again.' : locale === 'zh-Hant' ? '此工作階段觀察到的帳戶歷史等待期已過，可稍後重新整理檢查。' : '此会话观察到的账户历史等待期已过，可稍后刷新检查。') : ready.lastHistoryObservation === 'TEMPORARY_FAILURE' ? (locale === 'en' ? 'An account history page is temporarily unavailable. It may belong to another conversation; a later refresh can check it.' : locale === 'zh-Hant' ? '帳戶的一個歷史補頁暫時不可用，可能屬於其他對話；稍後可重新檢查。' : '账户的一个历史补页暂时不可用，可能属于其他会话；稍后可重新检查。') : ready.lastHistoryObservation === 'RESPONSE_RECEIVED' ? (locale === 'en' ? 'An account history page response was received; its history boundary may still be incomplete.' : locale === 'zh-Hant' ? '已收到帳戶的一個歷史補頁回應；其歷史邊界可能仍未完成。' : '已收到账户的一个历史补页响应；其历史边界可能仍未完成。') : (locale === 'en' ? 'The account history page status is unknown in this session.' : locale === 'zh-Hant' ? '此工作階段的帳戶歷史補頁狀態未知。' : '此会话的账户历史补页状态未知。')}</Text>}
     {ready && conversationId ? <ScrollView ref={conversationScroll} accessibilityLabel={(locale === 'zh-Hant' ? '對話訊息' : locale === 'zh' ? '对话消息' : 'Conversation messages')} contentContainerStyle={wide ? { padding: 20, gap: 16 } : styles.mobileMessages} scrollEventThrottle={100}
       onLayout={event => {
         if (ready?.messageWindow.mode !== 'latest' || !geometryCurrent() || !currentConversationView(true)) return;
@@ -1926,10 +1946,22 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
         void refresh();
       }}><Text style={styles.buttonText}>{(locale === 'zh-Hant' ? '檢查當前狀態' : locale === 'zh' ? '检查当前状态' : 'Check current status')}</Text></Pressable>
   </ScrollView>;
+  const deviceReviewStatus = (resolution?: 'confirmed'|'aborted'|'unresolved') =>
+    <Text accessibilityLiveRegion="polite" style={styles.text}>{resolution === 'confirmed' ?
+      (locale === 'en' ? 'The removal was recorded in the device directory. Revocation across message sessions and relays remains unconfirmed.'
+        : locale === 'zh-Hant' ? '裝置目錄已記錄移除。訊息工作階段與中繼服務的撤銷結果仍待確認。' : '设备目录已记录移除。消息会话与中继服务的撤销结果仍待确认。')
+      : resolution === 'aborted' ?
+      (locale === 'en' ? 'The device request stopped before submission. No new request was started.'
+        : locale === 'zh-Hant' ? '原裝置請求已在提交前停止。沒有發起新請求。' : '原设备请求已在提交前停止。没有发起新请求。')
+      : (locale === 'en' ? 'The device request is still unconfirmed. Checking it will only read the original result.'
+        : locale === 'zh-Hant' ? '裝置請求尚未確認。檢查時只會讀取原請求的結果。' : '设备请求尚未确认。检查时只会读取原请求的结果。')}</Text>;
+  const recoveryDevice = showingDeviceResult && section === 'chats' ? currentDeviceResult : null;
   const recoveryHome = <ScrollView key="recovery" style={styles.pane} contentContainerStyle={styles.content}>
     <Text style={styles.pageTitle}>{(locale === 'zh-Hant' ? '繼續上次操作' : locale === 'zh' ? '继续上次操作' : 'Resume the previous operation')}</Text>
     <Text style={styles.text}>{(locale === 'zh-Hant' ? '上次操作的結果需要確認。先檢查保留的記錄，完成後再繼續聊天。' : locale === 'zh' ? '上次操作的结果需要确认。先检查保留的记录，完成后再继续聊天。' : 'The previous operation needs a status check. Check its saved record before continuing to chat.')}</Text>
-    {recoveryItems.filter(item => item.state !== 'resolved').map(item => <View key={item.originalOperationRef} style={styles.card}>
+    {recoveryDevice && deviceReviewStatus(recoveryDevice.resolution)}
+    {recoveryItems.filter(item => item.state !== 'resolved' && (item.originalOperationRef !== recoveryDevice?.reference ||
+      recoveryDevice.resolution === 'unresolved')).map(item => <View key={item.originalOperationRef} style={styles.card}>
       <Text style={styles.strong}>{item.label}</Text>
       <Text style={styles.text}>{t(item.state === 'unknown' ? 'unknown' : 'reviewRequired')}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel={(locale === 'zh-Hant' ? '檢查上次操作' : locale === 'zh' ? '检查上次操作' : 'Check previous operation')} disabled={blocked('reviewRecovery')} accessibilityState={{disabled: blocked('reviewRecovery')}} style={[styles.button, blocked('reviewRecovery') && styles.buttonDisabled]}
@@ -1976,6 +2008,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   };
   const openOperationDetail = (original: string | null, local: number | null, device?: DeviceDetail) => {
     const current = controller.getSnapshot(), view = current.snapshot;
+    if (deviceReviewReference(original) && (!canNavigateSettings() || current !== flow || current.busy)) return;
     if (device && (!canNavigateSettings() || settingsPage !== 'device-detail' || device !== selectedDeviceDetail ||
       !displayedDevice || displayedDevice.state === 'revoked' || local === null)) return;
     if (!currentScope || !current.active || ownerIsClosing() || current.epoch !== flow.epoch || navigationRevision.current !== renderedNavigation ||
@@ -2002,9 +2035,48 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   // A resolved read-model row is not evidence settling a retained local HOLD.
   // Only the original review result may release that pending operation.
   const displayedNativeOperation = selectedNativeOperation?.state === 'resolved' && displayedPendingOperation ? undefined : selectedNativeOperation;
+  // The personal directory and device IDs cannot identify a request. Keep an
+  // account-scoped way back even when an old device row is no longer visible.
+  const deviceRequests = new Map<string, number | null>();
+  if (ready) {
+    for (const row of ready.recoveries) {
+      if (row.state !== 'resolved' && deviceReviewReference(row.originalOperationRef))
+        deviceRequests.set(row.originalOperationRef, null);
+    }
+    for (const item of flow.pending) {
+      if (item.accountViewRef !== ready.accountViewRef || !deviceReviewReference(item.originalOperationRef)) continue;
+      if (item.command.type === 'reviewDevice' && item.resolution === 'unresolved')
+        deviceRequests.set(item.originalOperationRef, item.localCallId);
+      else deviceRequests.delete(item.originalOperationRef);
+    }
+    if (flow.deviceReview?.account === ready.accountViewRef && flow.deviceReview.epoch === flow.epoch &&
+        flow.deviceReview.resolution !== 'unresolved') deviceRequests.delete(flow.deviceReview.reference);
+  }
+  const deviceOriginal = operationViewReadable && selectedOperationDetail?.account === currentScope &&
+    deviceReviewReference(selectedOperationDetail.original) ? selectedOperationDetail.original : null;
+  const deviceOutcome = showingDeviceResult ? flow.deviceReview?.resolution : undefined;
+  const canCheckOriginal = !!deviceOriginal && controller.canExecute('reviewRecovery', deviceOriginal) && (
+    displayedPendingOperation ? displayedPendingOperation.command.type === 'reviewDevice' &&
+      displayedPendingOperation.resolution === 'unresolved' :
+      !!displayedNativeOperation && displayedNativeOperation.state !== 'resolved');
+  const deviceRequestTitle = locale === 'en' ? 'View original device request' : locale === 'zh-Hant' ? '查看原裝置請求' : '查看原设备请求';
   const pendingOperationLabel = (action: VeilProductCommand['type']) => t(action === 'sendMessage' || action === 'sendAttachment' ? 'send' : action === 'requestContact' ? 'request' : action === 'publishMoment' ? 'publish' : action === 'rejectContact' ? 'rejectContact' : action === 'blockContact' ? 'blockContact' : action === 'unblockContact' ? 'unblockContact' : action === 'reviewDevice' ? 'deviceAccessOperation' : 'pendingOriginal');
   const deviceSettings = <>{accountSetup}{originalLocalControls}{card(Smartphone, 'devices', 'deviceDetail', <>
-      <OwnDirectoryPanel locale={locale} account={ready?.accountViewRef ?? null} scope={ready ? ready.accountViewRef + ':' + flow.epoch : null} />
+      <OwnDirectoryPanel locale={locale} account={ready?.accountViewRef ?? null} scope={ready ? ready.accountViewRef + ':' + flow.epoch : null}
+        isCurrent={() => {
+          const current=controller.getSnapshot();
+          return alive.current && !ownerIsClosing() && activeSection.current==='settings' && settingsPage==='devices' &&
+            navigationRevision.current===renderedNavigation && current.active && current.epoch===flow.epoch &&
+            current.snapshot?.kind==='AUTHORIZED' && current.snapshot.accountViewRef===ready?.accountViewRef;
+        }} />
+      {Array.from(deviceRequests, ([reference, local], index) => {
+        const title = deviceRequests.size === 1 ? deviceRequestTitle : deviceRequestTitle + ' ' + (index + 1);
+        return <Pressable key={reference} accessibilityRole="button" accessibilityLabel={title}
+          disabled={busy} accessibilityState={{disabled: busy}} style={styles.preferenceRow}
+          onPress={() => openOperationDetail(reference, local)}>
+          <Text style={[styles.text, styles.grow]}>{title}</Text><ChevronRight size={18} color={colors.muted} />
+        </Pressable>;
+      })}
       {ready && !ready.devices.length && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en'
         ? 'No devices are visible in this view. Device access cannot be determined here.'
         : locale === 'zh-Hant' ? '目前沒有可顯示的裝置，無法從此清單判斷授權狀態。' : '当前没有可显示的设备，无法从此列表判断授权状态。'}</Text>}
@@ -2057,7 +2129,22 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     {visibleOperationPending.filter(item => !recoveryItems.some(row => row.originalOperationRef === item.originalOperationRef && row.state !== 'resolved')).map(item => <Pressable key={item.localCallId} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View retained operation' : '查看保留的操作'}: ${pendingOperationLabel(item.action)}`} onPress={() => openOperationDetail(item.originalOperationRef, item.localCallId)}><View style={styles.grow}><Text style={styles.strong}>{pendingOperationLabel(item.action)}</Text><Text style={styles.caption}>{t(item.resolution === 'aborted' ? 'aborted' : item.disposition)}</Text></View><ChevronRight size={18} color={colors.muted} /></Pressable>)}
     {!recoveryItems.length && !visibleOperationPending.length && <Text style={styles.text}>{locale === 'en' ? 'No operation records are currently visible.' : locale === 'zh-Hant' ? '目前沒有可顯示的操作記錄。' : '目前没有可显示的操作记录。'}</Text>}
   </>);
-  const operationDetailSettings = operationDevice && !deviceOriginalCurrent() ? deviceChangeNotice : <>
+  const deviceRequestDetail = deviceOriginal && (deviceOutcome || displayedPendingOperation?.command.type === 'reviewDevice' ||
+    (displayedNativeOperation && displayedNativeOperation.state !== 'resolved' && !displayedPendingOperation)) ? <>
+    <Text style={styles.pageTitle}>{t('deviceAccessOperation')}</Text>
+    {deviceReviewStatus(deviceOutcome)}
+    {(!deviceOutcome || deviceOutcome === 'unresolved') && <>
+      <Pressable accessibilityRole="button" accessibilityLabel={t('pendingOriginal')}
+        disabled={!canCheckOriginal} accessibilityState={{disabled: !canCheckOriginal}}
+        style={[styles.button, !canCheckOriginal && styles.buttonDisabled]}
+        onPress={() => {if (canCheckOriginal) void run({type:'reviewRecovery', originalOperationRef:deviceOriginal});}}>
+        <Text style={styles.buttonText}>{t('pendingOriginal')}</Text>
+      </Pressable>
+      {!busy && !canCheckOriginal && <Text style={styles.caption}>{locale === 'en' ? 'The original result is unavailable in this view.'
+        : locale === 'zh-Hant' ? '目前無法在此頁查看原結果。' : '当前无法在此页查看原结果。'}</Text>}
+    </>}
+  </> : null;
+  const operationDetailSettings = operationDevice && !deviceOriginalCurrent() ? deviceChangeNotice : deviceRequestDetail ?? <>
     <Text style={styles.pageTitle}>{displayedNativeOperation?.label ?? (displayedPendingOperation ? pendingOperationLabel(displayedPendingOperation.action) : t('pendingOriginal'))}</Text>
     {displayedNativeOperation || displayedPendingOperation ? <>
       <Text style={styles.text}>{displayedNativeOperation ? (displayedNativeOperation.state === 'resolved' ? (locale === 'en' ? 'This record has been resolved. This does not imply message delivery or read status.' : locale === 'zh-Hant' ? '此記錄已處理；這不代表訊息已送達或已讀。' : '此记录已处理；这不代表消息已送达或已读。') : t(displayedNativeOperation.state === 'unknown' ? 'unknown' : 'reviewRequired')) : t(displayedPendingOperation!.resolution === 'aborted' ? 'aborted' : displayedPendingOperation!.disposition)}</Text>

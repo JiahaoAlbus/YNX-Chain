@@ -91,7 +91,11 @@ export class AccountLoginGate {
       const diagnostic = decodeReturnLinkDiagnostic(value);
       if (this.diagnostic?.state !== 'REJECTED' && (!this.diagnostic || diagnostic.state === 'REJECTED' || diagnostic.completedChecks >= this.diagnostic.completedChecks && !(this.diagnostic.state === 'PASSED' && diagnostic.state !== 'PASSED'))) { this.diagnostic = diagnostic; this.changed(); }
     }).catch(() => {});
-    if (module.readAccountLoginFailureDiagnostic) void Promise.resolve().then(() => module.readAccountLoginFailureDiagnostic!()).then(value => {
+    this.readFailureDiagnostic(module);
+  }
+  private readFailureDiagnostic(module: AccountLoginModule) {
+    void Promise.resolve().then(() => module.readAccountLoginFailureDiagnostic?.()).then(value => {
+      if (value === undefined) return;
       const diagnostic = decodeLoginFailureDiagnostic(value);
       if (!this.failureDiagnostic || this.failureDiagnostic.state === 'NOT_RECORDED') { this.failureDiagnostic = diagnostic; this.changed(); }
     }).catch(() => {});
@@ -146,6 +150,9 @@ export class AccountLoginGate {
           if (this.originalIntent !== null && this.originalIntent !== observed.intent) return result('BUSY');
           this.originalIntent = observed.intent;
           this.beginSelected = true;
+          // Recover only the current owner's in-memory first cause. Never call
+          // observeAccountLogin here, as that can issue an original lookup.
+          if (observed.status === 'REVIEW_REQUIRED') this.readFailureDiagnostic(module);
         }
         return result(observed.status);
       }).catch(() => { this.originalState = 'UNAVAILABLE'; return result('REVIEW_REQUIRED'); });

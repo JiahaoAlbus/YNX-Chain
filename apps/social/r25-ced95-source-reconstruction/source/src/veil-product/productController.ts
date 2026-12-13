@@ -1,4 +1,5 @@
 import { decodeExecuteReply, decodeSnapshotReply, isProductMutation, ownProductCommand, type VeilCallContext } from './productBoundary';
+import { deviceReviewReference } from './productModel';
 import { productActionDisabled, validateProductCommand, type VeilDevice, type VeilProductCommand, type VeilProductErrorCode, type VeilProductResult, type VeilProductSnapshot } from './productModel';
 
 export type VeilPendingOriginal = Readonly<{
@@ -6,6 +7,7 @@ export type VeilPendingOriginal = Readonly<{
   action: VeilProductCommand['type']; command: VeilProductCommand;
   draftRevision: number | null;
   deviceDisplayKey?: symbol;
+  deviceQueryView?: symbol;
   originalOperationRef: string | null; disposition: 'queued' | 'unknown';
   resolution: 'unresolved' | 'confirmed' | 'aborted';
   nextStep: 'review-only' | 'none' | 'new-draft';
@@ -42,6 +44,8 @@ export function retainPendingOriginals(current: readonly VeilPendingOriginal[], 
 }
 export function settlePendingOriginal(current: readonly VeilPendingOriginal[], account: string, result: Extract<VeilProductResult, { kind: 'originalReview' }>): readonly VeilPendingOriginal[] {
   if (result.resolution === 'unresolved') return current;
+  if (deviceReviewReference(result.originalOperationRef) && current.some(item => item.accountViewRef === account &&
+    item.originalOperationRef === result.originalOperationRef && item.command.type !== 'reviewDevice')) return current;
   return Object.freeze(current.map(item => item.accountViewRef === account && item.originalOperationRef === result.originalOperationRef && item.resolution === 'unresolved'
     ? Object.freeze({ ...item, resolution: result.resolution, nextStep: result.nextStep }) : item));
 }
@@ -49,6 +53,7 @@ export type VeilAdmission = Readonly<{ context: VeilCallContext; command: VeilPr
 export type VeilControllerState = Readonly<{
   snapshot: VeilProductSnapshot | null; busy: boolean; epoch: number; active: boolean;
   needsRead: boolean; pending: readonly VeilPendingOriginal[];
+  deviceReview?: Readonly<{account: string; epoch: number; reference: string; resolution: 'confirmed' | 'aborted' | 'unresolved'}>;
   error: VeilProductErrorCode | null;
 }>;
 const scope = (snapshot: VeilProductSnapshot | null) => snapshot?.kind === 'AUTHORIZED' || snapshot?.kind === 'RECOVERY_REQUIRED' ? snapshot : null;
@@ -65,11 +70,13 @@ export class VeilProductController {
   private listeners = new Set<() => void>();
   // UI continuity only. Never send these keys to Native or treat them as device proofs.
   private readonly deviceDisplayKeys = new WeakMap<VeilDevice, symbol>();
+  private deviceQueryView = Symbol();
   deviceDisplayKey(row: VeilDevice) { return this.deviceDisplayKeys.get(row); }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private update(patch: Partial<VeilControllerState>) {
-    const published = Object.freeze({ ...this.state, ...patch });
+    const published = Object.freeze({ ...this.state, ...patch,
+      ...(patch.epoch !== undefined && patch.epoch !== this.state.epoch && {deviceReview: undefined}) });
     this.state = published;
     // Observers do not own native admission or its result. A broken render
     // listener cannot strand a flight, rewrite an outcome or skip release.
@@ -90,8 +97,23 @@ export class VeilProductController {
     // Publish the cleared view and retained original in the same transition.
     this.update({ active, pending, snapshot: null, epoch: this.state.epoch + 1, needsRead: true, error: null });
   }
-  canExecute(action: VeilProductCommand['type']): boolean {
-    if (!this.state.active || this.state.needsRead || this.admission || productActionDisabled(this.state.snapshot, action)) return false;
+  private retainedDeviceQuery(reference?: string) {
+    const view = this.state.snapshot;
+    if (!deviceReviewReference(reference) || view?.kind !== 'AUTHORIZED') return false;
+    const original = this.state.pending.find(item => item.accountViewRef === view.accountViewRef &&
+      item.originalOperationRef === reference && item.resolution === 'unresolved' &&
+      item.deviceQueryView === this.deviceQueryView && item.viewRevision === view.viewRevision);
+    if (original?.command.type !== 'reviewDevice' || !original.deviceDisplayKey) return false;
+    const command = original.command;
+    return view.devices.some(row => row.id === command.deviceId && row.state !== 'revoked' &&
+      this.deviceDisplayKey(row) === original.deviceDisplayKey);
+  }
+  canExecute(action: VeilProductCommand['type'], originalReference?: string): boolean {
+    if (!this.state.active || this.state.needsRead || this.admission) return false;
+    // The only extra path is the private pending reply's exact read reference.
+    // Neither a visible device nor a command hint creates such an association.
+    if (productActionDisabled(this.state.snapshot, action) &&
+        !(action === 'reviewRecovery' && this.retainedDeviceQuery(originalReference))) return false;
     const account = scope(this.state.snapshot)?.accountViewRef;
     if (!account) return false;
     if (!['openConversation', 'searchLocalMessages', 'viewStoredMessage', 'markConversationRead', 'loadDraft', 'selectAttachment', 'openAttachment', 'reviewRecovery'].includes(action) && this.state.pending.some(item => item.accountViewRef === account && (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))) return false;
@@ -109,16 +131,27 @@ export class VeilProductController {
     const deviceDisplayKey = device && this.deviceDisplayKey(device);
     const lease: VeilAdmission = Object.freeze({ context, command: owned, draftRevision, ...(deviceDisplayKey && {deviceDisplayKey}) });
     this.admission = lease;
-    this.update({ busy: true, error: null });
+    // Only the last device query can defer its own automatic refresh while
+    // its result is displayed. The retained operation itself stays in pending.
+    this.update({ busy: true, error: null, ...(this.state.deviceReview && {deviceReview: undefined}) });
     return lease;
   }
   beginRead(): VeilAdmission | null { return this.take(null); }
   beginExecute(command: VeilProductCommand, draftRevision: number | null = null): VeilAdmission | null {
-    if (!this.canExecute(command.type)) return null;
+    if (!this.canExecute(command.type, command.type === 'reviewRecovery' ? command.originalOperationRef : undefined)) return null;
     const view = scope(this.state.snapshot);
     if (!view || validateProductCommand(command)) { this.update({ error: 'INPUT_INVALID' }); return null; }
     if (command.type === 'reviewRecovery') {
       const nativeItems = view.kind === 'AUTHORIZED' ? view.recoveries : view.items;
+      if (deviceReviewReference(command.originalOperationRef)) {
+        // Never let a reserved F06 route settle a message, contact or draft.
+        const previous = this.state.deviceReview;
+        if (previous?.account === view.accountViewRef && previous.epoch === this.state.epoch &&
+            previous.reference === command.originalOperationRef && previous.resolution !== 'unresolved') return null;
+        if (this.state.pending.some(item => item.accountViewRef === view.accountViewRef &&
+            item.originalOperationRef === command.originalOperationRef &&
+            (item.command.type !== 'reviewDevice' || item.resolution !== 'unresolved'))) return null;
+      }
       if (!nativeItems.some(item => item.originalOperationRef === command.originalOperationRef && item.state !== 'resolved') && !this.state.pending.some(item => item.accountViewRef === view.accountViewRef && item.originalOperationRef === command.originalOperationRef && (item.resolution === 'unresolved' || (item.resolution === 'aborted' && item.nextStep !== 'new-draft')))) return null;
     } else {
       if (view.kind !== 'AUTHORIZED' || command.viewRevision !== view.viewRevision) { this.update({ error: 'STALE_VIEW' }); return null; }
@@ -144,6 +177,10 @@ export class VeilProductController {
   private current(lease: VeilAdmission) { return this.state.active && this.admission === lease && this.state.epoch === lease.context.epoch; }
   private install(snapshot: VeilProductSnapshot, pending: readonly VeilPendingOriginal[] = this.state.pending) {
     const old = scope(this.state.snapshot); const next = scope(snapshot);
+    // Break continuity even if A -> B -> A was batched into one render.
+    if (old?.kind !== 'AUTHORIZED' || next?.kind !== 'AUTHORIZED' ||
+        old.accountViewRef !== next.accountViewRef || old.viewRevision !== next.viewRevision)
+      this.deviceQueryView = Symbol();
     // Track every decoded projection, including transitions batched into one render.
     // A missing row breaks continuity even if the exact same fields reappear.
     if (next?.kind === 'AUTHORIZED' && next.devices.length) {
@@ -159,17 +196,15 @@ export class VeilProductController {
     if (old?.accountViewRef !== next?.accountViewRef || old?.viewRevision !== next?.viewRevision) this.selection = null;
     return this.update({ snapshot, pending, needsRead: false, ...(old?.accountViewRef !== next?.accountViewRef ? { epoch: this.state.epoch + 1 } : {}) });
   }
-  private pendingFor(lease: VeilAdmission, originalOperationRef: string | null, disposition: 'queued' | 'unknown') {
+  private pendingFor(lease: VeilAdmission, originalOperationRef: string | null, disposition: 'queued' | 'unknown', deviceQuery = false) {
     if (!lease.command || !isProductMutation(lease.command) || !lease.context.accountViewRef || !lease.context.viewRevision) return this.state.pending;
     return retainPendingOriginals(this.state.pending, {
       accountViewRef: lease.context.accountViewRef, viewRevision: lease.context.viewRevision, localCallId: lease.context.callId,
       action: lease.command.type, command: lease.command, draftRevision: lease.draftRevision,
       ...(lease.deviceDisplayKey && {deviceDisplayKey: lease.deviceDisplayKey}),
+      ...(deviceQuery && lease.command.type === 'reviewDevice' && {deviceQueryView: this.deviceQueryView}),
       originalOperationRef, disposition, resolution: 'unresolved', nextStep: 'review-only',
     });
-  }
-  private unresolved(lease: VeilAdmission, originalOperationRef: string | null, disposition: 'queued' | 'unknown') {
-    return this.update({ pending: this.pendingFor(lease, originalOperationRef, disposition) });
   }
   private reject(lease: VeilAdmission, error: VeilProductErrorCode) {
     if (!this.current(lease)) return false;
@@ -215,11 +250,19 @@ export class VeilProductController {
     try {
       const result = decodeExecuteReply(raw, lease.context, lease.command);
       let published = true;
-      if (result.kind === 'pending') published = this.unresolved(lease, result.originalOperationRef, result.disposition);
+      if (result.kind === 'pending') published = this.update({ pending:
+        this.pendingFor(lease, result.originalOperationRef, result.disposition, result.nextStep === 'review-only') });
       else if (result.kind === 'snapshot') published = this.install(result.snapshot);
       else if (result.kind === 'attachmentSelection') this.selection = Object.freeze({ account: lease.context.accountViewRef!, view: lease.context.viewRevision!, conversation: 'conversationId' in lease.command ? lease.command.conversationId : '', reference: result.selectionReference });
       else if (result.kind === 'originalReview') {
-        published = this.update({ pending: settlePendingOriginal(this.state.pending, lease.context.accountViewRef!, result), needsRead: result.resolution !== 'unresolved' });
+        const account = lease.context.accountViewRef!;
+        published = this.update({
+          pending: settlePendingOriginal(this.state.pending, account, result),
+          needsRead: result.resolution !== 'unresolved',
+          ...(deviceReviewReference(result.originalOperationRef) && {deviceReview: Object.freeze({
+            account, epoch: lease.context.epoch, reference: result.originalOperationRef, resolution: result.resolution,
+          })}),
+        });
       } else if (result.kind === 'recovery') {
         // A recovery view is not a definite-not-applied result for this call.
         // Empty/unrelated recovery items cannot settle its original draft.

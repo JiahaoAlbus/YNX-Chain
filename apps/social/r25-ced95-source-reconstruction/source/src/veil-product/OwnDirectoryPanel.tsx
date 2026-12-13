@@ -6,10 +6,10 @@ import {useProductTheme} from './useProductTheme';
 import type {VeilLocale} from './copy';
 // UI instance ownership only; never an authority or a Native operation token.
 let selectedPanel: object | null = null;
-export function OwnDirectoryPanel({account,scope,locale}:{account:string|null;scope:string|null;locale:VeilLocale}){
+export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:string|null;scope:string|null;locale:VeilLocale;isCurrent?:()=>boolean}){
  const {styles}=useProductTheme();
  const panel=useMemo(()=>({}),[scope,account]);
- const mayObserve=()=>{const owner=ownerLifecycleGate.getSnapshot();return selectedPanel===panel&&!!scope&&!!account&&AppState.currentState==='active'&&!owner.selected&&(!owner.result||owner.result.closeStatus==='NOT_SELECTED')&&ownDirectoryGate.getSnapshot().scope===scope;};
+ const mayObserve=()=>{const owner=ownerLifecycleGate.getSnapshot();return selectedPanel===panel&&!!scope&&!!account&&AppState.currentState==='active'&&!owner.selected&&(!owner.result||owner.result.closeStatus==='NOT_SELECTED')&&ownDirectoryGate.getSnapshot().scope===scope&&(!isCurrent||isCurrent());};
  const snapshot=useSyncExternalStore(ownDirectoryGate.subscribe,ownDirectoryGate.getSnapshot,ownDirectoryGate.getSnapshot);
  const ownerSnapshot=useSyncExternalStore(ownerLifecycleGate.subscribe,ownerLifecycleGate.getSnapshot,ownerLifecycleGate.getSnapshot);
  const ownerBlocked=ownerSnapshot.selected || (!!ownerSnapshot.result && ownerSnapshot.result.closeStatus!=='NOT_SELECTED');
@@ -20,6 +20,7 @@ export function OwnDirectoryPanel({account,scope,locale}:{account:string|null;sc
   if(wasActive&&mayObserve())ownDirectoryGate.observeCurrent(mayObserve);
   const appState=AppState.addEventListener('change',state=>{
    const returned=state==='active'&&!wasActive;wasActive=state==='active';
+   if(!wasActive && selectedPanel===panel && ownDirectoryGate.getSnapshot().scope===scope)ownDirectoryGate.hide();
    if(returned&&mayObserve())ownDirectoryGate.observeCurrent(mayObserve);
   });
   return()=>{appState.remove();if(selectedPanel!==panel)return;selectedPanel=null;if(ownDirectoryGate.getSnapshot().scope===scope)ownDirectoryGate.select(null,null);};
@@ -38,7 +39,14 @@ export function OwnDirectoryPanel({account,scope,locale}:{account:string|null;sc
   CLOSED_ERROR:t('The local read was released with its original failure retained.','本地读取引用已释放，原失败记录仍保留。','本地讀取引用已釋放，原失敗記錄仍保留。'),
   UNAVAILABLE:t('The account’s device directory is currently unavailable.','当前无法读取此账户的设备目录。','目前無法讀取此帳戶的裝置目錄。'),
  }[state];
- const run=(action:'read'|'observe'|'close')=>{if(active&&mayObserve())void ownDirectoryGate.run(action,mayObserve);};
+ const current=()=>active&&!snapshot.pending&&ownDirectoryGate.getSnapshot()===snapshot&&mayObserve();
+ const run=(action:'read'|'observe'|'close')=>{
+  if(!current()||(action==='read'&&state!=='NOT_REQUESTED'&&state!=='UNAVAILABLE')||
+     (action==='close'&&(state==='NOT_REQUESTED'||state==='CLOSED'||state==='CLOSED_ERROR')))return;
+  void ownDirectoryGate.run(action,mayObserve);
+ };
+ const data=active&&!ownerBlocked&&!snapshot.pending&&AppState.currentState==='active'&&(!isCurrent||isCurrent())&&
+  result?.accountViewRef===account ? result.data : null;
  return <View style={{gap:10}}>
   <Text style={styles.strong}>{t('Device directory','设备目录','裝置目錄')}</Text>
   <Text accessibilityLiveRegion="polite" style={styles.caption}>{snapshot.pending?t('Waiting for the same original read…','正在等待同一原读取…','正在等待同一原讀取…'):detail}</Text>
@@ -49,7 +57,30 @@ export function OwnDirectoryPanel({account,scope,locale}:{account:string|null;sc
    <Pressable accessibilityRole="button" accessibilityLabel={t('Check original directory read','查看原目录读取','查看原目錄讀取')} disabled={!active||ownerBlocked||snapshot.pending} onPress={()=>run('observe')}><Text style={styles.strong}>{t('Check state','查看状态','查看狀態')}</Text></Pressable>
    <Pressable accessibilityRole="button" accessibilityLabel={t('Close directory read','关闭目录读取','關閉目錄讀取')} disabled={!active||ownerBlocked||snapshot.pending||state==='NOT_REQUESTED'||state==='CLOSED'||state==='CLOSED_ERROR'} onPress={()=>run('close')}><Text style={styles.strong}>{t(state==='CLOSING'?'Continue closing':'Close read',state==='CLOSING'?'继续关闭':'关闭读取',state==='CLOSING'?'繼續關閉':'關閉讀取')}</Text></Pressable>
   </View>
-  {active&&state==='OBSERVED'&&result?.accountViewRef===account&&result.data?.devices.map(row=><View key={row.device+':'+row.generation} style={styles.wrapRow}><Text selectable style={[styles.text,styles.grow]}>{row.device}</Text><Text style={styles.caption}>{row.state==='committed'?t('Registered','已登记','已登記'):t('Removed','已移除','已移除')}</Text></View>)}
+  {data&&snapshot.detail==='changed'&&<Text accessibilityLiveRegion="polite" style={styles.caption}>
+   {t('The directory record changed. Select a record again to see its details.','目录记录已变化，请重新选择要查看的记录。','目錄記錄已變更，請重新選擇要查看的記錄。')}
+  </Text>}
+  {data?.devices.map(row=>{
+   const expanded=snapshot.detail===row;
+   const status=row.state==='committed'?t('Registered','已登记','已登記'):t('Removed','已移除','已移除');
+   return <View key={row.device+':'+row.generation} style={{gap:6}}>
+    <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+      accessibilityLabel={t('View directory record: ','查看目录记录：','查看目錄記錄：')+row.device+' #'+row.generation}
+      accessibilityValue={{text:status}} style={styles.wrapRow}
+      onPress={()=>{if(current())ownDirectoryGate.toggleDetail(snapshot,row);}}>
+     <Text style={[styles.text,styles.grow]}>{row.device} #{row.generation}</Text>
+     <Text style={styles.caption}>{status}</Text>
+     <Text style={styles.strong}>{expanded?t('Hide details','收起','收起'):t('Details','详情','詳情')}</Text>
+    </Pressable>
+    {expanded&&<View style={{gap:4}}>
+     <Text selectable style={styles.text}>{row.device}</Text>
+     <Text style={styles.caption}>{t('Generation ','登记代次 ','登記代次 ')+row.generation}</Text>
+     <Text style={styles.caption}>{t('Directory epoch ','目录周期 ','目錄週期 ')+data.epoch}</Text>
+     <Text style={styles.caption}>{t('Sequence ','序号 ','序號 ')+data.sequence}</Text>
+     <Text style={styles.caption}>{t('Check state verifies the original read. It does not fetch a new directory.','查看状态只复核原读取结果，不重新获取目录。','查看狀態只複核原讀取結果，不重新取得目錄。')}</Text>
+    </View>}
+   </View>;
+  })}
   <Text style={styles.caption}>{t('Directory registration is separate from device approval and secure chat. Removal here does not confirm that every message session has been revoked.','目录登记与设备授权、安全聊天分别确认。此处移除记录不代表所有消息会话均已撤销。','目錄登記與裝置授權、安全聊天分別確認。此處移除紀錄不代表所有訊息會話均已撤銷。')}</Text>
  </View>;
 }

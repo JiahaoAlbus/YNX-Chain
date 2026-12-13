@@ -29,14 +29,42 @@ export function decodeDirectoryResult(raw:unknown):DirectoryResult{
  if(r.state==='OBSERVED'?(typeof r.data!=='string'||!r.accountViewRef||r.firstFailureRetained):r.data!==null)throw Error('DIRECTORY_PUBLICATION');
  return Object.freeze({version:1,state:r.state as DirectoryResult['state'],accountViewRef:r.accountViewRef as string|null,data:r.state==='OBSERVED'?decodeDirectory(r.data as string):null,firstFailureRetained:r.firstFailureRetained});
 }
+type DirectorySnapshot = Readonly<{
+ scope:string|null; pending:boolean; result:DirectoryResult|null;
+ detail:DirectoryRow|'changed'|null;
+}>;
 export class OwnDirectoryGate{
  private generation=0;private scope:string|null=null;private account:string|null=null;private listeners=new Set<()=>void>();private active:Promise<void>|null=null;
  private observationRequested: (() => boolean) | null = null;
- private snapshot:Readonly<{scope:string|null;pending:boolean;result:DirectoryResult|null}>=Object.freeze({scope:null,pending:false,result:null});
+ private window=0;
+ private snapshot:DirectorySnapshot=Object.freeze({scope:null,pending:false,result:null,detail:null});
  constructor(private readonly load:()=>Promise<OwnDirectoryModule|null>){}
  readonly subscribe=(f:()=>void)=>{this.listeners.add(f);return()=>{this.listeners.delete(f);};};
  readonly getSnapshot=()=>this.snapshot;
- private publish(result:DirectoryResult|null){this.snapshot=Object.freeze({scope:this.scope,pending:!!this.active,result});for(const f of this.listeners){try{f();}catch{/* A view observer cannot discard original work. */}}}
+ private publish(result:DirectoryResult|null, detail=this.snapshot.detail){
+  // A presentation selection never crosses a registration or a realm. A
+  // disappearance between React renders also breaks continuity.
+  if(!result?.data) detail=null;
+  else if(detail && detail!=='changed'){
+   const selected=detail;
+   detail=this.snapshot.result?.data?.realm===result.data.realm ? result.data.devices.find(row=>
+    row.device===selected.device && row.generation===selected.generation &&
+    row.registrationSHA256===selected.registrationSHA256 && row.state===selected.state) ?? 'changed' : 'changed';
+  }
+  this.snapshot=Object.freeze({scope:this.scope,pending:!!this.active,result,detail});
+  for(const f of this.listeners){try{f();}catch{/* An observer cannot discard original work. */}}
+ }
+ toggleDetail(snapshot:DirectorySnapshot,row:DirectoryRow){
+  if(this.active || snapshot!==this.snapshot || !this.account || snapshot.result?.accountViewRef!==this.account ||
+     !snapshot.result.data?.devices.includes(row))return;
+  this.publish(snapshot.result,snapshot.detail===row?null:row);
+ }
+ hide(){
+  // Invalidate presentation and queued calls, not an in-flight original.
+  // Its first failure / close state must survive the background transition.
+  ++this.window;this.observationRequested=null;
+  this.publish(this.snapshot.result?.data ? null : this.snapshot.result,null);
+ }
  select(scope:string|null,account:string|null){
   if(scope===this.scope&&account===this.account)return;
   this.scope=scope;this.account=account;++this.generation;this.observationRequested=null;this.publish(null);
@@ -49,13 +77,15 @@ export class OwnDirectoryGate{
  async run(action:OwnDirectoryAction,admit?:()=>boolean):Promise<void>{
  if(!this.scope||!this.account)return;
  if(this.active)return this.active; // no replacement call, even across scope changes
- const generation=this.generation,account=this.account;
+ const generation=this.generation,account=this.account,window=this.window;
  const operation=Promise.resolve().then(this.load).then(async m=>{
  // Loading may outlive navigation or account selection. Refuse stale actions
  // before the physical bridge call; publication fencing alone is too late.
- if(generation!==this.generation||account!==this.account||!this.scope||(admit&&!admit()))return null;
+ if(generation!==this.generation||window!==this.window||account!==this.account||!this.scope||(admit&&!admit()))return null;
  if(!m)return Object.freeze({version:1 as const,state:'UNAVAILABLE' as const,accountViewRef:null,data:null,firstFailureRetained:false});return decodeDirectoryResult(await m.observeOwnDeviceDirectory(action));}).then(result=>{
- if(result===null||generation!==this.generation)return;if(result.accountViewRef!==null&&result.accountViewRef!==account)throw Error('DIRECTORY_ACCOUNT_CHANGED');this.publish(result);
+ if(result===null||generation!==this.generation)return;
+ if(result.accountViewRef!==null&&result.accountViewRef!==account)throw Error('DIRECTORY_ACCOUNT_CHANGED');
+ if(window===this.window||!result.data)this.publish(result);
  }).catch(()=>{if(generation===this.generation)this.publish(Object.freeze({version:1,state:'RETAINED',accountViewRef:account,data:null,firstFailureRetained:true}));});
  this.active=operation;this.publish(this.snapshot.result);
  try{await operation;}finally{

@@ -74,7 +74,8 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
             internal fun originalCopy(): ByteArray = bytes.copyOf()
             override fun toString() = "RuntimeCoreOriginals[unverified public transport]"
         }
-        data class Refused(val reason: Failure, val httpStatus: Int = 0, val remoteOutcomeUnknown: Boolean = false) : Outcome()
+        data class Refused(val reason: Failure, val httpStatus: Int = 0, val remoteOutcomeUnknown: Boolean = false,
+            val businessError: VeilLoginBusinessError? = null) : Outcome()
     }
     /** Native-only launch object: never serialize/forward this through JS. */
     class BrowserHandoff internal constructor(private val owner: VeilSocialLoginClient, private val url: String) {
@@ -298,8 +299,24 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
         launch(url)
         return true
     }
-    private class Refusal(val reason: Failure) : Exception()
+    private class Refusal(val reason: Failure, val businessError: VeilLoginBusinessError? = null) : Exception()
     private fun refuse(reason: Failure): Nothing = throw Refusal(reason)
+
+    private fun httpRefusal(operation: String, response: okhttp3.Response): Nothing {
+        if (!VeilLoginBusinessError.supports(operation)) refuse(Failure.HTTP_REFUSED)
+        val detail = try {
+            val body = response.body
+            val encoding = response.headers.values("Content-Encoding")
+            if (body != null && jsonMime(response.headers.values("Content-Type")) &&
+                (encoding.isEmpty() || encoding.singleOrNull()?.equals("identity", true) == true)) {
+                VeilLoginBusinessError.match(operation, profile, response.code, body)
+            } else null
+        } catch (_: Exception) {
+            // Failure to read optional detail must never replace the original HTTP refusal.
+            null
+        }
+        throw Refusal(Failure.HTTP_REFUSED, detail)
+    }
 
     private fun transact(operation: String, selected: Intent? = null, callback: String? = null, handoff: BrowserHandoff? = null,
         firstDeviceOriginal: VeilCryptoEngineOwner.FirstDeviceIntent? = null,
@@ -436,6 +453,8 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     .header("Origin", ORIGIN).header("Cache-Control", "no-store, no-cache")
                     .header("Pragma", "no-cache").header("Accept", if (operation == "first-device-runtime-core") RUNTIME_CORE_MIME else "application/json")
                     .header("Accept-Encoding", "identity")
+                if (operation == "original" && profile == VeilSocialLoginProfile.M1_QA)
+                    builder.header("X-YNX-Social-Login-Progress", "captured-v1")
                 cookiePair?.let { builder.header("Cookie", it) }
                 if (operation == "status" || operation == "callback" || operation == "original") builder.get()
                 else if (firstDeviceBody != null) builder.post(firstDeviceBody.toRequestBody(JSON)) // bytes: NO charset parameter
@@ -474,6 +493,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
             submitted = true
             val result = call.execute().use { response ->
                 code = response.code
+                val returnedPair = response.headers.values("Set-Cookie").isNotEmpty()
                 synchronized(gate) {
                     // Retain initial custody even on HTTP errors. Never publish
                     // a late success or silently overwrite another association.
@@ -494,7 +514,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     Outcome.CallbackBound
                 } else {
                     if (code in 300..399) refuse(Failure.REDIRECT_REFUSED)
-                    if (code != 200) refuse(Failure.HTTP_REFUSED)
+                    if (code != 200) httpRefusal(operation, response)
                     val mime = response.headers.values("Content-Type")
                     if (operation == "first-device-runtime-core") {
                         if (mime != listOf(RUNTIME_CORE_MIME)) refuse(Failure.INVALID_RESPONSE)
@@ -602,7 +622,19 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                                         checkNotNull(enrollmentRecords)
                                     else Outcome.ChallengeState(challengeState)
                                 }
-                            } else decode(operation, flatJSON(text))
+                            } else {
+                                val values = flatJSON(text)
+                                if (operation == "original" && profile == VeilSocialLoginProfile.M1_QA &&
+                                    values["Phase"] == "FAMILY_RESPONSE_CAPTURED_UNVERIFIED") {
+                                    // A status read alone never proves an account. Require the server to
+                                    // return the exact original pair and commit its custody first.
+                                    if (!returnedPair) refuse(Failure.ASSOCIATION_REQUIRED)
+                                    val state = decode("status", values) as Outcome.State
+                                    if (!java.time.Instant.parse(state.expiresAt).isAfter(java.time.Instant.now()))
+                                        refuse(Failure.INVALID_RESPONSE)
+                                    state
+                                } else decode(operation, values)
+                            }
                             }
                         }
                     } finally { buffer.fill(0) }
@@ -646,6 +678,12 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     if (now < result.prepared.original.value("issuedAtMs").toLong() ||
                         now >= result.prepared.original.expiresMs) refuse(Failure.ASSOCIATION_REQUIRED)
                 }
+                if (result is Outcome.AccountObserved) {
+                    // Commit only after the response and body have closed and the epoch is still live.
+                    if (stopped || operation != "account" || cookiePair == null) refuse(Failure.CANCELLED)
+                    originalAccount = result.subject to result.generation
+                    accountObserved = true
+                }
                 if (result is Outcome.Authorization) browser = result.browser
                 if (operation == "first-device-cancel" && result is Outcome.ChallengeState && result.status == "CHALLENGE_CANCELED")
                     checkNotNull(challengeOriginal).acknowledgeCancellation()
@@ -665,7 +703,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                 is InterruptedIOException -> Failure.TIMEOUT
                 else -> Failure.NO_RESPONSE
             }
-            return Outcome.Refused(reason, code, submitted)
+            return Outcome.Refused(reason, code, submitted, (e as? Refusal)?.businessError)
         } finally {
             synchronized(gate) { active = null; busy = false; if (closed) erase() }
         }
@@ -701,8 +739,6 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     stopped = true; epoch++
                     refuse(Failure.ASSOCIATION_REQUIRED)
                 }
-                originalAccount = observed
-                accountObserved = true
                 Outcome.AccountObserved(subject, generation)
             }
             "cancel" -> {

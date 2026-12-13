@@ -217,3 +217,41 @@ test('rate-limit notices are localized and an unknown next snapshot clears them'
 
 
 test('a partial sync reports remaining history without starting a read or claiming completion',async()=>{const ui=screen(1000,v=>({...v,lastSyncObservation:'PARTIAL'}));const reads=ui.reads();assert.ok(ui.all(n=>n.type==='Text'&&n.props.children.includes('A sync response was received; some history remains to be filled or processed.')).length);assert.equal(ui.commands.length,0);assert.equal(ui.reads(),reads);});
+
+test('account switch keeps both unknown captions readable without announcing placeholder results',async()=>{
+  const ui=screen();
+  const before=ui.reads();
+  const sync='The latest sync result is not known in this session.';
+  const history='The account history page status is unknown in this session.';
+  for(const value of [undefined,'NOT_OBSERVED','UNKNOWN']){
+    const defaults=ui.snapshot('public-b','room-b');
+    ui.publishSnapshot(value===undefined?defaults:{...defaults,lastSyncObservation:value,lastHistoryObservation:value});
+    await ui.tick();
+    const captions=ui.all(n=>n.type==='Text'&&(n.props.children.includes(sync)||n.props.children.includes(history)));
+    assert.equal(captions.length,2);
+    assert.deepEqual(captions.filter(n=>n.props.accessibilityLiveRegion==='polite').map(n=>n.props.children[0]),[]);
+    const view=ui.controller.getSnapshot().snapshot;
+    assert.ok(view?.kind==='AUTHORIZED');
+    assert.equal(view.lastSyncObservation,value??'UNKNOWN');
+    assert.equal(view.lastHistoryObservation,value??'UNKNOWN');
+  }
+  assert.equal(ui.reads(),before);
+  assert.deepEqual(ui.commands,[]);
+});
+
+test('only actual sync and history observations announce, including independent changes',async()=>{
+  const ui=screen();
+  const before=ui.reads();
+  for(const [sync,history] of [
+    ['TEMPORARY_FAILURE','UNKNOWN'],['UNKNOWN','RESPONSE_RECEIVED'],['RATE_WAITING','RATE_WAITING'],
+    ['RATE_READY','RATE_READY'],['PARTIAL','TEMPORARY_FAILURE'],['COMPLETED','NOT_OBSERVED'],
+  ] as const){
+    ui.publishSnapshot({...ui.snapshot(),lastSyncObservation:sync,lastHistoryObservation:history});
+    await ui.tick();
+    const live=ui.all(n=>n.type==='Text'&&n.props.accessibilityLiveRegion==='polite');
+    assert.equal(live.length,Number(sync!=='UNKNOWN')+Number(history!=='UNKNOWN'&&history!=='NOT_OBSERVED'));
+    assert.ok(live.every(n=>!/(unknown in this session|not known in this session)/.test(n.props.children.join(''))));
+  }
+  assert.equal(ui.reads(),before);
+  assert.deepEqual(ui.commands,[]);
+});

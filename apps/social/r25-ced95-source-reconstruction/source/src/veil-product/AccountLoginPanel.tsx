@@ -127,6 +127,7 @@ export function AccountLoginPanel({intent, locale, disabled, controlsVisible = t
   if (!controlsVisible) return null;
   const text = copy[locale];
   const failure = attempt.failureDiagnostic;
+  const businessError = failure && Object.hasOwn(failure, 'businessError') ? failure.businessError : undefined;
   const startConnectionFailed = attempt.status === 'REVIEW_REQUIRED' &&
     failure?.state === 'CLIENT_REFUSED' && failure.operation === 'START' &&
     failure.reason === 'TLS_FAILED' && failure.httpStatus === 0 && !failure.remoteOutcomeUnknown;
@@ -155,6 +156,7 @@ export function AccountLoginPanel({intent, locale, disabled, controlsVisible = t
         <Text style={styles.caption}>{(locale === 'zh-Hant' ? '僅顯示本進程記錄的首個診斷，不會重發請求；舊進程未保存的原因無法補回。返回連結通過不代表帳戶或裝置已授權。' : locale === 'zh' ? '仅显示本进程记录的首个诊断，不会重发请求；旧进程未保存的原因无法补回。返回链接通过不代表账户或设备已授权。' : 'First diagnostic recorded in this process only. No request is retried and missing details from an old process cannot be recovered. Passing return-link checks is not account or device approval.')}</Text>
         {attempt.diagnostic && <Text selectable style={styles.caption}>{(locale === 'zh-Hant' ? '返回連結' : locale === 'zh' ? '返回链接' : 'Return link')}: {attempt.diagnostic.state} ({attempt.diagnostic.completedChecks}/{attempt.diagnostic.totalChecks}) / {attempt.diagnostic.check} / {attempt.diagnostic.outcome}</Text>}
         {attempt.failureDiagnostic && <Text selectable style={styles.caption}>{(locale === 'zh-Hant' ? '原登入診斷' : locale === 'zh' ? '原登录诊断' : 'Original sign-in diagnostic')}: {attempt.failureDiagnostic.state} / {attempt.failureDiagnostic.operation} / {attempt.failureDiagnostic.reason} / HTTP {attempt.failureDiagnostic.httpStatus} / {(locale === 'zh-Hant' ? '遠端結果未知' : locale === 'zh' ? '远端结果未知' : 'Remote outcome unknown')}: {String(attempt.failureDiagnostic.remoteOutcomeUnknown)} / {attempt.failureDiagnostic.exception}</Text>}
+        {businessError && <Text selectable style={styles.caption}>{locale === 'zh-Hant' ? '登入錯誤碼' : locale === 'zh' ? '登录错误码' : 'Sign-in error code'} {businessError}</Text>}
       </>}
     </>}
   </View>;

@@ -478,7 +478,7 @@ class VeilSocialLoginCoordinator private constructor(
                     synchronized(gate) { needsOriginalRecovery = false }
                     "AWAIT_CALLBACK" // no browser launch, account or device grant
                 }
-                else -> project(recovered, VeilLoginFailureDiagnostic.Operation.LOGIN_WORKER)
+                else -> project(recovered, VeilLoginFailureDiagnostic.Operation.ORIGINAL)
             }
         }
         snapshot()
@@ -506,7 +506,16 @@ class VeilSocialLoginCoordinator private constructor(
                         if (allowed() && browser.open(activity, recovered.browser)) "AUTHORIZATION_OPENED"
                         else if (allowed()) "REVIEW_REQUIRED" else "CANCELLED"
                     }
-                    else -> project(recovered, VeilLoginFailureDiagnostic.Operation.LOGIN_WORKER)
+                    is VeilSocialLoginClient.Outcome.State -> {
+                        // Explicit Continue on the retained case only. Passive observation above never
+                        // introspects, redeems, launches a browser or accepts a device.
+                        if (recovered.intent != wanted || recovered.phase != "FAMILY_RESPONSE_CAPTURED_UNVERIFIED" ||
+                            !allowed()) return@launchLocked "REVIEW_REQUIRED"
+                        val account = client.observeAccount()
+                        if (!allowed()) return@launchLocked "CANCELLED"
+                        project(account, VeilLoginFailureDiagnostic.Operation.ACCOUNT_OBSERVE)
+                    }
+                    else -> project(recovered, VeilLoginFailureDiagnostic.Operation.ORIGINAL)
                 }
             }
             return@synchronized snapshot()
@@ -668,7 +677,12 @@ class VeilSocialLoginCoordinator private constructor(
         if (result is VeilSocialLoginClient.Outcome.Refused) failures.refused(result, operation)
         return when (result) {
         is VeilSocialLoginClient.Outcome.AccountObserved -> {
-            synchronized(gate) { accountObserved = true }
+            synchronized(gate) {
+                if (closed) return "CLOSED"
+                if (cancelled) return "CANCELLED"
+                accountObserved = true
+                needsOriginalRecovery = false
+            }
             "ACCOUNT_OBSERVED"
         }
         is VeilSocialLoginClient.Outcome.Refused -> when (result.reason) {

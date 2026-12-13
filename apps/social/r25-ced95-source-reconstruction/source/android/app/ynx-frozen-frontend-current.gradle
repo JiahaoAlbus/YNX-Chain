@@ -34,7 +34,7 @@ if (frozenCurrentManifestRaw.length < 1 || frozenCurrentManifestRaw.length > 327
 }
 def frozenCurrentManifest = new groovy.json.JsonSlurper().parseText(new String(frozenCurrentManifestRaw, 'UTF-8'))
 if (frozenCurrentManifest.schema != 1 ||
-    frozenCurrentManifest.sourceInputsSha256 != 'd5a90e87e6b640d5d8850c9301e4153be06449aa4ba9447085e3716616d148d1' ||
+    frozenCurrentManifest.sourceInputsSha256 != '0f06e69bb6b8bf69355da1fb18c395761100c658a4591be270e0975ba3e9def6' ||
     !(frozenCurrentManifest.files instanceof List) || frozenCurrentManifest.files.size() != 4) {
     throw new GradleException('SOCIAL_CURRENT_SOURCE_OR_EXPORT_CONTRACT_MISMATCH')
 }
