@@ -12,3 +12,12 @@ private error is logged. The HTTP error contract and original custody are
 unchanged. The QA route checks run in the actual Linux kernel package. The
 server is a linked candidate without activation pins. Approval and actual
 deployment remain outstanding. This does not change the Android package.
+
+R6.2 is distributed here as a Go-only patch against the private R6.1 Linux
+input, applied once after the previous overlays. It is not a standalone
+checkout. Preimage and result SHA256 pins apply to the listed project files.
+QA16 client bytes are unchanged. Both Linux programs were built together.
+Isolated tests covered an unsigned launch refusal, route entry, public
+registration verification, profile binding and sealed login state transitions.
+No activation or independent approval is included. Real authority, current
+Native registration, a directory reader and a contact issuer remain necessary.

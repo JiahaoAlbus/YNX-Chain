@@ -1,0 +1,1104 @@
+diff --git a/cmd/ynx-sociald/m1qa_first_device_startup.go b/cmd/ynx-sociald/m1qa_first_device_startup.go
+index fc3701cb8..8eb63da20 100644
+--- a/cmd/ynx-sociald/m1qa_first_device_startup.go
++++ b/cmd/ynx-sociald/m1qa_first_device_startup.go
+@@ -39,19 +39,41 @@ func (r *socialLoginRuntime) mountM1QAFirstDevice(ctx context.Context, h *kernel
+ 		return nil, kernel.ErrFirstAuthorizationUnavailable
+ 	}
+ 	preparation, err := loadSourceProducerStartup(lookup, s)
+-	if err != nil { return nil, err }
++	if err != nil {
++		return nil, err
++	}
+ 	sealed, err := loadDedicatedSealedSourceStartup(lookup, s, preparation, dedicatedSealedSourceProcess)
+-	if err != nil { return nil, err }
++	if err != nil {
++		return nil, err
++	}
+ 	if err := firstEnrollmentSourcePreflight(ctx, source, s); err != nil {
+ 		return nil, err
+ 	}
+ 	// The same loaded Source/Native startup must precede QA consumer binding.
+ 	// Loading is not an approval; all existing independent checks still apply.
+-	if sealed != nil {
+-		if source == nil { return nil, kernel.ErrFirstAuthorizationUnavailable }
+-		if err := source.LoadDedicatedSealedRoleInputs(ctx, sealed.path); err != nil { return nil, err }
++	if selection.ordinarySourceInputsPath != "" {
++		// Only the originally admitted metadata may select this loader. Never
++		// retry a failed sealed/ordinary selection through the other mechanism.
++		if err := validateQAOrdinaryMode(ctx, source, selection, lookup, dedicatedM1QAOrdinaryProcess, dedicatedSealedSourceProcess); err != nil {
++			return nil, err
++		}
++		if err := checkQAOrdinaryPreparation(selection.ordinarySourceInputsPath, preparation, sealed, lookup); err != nil {
++			return nil, err
++		}
++		if err := source.LoadDedicatedOrdinaryRoleInputs(ctx, selection.ordinarySourceInputsPath); err != nil {
++			return nil, err
++		}
++	} else if sealed != nil {
++		if source == nil {
++			return nil, kernel.ErrFirstAuthorizationUnavailable
++		}
++		if err := source.LoadDedicatedSealedRoleInputs(ctx, sealed.path); err != nil {
++			return nil, err
++		}
++	}
++	if err := firstEnrollmentSourcePreflight(ctx, source, s); err != nil {
++		return nil, err
+ 	}
+-	if err := firstEnrollmentSourcePreflight(ctx, source, s); err != nil { return nil, err }
+ 	store, err := kernel.OpenFirstDeviceAuthorizationStore(selection.runtime.ChallengeDirectory)
+ 	if store != nil {
+ 		r.challenges = store
+@@ -65,7 +87,9 @@ func (r *socialLoginRuntime) mountM1QAFirstDevice(ctx context.Context, h *kernel
+ 		r.authority = authority
+ 		r.releases.authority = authority
+ 	}
+-	if err != nil { return nil, err }
++	if err != nil {
++		return nil, err
++	}
+ 	if s.mode == "authority-v3" && authority == nil {
+ 		return nil, kernel.ErrFirstAuthorizationUnavailable
+ 	}
+diff --git a/cmd/ynx-sociald/m1qa_login_construction.go b/cmd/ynx-sociald/m1qa_login_construction.go
+index 746536fd9..26c361afa 100644
+--- a/cmd/ynx-sociald/m1qa_login_construction.go
++++ b/cmd/ynx-sociald/m1qa_login_construction.go
+@@ -11,12 +11,13 @@ import (
+ // this private startup slot. No ENV, request, flag or public setter selects it.
+ // Nil is deliberate until that actual approved selection is supplied.
+ type socialM1QALoginStartupSelection struct {
+-	firstDevice  *firstEnrollmentStartup
+-	profile      centralbrowserfamily.SocialM1QATrustedProfileConfig
+-	runtime      socialLoginRuntimeConfig
+-	operation    *socialM1QAOperationStartupSelection
+-	provisioning *socialM1QAOperationProvisioning
+-	nativeHost   *socialNativeHostStartupSelection
++	firstDevice              *firstEnrollmentStartup
++	ordinarySourceInputsPath string
++	profile                  centralbrowserfamily.SocialM1QATrustedProfileConfig
++	runtime                  socialLoginRuntimeConfig
++	operation                *socialM1QAOperationStartupSelection
++	provisioning             *socialM1QAOperationProvisioning
++	nativeHost               *socialNativeHostStartupSelection
+ }
+ 
+ var normalM1QALoginSelection *socialM1QALoginStartupSelection
+diff --git a/cmd/ynx-sociald/m1qa_login_selection_config.go b/cmd/ynx-sociald/m1qa_login_selection_config.go
+index 87ddfd414..7336fcf1a 100644
+--- a/cmd/ynx-sociald/m1qa_login_selection_config.go
++++ b/cmd/ynx-sociald/m1qa_login_selection_config.go
+@@ -35,14 +35,15 @@ var (
+ // Ordinary public deployment metadata only. Owner objects, approval booleans,
+ // private material, clocks and protocol overrides cannot be decoded from it.
+ type socialM1QAStartupMetadata struct {
+-	profile            centralbrowserfamily.SocialM1QATrustedProfileConfig
+-	directory          string
+-	sealKeyFile        string
+-	signerConfigFile   string
+-	operation          *socialM1QAOperationProvisioning
+-	native             *socialM1QANativeStartupMetadata
+-	firstDevice        *firstEnrollmentStartup
+-	challengeDirectory string
++	profile                  centralbrowserfamily.SocialM1QATrustedProfileConfig
++	directory                string
++	sealKeyFile              string
++	signerConfigFile         string
++	operation                *socialM1QAOperationProvisioning
++	native                   *socialM1QANativeStartupMetadata
++	firstDevice              *firstEnrollmentStartup
++	challengeDirectory       string
++	ordinarySourceInputsPath string
+ }
+ 
+ func loadSocialM1QALoginStartupSelection(ctx context.Context, lookup func(string) (string, bool)) (*socialM1QALoginStartupSelection, bool, error) {
+@@ -88,6 +89,9 @@ func loadSocialM1QALoginStartupSelection(ctx context.Context, lookup func(string
+ 	if m.operation != nil {
+ 		paths = append(paths, m.operation.owner.RootPath, m.operation.owner.CertificatePath, m.operation.owner.NodeConfigPath, m.operation.privateKeyFile)
+ 	}
++	if m.ordinarySourceInputsPath != "" {
++		paths = append(paths, m.ordinarySourceInputsPath)
++	}
+ 	if m.native != nil {
+ 		paths = append(paths, m.native.source.RootPath, m.native.hostKeyFile, m.native.selectionFile)
+ 	}
+@@ -121,6 +125,9 @@ func loadSocialM1QALoginStartupSelection(ctx context.Context, lookup func(string
+ 		return nil, true, errSocialM1QAStartupConfiguration
+ 	}
+ 	var firstDevice *firstEnrollmentStartup
++	if m.ordinarySourceInputsPath != "" && (m.ordinarySourceInputsPath == runtime.PrivateKeyFile || m.ordinarySourceInputsPath == m.profile.ProfilePath+".registry") {
++		return nil, true, errSocialM1QAStartupConfiguration
++	}
+ 	if m.firstDevice != nil {
+ 		selected, err := loadFirstEnrollmentStartup(lookupSelected, runtime, runtimeEnabled)
+ 		if err != nil || !m1QAFirstDevicePaths(runtime, selected) || runtime.ChallengeDirectory == runtime.PrivateKeyFile {
+@@ -138,7 +145,7 @@ func loadSocialM1QALoginStartupSelection(ctx context.Context, lookup func(string
+ 			return nil, true, errSocialM1QAStartupConfiguration
+ 		}
+ 	}
+-	selection := &socialM1QALoginStartupSelection{profile: m.profile, runtime: runtime, provisioning: m.operation, firstDevice: firstDevice}
++	selection := &socialM1QALoginStartupSelection{profile: m.profile, runtime: runtime, provisioning: m.operation, firstDevice: firstDevice, ordinarySourceInputsPath: m.ordinarySourceInputsPath}
+ 	if m.native != nil {
+ 		selection.nativeHost, selection.firstDevice, err = loadSocialM1QANativeStartupSelection(ctx, m, selection.runtime, append(paths, runtime.PrivateKeyFile))
+ 		if err != nil {
+@@ -223,6 +230,7 @@ func decodeSocialM1QAStartupMetadata(data []byte) (socialM1QAStartupMetadata, er
+ 		"nativeMinimumStatusSequence":       &native.source.MinimumStatusSequence,
+ 	}
+ 	required := len(fields) + len(sizes)
++	fields["ordinarySourceInputsPath"] = &out.ordinarySourceInputsPath
+ 	for key, target := range firstDeviceFields {
+ 		fields[key] = target
+ 	}
+@@ -312,6 +320,12 @@ func decodeSocialM1QAStartupMetadata(data []byte) (socialM1QAStartupMetadata, er
+ 			nativeCount++
+ 		}
+ 	}
++	if seen["ordinarySourceInputsPath"] {
++		required++
++		if nativeCount == 0 || !validOrdinaryFile(out.ordinarySourceInputsPath) {
++			return out, errSocialM1QAStartupConfiguration
++		}
++	}
+ 	// Preserve the complete native group. Standalone storage instead requires
+ 	// its explicit authority-v3 mode; neither can silently downgrade.
+ 	if len(seen)-operationCount-nativeCount-firstDeviceCount-modeCount != required ||
+diff --git a/cmd/ynx-sociald/m1qa_login_startup.go b/cmd/ynx-sociald/m1qa_login_startup.go
+index 36ef72675..876a62a51 100644
+--- a/cmd/ynx-sociald/m1qa_login_startup.go
++++ b/cmd/ynx-sociald/m1qa_login_startup.go
+@@ -37,6 +37,9 @@ func openNormalSocialProduct(ctx context.Context, source *kernel.SourceAuthority
+ 			normalM1QALoginSelection = selection
+ 		}
+ 	}
++	if err := validateQAOrdinaryMode(ctx, source, normalM1QALoginSelection, lookup, dedicatedM1QAOrdinaryProcess, dedicatedSealedSourceProcess); err != nil {
++		return nil, err
++	}
+ 	if len(qa) == 0 && normalM1QALoginSelection != nil {
+ 		if normalM1QALoginRuntime != nil {
+ 			return nil, errSocialLoginRuntimeConfig
+diff --git a/cmd/ynx-sociald/m1qa_ordinary.go b/cmd/ynx-sociald/m1qa_ordinary.go
+new file mode 100644
+index 000000000..cc4bc721c
+--- /dev/null
++++ b/cmd/ynx-sociald/m1qa_ordinary.go
+@@ -0,0 +1,49 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"context"
++	"github.com/JiahaoAlbus/YNX-Chain/internal/social/kernel"
++	"strings"
++)
++
++// Like dedicatedSealedSourceProcess, configured once before request handling.
++// No command line, ENV or request may provide an authority or select another
++// public metadata file. The file is in the independently pinned QA startup.
++var dedicatedM1QAOrdinaryProcess bool
++
++func validOrdinaryFile(path string) bool {
++	return socialLoginCleanFilePath(path) && !strings.ContainsAny(path, "\r\n\x00")
++}
++func validateQAOrdinaryMode(ctx context.Context, source *kernel.SourceAuthorityRuntime, s *socialM1QALoginStartupSelection, lookup func(string) (string, bool), ordinary, sealed bool) error {
++	selected := s != nil && s.ordinarySourceInputsPath != ""
++	if !ordinary && !selected {
++		return nil
++	}
++	if !ordinary || !selected || sealed || lookup == nil || s.firstDevice == nil || s.firstDevice.mode != "authority-v3" || s.provisioning == nil || s.nativeHost == nil || !validOrdinaryFile(s.ordinarySourceInputsPath) {
++		return errSocialM1QAStartupConfiguration
++	}
++	if _, exists := lookup("YNX_SOCIAL_SEALED_SOURCE_ROLES_FILE"); exists {
++		return errSocialM1QAStartupAmbiguous
++	}
++	boot, enabled := lookup(socialM1QAStartupConfigEnvironment)
++	if !enabled || !socialLoginCleanFilePath(boot) || boot == s.ordinarySourceInputsPath {
++		return errSocialM1QAStartupConfiguration
++	}
++	p, ok := lookup("YNX_SOCIAL_SOURCE_ISSUANCE_PREPARE_FILE")
++	if !ok || !socialLoginCleanFilePath(p) || p == s.ordinarySourceInputsPath {
++		return errSocialLoginRuntimeConfig
++	}
++	return firstEnrollmentSourcePreflight(ctx, source, *s.firstDevice)
++}
++func checkQAOrdinaryPreparation(path string, p *sourceProducerStartup, sealed *dedicatedSealedSourceStartup, lookup func(string) (string, bool)) error {
++	if lookup == nil || !validOrdinaryFile(path) || sealed != nil || p == nil || p.ExistingJournal == path || p.NativePolicyJournal == path {
++		return errSocialLoginRuntimeConfig
++	}
++	file, ok := lookup("YNX_SOCIAL_SOURCE_ISSUANCE_PREPARE_FILE")
++	if !ok || !socialLoginCleanFilePath(file) || file == path {
++		return errSocialLoginRuntimeConfig
++	}
++	return nil
++}
+diff --git a/cmd/ynx-sociald/m1qa_ordinary_test.go b/cmd/ynx-sociald/m1qa_ordinary_test.go
+new file mode 100644
+index 000000000..b5e8e01e4
+--- /dev/null
++++ b/cmd/ynx-sociald/m1qa_ordinary_test.go
+@@ -0,0 +1,62 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"context"
++	"errors"
++	"github.com/JiahaoAlbus/YNX-Chain/internal/social/kernel"
++	"testing"
++)
++
++func TestM1QAOrdinarySelectionRequiresExactMode(t *testing.T) {
++	s := &socialM1QALoginStartupSelection{ordinarySourceInputsPath: "/data/roles", firstDevice: &firstEnrollmentStartup{mode: "authority-v3"}, provisioning: &socialM1QAOperationProvisioning{}, nativeHost: &socialNativeHostStartupSelection{}}
++	fields := map[string]string{socialM1QAStartupConfigEnvironment: "/data/boot", "YNX_SOCIAL_SOURCE_ISSUANCE_PREPARE_FILE": "/data/prepare"}
++	lookup := func(k string) (string, bool) { v, ok := fields[k]; return v, ok }
++	ctx := context.Background()
++	if e := validateQAOrdinaryMode(ctx, nil, nil, lookup, false, true); e != nil {
++		t.Fatal("legacy mode", e)
++	}
++	if e := validateQAOrdinaryMode(ctx, nil, nil, lookup, true, false); e == nil {
++		t.Fatal("flag alone")
++	}
++	for _, flags := range [][2]bool{{true, true}, {false, true}, {false, false}} {
++		if !errors.Is(validateQAOrdinaryMode(ctx, nil, s, lookup, flags[0], flags[1]), errSocialM1QAStartupConfiguration) {
++			t.Fatal("mixed or implicit selection")
++		}
++	}
++	fields["YNX_SOCIAL_SEALED_SOURCE_ROLES_FILE"] = "/data/sealed"
++	if !errors.Is(validateQAOrdinaryMode(ctx, nil, s, lookup, true, false), errSocialM1QAStartupAmbiguous) {
++		t.Fatal("sealed fallback")
++	}
++	delete(fields, "YNX_SOCIAL_SEALED_SOURCE_ROLES_FILE")
++	if !errors.Is(validateQAOrdinaryMode(ctx, nil, s, lookup, true, false), kernel.ErrFirstAuthorizationUnavailable) {
++		t.Fatal("missing runtime")
++	}
++	primary := errors.New("missing original registration")
++	ctx = context.WithValue(ctx, socialSourceStartupFailureKey{}, primary)
++	if !errors.Is(validateQAOrdinaryMode(ctx, nil, s, lookup, true, false), primary) {
++		t.Fatal("lost original source error")
++	}
++	cancelled, stop := context.WithCancel(ctx)
++	stop()
++	err := validateQAOrdinaryMode(cancelled, nil, s, lookup, true, false)
++	if !errors.Is(err, primary) || !errors.Is(err, context.Canceled) {
++		t.Fatal("cancellation replaced source failure")
++	}
++}
++func TestM1QAOrdinaryPreparationPaths(t *testing.T) {
++	lookup := func(string) (string, bool) { return "/qa/preparation", true }
++	p := &sourceProducerStartup{Version: 2, ExistingJournal: "/qa/journal", NativePolicyJournal: "/qa/policy"}
++	if err := checkQAOrdinaryPreparation("/qa/roles", p, nil, lookup); err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range []string{"", "relative", "/qa/../roles", "/qa/journal", "/qa/policy", "/qa/preparation", "/qa/roles\x00"} {
++		if checkQAOrdinaryPreparation(path, p, nil, lookup) == nil {
++			t.Fatal("invalid selector admitted")
++		}
++	}
++	if checkQAOrdinaryPreparation("/qa/roles", nil, nil, lookup) == nil || checkQAOrdinaryPreparation("/qa/roles", p, &dedicatedSealedSourceStartup{}, lookup) == nil {
++		t.Fatal("role confusion")
++	}
++}
+diff --git a/cmd/ynx-sociald/m1qa_registration_check.go b/cmd/ynx-sociald/m1qa_registration_check.go
+new file mode 100644
+index 000000000..5e09b720a
+--- /dev/null
++++ b/cmd/ynx-sociald/m1qa_registration_check.go
+@@ -0,0 +1,98 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	cb "github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++func registrationCheckReason(err error) string {
++	switch {
++	case errors.Is(err, errSocialM1QAStartupUnadmitted):
++		return "STARTUP_APPROVAL_REQUIRED"
++	case errors.Is(err, errSocialM1QAStartupPin):
++		return "STARTUP_DIGEST_MISMATCH"
++	case errors.Is(err, cb.ErrSocialM1QAProfileInvalid):
++		return "LOGIN_PROFILE_INVALID"
++	case errors.Is(err, cb.ErrSocialM1QAOperationOwnerInvalid):
++		return "OPERATION_REGISTRATION_INVALID"
++	case errors.Is(err, cb.ErrSocialNativeInstanceInvalid):
++		return "NATIVE_INSTANCE_INVALID"
++	default:
++		return "INPUTS_INCOMPLETE_OR_UNAVAILABLE"
++	}
++}
++
++// Use exactly the daemon's startup selection, not arbitrary paths, substitute
++// providers or wall-clock overrides. The output contains only deployment DATA.
++func inspectSocialM1QA(ctx context.Context, lookup func(string) (string, bool)) (out string, err error) {
++	s, enabled, err := loadSocialM1QALoginStartupSelection(ctx, lookup)
++	if err != nil {
++		return "", err
++	}
++	if !enabled || s == nil || s.provisioning == nil {
++		return "", errSocialM1QAStartupConfiguration
++	}
++	p, err := cb.OpenSocialM1QATrustedProfile(s.profile)
++	closeCheck := func(c interface{ Close() error }) {
++		if e := c.Close(); e != nil {
++			out = ""
++			err = errors.Join(err, e)
++		}
++	}
++	if p != nil {
++		defer closeCheck(p)
++	}
++	if err != nil {
++		return "", err
++	}
++	b, err := p.Binding()
++	if err != nil {
++		return "", err
++	}
++	v, err := p.RegistrationVersion(ctx, b.RegistrationID, b.Revision)
++	if err != nil {
++		return "", err
++	}
++	op := s.provisioning
++	reg, err := cb.InspectSocialM1QAOperationRegistration(ctx, op.owner, op.keyID, op.public)
++	if err != nil {
++		return "", err
++	}
++	if b.ClientID != reg.ClientID || b.Origin != reg.Origin || b.RedirectURI != reg.RedirectURI {
++		return "", errSocialM1QAStartupConfiguration
++	}
++	report := map[string]any{"scope": "PUBLIC_REGISTRATION_SNAPSHOT", "activated": false, "signerOpened": false, "versionCode": v.Android.VersionCode, "profileId": v.RegistrationID, "profileRevision": v.Revision, "profileExpiryMs": v.ExpiresAtMs, "operationId": reg.RegistrationID, "operationRevision": reg.Revision, "operationExpiryMs": reg.ExpiresAtMs, "registrationConfigSelected": s.firstDevice != nil, "nativeStatus": "NOT_CONFIGURED", "ordinaryInputsSelected": s.ordinarySourceInputsPath != ""}
++	if s.nativeHost != nil {
++		cfg := s.nativeHost.source
++		cfg.ExpectedServiceBinaryDigest, err = originalNativeExecutableDigest()
++		if err != nil {
++			return "", err
++		}
++		n, e := cb.OpenSocialNativeInstanceSource(cfg)
++		if n != nil {
++			defer closeCheck(n)
++		}
++		if e != nil {
++			return "", e
++		}
++		if e = n.RequireRegisteredProfile(ctx, p); e != nil {
++			return "", e
++		}
++		binding, e := n.Binding(ctx)
++		if e != nil {
++			return "", e
++		}
++		report["nativeStatus"] = binding.Status
++		report["nativeExpiryMs"] = binding.ExpiresAtMS
++		report["serviceSHA256"] = cfg.ExpectedServiceBinaryDigest
++	}
++	if err = p.Current(ctx); err != nil {
++		return "", err
++	}
++	data, err := json.Marshal(report)
++	return string(data), err
++}
+diff --git a/cmd/ynx-sociald/main.go b/cmd/ynx-sociald/main.go
+index 8658b3ad0..68ded3507 100644
+--- a/cmd/ynx-sociald/main.go
++++ b/cmd/ynx-sociald/main.go
+@@ -24,16 +24,46 @@ func main() {
+ 	registerSocialLoginInitializationFlags(flag.CommandLine)
+ 	registerFirstDeviceChallengeInitializationFlag(flag.CommandLine)
+ 	registerSourceIssuanceInitializationFlag(flag.CommandLine)
+-	dedicatedSource := flag.Bool("dedicated-sealed-source",false,"select this dedicated Linux sealed-source process; never grants custody or signing permission")
+- flag.Parse()
+- dedicatedSealedSourceProcess=*dedicatedSource
++	dedicatedSource := flag.Bool("dedicated-sealed-source", false, "select this dedicated Linux sealed-source process; never grants custody or signing permission")
++	checkRegistered := flag.Bool("check-m1qa-registration", false, "verify independently admitted public login and operation files without starting any listener or opening a signer")
++	ordinary := flag.Bool("dedicated-m1qa-ordinary-source", false, "select approved QA ordinary-separated-uid-v1 public inputs, no implicit fallback")
++	flag.Parse()
++	if *ordinary {
++		if *dedicatedSource || *checkConfig || *checkRegistered || flag.NArg() != 0 {
++			log.Fatal("M1QA_SOURCE_SELECTION_CONFLICT")
++		}
++		flag.Visit(func(f *flag.Flag) {
++			if strings.HasPrefix(f.Name, "init-") {
++				log.Fatal("M1QA_SOURCE_SELECTION_CONFLICT")
++			}
++		})
++	}
++	dedicatedM1QAOrdinaryProcess = *ordinary
++	if *checkRegistered {
++		if flag.NFlag() != 1 || flag.NArg() != 0 {
++			log.Fatal("M1QA_CHECK_MUST_BE_EXCLUSIVE")
++		}
++		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++		report, err := inspectSocialM1QA(ctx, os.LookupEnv)
++		cancel()
++		if err != nil {
++			log.Fatal("M1QA_CHECK_FAILED ", registrationCheckReason(err))
++		}
++		fmt.Println(report)
++		return
++	}
++	dedicatedSealedSourceProcess = *dedicatedSource
+ 	var sourceRuntime *kernel.SourceAuthorityRuntime
+- defer func(){
+-  // Existing close refuses uncertain producer disposal. Do not release its
+-  // original input custody before that exact close completes successfully.
+-  closeNormalSocialLoginRuntime()
+-  if sourceRuntime!=nil{if err:=sourceRuntime.CloseDedicatedSealedRoleInputs();err!=nil{log.Print("Social sealed source input cleanup uncertain; original retained: ",err)}}
+- }()
++	defer func() {
++		// Existing close refuses uncertain producer disposal. Do not release its
++		// original input custody before that exact close completes successfully.
++		closeNormalSocialLoginRuntime()
++		if sourceRuntime != nil {
++			if err := sourceRuntime.CloseDedicatedSealedRoleInputs(); err != nil {
++				log.Print("Social sealed source input cleanup uncertain; original retained: ", err)
++			}
++		}
++	}()
+ 	if handled, err := handleSourceIssuanceInitialization(flag.CommandLine); handled {
+ 		if err != nil {
+ 			log.Fatal(err)
+@@ -84,7 +114,7 @@ func main() {
+ 	defer stop()
+ 	loadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+ 	var sourceErr error
+- sourceRuntime, sourceErr = kernel.LoadSourceAuthority(loadCtx, *authorityFile)
++	sourceRuntime, sourceErr = kernel.LoadSourceAuthority(loadCtx, *authorityFile)
+ 	cancel()
+ 	if *checkConfig {
+ 		if sourceErr != nil {
+@@ -101,7 +131,15 @@ func main() {
+ 	// state. This dormant new-core entry cannot silently route to old crypto.
+ 	productHandler, startupErr := openNormalSocialProductFromSource(ctx, sourceRuntime, sourceErr, os.LookupEnv)
+ 	if startupErr != nil {
+-		log.Fatal("Social startup refused without fallback: ", startupErr)
++		// log.Fatal would skip deferred draining of a partially opened source.
++		log.Print("Social startup refused without fallback: ", startupErr)
++		closeNormalSocialLoginRuntime()
++		if sourceRuntime != nil {
++			if e := sourceRuntime.CloseDedicatedSealedRoleInputs(); e != nil {
++				log.Print("Social source cleanup uncertain; original retained")
++			}
++		}
++		os.Exit(1)
+ 	}
+ 	defer productHandler.CloseIdleConnections()
+ 	server := newSocialHTTPServer(*httpAddr, publicAssets.handler(productHandler))
+diff --git a/cmd/ynx-sociald/native_host_publication_startup.go b/cmd/ynx-sociald/native_host_publication_startup.go
+index e03862839..59d4593fe 100644
+--- a/cmd/ynx-sociald/native_host_publication_startup.go
++++ b/cmd/ynx-sociald/native_host_publication_startup.go
+@@ -52,6 +52,9 @@ func (r *socialLoginRuntime) openNativeHostSource(ctx context.Context, selection
+ 		r.nativeSource = source
+ 		r.releases.nativeSource = source
+ 	}
++	if err == nil {
++		err = source.RequireRegisteredProfile(ctx, r.m1qaProfile)
++	}
+ 	return source, err
+ }
+ 
+diff --git a/internal/centralbrowserfamily/social_m1qa_operation_owner.go b/internal/centralbrowserfamily/social_m1qa_operation_owner.go
+index e3cc1caec..3607db878 100644
+--- a/internal/centralbrowserfamily/social_m1qa_operation_owner.go
++++ b/internal/centralbrowserfamily/social_m1qa_operation_owner.go
+@@ -121,6 +121,21 @@ func OpenSocialM1QAOperationOwner(c SocialM1QAOperationOwnerConfig, keyID string
+ 			}
+ 		}
+ 	}()
++	if err := o.loadOperationRegistration(keyID, public); err != nil {
++		return nil, err
++	}
++	o.ready = true
++	if e := o.Current(context.Background()); e != nil {
++		return nil, e
++	}
++	good = true
++	return o, nil
++}
++
++// Both paths verify exactly the same signed certificate and full node registry.
++// Only OpenSocialM1QAOperationOwner may mark an owner ready or install a signer.
++func (o *SocialM1QAOperationOwner) loadOperationRegistration(keyID string, public ed25519.PublicKey) error {
++	c := o.config
+ 	var raw [][]byte
+ 	for _, s := range []struct {
+ 		path, digest string
+@@ -129,108 +144,132 @@ func OpenSocialM1QAOperationOwner(c SocialM1QAOperationOwnerConfig, keyID string
+ 		h, b, e := m1holdOwned(s.path, s.digest, s.size)
+ 		o.files = append(o.files, h...)
+ 		if e != nil {
+-			return nil, e
++			return e
+ 		}
+ 		raw = append(raw, b)
+ 	}
+ 	root, e := m1parse(raw[0])
+ 	if e != nil || !m1exact(root, "version", "purpose", "rootId", "rootKeyId", "publicKey") || m1int(root, "version") != 1 || m1str(root, "purpose") != SocialM1QAOperationOwnerPurpose || !m1token(m1str(root, "rootId")) || !m1token(m1str(root, "rootKeyId")) {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	rootPublic, e := m1OperationPublic(m1str(root, "publicKey"))
+ 	if e != nil {
+-		return nil, e
++		return e
+ 	}
+ 	env, e := m1parse(raw[1])
+ 	if e != nil || !m1exact(env, "body", "signature") {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	body, ok := env["body"].(map[string]any)
+ 	if !ok || !m1exact(body, "version", "purpose", "rootId", "rootKeyId", "registrationId", "revision", "environment", "clientId", "origin", "redirectUri", "keyId", "publicKey", "actions", "nodeConfigDigest", "issuedAtMs", "expiresAtMs") {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	for k, want := range map[string]string{"purpose": SocialM1QAOperationOwnerPurpose, "rootId": m1str(root, "rootId"), "rootKeyId": m1str(root, "rootKeyId"), "environment": "testnet-qa", "clientId": m1OperationClient, "origin": "https://social.ynxweb4.com", "redirectUri": "https://social.ynxweb4.com/sso/m1qa/callback", "keyId": keyID, "nodeConfigDigest": c.ExpectedNodeConfigDigest} {
+ 		if m1str(body, k) != want {
+-			return nil, ErrSocialM1QAOperationOwnerInvalid
++			return ErrSocialM1QAOperationOwnerInvalid
+ 		}
+ 	}
+ 	issued, expires := m1int(body, "issuedAtMs"), m1int(body, "expiresAtMs")
+ 	if m1int(body, "version") != 1 || m1int(body, "revision") < 1 || !m1token(m1str(body, "registrationId")) || !m1OperationActions(body["actions"]) || issued < 0 || expires <= issued || expires-issued > 86400000 {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	delegated, e := m1b64(m1str(body, "publicKey"), 32)
+ 	if e != nil || !bytes.Equal(delegated, public) {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	signature, e := m1b64(m1str(env, "signature"), 64)
+ 	if e != nil {
+-		return nil, e
++		return e
+ 	}
+ 	canonical, e := m1canonical(body)
+ 	if e != nil || !ed25519.Verify(rootPublic, append([]byte(SocialM1QAOperationOwnerDomain), canonical...), signature) {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	// Parse and validate every original Node v1 row, never select a DTO row only.
+ 	node, e := m1parse(raw[2])
+ 	if e != nil || !m1exact(node, "version", "purpose", "registrations") || m1str(node, "version") != "ynx-social-account-operation-registrations/v1" || m1str(node, "purpose") != "social-original-operation/v1" {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	rows, ok := node["registrations"].([]any)
+ 	if !ok || len(rows) < 1 || len(rows) > 16 {
+-		return nil, ErrSocialM1QAOperationOwnerInvalid
++		return ErrSocialM1QAOperationOwnerInvalid
+ 	}
+ 	seen := map[string]bool{}
+ 	found := false
+ 	for _, v := range rows {
+ 		row, ok := v.(map[string]any)
+ 		if !ok || !m1exact(row, "clientId", "origin", "redirectUri", "keyId", "publicKey", "actions") {
+-			return nil, ErrSocialM1QAOperationOwnerInvalid
++			return ErrSocialM1QAOperationOwnerInvalid
+ 		}
+ 		id, client := m1str(row, "keyId"), m1str(row, "clientId")
+ 		redirect := "https://social.ynxweb4.com/sso/callback"
+ 		if client == m1OperationClient {
+ 			redirect = "https://social.ynxweb4.com/sso/m1qa/callback"
+ 		} else if client != "ynx-social-v1-sso-v1" {
+-			return nil, ErrSocialM1QAOperationOwnerInvalid
++			return ErrSocialM1QAOperationOwnerInvalid
+ 		}
+ 		if !m1token(id) || seen[id] || m1str(row, "origin") != "https://social.ynxweb4.com" || m1str(row, "redirectUri") != redirect {
+-			return nil, ErrSocialM1QAOperationOwnerInvalid
++			return ErrSocialM1QAOperationOwnerInvalid
+ 		}
+ 		seen[id] = true
+ 		rowPublic, e := m1OperationPublic(m1str(row, "publicKey"))
+ 		if e != nil {
+-			return nil, e
++			return e
+ 		}
+ 		a, ok := row["actions"].([]any)
+ 		if !ok || len(a) < 1 || len(a) > 4 {
+-			return nil, ErrSocialM1QAOperationOwnerInvalid
++			return ErrSocialM1QAOperationOwnerInvalid
+ 		}
+ 		used := map[string]bool{}
+ 		for _, v := range a {
+ 			s, ok := v.(string)
+ 			if !ok || !m1OperationAction(s) || used[s] {
+-				return nil, ErrSocialM1QAOperationOwnerInvalid
++				return ErrSocialM1QAOperationOwnerInvalid
+ 			}
+ 			used[s] = true
+ 		}
+ 		if id == keyID {
+ 			if client != m1OperationClient || !bytes.Equal(rowPublic, public) || !m1OperationActions(row["actions"]) {
+-				return nil, ErrSocialM1QAOperationOwnerInvalid
++				return ErrSocialM1QAOperationOwnerInvalid
+ 			}
+ 			found = true
+ 		}
+ 	}
+ 	if !found {
+-		return nil, ErrSocialM1QAOperationOwnerNotConfigured
++		return ErrSocialM1QAOperationOwnerNotConfigured
+ 	}
+ 	o.binding = SocialM1QAOperationOwnerBinding{RegistrationID: m1str(body, "registrationId"), ClientID: m1OperationClient, Origin: "https://social.ynxweb4.com", RedirectURI: "https://social.ynxweb4.com/sso/m1qa/callback", KeyID: keyID, NodeConfigDigest: c.ExpectedNodeConfigDigest, Revision: m1int(body, "revision"), IssuedAtMs: issued, ExpiresAtMs: expires, Actions: []string{"reserve", "read", "terminal", "cancel"}}
+-	o.ready = true
+-	if e = o.Current(context.Background()); e != nil {
+-		return nil, e
++	return nil
++}
++
++// InspectSocialM1QAOperationRegistration verifies the public deployment files
++// before cutover. No provider, signer, account storage or capability escapes.
++func InspectSocialM1QAOperationRegistration(ctx context.Context, c SocialM1QAOperationOwnerConfig, keyID string, public ed25519.PublicKey) (binding SocialM1QAOperationOwnerBinding, err error) {
++	if ctx == nil || c.Now == nil || !m1token(keyID) || len(public) != ed25519.PublicKeySize || !m1hash(c.ExpectedNodeConfigDigest) {
++		return binding, ErrSocialM1QAOperationOwnerNotConfigured
+ 	}
+-	good = true
+-	return o, nil
++	if err = ctx.Err(); err != nil {
++		return binding, err
++	}
++	if c.ExpectedNodeConfigDigest != c.NodeConfigDigest || c.RootPath == c.CertificatePath || c.CertificatePath == c.NodeConfigPath || c.RootPath == c.NodeConfigPath {
++		return binding, ErrSocialM1QAOperationOwnerInvalid
++	}
++	o := &SocialM1QAOperationOwner{config: c, public: bytes.Clone(public), last: -1}
++	defer func() {
++		if closeErr := o.Close(); closeErr != nil {
++			binding = SocialM1QAOperationOwnerBinding{}
++			err = errors.Join(err, closeErr)
++		}
++	}()
++	if err = o.loadOperationRegistration(keyID, o.public); err != nil {
++		return binding, err
++	}
++	if _, err = o.current(ctx); err != nil {
++		return binding, err
++	}
++	return o.binding, nil
+ }
++
+ func (o *SocialM1QAOperationOwner) enter() error {
+ 	if o == nil {
+ 		return ErrSocialM1QAOperationOwnerNotConfigured
+diff --git a/internal/centralbrowserfamily/social_native_registration_pair.go b/internal/centralbrowserfamily/social_native_registration_pair.go
+new file mode 100644
+index 000000000..2f6e1f8ea
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_registration_pair.go
+@@ -0,0 +1,37 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import "context"
++
++// RequireRegisteredProfile binds the signed Native registration's profile
++// selectors to the exact live Login Profile. A digest match cannot excuse
++// a contradictory signed registration ID or revision. This is not a grant:
++// actions still require the active delegation and normal per-use checks.
++func (o *SocialNativeInstanceSource) RequireRegisteredProfile(ctx context.Context, p *SocialM1QATrustedProfile) error {
++	if o == nil || p == nil || ctx == nil {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	if err := o.enter(); err != nil {
++		return err
++	}
++	defer o.leave()
++	if _, err := o.current(ctx); err != nil {
++		return err
++	}
++	id, rev := m1str(o.registration, "profileRegistrationId"), m1int(o.registration, "profileRevision")
++	version, err := p.RegistrationVersion(ctx, id, rev)
++	if err != nil {
++		return err
++	}
++	if !sameNativeProfile(o.registration, version) {
++		return o.fail()
++	}
++	_, err = o.current(ctx)
++	return err
++}
++func sameNativeProfile(r map[string]any, p SocialM1QARegistrationVersion) bool {
++	return m1token(p.RegistrationID) && p.Revision >= 1 && m1hash(p.ProfileDigest) && m1hash(p.RegistryDigest) &&
++		m1str(r, "profileRegistrationId") == p.RegistrationID && m1int(r, "profileRevision") == p.Revision &&
++		m1str(r, "profileDigest") == p.ProfileDigest && m1str(r, "centralRegistryDigest") == p.RegistryDigest
++}
+diff --git a/internal/centralbrowserfamily/social_native_registration_pair_test.go b/internal/centralbrowserfamily/social_native_registration_pair_test.go
+new file mode 100644
+index 000000000..b22d5af67
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_registration_pair_test.go
+@@ -0,0 +1,100 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"os"
++	"testing"
++	"time"
++)
++
++func TestRegistrationPublicBinding(t *testing.T) {
++	v := SocialM1QARegistrationVersion{RegistrationID: "login-qa16", Revision: 1, ProfileDigest: m1sha([]byte("p")), RegistryDigest: m1sha([]byte("r"))}
++	row := map[string]any{"profileRegistrationId": v.RegistrationID, "profileRevision": json.Number("1"), "profileDigest": v.ProfileDigest, "centralRegistryDigest": v.RegistryDigest}
++	if !sameNativeProfile(row, v) {
++		t.Fatal("exact tuple rejected")
++	}
++	for k, x := range map[string]any{"profileRegistrationId": "other", "profileRevision": json.Number("2"), "profileDigest": v.RegistryDigest, "centralRegistryDigest": v.ProfileDigest} {
++		save := row[k]
++		row[k] = x
++		if sameNativeProfile(row, v) {
++			t.Fatal(k)
++		}
++		row[k] = save
++	}
++	row["profileRevision"] = "1"
++	if sameNativeProfile(row, v) {
++		t.Fatal("untyped revision")
++	}
++}
++func TestRegistrationReadOnlyAbsent(t *testing.T) {
++	c := SocialM1QAOperationOwnerConfig{Now: time.Now, ExpectedNodeConfigDigest: m1sha(nil)}
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if _, err := InspectSocialM1QAOperationRegistration(ctx, c, "qa", make([]byte, 32)); !errors.Is(err, context.Canceled) {
++		t.Fatal(err)
++	}
++	if o, err := OpenSocialM1QAOperationOwner(c, "qa", make([]byte, 32), nil); o != nil || !errors.Is(err, ErrSocialM1QAOperationOwnerNotConfigured) {
++		t.Fatal("nil signer admitted")
++	}
++	if b, err := InspectSocialM1QAOperationRegistration(context.Background(), c, "qa", make([]byte, 32)); err == nil || b.RegistrationID != "" {
++		t.Fatal("missing registration")
++	}
++}
++func TestRegistrationHistoricalPublicEvidence(t *testing.T) {
++	// Optional integration corpus for the networkless VM. These are only public
++	// signed bytes from an expired release, never service configuration.
++	if os.Getenv("YNX_TEST_PUBLIC_HISTORY") != "qa106" {
++		t.Skip("requires isolated historical corpus")
++	}
++	load := func(f, h string) int64 {
++		data, err := os.ReadFile(f)
++		if err != nil || m1sha(data) != h {
++			t.Fatal("public history unavailable")
++		}
++		return int64(len(data))
++	}
++	const r = "bcbec848bc940f41cda9b8d09c46bf3771f173eb306fc277e2c29a91a5a8357a"
++	const d = "b004b8a324f897ee10226295d0ea8133c0b39ab5b7740a685801655257b4c4e0"
++	const n = "e1d1e06641c171ea67c4b381f99ccef2c92e82638a82cc393ad21a835d311a66"
++	c := SocialM1QAOperationOwnerConfig{RootPath: "/history/operation-root.json", CertificatePath: "/history/operation-certificate.json", NodeConfigPath: "/history/node-registrations.prepared.json", RootDigest: r, CertificateDigest: d, NodeConfigDigest: n, ExpectedNodeConfigDigest: n, Now: time.Now}
++	c.RootBytes = load(c.RootPath, r)
++	c.CertificateBytes = load(c.CertificatePath, d)
++	c.NodeConfigBytes = load(c.NodeConfigPath, n)
++	raw, _ := os.ReadFile(c.CertificatePath)
++	v, err := m1parse(raw)
++	if err != nil {
++		t.Fatal(err)
++	}
++	body := v["body"].(map[string]any)
++	key, err := base64.RawURLEncoding.DecodeString(m1str(body, "publicKey"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	inspect := func() (SocialM1QAOperationOwnerBinding, error) {
++		return InspectSocialM1QAOperationRegistration(context.Background(), c, m1str(body, "keyId"), key)
++	}
++	c.Now = func() time.Time { return time.UnixMilli(m1int(body, "issuedAtMs")) }
++	b, err := inspect()
++	if err != nil || b.RegistrationID != m1str(body, "registrationId") || b.Revision != m1int(body, "revision") || !bytes.Equal([]byte(b.NodeConfigDigest), []byte(n)) {
++		t.Fatal("historical certificate verification", err)
++	}
++	key[0] ^= 1
++	if v, e := inspect(); e == nil || v.RegistrationID != "" {
++		t.Fatal("changed key accepted")
++	}
++	key[0] ^= 1
++	c.Now = func() time.Time { return time.UnixMilli(m1int(body, "expiresAtMs")) }
++	if v, e := inspect(); e == nil || v.RegistrationID != "" {
++		t.Fatal("expired history accepted")
++	}
++	c.Now = time.Now
++	if v, e := inspect(); e == nil || v.RegistrationID != "" {
++		t.Fatal("history accepted at current time")
++	}
++}
+diff --git a/internal/social/kernel/first_device_directory_custody.go b/internal/social/kernel/first_device_directory_custody.go
+index e96961b4f..37d53bdf7 100644
+--- a/internal/social/kernel/first_device_directory_custody.go
++++ b/internal/social/kernel/first_device_directory_custody.go
+@@ -16,5 +16,7 @@ func retainedFirstEnrollmentService(c *FirstDeviceAuthenticatedConsumer) *FirstD
+ 	if c == nil || c.directory == nil {
+ 		return nil
+ 	}
+-	return &FirstDeviceEnrollmentService{directory: c.directory}
++	// The producer and directory reader must attach to the exact HTTP consumer.
++	// On a construction error this same pair is retained only for cleanup.
++	return &FirstDeviceEnrollmentService{directory: c.directory, consumer: c}
+ }
+diff --git a/internal/social/kernel/first_device_directory_http.go b/internal/social/kernel/first_device_directory_http.go
+index a3ab2b46c..4c00e3581 100644
+--- a/internal/social/kernel/first_device_directory_http.go
++++ b/internal/social/kernel/first_device_directory_http.go
+@@ -36,7 +36,7 @@ func (c *FirstDeviceAuthenticatedConsumer) serveFirstEnrollment(w http.ResponseW
+ 		firstDeviceHTTPError(w, err)
+ 		return
+ 	}
+-	if path == "/v4/first-device/account-capture" || path == "/v4/first-device/account-join" {
++	if path == firstNativeCoreOperationPath || path == "/v4/first-device/account-capture" || path == "/v4/first-device/account-join" {
+ 		// Only the normal TLS listener can install this request owner. A TLS
+ 		// pointer or a proxy header supplied to a standalone handler is not it.
+ 		if _, err := originalNativeTLSRequest(r); err != nil {
+diff --git a/internal/social/kernel/m1_first_device_mount.go b/internal/social/kernel/m1_first_device_mount.go
+index 8fc5bd0c7..1dbfa701b 100644
+--- a/internal/social/kernel/m1_first_device_mount.go
++++ b/internal/social/kernel/m1_first_device_mount.go
+@@ -99,12 +99,18 @@ func (h *SocialProductHandler) WithM1QAFirstDevice(ctx context.Context, s *Socia
+ 		if e != nil {
+ 			return nil, owned, e
+ 		}
++		if owned == nil || owned.consumer != c {
++			return nil, owned, ErrFirstAuthorizationUnavailable
++		}
+ 		c.accountRuntime = account
+ 		if len(publishers) == 1 && publishers[0] != nil {
+ 			if e = c.WithSocialNativeAccountPublisher(publishers[0]); e != nil {
+ 				return nil, owned, e
+ 			}
+ 		}
++		if e = owned.bindM1QAInitialPrekeys(ctx, source); e != nil {
++			return nil, owned, e
++		}
+ 	}
+ 	if err = profile.Current(ctx); err != nil {
+ 		return nil, owned, err
+@@ -114,5 +120,42 @@ func (h *SocialProductHandler) WithM1QAFirstDevice(ctx context.Context, s *Socia
+ 	return &result, owned, nil
+ }
+ 
++// Called once before publishing the QA handler. Directory-only deployments
++// have no role inputs and keep the existing unavailable prekey responses.
++// Loaded inputs must bind through the same factory as the ordinary service.
++func (s *FirstDeviceEnrollmentService) bindM1QAInitialPrekeys(ctx context.Context, source *SourceAuthorityRuntime) error {
++	if ctx == nil {
++		return ErrFirstAuthorizationUnavailable
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if s == nil || s.directory == nil || s.consumer == nil || s.consumer.directory != s.directory ||
++		s.consumer.httpProfile() != socialLoginM1QA || s.consumer.accountRuntime == nil ||
++		s.initialPrekeys != nil || s.consumer.initialPrekeys != nil || source == nil || source.origin == nil {
++		return ErrFirstAuthorizationUnavailable
++	}
++	policy := s.directory.policy
++	if policy == nil || policy.source == nil || policy.source.runtime != source || policy.source.origin != source.origin {
++		return ErrFirstAuthorizationUnavailable
++	}
++	if source.protectedRoles == nil {
++		return nil
++	}
++	if err := policy.checkCurrent(ctx); err != nil {
++		return err
++	}
++	lifetime, err := bindFirstInitialPrekeyLifetime(ctx, source, s.consumer)
++	// Keep a partial worker through CloseContextStatus even on a late error.
++	s.initialPrekeys = lifetime
++	if err != nil {
++		return err
++	}
++	if lifetime == nil || lifetime.done == nil || lifetime.close == nil || s.consumer.initialPrekeys == nil {
++		return ErrFirstAuthorizationUnavailable
++	}
++	return policy.checkCurrent(ctx)
++}
++
+ // Keep net/http association explicit in the method's documented normal surface.
+ var _ http.Handler = (*SocialProductHandler)(nil)
+diff --git a/internal/social/kernel/social_m1qa_business_mount_test.go b/internal/social/kernel/social_m1qa_business_mount_test.go
+new file mode 100644
+index 000000000..c9d21d5fb
+--- /dev/null
++++ b/internal/social/kernel/social_m1qa_business_mount_test.go
+@@ -0,0 +1,152 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++const qaCoreOperationTestPath = "/m1qa/v4/first-device/native-core/operation"
++
++func TestQAOperationRouteRequiresPhysicalRequest(t *testing.T) {
++	path := qaCoreOperationTestPath
++	if m, ok := socialM1QARoute(path); !ok || m != http.MethodPost {
++		t.Fatalf("operation missing from outer QA table: %q %v", m, ok)
++	}
++	if socialLoginM1QA.firstDevicePath(path) != firstNativeCoreOperationPath ||
++		!firstEnrollmentHTTPPath(firstNativeCoreOperationPath) || !nativePhysicalRequestPath(path) ||
++		nativeAccountPath(path) || socialLoginProduction.firstDevicePath(path) != "" {
++		t.Fatal("only the QA listener-owned first-device path may consume this operation")
++	}
++	for _, alt := range []string{firstNativeCoreOperationPath, path + "/", path + "?query", path + "s", "/m1qa//v4/first-device/native-core/operation"} {
++		if _, ok := socialM1QARoute(alt); ok {
++			t.Fatal("alias or production route admitted", alt)
++		}
++	}
++}
++
++func TestQAOperationUnconfiguredRemainsUnavailable(t *testing.T) {
++	for _, tc := range []struct {
++		method, host string
++		code         int
++	}{
++		{http.MethodPost, "social-qa.ynxweb4.com:18443", 503},
++		{http.MethodGet, "social-qa.ynxweb4.com:18443", 405},
++		{http.MethodPost, "127.0.0.1:18443", 400},
++		{http.MethodPost, "wrong.invalid", 400},
++	} {
++		r := httptest.NewRequest(tc.method, "https://"+tc.host+qaCoreOperationTestPath, nil)
++		w := httptest.NewRecorder()
++		if !serveSocialM1QAUnconfigured(w, r) || w.Code != tc.code {
++			t.Errorf("unconfigured route escaped: host=%s method=%s got=%d", tc.host, tc.method, w.Code)
++			continue
++		}
++		var result map[string]string
++		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result["deviceAuthorization"] != "REQUIRED" ||
++			w.Header().Get("Cache-Control") != "no-store" || tc.code == 503 && result["status"] != "M1QA_BOUND_CONSUMER_REQUIRED" ||
++			tc.code == 405 && w.Header().Get("Allow") != "POST" {
++			t.Error("unconfigured response weakened")
++		}
++	}
++}
++
++func TestQAEnrollmentRetainsOriginalConsumer(t *testing.T) {
++	if retainedFirstEnrollmentService(nil) != nil || retainedFirstEnrollmentService(&FirstDeviceAuthenticatedConsumer{}) != nil {
++		t.Fatal("manufactured a directory")
++	}
++	directory := &firstEnrollmentAuthority{}
++	c := &FirstDeviceAuthenticatedConsumer{directory: directory}
++	s := retainedFirstEnrollmentService(c)
++	if s == nil || s.directory != directory || s.consumer != c {
++		t.Fatal("normal producer binding lost its original consumer")
++	}
++	if s.consumer.sourceProducer != nil || s.consumer.directoryReader != nil || s.consumer.initialPrekeys != nil {
++		t.Fatal("bookkeeping invented a source")
++	}
++}
++
++func TestQAEnrollmentProducerStillRequiresOriginalCheckpoint(t *testing.T) {
++	c := &FirstDeviceAuthenticatedConsumer{directory: &firstEnrollmentAuthority{}}
++	s := retainedFirstEnrollmentService(c)
++	if s == nil {
++		t.Fatal("missing owner")
++	}
++	// No journal, registration or source. This must reach the producer checks
++	// and fail before any original is borrowed.
++	p := &SourceIssuanceProducer{}
++	if err := s.BindSourceIssuanceProducer(context.Background(), p); !errors.Is(err, errSourceIssuanceConflict) {
++		t.Fatalf("wrong producer gate: %v", err)
++	}
++	if c.sourceProducer != nil || c.directoryReader != nil || s.mainPairRead != nil {
++		t.Fatal("rejected owner published")
++	}
++	c.directory = &firstEnrollmentAuthority{}
++	if err := s.BindSourceIssuanceProducer(context.Background(), p); !errors.Is(err, errSourceIssuancePolicyRequired) {
++		t.Fatalf("directory substitution escaped: %v", err)
++	}
++}
++
++func TestQAOperationProductRejectsBeforeAccountOrBody(t *testing.T) {
++	// Profile dispatch only. No login records, Source, TLS receiver or authority.
++	c := &FirstDeviceAuthenticatedConsumer{owner: &FirstDeviceAuthorizationOwner{login: &SocialLoginConsumer{store: &SocialLoginTransactions{profile: socialLoginM1QA}}}}
++	h := &SocialProductHandler{m1qaFirst: c, fallback: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("escaped to generic fallback") })}
++	for _, tc := range []struct{ suffix, state string }{
++		{"", "NATIVE_PHYSICAL_TLS_REQUIRED"}, {"?x=1", "REQUEST_REJECTED"}, {"?", "REQUEST_REJECTED"},
++	} {
++		r := httptest.NewRequest("POST", "https://social-qa.ynxweb4.com:18443"+qaCoreOperationTestPath+tc.suffix, nil)
++		r.Header.Set("Origin", SocialLoginOrigin)
++		r.Header.Set("Content-Type", "application/json")
++		before := r.URL.RequestURI()
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		var out map[string]string
++		if w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out["state"] != tc.state ||
++			out["deviceAuthorization"] != "REQUIRED" || before != r.URL.RequestURI() || len(w.Result().Cookies()) != 0 {
++			t.Fatalf("unexpected admission at suffix %q: %d", tc.suffix, w.Code)
++		}
++	}
++}
++
++// No key material, history, role inputs or worker are supplied. These cases
++// exercise selection and refusal only, never a successful Source admission.
++func TestQAInitialPrekeysNoOwnerSubstitution(t *testing.T) {
++	ctx := context.Background()
++	origin := &signedAuthorityOrigin{}
++	source := &SourceAuthorityRuntime{origin: origin}
++	policy := &firstEnrollmentPolicyOwner{source: &preparedSourceOriginOwner{origin: origin, runtime: source}}
++	c := &FirstDeviceAuthenticatedConsumer{
++		directory:      &firstEnrollmentAuthority{policy: policy},
++		owner:          &FirstDeviceAuthorizationOwner{login: &SocialLoginConsumer{store: &SocialLoginTransactions{profile: socialLoginM1QA}}},
++		accountRuntime: &SocialAccountOperationRuntime{},
++	}
++	s := retainedFirstEnrollmentService(c)
++	if s == nil {
++		t.Fatal("no enrollment service")
++	}
++	check := func(name string, got, want error) {
++		t.Helper()
++		if !errors.Is(got, want) || s.initialPrekeys != nil || c.initialPrekeys != nil {
++			t.Fatalf("%s: unexpected binding, error=%v", name, got)
++		}
++	}
++	check("no protected inputs keeps prekeys absent", s.bindM1QAInitialPrekeys(ctx, source), nil)
++	check("same origin, different runtime", s.bindM1QAInitialPrekeys(ctx, &SourceAuthorityRuntime{origin: origin}), ErrFirstAuthorizationUnavailable)
++	canceled, cancel := context.WithCancel(ctx)
++	cancel()
++	check("canceled", s.bindM1QAInitialPrekeys(canceled, source), context.Canceled)
++	c.owner.login.store.profile = socialLoginProduction
++	check("wrong consumer", s.bindM1QAInitialPrekeys(ctx, source), ErrFirstAuthorizationUnavailable)
++	c.owner.login.store.profile = socialLoginM1QA
++	source.protectedRoles = &sourceProtectedRoleInputs{}
++	check("no verified history", s.bindM1QAInitialPrekeys(ctx, source), errSourceHistoryRequired)
++	partial := &firstInitialPrekeyLifetime{}
++	s.initialPrekeys = partial
++	if err := s.bindM1QAInitialPrekeys(ctx, source); !errors.Is(err, ErrFirstAuthorizationUnavailable) || s.initialPrekeys != partial || c.initialPrekeys != nil {
++		t.Fatal("a retained original must not be rebound or discarded")
++	}
++}
+diff --git a/internal/social/kernel/social_m1qa_routes.go b/internal/social/kernel/social_m1qa_routes.go
+index 68dd6d9d2..85c68714d 100644
+--- a/internal/social/kernel/social_m1qa_routes.go
++++ b/internal/social/kernel/social_m1qa_routes.go
+@@ -17,7 +17,9 @@ func socialM1QARoute(path string) (method string, found bool) {
+ 		"/m1qa/v4/first-device/challenge", "/m1qa/v4/first-device/challenge/cancel",
+ 		"/m1qa/v4/first-device/prepare", "/m1qa/v4/first-device/observe",
+ 		"/m1qa/v4/first-device/finalize", "/m1qa/v4/first-device/source-selection",
+-		"/m1qa/v4/first-device/source-current", "/m1qa/v4/first-device/storage-register", "/m1qa/v4/first-device/native-core/startup", "/m1qa/v4/first-device/state",
++		"/m1qa/v4/first-device/source-current", "/m1qa/v4/first-device/storage-register",
++		"/m1qa/v4/first-device/native-core/startup", "/m1qa/v4/first-device/native-core/operation",
++		"/m1qa/v4/first-device/state",
+ 		"/m1qa/v4/first-device/account-capture", "/m1qa/v4/first-device/account-join",
+ 		"/m1qa/v4/contacts/command", "/m1qa/v4/contacts/list", "/m1qa/v4/contacts/history",
+ 		"/m1qa/v4/prekeys/authorize", "/m1qa/v4/prekeys/authorize/query",

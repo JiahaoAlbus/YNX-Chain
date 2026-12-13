@@ -1,0 +1,70 @@
+{
+  "cmd/ynx-sociald/m1qa_first_device_startup.go": {
+    "before": "cd85249321f4045c1a46d39c21e1d9cfa14fd14bbee95974dfdeffcc9f6facbb",
+    "after": "18a7fcdb1d93661c7f436e59cd68eab6e7f75f214c840fb0a57cfce1e7b8c362"
+  },
+  "cmd/ynx-sociald/m1qa_login_construction.go": {
+    "before": "ff12d4151ddc8c2c44e052e1294c8161dcc712b4b74c45cd128872eb613f7f30",
+    "after": "61bae6e509ab3df732caa50e555510447b5272c6cbd5d2a8c7f32621761810b6"
+  },
+  "cmd/ynx-sociald/m1qa_login_selection_config.go": {
+    "before": "c150bd2b7c85ec1dd4f978d66a5e0e2ef2f69414c0d0f130e44521bd0c107abc",
+    "after": "f1db7cab42e058eb378086719c30697da268940ea6145e5ba5160e14ad4b8293"
+  },
+  "cmd/ynx-sociald/m1qa_login_startup.go": {
+    "before": "3a5de36215815d871c07f5dfe9c1c793384738f0282fcb82308a00bebbbf4d2b",
+    "after": "0ce69d930c877582caec4728c385fdac499892dc9a9d1fee00f90d6a5ea117cf"
+  },
+  "cmd/ynx-sociald/m1qa_ordinary.go": {
+    "before": null,
+    "after": "6e77a044b42f5f2c32aafa8379ec3ff07c923b257453c1f00948c85991eb18ad"
+  },
+  "cmd/ynx-sociald/m1qa_ordinary_test.go": {
+    "before": null,
+    "after": "8adf1e77ebf7d1d077a9ef4d382089afa9dd2e9c00396c8d8d4ab023d031fb03"
+  },
+  "cmd/ynx-sociald/m1qa_registration_check.go": {
+    "before": null,
+    "after": "bb544842a5ebb9ddadce85b9bf852d233dd4f5e7790914e5b7fa2b7a934637bb"
+  },
+  "cmd/ynx-sociald/main.go": {
+    "before": "629da6dec61c363e6ad4cbf2b22d7d4a3e01ff2e79b9bf0b383ed36bc1946dbb",
+    "after": "827ba7eb0134c1488d565b6582660a8826ed49ff50976a7c18505d69dbc5d123"
+  },
+  "cmd/ynx-sociald/native_host_publication_startup.go": {
+    "before": "bd8e6fd75b61102582cfe81c0977fa3b4f1c6ed4bd8e33695552db22d624f877",
+    "after": "c6de2ec097ab43b621f3cb4dc2bf868e5358cac3c47d4232dff46f64cbb2d9f9"
+  },
+  "internal/centralbrowserfamily/social_m1qa_operation_owner.go": {
+    "before": "31ea34024b255e8848839d2184fae0cc417a62a1893815078318992ecd20f8c9",
+    "after": "63617042d839b4b4077d20fc2fd5df1d180ef56a6c923bf631304249001918da"
+  },
+  "internal/centralbrowserfamily/social_native_registration_pair.go": {
+    "before": null,
+    "after": "de5b6c4d216fcf6b997ad5416dde849ef503331d99521a4761e1b1aa3f961297"
+  },
+  "internal/centralbrowserfamily/social_native_registration_pair_test.go": {
+    "before": null,
+    "after": "6f7a93fab229c1fb20da77ee45bc9be96bb76c43cbb5e0edd62a4743f07836b3"
+  },
+  "internal/social/kernel/first_device_directory_custody.go": {
+    "before": "ea192ae46bd93bd7ad8011da682e628c7fd969f1ad072c8336d36ee9b63c53d6",
+    "after": "6baa15ec428ec6ddd7f50249c31370eb7bb6b6a1aeafdfeff2a017b1b637bd09"
+  },
+  "internal/social/kernel/first_device_directory_http.go": {
+    "before": "4171c5f100a19f7708e4d62dbf6f6e18bd61e83d6e5e1b1bcfbb93eb296e3613",
+    "after": "0671da3d63412b9d9749a30296812b0de3e3427b5d7594ab50ce4fc4938ff241"
+  },
+  "internal/social/kernel/m1_first_device_mount.go": {
+    "before": "b1b0af54dfd5f42f12954fc027cffe6bd206dc26d8ff53c4ea6ace52e107b74a",
+    "after": "b1b6d22ee00865c996af3acc444574be1ec155d5e78f688fe207760dfaf795b6"
+  },
+  "internal/social/kernel/social_m1qa_business_mount_test.go": {
+    "before": null,
+    "after": "ec2be7a5075a8ac27ab6b78e7dff6065a5acc28b851d9c0796b12b27e8587ab1"
+  },
+  "internal/social/kernel/social_m1qa_routes.go": {
+    "before": "df2bcb7b268707be554d19f89ade2760bdf70b5af086d5fa2fb098fce38c5df8",
+    "after": "547b689a03e5d2535ebb0bdac008ca4b65c5790cd1d6650b78f490d1181ed5a2"
+  }
+}
