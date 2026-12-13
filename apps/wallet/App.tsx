@@ -1,3 +1,4 @@
+import {recoveryChoices} from "./src/i18n/recoveryChoices";
 import {explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
 import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -586,6 +587,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
 
 function SetupModal({mode,setupRevision,isSetupCurrent,binding,createMnemonic,accounts,pending,close,saved,busy,setBusy,setError}:{mode:"closed"|"create"|"import"|"recover";setupRevision:number;isSetupCurrent:(revision:number)=>boolean;binding:SetupBinding|null;createMnemonic:(count:MnemonicWordCount)=>void;accounts:readonly WalletAccount[];pending:PendingAccountBackup|null;close:()=>void;saved:(v:WalletManifest)=>void;busy:boolean;setBusy:(v:boolean)=>void;setError:(v:string|null)=>void}){
   const locale=useContext(WalletLocaleContext),requestRecovery=useContext(WalletRecoveryContext),operations=useWalletOperations(),scope=useOperationScope(mode!=="closed");
+  const choice=recoveryChoices(locale);
   // Root's existing synchronous setupAttempt retires old callbacks even before
   // React commits the close/reopen. A per-open gate owns only this UI action.
   const session=useMemo(()=>({revision:setupRevision,open:mode!=="closed",gate:new ModalActionGate(),busy:false}),[setupRevision,mode==="closed"]);
@@ -637,15 +639,15 @@ function SetupModal({mode,setupRevision,isSetupCurrent,binding,createMnemonic,ac
   if(mode==="create"&&pending?.kind==="mnemonic")return <MnemonicAccountModal key={setupRevision} visible mode="backup" locale={locale} accountBinding={pending.binding.account??"new-account"} operationRevision={pending.binding.generation} assertCurrent={current} backup={pending.material} onImport={async()=>{throw Error("Wrong backup mode")}} onConfirmBackup={persistMnemonic} onClose={dismiss}/>;
   if((mode==="import"||mode==="recover")&&effectiveInputKind==="mnemonic")return <MnemonicAccountModal key={setupRevision} visible mode="import" locale={locale} accountBinding={binding?.account??"new-account"} operationRevision={binding?.generation??-1} assertCurrent={current} onImport={async(material,check)=>{check();current();capturedPhrase.current=true;setReviewed(material)}} onConfirmBackup={async()=>{throw Error("Wrong import mode")}} onClose={()=>{if(!ownsSession())return;if(capturedPhrase.current){capturedPhrase.current=false;setInputKind("review")}else dismiss()}}/>;
   return <Modal visible={mode!=="closed"} transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}>
-    {mode==="create"&&!pending?<Sheet title="Recovery phrase length" close={dismiss}><Text style={styles.sheetText}>Choose 12 or 24 English words before generating this account. Store the phrase offline.</Text>{([12,24]as const).map(count=><Button key={count} label={`${count} words`} disabled={busy} onPress={()=>{if(ownsSession()&&!session.busy)createMnemonic(count)}}/>)}</Sheet>:
+    {mode==="create"&&!pending?<Sheet title={choice.title} close={dismiss}><Text style={styles.sheetText}>{choice.explain}</Text>{([12,24]as const).map(count=><Button key={count} label={count===12?choice.twelve:choice.twentyFour} disabled={busy} onPress={()=>{if(ownsSession()&&!session.busy)createMnemonic(count)}}/>)}</Sheet>:
     mode==="create"&&pending?.kind==="private-key"?<RecoverySheet error={hasMaterial?setupError:null} pending={pending} confirmation={hasMaterial?confirmation:""} setConfirmation={value=>{if(ownsSession()&&!session.busy)setConfirmation(value)}} busy={busy} save={()=>void persistCreate()} close={dismiss}/>:
     <Sheet title={walletCopy(locale,mode==="recover"?"Recover Wallet":"Import account")} close={dismiss}>
-      <Text style={styles.sheetText}>Recovery restores the native account only. Product sessions, device approvals and audit history are not restored.</Text>
-      {effectiveInputKind==="choose"?<><Button label="Recovery phrase (12 or 24 words)" disabled={busy} onPress={()=>chooseFormat("mnemonic")}/><SecondaryButton label="Legacy private recovery key" disabled={busy} onPress={()=>chooseFormat("private-key")}/></>:
+      <Text style={styles.sheetText}>{choice.scope}</Text>
+      {effectiveInputKind==="choose"?<><Button label={choice.mnemonic} disabled={busy} onPress={()=>chooseFormat("mnemonic")}/><SecondaryButton label={choice.legacy} disabled={busy} onPress={()=>chooseFormat("private-key")}/></>:
       <>{existing?<><ReviewRow label={translate(locale,"account")} value={`${existing.label}\n${existing.account}`}/><InfoCard title={walletCopy(locale,"This account is already stored in Wallet")} body={walletCopy(locale,mode==="recover"?"Confirm below to restore key protection for this exact existing account. Its label, account list and app sessions will not be replaced.":"Ordinary import cannot replace this account's protected key. Open account recovery and enter the offline key again to review an explicit restoration.")}/></>:<Field label={walletCopy(locale,"Account label")} value={label} onChangeText={value=>{if(ownsSession()&&!session.busy)setLabel(value)}}/>}
-      {effectiveInputKind==="private-key"?<Field label={walletCopy(locale,"Recovery key")} value={hasMaterial?secret:""} onChangeText={changeSecret} secure multiline/>:hasMaterial&&reviewed?<ReviewRow label="Reviewed account" value={reviewed.account}/>:null}
+      {effectiveInputKind==="private-key"?<Field label={walletCopy(locale,"Recovery key")} value={hasMaterial?secret:""} onChangeText={changeSecret} secure multiline/>:hasMaterial&&reviewed?<ReviewRow label={choice.reviewed} value={reviewed.account}/>:null}
       {mode==="recover"&&existing?<Button label={walletCopy(locale,"Restore key protection for this existing account")} disabled={busy||review.kind!=="existing"} onPress={()=>void(inputKind==="review"&&reviewed?persistMnemonic(reviewed):persistRestore())}/>:existing?<SecondaryButton label={walletCopy(locale,"Open account recovery")} disabled={busy} onPress={()=>{if(!ownsSession()||session.busy)return;dismiss();requestRecovery()}}/>:<Button label={walletCopy(locale,mode==="recover"?"Recover into secure storage":"Import into secure storage")} disabled={busy||review.kind!=="new"} onPress={()=>void(inputKind==="review"&&reviewed?persistMnemonic(reviewed):persistImport())}/>}
-      <SecondaryButton label="Choose another recovery format" disabled={busy} onPress={()=>chooseFormat("choose")}/></>}
+      <SecondaryButton label={choice.change} disabled={busy} onPress={()=>chooseFormat("choose")}/></>}
       {hasMaterial&&setupError?<Text style={styles.error}>{setupError}</Text>:null}
     </Sheet>}
   </Modal>;
