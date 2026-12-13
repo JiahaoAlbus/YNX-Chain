@@ -75,7 +75,10 @@ async function original(store,account,requestDigest,guard){
 
 // Historical selection only. It must never grant a session, even if complete.
 export async function inspectWalletClientOriginalDATA(store,account,requestDigest,assertCurrent){
-  return (await original(store,account,requestDigest,checked(assertCurrent))).data;
+  const guard=checked(assertCurrent);
+  const {data}=await original(store,account,requestDigest,guard);
+  guard();
+  return data;
 }
 
 function protectedReads(storage,raw,guard){
@@ -84,12 +87,15 @@ function protectedReads(storage,raw,guard){
     fail('WALLET_V4_PROTECTED_STORAGE_REQUIRED');
   function current(){
     guard();
-    if(get!==storage.get||revoked!==storage.revocationRequested||storage.securityLevel!==level||
-       sync(revoked.call(storage))!==false)fail('WALLET_V4_REVOCATION_UNRESOLVED');
+    if(get!==storage.get||revoked!==storage.revocationRequested||storage.securityLevel!==level)
+      fail('WALLET_V4_PROTECTED_STORAGE_CHANGED');
+    const pending=sync(revoked.call(storage));
+    if(pending!==false)fail('WALLET_V4_REVOCATION_UNRESOLVED');
     guard();
+    return pending;
   }
   return Object.freeze({
-    revocationRequested(){current();return false;},
+    revocationRequested:current,
     async get(key){
       current();
       if(key!==walletV4StorageKey&&key!==revokeKey)fail('WALLET_V4_STORAGE_KEY');

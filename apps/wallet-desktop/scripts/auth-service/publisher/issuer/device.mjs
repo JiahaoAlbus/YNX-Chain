@@ -98,8 +98,9 @@ export function readDeviceOriginal(ctx,db,policy,root,current,input){
 export function servePublisherDevice(options){return serve(options,false);}
 export function servePublisherHistory(options){return serve(options,true);}
 async function serve({stage,path,adminPath,adminDigest,devicePath,deviceDigest,
-  rootPath,planPath,planDigest,handle,reopen},history){
+  rootPath,planPath,planDigest,handle,reopen,assertCustody},history){
   check(process.getuid()===0&&process.umask()===0o117&&typeof reopen==='boolean','ISSUER_CUSTODIAN_PROCESS');
+  if(assertCustody!==undefined)assertCustody();
   assertOwner();
   check(!lstatSync(endpoint,{throwIfNoEntry:false}),'ISSUER_DEVICE_IN_USE');
   if(history)check(reopen&&handle===undefined,'ISSUER_LOOKUP_ONLY');
@@ -124,6 +125,7 @@ async function serve({stage,path,adminPath,adminDigest,devicePath,deviceDigest,
     const current=()=>{
       const now=Date.now();check(!closing&&now>=floor,'ISSUER_DEVICE_INACTIVE');floor=now;
       db.current();admin.current();device.current();ctx.read(rootPath,rootDigest);ctx.read(planPath,planDigest);
+      if(assertCustody!==undefined)assertCustody();
     };
     if(reopen){
       validatePlan(ctx,policy,root,plan,policy.ledger);
