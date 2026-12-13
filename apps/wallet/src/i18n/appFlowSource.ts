@@ -1,5 +1,8 @@
-/** Exact visible English/Simplified Chinese from A frozen App SHA256 963440f27c71144040ec6b17cd613ce87d6431ff2aa2b3ee82ac867ff7caf52f. */
+/** Visible English/Simplified Chinese, extended from original App SHA256 963440f27c71144040ec6b17cd613ce87d6431ff2aa2b3ee82ac867ff7caf52f. */
 export const APP_FLOW_SOURCE={
+  "Invoice ID, link or original transaction hash": "发票号、发票链接或原交易哈希",
+  "Find receipt on this device": "在本机查找收据",
+  "Settlement outcome unknown. Keep the original transaction. Do not pay again.": "结算结果未知。请保留原交易，勿重复付款。",
   "Receiving link copied for 30 seconds.": "收款链接已复制，30 秒后自动清除。",
   "Address copied for 30 seconds.": "收款地址已复制，30 秒后自动清除。",
   "Clipboard unavailable. Select and copy the address below.": "暂时无法使用剪贴板，请选择并复制下方地址。",

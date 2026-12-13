@@ -6,8 +6,8 @@ import {SUPPORTED_LOCALES,isRTL} from './i18n';
 import {APP_FLOW_SOURCE} from './appFlowSource';
 import {APP_FLOW_MESSAGES,allWalletAppFlowCopy,walletAppFlowCopy} from './appFlowCopy';
 
-test('all 124 App flow messages explicitly cover every established Wallet locale without English fallback',()=>{
-  assert.equal(APP_FLOW_MESSAGES.length,124);const copy=allWalletAppFlowCopy();assert.deepEqual(Object.keys(copy),[...SUPPORTED_LOCALES]);
+test('all 127 App flow messages explicitly cover every established Wallet locale without English fallback',()=>{
+  assert.equal(APP_FLOW_MESSAGES.length,127);const copy=allWalletAppFlowCopy();assert.deepEqual(Object.keys(copy),[...SUPPORTED_LOCALES]);
   for(const locale of SUPPORTED_LOCALES){assert.deepEqual(Object.keys(copy[locale]),[...APP_FLOW_MESSAGES]);assert.ok(Object.isFrozen(copy[locale]));
     for(const message of APP_FLOW_MESSAGES){const value=copy[locale][message];assert.equal(typeof value,'string');assert.ok(value.length>0);assert.equal(value,value.trim());assert.doesNotMatch(value,/[\x00-\x1f\x7f]/);if(locale!=='en')assert.notEqual(value,message,`${locale}: ${message}`)}
   }

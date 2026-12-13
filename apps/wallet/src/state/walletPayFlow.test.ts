@@ -274,3 +274,43 @@ test("a reopened legacy history action cannot check a payment other than the ori
   assert.equal((await f.flow.checkOriginal(account,f.chain,guard,review)).hash,signed.hash);
   assert.equal(checks,1);assert.equal(f.broadcasts(),1);
 });
+
+test("cold lookup by invoice, link or hash reads both original receipt copies despite a damaged page index",async()=>{
+  const f=setup();await durableFixture(f);
+  await f.flow.settleOriginal(account,guard,async()=>settlement);
+  await f.flow.acknowledgeSettled(account,signed.hash,guard);
+  const cold=new WalletPayFlow(f.storage,new NativeTransferOutbox(f.storage),new WalletPayInvoiceClient(),at);
+  await f.storage.setItem("ynx.wallet.pay-history-head.v1."+account,"unavailable");
+  await assert.rejects(cold.history(account,guard),/PAY_RECEIPT_STORAGE_UNAVAILABLE/);
+  const before=new Map(f.storage.values);
+  for(const reference of [invoice.id,"ynxpay://invoice/"+invoice.id,signed.hash]){
+    const receipt=await cold.findReceipt(account,reference,guard);
+    assert.equal(receipt?.binding.hash,signed.hash);
+    assert.equal(receipt?.binding.invoice.id,invoice.id);
+    assert.equal(receipt?.binding.settlement?.id,settlement.id);
+  }
+  assert.equal(await cold.findReceipt(to,invoice.id,guard),null);
+  assert.equal(await cold.findReceipt(account,"invoice-missing",guard),null);
+  await assert.rejects(cold.findReceipt(account,"https://example.invalid/invoices/"+invoice.id,guard));
+  assert.deepEqual(f.storage.values,before);
+  assert.equal(f.broadcasts(),1);
+  const key="ynx.wallet.pay-invoice-paid.v1."+account+"."+invoice.id;
+  const raw=before.get(key)!;
+  await f.storage.setItem(key,raw+" ");
+  await assert.rejects(cold.findReceipt(account,signed.hash,guard),/PAY_RECEIPT_STORAGE_UNAVAILABLE/);
+  await assert.rejects(cold.findReceipt(account,invoice.id,guard),/PAY_RECEIPT_STORAGE_UNAVAILABLE/);
+  await f.storage.setItem(key,raw);
+  await f.storage.setItem(key+"-other",raw);
+  await assert.rejects(cold.findReceipt(account,invoice.id+"-other",guard),/PAY_RECEIPT_STORAGE_UNAVAILABLE/);
+  await f.storage.setItem("ynx.wallet.pay-signed-invoice-paid.v2."+account+"."+invoice.id,"unknown");
+  await assert.rejects(cold.findReceipt(account,signed.hash,guard),/PAY_RECEIPT_STORAGE_UNAVAILABLE/);
+});
+test("lost settlement acknowledgement stays unknown after cold recovery and cannot authorize another effect",async()=>{
+  const f=setup();await durableFixture(f);
+  await assert.rejects(f.flow.settleOriginal(account,guard,async()=>{throw Error()}),/PAY_SETTLEMENT_RESULT_UNKNOWN/);
+  const before=new Map(f.storage.values);
+  const cold=new WalletPayFlow(f.storage,new NativeTransferOutbox(f.storage),new WalletPayInvoiceClient(),at);
+  const result=await cold.recovery(account,guard);
+  assert.equal(result?.state,"settlement_unknown");assert.deepEqual(result?.actions,[]);
+  assert.equal(result?.hash,signed.hash);assert.deepEqual(f.storage.values,before);
+});

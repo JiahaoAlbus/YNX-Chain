@@ -11,7 +11,7 @@ const hooks=["useOperationScope","useModalActionGate"].map(name=>source.match(ne
 const names=["NativeTransferHistoryModal","WalletPayHistoryModal","WalletLegacyInvoiceReferenceModal"] as const;
 function harness(name:typeof names[number],retained:any=null,initialRecords:any[]=[],locale:WalletLocale="en",offlineQA=false){
   const start=source.indexOf(`function ${name}(`),end=source.indexOf("return <Modal",start);
-  const body=source.slice(start,end)+`return {load,dismiss${name==="WalletPayHistoryModal"?",recover":""}};}\nreturn ${name}({account:{account:'original-account'},invoiceID:'controlled-invoice',close:closeHandler});`;
+  const body=source.slice(start,end)+`return {load,dismiss${name==="WalletPayHistoryModal"?",recover,find":""}};}\nreturn ${name}({account:{account:'original-account'},invoiceID:'controlled-invoice',close:closeHandler});`;
   const operations=new WalletOperationLifecycle();operations.setAccount("original-account");
   // Controlled lifecycle only; this does not bypass any device biometrics.
   const unlock=operations.scope().begin({requireUnlocked:false});operations.unlock(unlock);unlock.finish();
@@ -22,7 +22,7 @@ function harness(name:typeof names[number],retained:any=null,initialRecords:any[
   const context={offlineQA,ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
     useMemo:(factory:()=>unknown)=>factory(),useEffect:(effect:()=>void|(()=>void))=>effects.push(effect),
     useState:(initial:any)=>{const position=index++;state[position]=name==="WalletPayHistoryModal"&&position===5?retained:position===0&&name!=="WalletLegacyInvoiceReferenceModal"?initialRecords:initial;return[state[position],(value:any)=>{state[position]=typeof value==="function"?value(state[position]):value}]},
-    nativeOutbox:{history:read("history"),read:read("journal")},walletPayFlow:{recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
+    nativeOutbox:{history:read("history"),read:read("journal")},walletPayFlow:{findReceipt:read("find"),recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
     WalletPayInvoiceClient:class{invoice=read("invoice")},chainClient:()=>({})};
   const compiled=ts.transpileModule(hooks+"\n"+body,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
   const handlers=new Function(...Object.keys(context),"closeHandler",compiled)(...Object.values(context),()=>{});
@@ -119,5 +119,26 @@ test("offline history reads public data only and rejects a late result on accoun
       assert.deepEqual(h.state[5],{done:false,hash:"original",origin:"original-origin"});
     }
     h.unmount();
+  }
+});
+test("local Pay receipt lookup shares the original-account gate and discards late reads without network or release",async()=>{
+  for(const boundary of ["active","lock","account","close","unmount","missing"]){
+    const h=harness("WalletPayHistoryModal",null,[],"en",true);
+    const pending=h.handlers.find("invoice-001");
+    await h.handlers.load(false);await h.handlers.find("invoice-002");
+    assert.equal(h.calls.length,1);
+    const lookup=h.calls[0]!;
+    assert.equal(lookup.kind,"find");
+    assert.deepEqual(lookup.args.slice(0,2),["original-account","invoice-001"]);
+    if(boundary==="lock")h.operations.lock();
+    if(boundary==="account")h.operations.setAccount("other-account");
+    if(boundary==="close")h.handlers.dismiss();
+    if(boundary==="unmount")h.unmount();
+    const record={binding:{hash:"original-hash"}};
+    lookup.resolve(boundary==="missing"?null:record);await pending;
+    assert.equal(h.state[8],boundary==="active"?record:null);
+    if(boundary==="missing")assert.match(h.state[4],/does not permit paying again/);
+    else assert.equal(h.state[4],null);
+    assert.equal(h.calls.length,1);h.unmount();
   }
 });

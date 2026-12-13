@@ -5,10 +5,10 @@ import type {SecureStorageAdapter} from "../storage/walletRepository";
 import {NativeChainClient} from "../chain/nativeTransfer";
 import {verifyNativeDurability} from "../chain/nativeDurability";
 import {NativeTransferOutbox,NativePreparationFailure,type NativeTransferOutboxEntry,type NativeTransferPrepared} from "../chain/nativeTransferOutbox";
-import {WalletPayInvoiceClient,WalletPayError,assertWalletPayReview,parseWalletPayInvoice,parseWalletPaySettlement,type WalletPayInvoice,type WalletPaySettlement} from "../chain/walletPayInvoice";
+import {walletPayInvoiceID,WalletPayInvoiceClient,WalletPayError,assertWalletPayReview,parseWalletPayInvoice,parseWalletPaySettlement,type WalletPayInvoice,type WalletPaySettlement} from "../chain/walletPayInvoice";
 import {buildWalletPayReview,type WalletPayReview} from "./walletPayReview";
 import {SIGNED_PAY_BINDING_PREFIX} from "./walletSignedPayRecord";
-import {SIGNED_PAY_PAID_INVOICE_PREFIX} from "./walletSignedPaySettlement";
+import {SIGNED_PAY_PAID_INVOICE_PREFIX,SIGNED_PAY_RECEIPT_PREFIX} from "./walletSignedPaySettlement";
 
 const PREFIX="ynx.wallet.pay-binding.v1.";
 const RECEIPT_PREFIX="ynx.wallet.pay-receipt.v1.";
@@ -51,6 +51,35 @@ export class WalletPayFlow {
     const key=this.receiptKey(account,hash);
     try{const raw=await this.storage.getItem(key);return raw===null?null:this.parseReceipt(raw,account,hash)}
     catch{throw new WalletPayError("PAY_RECEIPT_STORAGE_UNAVAILABLE")}
+  })}
+  /** Read an archived receipt without traversing (or repairing) the linked
+   * list. A missing record says nothing about submission. Only the two exact
+   * copies made by acknowledgeSettled may be presented as a saved receipt. */
+  findReceipt(account:string,reference:string,guard:Guard):Promise<WalletPayReceipt|null>{return this.serial(async()=>{
+    guard();evmAddressFromYNX(account);
+    if(typeof reference!=="string")throw new WalletPayError("PAY_INVALID_REFERENCE");
+    const hash=/^0x[a-f0-9]{64}$/.test(reference)?reference:null;
+    const invoice=hash===null?walletPayInvoiceID(reference):null;
+    const byInvoice=PAID_INVOICE_PREFIX+account+".";
+    const read=async(key:string)=>{guard();const value=await this.storage.getItem(key);guard();return value};
+    try{
+      const first=hash===null?byInvoice+invoice:this.receiptKey(account,hash);
+      const raw=await read(first);
+      if(raw===null)return null;
+      if(raw.length>16384)throw Error();
+      const originalHash=hash??JSON.parse(raw)?.binding?.hash;
+      if(typeof originalHash!=="string")throw Error();
+      const byHash=this.receiptKey(account,originalHash);
+      const receipt=this.parseReceipt(raw,account,originalHash);
+      const id=receipt.binding.invoice.id;
+      if(invoice!==null&&invoice!==id)throw Error();
+      // The signed contract needs its own verified policy and authority.
+      if(await read(SIGNED_PAY_PAID_INVOICE_PREFIX+account+"."+id)!==null||
+         await read(SIGNED_PAY_RECEIPT_PREFIX+account+"."+originalHash)!==null)throw Error();
+      const other=hash===null?byHash:byInvoice+id;
+      if(await read(other)!==raw||await read(first)!==raw)throw Error();
+      guard();return receipt;
+    }catch{guard();throw new WalletPayError("PAY_RECEIPT_STORAGE_UNAVAILABLE")}
   })}
   /** Linked pages keep every old receipt without an ever-growing SecureStore
    * value or pruning history. Reads are account-bound and never use keys. */

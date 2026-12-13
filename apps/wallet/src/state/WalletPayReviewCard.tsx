@@ -13,6 +13,7 @@ export function WalletPayReviewCard({review,locale,busy,onAction}:{review:Wallet
     other_transfer_pending:c("Review your existing transfer before starting another payment.","请先确认现有转账，再发起另一笔付款。"),
     original_unavailable:c("The original payment record is unavailable. Keep the invoice and transaction hash; do not pay again.","原付款记录暂不可用。请保留发票与交易哈希，不要再次付款。"),
     transfer_unconfirmed:c("The original transaction may already have been submitted. Check that transaction; do not create a replacement.","原交易可能已提交。请查询原交易，不要另建一笔替代付款。"),
+    settlement_unknown:c("Settlement outcome unknown. Keep the original transaction. Do not pay again.","结算结果未知。请保留原交易，勿重复付款。"),
     settlement_pending:c("The original transfer has a verified local checkpoint. The invoice settlement is not yet confirmed; recovery uses the same payment.","原转账已有经核对的本地检查点，但发票结算尚未确认。恢复将继续使用原付款。"),
     settled:c("The settlement matches this invoice and the original transaction. Save its receipt before starting another payment.","结算结果与此发票和原交易一致。请保存收据后再发起下一笔付款。"),
   };

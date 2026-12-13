@@ -6,7 +6,7 @@ import type {WalletPayBinding} from "./walletPayFlow";
 
 export type WalletPayAction="pay"|"check"|"settle"|"done";
 export type WalletPayReview=Readonly<{invoice:WalletPayInvoice;account:string;hash:string|null;
-  state:"review"|"invoice_unavailable"|"other_transfer_pending"|"original_unavailable"|"transfer_unconfirmed"|"settlement_pending"|"settled";
+  state:"review"|"invoice_unavailable"|"other_transfer_pending"|"original_unavailable"|"transfer_unconfirmed"|"settlement_pending"|"settlement_unknown"|"settled";
   actions:readonly WalletPayAction[]}>;
 
 /** Derive visible payment truth from the original record, not a paid status bit.
@@ -28,7 +28,8 @@ export function buildWalletPayReview(account:string,invoice:WalletPayInvoice,bin
   const durable=["accepted","done"].includes(transfer.phase)&&
     verifyNativeDurability(transfer.durabilityEvidence,transfer.transaction,transfer.hash,transfer.origin);
   if(!durable)return view("transfer_unconfirmed",["check"]);
-  if(binding.phase!=="settled")return view("settlement_pending",binding.phase==="settlement_unknown"?[]:["settle"]);
+  if(binding.phase==="settlement_unknown")return view("settlement_unknown",[]);
+  if(binding.phase!=="settled")return view("settlement_pending",["settle"]);
   parseWalletPaySettlement(binding.settlement,parsed,account,transfer);
   return view("settled",["done"]);
 }
