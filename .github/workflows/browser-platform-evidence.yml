@@ -176,6 +176,7 @@ jobs:
           /bin/sh apps/browser/privacy-routing/tor/tests/test-production-startup-module.sh "$RUNNER_TEMP/ynx-tor-production-startup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           /usr/bin/python3 apps/browser/privacy-routing/tor/tests/test_search_observation_delta.py "$RUNNER_TEMP/ynx-search-observation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           /usr/bin/python3 -B apps/browser/native/Tests/RoutedNavigationTests/test-stop-loading.py --output "$RUNNER_TEMP/ynx-routed-stop-loading"
+          node --test apps/browser/privacy-routing/nym/normal-proof-site.test.mjs
           node apps/browser/privacy-routing/nym/tests/test_search_hidden_challenge.mjs
           node apps/browser/privacy-routing/nym/tests/test_search_hidden_challenge.mjs --lite-only
           node apps/browser/privacy-routing/nym/tests/test_search_hidden_challenge.mjs --same-document-only

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual start/stop bodies with an injected delayed apply callback; no NE/network."""
+"""Actual lifecycle and flow-revocation bodies with controlled callbacks; no NE/network."""
 import argparse
 import hashlib
 import json
@@ -23,6 +23,49 @@ def declaration(source, marker):
         end += 1
     return source[start:end]
 
+
+FLOW_CASES = r'''
+  for sleeping in [false, true] {
+   for prequeued in [false, true] {
+    let label = (sleeping ? "sleep" : "stop") + (prequeued ? "Queued" : "Fresh")
+    let p=ActualProvider()
+    p.startFilter { _ in };p.pending[0](nil)
+    let oldEpoch=p.currentControlEpoch!
+    var expected=Set<UUID>(), replies:[Int]=[]
+    if prequeued {
+      expected.insert(p.retainSocket())
+      p.revokeInsideFlowCallback()
+    }
+    expected.insert(p.retainSocket())
+    p.inLifecycleCallback=true
+    if sleeping { p.sleep { replies.append(p.updates.count) } }
+    else { p.stopFilter(with:.userInitiated) { replies.append(p.updates.count) } }
+    p.inLifecycleCallback=false
+    checks[label+"RetiresLocalAuthorityImmediately"] = p.currentControlEpoch == nil &&
+        p.contexts.values.allSatisfy { !$0.graphAuthorityValid && $0.retained.isEmpty } && p.retainedFlowOwners.isEmpty
+    checks[label+"NoUpdateOnCallbackStack"] = !p.inlineUpdate && p.updates.isEmpty
+    checks[label+"CompletionWaitsForVerdicts"] = replies.isEmpty
+    p.flowVerdictQueue.drain()
+    p.flowVerdictQueue.drain()
+    checks[label+"ExactlyOnceAfterAllOriginalDrops"] = replies == [expected.count] &&
+        Set(p.updates) == expected && p.updates.count == expected.count && !p.inlineUpdate &&
+        !p.canEnroll(callerEpoch:oldEpoch,preparationEpoch:oldEpoch)
+   }
+  }
+  // No retained entries remain when the system asks for stop. The pending
+  // verdict was queued by an earlier callback and its worker captures weakly.
+  var stopping:ActualProvider?=ActualProvider()
+  let retiring = { [weak stopping] in stopping }
+  let queue=stopping!.flowVerdictQueue
+  let original=stopping!.retainSocket()
+  stopping!.revokeInsideFlowCallback()
+  var completedAfterDrain:[Bool]=[]
+  stopping!.stopFilter(with:.userInitiated) { completedAfterDrain.append(retiring()?.updates == [original]) }
+  stopping=nil
+  checks["stopKeepsProviderAliveForEarlierVerdict"] = retiring() != nil && completedAfterDrain.isEmpty
+  queue.drain()
+  checks["earlierVerdictSubmittedBeforeFinalRelease"] = completedAfterDrain == [true] && retiring() == nil
+'''
 
 FIXTURE = r'''
 import Foundation
@@ -71,18 +114,50 @@ final class Timer {
 }
 enum DispatchSource { static func makeTimerSource(queue:DispatchQueue)->Timer { Timer() } }
 struct Capture { mutating func closeAll() {} }
-final class Context { var graphAuthorityValid=true }
+final class NEFilterSocketFlow { let identifier=UUID() }
+enum TrafficDirection { case any }
+enum Verdict { case dropFlow; static func drop()->Self { .dropFlow } }
+final class VerdictQueue {
+ var items:[DispatchWorkItem]=[]
+ func async(execute item:DispatchWorkItem) { items.append(item) }
+ func drain() { while !items.isEmpty { items.removeFirst().perform() } }
+}
+__RETAINED__
+final class Context {
+ var graphAuthorityValid=true
+ let webKitSession=UUID()
+ var retained=RetainedRouteFlows<NEFilterSocketFlow>()
+}
+typealias FilterRunContext=Context
 final class ActualProvider: Base {
  let lock=NSRecursiveLock()
  var listener:NSXPCListener?,watchdog:Timer?
  var normalProofFilterActive=false,canaryFilterActive=false
  var canaries:[Int:Int]=[:],contexts=[1:Context()]
  var normalCaptureLedger=Capture(),normalCaptureSessions=Capture()
+ let flowVerdictQueue=VerdictQueue()
+ var retainedFlowOwners:[UUID:NEFilterSocketFlow]=[:]
+ var updates:[UUID]=[], inLifecycleCallback=false, inlineUpdate=false
  __FIELDS__
  func invalidateNormalProofs(disable:Bool = false) { if disable { normalProofFilterActive=false } }
- func blockEveryBrowser() { for c in contexts.values { c.graphAuthorityValid=false } }
+ func blockEveryBrowser() { for c in contexts.values { c.graphAuthorityValid=false; block(c,all:true) } }
  func invalidateCanaryObservation() { canaryFilterActive=false }
- func block(_ c:Context,all:Bool) {}
+ func block(_ c:Context,all:Bool) { __DROP__ }
+ func retainSocket()->UUID {
+  let socket=NEFilterSocketFlow()
+  precondition(contexts[1]!.retained.retain(socket,id:socket.identifier,entry:true,process:nil))
+  retainedFlowOwners[socket.identifier]=socket
+  return socket.identifier
+ }
+ func revokeInsideFlowCallback() {
+  flowCallbackDepth += 1
+  block(contexts[1]!,all:true)
+  flowCallbackDepth -= 1
+ }
+ func update(_ socket:NEFilterSocketFlow,using verdict:Verdict,for direction:TrafficDirection) {
+  inlineUpdate = inlineUpdate || inLifecycleCallback || flowCallbackDepth != 0
+  updates.append(socket.identifier)
+ }
  func checkLiveness() {}
  __METHODS__
  func admits(_ listener:NSXPCListener,_ connection:NSXPCConnection)->Bool {
@@ -139,6 +214,7 @@ final class ActualProvider: Base {
   let restarted=power.currentControlEpoch!
   checks["restartedFilterRequiresNewPreparation"] = restarted != awakeEpoch && !power.canEnroll(callerEpoch:restarted,preparationEpoch:awakeEpoch) && power.canEnroll(callerEpoch:restarted,preparationEpoch:restarted)
 
+  __FLOW_CASES__
   let failed=ActualProvider();var failureReplies=0
   failed.startFilter { if $0 != nil { failureReplies += 1 } }
   failed.pending[0](FilterFailure.rejected("injected settings failure"))
@@ -164,10 +240,13 @@ def main():
     if not out.is_absolute() or out.exists():parser.error('Fresh absolute output required')
     out.mkdir(mode=0o700);(out/'tmp').mkdir(mode=0o700)
     source=args.provider_source.read_bytes();text=source.decode()
+    policy_path=HERE/'RunPolicy.swift'
+    policy=policy_path.read_bytes()
     methods='\n'.join(declaration(text,m) for m in ['override func startFilter(', 'override func stopFilter('])
     fields='\n'.join(line for line in text.splitlines() if any('private var '+name+' =' in line for name in ('lifecycleGeneration','acceptsControlConnections','controlEpoch','systemSleeping'))).replace('private var','var')
     fixture = FIXTURE
-    if 'private var currentControlEpoch:' in text:
+    has_power_epoch='private var currentControlEpoch:' in text
+    if has_power_epoch:
         fields += '\n' + declaration(text, 'private var currentControlEpoch:').replace('private var','var')
         methods += '\n' + declaration(text, 'private func canEnroll(').replace('private func','func')
         methods += '\n' + '\n'.join(declaration(text, marker) for marker in ('override func sleep(', 'override func wake(', 'private func retirePowerInterval('))
@@ -182,12 +261,34 @@ def main():
         if not args.expect_red:
             parser.error('Provider control epoch missing')
         fixture = fixture[:start] + fixture[end:]
+    has_queue='private func flushDeferredFlowDrops(' in text
+    if not has_queue and not args.expect_red:
+        parser.error('Deferred verdict queue missing')
+    extra_methods=[]
+    if has_queue:
+        fields += '\n' + '\n'.join(line for line in text.splitlines() if line.strip().startswith((
+            'private var callbackSocket:', 'private var flowCallbackDepth ', 'private var deferredFlowDrops:',
+            'private var dropFlushScheduled ')))
+        extra_methods=['drop','flushDeferredFlowDrops']
+        if 'private func retireLifecycleFlows(' in text:
+            extra_methods.append('retireLifecycleFlows')
+        methods += '\n'+'\n'.join(declaration(text,'private func '+name+'(') for name in extra_methods)
+    else:
+        fields += '\nvar flowCallbackDepth=0'
+    fixture=fixture.replace('__RETAINED__',declaration(policy.decode(),'struct RetainedRouteFlows<'))
+    fixture=fixture.replace('__DROP__','drop(c,scope:all ? .all : .entry)' if has_queue else '')
+    fixture=fixture.replace('__FLOW_CASES__',FLOW_CASES if has_queue and has_power_epoch else '')
     listener=declaration(text,'func listener(_ listener: NSXPCListener, shouldAcceptNewConnection')
-    admission=listener[listener.index('{')+1:listener.index('guard FilterBuild.configured')]
+    # The separate approval reader has its own signing guard inside a conditional
+    # compilation block. Keep the complete common listener-admission prefix.
+    admission=listener[listener.index('{')+1:listener.index('guard FilterBuild.configured')].split('#if !YNX_PRIVACY_ACCEPTANCE')[0]
+    if 'let admittedEpoch =' in admission:
+        admission += '\n        _ = admittedEpoch\n'
     swift=out/'ActualProviderLifecycle.swift';swift.write_text(fixture.replace('__FIELDS__',fields).replace('__METHODS__',methods).replace('__ADMISSION__',admission))
     result={'schema':'P05_PROVIDER_START_STOP_GENERATION_V1','sourceSHA256':hashlib.sha256(source).hexdigest(),'testSHA256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'stages':[],
-      'injectedBoundaries':['delayed apply callback delivery','inert XPC listener/timer creation','controlled signing configuration','inert context graph'],
-      'actualProductionMethods':['startFilter','stopFilter','listener admission prefix'] + (['sleep','wake','retirePowerInterval','canEnroll','currentControlEpoch'] if fixture == FIXTURE else []),'NEOrSocketOrSigningOrInstallation':'NOT_RUN','qualification':False}
+      'policySHA256':hashlib.sha256(policy).hexdigest(),
+      'injectedBoundaries':['delayed apply callback delivery','inert XPC listener/timer creation','controlled signing configuration','inert context graph','serial verdict queue and update recorder'],
+      'actualProductionMethods':['startFilter','stopFilter','listener admission prefix','RetainedRouteFlows'] + extra_methods + (['sleep','wake','retirePowerInterval','canEnroll','currentControlEpoch'] if has_power_epoch else []),'NEOrSocketOrSigningOrInstallation':'NOT_RUN','qualification':False}
     aliasdir=Path(tempfile.mkdtemp(prefix='p05-ne-life-',dir='/private/tmp'));alias=aliasdir/'out';alias.symlink_to(out)
     def run(label,argv,limit):
         row={'label':label,'argv':argv};result['stages'].append(row)
@@ -204,8 +305,8 @@ def main():
         if code:raise RuntimeError('compile failed')
         code=run('probe',[str(binary)],5)
         checks=json.loads((out/'probe.stdout').read_text());result['checks']=checks
-        result['sourceDrift']=args.provider_source.read_bytes()!=source
-        result['passed']=not result['sourceDrift'] and ((code==1 and not checks['stopThenLateApplyCompletesOwnRequestWithFailure'] and not checks['oldCompletionDoesNotReplaceNewListenerOrTimer']) if args.expect_red else (code==0 and len(checks)==17 and all(checks.values())))
+        result['sourceDrift']=args.provider_source.read_bytes()!=source or policy_path.read_bytes()!=policy
+        result['passed']=not result['sourceDrift'] and ((code==1 and not checks['stopThenLateApplyCompletesOwnRequestWithFailure'] and not checks['oldCompletionDoesNotReplaceNewListenerOrTimer']) if args.expect_red else (code==0 and len(checks)==35 and all(checks.values())))
         result['outcome']='EXPECTED_RED' if args.expect_red and result['passed'] else 'PASS' if result['passed'] else 'FAIL'
     except Exception as e:result.update(passed=False,firstCause=str(e))
     finally:

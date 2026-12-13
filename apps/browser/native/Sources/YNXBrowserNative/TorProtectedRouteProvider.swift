@@ -753,6 +753,20 @@ struct TorProtectedBackendGraph {
         else if initialPath { fence(.networkPathChanged) }
         else { initialPath = true }
     }
+    private func receivePowerUpdate(_ failure: TorCoordinatorFailure, expected: UUID) {
+        guard generation == expected else { return }
+        // An irreversible terminal already received for this exact gate precedes
+        // the later power notification, just as it does for a path delivery.
+        // No wait/IO occurs here; both branches synchronously close the route.
+        if let gate = artiGate, gate.observedExit != nil {
+            do { try requireArtiHealth(gate) }
+            catch {
+                fenceObservedStatusFailure(error, expected: expected)
+                return
+            }
+        }
+        fence(failure)
+    }
     private func installInterruptions(expected: UUID) {
         let monitor = NWPathMonitor(); pathMonitor = monitor; initialPath = false
         monitor.pathUpdateHandler = { [weak self] path in
@@ -769,8 +783,8 @@ struct TorProtectedBackendGraph {
                 // Delivery is already on the main queue. Withdraw this generation
                 // before the notification returns; process cleanup can finish later.
                 MainActor.assumeIsolated {
-                    guard let self, self.generation == expected else { return }
-                    self.fence(name == NSWorkspace.willSleepNotification ? .systemSleep : .systemWake)
+                    self?.receivePowerUpdate(name == NSWorkspace.willSleepNotification ? .systemSleep : .systemWake,
+                                             expected: expected)
                 }
             })
         }

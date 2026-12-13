@@ -74,6 +74,7 @@ struct Startup { var inFlight=true }
    ("artiTerminatedBySignal",.init(pid:123,code:nil,signal:9,childReaped:true)),
    ("processExited",.init(pid:123,code:0,signal:nil,childReaped:true)),
    ("artiHealthUnconfirmed",.init(pid:124,code:0,signal:nil,childReaped:true))]
+  if !CommandLine.arguments.contains("--power-exit-only") {
   for (reason,terminal) in exits {
    let owner=ActualProvider(),monitor=owner.install()
    monitor.deliver(true);try await settle(owner,delivery:1)
@@ -142,6 +143,45 @@ struct Startup { var inFlight=true }
     for _ in 0..<4 { await Task.yield() }
    }
   }
+  }
+  for (event, powerReason) in [(NSWorkspace.willSleepNotification, TorCoordinatorFailure.systemSleep),
+                               (NSWorkspace.didWakeNotification, TorCoordinatorFailure.systemWake)] {
+   for (exitReason, terminal) in exits {
+    let owner = ActualProvider()
+    _ = owner.install()
+    owner.artiGate!.observedExit = terminal
+    let original = owner.generation
+    NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+    let label = powerReason.rawValue + "-" + exitReason
+    checks["observedExitBeforePower-" + label] = owner.firstFailure?.rawValue == exitReason &&
+        owner.phase == .blocked && owner.generation != original && owner.protection!.closed == 1 && owner.preparation!.closed == 1
+    for _ in 0..<4 { await Task.yield() }
+    checks["powerCleanupPreservesObservedFirst-" + label] = owner.stopCalls == 1 &&
+        owner.firstFailure?.rawValue == exitReason && owner.lastFailure == .cancelled
+   }
+   let powerFirst = ActualProvider()
+   _ = powerFirst.install()
+   NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+   powerFirst.artiGate!.observedExit = exits[0].1
+   NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+   checks["powerBeforeExitKeepsOriginalCause-" + powerReason.rawValue] = powerFirst.firstFailure == powerReason
+
+   let cancelled = ActualProvider()
+   _ = cancelled.install(); cancelled.closeExplicitly(); cancelled.artiGate!.observedExit = exits[0].1
+   NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+   checks["explicitCancelBeforePowerKeepsOriginalCause-" + powerReason.rawValue] = cancelled.firstFailure == .cancelled && cancelled.stopCalls == 0
+
+   let stale = ActualProvider()
+   _ = stale.install(); stale.generation = UUID(); stale.artiGate!.observedExit = exits[0].1
+   NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+   checks["stalePowerCannotConsumeNewGenerationExit-" + powerReason.rawValue] = stale.firstFailure == nil && stale.protection!.closed == 0
+
+   let noGate = ActualProvider()
+   noGate.artiGate = nil; _ = noGate.install()
+   NSWorkspace.shared.notificationCenter.post(name: event, object: nil)
+   checks["powerWithoutArtiStillFences-" + powerReason.rawValue] = noGate.firstFailure == powerReason && noGate.phase == .blocked
+   for _ in 0..<4 { await Task.yield() }
+  }
   print(String(decoding:try JSONSerialization.data(withJSONObject:checks,options:[.sortedKeys]),as:UTF8.self))
   exit(checks.values.allSatisfy{$0} ? 0:1)
  }
@@ -154,11 +194,13 @@ def main():
     parser.add_argument('output',type=Path)
     parser.add_argument('--provider-source',type=Path)
     parser.add_argument('--expect-red',action='store_true')
+    parser.add_argument('--power-exit-only',action='store_true',help='Only newly added power/observed-exit ordering controls')
     args=parser.parse_args();out=args.output.resolve();out.mkdir(mode=0o700,parents=True,exist_ok=False)
     source=args.provider_source or Path(__file__).resolve().parents[3]/'native/Sources/YNXBrowserNative/TorProtectedRouteProvider.swift'
     raw=source.read_bytes();text=raw.decode()
     markers=['private func installInterruptions(', 'private func requireArtiHealth(', 'private func fenceObservedStatusFailure(', 'private func fence(', 'private func recordFailure(', 'private func recordObservedFailure(', 'private func fenceForStop(']
     if 'private func receivePathUpdate(' in text:markers.append('private func receivePathUpdate(')
+    if 'private func receivePowerUpdate(' in text:markers.append('private func receivePowerUpdate(')
     methods='\n'.join(segment(text,m) for m in markers)
     # Count actor entries, including stale-generation deliveries. Old input snapshots
     # had the generation guard inside the callback itself.
@@ -179,13 +221,14 @@ def main():
     stages={'compile':run(['/usr/bin/xcrun','swiftc','-swift-version','6','-j','1','-parse-as-library','-target',platform.machine()+'-apple-macosx14.0','-module-cache-path',str(out/'module-cache'),str(generated),'-o',str(binary)],out,'compile',30)}
     checks={}
     if stages['compile']['originalWait']==0:
-        stages['probe']=run([str(binary)],out,'probe',6)
+        stages['probe']=run([str(binary)] + (['--power-exit-only'] if args.power_exit_only else []),out,'probe',6)
         if (out/'probe.stdout').read_text().strip():checks=json.loads((out/'probe.stdout').read_text())
     clean=all(s['reaped'] and not s['timedOut'] for s in stages.values())
     drift=source.read_bytes()!=raw
     if args.expect_red:
-        passed=clean and not drift and 'probe' in stages and stages['probe']['originalWait']==1 and checks.get('observedExitBeforeLaterSatisfied-artiExitNonzero') is False
-    else:passed=clean and not drift and len(checks)==27 and all(checks.values()) and all(s['originalWait']==0 for s in stages.values())
+        first='observedExitBeforePower-systemSleep-artiExitNonzero' if args.power_exit_only else 'observedExitBeforeLaterSatisfied-artiExitNonzero'
+        passed=clean and not drift and 'probe' in stages and stages['probe']['originalWait']==1 and checks.get(first) is False
+    else:passed=clean and not drift and len(checks)==(24 if args.power_exit_only else 51) and all(checks.values()) and all(s['originalWait']==0 for s in stages.values())
     result={'passed':passed,'outcome':'EXPECTED_RED' if args.expect_red and passed else 'PASS' if passed else 'FAIL','sourceSHA256':hashlib.sha256(raw).hexdigest(),'testSHA256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'stages':stages,'checks':checks,'sourceDrift':drift,'scope':'Actual Tor installInterruptions/path receiver/health/fence/recording bodies; injected callback delivery and observed terminal DATA; no real network or exit claimed','network':'NOT_RUN','backend':'NOT_STARTED','NWPathMonitor':'CONTROLLED_SUBSTITUTE','productionQualification':False}
     (out/'RESULT.json').write_text(json.dumps(result,indent=2)+'\n');print(out/'RESULT.json');return 0 if passed else 1
 

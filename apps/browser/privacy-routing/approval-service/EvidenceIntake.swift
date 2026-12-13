@@ -35,6 +35,42 @@ struct ApprovalPins: Sendable {
         #endif
     }
 
+    // The request cannot be decoded as an evidence envelope. It records no
+    // verdict, and never invokes a signer or starts an unqualified route.
+    private struct ReviewRequest: Encodable {
+        let schema = "P05_INDEPENDENT_REVIEW_REQUEST_1"
+        let binding: [String:String]
+        let bindingSHA256, deviceBinding, buildNumber: String
+        let reviewPublicKeySHA256, decisionPublicKeySHA256: String
+        let requiredSurfaces = OfflineEvidenceReport.requiredSurfaces
+    }
+
+    private static func export(_ data: Data, to file: URL) throws {
+        let directory = file.deletingLastPathComponent()
+        guard directory.resolvingSymlinksInPath().path == directory.path,
+              file.lastPathComponent.hasSuffix(".request.json") else { throw Failure.file }
+        let parent = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw Failure.file }
+        defer { Darwin.close(parent) }
+        var metadata = stat()
+        guard fstat(parent, &metadata) == 0, metadata.st_uid == geteuid(),
+              metadata.st_mode & 0o077 == 0 else { throw Failure.file }
+        let temp = ".review-" + UUID().uuidString
+        let fd = openat(parent, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Failure.file }
+        defer { Darwin.close(fd) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            guard renameatx_np(parent, temp, parent, file.lastPathComponent, UInt32(RENAME_EXCL)) == 0
+                else { throw Failure.file }
+        } catch {
+            _ = unlinkat(parent, temp, 0)
+            throw Failure.file
+        }
+    }
+
     private static func deviceBinding(_ pins: ApprovalPins) throws -> String {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
         guard service != IO_OBJECT_NULL else { throw Failure.device }
@@ -109,16 +145,13 @@ struct ApprovalPins: Sendable {
         return .init(executable: executable, codeHash: codeHash, identifier: identifier, info: info)
     }
 
-    private static func run(_ args: [String]) throws -> String {
+    private static func run(_ args: [String], requesting: Bool) throws -> String {
         guard args.count == 3 else { throw Failure.usage }
         let app = URL(fileURLWithPath: args[0]).standardizedFileURL
         let provider = URL(fileURLWithPath: args[1]).standardizedFileURL
         let envelope = URL(fileURLWithPath: args[2]).standardizedFileURL
         guard app.pathExtension == "app", provider.pathExtension == "systemextension" else { throw Failure.usage }
         let pins = try releaseConfiguration()
-        var raw = Data()
-        try read(envelope, limit: 131072) { raw.append($0) }
-        let evidence = try ReviewedEvidence.verify(envelope: raw, publicKey: pins.reviewPublicKey, now: Date())
         let modeIDs = ["com.ynxweb4.browser.route.nym","com.ynxweb4.browser.route.tor"]
         let appCode = try signed(app, team: pins.team, identifiers: modeIDs)
         let helper = app.appendingPathComponent("Contents/Helpers/YNXBackendStartGate")
@@ -127,6 +160,11 @@ struct ApprovalPins: Sendable {
         let mode = appCode.identifier == modeIDs[0] ? "nym" : "tor"
         let helperHash = try digest(helperCode.executable), providerHash = try digest(providerCode.executable)
         guard appCode.info["YNXReviewedTeamIdentifier"] as? String == pins.team,
+              appCode.info["YNXPrivacyRouteMode"] as? String == mode,
+              providerCode.info["YNXReviewedTeamIdentifier"] as? String == pins.team,
+              let version = appCode.info["CFBundleVersion"] as? String,
+              version.wholeMatch(of: #/^[1-9][0-9]{0,3}$/#) != nil,
+              providerCode.info["CFBundleVersion"] as? String == version,
               appCode.info["YNXNormalArtifactCaptureRole"] as? String == "normal-artifact-observation-v1",
               appCode.info["YNXBackendStartGateSHA256"] as? String == helperHash,
               appCode.info["YNXRouteFilterProviderSHA256"] as? String == providerHash else { throw Failure.artifact }
@@ -142,16 +180,38 @@ struct ApprovalPins: Sendable {
                 throw Failure.artifact
             }
         }
-        try evidence.match(bindingJSON: bytes, deviceBinding: deviceBinding(pins))
+        #if YNX_APPROVAL_RELEASE
+        guard version == ApprovalPins.releaseBuildNumber else { throw Failure.artifact }
+        #endif
+        let device = try deviceBinding(pins)
+        if requesting {
+            let request = ReviewRequest(binding: binding, bindingSHA256: hex(SHA256.hash(data: bytes)),
+                deviceBinding: device, buildNumber: version,
+                reviewPublicKeySHA256: hex(SHA256.hash(data: pins.reviewPublicKey)),
+                decisionPublicKeySHA256: hex(SHA256.hash(data: pins.decisionPublicKey)))
+            try export(encoder.encode(request), to: envelope)
+        } else {
+            var raw = Data()
+            try read(envelope, limit: 131072) { raw.append($0) }
+            let evidence = try ReviewedEvidence.verify(envelope: raw, publicKey: pins.reviewPublicKey, now: Date())
+            try evidence.match(bindingJSON: bytes, deviceBinding: device)
+        }
         return mode
     }
 
     static func main() {
         do {
-            let mode = try run(Array(CommandLine.arguments.dropFirst()))
-            print("Signed evidence matches this device and the supplied " + mode + " release artifacts.")
+            var args = Array(CommandLine.arguments.dropFirst())
+            let requesting = args.first == "--request"
+            if requesting { args.removeFirst() }
+            let mode = try run(args, requesting: requesting)
+            if requesting {
+                print("Created private " + mode + " review request. All tests remain pending. No grant issued.")
+            } else {
+                print("Signed evidence matches this device and the supplied " + mode + " release artifacts.")
+            }
         } catch Failure.usage {
-            FileHandle.standardError.write(Data("Usage: evidence-intake MODE.app FILTER.systemextension EVIDENCE.json\n".utf8))
+            FileHandle.standardError.write(Data("Usage: evidence-intake [--request] MODE.app FILTER.systemextension FILE.json\n".utf8))
             exit(64)
         } catch {
             let message: String

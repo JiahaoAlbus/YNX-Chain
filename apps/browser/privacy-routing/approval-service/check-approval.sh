@@ -10,6 +10,13 @@ rc=0
 "$d/disabled/com.ynxweb4.browser.routeapproval" || rc=$?
 test "$rc" = 78
 test ! -f "$d/disabled/ReleasePins.swift"
+for flag in '' '--request'; do
+    rc=0
+    "$d/disabled/evidence-intake" ${flag:+"$flag"} "$d/Route.app" "$d/Filter.systemextension" "$d/tor.request.json" 2>"$d/refused" || rc=$?
+    test "$rc" = 1
+    grep -q 'Release owner public pins unavailable' "$d/refused"
+    test ! -e "$d/tor.request.json"
+done
 xcrun clang -fobjc-arc -c PeerIdentity.m -o "$d/peer.o"
 xcrun swiftc -swift-version 6 -j1 -parse-as-library -D YNX_DENIAL_TESTS \
     -import-objc-header PeerIdentity.h Peer.swift Evidence.swift ApprovalMain.swift ApprovalSession.swift \

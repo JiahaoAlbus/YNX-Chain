@@ -244,40 +244,57 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             completionHandler(nil)
         }
     }
-    override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+    // Retire authority synchronously, but never call update(_:using:for:) from
+    // a lifecycle callback. The serial verdict queue already owns any older
+    // pending updates. Enqueue completion behind them while holding the lock,
+    // retaining the provider for the weakly captured flush even during stop.
+    private func retireLifecycleFlows(completion: (() -> Void)?, _ retire: () -> Void) {
         lock.lock()
-        // Fence pending apply completions and new XPC admission before revocation.
-        lifecycleGeneration = UUID()
-        acceptsControlConnections = false
-        normalCaptureLedger.closeAll(); normalCaptureSessions.closeAll()
-        invalidateNormalProofs(disable: true)
-        #if YNX_PRIVACY_ACCEPTANCE
-        invalidateCanaryObservation()
-        #endif
-        for c in contexts.values { c.graphAuthorityValid = false; block(c, all: true) }
-        watchdog?.cancel(); watchdog = nil
-        listener?.invalidate(); listener = nil
+        flowCallbackDepth += 1
+        retire()
+        flowCallbackDepth -= 1
+        let pending = !deferredFlowDrops.isEmpty
+        if pending {
+            flowVerdictQueue.async(execute: DispatchWorkItem { [self] in
+                withExtendedLifetime(self) { completion?() }
+            })
+        }
         lock.unlock()
-        completionHandler()
+        if !pending { completion?() }
+    }
+    override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        retireLifecycleFlows(completion: completionHandler) {
+            // Fence pending apply completions and new XPC admission before revocation.
+            lifecycleGeneration = UUID()
+            acceptsControlConnections = false
+            normalCaptureLedger.closeAll(); normalCaptureSessions.closeAll()
+            invalidateNormalProofs(disable: true)
+            #if YNX_PRIVACY_ACCEPTANCE
+            invalidateCanaryObservation()
+            #endif
+            for c in contexts.values { c.graphAuthorityValid = false; block(c, all: true) }
+            watchdog?.cancel(); watchdog = nil
+            listener?.invalidate(); listener = nil
+        }
     }
     override func sleep(completionHandler: @escaping () -> Void) {
-        retirePowerInterval(sleeping: true)
-        completionHandler()
+        retirePowerInterval(sleeping: true, completion: completionHandler)
     }
     override func wake() {
         retirePowerInterval(sleeping: false)
     }
-    private func retirePowerInterval(sleeping: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        systemSleeping = sleeping
-        controlEpoch = UUID()
-        normalCaptureLedger.closeAll()
-        normalCaptureSessions.closeAll()
-        invalidateNormalProofs()
-        #if YNX_PRIVACY_ACCEPTANCE
-        invalidateCanaryObservation() // No automatic restoration of a pre-sleep qualification.
-        #endif
-        blockEveryBrowser()
+    private func retirePowerInterval(sleeping: Bool, completion: (() -> Void)? = nil) {
+        retireLifecycleFlows(completion: completion) {
+            systemSleeping = sleeping
+            controlEpoch = UUID()
+            normalCaptureLedger.closeAll()
+            normalCaptureSessions.closeAll()
+            invalidateNormalProofs()
+            #if YNX_PRIVACY_ACCEPTANCE
+            invalidateCanaryObservation() // No automatic restoration of a pre-sleep qualification.
+            #endif
+            blockEveryBrowser()
+        }
     }
     #if !YNX_PRIVACY_ACCEPTANCE
     // Claim a live observation only once. Never evict an in-use row to admit another.

@@ -14,7 +14,7 @@ import tempfile
 IDENTIFIER = "com.ynxweb4.browser.routeapproval"
 SOURCE = Path(__file__).resolve().parent
 SWIFT = ("ApprovalMain.swift", "ApprovalSession.swift", "ApprovalSource.swift", "Evidence.swift", "Peer.swift")
-INPUTS = (*SWIFT, "PeerIdentity.h", "PeerIdentity.m", "build-approval.py")
+INPUTS = (*SWIFT, "PeerIdentity.h", "PeerIdentity.m", "build-approval.py", "EvidenceIntake.swift")
 
 
 def digest(data):
@@ -63,6 +63,7 @@ def build(args):
                     YNXReviewPublicKeySHA256=args.review_sha256)
         pinfile = out / "ReleasePins.swift"
         pinfile.write_text("import Foundation\nextension ApprovalPins {\n"
+                           f'    static let releaseBuildNumber = "{args.build_number}"\n'
                            f'    static let releasePins = Self(team: "{team}", '
                            f'decisionPublicKey: Data({list(online)}), reviewPublicKey: Data({list(offline)}))\n'
                            "}\n", encoding="utf-8")
@@ -74,6 +75,13 @@ def build(args):
         temp = Path(tmp)
         for name, data in snapshot.items():
             (temp / name).write_bytes(data)
+        # Keep the offline request/verification program separate from the
+        # privileged daemon. Both are built against exactly the same public pins.
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-j1", "-swift-version", "6", "-parse-as-library",
+                        "-target", "arm64-apple-macosx15.0", "-module-name", "YNXEvidenceIntake",
+                        "-DYNX_OFFLINE_EVIDENCE_INTAKE", "Evidence.swift", "EvidenceIntake.swift",
+                        *extra, "-framework", "Security", "-framework", "IOKit",
+                        "-o", str(out / "evidence-intake")], check=True, cwd=temp)
         subprocess.run(["/usr/bin/xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15.0",
                         "-fobjc-arc", "-Werror", "-c", "PeerIdentity.m", "-o", "peer.o"], check=True, cwd=temp)
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-j1", "-swift-version", "6", "-parse-as-library",
