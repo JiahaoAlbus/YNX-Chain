@@ -14,7 +14,7 @@ export function readWalletQASourceFingerprint(directory){
 }
 /** Public application identity only. Never patch Electron's installed bundle,
  * another QA process, user custody files or release version/provenance. */
-export function configureWalletRuntimeBranding({app,Menu,nativeImage,directory,sourceFingerprint=readWalletQASourceFingerprint}){
+export function configureWalletRuntimeBranding({app,Menu,nativeImage,directory,operatorItem=null,sourceFingerprint=readWalletQASourceFingerprint}){
   const qa=!app.isPackaged,source=path.basename(path.resolve(app.getAppPath(),"../..")),icon=nativeImage.createFromPath(path.join(directory,"icon.png"));
   if(icon.isEmpty())throw Error("YNX_WALLET_BRAND_ICON_UNAVAILABLE");
   let fingerprint;
@@ -25,6 +25,7 @@ export function configureWalletRuntimeBranding({app,Menu,nativeImage,directory,s
   app.dock?.setIcon(icon);
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {label:"YNX Wallet",submenu:[{role:"about",label:"About YNX Wallet"},{type:"separator"},{role:"hide"},{role:"hideOthers"},{role:"unhide"},{type:"separator"},{role:"quit",label:"Quit YNX Wallet"}]},
+    ...(app.isPackaged&&operatorItem?[operatorItem]:[]),
     {role:"editMenu"},{role:"viewMenu"},{role:"windowMenu"}
   ]));
   return Object.freeze({title:qa?`YNX Wallet · ${qaLabel} · ${sourceLabel}`:"YNX Wallet",icon});

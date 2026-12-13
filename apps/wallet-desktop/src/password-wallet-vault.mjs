@@ -1,3 +1,4 @@
+import {firstHolder,firstPublisherOperation} from './publisher-enrollment.mjs';
 import {originalCard,authenticateOriginal} from "./pq-local-recovery.mjs";
 import { timingSafeEqual,randomBytes, randomUUID,createPrivateKey,createPublicKey,createHash } from "node:crypto";
 import {canonicalJSON,exactFields} from '../../../packages/wallet-auth/src/canonical.js';
@@ -519,6 +520,61 @@ export class PasswordWalletVault {
       await this.files.assertCurrent(snapshot.digest, guard);
       return Object.freeze({ account: parsePasswordVault(snapshot.text).activeAccount, commit: () => { guard.assert(); closePasswordVaultSession(this.#session); this.#session = session; this.#digest = snapshot.digest; }, discard: () => closePasswordVaultSession(session) });
     } catch (error) { closePasswordVaultSession(session); throw error; }
+  }
+  // Private commissioning for a dedicated, unlocked service Vault. Never
+  // connect this to renderer IPC. No caller-supplied holder, root or approval.
+  async originalPublisherEnrollment(request){
+    const guard=this.authorization.current();
+    const params=captureOriginalRecoveryJSON(request);
+    const {action}=params;
+    if(!['read','prepare-holder','begin','receipt'].includes(action))throw cancelled();
+    exactFields(params,action==='read'?['action']:action==='prepare-holder'?
+      ['action','snapshotDigest','allowCatalogUpgrade']:['action','snapshotDigest','operatorDigest',...(action==='receipt'?['receipt']:[])]);
+    return this.#serialize(async()=>{
+      let current=await this.#readUnlocked(guard);
+      let catalog=await decryptPasswordVaultOriginalAdmissionCatalog(current.vault,current.session,options(guard));
+      let operation;
+      const check=()=>{
+        guard.assert();
+        if(!guard.account||guard.account!==current.vault.activeAccount)throw cancelled();
+        operation?.current();
+      };
+      const persist=async state=>{
+        check();
+        const next={...catalog,serviceRoleState:state};
+        const changes={originalAdmissionCatalog:next};
+        if(action==='prepare-holder'&&params.allowCatalogUpgrade===true)changes.approveOriginalAdmissionCatalogUpgrade=true;
+        const candidate=await rewritePasswordVault(current.vault,changes,current.session,options(guard));
+        try{check();}catch(e){closePasswordVaultSession(candidate.session);throw e;}
+        await this.#publish(candidate,current.snapshot.digest,guard,true,check);
+        current=await this.#readUnlocked(guard);check();
+        catalog=await decryptPasswordVaultOriginalAdmissionCatalog(current.vault,current.session,options(guard));check();
+        if(canonicalJSON(catalog)!==canonicalJSON(next))fail('SERVICE_ROLE_READBACK_CHANGED','Read the original service record.');
+        await this.files.assertCurrent(current.snapshot.digest,guard);check();
+      };
+      check();
+      if(action!=='read'){
+        if(params.snapshotDigest!==current.snapshot.digest||catalog.runtimePublicationState.records.length||
+          catalog.admissionPublicationState.records.length)throw cancelled();
+        const state=catalog.serviceRoleState;
+        if(action==='prepare-holder'){
+          if(params.allowCatalogUpgrade!==true||current.vault.accounts.length!==1)throw cancelled();
+          await persist(firstHolder(state));
+        }else{
+          if(!state.holder)throw cancelled();
+          operation=firstPublisherOperation(params.operatorDigest,guard.account,current.vault.vaultId,state.holder.publicKey,()=>this.now());
+          if(action==='begin')await persist(operation.begin(state));
+          else{
+            const result=operation.settle(state,params.receipt);
+            if(result.unknown)await persist(result.unknown);
+            if(!result.readOnly)await persist(result.state);
+          }
+        }
+      }
+      const readback=publicOriginalWalletServiceRoleEnrollmentReadback(catalog.serviceRoleState);
+      await this.files.assertCurrent(current.snapshot.digest,guard);check();
+      return {readback,vaultId:current.vault.vaultId,account:guard.account,snapshotDigest:current.snapshot.digest};
+    });
   }
   #serialize(action) { const result = this.#mutations.then(action); this.#mutations = result.catch(() => {}); return result; }
   async #readUnlocked(guard) {

@@ -1,3 +1,4 @@
+import {publisherItem} from './publisher-host.mjs';
 import {checkLocalTransferDraft} from './local-transfer-draft.mjs';
 import { isolatedLedger } from './isolated-ledger.mjs';
 import {projectWalletPolicyFailure} from './original-policy-supplier/transaction-diagnostic.mjs';
@@ -1367,7 +1368,9 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     configurationError: pairConfigurationError,
     metadata: { name: "YNX Wallet", description: "YNX Testnet self-custody Wallet", url: "https://wallet.ynxweb4.com", icons: ["https://www.ynxweb4.com/ynx-icon-512.png"], redirect: { native: "ynxwallet://wc" } }
   });
-  const brand=configureWalletRuntimeBranding({app,Menu,nativeImage,directory});
+  const operatorItem=app.isPackaged&&!localAccountQA&&process.platform==='darwin'
+    ?publisherItem({keyAccess,vault:passwordVault,userData,dialog,getWindow:()=>mainWindow}):null;
+  const brand=configureWalletRuntimeBranding({app,Menu,nativeImage,directory,operatorItem});
   const branding=localAccountQA ? {...brand,title:brand.title+(observeLocal?' · 本机隔离链只读 / Test accounts only':' · 离线账户测试，勿用真实密钥 / Test accounts only')} : brand;
   walletWindowTitle=branding.title;
   // Approved desktop design targets 1440 × 900. Keep the initial window
