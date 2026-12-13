@@ -10,7 +10,7 @@ import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {installDevNativeComponent} from './install-dev-native-component.mjs';
-import {installWalletAuthClosure} from './install-wallet-auth-closure.mjs';
+import {installWalletAuthClosure,installWalletClientAuthClosure} from './install-wallet-auth-closure.mjs';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from './release-provenance.mjs';
 
 const source=fileURLToPath(new URL('../',import.meta.url));
@@ -144,6 +144,7 @@ export function verifyQaScope(runtime){
   for(const file of ['preload-native.cjs','native-receive-code-ui.mjs','native-payment-recipient-ui.mjs',
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
+    'wallet-client-application.mjs','wallet-client-intake.mjs','wallet-client-intake-ui.mjs','wallet-client-ledger.mjs',
     'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
     'features/cross-chain/cctp-readonly-journal.mjs']){
@@ -191,12 +192,20 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
       cpSync(path.join(from,name),path.join(to,name),{recursive:true,filter:file=>{
         const relative=path.relative(from,file);
         if(/(^|\/)(?:tests|node_modules|\.git|build)(?:\/|$)|\.(?:test\.mjs|patch|md|node|a|dylib|p12|pem)$/i.test(relative))return false;
+        if(to===sdk&&nativeInputs&&relative==='product-session-registry.json')return false;
         if(to===sdk&&relative==='native/original-ide-auth-runtime-manifest.json')return false;
         if(to===sdk&&relative.startsWith('native/test-'))return false;
         if(lstatSync(file).isSymbolicLink())throw Error('QA source link: '+relative);
         return to===sdk||(!isNativeOnlyExcludedRuntime('apps/wallet-desktop/'+relative)&&relative!=='src/original-policy-supplier/operator-pq-identity.mjs');
       }});
     }
+  }
+  // Unprivileged, opt-in, public intake only. No issuer tools, key material,
+  // private activation inputs or automatic background service in the app.
+  if(nativeInputs){
+    const rel='scripts/auth-service/client-intake/receive.mjs';
+    if(!lstatSync(path.join(source,rel)).isFile())throw Error('Missing public inbox');
+    cpSync(path.join(source,rel),path.join(runtime,rel),{errorOnExist:true,force:false});
   }
   verifyQaScope(runtime);
   const lock=readLocks(runtime,sdk);
@@ -212,7 +221,8 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
       installPeers(sdk,scratch,lock);
       ci(runtime);
     }
-    if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
+    if(nativeInputs)console.log('Verified Wallet client development SDK, admission not supplied',installWalletClientAuthClosure(authInputs,sdk));
+    else if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
     if(nativeInputs)console.log('Verified development component',installDevNativeComponent(nativeInputs,path.join(runtime,'native')));
     for(const root of [runtime,sdk]){
       for(const dep of ['bitcoinjs-lib','tiny-secp256k1','ecpair','tronweb'])
@@ -235,7 +245,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${nativeInputs?9:2}</string>
+<key>CFBundleVersion</key><string>${nativeInputs?10:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu

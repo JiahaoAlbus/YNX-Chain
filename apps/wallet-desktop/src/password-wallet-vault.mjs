@@ -238,6 +238,25 @@ export class PasswordWalletVault {
   }
   /** Main-only public proposal read. This proves protected local custody,
    * not registration or current-account authority; PoP remains separate. */
+  // Stable selection across process restarts, independent of the password
+  // revision. Export neither the vault ID nor a cross-product identifier.
+  async readWalletApplicationBinding(networkId,profile){
+    const guard=this.authorization.current(),current=await this.#readUnlocked(guard);
+    guard.assert();
+    const account=current.vault.activeAccount;
+    if(guard.account!==account||!['isolated-application','installed-application'].includes(profile))throw cancelled();
+    const deviceId='wm-'+createHash('sha256').update(JSON.stringify([
+      'YNX/Wallet/local-enrollment/v1',profile,current.vault.vaultId,networkId,account
+    ])).digest('hex');
+    const selected=await this.captureSelectedPQAccountPublic(networkId);
+    try{
+      const {publicBinding}=selected.readPublic();
+      if(publicBinding.owner!==account)throw cancelled();
+      await this.files.assertCurrent(current.snapshot.digest,guard);
+      selected.assertCurrent();guard.assert();
+      return Object.freeze({deviceId,publicBinding});
+    }finally{selected.close();}
+  }
   async readPQProposalBinding(networkId){
     const selected=await this.captureSelectedPQAccountPublic(networkId);
     try{return selected.readPublic().publicBinding;}finally{selected.close();}

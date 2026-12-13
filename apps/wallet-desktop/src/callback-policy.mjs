@@ -20,6 +20,9 @@ function reject(code) {
 export function evaluateWalletCallback(rawValue, { now = new Date() } = {}) {
   try {
     const request = parseProductSessionWalletURL(PRODUCT_SESSION_REGISTRY, rawValue, now);
+    // Wallet is the relying party for its own V4 request. Never sign an
+    // unsolicited link as an external application's login, including v2.
+    if (request.productId === 'wallet') return reject('WALLET_CLIENT_ORIGINAL_REQUIRED');
     const product = PRODUCT_SESSION_REGISTRY.products.find(item => item.productId === request.productId);
     return Object.freeze({
       acceptedForReview: true, protocol: "product-session-v2", code: CANONICAL_AUTHORIZATION_REVIEW_REQUIRED,

@@ -4,7 +4,8 @@ if(localAccountQA)document.body.dataset.localAccountQa='true';
 if(localAccountQA && window.ynxWallet.localLedger===true)document.body.dataset.localLedger='true';
 let legacyRecords=null;
 import {mountLocalWalletRecordsUI,mountRuntimeReadinessUI} from './local-wallet-records-ui.mjs';
-let localRecordsUI=null,runtimeReadinessUI=null;
+import {mountWalletClientIntake} from './wallet-client-intake-ui.mjs';
+let localRecordsUI=null,runtimeReadinessUI=null,clientIntakeUI=null;
 import {createWalletConnectDeleteStatusUI} from './walletconnect-delete-status-ui.mjs';
 import {nativeAmountDraftIssue} from './native-amount-draft-ui.mjs';
 import {createDesktopAgentDelegationsRenderer} from './desktop-agent-delegations-renderer.mjs';
@@ -1585,6 +1586,7 @@ function renderKeyState(state) {
   const invalidated = state.locked && (!keyState.locked || state.revision !== keyState.revision);
   const previousKeyState=keyState;
   keyState = state;
+  if(securityChanged&&typeof clientIntakeUI!=='undefined')clientIntakeUI?.invalidate();
   if(securityChanged){originalRecoveryUI?.invalidate();if(!state.locked&&!state.authenticating)void originalRecoveryUI?.refresh();}
   // A newly locked generation retires the previous balance snapshot and
   // in-flight results; later public refreshes must obtain a fresh observation.
@@ -1656,6 +1658,11 @@ localRecordsUI=mountLocalWalletRecordsUI({
     locked:keyState.locked||keyState.authenticating||activeAccount!==keyState.account||!accountState?.initialized})
 });
 runtimeReadinessUI=mountRuntimeReadinessUI({document,api:window.ynxWallet});
+if(window.ynxWallet.deviceApplication){
+  clientIntakeUI=mountWalletClientIntake({doc:document,api:window.ynxWallet,security:()=>keyState});
+  document.getElementById('client-enrollment').hidden=false;
+  new MutationObserver(()=>clientIntakeUI.relabel()).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+}
 new MutationObserver(()=>{void localRecordsUI.relabel();void runtimeReadinessUI.refresh();}).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
 if(localAccountQA){
   const open=document.getElementById('open-native-pay');

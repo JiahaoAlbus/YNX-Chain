@@ -115,6 +115,9 @@ contextBridge.exposeInMainWorld("ynxWallet", {
   nativePayInvoke: input => ipcRenderer.invoke('wallet:native-pay-invoke', input),
   nativePayCancel: () => ipcRenderer.invoke('wallet:native-pay-cancel'),
   pendingTransactions: () => ipcRenderer.invoke("wallet:pending-transactions"),
+  ...(typeof process!=='undefined'&&process.platform==='darwin'?{
+    deviceApplication:(verb,id)=>ipcRenderer.invoke('wallet:device-application',verb,id),
+  }:{}),
   runtimeReadiness: () => ipcRenderer.invoke('wallet:runtime-readiness'),
   localPaymentRecords: () => ipcRenderer.invoke('wallet:local-payment-records'),
   removeLocalGrant: id => ipcRenderer.invoke('wallet:remove-local-grant',id),

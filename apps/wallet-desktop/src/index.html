@@ -141,6 +141,15 @@
     <button type="button" data-view="accounts" data-desktop-en="Manage backups" data-desktop-zh="管理备份">Manage backups</button>
   </section>
 </div>
+<details class="desktop-panel desktop-advanced local-records" id="client-enrollment" hidden>
+  <summary data-desktop-en="Device application · YNX Testnet" data-desktop-zh="本机登记申请 · YNX 测试网">Device application · YNX Testnet</summary>
+  <p data-desktop-en="Review this account’s public keys before sending a request to the local review inbox. Receiving a request does not activate your device." data-desktop-zh="先核对账户与公钥，再将申请交给本机审核服务。收件后仍需完成设备登记。">Review the selected account first.</p>
+  <button type="button" id="client-inspect" data-desktop-en="Review this device" data-desktop-zh="核对本机申请">Review this device</button>
+  <dl id="client-details"></dl>
+  <p role="status" id="client-state"></p>
+  <p id="client-notice"></p>
+  <button type="button" id="client-action" disabled hidden></button>
+</details>
 <details class="desktop-panel desktop-advanced" id="desktop-pq-tools">
   <summary data-desktop-en="Advanced · dual-key security" data-desktop-zh="高级 · 双钥安全">Advanced · dual-key security</summary>
   <p class="qa-only qa-note" data-desktop-en="You can restore both keys from your encrypted backup. Device registration and payments are off." data-desktop-zh="可以用加密备份找回原双钥。此测试版尚未开放设备登记和付款。">You can restore both keys from your encrypted backup. Device registration and payments are off.</p>

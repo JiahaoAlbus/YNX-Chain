@@ -61,6 +61,7 @@ import {originalAuthIdentityStartupUnresolved} from '../../../packages/wallet-au
 import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {walletClientIntake} from './wallet-client-intake.mjs';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
 import {isWalletClientReturn,consumeWalletClientReturn} from './wallet-client-return.mjs';
 import {installLocalRecordReaders} from './wallet-local-records.mjs';
@@ -138,7 +139,7 @@ const accountChannels = new Set([
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
   // Local generation uses the same reviewed Vault reservation, never a transaction permission.
   'local-pair-file','pq-keys-status','pq-keys-recover','pq-keys-generate','pq-public-proposal',
-  'runtime-readiness','local-payment-records','local-app-permissions','remove-local-grant','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
+  'runtime-readiness','device-application','local-payment-records','local-app-permissions','remove-local-grant','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
 const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
@@ -1258,6 +1259,14 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   const accountNetwork = new CanonicalAccountNetwork({ fetchImpl: net.fetch.bind(net) });
   const passwordVault = new PasswordWalletVault({ filePath: path.join(userData, "wallet-vault-v3.json"), legacyFilePaths: [path.join(userData, "wallet-vault-v2.json"), path.join(userData, "wallet-vault-v1.json")], safeStorage, authorization: keyAccess, pqSDK:Object.freeze({...pqKeySDK,...pqBackupSDK,...pqContractSDK}) });
   originalAdmissionVault=passwordVault;
+  if(process.platform==='darwin'){
+    const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA});
+    handleWalletIPC('wallet:device-application',(_event,...args)=>sensitiveIPC(async()=>{
+      if(args.length!==2||accountChangeInProgress||(!localAccountQA&&(!app.isPackaged||
+        app.getAppPath()!==path.join(process.resourcesPath,'app'))))throw Error('WALLET_CLIENT_APPLICATION_UNAVAILABLE');
+      return intake(...args);
+    }));
+  }
   originalDeviceCreation=createOriginalDeviceCreationController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});
   originalDeviceQuery=createOriginalDeviceQueryController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});
   originalDeviceFinalization=createOriginalDeviceFinalizationController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID});

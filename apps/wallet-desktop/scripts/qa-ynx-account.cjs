@@ -9,6 +9,20 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
+const intakeRun=process.argv.includes('--verify-intake');
+let checkOnly=false,originalApplication=null;
+async function localInbox(profile){
+  const {spawn}=require('node:child_process');
+  const child=spawn(process.execPath,['--no-global-search-paths',path.join(resources,'apps/wallet-desktop/scripts/auth-service/client-intake/receive.mjs'),'start','isolated',fs.realpathSync(profile)],
+    {stdio:['ignore','pipe','pipe'],env:{PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8'}});
+  const done=new Promise((r,j)=>{child.once('error',j);child.once('exit',(code,signal)=>r({code,signal}));});
+  await new Promise((yes,no)=>{
+    const t=setTimeout(()=>{child.kill('SIGTERM');no(Error('Inbox startup timeout'));},8000);
+    done.then(()=>{clearTimeout(t);no(Error('Inbox exited before ready'));},no);
+    child.stdout.once('data',data=>{clearTimeout(t);try{assert.deepEqual(JSON.parse(data),{listening:true,mode:'isolated',authority:false});yes();}catch(e){no(e);}});
+  });
+  return async()=>{child.kill('SIGTERM');assert.deepEqual(await done,{code:0,signal:null});};
+}
 const pairRun=process.argv.includes('--pair-backup');
 let recoveryCode;
 const verifyRemoval=process.argv.includes('--verify-removal');
@@ -19,13 +33,15 @@ const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
   assert.ok(bundle&&previous!==bundle);
+  const fromNine=process.argv.includes('--from-build-nine');
+  if(fromNine)assert.ok(pairRun&&compareRegistration&&intakeRun&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const fromEight=process.argv.includes('--from-build-eight');
   if(fromEight)assert.ok(pairRun&&compareRegistration&&verifyRemoval&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
     (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
-const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
+const homes=[0,1].map(()=>fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ynx-local-account-')));
 const profiles=homes.map(home=>{
   fs.mkdirSync(path.join(home,'tmp'),{mode:0o700});
   const profile=path.join(home,'Library/Application Support/YNX Wallet Account QA');
@@ -57,7 +73,7 @@ async function exercise(mode){
     const waitForWalletFocus=async()=>{
       // Renderer focus can arrive one turn before the OS window event at
       // startup. Require both on this exact window before filling anything.
-      const until=performance.now()+30000;
+      const until=performance.now()+(intakeRun?7000:30000);
       let osFocused=false,rendererFocused=false;
       const focused=()=>app.evaluate(({BrowserWindow})=>{
         const [main]=BrowserWindow.getAllWindows();
@@ -75,7 +91,10 @@ async function exercise(mode){
         }else since=null;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
-      console.log('No stable Wallet focus',{osFocused,rendererFocused});
+      console.log('No stable Wallet focus',{osFocused,rendererFocused},await app.evaluate(({BrowserWindow,app})=>({
+        visible:BrowserWindow.getAllWindows().map(w=>[w.isVisible(),w.isFocused(),w.isMinimized()]),
+        hidden:app.isHidden()
+      })));
       assert.fail('Wallet window must have OS and renderer focus');
     };
     // Activate once at launch after navigation, while the QA user is idle.
@@ -88,10 +107,13 @@ async function exercise(mode){
       main.focus();
     });
     await page.bringToFront();
+    if(intakeRun)await page.evaluate(()=>{
+      window.addEventListener('blur',()=>console.info('Wallet UA focus lost'),{capture:false});
+    });
     await waitForWalletFocus();
     app.on('window',()=>console.log('additional app window'));
     page.on('pageerror',e=>console.log('renderer failure',e.name,e.stack?.match(/([a-z0-9-]+\.[mj]+s:\d+)/i)?.[1]));
-    page.on('console',msg=>{if(msg.type()==='error')console.log('renderer console error',msg.location()?.lineNumber);});
+    page.on('console',msg=>{if(msg.type()==='info'&&msg.text()==='Wallet UA focus lost')console.log(step,'lost focus');if(msg.type()==='error')console.log('renderer console error',msg.location()?.lineNumber);});
     const click=async selector=>{step=mode+' '+selector;console.log(step);await page.locator(selector).click()};
     const visible=selector=>page.locator(selector).waitFor({state:'visible'});
     const fill=async(selector,value)=>page.locator(selector).fill(value);
@@ -145,6 +167,16 @@ async function exercise(mode){
       }
     }
     await visible('#desktop-unlock');
+    if(intakeRun){
+      // Begin a new user action at the locked main screen. A lost focus
+      // still locks the real wallet and terminates the previous operation.
+      assert.equal((await page.evaluate(()=>window.ynxWallet.securityStatus())).locked,true);
+      await app.evaluate(({app,BrowserWindow})=>{
+        const [main]=BrowserWindow.getAllWindows();
+        app.focus({steal:false});main.show();main.focus();
+      });
+      await page.bringToFront();
+    }
     await waitForWalletFocus();
     await click('#desktop-unlock');await password(false);
     await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
@@ -250,6 +282,39 @@ async function exercise(mode){
         await compare(pin,'Fingerprints match|摘要一致');
         console.log(mode,'verified registration mismatch and exact public fingerprint, no grant');
       }
+      if(intakeRun&&!upgrading){
+        // Own isolated service process. The second run uses the same account
+        // and fresh service/Wallet processes. Recovery in a different vault
+        // must not associate the old device with the new installation.
+        const close=await localInbox(profiles[index]);
+        try{
+          await click('#client-enrollment > summary');
+          await click('#client-inspect');
+          const wait=async re=>page.waitForFunction(re=>new RegExp(re).test(document.getElementById('client-state').textContent),re,{timeout:6000});
+          await wait(checkOnly?'Original receipt|已核对本机收件':'Review the details|请核对以上');
+          const facts=await page.locator('#client-details dd').allTextContents();
+          assert.equal(facts[0],expected);assert.equal(facts[1],'YNX Testnet · 6423');
+          assert.match(facts[2],/^[a-f0-9]{64}$/);assert.equal(facts[3],proposal.publicBindingSHA256);
+          if(checkOnly)assert.equal(facts[2],originalApplication);
+          else if(!index)originalApplication=facts[2];
+          else assert.notEqual(facts[2],originalApplication);
+          if(!index){
+            assert.match(await page.textContent('#client-action'),checkOnly?/Look up original|查询原申请/:/Send public request|确认发送/);
+            await click('#client-action');await wait('Original receipt|已核对本机收件');
+            assert.match(await page.textContent('#client-action'),/Look up original|查询原申请/);
+            const op=facts[2];
+            assert.equal((await page.evaluate(id=>window.ynxWallet.deviceApplication('submit',id),op)).ok,false);
+            const original=fs.readFileSync(path.join(profiles[index],'wallet-client-applications-v1','request-'+op+'.json'));
+            const received=fs.readFileSync(path.join(profiles[index],'isolated-received-v1','application-'+op+'.json'));
+            assert.ok(original.equals(received));assert.equal(JSON.parse(original).body.profile,'isolated-application');
+            assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
+            assert.deepEqual(await page.locator('#client-details dd').allTextContents(),facts);
+            console.log(checkOnly?'Cold lookup matched original':'Stored application matched receipt',op,'duplicate submit refused, no authority');
+          }else console.log('Fresh restored vault has independent device, unchanged keys, no submission.');
+          await click('#client-enrollment > summary');
+        }finally{await close();}
+        if(checkOnly)return proposal;
+      }
       if(focusedBackup)return proposal;
       await click('#desktop-pq-tools > summary');
       await click('.nav-item[data-view="overview"]');
@@ -258,6 +323,7 @@ async function exercise(mode){
     }
     if(mode!=='restore'&&(!upgrading||pairRun))publicProposal=await selectedProposal(first,publicProposal);
     assert.ok(address&&address===first);
+    if(checkOnly){assert.deepEqual(errors,[]);return;}
     if(focusedBackup&&mode==='create'){assert.deepEqual(errors,[]);return;}
     if(pairRun&&['cold','restore','reopened'].includes(mode)){
       // Select a private test pathname in place of manual Finder selection.
@@ -428,8 +494,8 @@ async function exercise(mode){
       console.log('Installed Native inventory',verifyInstalledDevNative(path.join(resources,'apps/wallet-desktop/native')));
     }
     if(process.env.YNX_QA_REQUIRE_MANIFEST==='1'){
-      const {verifyInstalledAuthClosure}=await import('./install-wallet-auth-closure.mjs');
-      console.log('Installed Auth runtime',verifyInstalledAuthClosure(sdk));
+      const {verifyInstalledAuthClosure,verifyWalletClientAuthClosure}=await import('./install-wallet-auth-closure.mjs');
+      console.log('Installed Auth runtime',(intakeRun?verifyWalletClientAuthClosure:verifyInstalledAuthClosure)(sdk));
     }
   }
   await exercise('create');
@@ -456,6 +522,11 @@ async function exercise(mode){
       step='four PQ-bound validators';
       lab=await startPrepared(quorum.directory,quorum.hash,process.argv[run+1]);
       await exercise('bound');
+    }
+    if(intakeRun){
+      assert.ok(pairRun&&previous&&originalApplication);
+      checkOnly=true;
+      try{await exercise('cold');}finally{checkOnly=false;}
     }
     await exercise('restore');
     if(pairRun)await exercise('reopened');
