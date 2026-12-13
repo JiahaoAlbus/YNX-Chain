@@ -70,3 +70,16 @@ export function explainInstallation(value:unknown,zh:boolean):string|null {
       "Compare independently with the publisher. Never share private keys or recovery material. This does not prove enrollment."
   ].join("\n\n");
 }
+
+// UI affordance only. The native request screen repeats the package,
+// hardware and original-request checks before exporting any bytes.
+export function canOfferInstallationRequest(value:unknown):boolean {
+  if(!value||typeof value!=="object"||!explainInstallation(value,false))return false;
+  const row=value as Record<string,unknown>;
+  const api=row.api;
+  return typeof api==="number"&&Number.isSafeInteger(api)&&api>=30&&
+    row.lock==="yes"&&row.strong==="enrolled"&&row.confirmation==="yes"&&
+    row.issuer==="present"&&typeof row.issuerFingerprint==="string"&&
+    /^[a-f0-9]{64}$/.test(row.issuerFingerprint)&&!/^0+$/.test(row.issuerFingerprint)&&
+    (row.minimum===2||row.minimum===3&&api>=31&&row.strongBox==="yes");
+}

@@ -1,5 +1,5 @@
 import {recoveryChoices} from "./src/i18n/recoveryChoices";
-import {explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
+import {canOfferInstallationRequest,explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
 import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -394,7 +394,7 @@ function WalletApp(){
   </SafeAreaView></WalletRecoveryContext.Provider></WalletLocaleContext.Provider></WalletOperationsContext.Provider>;
 }
 
-function DeviceApprovalCheck({locale}:{locale:WalletLocale}){
+function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;firstLaunch?:boolean}){
   const [checking,setChecking]=useState(false);
   const revision=useRef(0);
   useEffect(()=>{
@@ -416,8 +416,15 @@ function DeviceApprovalCheck({locale}:{locale:WalletLocale}){
     setChecking(false);
     if(AppState.currentState!=="active")return;
     const details=explainInstallation(facts,zh);
+    const offer=firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
     Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh),
       details?[
+        ...(offer?[{text:zh?"设备请求":"Device request",onPress:()=>{
+          if(ticket!==revision.current||AppState.currentState!=="active")return;
+          void setup.openRequest().catch(()=>{
+            if(ticket===revision.current&&AppState.currentState==="active")Alert.alert(zh?"无法打开设备请求":"Device request unavailable");
+          });
+        }}]:[]),
         {text:zh?"核对安装信息":"Check installation",onPress:()=>{
           if(ticket===revision.current&&AppState.currentState==="active")
             Alert.alert(zh?"设备登记前核对":"Before device enrollment",details);
@@ -428,7 +435,7 @@ function DeviceApprovalCheck({locale}:{locale:WalletLocale}){
   return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={checking} onPress={()=>void inspect()}/>;
 }
 
-function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){return <Screen><View style={styles.heroIcon}><KeyRound color={ACTIVE_COLORS.blue} size={34}/></View><Text style={styles.eyebrow}>{translate(locale,"welcome")}</Text><Text style={styles.title}>{translate(locale,"ownAccount")}</Text><Text style={styles.centerText}>{translate(locale,"privacy")}</Text><Button label={translate(locale,"createWallet")} onPress={create}/><SecondaryButton label={translate(locale,"importWallet")} onPress={importAccount}/><DeviceApprovalCheck locale={locale}/><SecondaryButton label={translate(locale,"recoverReplacement")} onPress={recover}/><InfoCard title={translate(locale,"beforeBegin")} body={setupCopy(locale,"previousFailure")}/><SecondaryButton label={setupCopy(locale,"restorePrevious")} disabled={busy} onPress={restoreLegacy}/></Screen>}
+function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){return <Screen><View style={styles.heroIcon}><KeyRound color={ACTIVE_COLORS.blue} size={34}/></View><Text style={styles.eyebrow}>{translate(locale,"welcome")}</Text><Text style={styles.title}>{translate(locale,"ownAccount")}</Text><Text style={styles.centerText}>{translate(locale,"privacy")}</Text><Button label={translate(locale,"createWallet")} onPress={create}/><SecondaryButton label={translate(locale,"importWallet")} onPress={importAccount}/><DeviceApprovalCheck locale={locale} firstLaunch/><SecondaryButton label={translate(locale,"recoverReplacement")} onPress={recover}/><InfoCard title={translate(locale,"beforeBegin")} body={setupCopy(locale,"previousFailure")}/><SecondaryButton label={setupCopy(locale,"restorePrevious")} disabled={busy} onPress={restoreLegacy}/></Screen>}
 
 function Locked({locale,account,busy,unlock,recovery}:{locale:WalletLocale;account:WalletAccount;busy:boolean;unlock:()=>void;recovery:()=>void}){return <Screen><View style={styles.heroIcon}><Lock color={ACTIVE_COLORS.blue} size={32}/></View><Text style={styles.eyebrow}>{translate(locale,"walletLocked")}</Text><Text style={styles.title}>{account.label}</Text><Text style={styles.address}>{short(account.account)}</Text><Button label={busy?translate(locale,"checkingBiometrics"):translate(locale,"unlock")} disabled={busy} onPress={unlock} icon={<Fingerprint color={ACTIVE_COLORS.white} size={19}/>}/><SecondaryButton label={translate(locale,"lostDeviceRecovery")} onPress={recovery}/><Text style={styles.footnote}>{translate(locale,"recovery")}</Text></Screen>}
 

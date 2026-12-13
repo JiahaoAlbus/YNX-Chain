@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {explainDeviceCheck,explainInstallation} from "./approvalReadiness";
+import {canOfferInstallationRequest,explainDeviceCheck,explainInstallation} from "./approvalReadiness";
 const facts={api:36,lock:"yes",strong:"enrolled",strongBox:"yes",confirmation:"yes",issuer:"present"};
 test("Device inspection cannot infer enrollment from a supporting phone",()=>{
   assert.match(explainDeviceCheck(facts,false),/Device proof still required/);
@@ -58,4 +58,14 @@ test("pre-enrollment comparison includes only the actual APK fields and configur
   }
   for(const row of [{build:"049"},{build:"49\nfoo"},{appSigner:"0".repeat(64)},{appSigner:"wrong"}])
     assert.equal(explainInstallation({...installed,...row},false),null);
+});
+test("First launch only offers request export on a compatible installation with the issuer key",()=>{
+  const ready={...facts,minimum:2,build:"54",appSigner:"12".repeat(32),issuerFingerprint:"34".repeat(32)};
+  assert.equal(canOfferInstallationRequest({...ready,strongBox:"no",api:30}),true);
+  assert.equal(canOfferInstallationRequest({...ready,minimum:3}),true);
+  for(const diff of [{issuer:"missing"},{issuer:"legacy"},{issuer:"invalid"},{issuerFingerprint:""},
+    {issuerFingerprint:"00".repeat(32)},{build:""},{appSigner:"?"},{api:29},{minimum:4},
+    {minimum:3,strongBox:"no"},{minimum:3,api:30},{lock:"no"},{strong:"setup"},{confirmation:"unknown"}])
+    assert.equal(canOfferInstallationRequest({...ready,...diff}),false);
+  assert.equal(canOfferInstallationRequest(null),false);
 });

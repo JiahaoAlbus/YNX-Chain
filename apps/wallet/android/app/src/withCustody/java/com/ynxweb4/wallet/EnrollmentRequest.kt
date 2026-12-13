@@ -57,3 +57,17 @@ internal fun historicalReply(
         "签发公钥摘要 / Issuer SPKI\n${issuer.keyHash}\n\n" +
         challengeComparison(ticket)
 }
+
+// A retained challenge can only supply evidence. Only a new explicit
+// selection of the same bytes for this signed installation may proceed to
+// the separate key creation prompt. An existing claim is checked by the store.
+internal fun checkedReply(issuer: IssuerChallenge, version: Long, signer: String,
+                          request: ByteArray, saved: ByteArray,
+                          selected: ByteArray? = null, at: Long? = null): DeviceChallenge {
+    val original = EnrollmentRequest.read(issuer, version, signer, request)
+    require((selected == null) == (at == null))
+    if (selected != null) require(original.current && saved.contentEquals(selected))
+    val ticket = issuer.verify(request, saved)
+    if (at != null) require(ticket.live(at))
+    return ticket
+}

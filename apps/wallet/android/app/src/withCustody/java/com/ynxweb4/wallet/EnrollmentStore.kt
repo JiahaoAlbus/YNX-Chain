@@ -59,6 +59,10 @@ internal class EnrollmentStore private constructor(
 
     private val claim = File(ctx.noBackupFilesDir, "$ALIAS.claim")
     private val request = File(ctx.noBackupFilesDir, "$ALIAS.request.v2")
+    // This is a verified import, never a generation claim or authorization.
+    // Do not use the legacy challenge file as a preview. Its existence can
+    // mean a previous key generation was interrupted.
+    private val reply = File(ctx.noBackupFilesDir, "$ALIAS.reply.v2")
     private val challenge = File(ctx.noBackupFilesDir, "$ALIAS.challenge.v2")
 
     private fun present(file: File): Boolean = try {
@@ -96,7 +100,7 @@ internal class EnrollmentStore private constructor(
             EnrollmentRequest.read(current, version, signer, bytes).requireCurrent(expected)
             return@synchronized bytes
         }
-        check(!present(request))
+        check(!present(request) && !present(reply))
         val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
         reserve(request, current.request(version, signer, nonce))
         originalRequest(false)
@@ -106,14 +110,23 @@ internal class EnrollmentStore private constructor(
     // it to this installed signer + issuer. Never reserve, write or generate.
     fun inspectHistoricalReply(bytes: ByteArray, expected: String): String = synchronized(guard) {
         check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
+        if (present(reply)) check(savedReply().contentEquals(bytes))
         historicalReply(checkNotNull(issuer), version, signer, originalRequest(true), expected, bytes, now())
     }
 
-    fun preview(bytes: ByteArray, expected: String): DeviceChallenge = synchronized(guard) {
+    private fun savedReply(): ByteArray {
+        check(present(reply))
+        return reply.inputStream().use { it.bounded(384) }
+    }
+
+    fun retainReply(bytes: ByteArray, expected: String): DeviceChallenge = synchronized(guard) {
         val source = checkNotNull(issuer)
         val original = originalRequest(false)
         EnrollmentRequest.read(source, version, signer, original).requireCurrent(expected)
         verifyPreview(bytes, original)
+        if (!present(reply)) reserve(reply, bytes)
+        check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
+        checkedReply(source, version, signer, originalRequest(false), savedReply(), bytes, now())
     }
 
     private fun verifyPreview(bytes: ByteArray, original: ByteArray): DeviceChallenge {
@@ -123,7 +136,8 @@ internal class EnrollmentStore private constructor(
 
     data class Selection(val ticket: DeviceChallenge, val existing: Boolean)
 
-    data class Inspection(val selection: Selection?, val pending: EnrollmentRequest?)
+    data class Inspection(val selection: Selection?, val pending: EnrollmentRequest?,
+                          val receipt: DeviceChallenge? = null)
 
     fun selection(): Selection? = inspect().selection
 
@@ -133,17 +147,25 @@ internal class EnrollmentStore private constructor(
         val hasKey = keyStore().containsAlias(ALIAS)
         check(present(claim) == hasKey)
         val ticket = if (legacy != null) {
-            check(!present(request) && !present(challenge))
+            check(!present(request) && !present(challenge) && !present(reply))
             legacy
         } else {
             check(present(challenge) == hasKey)
             if (!hasKey) {
-                val pending = if (present(request)) EnrollmentRequest.read(
-                    checkNotNull(issuer), version, signer, originalRequest(true)
-                ) else null
-                return@synchronized Inspection(null, pending)
+                if (!present(request)) {
+                    check(!present(reply))
+                    return@synchronized Inspection(null, null)
+                }
+                val bytes = originalRequest(true)
+                val source = checkNotNull(issuer)
+                val pending = EnrollmentRequest.read(source, version, signer, bytes)
+                val receipt = if (present(reply)) checkedReply(source, version, signer, bytes, savedReply()) else null
+                return@synchronized Inspection(null, pending, receipt)
             }
-            checkNotNull(issuer).verify(originalRequest(true), challenge.inputStream().use { it.bounded(384) })
+            val used = challenge.inputStream().use { it.bounded(384) }
+            // Installations enrolled before this feature have no reply file.
+            if (present(reply)) check(savedReply().contentEquals(used))
+            checkNotNull(issuer).verify(originalRequest(true), used)
         }
         if (hasKey) {
             val saved = claim.inputStream().use { it.bounded(32) }
@@ -159,7 +181,7 @@ internal class EnrollmentStore private constructor(
             if (issuer != null) {
                 check(current == null)
                 val bytes = checkNotNull(envelope)
-                val verified = verifyPreview(bytes, originalRequest(false))
+                val verified = checkedReply(issuer, version, signer, originalRequest(false), savedReply(), bytes, now())
                 check(verified.level == ticket.level && verified.value.contentEquals(ticket.value))
                 reserve(challenge, bytes)
             } else {

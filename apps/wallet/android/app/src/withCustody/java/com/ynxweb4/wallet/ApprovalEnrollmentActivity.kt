@@ -45,13 +45,19 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
         }
     }
 
-    @ReactMethod fun open(promise: Promise) {
+    @ReactMethod fun open(promise: Promise) = launch(false, promise)
+    @ReactMethod fun openRequest(promise: Promise) = launch(true, promise)
+
+    private fun launch(requestOnly: Boolean, promise: Promise) {
         ctx.runOnUiQueueThread {
             try {
-                EnrollmentStore.open(ctx)
+                val store = EnrollmentStore.open(ctx)
+                if (requestOnly) check(store.issuer != null)
                 val host = checkNotNull(ctx.currentActivity)
                 check(ctx.lifecycleState == LifecycleState.RESUMED && host.hasWindowFocus() && !host.isFinishing)
-                host.startActivity(Intent(host, ApprovalEnrollmentActivity::class.java))
+                if (requestOnly) requireRequestDevice(host, checkNotNull(store.issuer))
+                host.startActivity(Intent(host, ApprovalEnrollmentActivity::class.java)
+                    .putExtra(REQUEST_ONLY, requestOnly))
                 promise.resolve(null)
             } catch (_: Exception) {
                 promise.reject("APPROVAL_SETUP_UNAVAILABLE", "Device setup unavailable")
@@ -60,12 +66,16 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
     }
 }
 
+private const val REQUEST_ONLY = "com.ynxweb4.wallet.REQUEST_ONLY"
 private const val SAVE_CHAIN = 401
 private const val SAVE_REQUEST = 402
 private const val IMPORT_CHALLENGE = 403
 private const val CHECK_HISTORY = 404
 
 class ApprovalEnrollmentActivity : Activity() {
+    // First launch may save the public installation request only. Never
+    // expose proof export, key generation or receipt import in this mode.
+    private val requestOnly by lazy { intent.getBooleanExtra(REQUEST_ONLY, true) }
     private lateinit var store: EnrollmentStore
     private lateinit var message: TextView
     private lateinit var action: Button
@@ -95,7 +105,7 @@ class ApprovalEnrollmentActivity : Activity() {
         page.addView(Button(this).apply { text = "关闭 / Close"; setOnClickListener { finish() } })
         setContentView(ScrollView(this).apply { addView(page) })
         val source = runCatching { EnrollmentStore.open(this) }.getOrNull()
-        if (source == null || Build.VERSION.SDK_INT < 28 ||
+        if (source == null || (requestOnly && source.issuer == null) || Build.VERSION.SDK_INT < 28 ||
             !runCatching { ConfirmationPrompt.isSupported(this) }.getOrDefault(false)) {
             show("此设备或版本不支持受保护的交易确认。\nProtected confirmation unavailable.")
             return
@@ -146,7 +156,8 @@ class ApprovalEnrollmentActivity : Activity() {
         runTask(conflict, { store.inspect() }) { state ->
             val original = state.selection
             if (original != null) {
-                review(original.ticket, null, original.existing)
+                if (requestOnly) show("请解锁钱包，在账户页核对原证明。\nUnlock Wallet to check the original proof in Account.")
+                else review(original.ticket, null, original.existing)
                 return@runTask
             }
             val issuer = checkNotNull(store.issuer)
@@ -158,9 +169,24 @@ class ApprovalEnrollmentActivity : Activity() {
                 show("设备登记 · 第一步\n先保存本机请求，仅交已核实的签发方。请求含随机安装标识和版本，不含账户或私钥。\nSave the installation request. Share only with your verified issuer." + identity)
             } else {
                 show("本机已有登记请求 · Build ${pending.version}\n原请求摘要 / Original request SHA-256\n" + pending.hash + identity)
+                val retained = state.receipt
+                if (retained != null) {
+                    message.append("\n\n已核对原签发回复，仅供查阅。没有授予交易权限。\nOriginal issuer reply verified for reference only. No transfer permission.\n" +
+                        challengeComparison(retained) + "\n\n有效期至 / Expires\n" +
+                        java.time.Instant.ofEpochSecond(retained.expires))
+                    if (!pending.current || !retained.live(now())) {
+                        message.append("\n\n本版本或当前时间不能继续，请向原签发方查询，勿重新申请。\nCheck this build and window with the issuer. Do not reapply.")
+                        return@runTask
+                    }
+                    if (!requestOnly && supported(retained.level)) {
+                        message.append("\n\n请向签发方核对当前状态，再选择同一原回复。\nConfirm current status with the issuer before selecting the same reply.")
+                        button(action, "核对并继续 / Check and continue") { choose(IMPORT_CHALLENGE, pending.hash) }
+                    } else message.append("\n\n请在账户页核对设备要求。\nCheck the device requirements in Account.")
+                    return@runTask
+                }
                 if (!pending.current) {
                     message.append("\n\n这是升级前的请求。请联系原签发方核对进度，勿重新申请或清除数据。\nEarlier build. Check this request with the original issuer. Do not reset or reapply.")
-                    button(action, "核对原签发回复 / Check original reply") { choose(CHECK_HISTORY, pending.hash) }
+                    if (!requestOnly) button(action, "核对原签发回复 / Check original reply") { choose(CHECK_HISTORY, pending.hash) }
                     return@runTask
                 }
             }
@@ -172,7 +198,7 @@ class ApprovalEnrollmentActivity : Activity() {
                 button(action, "保存设备请求 / Save request") { choose(SAVE_REQUEST) }
             } else {
                 message.append("\n\n请与签发方核对原请求，再导入对应挑战。保存副本不会生成新请求。\nCheck the request with your issuer. A copy keeps the same request.")
-                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, pending.hash) }
+                if (!requestOnly) button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, pending.hash) }
                 button(alternate, "另存原请求 / Save a copy") { choose(SAVE_REQUEST, pending.hash) }
             }
         }
@@ -208,6 +234,7 @@ class ApprovalEnrollmentActivity : Activity() {
     }
 
     private fun choose(code: Int, expected: String? = null) {
+        check(!requestOnly || code == SAVE_REQUEST)
         picker = Picker(code, expected)
         val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY
         runCatching {
@@ -232,6 +259,7 @@ class ApprovalEnrollmentActivity : Activity() {
         revision++
         val selected = picker
         picker = null
+        if (requestOnly && code != SAVE_REQUEST) { show(conflict); return }
         if (result != RESULT_OK || selected == null || selected.code != code) { inspect(); return }
         val target = data?.data?.takeIf {
             it.scheme == "content" && !it.authority.isNullOrBlank() &&
@@ -247,13 +275,14 @@ class ApprovalEnrollmentActivity : Activity() {
         if (code == IMPORT_CHALLENGE) {
             runTask("挑战无效。请核对原设备请求、签发方签名和有效期。\nInvalid challenge. Check the original request, issuer signature and deadline.", {
                 val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }
-                store.preview(bytes, checkNotNull(selected.expected)) to bytes
+                store.retainReply(bytes, checkNotNull(selected.expected)) to bytes
             }) { review(it.first, it.second, false) }
             return
         }
         runTask("未能核实文件，请检查保存位置 / Could not verify file", {
             val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else {
                 check(supported(checkNotNull(store.issuer).minimum))
+                if (requestOnly) requireRequestDevice(this, checkNotNull(store.issuer))
                 store.exportRequest(selected.expected)
             }
             checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(bytes) }
@@ -264,15 +293,19 @@ class ApprovalEnrollmentActivity : Activity() {
         }) { hash ->
             if (code == SAVE_CHAIN) show("证书已保存，等待独立核验 / Saved. Verification still required.")
             else {
+                if (requestOnly) {
+                    show("设备请求已保存。请核对下方摘要，收到原签发回复后，在账户页选择准备设备审批证明。\nRequest saved. Check this fingerprint and open Account to import the issuer reply.\n\n$hash")
+                    return@runTask
+                }
                 show("请求已保存。请向签发方核对请求摘要，取得签名挑战后导入。\nRequest saved. Verify the fingerprint with the issuer before importing the signed challenge.\n\n$hash")
-                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, hash) }
+                if (!requestOnly) button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, hash) }
             }
         }
     }
 
     private fun prepare(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean,
                         foreground: () -> Boolean): Pair<String, ByteArray> {
-        check(Build.VERSION.SDK_INT >= 28 && foreground())
+        check(!requestOnly && Build.VERSION.SDK_INT >= 28 && foreground())
         val ks = keyStore()
         if (!existing) {
             check(!ks.containsAlias(ALIAS))

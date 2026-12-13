@@ -38,6 +38,13 @@ fun main() {
         denied { historicalReply(source, 46, signer, replaced, fresh.hash, unrelated, time) }
         denied { historicalReply(source, 46, signer, bytes, fresh.hash, ByteArray(385), time) }
     }
+    denied { checkedReply(source, 45, signer, bytes, unrelated) }
+    denied { checkedReply(source, 45, signer, bytes, unrelated, unrelated.copyOf(), issued) }
+    denied { checkedReply(source, 45, signer, bytes, unrelated, unrelated+0, issued) }
+    denied { checkedReply(source, 46, signer, bytes, unrelated, unrelated, issued) }
+    denied { checkedReply(source, 45, signer, bytes, unrelated, at=issued) }
+    denied { checkedReply(source, 45, signer, bytes, unrelated, unrelated) }
+    println("PASS retained reply rejects foreign signature, changed bytes, upgrade and missing selection or time")
     check(kept.contentEquals(bytes))
     val values = challengeComparison(DeviceChallenge(digest(body), 2, issued, issued + 60))
     check(values.contains("Challenge input\n" + fingerprint(body) + "\n"))
