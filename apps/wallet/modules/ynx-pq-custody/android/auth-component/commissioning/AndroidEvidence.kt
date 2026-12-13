@@ -33,9 +33,12 @@ private fun ASN1Encodable.authorizations(): Map<Int, ASN1Object> {
     return tags
 }
 
+internal data class HardwareLevels(val attestation: Int, val keyMint: Int)
+internal data class DeviceEvidence(val spkiHash: String, val levels: HardwareLevels)
+
 // Check the KeyDescription on the device approval signing certificate only.
 // Never seek a more favorable extension elsewhere in the submitted chain.
-internal fun hardwareDescription(extension: ByteArray, ticket: DeviceChallenge, version: Long, signer: String) {
+internal fun hardwareDescription(extension: ByteArray, ticket: DeviceChallenge, version: Long, signer: String): HardwareLevels {
     require(matchesAttestation(extension, ticket))
     val desc = der(der(extension).bytes()).sequence(8)
     val versions = mapOf(3L to 4L, 4L to 41L, 100L to 100L, 200L to 200L,
@@ -43,7 +46,12 @@ internal fun hardwareDescription(extension: ByteArray, ticket: DeviceChallenge, 
     require(versions[desc.getObjectAt(0).integer()] == desc.getObjectAt(2).integer())
     require(ticket.level in 2..3)
     // Android KeyDescription uses TEE=1 and StrongBox=2. Wallet uses 2 and 3.
-    for (index in listOf(1, 3)) require(desc.getObjectAt(index).enum() in (ticket.level - 1)..2)
+    fun walletLevel(index: Int): Int {
+        val raw = desc.getObjectAt(index).enum()
+        require(raw in (ticket.level - 1)..2)
+        return raw + 1
+    }
+    val levels = HardwareLevels(walletLevel(1), walletLevel(3))
     require(desc.getObjectAt(4).bytes().contentEquals(ticket.value))
     require(desc.getObjectAt(5).bytes().isEmpty())
     val sw = desc.getObjectAt(6).authorizations()
@@ -62,6 +70,7 @@ internal fun hardwareDescription(extension: ByteArray, ticket: DeviceChallenge, 
     require(app.getObjectAt(0).bytes().contentEquals("com.ynxweb4.wallet".toByteArray()))
     require(app.getObjectAt(1).integer() == version)
     require(id.getObjectAt(1).only().bytes().hex() == originalHash(signer))
+    return levels
 }
 
 // Use the complete reviewed Google status list. Any listed serial is blocked,
@@ -121,7 +130,7 @@ internal fun exportedChain(pem: ByteArray): List<X509Certificate> {
 }
 
 internal fun checkChain(pem: ByteArray, approvedRoot: String, status: ByteArray,
-                        ticket: DeviceChallenge, version: Long, signer: String): String {
+                        ticket: DeviceChallenge, version: Long, signer: String): DeviceEvidence {
     val chain = exportedChain(pem)
     val root = chain.last()
     require(fingerprint(root.encoded) == originalHash(approvedRoot))
@@ -144,6 +153,6 @@ internal fun checkChain(pem: ByteArray, approvedRoot: String, status: ByteArray,
     CertPathValidator.getInstance("PKIX", "SUN").validate(path, params)
     val spki = leaf.publicKey.encoded
     require(spki.size == 91 && spki.hex().startsWith("3059301306072a8648ce3d020106082a8648ce3d03010703420004"))
-    hardwareDescription(checkNotNull(leaf.getExtensionValue(OID)), ticket, version, signer)
-    return fingerprint(spki)
+    val levels = hardwareDescription(checkNotNull(leaf.getExtensionValue(OID)), ticket, version, signer)
+    return DeviceEvidence(fingerprint(spki), levels)
 }

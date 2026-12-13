@@ -29,44 +29,89 @@ internal class Snapshot private constructor(
     }
 }
 
-private fun inspect(op: String, expectedReview: String, apk: ApprovalApk, pem: ByteArray): List<String> {
+internal fun protectionRequirement(level: Int): String = when (level) {
+    2 -> "2 (TEE or StrongBox)"
+    3 -> "3 (StrongBox)"
+    else -> error("Unknown level")
+}
+
+// Read the actual installation's independent export. A matching version,
+// signer and issuer alone would accept a different installation nonce.
+internal fun matchRequest(issuer: IssuerChallenge, version: Long, signer: String,
+                          approved: ByteArray, exported: ByteArray) {
+    issuer.checkRequest(exported, version, signer)
+    require(exported.contentEquals(approved))
+}
+
+private fun inspect(op: String, expectedReview: String, apk: ApprovalApk,
+                    input: ByteArray, preissue: Boolean, stage: (String) -> Unit): List<String> {
+    stage("REVIEWED_DEPLOYMENT")
     val deployment = ReviewedIssuer.open()
+    stage("DEPLOYMENT_APK_BINDING")
     require(apk.version == deployment.version && apk.signer == deployment.signer)
     val asset = originalFile(home.resolve(IssuerChallenge.ASSET), 0, "r--r-----", 256)
     require(asset.contentEquals(apk.asset))
+    stage("ORIGINAL_APPROVAL")
     val current = deployment.approved(op)
     require(current.ledgerKey.reference.hex() == expectedReview)
+    stage("REVIEWED_APK_AND_STATUS_SNAPSHOT")
+    val snapshot = Snapshot.read(deployment)
+    require(snapshot.apkHash == apk.hash)
+    stage("CURRENT_REVIEW_WINDOW")
+    val window = IssueWindow(maxOf(current.start, snapshot.start), minOf(current.end, snapshot.end))
+    window.checkLive()
+    val common = listOf(
+        "REVIEW ONLY. Enrollment, account authority and transaction permission NOT GRANTED.",
+        "Operation $op", "Independent review SHA256 $expectedReview",
+        "APK SHA256 ${apk.hash}",
+        "Deployment SHA256 ${deployment.fingerprint}", "Account binding ${current.account}",
+        "Release com.ynxweb4.wallet ${deployment.version} ${deployment.signer}",
+        "Request SHA256 ${fingerprint(current.request)}",
+        "Issuer minimum ${protectionRequirement(deployment.issuer.minimum)}",
+        "Reviewed challenge minimum ${protectionRequirement(current.level)}",
+        "Reviewed root SHA256 ${snapshot.root}", "Status SHA256 ${snapshot.statusHash}",
+        "Status snapshot SHA256 ${snapshot.digest}"
+    )
+    // Check current signed deployment, approval and revocation snapshot
+    // again after processing the applicant's untrusted bytes.
+    fun checkCurrent(after: ReviewedIssuer) {
+        require(after.fingerprint == deployment.fingerprint)
+        require(after.approved(op).ledgerKey.original.contentEquals(current.ledgerKey.original))
+        require(Snapshot.read(after).digest == snapshot.digest)
+    }
+    if (preissue) {
+        stage("ORIGINAL_INSTALLATION_REQUEST")
+        matchRequest(deployment.issuer, apk.version, apk.signer, current.request, input)
+        // Advisory only. Never consume a nonce or claim on the issuer's behalf.
+        stage("ORIGINAL_LEDGER_CHECK_OR_LOOKUP_REQUIRED")
+        require(deployment.ledger.conflict(current.ledgerKey) == null)
+        val after = ReviewedIssuer.open()
+        require(after.ledger.conflict(current.ledgerKey) == null)
+        stage("CURRENT_REVIEW_WINDOW")
+        checkCurrent(after)
+        window.checkLive()
+        return common + "Pre-issuance comparison only. No reservation, challenge or hardware proof."
+    }
+    stage("ORIGINAL_ISSUANCE_LOOKUP")
     val (original, envelope) = deployment.lookup(op)
     require(original.ledgerKey.original.contentEquals(current.ledgerKey.original))
     val ticket = deployment.issuer.verify(original.request, envelope)
     require(ticket.value.contentEquals(digest(original.body)) && ticket.level == current.level)
     require(ticket.issued == current.start && ticket.expires == current.end)
-    val snapshot = Snapshot.read(deployment)
-    require(snapshot.apkHash == apk.hash)
-    val window = IssueWindow(maxOf(current.start, snapshot.start), minOf(current.end, snapshot.end))
-    window.checkLive()
-    val observed = checkChain(pem, snapshot.root, snapshot.bytes, ticket,
+    stage("DEVICE_PROOF")
+    val evidence = checkChain(input, snapshot.root, snapshot.bytes, ticket,
                               deployment.version, deployment.signer)
-    require(observed != deployment.issuer.keyHash && observed != deployment.reviewKey.keyHash)
-    // Re-open current deployment and the exact original after parsing the
-    // untrusted evidence. A stale historical envelope cannot authorize setup.
+    require(evidence.spkiHash != deployment.issuer.keyHash && evidence.spkiHash != deployment.reviewKey.keyHash)
+    stage("ORIGINAL_ISSUANCE_RECHECK")
     val after = ReviewedIssuer.open()
-    require(after.fingerprint == deployment.fingerprint)
     val (held, result) = after.lookup(op)
     require(held.ledgerKey.original.contentEquals(original.ledgerKey.original) && result.contentEquals(envelope))
-    require(after.approved(op).ledgerKey.original.contentEquals(original.ledgerKey.original))
-    require(Snapshot.read(after).digest == snapshot.digest)
+    checkCurrent(after)
     window.checkLive()
-    return listOf(
-        "REVIEW ONLY. Enrollment, account authority and transaction permission NOT GRANTED.",
-        "Operation $op", "Independent review SHA256 $expectedReview",
-        "APK SHA256 ${apk.hash}",
-        "Deployment SHA256 ${deployment.fingerprint}", "Account binding ${original.account}",
-        "Release com.ynxweb4.wallet ${deployment.version} ${deployment.signer}",
-        "Request SHA256 ${fingerprint(original.request)}", "Challenge envelope SHA256 ${fingerprint(envelope)}",
-        "Evidence PEM SHA256 ${fingerprint(pem)}", "Minimum level ${ticket.level}",
-        "Reviewed root SHA256 ${snapshot.root}", "Status SHA256 ${snapshot.statusHash}",
-        "Status snapshot SHA256 ${snapshot.digest}", "Observed approval key SPKI SHA256 $observed"
+    return common + listOf(
+        "Challenge envelope SHA256 ${fingerprint(envelope)}", "Evidence PEM SHA256 ${fingerprint(input)}",
+        "Attestation level ${evidence.levels.attestation}", "KeyMint level ${evidence.levels.keyMint}",
+        "Observed approval key SPKI SHA256 ${evidence.spkiHash}"
     )
 }
 
@@ -74,7 +119,8 @@ fun main(args: Array<String>) {
     var stage = "APK_SIGNATURE_AND_STRUCTURE"
     try {
         val apkOnly = args.size == 2 && args.first() == "apk"
-        require(apkOnly || (args.size == 4 && args.first() == "inspect"))
+        val preissue = args.size == 4 && args.first() == "preissue"
+        require(apkOnly || preissue || (args.size == 4 && args.first() == "inspect"))
         val apk = ApprovalApk.read(Path.of(args[1]))
         if (apkOnly) {
             println("APK SHA256 ${apk.hash}")
@@ -82,17 +128,20 @@ fun main(args: Array<String>) {
             println("Lab runtime=${apk.lab} Issuer asset=${apk.asset != null} Legacy challenge=${apk.legacy}")
         }
         stage = "RELEASE_AND_ISSUER_ASSET"
-        apk.checkCandidate()
+        if (apkOnly && apk.asset == null) println("Issuer minimum unavailable (no V2 issuer asset)")
+        val issuer = apk.checkCandidate()
         if (apkOnly) {
+            println("Issuer SPKI SHA256 ${issuer.keyHash}")
+            println("Issuer minimum ${protectionRequirement(issuer.minimum)}")
             println("Candidate only. No independent registry, device proof or authorization checked.")
             return
         }
-        stage = "REVIEWED_DEVICE_EVIDENCE"
+        stage = if (preissue) "REVIEWED_APK_AND_ORIGINAL_REQUEST" else "REVIEWED_DEVICE_EVIDENCE"
         val op = originalHash(args[2])
         val review = originalHash(args[3])
-        val pem = System.`in`.bounded(256 * 1024)
-        require(pem.isNotEmpty())
-        val report = inspect(op, review, apk, pem)
+        val input = System.`in`.bounded(if (preissue) 384 else 256 * 1024)
+        require(input.isNotEmpty())
+        val report = inspect(op, review, apk, input, preissue) { stage = it }
         System.out.println(report.joinToString("\n"))
         check(!System.out.checkError())
     } catch (_: Exception) {

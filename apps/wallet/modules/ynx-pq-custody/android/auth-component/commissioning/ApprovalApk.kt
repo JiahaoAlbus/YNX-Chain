@@ -17,9 +17,9 @@ internal class ApprovalApk private constructor(
     val hash: String, val version: Long, val signer: String, val asset: ByteArray?,
     val legacy: Boolean, val lab: Boolean
 ) {
-    fun checkCandidate() {
+    fun checkCandidate(): IssuerChallenge {
         require(!lab && !legacy && asset != null)
-        IssuerChallenge.read(asset.inputStream())
+        return IssuerChallenge.read(asset.inputStream())
     }
 
     companion object {
