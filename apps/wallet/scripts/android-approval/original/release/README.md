@@ -103,3 +103,45 @@ in the issuer's inspect step. The read-only occupancy checks reserve
 nothing. An occupied or uncertain operation, request or nonce requires
 original lookup, never a new reservation. A valid release or review
 alone does not register a transaction signer or authorize payment.
+
+## Return the original challenge to its applicant
+
+Preserve the complete eight-line `attach.input` and exact APK from the
+review. Verify the installation through the signed-package check above.
+On a compatible phone, check the installation details and choose
+**Device request** on the initial page or use **Prepare device approval proof**
+in Account. Export the request once and compare its fingerprint independently.
+Do not recreate a lost request, reservation, account binding or operation.
+
+After the original service has sealed the result, use the same eight lines
+to retrieve it. This operation does not use the signing token. Use a fresh
+private output path. Only deliver the file on exit status zero, after verifying
+its SHA-256 against the tool's output and reconfirming the recipient.
+
+~~~sh
+java -Xmx768m -cp "$CP:$PRIVATE/handoff.jar" "$MAIN" deliver "$APK" \
+  < "$PRIVATE/attach.input" > "$PRIVATE/original-reply.v2"
+sha256sum "$PRIVATE/original-reply.v2"
+~~~
+
+The command verifies the independent reviewer signature, sealed original
+operation, request, nonce, issuer signature and current approval. It checks
+the installed candidate's signed APK, operator certificate, deployment and
+attestation snapshot, then reads the result and live approval again. A
+withdrawn approval, incomplete journal, stale snapshot, expired window or
+changed bytes block handoff. Historical `lookup` remains available for
+investigation. Never use historical output as a substitute for current
+permission. A failure or dropped response does not authorize another issue.
+
+After unlocking Wallet, import the reply in Account. Wallet preserves the
+verified reply separately from key generation. After an interruption,
+check the original fingerprint, confirm current status with the issuer,
+and reselect the exact same reply before separately confirming creation
+of the hardware proof. An older installation request or an expired reply
+remains read-only. Preserve unresolved claims even if the key is missing.
+
+The phone cannot observe changes to an offline operator after delivery.
+This check reports approval at the time of handoff only. Registration still
+requires independent verification of the returned hardware proof and a
+current authorization at the time of use. A challenge or a saved device
+certificate alone never permits signing or sending a transaction.

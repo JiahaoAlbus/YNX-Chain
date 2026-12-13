@@ -79,6 +79,26 @@ internal class PendingReview(pins: ReleasePins, issuer: IssuerChallenge, scope: 
     }
 }
 
+// Lookup alone is historical. For hand-off require the exact signed
+// approval that the reviewer supplied for this request, a still-present
+// approval and the same bytes in the sealed ledger. No private key access.
+internal fun requireCurrentArchive(attached: ByteArray, current: ByteArray, original: ByteArray) {
+    require(attached.isNotEmpty() && attached.contentEquals(current) && attached.contentEquals(original))
+}
+
+private class OriginalDelivery(val pending: PendingReview, val attached: ByteArray) {
+    fun read(issuer: ReviewedIssuer, probe: ReviewedIssuer.Progress): ByteArray {
+        probe.stage = "ORIGINAL_LEDGER"
+        val (original, envelope) = issuer.lookup(pending.op)
+        probe.stage = "ORIGINAL_AUTHORIZATION"
+        val live = issuer.approved(pending.op)
+        requireCurrentArchive(attached, live.ledgerKey.original, original.ledgerKey.original)
+        probe.stage = "OPERATION_WINDOW"
+        IssueWindow(pending.start,pending.end).checkLive()
+        return envelope
+    }
+}
+
 private fun process(mode: String, apkPath: String?, probe: ReviewedIssuer.Progress): ByteArray {
     val deployment = ReviewedIssuer.open(probe)
     probe.stage = "DEPLOYMENT"
@@ -112,6 +132,7 @@ private fun process(mode: String, apkPath: String?, probe: ReviewedIssuer.Progre
     val public = asset()
     var snapshot: Snapshot? = null
     var pending: PendingReview? = null
+    var delivery: OriginalDelivery? = null
     var output = public
     if (apkPath != null) {
         probe.stage = "SIGNED_APK"
@@ -129,10 +150,16 @@ private fun process(mode: String, apkPath: String?, probe: ReviewedIssuer.Progre
             pending = PendingReview(pins, deployment.issuer, input[3], line(4), line(5),
                 deployment.validFrom, deployment.validTo)
             IssueWindow(pending.start,pending.end).checkLive()
-            probe.stage = "ORIGINAL_OCCUPIED_OR_UNKNOWN_LOOKUP_ONLY"
-            pending.unused(deployment)
-            probe.stage = "REVIEWER_SIGNATURE"
-            output = if (mode == "review-input") pending.body else pending.attach(deployment,input[6],input[7])
+            if (mode == "deliver") {
+                probe.stage = "REVIEWER_SIGNATURE"
+                delivery = OriginalDelivery(pending, pending.attach(deployment,input[6],input[7]))
+                output = delivery.read(deployment, probe)
+            } else {
+                probe.stage = "ORIGINAL_OCCUPIED_OR_UNKNOWN_LOOKUP_ONLY"
+                pending.unused(deployment)
+                probe.stage = "REVIEWER_SIGNATURE"
+                output = if (mode == "review-input") pending.body else pending.attach(deployment,input[6],input[7])
+            }
         }
     }
     probe.stage = "RECHECK"
@@ -146,7 +173,18 @@ private fun process(mode: String, apkPath: String?, probe: ReviewedIssuer.Progre
         require(Snapshot.read(current).digest == snapshot.digest)
         IssueWindow(snapshot.start,snapshot.end).checkLive()
     }
-    if (pending != null) {
+    if (delivery != null) {
+        probe.stage = "APK_RECHECK"
+        val path = Path.of(checkNotNull(apkPath))
+        require(path.toRealPath() == path)
+        pins.verifyPackage(ApprovalApk.read(path), public, input[2])
+        probe.stage = "SNAPSHOT_RECHECK"
+        val renewed = Snapshot.read(current)
+        require(renewed.digest == checkNotNull(snapshot).digest)
+        require(delivery.read(current, probe).contentEquals(output))
+        probe.stage = "SNAPSHOT_WINDOW"
+        IssueWindow(renewed.start,renewed.end).checkLive()
+    } else if (pending != null) {
         probe.stage = "ORIGINAL_OCCUPIED_OR_UNKNOWN_LOOKUP_ONLY"
         pending.unused(current)
         probe.stage = "OPERATION_WINDOW"
@@ -162,7 +200,7 @@ fun main(args: Array<String>) {
     try {
         val mode = args.first()
         require((mode == "asset" && args.size == 1) ||
-            (mode in listOf("verify", "review-input", "attach") && args.size == 2))
+            (mode in listOf("verify", "review-input", "attach", "deliver") && args.size == 2))
         val output = process(mode, args.getOrNull(1), probe)
         probe.stage = "OUTPUT"
         System.out.write(output)

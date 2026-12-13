@@ -51,6 +51,17 @@ fun main(args: Array<String>) {
     reject { input(last = 1800000010) }
     println("PASS public pins, original request, exact review signing bytes, level and window restrictions")
 
+    // Byte equality is additional to, never a substitute for, both
+    // production signature verifications. No test approvals are minted.
+    val publicBytes = request + expected
+    requireCurrentArchive(publicBytes,publicBytes.copyOf(),publicBytes.copyOf())
+    reject { requireCurrentArchive(publicBytes,byteArrayOf(),publicBytes) }
+    reject { requireCurrentArchive(publicBytes,publicBytes+0,publicBytes) }
+    reject { requireCurrentArchive(publicBytes,publicBytes,publicBytes+0) }
+    reject { requireCurrentArchive(publicBytes+0,publicBytes,publicBytes) }
+    reject { requireCurrentArchive(byteArrayOf(),byteArrayOf(),byteArrayOf()) }
+    println("PASS independent archive comparison rejects absent, withdrawn or changed bytes")
+
     if (args.isNotEmpty()) {
         require(args.size == 1)
         val apk = ApprovalApk.read(Path.of(args.single()))
