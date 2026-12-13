@@ -52,6 +52,7 @@ struct Startup { var inFlight=true }
  var protection:Protection?=Protection(),preparation:Protection?=Protection()
  var startupOwnership=Startup(),watchdog:Task<Void,Never>?
  var deliveries=0,stopCalls=0
+ func requireMeasurementOwner() throws {} // This fixture exclusively uses the original normal route.
  func stop() async { stopCalls += 1;fenceForStop() }
  func install()->NWPathMonitor { installInterruptions(expected:generation);return pathMonitor! }
  func closeExplicitly() { fenceForStop() }

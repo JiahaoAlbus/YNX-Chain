@@ -38,6 +38,26 @@ class SuiteTest(unittest.TestCase):
             with self.subTest(receipt=k), self.assertRaises(ValueError):
                 validate(self.compiled, dict(self.signed, **{k:None}))
 
+    def test_same_provider_and_approval_pins_after_expansion(self):
+        host = self.root/suite['HOST']
+        path = host/suite['signer']['EMBEDDED_PROVIDER']/'Contents/Info.plist'
+        path.parent.mkdir(parents=True)
+        pins = dict(review=b'r'*32, decision=b'd'*32, service='a'*40)
+        binding = dict(codeDirectoryHash=pins['service'], approvalPublicKeySHA256=suite['digest'](pins['decision']))
+        stage = dict(issuerReviewPublicKeySHA256=suite['digest'](pins['review']))
+        def check(values):
+            path.write_bytes(plistlib.dumps(dict(YNXNetworkMeasurementPins=values)))
+            suite['check_measurement_binding'](host, stage, binding)
+        check(pins)
+        for mixed in [{}, dict(pins, service='b'*40), dict(pins, review=b'x'*32),
+                      dict(pins, decision=b'y'*32), dict(pins, decision='x'*32),
+                      dict(pins, extra='unexpected'), dict(pins, review=b'd'*32)]:
+            with self.assertRaises(ValueError):
+                check(mixed)
+        stage['issuerReviewPublicKeySHA256'] = binding['approvalPublicKeySHA256']
+        with self.assertRaises(ValueError):
+            check(dict(pins, review=b'd'*32))
+
     def test_version_mismatch_in_each_app(self):
         app = self.root/suite['APP']
         host = self.root/suite['HOST']

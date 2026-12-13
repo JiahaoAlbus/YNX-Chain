@@ -38,6 +38,13 @@ import YNXBrowserCore
             try prepareProfile(applicationSupport: applicationSupport, bridgeSource: bridgeSource, components: ["YNX Browser Route State", "Tor"])
         }
 
+        /// Independent fresh state for one explicitly authorized measurement. No
+        /// normal/private profile or bridge file is read or migrated into it.
+        func prepareMeasurementProfile(applicationSupport: URL? = nil, attempt: UUID) throws -> PreparedBackend {
+            try prepareProfile(applicationSupport: applicationSupport, bridgeSource: .bundledPublic,
+                components: ["YNX Browser Measurements", "Tor", attempt.uuidString.lowercased()], requireFreshLeaf: true)
+        }
+
         #if YNX_PRIVACY_ACCEPTANCE
         /// Opaque qualification selects a separate synthetic namespace. profileSHA256
         /// binds its profile ID, not a claim about the contents of a state directory.
@@ -51,12 +58,12 @@ import YNXBrowserCore
         }
         #endif
 
-        private func prepareProfile(applicationSupport: URL?, bridgeSource: BridgeSource, components: [String]) throws -> PreparedBackend {
+        private func prepareProfile(applicationSupport: URL?, bridgeSource: BridgeSource, components: [String], requireFreshLeaf: Bool = false) throws -> PreparedBackend {
             // Revalidate supply at use, rather than trusting a previously held verification result.
             let current = try BundledTorBackend.load(resourceDirectory: resourceDirectory)
             guard current.manifestSHA256 == manifestSHA256 else { throw Failure.manifestRejected }
             let support = try applicationSupport ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-            let directory = try profileDirectory(applicationSupport: support, components: components)
+            let directory = try profileDirectory(applicationSupport: support, components: components, requireFreshLeaf: requireFreshLeaf)
             let bridge: ArtiProcessAdapter.BridgeConfiguration
             switch bridgeSource {
             case .bundledPublic: bridge = current.publicBridge
@@ -152,15 +159,17 @@ import YNXBrowserCore
         return data
     }
 
-    private static func profileDirectory(applicationSupport: URL, components: [String]) throws -> URL {
+    private static func profileDirectory(applicationSupport: URL, components: [String], requireFreshLeaf: Bool = false) throws -> URL {
         var descriptor: Int32
         do { descriptor = try openDirectory(applicationSupport) } catch { throw Failure.unsafeProfile }
         defer { close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0 else { throw Failure.unsafeProfile }
         var directory = applicationSupport
-        for component in components {
-            if mkdirat(descriptor, component, 0o700) != 0 && errno != EEXIST { throw Failure.unsafeProfile }
+        for (index, component) in components.enumerated() {
+            if mkdirat(descriptor, component, 0o700) != 0 {
+                guard errno == EEXIST, !(requireFreshLeaf && index == components.count - 1) else { throw Failure.unsafeProfile }
+            }
             let next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard next >= 0 else { throw Failure.unsafeProfile }
             guard fstat(next, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else { close(next); throw Failure.unsafeProfile }

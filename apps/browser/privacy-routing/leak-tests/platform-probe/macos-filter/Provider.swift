@@ -101,6 +101,11 @@ extension PerConnectionControl: ScopedAllRoutedProofControl {
 @objc private protocol ApprovalObservationRPC {
     func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void)
     func observeMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    #if YNX_NETWORK_MEASUREMENT
+    func observeNetworkMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func commitNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func refreshNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    #endif
 }
 private struct ApprovalObservationQuestion: Codable {
     let schema: String
@@ -121,9 +126,10 @@ private struct MeasurementObservationQuestion: Codable {
     let previousGrant: String?
     let scopeSHA256: String
 
-    static func parse(_ bytes: Data) -> Self? {
+    static func parse(_ bytes: Data, network: Bool = false) -> Self? {
         guard let q = try? NormalCaptureWire.decode(Self.self, bytes),
-              q.schema == "P05_MEASUREMENT_REVIEW_1", q.sequence == 1, q.previousGrant == nil,
+              q.schema == (network ? "P05_MEASUREMENT_NETWORK_REVIEW_1" : "P05_MEASUREMENT_REVIEW_1"),
+              q.sequence == 1, q.previousGrant == nil,
               q.scopeSHA256.utf8.count == 64, q.scopeSHA256.utf8.contains(where: { $0 != 48 }),
               q.scopeSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               UUID(uuidString: q.runID)?.uuidString.lowercased() == q.runID,
@@ -184,6 +190,27 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         guard let provider else { reply(nil); return }
         provider.observeMeasurementRoot(request, reader: self, reply: reply)
     }
+    #if YNX_NETWORK_MEASUREMENT
+    var networkPins: NetworkMeasurementPins?
+    var networkQuestion: String?
+    var networkLease: ProviderNetworkLease?
+    var networkGraph: NetworkMeasurementGraph?
+    var monitor: NWPathMonitor?
+    var path: Network.NWPath?
+    let pathReady = DispatchSemaphore(value: 0)
+    func observeNetworkMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
+        guard let provider else { reply(nil); return }
+        provider.observeMeasurementRoot(request, reader: self, network: true, reply: reply)
+    }
+    func commitNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
+        guard let provider else { reply(nil); return }
+        provider.updateMeasurementNetwork(request, reader: self, commit: true, reply: reply)
+    }
+    func refreshNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void) {
+        guard let provider else { reply(nil); return }
+        provider.updateMeasurementNetwork(request, reader: self, commit: false, reply: reply)
+    }
+    #endif
 }
 #endif
 
@@ -258,6 +285,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     // sticky for this incarnation; only the existing fresh-epoch path can enroll.
     private func ownerLeaseCurrent(_ c: FilterRunContext) -> Bool {
         guard c.ownerSession != nil else { return false } // Root-only pre-enrollment has no heartbeat yet.
+        #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+        if measurementRoots.contains(c.root.token) {
+            guard let reader = measurementWatches[c.root.token], networkCurrent(reader) else {
+                revokeNetwork(c.root.token)
+                return false
+            }
+        }
+        #endif
         // Reuse the enrolled root's audit-incarnation/code cache. Observed loss
         // revokes prior flows now, rather than waiting for a watchdog callback.
         let rootIsCurrent = c.cache.isCurrent(c.root)
@@ -365,6 +400,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     private var measurementScopes = Set<String>()
     private var measurementChallenges = Set<String>()
     private var measurementWatches: [Data: ApprovalWatch] = [:]
+    #if YNX_NETWORK_MEASUREMENT
+    private var usedNetworkScopeIDs = Set<String>()
+    private var usedNetworkGrantIDs = Set<String>()
+    #endif
     private var productionOwners = Set<Data>()
     private func noteProduction(_ token: Data) {
         // A full history closes FM1, never ordinary production admission.
@@ -375,15 +414,32 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         defer { reader.owner = nil; reader.measurement = nil }
         guard let owner = reader.owner, measurementWatches[owner] === reader else { return }
         measurementWatches.removeValue(forKey: owner)
+        #if YNX_NETWORK_MEASUREMENT
+        reader.monitor?.cancel(); reader.monitor = nil
+        reader.networkLease?.close()
+        #endif
         if let c = contexts[owner], c.webKitSession == reader.measurement?.rootSession {
             c.graphAuthorityValid = false
             block(c, all: true)
+            #if YNX_NETWORK_MEASUREMENT
+            // Merely disconnecting the Browser leaves bootstrap endpoints in
+            // ScopedRunRules. Delete the measured graph and its owner index;
+            // KnownBackendDenyLedger still fences every observed child.
+            if reader.networkQuestion != nil {
+                c.rules = nil
+                reader.networkGraph = nil
+                rebuildBackendIndex()
+            }
+            #endif
         }
         // Tell the observer before it can use a stale response after loss of
         // the root, capture or provider. Never invalidate another reader.
         if reader.connected { reader.channel?.invalidate() }
     }
     private func measurementCurrent(_ reader: ApprovalWatch) -> Bool {
+        #if YNX_NETWORK_MEASUREMENT
+        if reader.networkLease != nil { return networkCurrent(reader) }
+        #endif
         guard reader.active, reader.connected, let record = reader.measurement, let owner = reader.owner,
               measurementWatches[owner] === reader, measurementRoots.contains(owner),
               normalProofFilterActive, currentControlEpoch == reader.epoch,
@@ -406,8 +462,13 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     }
     private func expireMeasurements(lostSession: UUID? = nil, all: Bool = false) {
         for reader in measurementWatches.values {
+            var captureRequired = true
+            #if YNX_NETWORK_MEASUREMENT
+            captureRequired = reader.networkLease?.captureRetired != true
+            #endif
             if all || !reader.active || (lostSession != nil &&
-                (reader.measurement?.preparation == lostSession || reader.measurement?.capture == lostSession)) ||
+                (reader.measurement?.preparation == lostSession ||
+                 (captureRequired && reader.measurement?.capture == lostSession))) ||
                 !measurementCurrent(reader) {
                 endMeasurement(reader)
             }
@@ -420,6 +481,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(ns)) { [weak self, weak reader] in
             guard let self, let reader else { return }
             self.lock.lock(); defer { self.lock.unlock() }
+            #if YNX_NETWORK_MEASUREMENT
+            if reader.networkLease != nil { return } // Independent network deadline now applies.
+            #endif
             if reader.measurement != nil { self.endMeasurement(reader) }
         }
         return true
@@ -442,14 +506,17 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             return true
         } catch { return false }
     }
-    fileprivate func observeMeasurementRoot(_ bytes: Data, reader: ApprovalWatch, reply: (Data?) -> Void) {
+    fileprivate func observeMeasurementRoot(_ bytes: Data, reader: ApprovalWatch, network: Bool = false, reply: (Data?) -> Void) {
         let started = Self.now, wall = Date()
+        #if YNX_NETWORK_MEASUREMENT
+        let pathDeadline = DispatchTime.now() + .milliseconds(300)
+        #endif
         lock.lock(); defer { lock.unlock() }
         var confirmed = false
         defer { if !confirmed { endMeasurement(reader); reply(nil) } }
         guard reader.active, reader.connected, reader.first == nil, reader.measurement == nil, reader.sequence == 0,
               normalProofFilterActive, currentControlEpoch == reader.epoch,
-              let q = MeasurementObservationQuestion.parse(bytes), q.providerGeneration == generation,
+              let q = MeasurementObservationQuestion.parse(bytes, network: network), q.providerGeneration == generation,
               !measurementScopes.contains(q.scopeSHA256), !measurementChallenges.contains(q.challenge),
               !claimedObservations.contains(q.captureID), let row = normalCaptureLedger.rows[q.captureID],
               row.request.binding == q.binding, row.request.captureEpoch == q.captureEpoch,
@@ -462,6 +529,17 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
               c.root.token == row.owner, c.root.sha256 == q.binding.browserSHA256,
               c.ownerSession == nil, c.rules == nil, !c.graphAuthorityValid, c.graphRevision == 0
         else { return }
+
+        #if YNX_NETWORK_MEASUREMENT
+        if network {
+            guard reader.networkPins?.valid == true, [.tor, .nym].contains(q.binding.mode),
+                  q.binding.team == FilterBuild.team else { return }
+            reader.networkQuestion = ProtectionLease.hash(bytes)
+            beginNetworkPathObservation(reader)
+        }
+        #else
+        guard !network else { return }
+        #endif
 
         // Serialize the exclusion with enrollment, before any acknowledgement.
         // Never reuse this process for a regular route, even if delivery fails.
@@ -478,7 +556,17 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         lock.unlock()
         let codeCurrent = Self.measurementCodeCurrent(q, owner: row.owner)
         let answer = Data(ProtectionLease.hash(bytes).utf8)
+        #if YNX_NETWORK_MEASUREMENT
+        // Do not let the daemon consume a one-shot scope before the initial
+        // path is known. Never wait for a callback while holding the flow lock.
+        let pathReady = !network || (codeCurrent && reader.pathReady.wait(timeout: pathDeadline) == .success)
+        #endif
         lock.lock()
+        #if YNX_NETWORK_MEASUREMENT
+        if network {
+            guard pathReady, reader.path?.status == .satisfied, reader.monitor?.currentPath == reader.path else { return }
+        }
+        #endif
         guard codeCurrent, measurementCurrent(reader), scheduleMeasurementEnd(reader),
               reader.connected, reader.measurement?.canAnswer(Self.now, wall: Date()) == true else { return }
         confirmed = true
@@ -535,8 +623,18 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
                 + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
             guard FilterBuild.configured, normalProofFilterActive,
                   requirement.withCString({ YNXMatchesCodeForPID(connection.processIdentifier, $0) }) == 0 else { return false }
-            connection.setCodeSigningRequirement(requirement)
             let reader = ApprovalWatch(provider: self, epoch: admittedEpoch)
+            var boundRequirement = requirement
+            #if YNX_NETWORK_MEASUREMENT
+            if let pins = NetworkMeasurementPins.installed(), pins.valid {
+                let exact = requirement + " and cdhash H\"" + pins.service + "\""
+                if exact.withCString({ YNXMatchesCodeForPID(connection.processIdentifier, $0) }) == 0 {
+                    boundRequirement = exact
+                    reader.networkPins = pins
+                }
+            }
+            #endif
+            connection.setCodeSigningRequirement(boundRequirement)
             reader.channel = connection
             connection.exportedInterface = NSXPCInterface(with: ApprovalObservationRPC.self)
             connection.exportedObject = reader
@@ -599,6 +697,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     }
     func enroll(_ data: Data, caller: PerConnectionControl, reply: @escaping (Data?, String?) -> Void) {
         lock.lock(); defer { lock.unlock() }
+        #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+        var measuring: ApprovalWatch?
+        var pendingGraph: NetworkMeasurementGraph?
+        #endif
         do {
             guard caller.controlEpoch == currentControlEpoch else { throw FilterFailure.rejected("Root enrollment control retired") }
             guard data.count <= 131072, case .routed(let mode) = caller.role else { throw FilterFailure.rejected("Routed self enrollment required") }
@@ -610,7 +712,18 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             let message = try JSONDecoder().decode(RoutedEnrollment.self, from: data), review = try message.materialize(callerMode: mode, callerPID: caller.pid, callerUID: caller.uid, requirement: caller.role.requirement)
             guard let c = contexts[review.browser.token], c.root == review.browser, c.mode == mode, c.runID == review.runID, c.epoch == review.epoch, c.preparationSession != nil, c.ownerSession == nil else { throw FilterFailure.rejected("A matching prior root-only deny fence is mandatory") }
             guard canEnroll(callerEpoch: caller.controlEpoch, preparationEpoch: c.controlEpoch) else { throw FilterFailure.rejected("Root preparation retired before enrollment") }
-            #if !YNX_PRIVACY_ACCEPTANCE
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if measurementRoots.contains(c.root.token) {
+                guard let reader = measurementWatches[c.root.token], reader.networkGraph == nil,
+                      let lease = reader.networkLease, lease.captureRetired, networkCurrent(reader) else {
+                    throw NetworkMeasurementError.rejected
+                }
+                measuring = reader
+                let graph = try NetworkMeasurementGraph(review, scope: lease.scope)
+                try graph.verifyInstalled(team: FilterBuild.team)
+                pendingGraph = graph
+            }
+            #elseif !YNX_PRIVACY_ACCEPTANCE
             guard !measurementRoots.contains(c.root.token) else { throw FilterFailure.rejected("Measurement cannot enroll a route") }
             #endif
             for backend in review.backends {
@@ -628,13 +741,23 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             // Quota/reuse is checked atomically before replacing current policy. Previously known
             // tokens can never become an unrelated allow or be recycled into a new epoch.
             try backendDenies.rememberNew(review.backends.map { $0.process.token })
-            #if !YNX_PRIVACY_ACCEPTANCE
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if let measuring {
+                guard networkCurrent(measuring), let pendingGraph else { throw NetworkMeasurementError.rejected }
+                measuring.networkGraph = pendingGraph
+            } else { noteProduction(c.root.token) }
+            #elseif !YNX_PRIVACY_ACCEPTANCE
             noteProduction(c.root.token)
             #endif
             block(c, all: true)
             c.cache = cache; c.rules = ScopedRunRules(review: review, mode: mode); c.ownerSession = caller.sessionID; c.requestSequence = message.lease.requestSequence; c.lastHeartbeat = Self.now; c.graphRevision = 1; c.graphAuthorityValid = true; rebuildBackendIndex()
             reply(try snapshot(c, message.lease), nil) // Always blocked; never WebKit admission.
-        } catch { reply(nil, String(describing: error)) }
+        } catch {
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if let measuring { endMeasurement(measuring) }
+            #endif
+            reply(nil, String(describing: error))
+        }
     }
     private func context(_ request: ProtectionLeaseRequest, caller: PerConnectionControl) throws -> FilterRunContext {
         guard case .routed(let mode) = caller.role, let c = contexts.values.first(where: { $0.ownerSession == caller.sessionID }), c.preparationSession != nil, c.graphAuthorityValid, c.root.pid == caller.pid, c.mode == mode, request.mode == mode, request.runID == c.runID, request.epoch == c.epoch, request.providerGeneration == generation, UUID(uuidString: request.requestNonce) != nil, request.requestSequence > c.requestSequence, c.rules != nil else { throw FilterFailure.rejected("Stale/mismatched/revoked routed lease") }
@@ -660,6 +783,13 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             switch change.state {
             case "connected":
                 do {
+                    #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+                    if measurementRoots.contains(c.root.token) {
+                        guard c.mode == .tor, let reader = measurementWatches[c.root.token], reader.networkGraph != nil,
+                              c.graphRevision == 3 else { throw NetworkMeasurementError.rejected }
+                        try reader.networkGraph?.connect(generation: c.cache.listenerGeneration)
+                    }
+                    #endif
                     try active.setConnected(sequence: change.routeSequence, userActionReference: change.userActionReference ?? "",
                                             live: c.cache.isCurrent,
                                             listenerGeneration: c.cache.listenerGeneration)
@@ -673,7 +803,11 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             }
             c.rules = active
             if !active.connected { block(c, all: false) }
-            reply(try snapshot(c, change.lease), nil)
+            let response = try snapshot(c, change.lease)
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if !active.connected { revokeNetwork(c.root.token) }
+            #endif
+            reply(response, nil)
         } catch { blockCaller(caller); reply(nil, String(describing: error)) }
     }
     // Called under the provider lock. Detach the whole observation first, then tell
@@ -694,6 +828,12 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
               caller.sessionID != c.ownerSession, caller.sessionID != c.preparationSession,
               c.root.requirement == caller.role.requirement, try c.root.verifyLive().euid == caller.uid
               else { throw FilterFailure.rejected("Unbound route root") }
+        #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+        if measurementRoots.contains(c.root.token) {
+            revokeNetwork(c.root.token)
+            throw NetworkMeasurementError.rejected
+        }
+        #endif
         return c
     }
 
@@ -816,6 +956,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
                 throw FilterFailure.rejected("Separate two-route authorization required")
             }
             try c.replaceBootstrapGraph(request.backendReview)
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if measurementRoots.contains(c.root.token) {
+                guard let reader = measurementWatches[c.root.token], reader.networkGraph != nil else {
+                    throw NetworkMeasurementError.rejected
+                }
+                try reader.networkGraph?.link(request.backendReview, generation: c.cache.listenerGeneration)
+            }
+            #endif
             drop(c, scope: .entry)
             c.graphAuthorityValid = true
             guard ownerLeaseCurrent(c) else { throw FilterFailure.rejected("Routed owner identity, graph or heartbeat no longer current during graph review") }
@@ -824,7 +972,12 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         } catch {
             // Malformed/replayed requests on this authenticated preparation connection also
             // revoke its last graph, even when decoding failed before selecting a context.
-            for c in contexts.values where c === selected || c.preparationSession == caller.sessionID { c.graphAuthorityValid = false; block(c, all: true) }
+            for c in contexts.values where c === selected || c.preparationSession == caller.sessionID {
+                c.graphAuthorityValid = false; block(c, all: true)
+                #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+                revokeNetwork(c.root.token)
+                #endif
+            }
             reply(nil, String(describing: error))
         }
     }
@@ -907,7 +1060,20 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
                 guard normalProofFilterActive else {throw RoutedNormalCaptureFailure.notCurrent}
                 try normalCaptureSessions.requireCurrent(caller.sessionID)
                 value = try normalCaptureLedger.handle(q, operation: operation, owner: token, session: caller.sessionID, generation: generation, now: Self.now)
-                if operation == "retire" { expireMeasurements(lostSession: caller.sessionID) }
+                if operation == "retire" {
+                    #if YNX_NETWORK_MEASUREMENT
+                    if let reader = measurementWatches[token], let record = reader.measurement,
+                       record.capture == caller.sessionID, reader.networkLease != nil {
+                        guard reader.networkLease?.finishCapture(observed: q.captureID, expected: record.first.captureID,
+                                deadline: record.captureDeadline, now: Self.now, wall: Date().timeIntervalSince1970) == true,
+                              networkCurrent(reader) else {
+                            endMeasurement(reader)
+                            throw RoutedNormalCaptureFailure.notCurrent
+                        }
+                    }
+                    #endif
+                    expireMeasurements(lostSession: caller.sessionID)
+                }
             } catch {lock.unlock();throw error}
             lock.unlock()
             reply(try NormalCaptureWire.encode(value), nil)
@@ -1254,6 +1420,10 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         case .activeRoot(let root): key = root
         }
         guard let c = contexts[key] else { return .drop() }
+        #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+        var networkFlowAccepted = false
+        defer { if !networkFlowAccepted { revokeNetwork(key) } }
+        #endif
         if flow.sourceAppAuditToken == c.root.token { c.counts["kernelSourceAppExactTokenMatches", default: 0] += 1 }
         // A denied first flow can still identify a routed WebKit process. Keep
         // that ownership across later callbacks even while the route is down.
@@ -1316,6 +1486,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         case .unownedAllow: return .drop() // A selected known app with missing process identity stays owned.
         case .browserProxyAllow, .backendEntryAcceptAllow, .backendListenerAllow, .backendExactEndpointAllow:
             guard ownerLeaseCurrent(c) else { return .drop() }
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if measurementRoots.contains(key) {
+                guard let reader = measurementWatches[key], verifiedWebKit == nil,
+                      reader.networkGraph?.open(id: socket.identifier, source: sourceProcess, app: sourceApp,
+                        remote: remoteEndpoint, local: localEndpoint, outbound: socket.direction == .outbound) == true
+                else { return .drop() }
+            }
+            #endif
             let entryTraffic = active.isEntryFlow(verdict, local: localEndpoint, remote: remoteEndpoint, direction: direction)
             guard deferredFlowDrops[socket.identifier] == nil, retainedFlowOwners[socket.identifier] == nil,
                   c.retained.retain(socket, id: socket.identifier, entry: entryTraffic, process: sourceProcess) else { return .drop() }
@@ -1328,14 +1506,17 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             let verdict = NEFilterNewFlowVerdict.filterDataVerdict(withFilterInbound: true, peekInboundBytes: 1,
                                                            filterOutbound: true, peekOutboundBytes: 1)
             verdict.shouldReport = true
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            networkFlowAccepted = true
+            #endif
             return verdict
         }
     }
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
-        retainedDataVerdict(flow, byteCount: readBytes.count)
+        retainedDataVerdict(flow, byteCount: readBytes.count, inbound: true, offset: offset, bytes: readBytes)
     }
     override func handleOutboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
-        retainedDataVerdict(flow, byteCount: readBytes.count)
+        retainedDataVerdict(flow, byteCount: readBytes.count, inbound: false, offset: offset, bytes: readBytes)
     }
     override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         retainedDataVerdict(flow, byteCount: 0, complete: true)
@@ -1343,7 +1524,8 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
     override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
         retainedDataVerdict(flow, byteCount: 0, complete: true)
     }
-    private func retainedDataVerdict(_ flow: NEFilterFlow, byteCount: Int, complete: Bool = false) -> NEFilterDataVerdict {
+    private func retainedDataVerdict(_ flow: NEFilterFlow, byteCount: Int, complete: Bool = false,
+                                     inbound: Bool = false, offset: Int = 0, bytes: Data = Data()) -> NEFilterDataVerdict {
         lock.lock()
         let previousCallback = callbackSocket
         flowCallbackDepth += 1
@@ -1354,6 +1536,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
             if let owner = retainedFlowOwners[socket.identifier], owner.flow === socket {
                 retainedFlowOwners.removeValue(forKey: socket.identifier)
                 contexts[owner.root]?.retained.didClose(socket.identifier)
+                #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+                revokeNetwork(owner.root)
+                #endif
             }
             return .drop()
         }
@@ -1393,6 +1578,13 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         case .ownedDrop, .unownedAllow: return rejected()
         case .browserProxyAllow, .backendEntryAcceptAllow, .backendListenerAllow, .backendExactEndpointAllow:
             guard ownerLeaseCurrent(c) else { return rejected() }
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            if !complete, measurementRoots.contains(owner.root) {
+                guard let reader = measurementWatches[owner.root],
+                      reader.networkGraph?.data(id: socket.identifier, source: owner.sourceProcess,
+                          inbound: inbound, offset: offset, bytes: bytes) == true else { return rejected() }
+            }
+            #endif
             // A complete callback finishes only that direction. Otherwise pass
             // exactly the supplied chunk and request a further decision, never an
             // unbounded allow for the rest of this socket's lifetime.
@@ -1407,6 +1599,9 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         }
         guard let owner = retainedFlowOwners[socket.identifier], owner.flow === socket else { return }
         retainedFlowOwners.removeValue(forKey: socket.identifier)
+        #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+        measurementWatches[owner.root]?.networkGraph?.closed(id: socket.identifier)
+        #endif
         contexts[owner.root]?.retained.didClose(socket.identifier)
     }
     private func proofFlowAuthorized(_ child: ProcessPin, entry: FilterEndpoint, in c: FilterRunContext) -> Bool {
@@ -1481,7 +1676,14 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         if rules.entryLossFenced { block(c, all: false) }
         return pinned
     }
-    private func blockCaller(_ caller: PerConnectionControl) { for c in contexts.values where c.ownerSession == caller.sessionID { block(c, all: false) } }
+    private func blockCaller(_ caller: PerConnectionControl) {
+        for c in contexts.values where c.ownerSession == caller.sessionID {
+            block(c, all: false)
+            #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+            revokeNetwork(c.root.token)
+            #endif
+        }
+    }
     private func blockEveryBrowser() {
         lock.lock(); defer { lock.unlock() }
         // Only sleep/wake call this fence. Even a short sleep retires the graph;
@@ -1498,7 +1700,12 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         #endif
         revokeNormalProofs(session: session); normalProofConnections.removeValue(forKey: session)
         for c in contexts.values {
-            if c.ownerSession == session { c.ownerSession = nil; block(c, all: true) }
+            if c.ownerSession == session {
+                #if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+                revokeNetwork(c.root.token)
+                #endif
+                c.ownerSession = nil; block(c, all: true)
+            }
             if c.preparationSession == session { c.preparationSession = nil; c.graphAuthorityValid = false; block(c, all: true) }
         }
         #if YNX_PRIVACY_ACCEPTANCE
@@ -1539,3 +1746,98 @@ private final class ApprovalWatch: NSObject, ApprovalObservationRPC {
         }
     }
 }
+
+#if YNX_NETWORK_MEASUREMENT && !YNX_PRIVACY_ACCEPTANCE
+extension DataProvider {
+    private func beginNetworkPathObservation(_ reader: ApprovalWatch) {
+        let monitor = NWPathMonitor()
+        reader.monitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak reader, weak monitor] path in
+            guard let self, let reader, let monitor else { return }
+            defer { reader.pathReady.signal() }
+            self.lock.lock(); defer { self.lock.unlock() }
+            guard reader.active, reader.monitor === monitor else { return }
+            guard path.status == .satisfied, reader.path == nil || reader.path == path else {
+                self.endMeasurement(reader); return
+            }
+            reader.path = path
+        }
+        monitor.start(queue: DispatchQueue(label: "com.ynx.browser.measurement-path"))
+    }
+    private func networkCurrent(_ reader: ApprovalWatch) -> Bool {
+        guard reader.active, reader.connected, let owner = reader.owner, let record = reader.measurement,
+              let lease = reader.networkLease, reader.networkQuestion == lease.questionDigest,
+              normalProofFilterActive, currentControlEpoch == reader.epoch, measurementWatches[owner] === reader,
+              reader.path?.status == .satisfied, reader.monitor?.currentPath == reader.path,
+              lease.current(Self.now, wall: Date().timeIntervalSince1970),
+              (lease.captureRetired || (normalCaptureSessions.contains(record.capture) &&
+                normalCaptureLedger.rows[record.first.captureID]?.session == record.capture && Self.now < record.captureDeadline)),
+              normalCaptureSessions.contains(record.preparation),
+              let c = contexts[owner], c.webKitSession == record.rootSession,
+              c.preparationSession == record.preparation, c.controlEpoch == reader.epoch,
+              c.runID == record.first.runID, c.epoch == record.first.epoch,
+              c.mode == record.first.binding.mode, c.mode.rawValue == lease.scope.mode,
+              c.root.token == owner, c.cache.isCurrent(c.root) else { return false }
+        if let graph = reader.networkGraph {
+            guard c.ownerSession != nil, c.graphAuthorityValid, let rules = c.rules,
+                  c.mode != .nym || (!rules.connected && (1...2).contains(c.graphRevision)),
+                  rules.review.expiresAt > Date().timeIntervalSince1970,
+                  graph.current(live: c.cache.isCurrent, generation: c.cache.listenerGeneration),
+                  Self.now >= c.lastHeartbeat, Self.now - c.lastHeartbeat < 750_000_000 else { return false }
+        } else if c.ownerSession != nil || c.rules != nil || c.graphAuthorityValid { return false }
+        return reader.connected && lease.current(Self.now, wall: Date().timeIntervalSince1970)
+    }
+    private func scheduleNetworkEnd(_ reader: ApprovalWatch) -> Bool {
+        guard let lease = reader.networkLease, let ns = lease.remaining(Self.now, wall: Date().timeIntervalSince1970),
+              ns > 0 else { return false }
+        let expected = lease.sequence
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(ns)) { [weak self, weak reader] in
+            guard let self, let reader else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            if reader.active, reader.networkLease?.sequence == expected { self.endMeasurement(reader) }
+        }
+        return true
+    }
+    fileprivate func updateMeasurementNetwork(_ bytes: Data, reader: ApprovalWatch, commit: Bool,
+                                              reply: (Data?) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        do {
+            guard let pins = reader.networkPins, let digest = reader.networkQuestion,
+                  let observation = reader.measurement, measurementCurrent(reader),
+                  observation.first.schema == "P05_MEASUREMENT_NETWORK_REVIEW_1" else {
+                throw NetworkMeasurementError.rejected
+            }
+            if commit {
+                guard reader.networkLease == nil, let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+                    throw NetworkMeasurementError.rejected
+                }
+                let question = observation.first
+                let lease = try ProviderNetworkLease(commit: bytes, expectedQuestion: digest,
+                    expectedScope: question.scopeSHA256, initialChallenge: question.challenge,
+                    binding: question.binding, build: build, pins: pins, started: observation.started,
+                    wall: observation.wallStarted.timeIntervalSince1970)
+                guard measurementCurrent(reader),
+                      question.binding.mode != .nym || question.runID != lease.scope.scopeID,
+                      usedNetworkScopeIDs.insert(lease.scope.scopeID).inserted,
+                      usedNetworkGrantIDs.insert(lease.grantID).inserted else { throw NetworkMeasurementError.rejected }
+                // The client must now retire this exact capture before its
+                // original five-second deadline, before any graph can enroll.
+                reader.networkLease = lease
+            } else {
+                guard reader.networkLease?.refresh(bytes, now: Self.now, wall: Date().timeIntervalSince1970) == true else {
+                    throw NetworkMeasurementError.rejected
+                }
+            }
+            let answer = Data(ProtectionLease.hash(bytes).utf8)
+            guard networkCurrent(reader), scheduleNetworkEnd(reader) else { throw NetworkMeasurementError.rejected }
+            reply(answer)
+        } catch {
+            endMeasurement(reader)
+            reply(nil)
+        }
+    }
+    private func revokeNetwork(_ root: Data) {
+        if let reader = measurementWatches[root], reader.networkQuestion != nil { endMeasurement(reader) }
+    }
+}
+#endif

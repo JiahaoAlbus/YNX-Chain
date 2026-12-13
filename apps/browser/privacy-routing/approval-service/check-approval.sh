@@ -23,6 +23,15 @@ rc=0
 test "$rc" = 1
 grep -q 'Release owner public pins unavailable' "$d/refused"
 test ! -e "$d/tor.request.json"
+for mode in tor nym; do
+    rc=0
+    "$d/disabled/evidence-intake" --network-measurement-request example.org \
+        c979ef3cdfb5aae8a69400ba1fd93abd81e5cbe8805b1bef0829ada7f2edee4a \
+        "$d/Route.app" "$d/Filter.systemextension" "$d/$mode.request.json" 2>"$d/refused" || rc=$?
+    test "$rc" = 1
+    grep -q 'Release owner public pins unavailable' "$d/refused"
+    test ! -e "$d/$mode.request.json"
+done
 xcrun clang -fobjc-arc -c PeerIdentity.m -o "$d/peer.o"
 xcrun swiftc -swift-version 6 -j1 -parse-as-library -D YNX_DENIAL_TESTS \
     -import-objc-header PeerIdentity.h Peer.swift Evidence.swift ApprovalMain.swift ApprovalSession.swift \

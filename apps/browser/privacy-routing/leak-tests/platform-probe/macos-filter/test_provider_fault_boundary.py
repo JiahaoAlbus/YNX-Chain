@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 CORE = ROOT / 'native/Sources/YNXBrowserCore'
 NATIVE = ROOT / 'native/Sources/YNXBrowserNative'
-NAMES = ['BrowserRouteProtection.swift','RoutedBrowserPage.swift','PrivacyTorPlatform.swift',
+NAMES = ['BrowserRouteProtection.swift', 'MeasuredHTTPS.swift','RoutedBrowserPage.swift','PrivacyTorPlatform.swift',
     'BundledTorBackend.swift','TorExternalTransport.swift','TorProtectedRouteProvider.swift','NymProtectedRouteProvider.swift',
     'ProtectedAcceptanceConsumer.swift','ProtectedAcceptanceDispatcher.swift','ProtectedSyntheticCanary.swift',
     'ProtectedSyntheticWindow.swift','TorPublicSearchDiagnostic.swift','TorSnowflakePublicBrowserBackend.swift','SnowflakeSafePhaseRecorder.swift',

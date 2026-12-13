@@ -55,7 +55,7 @@ struct ApprovalSource: Sendable {
 
     // Root-owned, regular, bounded policy inputs. Use openat all the way from /
     // and re-check inode/metadata after reading so a partial update fails closed.
-    private static func readEvidence(_ mode: String, measuring: Bool = false) throws -> Data {
+    private static func readEvidence(_ mode: String, measuring: Bool = false, network: Bool = false) throws -> Data {
         guard ["tor","nym"].contains(mode) else { throw ApprovalFailure.rejected }
         var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard parent >= 0 else { throw ApprovalFailure.rejected }
@@ -70,7 +70,7 @@ struct ApprovalSource: Sendable {
                   (s.st_mode & 0o020) == 0 || (s.st_gid == 80 && (name == "Application Support" || name == "Library"))
                 else { throw ApprovalFailure.rejected }
         }
-        let name = mode + (measuring ? ".measurement.json" : ".evidence.json")
+        let name = mode + (network ? ".network-measurement.json" : measuring ? ".measurement.json" : ".evidence.json")
         let fd = openat(parent, name, O_CLOEXEC | O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw ApprovalFailure.rejected }
         defer { close(fd) }
@@ -111,6 +111,24 @@ struct ApprovalSource: Sendable {
         try sign(payload, domain: Data("YNX/P05/route-review/v1\0".utf8))
     }
 
+    func networkScope(mode: String, digest: String) throws -> (NetworkMeasurementScope,Data) {
+        #if YNX_APPROVAL_RELEASE
+        guard ["tor","nym"].contains(mode) else { throw MeasurementError.protection }
+        let bytes = try Self.readEvidence(mode, network:true)
+        let wrap = try MeasurementWire.decode(MeasurementEnvelope.self,bytes)
+        let scope = try NetworkMeasurementScope.verify(wrap,key:pins.reviewPublicKey,now:Date())
+        guard scope.mode == mode, scope.buildNumber == ApprovalPins.releaseBuildNumber,
+              scope.deviceBinding == device, MeasurementWire.hash(wrap.payload) == digest,
+              scope.decisionPublicKeySHA256 == MeasurementWire.hash(pins.decisionPublicKey)
+        else { throw MeasurementError.artifact }
+        return (scope,bytes)
+        #else
+        throw MeasurementError.protection
+        #endif
+    }
+    func signNetwork(_ lease: NetworkMeasurementLease) throws -> Data {
+        try sign(MeasurementWire.bytes(lease),domain:NetworkMeasurementScope.leaseDomain)
+    }
     func signObservation(_ lease: MeasurementLease) throws -> Data {
         try sign(MeasurementWire.bytes(lease), domain: MeasurementWire.leaseDomain)
     }

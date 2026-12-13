@@ -60,6 +60,10 @@ struct ReviewedBrowserRouteEntry: Equatable {
     private var reviewingGraph = false
     private var reviewedEntry: ReviewedBrowserRouteEntry?
     private var productionQualification: RoutedProductionQualification?
+    private var measurement: ControlledNetworkMeasurement?
+    private var measuredPeers = false
+    private var directoryStageBytes: Data?
+    private var measuredGET: MeasuredHTTPS?
     private var normalProofRegistrations: [RoutedNormalProofParentRegistration] = []
     private(set) var qualificationFailure: RoutedQualificationFailure?
     private let content = RoutedContentLifetime()
@@ -179,6 +183,112 @@ struct ReviewedBrowserRouteEntry: Equatable {
             try qualification.installRevocationHandler { [weak self, weak qualification] in self?.invalidateProductionQualification(qualification?.failure ?? .revoked) }
         } catch { close(); throw error }
     }
+    static func controlled(_ scope: ControlledNetworkMeasurement,
+                           onLeaseLost: @escaping @MainActor (ProtectionLeaseFailure) -> Void) throws -> BrowserRouteProtection {
+        try scope.requireLive()
+        let owner = try BrowserRouteProtection(configuration:scope.preparation.configuration, onLeaseLost:onLeaseLost)
+        owner.measurement = scope
+        do {
+            try scope.installCancellation { [weak owner] in owner?.close() }
+            return owner
+        } catch { owner.close(); throw error }
+    }
+    private func liveMeasurement() throws -> ControlledNetworkMeasurement {
+        try Task.checkCancellation()
+        guard let measurement, productionQualification == nil, qualificationFailure == nil,
+              !content.invalidated, measurement.preparation.configuration.runID == configuration.runID,
+              measurement.preparation.configuration.epoch == configuration.epoch
+        else { throw ProtectionLeaseFailure.bindingMismatch }
+        try measurement.requireLive()
+        try measurement.preparation.requireValidPreparation()
+        return measurement
+    }
+    func requireMeasurementBackendStartup(mode: PrivacyRouteMode) throws {
+        guard configuration.mode == (mode == .tor ? .tor : .nym) else { throw ProtectionLeaseFailure.bindingMismatch }
+        _ = try liveMeasurement()
+    }
+    func measurementRunID() throws -> String { try liveMeasurement().preparation.configuration.runID }
+    func measurementScopeID() throws -> UUID { try liveMeasurement().scopeID }
+    func measurementComponents() throws -> [String:String] { try liveMeasurement().components }
+    func measurementDestination() throws -> (host:String,responseSHA256:String) {
+        let current = try liveMeasurement()
+        return (current.host,current.bodyDigest)
+    }
+    func requireMeasurementPeers(_ peers:[String]) throws {
+        try liveMeasurement().requirePeers(peers)
+        measuredPeers = true
+    }
+    func beginMeasurementBackendPreparation(onAcknowledged:(RoutedRootPreparation) -> Void) async throws -> RoutedRootPreparation {
+        let current = try liveMeasurement()
+        guard current.operation == "single-https-get", configuration.mode == .tor,
+              measuredPeers, preparation == nil, !preparing, client.current.phase == .idle else {
+            throw ProtectionLeaseFailure.bindingMismatch
+        }
+        let original = current.preparation
+        preparation = original
+        onAcknowledged(original)
+        return original
+    }
+    func beginMeasurementDirectory(stage: NymMeasurementStageRequest,
+                                  onAcknowledged:(RoutedRootPreparation) -> Void) async throws -> RoutedRootPreparation {
+        let current = try liveMeasurement()
+        guard current.operation == "nym-directory-only", configuration.mode == .nym,
+              preparation == nil, !preparing, client.current.phase == .idle,
+              stage.scopeID == current.scopeID.uuidString.lowercased(), stage.stageNonce == configuration.runID,
+              stage.sequence == 1, stage.stage == .directory,
+              stage.operationArguments == ["ynx-reviewed-directory"], stage.components == current.components,
+              measuredPeers, !(try stage.encoded()).isEmpty else { throw ProtectionLeaseFailure.bindingMismatch }
+        try current.requirePeers(stage.numericPeers)
+        directoryStageBytes = try stage.encoded()
+        preparation = current.preparation
+        onAcknowledged(current.preparation)
+        return current.preparation
+    }
+    // A completed finite child is no longer a network endpoint. Consume its
+    // identity exactly once and fence all traffic before draining the local spool.
+    func sealDirectory(stage:NymMeasurementStageRequest,gate:OwnedBackendStartGate,exit:BackendProcessExit) throws {
+        defer { close() }
+        let active = try liveMeasurement()
+        guard active.operation == "nym-directory-only", configuration.mode == .nym,
+              preparation === active.preparation, try stage.encoded() == directoryStageBytes,
+              stage.stageNonce == configuration.runID, content.backends.count == 1, content.backends.first === gate,
+              exit.pid > 0, exit.pid == gate.prepared?.pid, exit.childReaped, exit.code == 0, exit.signal == nil,
+              let original = gate.observedExit, original.pid == exit.pid, original.code == exit.code,
+              original.childReaped, original.signal == nil else { throw ProtectionLeaseFailure.bindingMismatch }
+        directoryStageBytes = nil
+        // The directory operation retains this already-reaped gate and joins
+        // stop() itself. No second asynchronous stop can race its output drain.
+        content.backends.removeAll()
+    }
+    func connectMeasurementReadyBackend(provider:any PrivacyRouteProvider,explicitUserAction:UUID) async throws {
+        try requireMeasurementBackendStartup(mode:provider.mode)
+        guard configuration.mode == .tor, try liveMeasurement().operation == "single-https-get",
+              try measurementScopeID() == explicitUserAction, let entry = reviewedEntry,
+              entry.matches(try client.requireLiveControlLease(),connected:false),
+              await provider.status() == .connected else { throw ProtectionLeaseFailure.providerBlocked }
+        try requireMeasurementBackendStartup(mode:provider.mode)
+        guard entry == reviewedEntry,entry.matches(try client.requireLiveControlLease(),connected:false)
+        else { throw ProtectionLeaseFailure.staleReply }
+        let connected = try await client.connect(userActionID:explicitUserAction)
+        try requireMeasurementBackendStartup(mode:provider.mode)
+        guard entry == reviewedEntry,entry.matches(connected,connected:true)
+        else { close(); throw ProtectionLeaseFailure.staleReply }
+    }
+    func measureResponse(endpoint:PrivacyRouteEndpoint) async throws -> Data {
+        let current = try liveMeasurement()
+        guard measuredGET == nil, let entry = reviewedEntry, entry.endpoint == endpoint,
+              entry.matches(try client.requireLiveControlLease(),connected:true) else { throw ProtectionLeaseFailure.bindingMismatch }
+        try current.consumeRequest()
+        let operation = MeasuredHTTPS()
+        measuredGET = operation
+        do {
+            let response = try await operation.get(port:endpoint.port,host:current.host,
+                scopeID:current.scopeID,responseSHA256:current.bodyDigest)
+            guard try liveMeasurement() === current, entry == reviewedEntry,
+                  entry.matches(try client.requireLiveControlLease(),connected:true) else { throw ProtectionLeaseFailure.staleReply }
+            return response
+        } catch { close(); throw error }
+    }
     func makeSession(provider: any PrivacyRouteProvider) throws -> PrivacyRouteSession {
         try requireBackendStartupQualification(mode: provider.mode)
         guard let qualification = productionQualification else { throw RoutedQualificationFailure.qualificationIssuerNotSupplied }
@@ -232,6 +342,11 @@ struct ReviewedBrowserRouteEntry: Equatable {
         client.close()      // A healthy control lease cannot outlive lost static qualification.
     }
     private func requireBootstrapQualification() throws {
+        if measurement != nil {
+            let active = try liveMeasurement()
+            guard measuredPeers, preparation === active.preparation else { throw ProtectionLeaseFailure.bindingMismatch }
+            return
+        }
         #if YNX_PRIVACY_ACCEPTANCE
         if let syntheticAuthority { try requireSyntheticTrialAuthority(syntheticAuthority); return }
         #endif
@@ -264,6 +379,10 @@ struct ReviewedBrowserRouteEntry: Equatable {
         }
         content.onInvalidate = { [weak self] in
             guard let self else { return }
+            let currentMeasurement = self.measurement
+            self.measurement = nil
+            self.measuredGET?.cancel()
+            currentMeasurement?.close()
             let proofs = self.normalProofRegistrations; self.normalProofRegistrations.removeAll()
             for proof in proofs { proof.close() }
             let prepared = self.preparation; self.preparation = nil
@@ -326,8 +445,9 @@ struct ReviewedBrowserRouteEntry: Equatable {
     }
     func updateBootstrapGraph(review: Data) async throws -> BackendGraphAcknowledgement {
         try requireBootstrapQualification()
+        guard measurement?.operation != "nym-directory-only" else { close(); throw ProtectionLeaseFailure.bindingMismatch }
         guard let preparation, try client.requireLiveControlLease().phase == .blocked else { throw PrivacyRouteError.blocked }
-        return try await acknowledgeGraph(review, preparation: preparation, bindEntry: productionQualification != nil)
+        return try await acknowledgeGraph(review, preparation: preparation, bindEntry: productionQualification != nil || measurement != nil)
     }
     private func acknowledgeGraph(_ review: Data, preparation: RoutedRootPreparation, bindEntry: Bool) async throws -> BackendGraphAcknowledgement {
         guard !reviewingGraph else { close(); throw PrivacyRouteError.stale }

@@ -44,6 +44,7 @@ def bootstrap_output_delta(out, source):
     let protection = BrowserRouteProtection(), transport = OutputPT()
     static let bridgedBootstrapTimeout: Duration = .milliseconds(450) // Test dependency only.
     func fenceObservedStatusFailure(_ error: Error, expected: UUID) {}
+    func requireMeasurementOwner() throws {} // Original normal output reader, not a measurement authorization fixture.
     func observe(gate: OwnedBackendStartGate, expected: UUID) async -> String {
         do { return "ready:" + (try await awaitOfficialReady(gate: gate, protection: protection, expected: expected)) }
         catch { return TorCoordinatorFailure.classify(error).rawValue }
@@ -158,6 +159,7 @@ enum PrivacyRouteError: Error { case invalidEndpoint, blocked, stale, unsafeTarg
     var artiGate: OwnedBackendStartGate? = OwnedBackendStartGate()
     let transport = PT()
     var firstFailure: TorCoordinatorFailure?
+    func requireMeasurementOwner() throws {} // Original normal status fixture only.
     func fenceObservedStatusFailure(_ error: Error, expected: UUID) {
         guard generation == expected else { return }
         firstFailure = firstFailure ?? TorCoordinatorFailure.classify(error)

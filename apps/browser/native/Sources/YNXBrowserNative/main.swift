@@ -2863,7 +2863,7 @@ if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix(measurementM
     FileHandle.standardError.write(Data("Measurement requires an installed production artifact.\n".utf8))
     exit(78)
     #else
-    guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == measurementMarker,
+    guard CommandLine.arguments.count == 3, [measurementMarker, measurementMarker + "-network"].contains(CommandLine.arguments[1]),
           !publicDiagnosticRoleRequested, !interactiveExperimentRoleRequested,
           Bundle.main.object(forInfoDictionaryKey: "YNXNymProofHelper") == nil,
           let name = Bundle.main.object(forInfoDictionaryKey: "YNXPrivacyRouteMode") as? String,
@@ -2874,6 +2874,9 @@ if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix(measurementM
         exit(78)
     }
     let scope = CommandLine.arguments[2]
+    if CommandLine.arguments[1] == measurementMarker + "-network" {
+        ControlledMeasurementRunner.runAndExit(mode:mode,scope:scope)
+    }
     Task { @MainActor in
         do {
             let record = try await RoutedProductionQualification.observeMeasurementPreflight(

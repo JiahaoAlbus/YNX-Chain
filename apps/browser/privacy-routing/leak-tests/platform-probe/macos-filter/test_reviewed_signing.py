@@ -52,7 +52,9 @@ class RecipeTests(unittest.TestCase):
         metadata = source[source.index("    common = "):source.index("    sdk = ")]
         from types import SimpleNamespace
         exec(compile(textwrap.dedent(metadata), "actual-build-metadata", "exec"), {
-            "args": SimpleNamespace(output=self.root, team_id=TEAM, synthetic_acceptance=False, synthetic_provider_self_fault=False),
+            "args": SimpleNamespace(output=self.root, team_id=TEAM, build_number="78",
+                                    synthetic_acceptance=False, synthetic_provider_self_fault=False),
+            "network_pins": None,
             "app": self.app, "ext": self.ext, "HOST": signing.HOST, "PROVIDER": signing.PROVIDER, "plistlib": plistlib})
         for bundle, identifier in ((self.ext, signing.PROVIDER), (self.app, signing.HOST)):
             (bundle / "Contents/embedded.provisionprofile").write_bytes(plistlib.dumps(profile(identifier)))

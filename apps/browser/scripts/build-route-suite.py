@@ -218,9 +218,25 @@ def normalize_payload(root):
             path.chmod(0o755 if stat.S_ISDIR(st.st_mode) or st.st_mode & 0o111 else 0o644)
 
 
+def check_measurement_binding(host, stage_record, binding):
+    provider = host / signer['EMBEDDED_PROVIDER'] / 'Contents/Info.plist'
+    pins = plistlib.loads(provider.read_bytes()).get('YNXNetworkMeasurementPins')
+    if not isinstance(pins, dict) or set(pins) != {'review', 'decision', 'service'}:
+        raise ValueError('A routed installer requires provisioned provider measurement keys')
+    if (not isinstance(pins['service'], str) or not re.fullmatch('[a-f0-9]{40}', pins['service'])
+            or pins['service'] != binding['codeDirectoryHash']):
+        raise ValueError('Provider requires the same signed approval service as the browser')
+    for name, expected in [('review', stage_record['issuerReviewPublicKeySHA256']),
+                           ('decision', binding['approvalPublicKeySHA256'])]:
+        if (type(pins[name]) is not bytes or len(pins[name]) != 32
+                or digest(pins[name]) != expected or pins['review'] == pins['decision']):
+            raise ValueError('Filter keys do not match the independent review and approval identities')
+
+
 def verify_payload(root, args, signed, s):
     app = root/'Applications'/APP
     check_build(app, app.parent/HOST, s['buildNumber'])
+    check_measurement_binding(app.parent/HOST, s, read(args.stage_directory/'binding.json', s['bindingSHA256']))
     info = signer['verify_browser_app'](app, signed, routed=True)
     signer['verify_routed_pair'](app, info, signed)
     return delivery['verify'](args.stage_directory, args.stage_sha256, root)

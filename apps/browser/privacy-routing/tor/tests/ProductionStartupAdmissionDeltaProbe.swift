@@ -4,6 +4,8 @@ import Darwin
 // PUBLIC control-flow doubles only. They cannot construct a production qualification,
 // start Root IPC, create a profile, or supply a backend/OS permission.
 enum PrivacyRouteMode { case tor, nym }
+enum TorRouteSelection { case tor, nymThenTor(pairingID: UUID) }
+enum BundledTorBackend { enum BridgeSource { case bundledPublic, privateProfileFile } }
 enum FixtureFailure: Error { case issuerMissing, revoked, wrongMode }
 enum TorCoordinatorFailure: Error {
     case signingNotConfigured, wrongApplication, invalidEndpoint, helperPinMissing, platformDenied, cancelled
@@ -33,6 +35,10 @@ struct FixtureBundle {
         checks += 1
         guard self.mode == mode else { throw FixtureFailure.wrongMode }
         if let failure { throw failure }
+    }
+    func requireMeasurementBackendStartup(mode: PrivacyRouteMode) throws {
+        // These legacy fixtures never select measurement. No fixture can grant it.
+        throw FixtureFailure.issuerMissing
     }
     #if YNX_PRIVACY_ACCEPTANCE
     func requireSyntheticTrialAuthority(_ authority: SyntheticTrialAuthority) throws { throw FixtureFailure.issuerMissing }

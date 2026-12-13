@@ -3,11 +3,15 @@ import Darwin
 import Security
 
 @objc private protocol YNXRouteApprovalRPC {
+    func reviewNetworkMeasurement(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewRouteSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
 }
 
 @objc private protocol ApprovalObservationRPC {
+    func observeNetworkMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func commitNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void)
+    func refreshNetworkMeasurement(_ request: Data, withReply reply: @escaping (Data?) -> Void)
     func observeMeasurementRoot(_ request: Data, withReply reply: @escaping (Data?) -> Void)
     func observeApprovalCapture(_ request: Data, withReply reply: @escaping (Data?) -> Void)
 }
@@ -31,7 +35,7 @@ private final class ObservationAnswer: @unchecked Sendable {
     }
 }
 
-// Dedicated, read-only filter connection. It cannot enroll a process or open a route.
+// Authenticated filter channel. The network operation has a separate scope, commit and liveness check.
 final class ApprovalObservation: @unchecked Sendable {
     private let channel: NSXPCConnection
     private let lock = NSLock()
@@ -52,6 +56,19 @@ final class ApprovalObservation: @unchecked Sendable {
         if first { channel.invalidate() }
     }
     deinit { channel.invalidate() }
+    enum NetworkOperation { case observe, commit, refresh }
+    func network(_ op: NetworkOperation, _ bytes: Data) throws {
+        guard alive, pin == nil else { throw MeasurementError.protection }
+        let box = ObservationAnswer()
+        guard let remote = channel.remoteObjectProxyWithErrorHandler({ _ in box.finish(nil) }) as? ApprovalObservationRPC
+            else { throw MeasurementError.protection }
+        switch op {
+        case .observe: remote.observeNetworkMeasurementRoot(bytes) { box.finish($0) }
+        case .commit: remote.commitNetworkMeasurement(bytes) { box.finish($0) }
+        case .refresh: remote.refreshNetworkMeasurement(bytes) { box.finish($0) }
+        }
+        guard box.matches(bytes), alive else { throw MeasurementError.protection }
+    }
     func confirmMeasurement(_ bytes: Data) throws {
         guard alive, pin == nil else { throw MeasurementError.protection }
         let box = ObservationAnswer()
@@ -86,6 +103,44 @@ private final class SessionHandler: NSObject, YNXRouteApprovalRPC, @unchecked Se
     }
     func stop() { observer.stop() }
     private var measuring = false
+    private var networkSession: NetworkMeasurementSession?
+    private let renewalQueue = DispatchQueue(label:"com.ynxweb4.browser.measurement-renewal")
+    private func renewLater() {
+        renewalQueue.asyncAfter(deadline:.now() + .milliseconds(200)) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            do {
+                guard var current = self.networkSession, self.client != nil, self.observer.alive
+                else { throw MeasurementError.protection }
+                try current.tick(self.source,observer:self.observer)
+                self.networkSession = current
+                self.renewLater()
+            } catch {
+                self.networkSession = nil
+                self.stop()
+                self.client?.invalidate()
+            }
+        }
+    }
+    func reviewNetworkMeasurement(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            guard let client, !measuring, boundToken == nil, observer.alive, auditToken.count == 32
+            else { throw MeasurementError.replay }
+            measuring = true
+            let peer = try RoutePeer.authenticate(connection:client,team:source.team,auditToken:auditToken)
+            let (session,commit) = try NetworkMeasurementSession.acquire(request,peer:peer,source:source,observer:observer)
+            guard observer.alive else { throw MeasurementError.protection }
+            networkSession = session
+            renewLater()
+            reply(commit)
+        } catch {
+            stop()
+            reply(nil)
+        }
+    }
     func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void) {
         lock.lock()
         defer { lock.unlock() }

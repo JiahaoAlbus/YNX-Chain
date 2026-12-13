@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 // Offline preparation and the privileged verifier use exactly the same wire format.
 // This file does not link to the production qualification or networking stacks.
@@ -138,5 +139,92 @@ enum MeasurementComponents {
             values["proofResponse"] = response
         }
         return values
+    }
+}
+
+
+// The network capability is a separate schema AND signature domain. Neither
+// the old observation nor an unsigned draft can create a live network session.
+struct NetworkMeasurementScope: Codable {
+    static let domain = Data("YNX/P05/measurement-network-scope/v1\0".utf8)
+    static let leaseDomain = Data("YNX/P05/measurement-network-lease/v1\0".utf8)
+    let schema, scopeID, mode, buildNumber: String
+    let deviceBinding, bindingSHA256, parentCodeHash: String
+    let componentSHA256: [String:String]
+    let decisionPublicKeySHA256, reviewPublicKeySHA256: String
+    let host, surface, purpose: String
+    let issuedAt, expiresAt: Int64
+    let peers: [String]
+    let responseSHA256: String
+
+    var target: String { "https://\(host)/ynx-route-probe/\(scopeID)/proof" }
+
+    // Exact directory and chain peers from the protected numeric v2 policy.
+    // This role has no SOCKS, gateway, arbitrary destination or user traffic.
+    static let directoryPeers = [
+        "92.39.63.14:443","194.182.169.49:443","91.92.200.116:443",
+        "[2a04:c43:e00:6f28:400:d8ff:fe00:1483]:443",
+        "[2a04:c46:e00:6f28:4b3:68ff:fe00:460]:443"
+    ].sorted()
+    static func bridgeEndpoints(_ bytes: Data, expectedSHA256: String?) throws -> [String] {
+        guard bytes.count <= 65536, MeasurementWire.hash(bytes) == expectedSHA256,
+              expectedSHA256 == "2f7cf039710e96b70ea7d45473b905f9a6ce9a8b65e9f03e2507135ae8c75407",
+              let obj = try JSONSerialization.jsonObject(with: bytes) as? [String:Any],
+              let groups = obj["bridges"] as? [String:Any], let lines = groups["obfs4"] as? [String],
+              !lines.isEmpty, lines.count <= 64 else { throw MeasurementError.artifact }
+        let values = try lines.map { line -> String in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 3, fields[0] == "obfs4" else { throw MeasurementError.artifact }
+            return String(fields[1])
+        }
+        return Set(values).sorted()
+    }
+    static func verify(_ wrapper: MeasurementEnvelope, key: Data, now: Date) throws -> Self {
+        guard wrapper.signature.count == 64, (1...8192).contains(wrapper.payload.count),
+              key.count == 32, key.contains(where: { $0 != 0 }),
+              try Curve25519.Signing.PublicKey(rawRepresentation:key).isValidSignature(wrapper.signature,
+                    for: domain + wrapper.payload) else { throw MeasurementError.signature }
+        let result = try MeasurementWire.decode(Self.self, wrapper.payload)
+        try result.validate(now: now)
+        guard result.reviewPublicKeySHA256 == MeasurementWire.hash(key) else { throw MeasurementError.signature }
+        return result
+    }
+    static func endpoint(_ s: String) -> Bool {
+        guard s.utf8.count <= 54, let delim = s.lastIndex(of:":"),
+              let port = UInt16(s[s.index(after:delim)...]), port > 0, port != 53, port != 853,
+              s[s.index(after:delim)...] == String(port) else { return false }
+        let host = String(s[..<delim])
+        if host.first == "[", host.last == "]" {
+            let plain = String(host.dropFirst().dropLast())
+            var ip = in6_addr()
+            guard plain.wholeMatch(of: #/^[23][a-f0-9:]+$/#) != nil, inet_pton(AF_INET6,plain,&ip) == 1 else { return false }
+            return !plain.hasPrefix("2001:db8:") && !plain.hasPrefix("2002:")
+        }
+        let parts = host.split(separator:".",omittingEmptySubsequences:false)
+        let octets = parts.compactMap { UInt8(String($0)) }
+        guard parts.count == 4, octets.count == 4,
+              octets.map({ String($0) }).joined(separator:".") == host else { return false }
+        let a = octets[0], b = octets[1], c = octets[2]
+        return (1...223).contains(a) && a != 10 && a != 127 &&
+            !(a == 169 && b == 254) && !(a == 172 && (16...31).contains(b)) &&
+            !(a == 100 && (64...127).contains(b)) && !(a == 192 && [0,168].contains(b)) &&
+            !(a == 198 && ([18,19].contains(b) || (b == 51 && c == 100))) &&
+            !(a == 203 && b == 0 && c == 113)
+    }
+    func validate(now: Date) throws {
+        guard schema == "P05_MEASUREMENT_NETWORK_SCOPE_1",
+              surface == "resources", MeasurementWire.validDigest(responseSHA256),
+              (1...32).contains(peers.count), peers == Set(peers).sorted(), peers.allSatisfy(Self.endpoint),
+              (mode == "tor" && purpose == "single-https-get") ||
+              (mode == "nym" && purpose == "nym-directory-only" && peers == Self.directoryPeers &&
+                responseSHA256 == componentSHA256["proofResponse"])
+        else { throw MeasurementError.scope }
+        // Reuse structural checks only. This value is never signed or sent.
+        try MeasurementScope(schema: "P05_MEASUREMENT_SCOPE_1", scopeID: scopeID, mode: mode,
+            buildNumber: buildNumber, deviceBinding: deviceBinding, bindingSHA256: bindingSHA256,
+            parentCodeHash: parentCodeHash, componentSHA256: componentSHA256,
+            decisionPublicKeySHA256: decisionPublicKeySHA256, reviewPublicKeySHA256: reviewPublicKeySHA256,
+            host: host, surface: surface, purpose: "observe-deny-only", issuedAt: issuedAt,
+            expiresAt: expiresAt).validate(now:now)
     }
 }

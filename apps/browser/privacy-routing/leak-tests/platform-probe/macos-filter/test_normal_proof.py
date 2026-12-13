@@ -29,7 +29,7 @@ def main():
     alias = Path(tempfile.mkdtemp(prefix='ynx-normal-proof-tests-',dir='/private/tmp'))
     alias.rmdir(); alias.symlink_to(output,target_is_directory=True)
     core = sorted((NATIVE/'Sources/YNXBrowserCore').glob('*.swift'))
-    native = [NATIVE/'Sources/YNXBrowserNative'/name for name in ['BrowserRouteProtection.swift','RoutedBrowserPage.swift',
+    native = [NATIVE/'Sources/YNXBrowserNative'/name for name in ['BrowserRouteProtection.swift', 'MeasuredHTTPS.swift','RoutedBrowserPage.swift',
         'PrivacyTorPlatform.swift','BundledTorBackend.swift','TorExternalTransport.swift','TorProtectedRouteProvider.swift',
         'NymProtectedRouteProvider.swift','ProtectedAcceptanceConsumer.swift','ProtectedAcceptanceDispatcher.swift',
         'ProtectedSyntheticCanary.swift','ProtectedSyntheticWindow.swift']]

@@ -207,6 +207,11 @@ jobs:
           /usr/bin/python3 -B apps/browser/native/Tests/BrowserRoutedLaunchTests/test-route-lifetime.py
           /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_profile_receipt_atomic_write.py
           /bin/bash apps/browser/privacy-routing/approval-service/check-approval.sh
+          /usr/bin/python3 -B apps/browser/privacy-routing/leak-tests/platform-probe/macos-filter/test_provider_network_measurement.py --output "$RUNNER_TEMP/ynx-network-measurement"
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measurement_backend_adapter.py "$RUNNER_TEMP/ynx-tor-measurement-adapter"
+          /usr/bin/python3 -B apps/browser/privacy-routing/tor/tests/test_measured_https.py "$RUNNER_TEMP/ynx-measured-https"
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_measurement_inputs.py --output "$RUNNER_TEMP/ynx-nym-measurement-inputs"
+          /usr/bin/python3 -B apps/browser/privacy-routing/nym/tests/test_measurement_directory.py --output "$RUNNER_TEMP/ynx-nym-measurement-directory"
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserChromeComponents.swift apps/browser/test/AddressFieldEditingProbe.swift -o "$RUNNER_TEMP/ynx-address-editing"
           "$RUNNER_TEMP/ynx-address-editing"
           /usr/bin/xcrun swiftc -swift-version 6 -j 1 -parse-as-library apps/browser/native/Sources/YNXBrowserNative/BrowserPageFinder.swift apps/browser/test/PageFindProbe.swift -o "$RUNNER_TEMP/ynx-page-find"

@@ -11,6 +11,8 @@ swiftc "${SWIFT_PLATFORM_ARGS[@]}" -module-cache-path "$OUT/module-cache" "$ROOT
 swiftc "${SWIFT_PLATFORM_ARGS[@]}" -module-cache-path "$OUT/module-cache" -swift-version 6 -module-name YNXBrowserCore -parse-as-library \
   "$ROOT"/native/Sources/YNXBrowserCore/*.swift \
   "$ROOT/native/Sources/YNXBrowserNative/PrivacyTorPlatform.swift" \
+  "$ROOT/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift" \
+  "$ROOT/native/Sources/YNXBrowserNative/MeasuredHTTPS.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/BrowserRouteProtection.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/RoutedBrowserPage.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/RoutedDownloadMenu.swift" \
@@ -23,6 +25,8 @@ for PROBE in ExternalTransportProbe ProtectedRouteCoordinatorProbe BundledTorBac
   swiftc "${SWIFT_PLATFORM_ARGS[@]}" -module-cache-path "$OUT/module-cache" -swift-version 6 -module-name YNXBrowserCore -parse-as-library \
     "$ROOT"/native/Sources/YNXBrowserCore/*.swift \
     "$ROOT/native/Sources/YNXBrowserNative/PrivacyTorPlatform.swift" \
+    "$ROOT/native/Sources/YNXBrowserNative/NymProtectedRouteProvider.swift" \
+    "$ROOT/native/Sources/YNXBrowserNative/MeasuredHTTPS.swift" \
     "$ROOT/native/Sources/YNXBrowserNative/BrowserRouteProtection.swift" \
     "$ROOT/native/Sources/YNXBrowserNative/BundledTorBackend.swift" \
     "$ROOT/native/Sources/YNXBrowserNative/TorExternalTransport.swift" \

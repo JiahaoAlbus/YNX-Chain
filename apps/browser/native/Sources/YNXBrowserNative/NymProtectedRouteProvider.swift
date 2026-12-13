@@ -593,6 +593,7 @@ enum NymTorListenerObservation {
             try NymModeProfileReceipt.writeNew(policyBytes, to: policyURL)
             var runArguments = plan.runArguments
             if let flag = runArguments.firstIndex(of: "--ynx-runtime-contract"), runArguments.indices.contains(flag + 1) { runArguments[flag + 1] = "ynx-protected-numeric-v2" }
+            guard runArguments == NymBackendOperationArguments.runtime(plan: plan) else { throw NymProtectedFailure.unsupportedRuntime }
             let protectedArguments = ["--no-banner", "--ynx-reviewed-network", policyURL.path, "--ynx-reviewed-network-sha256", Self.hash(policyBytes), "--ynx-reviewed-run-id", prep.configuration.runID] + runArguments
             let vendor = try OwnedBackendStartGate(helperExecutable: gateExecutable, helperSHA256: gateSHA256, preparation: prep, directory: profileRoot.appendingPathComponent("run-gate-" + expected.uuidString.lowercased()))
             self.vendor = vendor; protection.trackBackendGate(vendor); attempted.append(vendor); cleanup = .unknown
@@ -1361,9 +1362,465 @@ private final class NymProofTransfer: NSObject, URLSessionDataDelegate, @uncheck
     }
 }
 
+/// One argv source for the real normal lifecycle and measurement descriptions.
+/// These arguments never start a process and exclude the separately bound policy prefix.
+enum NymBackendOperationArguments {
+    static let directory = ["ynx-reviewed-directory"]
+    static func initialize(profileID: String, requester: String, gateway: String, port: UInt16) -> [String] {
+        ["init", "--id", profileID, "--provider", requester, "--gateway", gateway,
+         "--host", "127.0.0.1", "--port", String(port), "--force-tls-gateway",
+         "--enabled-credentials-mode", "false", "--use-reply-surbs", "true", "--output", "json"]
+    }
+    static func listGateways(profileID: String) -> [String] {
+        ["list-gateways", "--id", profileID, "--output", "json"]
+    }
+    static func addGateway(profileID: String, gateway: String) -> [String] {
+        ["add-gateway", "--id", profileID, "--gateway-id", gateway, "--force-tls-gateway", "--output", "json"]
+    }
+    static func switchGateway(profileID: String, gateway: String) -> [String] {
+        ["switch-gateway", "--id", profileID, "--gateway-id", gateway]
+    }
+    static func runtime(plan: NymRouteLaunchPlan) -> [String] {
+        var arguments = plan.runArguments
+        if let index = arguments.firstIndex(of: "--ynx-runtime-contract"), arguments.indices.contains(index + 1) {
+            arguments[index + 1] = "ynx-protected-numeric-v2"
+        }
+        return arguments
+    }
+}
+
+/// A stage request asks the independent authority to bind a NEW Root and the exact
+/// operation. It grants nothing; it cannot be passed to normal/synthetic admission.
+struct NymMeasurementStageRequest: Codable {
+    enum Stage: String, Codable { case directory, initializeProfile, listGateways, addGateway, switchGateway, runtime }
+    let schema: String
+    let scopeID: String
+    let stageNonce: String
+    let sequence: UInt64
+    let stage: Stage
+    let operationArguments: [String]
+    let components: [String: String]
+    let endpoints: [NymReviewedNetworkPolicy.Endpoint]
+    let bootstrapSourceSHA256: String?
+    let directoryEpoch: UInt64?
+    let directorySHA256: [String]?
+    let previousRequestSHA256: String?
+    let previousRootClosureSHA256: String?
+
+    static let bootstrapSourceSHA256 = "596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b"
+    static var measurementBootstrapEndpoints: [NymReviewedNetworkPolicy.Endpoint] {
+        [.init(purpose: "directoryHTTPS", scheme: "https", host: "validator.nymtech.net", port: 443, addresses: ["92.39.63.14"]),
+         .init(purpose: "chainRPC", scheme: "https", host: "rpc.nymtech.net", port: 443,
+               addresses: ["194.182.169.49", "91.92.200.116", "2a04:c43:e00:6f28:400:d8ff:fe00:1483", "2a04:c46:e00:6f28:4b3:68ff:fe00:460"])]
+    }
+    var numericPeers: [String] {
+        endpoints.flatMap { endpoint in endpoint.addresses.map { address in
+            (address.contains(":") ? "[" + address + "]" : address) + ":" + String(endpoint.port)
+        }}.sorted()
+    }
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard schema == "YNX_NYM_MEASUREMENT_STAGE_REQUEST_1",
+              UUID(uuidString: scopeID)?.uuidString.lowercased() == scopeID,
+              UUID(uuidString: stageNonce)?.uuidString.lowercased() == stageNonce,
+              stageNonce != scopeID, (1...8).contains(sequence),
+              Set(components.keys) == ["manifest", "nym", "probe", "successor", "proofResponse"],
+              components.values.allSatisfy({ $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+                  && $0 != String(repeating: "0", count: 64) }),
+              !operationArguments.isEmpty, operationArguments.count <= 32,
+              operationArguments.allSatisfy({ !$0.contains("\0") && $0.utf8.count <= 4096 }) else {
+            throw NymProtectedFailure.identityRejected
+        }
+        // First request is fully constructible. A successor may only be issued by
+        // the owning ledger after authenticated closure of the original stage Root;
+        // no such positive channel is supplied by this DATA codec.
+        if sequence == 1 {
+            guard stage == .directory, operationArguments == NymBackendOperationArguments.directory,
+                  previousRequestSHA256 == nil, previousRootClosureSHA256 == nil,
+                  directoryEpoch == nil, directorySHA256 == nil,
+                  bootstrapSourceSHA256 == Self.bootstrapSourceSHA256,
+                  try encoder.encode(endpoints) == encoder.encode(Self.measurementBootstrapEndpoints) else {
+                throw NymProtectedFailure.identityRejected
+            }
+        } else {
+            // Keeping a vocabulary does not create a usable successor lease.
+            throw NymProtectedFailure.controlLeaseLost
+        }
+        let bytes = try encoder.encode(self)
+        guard bytes.count <= 16384 else { throw NymProtectedFailure.identityRejected }
+        return bytes
+    }
+}
+
+@MainActor private final class NymMeasurementStageLedger {
+    private var issued: NymMeasurementStageRequest?
+    func first(scopeID: String, runID: String, components: [String: String]) throws -> NymMeasurementStageRequest {
+        guard issued == nil else { throw NymProtectedFailure.ownershipConflict }
+        let request = NymMeasurementStageRequest(schema: "YNX_NYM_MEASUREMENT_STAGE_REQUEST_1",
+            scopeID: scopeID, stageNonce: runID, sequence: 1, stage: .directory,
+            operationArguments: NymBackendOperationArguments.directory, components: components,
+            endpoints: NymMeasurementStageRequest.measurementBootstrapEndpoints,
+            bootstrapSourceSHA256: NymMeasurementStageRequest.bootstrapSourceSHA256,
+            directoryEpoch: nil, directorySHA256: nil, previousRequestSHA256: nil, previousRootClosureSHA256: nil)
+        _ = try request.encoded()
+        issued = request
+        return request
+    }
+    func requireFirst() throws -> NymMeasurementStageRequest {
+        guard let issued else { throw NymProtectedFailure.ownershipConflict }
+        return issued
+    }
+}
+
+/// A single directory gate, never a general Nym provider or a reusable session.
+/// It consumes the independent directory-only owner and cannot connect a route.
+@MainActor private final class NymMeasurementDirectoryOperation {
+    private var invoked = false
+    private var worker: Task<String, Error>?
+    private var gate: OwnedBackendStartGate?
+    private var preparation: RoutedRootPreparation?
+    private var scratch: URL?
+    private var scratchValidated = false
+    private var outputFD: Int32 = -1
+    private(set) var processResumed = false
+    private(set) var cleanupConfirmed = false
+
+    func run(inputs: NymMeasurementInputs, stage: NymMeasurementStageRequest) async throws -> String {
+        guard !invoked else { throw NymProtectedFailure.ownershipConflict }
+        invoked = true
+        let work = Task { @MainActor [self] in try await perform(inputs: inputs, stage: stage) }
+        worker = work
+        return try await withTaskCancellationHandler(operation: {
+            defer { worker = nil }
+            return try await work.value
+        }, onCancel: {
+            work.cancel()
+            Task { @MainActor in inputs.owner.close() }
+        })
+    }
+
+    private func requireCurrent(inputs: NymMeasurementInputs, stage: NymMeasurementStageRequest) throws {
+        try Task.checkCancellation()
+        try inputs.owner.requireMeasurementBackendStartup(mode: .nym)
+        guard try inputs.owner.measurementScopeID().uuidString.lowercased() == stage.scopeID,
+              try inputs.owner.measurementRunID() == stage.stageNonce,
+              try inputs.owner.measurementComponents() == stage.components,
+              stage.stage == .directory, stage.sequence == 1,
+              stage.operationArguments == NymBackendOperationArguments.directory else { throw NymProtectedFailure.identityRejected }
+        _ = try stage.encoded()
+        if let preparation {
+            guard preparation.configuration.mode == .nym,
+                  preparation.configuration.runID == stage.stageNonce else { throw NymProtectedFailure.identityRejected }
+            try preparation.requireValidPreparation()
+        }
+    }
+
+    static func requireArguments(_ arguments: [String], stage: NymMeasurementStageRequest,
+                                 policyURL: URL, policySHA256: String) throws {
+        guard stage.stage == .directory, stage.sequence == 1,
+              stage.operationArguments == ["ynx-reviewed-directory"],
+              arguments == ["--no-banner", "--ynx-reviewed-network", policyURL.path,
+                "--ynx-reviewed-network-sha256", policySHA256, "--ynx-reviewed-run-id", stage.stageNonce,
+                "ynx-reviewed-directory"] else { throw NymProtectedFailure.identityRejected }
+    }
+
+    private func perform(inputs: NymMeasurementInputs, stage: NymMeasurementStageRequest) async throws -> String {
+        let owner = inputs.owner
+        var digest: String?
+        var firstError: Error?
+        do {
+            try requireCurrent(inputs: inputs, stage: stage)
+            try inputs.requireCurrent(protection: owner)
+            try owner.requireMeasurementPeers(stage.numericPeers)
+            // System /var and /tmp aliases disagree with Foundation's URL
+            // canonicalization and the existing Gate's strict URL contract.
+            // A new private transient cache leaf avoids relaxing either check.
+            guard let temporaryParent = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw NymProtectedFailure.unsafeJournal }
+            let directory = temporaryParent
+                .appendingPathComponent("ynx-nym-directory-" + UUID().uuidString.lowercased(), isDirectory: true)
+                .standardizedFileURL
+            cleanupConfirmed = false
+            scratch = directory
+            try NymModeProfileReceipt.ensurePrivateDirectory(directory, createExclusive: true)
+            scratchValidated = true
+            let prep = try await owner.beginMeasurementDirectory(stage: stage, onAcknowledged: { [self] original in
+                preparation = original // Adopt before a post-ACK cancellation or failure.
+            })
+            guard preparation === prep else { throw NymProtectedFailure.identityRejected }
+            try requireCurrent(inputs: inputs, stage: stage)
+            let token = try RoutedOwnAuditToken.copy()
+            guard NymModeProfileReceipt.hash(token) == prep.receipt?.rootAuditTokenSHA256 else { throw NymProtectedFailure.identityRejected }
+            let issuedClock = ContinuousClock.now, issuedWall = Date()
+            let issued = UInt64(issuedWall.timeIntervalSince1970)
+            let policy = NymReviewedNetworkPolicy(runID: stage.stageNonce, stage: "directory-bootstrap",
+                issuedAt: issued, expiresAt: issued + 120, directoryEpoch: nil, directorySHA256: nil,
+                entryIdentity: nil, bootstrapSourceSHA256: stage.bootstrapSourceSHA256, endpoints: stage.endpoints)
+            let policyBytes = try policy.bytes()
+            let policySHA256 = NymModeProfileReceipt.hash(policyBytes)
+            let policyURL = directory.appendingPathComponent("network.json")
+            try NymModeProfileReceipt.writeNew(policyBytes, to: policyURL)
+            let arguments = ["--no-banner", "--ynx-reviewed-network", policyURL.path,
+                "--ynx-reviewed-network-sha256", policySHA256, "--ynx-reviewed-run-id", stage.stageNonce] + stage.operationArguments
+            let child = try OwnedBackendStartGate(helperExecutable: inputs.bundle.bundleURL.appendingPathComponent(OwnedBackendStartGate.helperRelativePath),
+                helperSHA256: inputs.gateSHA256, preparation: prep, directory: directory.appendingPathComponent("gate"))
+            gate = child
+            owner.trackBackendGate(child)
+            try Self.requireArguments(arguments, stage: stage, policyURL: policyURL, policySHA256: policySHA256)
+            let identity = try await child.prepare(specification: .init(executable: inputs.supply.executable,
+                executableSHA256: BundledNymSupply.runtimeSHA256, codeRequirement: BundledNymSupply.runtimeRequirement,
+                arguments: arguments, environment: ["PATH": "/usr/bin:/bin", "HOME": FileManager.default.homeDirectoryForCurrentUser.path],
+                output: .standardOutput, outputCaptureLimit: 16_777_216))
+            try requireCurrent(inputs: inputs, stage: stage)
+            let boundPin = try NymProtectedGraph.Pin.decode(identity.processPinJSON, executable: inputs.supply.executable,
+                sha256: BundledNymSupply.runtimeSHA256, requirement: BundledNymSupply.runtimeRequirement)
+            let pin = try JSONSerialization.jsonObject(with: identity.processPinJSON)
+            let rootHex = token.map { String(format: "%02x", $0) }.joined()
+            let destinations = stage.endpoints.flatMap { endpoint in endpoint.addresses.map {
+                ["host": $0, "port": endpoint.port, "transport": IPPROTO_TCP] as [String: Any]
+            }}
+            let review: [String: Any] = ["entryOwner": pin,
+                "entries": [["host": "127.0.0.1", "port": 19160, "transport": IPPROTO_TCP]],
+                "backends": [["role": "nym", "process": pin,
+                    "responsibleAppTokens": [rootHex, boundPin.auditTokenHex],
+                    "destinations": destinations, "listeningEntries": []]]]
+            let acknowledgement = try await owner.enrollBootstrapGraph(review: JSONSerialization.data(withJSONObject: review, options: [.sortedKeys]))
+            try requireCurrent(inputs: inputs, stage: stage)
+            let lease = try owner.bootstrapControlLease
+            guard lease.phase == .blocked else { throw NymProtectedFailure.controlLeaseLost }
+            try Self.requireArguments(arguments, stage: stage, policyURL: policyURL, policySHA256: policySHA256)
+            guard try NymModeProfileReceipt.readIfPresent(policyURL) == policyBytes else { throw NymProtectedFailure.invalidNumericPlan }
+            try inputs.requireCurrent(protection: owner)
+            try policy.requireInstallable(issuedWall: issuedWall, issuedClock: issuedClock)
+            try Task.checkCancellation()
+            try await child.resume(after: acknowledgement, lease: lease)
+            processResumed = true
+            try requireCurrent(inputs: inputs, stage: stage)
+            outputFD = fcntl(child.backendOutput.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+            guard outputFD >= 0 else { throw NymProtectedFailure.backendOutputReadFailed }
+            let outputIdentity = try NymOwnedOutputIdentity(fileDescriptor: outputFD)
+            let flags = fcntl(outputFD, F_GETFL)
+            guard flags >= 0, fcntl(outputFD, F_SETFL, flags | O_NONBLOCK) == 0 else { throw NymProtectedFailure.backendOutputReadFailed }
+            var bytes = Data()
+            func drain() throws {
+                while true {
+                    try outputIdentity.requireCurrent()
+                    var buffer = [UInt8](repeating: 0, count: 8192)
+                    let count = read(outputFD, &buffer, buffer.count)
+                    if count > 0 {
+                        guard bytes.count + count <= 16_777_216 else { throw NymProtectedFailure.controlPlaneFailed }
+                        bytes.append(contentsOf: buffer.prefix(count))
+                    } else if count == 0 || errno == EAGAIN || errno == EWOULDBLOCK { return }
+                    else if errno != EINTR { throw NymProtectedFailure.backendOutputReadFailed }
+                }
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+            var completed = false
+            while ContinuousClock.now < deadline {
+                try requireCurrent(inputs: inputs, stage: stage)
+                try policy.requireInstallable(issuedWall: issuedWall, issuedClock: issuedClock)
+                guard try owner.bootstrapControlLease.phase == .blocked else { throw NymProtectedFailure.controlLeaseLost }
+                try drain()
+                if let exit = try await child.poll() {
+                    guard exit.childReaped, exit.code == 0, exit.signal == nil else { throw NymProtectedFailure.directoryFailed }
+                    guard child.prepared?.pid == exit.pid else { throw NymProtectedFailure.identityRejected }
+                    try owner.sealDirectory(stage: stage, gate: child, exit: exit)
+                    await child.stop()
+                    guard NymProtectedRouteProvider.hasConfirmedGateCleanup(receipt: exit, preparedPID: child.prepared?.pid,
+                        cleanupChildPID: child.cleanupChildPID, helperCleanupConfirmed: child.cleanupConfirmed) else { throw NymProtectedFailure.cleanupUnconfirmed }
+                    try child.requireCompleteOutputCapture()
+                    try drain() // Original duplicate FD survives stop and includes the final EOF tail.
+                    digest = try Self.validatedDirectorySHA256(bytes)
+                    completed = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard completed else { throw NymProtectedFailure.directoryTimedOut }
+        } catch { firstError = error }
+        owner.close() // Revoke before cleanup can suspend or touch the filesystem.
+        preparation?.close()
+        let cleanup = Task { @MainActor [self] in await finishCleanup() }
+        await cleanup.value
+        if firstError == nil, Task.isCancelled { firstError = CancellationError() }
+        if let firstError { throw firstError }
+        guard cleanupConfirmed, let digest else { throw NymProtectedFailure.cleanupUnconfirmed }
+        return digest
+    }
+
+    static func validatedDirectorySHA256(_ bytes: Data) throws -> String {
+        guard !bytes.isEmpty, bytes.count <= 16_777_216,
+              let envelope = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(envelope.keys) == ["schema", "basic", "described", "epoch"], envelope["schema"] as? String == "YNX_NYM_DIRECTORY_V1",
+              let basic = envelope["basic"] as? [String: Any], let described = envelope["described"] as? [String: Any],
+              let epoch = envelope["epoch"] as? [String: Any] else { throw NymProtectedFailure.directoryFailed }
+        _ = try NymActiveDirectorySelector.select(basic: JSONSerialization.data(withJSONObject: basic, options: [.sortedKeys]),
+            described: JSONSerialization.data(withJSONObject: described, options: [.sortedKeys]), epoch: JSONSerialization.data(withJSONObject: epoch, options: [.sortedKeys]))
+        return NymModeProfileReceipt.hash(bytes)
+    }
+
+    private func finishCleanup() async {
+        if outputFD >= 0 {
+            guard Darwin.close(outputFD) == 0 else { return }
+            outputFD = -1
+        }
+        if let gate {
+            await gate.stop()
+            if !gate.confirmedNeverStarted {
+                guard let exit = try? await gate.poll(),
+                      NymProtectedRouteProvider.hasConfirmedGateCleanup(receipt: exit, preparedPID: gate.prepared?.pid,
+                        cleanupChildPID: gate.cleanupChildPID, helperCleanupConfirmed: gate.cleanupConfirmed) else { return }
+            }
+        }
+        guard let preparation,
+              (try? await RootClosureObserver.awaitClosed(preparation: preparation)) != nil else { return }
+        if let scratch {
+            guard scratchValidated else { return }
+            do { try FileManager.default.removeItem(at: scratch) } catch { return }
+        }
+        gate = nil; self.preparation = nil; scratch = nil
+        cleanupConfirmed = true
+    }
+}
+
+/// A bounded request description, not a lease or a proof protocol. The existing
+/// normal/synthetic helper entrypoints must never accept this new DATA schema.
+struct NymMeasurementProbeRequest: Codable {
+    let schema: String
+    let scopeID: String
+    let host: String
+    let responseSHA256: String
+    let port: UInt16
+    let components: [String: String]
+
+    func encoded() throws -> Data {
+        guard schema == "YNX_NYM_MEASUREMENT_PROBE_REQUEST_1", port >= 1024,
+              Set(components.keys) == ["manifest", "nym", "probe", "successor", "proofResponse"],
+              components.values.allSatisfy({ $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+                  && $0 != String(repeating: "0", count: 64) }),
+              components["proofResponse"] == responseSHA256 else { throw NymProtectedFailure.identityRejected }
+        _ = try NymModeRouteFactory.measurementProof(host: host, responseSHA256: responseSHA256, runID: scopeID)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let bytes = try encoder.encode(self)
+        guard bytes.count <= 4096 else { throw NymProtectedFailure.identityRejected }
+        return bytes
+    }
+
+    static func decode(_ bytes: Data) throws -> Self {
+        guard (1...4096).contains(bytes.count) else { throw NymProtectedFailure.identityRejected }
+        let request = try JSONDecoder().decode(Self.self, from: bytes)
+        guard try request.encoded() == bytes else { throw NymProtectedFailure.identityRejected }
+        return request
+    }
+}
+
+/// Preparing same-package inputs has no effects. Only measureDirectory can consume
+/// the separate directory-only owner, once; no profile/proof/WebKit permission follows.
+@MainActor struct NymMeasurementInputs {
+    let supply: BundledNymSupply
+    let helper: NymProofHelper.Pin
+    let proof: NymControlledProbe
+    let runID: String
+    let components: [String: String]
+    fileprivate let owner: BrowserRouteProtection
+    fileprivate let bundle: Bundle
+    fileprivate let gateSHA256: String
+    private let stages = NymMeasurementStageLedger()
+    private let directoryOperation = NymMeasurementDirectoryOperation()
+    var processResumed: Bool { directoryOperation.processResumed }
+    var cleanupConfirmed: Bool { directoryOperation.cleanupConfirmed }
+
+    fileprivate init(supply: BundledNymSupply, helper: NymProofHelper.Pin, proof: NymControlledProbe,
+                     runID: String, components: [String: String], owner: BrowserRouteProtection, bundle: Bundle, gateSHA256: String) {
+        self.supply = supply; self.helper = helper; self.proof = proof
+        self.runID = runID; self.components = components; self.owner = owner; self.bundle = bundle
+        self.gateSHA256 = gateSHA256
+    }
+
+    func requireCurrent(protection: BrowserRouteProtection) throws {
+        guard owner === protection else { throw NymProtectedFailure.identityRejected }
+        try protection.requireMeasurementBackendStartup(mode: .nym)
+        guard try protection.measurementScopeID().uuidString.lowercased() == runID else { throw NymProtectedFailure.identityRejected }
+        let actualHelper = try NymProofHelper.pinnedExecutable(in: bundle)
+        guard actualHelper.executable == helper.executable, actualHelper.sha256 == helper.sha256,
+              actualHelper.requirement == helper.requirement else { throw NymProtectedFailure.identityRejected }
+        let target = try protection.measurementDestination()
+        let current = try supply.measurementComponentSHA256(probeSHA256: helper.sha256,
+                                                           proofResponseSHA256: target.responseSHA256)
+        guard try protection.measurementComponents() == components, current == components,
+              proof.url.host == target.host, proof.responseSHA256 == target.responseSHA256 else {
+            throw NymProtectedFailure.identityRejected
+        }
+    }
+
+    func probeRequest(port: UInt16) throws -> Data {
+        try requireCurrent(protection: owner)
+        guard let host = proof.url.host else { throw NymProtectedFailure.identityRejected }
+        return try NymMeasurementProbeRequest(schema: "YNX_NYM_MEASUREMENT_PROBE_REQUEST_1",
+            scopeID: runID, host: host, responseSHA256: proof.responseSHA256,
+            port: port, components: components).encoded()
+    }
+
+    func firstStage() throws -> NymMeasurementStageRequest {
+        try requireCurrent(protection: owner)
+        // The opaque signed scope must permit the exact original bootstrap subset.
+        let peers = NymMeasurementStageRequest.measurementBootstrapEndpoints.flatMap { endpoint in endpoint.addresses.map { address in
+            (address.contains(":") ? "[" + address + "]" : address) + ":" + String(endpoint.port)
+        }}.sorted()
+        try owner.requireMeasurementPeers(peers)
+        return try stages.first(scopeID: runID, runID: owner.measurementRunID(), components: components)
+    }
+
+    func measureDirectory() async throws -> String {
+        try await directoryOperation.run(inputs: self, stage: stages.requireFirst())
+    }
+}
+
 /// Mode-page entry. No caller-supplied "success" closure, historical profile or cached epoch.
 /// Current NoTeam/platform refusal happens before supply/receipt/control-plane/key operations.
 @MainActor enum NymModeRouteFactory {
+    /// The caller must first obtain the independent measurement owner. This never
+    /// falls back to normal qualification or the historical synthetic QA protocol.
+    /// Multi-Root backend execution and the measurement proof child need their own
+    /// typed protocol; this preparation deliberately does not invoke either one.
+    static func prepareMeasurement(protection: BrowserRouteProtection, explicitUserAction: UUID,
+                                   bundle: Bundle = .main) throws -> NymMeasurementInputs {
+        try protection.requireMeasurementBackendStartup(mode: .nym)
+        guard try protection.measurementScopeID() == explicitUserAction else { throw NymProtectedFailure.identityRejected }
+        let gateHash = bundle.object(forInfoDictionaryKey: "YNXBackendStartGateSHA256") as? String ?? ""
+        try NymProtectedRouteProvider.validateIdentityInputs(
+            team: bundle.object(forInfoDictionaryKey: "YNXReviewedTeamIdentifier") as? String ?? "",
+            identifier: bundle.bundleIdentifier, helperSHA256: gateHash)
+        let identity = try reviewedIdentity(bundle)
+        let supply = try BundledNymSupply.load(bundle: bundle, expectedPackageIdentity: identity)
+        let helper = try NymProofHelper.pinnedExecutable(in: bundle)
+        let target = try protection.measurementDestination()
+        let runID = explicitUserAction.uuidString.lowercased()
+        let proof = try measurementProof(host: target.host, responseSHA256: target.responseSHA256, runID: runID)
+        let components = try supply.measurementComponentSHA256(probeSHA256: helper.sha256,
+                                                               proofResponseSHA256: proof.responseSHA256)
+        guard try protection.measurementComponents() == components else { throw NymProtectedFailure.identityRejected }
+        let inputs = NymMeasurementInputs(supply: supply, helper: helper, proof: proof,
+                                          runID: runID, components: components, owner: protection, bundle: bundle, gateSHA256: gateHash)
+        try inputs.requireCurrent(protection: protection)
+        return inputs
+    }
+
+    // A signed scope's host is not an arbitrary URL or an address-bar value.
+    nonisolated static func measurementProof(host: String, responseSHA256: String, runID: String) throws -> NymControlledProbe {
+        guard UUID(uuidString: runID)?.uuidString.lowercased() == runID,
+              responseSHA256 != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              host == host.lowercased(), let suffix = host.split(separator: ".").last,
+              !["arpa", "example", "internal", "invalid", "lan", "local", "localhost", "onion", "test"].contains(String(suffix)),
+              let origin = URL(string: "https://" + host), origin.host == host,
+              origin.absoluteString == "https://" + host,
+              origin.port == nil, origin.user == nil, origin.password == nil,
+              origin.query == nil, origin.fragment == nil else { throw NymProtectedFailure.identityRejected }
+        return try NymControlledProbe(url: origin.appendingPathComponent("ynx-route-probe/" + runID + "/proof"),
+            responseSHA256: responseSHA256, runID: runID, reviewedOrigin: origin)
+    }
+
     static func make(protection: BrowserRouteProtection, explicitUserAction: UUID,
                      port: UInt16 = 19160,
                      trustedPackageIdentity: NymCodeSignatureIdentity? = nil, bundle: Bundle = .main) throws -> NymProtectedRouteProvider {
@@ -1592,6 +2049,7 @@ private extension NymProtectedRouteProvider {
         try NymModeProfileReceipt.ensurePrivateDirectory(supplier.stateDirectory)
         modeReceiptLease = try NymProfileLease(url: supplier.stateDirectory.appendingPathComponent(".profile-receipt.lock"))
         operationStage = .directory
+        guard NymBackendOperationArguments.directory == ["ynx-reviewed-directory"] else { throw NymProtectedFailure.unsupportedRuntime }
         let directoryResult = try await auxiliaryOperation(supply: supply, directory: supplier.stateDirectory, expected: expected,
             arguments: ["ynx-reviewed-directory"], maximumOutput: 16_777_216,
             endpoints: Self.bootstrapEndpoints, selection: nil, beforeResume: {})
@@ -1618,6 +2076,8 @@ private extension NymProtectedRouteProvider {
             guard lstat(root.path, &original) != 0, errno == ENOENT else { throw NymProtectedFailure.provisioningUnknown }
             let args = ["init", "--id", planned.profileID, "--provider", selection.requester, "--gateway", selection.entryIdentity,
                 "--host", "127.0.0.1", "--port", String(port), "--force-tls-gateway", "--enabled-credentials-mode", "false", "--use-reply-surbs", "true", "--output", "json"]
+            guard args == NymBackendOperationArguments.initialize(profileID: planned.profileID,
+                requester: selection.requester, gateway: selection.entryIdentity, port: port) else { throw NymProtectedFailure.unsupportedRuntime }
             let result = try await auxiliaryOperation(supply: supply, directory: supplier.stateDirectory, expected: expected,
                 arguments: args, maximumOutput: 65_536, endpoints: endpoints, selection: selection, beforeResume: {
                     // A refused qualification, cancelled preparation, or failed graph ACK
@@ -1825,6 +2285,7 @@ private extension NymProtectedRouteProvider {
     }
     func ensureCurrentGateway(profile: NymDedicatedProfile, selection: NymActiveDirectorySelection, endpoints: [NymReviewedNetworkPolicy.Endpoint], supplier: NymModeRouteSupplier, supply: BundledNymSupply, expected: UUID) async throws {
         func inspect() async throws -> (state: NymModeGatewayState, bytes: Data, exit: BackendProcessExit) {
+            guard NymBackendOperationArguments.listGateways(profileID: profile.id) == ["list-gateways", "--id", profile.id, "--output", "json"] else { throw NymProtectedFailure.unsupportedRuntime }
             let result = try await auxiliaryOperation(supply: supply, directory: supplier.stateDirectory, expected: expected,
                 arguments: ["list-gateways", "--id", profile.id, "--output", "json"], maximumOutput: 1_048_576,
                 endpoints: endpoints, selection: selection, beforeResume: {})
@@ -1846,6 +2307,9 @@ private extension NymProtectedRouteProvider {
         let args = current.registered
             ? ["switch-gateway", "--id", profile.id, "--gateway-id", selection.entryIdentity]
             : ["add-gateway", "--id", profile.id, "--gateway-id", selection.entryIdentity, "--force-tls-gateway", "--output", "json"]
+        guard args == (current.registered
+            ? NymBackendOperationArguments.switchGateway(profileID: profile.id, gateway: selection.entryIdentity)
+            : NymBackendOperationArguments.addGateway(profileID: profile.id, gateway: selection.entryIdentity)) else { throw NymProtectedFailure.unsupportedRuntime }
         let effect = try await auxiliaryOperation(supply: supply, directory: supplier.stateDirectory, expected: expected,
             arguments: args, maximumOutput: 65_536, endpoints: endpoints, selection: selection,
             gatewayAction: (journal, userAction), beforeResume: {

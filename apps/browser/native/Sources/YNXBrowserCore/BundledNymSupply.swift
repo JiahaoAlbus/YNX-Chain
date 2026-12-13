@@ -129,6 +129,33 @@ public struct BundledNymSupply: Sendable {
                                      provider: selection.requester, port: port, directorySelection: selection)
     }
 
+    /// Read-only component comparison for the independently signed measurement scope.
+    /// This returns DATA, never a qualification, Root, control lease or execution permit.
+    /// The compiled supply still decides which signed runtime this application can load.
+    public func measurementComponentSHA256(probeSHA256: String, proofResponseSHA256: String) throws -> [String: String] {
+        _ = try Self.load(application: application, expectedPackageIdentity: packageIdentity)
+        var components = ["manifest": Self.manifestSHA256, "nym": Self.runtimeSHA256,
+                          "probe": probeSHA256, "proofResponse": proofResponseSHA256]
+        components["successor"] = BundledNymBuildPins.successorPatchSHA256
+        return try Self.checkedMeasurementComponents(components,
+            preSignRuntimeSHA256: BundledNymBuildPins.preSignRuntimeSHA256,
+            runtimeTeam: BundledNymBuildPins.team, packageTeam: packageIdentity.teamIdentifier)
+    }
+
+    // Pure contract checking only. Positive DATA controls do not verify a signature.
+    static func checkedMeasurementComponents(_ components: [String: String], preSignRuntimeSHA256: String?,
+                                            runtimeTeam: String?, packageTeam: String?) throws -> [String: String] {
+        guard Set(components.keys) == ["manifest", "nym", "probe", "successor", "proofResponse"],
+              components.values.allSatisfy({ $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+                  && $0 != String(repeating: "0", count: 64) }),
+              let runtimeTeam, runtimeTeam.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil,
+              runtimeTeam == packageTeam,
+              preSignRuntimeSHA256 == "bfcf8838bf48e452917d543554c5366c750c10ccd4bd2619b5d038a10bf0a928",
+              components["successor"] == "bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761"
+        else { throw BundledNymSupplyError.invalidProvenance }
+        return components
+    }
+
     // Internal seams test read-only validation against public synthetic files, never real keys.
     static func validateManifest(_ data: Data) throws {
         guard digest(data) == manifestSHA256 else { throw BundledNymSupplyError.invalidManifest }

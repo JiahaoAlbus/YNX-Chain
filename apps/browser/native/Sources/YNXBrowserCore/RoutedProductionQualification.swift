@@ -191,6 +191,66 @@ struct RoutedQualificationContinuity {
             try await RoutedNormalArtifactCapture.begin(mode:mode,adopt:adopt)
         })
     }
+    // App-private testing path. It cannot manufacture or return a production qualification.
+    public static func beginControlledMeasurement(mode: PrivacyRouteMode, scopeSHA256: String)
+        async throws -> ControlledNetworkMeasurement {
+        guard !measurementAttempted, !acquiring, captureCustody.held == nil else {
+            throw RoutedMeasurementFailure.alreadyAttempted
+        }
+        measurementAttempted = true
+        let identity = try RoutedQualificationIdentity.inspect(mode:mode)
+        guard scopeSHA256.wholeMatch(of: #/^[0-9a-f]{64}$/#) != nil,
+              scopeSHA256.contains(where: { $0 != "0" }) else { throw RoutedMeasurementFailure.invalidScope }
+        let channel = try RouteMeasurementChannel(team:identity.team)
+        do {
+            let capture = try await RoutedNormalArtifactCapture.begin(mode:mode) { owner in
+                guard measurementCapture == nil else { throw RoutedMeasurementFailure.alreadyAttempted }
+                measurementCapture = owner
+            }
+            let observation = try await capture.requireCurrent()
+            try capture.requireLocalCurrent(installation:identity)
+            let config = try RoutedIsolationConfiguration(teamIdentifier:identity.team,mode:mode == .tor ? .tor : .nym,
+                runID:UUID().uuidString.lowercased(),epoch:UUID(),expectedBrowserSHA256:identity.browserSHA256)
+            let root = try await RoutedRootPreparation.begin(configuration:config)
+            measurementRoot = root
+            try root.requireValidPreparation()
+            try capture.requireLocalCurrent(installation:identity)
+            guard let receipt = root.receipt else { throw RoutedMeasurementFailure.invalidBinding }
+            let binding = try await channel.network(installation:identity,observation:observation,root:receipt,
+                scopeSHA256:scopeSHA256)
+            try capture.requireLocalCurrent(installation:identity)
+            guard await capture.retire() == .observedRetired, capture.localChannelDisposed else {
+                throw RoutedMeasurementFailure.cleanupUnknown
+            }
+            measurementCapture = nil
+            try Task.checkCancellation()
+            try root.requireValidPreparation()
+            guard try RoutedQualificationIdentity.inspect(mode:mode) == identity else {
+                throw RoutedQualificationFailure.installationChanged
+            }
+            let authorized = try ControlledNetworkMeasurement(channel:channel,binding:binding,root:root)
+            measurementRoot = nil
+            return authorized
+        } catch {
+            channel.close()
+            let root = measurementRoot, capture = measurementCapture
+            root?.close()
+            let ended = await Task { @MainActor () -> Bool in
+                var clean = true
+                if let capture { clean = await capture.retire() == .observedRetired && capture.localChannelDisposed }
+                if let root {
+                    let receipt = try? await RootClosureObserver.awaitClosed(preparation:root)
+                    clean = clean && receipt?.state == .closedDenyOnly
+                }
+                return clean
+            }.value
+            guard ended else { throw RoutedMeasurementFailure.cleanupUnknown }
+            measurementRoot = nil
+            measurementCapture = nil
+            throw error
+        }
+    }
+
     /// One dedicated process observes a signed, deny-only preflight and exits.
     /// This never enrolls a backend graph, creates a control lease/WebKit/session,
     /// returns a qualification, or makes any target request.
@@ -643,4 +703,76 @@ private final class NormalCaptureConnectionLifetime {
     var timeout:Task<Void,Never>?
     init(_ value:CheckedContinuation<Data,Error>){continuation=value}
     func finish(_ result:Result<Data,Error>){guard let value=continuation else{return};continuation=nil;timeout?.cancel();timeout=nil;value.resume(with:result)}
+}
+
+
+public enum ControlledMeasurementError: Error {
+    case separateNymStagesRequired, ownerLost, destinationMismatch, alreadyUsed, deadline
+}
+
+/// Exists only after the signed, device-bound scope was consumed by the daemon,
+/// the Provider confirmed the same root and the capture retired successfully.
+@MainActor public final class ControlledNetworkMeasurement {
+    private let channel: RouteMeasurementChannel
+    private let binding: NetworkMeasurementBinding
+    public let preparation: RoutedRootPreparation
+    private var claimed = false, finished = false
+    private var cancellation: (@MainActor () -> Void)?
+    private var timer: Task<Void,Never>?
+    public var scopeID:UUID { binding.action }
+    public var operation:String { binding.scope.purpose }
+    public var components:[String:String] { binding.scope.componentSHA256 }
+    public var host:String { binding.scope.host }
+    public var bodyDigest:String { binding.scope.responseSHA256 }
+    public var questionDigest:String { binding.questionSHA256 }
+    public var commitDigest:String { binding.commitSHA256 }
+    public var deadline:ContinuousClock.Instant { binding.deadline }
+
+    fileprivate init(channel:RouteMeasurementChannel,binding:NetworkMeasurementBinding,
+                     root:RoutedRootPreparation) throws {
+        self.channel = channel
+        self.binding = binding
+        self.preparation = root
+        try requireLive()
+        try channel.onLost { [weak self] in self?.close() }
+        timer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for:.milliseconds(100))
+                    guard let self else { return }
+                    try self.requireLive()
+                } catch { self?.close(); return }
+            }
+        }
+    }
+    public func requireLive() throws {
+        guard !finished, channel.isOpen else { throw ControlledMeasurementError.ownerLost }
+        let now = Date().timeIntervalSince1970
+        guard now >= Double(binding.scope.issuedAt), now < Double(binding.scope.expiresAt),
+              ContinuousClock.now < deadline else { close(); throw ControlledMeasurementError.deadline }
+    }
+    public func installCancellation(_ body:@escaping @MainActor () -> Void) throws {
+        try requireLive()
+        guard cancellation == nil else { throw ControlledMeasurementError.alreadyUsed }
+        cancellation = body
+    }
+    public func requirePeers(_ list:[String]) throws {
+        try requireLive()
+        guard list == binding.scope.peers else { close(); throw ControlledMeasurementError.destinationMismatch }
+    }
+    public func consumeRequest() throws {
+        try requireLive()
+        guard binding.scope.purpose == "single-https-get", preparation.configuration.mode == .tor,
+              !claimed else { close(); throw ControlledMeasurementError.alreadyUsed }
+        claimed = true
+    }
+    public func close() {
+        guard !finished else { return }
+        finished = true; timer?.cancel(); timer = nil
+        let callback = cancellation
+        cancellation = nil
+        channel.close()
+        preparation.close()
+        callback?()
+    }
 }

@@ -19,7 +19,7 @@ def main():
     core = sorted((browser / "native/Sources/YNXBrowserCore").glob("*.swift"))
     native = [browser / "native/Sources/YNXBrowserNative" / name for name in [
         "PrivacyTorPlatform.swift", "BundledTorBackend.swift", "TorExternalTransport.swift",
-        "BrowserRouteProtection.swift", "TorProtectedRouteProvider.swift"]]
+        "BrowserRouteProtection.swift", "MeasuredHTTPS.swift", "NymProtectedRouteProvider.swift", "TorProtectedRouteProvider.swift"]]
     probe = Path(__file__).resolve().with_name("StartupCancellationDeltaProbe.swift")
     inputs = {}
     copied = []

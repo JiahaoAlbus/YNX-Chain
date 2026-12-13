@@ -261,6 +261,8 @@ struct TorProtectedBackendGraph {
     private(set) var cleanupStatus: CleanupStatus = .notStarted
     private(set) var firstFailure: TorCoordinatorFailure?
     private(set) var firstQualificationFailure: RoutedQualificationFailure?
+    private(set) var measurementProcessLaunched = false
+    private(set) var measurementBootstrapObserved = false
     var cleanupConfirmed: Bool {
         !startupOwnership.inFlight && !startupOwnership.stopping && cleanupStatus != .unconfirmed &&
             ownershipFD < 0 && artiGate == nil && preparation == nil && transport.cleanupStatus != .unconfirmed
@@ -272,6 +274,9 @@ struct TorProtectedBackendGraph {
     private let entryPort: UInt16
     private let route: TorRouteSelection
     private let userAction: UUID
+    // Set only by the separately authorized measurement initializer. This selects
+    // an opaque live owner check; it never accepts a lease or permission Boolean.
+    private var measurementMode = false
     #if YNX_PRIVACY_ACCEPTANCE
     private var acceptanceAuthority: SyntheticTrialAuthority?
     #endif
@@ -296,6 +301,19 @@ struct TorProtectedBackendGraph {
          route: TorRouteSelection = .tor) {
         self.protection = protection; suppliedHelperSHA256 = helperSHA256; userAction = explicitUserAction
         self.bundle = bundle; self.applicationSupport = applicationSupport; self.bridgeSource = bridgeSource; self.entryPort = entryPort; self.route = route
+    }
+
+    /// Reuses the same pinned children, suspended gates, graph and cleanup as the
+    /// production route. A deny-only observation cannot authorize this entry.
+    convenience init(measurementProtection: BrowserRouteProtection, helperSHA256: String,
+                     explicitUserAction: UUID, bundle: Bundle = .main,
+                     applicationSupport: URL? = nil, entryPort: UInt16) throws {
+        try Self.verifyLaunchIdentity(team: bundle.object(forInfoDictionaryKey: "YNXReviewedTeamIdentifier") as? String ?? "",
+            identifier: bundle.bundleIdentifier, helperSHA256: helperSHA256, port: entryPort)
+        try measurementProtection.requireMeasurementBackendStartup(mode: .tor)
+        self.init(protection: measurementProtection, helperSHA256: helperSHA256, explicitUserAction: explicitUserAction,
+            bundle: bundle, applicationSupport: applicationSupport, bridgeSource: .bundledPublic, entryPort: entryPort, route: .tor)
+        measurementMode = true
     }
 
     #if YNX_PRIVACY_ACCEPTANCE
@@ -362,6 +380,7 @@ struct TorProtectedBackendGraph {
                   Self.hash(try Data(contentsOf: helper)) == helperHash else { throw TorCoordinatorFailure.helperPinMissing }
             let backend = try prepareProfile(supply: supply)
             let peers = try TorBridgeEntryPeer.parse(backend.bridge.lines)
+            try authorizeMeasurementPeers(peers)
             ownershipFD = try Self.acquireProfile(backend.directory)
             // authorizeStartup retained and checked this exact owner before supply/profile I/O.
             guard let protection = self.protection else { throw TorCoordinatorFailure.platformDenied }
@@ -423,8 +442,10 @@ struct TorProtectedBackendGraph {
             try requireGeneration(expected)
             try upstream.requireApproval(secondAck, for: secondReview)
             try await gate.resume(after: secondAck, lease: try Self.resumeControlLease(protection: protection, upstream: upstream))
+            if measurementMode { measurementProcessLaunched = true }
             try requireGeneration(expected)
             let readyMarker = try await awaitOfficialReady(gate: gate, protection: protection, expected: expected)
+            if measurementMode { measurementBootstrapObserved = true }
             try requireGeneration(expected)
             let discarded = try await gate.discardOutput(afterBootstrapMarkerSHA256: readyMarker, acknowledgement: secondAck, lease: try protection.bootstrapControlLease)
             try requireGeneration(expected)
@@ -454,6 +475,7 @@ struct TorProtectedBackendGraph {
             return phase == .starting ? .connecting : .blocked(firstFailure?.rawValue ?? "Tor route is not ready")
         }
         do {
+            try requireMeasurementOwner()
             #if YNX_PRIVACY_ACCEPTANCE
             if let acceptanceAuthority {
                 try protection.requireSyntheticTrialAuthority(acceptanceAuthority)
@@ -645,6 +667,7 @@ struct TorProtectedBackendGraph {
 
     private func requireGeneration(_ expected: UUID) throws {
         try Task.checkCancellation(); guard generation == expected, [.starting, .backendReady].contains(phase) else { throw TorCoordinatorFailure.cancelled }
+        try requireMeasurementOwner()
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceAuthority {
             guard let protection else { throw TorCoordinatorFailure.cancelled }
@@ -653,7 +676,22 @@ struct TorProtectedBackendGraph {
         #endif
     }
 
+    private func requireMeasurementOwner() throws {
+        guard measurementMode else { return }
+        guard let protection else { throw TorCoordinatorFailure.platformDenied }
+        try protection.requireMeasurementBackendStartup(mode: .tor)
+    }
+
     private func authorizeStartup(helperSHA256: String) throws {
+        if measurementMode {
+            try Self.verifyLaunchIdentity(team: bundle.object(forInfoDictionaryKey: "YNXReviewedTeamIdentifier") as? String ?? "",
+                identifier: bundle.bundleIdentifier, helperSHA256: helperSHA256, port: entryPort)
+            guard case .tor = route, case .bundledPublic = bridgeSource, let protection else {
+                throw TorCoordinatorFailure.platformDenied
+            }
+            try protection.requireMeasurementBackendStartup(mode: .tor)
+            return
+        }
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceAuthority {
             try Self.verifyLaunchIdentity(team: bundle.object(forInfoDictionaryKey: "YNXReviewedTeamIdentifier") as? String ?? "",
@@ -675,10 +713,24 @@ struct TorProtectedBackendGraph {
     }
 
     private func prepareProfile(supply: BundledTorBackend.VerifiedSupply) throws -> BundledTorBackend.PreparedBackend {
+        if measurementMode {
+            return try supply.prepareMeasurementProfile(applicationSupport: applicationSupport, attempt: generation)
+        }
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceAuthority { return try supply.prepareSyntheticTrialProfile(authority: acceptanceAuthority, applicationSupport: applicationSupport) }
         #endif
         return try supply.prepareProfile(applicationSupport: applicationSupport, bridgeSource: bridgeSource)
+    }
+
+    private func authorizeMeasurementPeers(_ peers: [TorBridgeEntryPeer]) throws {
+        guard measurementMode else { return }
+        guard !peers.isEmpty, peers.count <= 32, let protection else { throw TorCoordinatorFailure.platformDenied }
+        // parse() already validated and canonicalized each numeric address. These
+        // are TCP bootstrap destinations only, not bridge identities or credentials.
+        let endpoints = peers.map { peer in
+            peer.address.contains(":") ? "[\(peer.address)]:\(peer.port)" : "\(peer.address):\(peer.port)"
+        }.sorted()
+        try protection.requireMeasurementPeers(endpoints)
     }
 
     static func clientConfiguration(entryPort: UInt16, sessionDirectory: URL, bridge: ArtiProcessAdapter.BridgeConfiguration) throws -> String {
@@ -692,6 +744,9 @@ struct TorProtectedBackendGraph {
     }
 
     private func beginPreparation(protection: BrowserRouteProtection) async throws -> RoutedRootPreparation {
+        if measurementMode {
+            return try await protection.beginMeasurementBackendPreparation { self.preparation = $0 }
+        }
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceAuthority { return try await protection.beginBackendPreparation(qualifiedTrial: acceptanceAuthority) }
         #endif
@@ -699,6 +754,10 @@ struct TorProtectedBackendGraph {
     }
 
     private func connectReady(protection: BrowserRouteProtection) async throws {
+        if measurementMode {
+            try await protection.connectMeasurementReadyBackend(provider: self, explicitUserAction: userAction)
+            return
+        }
         #if YNX_PRIVACY_ACCEPTANCE
         if let acceptanceAuthority { try await protection.connectReadyBackend(provider: self, explicitUserAction: userAction, qualifiedTrial: acceptanceAuthority); return }
         #endif

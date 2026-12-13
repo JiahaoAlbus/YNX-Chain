@@ -139,6 +139,7 @@ swiftc "${SWIFT_PLATFORM_ARGS[@]}" -module-cache-path "$VERIFY_DIR/module-cache"
   "$ROOT/native/Sources/YNXBrowserNative/RoutedBrowserPage.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/RoutedDownloadMenu.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/PrivacyRouteWindow.swift" \
+  "$ROOT/native/Sources/YNXBrowserNative/MeasuredHTTPS.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/BrowserRouteProtection.swift" \
   "$ROOT/native/Sources/YNXBrowserNative/BrowserRoutedApplication.swift" \
   "$ROOT/privacy-routing/tor/tests/RoutedPackageProbe.swift" -o "$VERIFY_DIR/verify-package"

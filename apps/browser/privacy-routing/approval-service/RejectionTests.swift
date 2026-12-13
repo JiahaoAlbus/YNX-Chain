@@ -88,6 +88,37 @@ import Darwin
         precondition(retained == Data(Wire.hash(initial).utf8))
         precondition(count == 42)
         print("42 invalid requests rejected, including cross-channel reuse and replay. No approval, key access or route.")
+        let stamp = Int64(Date().timeIntervalSince1970)
+        let hash = Wire.hash(initial)
+        let other = Wire.hash(Data("no-authority".utf8))
+        let directoryPeers = NetworkMeasurementScope.directoryPeers
+        precondition(directoryPeers.count == 5 && directoryPeers.allSatisfy(NetworkMeasurementScope.endpoint))
+        for mode in ["tor","nym"] {
+            let tor = mode == "tor"
+            let purpose = tor ? "single-https-get":"nym-directory-only"
+            let allowed = tor ? [directoryPeers[0]]:directoryPeers
+            let names = tor ? ["manifest","arti","lyrebird","bridges"]:["manifest","nym","probe","successor","proofResponse"]
+            func draft(_ op:String, _ list:[String]) -> NetworkMeasurementScope {
+                NetworkMeasurementScope(schema:"P05_MEASUREMENT_NETWORK_SCOPE_1",scopeID:nonce,mode:mode,
+                    buildNumber:"79",deviceBinding:hash,bindingSHA256:hash,parentCodeHash:String(hash.prefix(40)),
+                    componentSHA256:Dictionary(uniqueKeysWithValues:names.map { ($0,hash) }),
+                    decisionPublicKeySHA256:hash,reviewPublicKeySHA256:other,host:"example.org",surface:"resources",
+                    purpose:op,issuedAt:stamp,expiresAt:stamp+60,peers:list,responseSHA256:hash)
+            }
+            let now = Date(timeIntervalSince1970:Double(stamp))
+            try draft(purpose,allowed).validate(now:now)
+            reject { try draft(purpose,[]).validate(now:now) }
+            reject { try draft(purpose,allowed + [allowed[0]]).validate(now:now) }
+            reject { try draft(purpose,["127.0.0.1:443"]).validate(now:now) }
+            reject { try draft(purpose,["[::1]:443"]).validate(now:now) }
+            reject { try draft(purpose,["8.8.8.8:53"]).validate(now:now) }
+            reject { try draft(tor ? "nym-directory-only":"single-https-get",allowed).validate(now:now) }
+            reject { try draft("observe-deny-only",allowed).validate(now:now) }
+            reject { try draft(purpose,allowed).validate(now:now.addingTimeInterval(60)) }
+            reject { _ = try MeasurementWire.decode(MeasurementScope.self,MeasurementWire.bytes(draft(purpose,allowed))) }
+        }
+        precondition(count == 60)
+        print("18 more scope substitutions, prohibited peers and expired grants rejected. No real traffic.")
     }
 }
 #endif

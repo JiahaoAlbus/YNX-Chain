@@ -30,6 +30,9 @@ def main():
     var bundle = FixtureBundle()
     let entryPort: UInt16 = 19150
     var protection: BrowserRouteProtection?
+    var measurementMode = false
+    var route = TorRouteSelection.tor
+    var bridgeSource = BundledTorBackend.BridgeSource.bundledPublic
     var offlineTouches = 0
     #if YNX_PRIVACY_ACCEPTANCE
     var acceptanceAuthority: SyntheticTrialAuthority?

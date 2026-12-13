@@ -30,11 +30,12 @@ private struct ReviewedApprover {
 // Measurement never sends a production review selector. The same reviewed peer
 // is authenticated, but its wire schema, signature domain and result are distinct.
 @objc private protocol YNXRouteMeasurementRPC {
+    func reviewNetworkMeasurement(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
     func reviewMeasurementSession(_ request: Data, auditToken: Data, withReply reply: @escaping (Data?) -> Void)
 }
 
 struct RouteMeasurementQuestion: Encodable, Sendable {
-    let schema = "P05_MEASUREMENT_REVIEW_1"
+    var schema = "P05_MEASUREMENT_REVIEW_1"
     let binding: NormalArtifactBinding
     let audit, providerGeneration, captureID, captureEpoch: String
     let runID, epoch: String
@@ -130,6 +131,12 @@ enum RouteMeasurementEnvelopeVerifier {
     private var timeout: Task<Void, Never>?
     private var used = false
     private(set) var responseSHA256: String?
+    private var invalidated: (@MainActor () -> Void)?
+    var isOpen: Bool { used && !owner.closed && proxy != nil }
+    func onLost(_ callback: @escaping @MainActor () -> Void) throws {
+        guard isOpen, invalidated == nil else { throw RoutedQualificationFailure.revoked }
+        invalidated = callback
+    }
     init(team: String) throws {
         peer = try ReviewedApprover.select(team: team)
         let connection = NSXPCConnection(machServiceName: team + "." + peer.identifier, options: .privileged)
@@ -140,13 +147,38 @@ enum RouteMeasurementEnvelopeVerifier {
     }
     func review(installation: RoutedQualificationInstallation, observation: RoutedNormalArtifactObservation,
                 root: RootDenyReceipt, scopeSHA256: String) async throws -> RouteMeasurementReceipt {
+        let reply = try await request(installation:installation,observation:observation,
+                                      root:root,scopeSHA256:scopeSHA256,network:false)
+        let receipt = try RouteMeasurementEnvelopeVerifier.verify(reply.data, question: reply.bytes, scope: scopeSHA256,
+            publicKey: peer.publicKey, sent: reply.sent, now: .now, sentUnixMilliseconds: reply.unix,
+            receivedUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), sentUptimeNanoseconds: reply.uptime,
+            receivedUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        guard !owner.closed, ContinuousClock.now < receipt.deadline else { throw RoutedQualificationFailure.expired }
+        return receipt
+    }
+
+    func network(installation: RoutedQualificationInstallation, observation: RoutedNormalArtifactObservation,
+                 root: RootDenyReceipt, scopeSHA256: String) async throws -> NetworkMeasurementBinding {
+        let reply = try await request(installation:installation,observation:observation,
+                                      root:root,scopeSHA256:scopeSHA256,network:true)
+        guard isOpen else { throw RoutedQualificationFailure.revoked }
+        let binding = try NetworkMeasurementBinding.verify(reply.data,question:reply.bytes,scope:scopeSHA256,
+            publicKey:peer.publicKey,sent:reply.sent)
+        guard binding.scope.mode == root.mode.rawValue else { throw RoutedMeasurementFailure.invalidBinding }
+        return binding
+    }
+
+    private func request(installation: RoutedQualificationInstallation, observation: RoutedNormalArtifactObservation,
+                         root: RootDenyReceipt, scopeSHA256: String, network: Bool) async throws ->
+        (bytes:Data,data:Data,sent:ContinuousClock.Instant,unix:Int64,uptime:UInt64) {
         try Task.checkCancellation()
         guard !used, !owner.closed, pending == nil, installation.team == peer.team
         else { throw RoutedMeasurementFailure.alreadyAttempted }
         used = true
         let token = try RoutedOwnAuditToken.copy()
-        let question = try RouteMeasurementQuestion.make(installation: installation, observation: observation,
+        var question = try RouteMeasurementQuestion.make(installation: installation, observation: observation,
             root: root, scopeSHA256: scopeSHA256, token: token)
+        if network { question.schema = "P05_MEASUREMENT_NETWORK_REVIEW_1" }
         let bytes = try NormalCaptureWire.encode(question)
         let owner = self.owner
         let lost: @Sendable () -> Void = { [weak self, weak owner] in
@@ -165,12 +197,14 @@ enum RouteMeasurementEnvelopeVerifier {
             return try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
                 timeout = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(network ? 3200 : 750)) } catch { return }
                     self?.close()
                 }
-                remote.reviewMeasurementSession(bytes, auditToken: token) { [weak self] reply in
+                let finish: @Sendable (Data?) -> Void = { [weak self] reply in
                     Task { @MainActor in self?.finish(reply) }
                 }
+                if network { remote.reviewNetworkMeasurement(bytes,auditToken:token,withReply:finish) }
+                else { remote.reviewMeasurementSession(bytes,auditToken:token,withReply:finish) }
             }
         } onCancel: { [weak self] in
             owner.stop() // Physical channel fence before waiting for MainActor.
@@ -180,14 +214,14 @@ enum RouteMeasurementEnvelopeVerifier {
         responseSHA256 = ProtectionLease.hash(data)
         if data.count <= 32, let denial = String(data: data, encoding: .utf8).flatMap(RouteApprovalRejection.init(rawValue:)) { throw denial }
         guard !owner.closed else { throw RoutedQualificationFailure.revoked }
-        let receipt = try RouteMeasurementEnvelopeVerifier.verify(data, question: bytes, scope: scopeSHA256,
-            publicKey: peer.publicKey, sent: sent, now: .now, sentUnixMilliseconds: sentUnix,
-            receivedUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), sentUptimeNanoseconds: sentUptime,
-            receivedUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds)
-        guard !owner.closed, ContinuousClock.now < receipt.deadline else { throw RoutedQualificationFailure.expired }
-        return receipt
+        return (bytes,data,sent,sentUnix,sentUptime)
     }
-    func close() { owner.stop(); proxy = nil; finish(nil) }
+    func close() {
+        let lost = invalidated
+        invalidated = nil
+        owner.stop(); proxy = nil; finish(nil)
+        lost?()
+    }
     private func finish(_ data: Data?) {
         guard let pending else { return }
         self.pending = nil; timeout?.cancel(); timeout = nil
@@ -457,5 +491,65 @@ private final class ApprovalConnection: @unchecked Sendable {
         timeout?.cancel(); timeout = nil
         if let data, (1...8192).contains(data.count), !owner.closed { pending.resume(returning: data) }
         else { pending.resume(throwing: RouteApprovalRejection.unavailable) }
+    }
+}
+
+
+// No production grants, release decisions or unrestricted URLs are present here.
+// The signed system service and Provider independently authenticate the review
+// envelope. The client requires the exact operator-supplied digest AND the online
+// signature binding this one question to that same scope.
+struct NetworkMeasurementBinding {
+    struct Commit: Codable { let question,scopeEnvelope,leaseEnvelope: Data }
+    struct Lease: Codable {
+        let schema,purpose,questionDigest,scopeSHA256,grantID,deviceBinding: String
+        let remainingMilliseconds: UInt32
+    }
+    struct Scope: Codable {
+        let schema, scopeID, mode, buildNumber, deviceBinding, bindingSHA256, parentCodeHash: String
+        let componentSHA256: [String:String]
+        let decisionPublicKeySHA256, reviewPublicKeySHA256, host, surface, purpose: String
+        let issuedAt, expiresAt: Int64
+        let peers:[String]
+        let responseSHA256:String
+    }
+    let scope:Scope
+    let action:UUID
+    let deadline:ContinuousClock.Instant
+    let grantID:String
+    let questionSHA256,commitSHA256:String
+    static func verify(_ data:Data, question:Data, scope hash:String, publicKey:Data,
+                       sent:ContinuousClock.Instant) throws -> Self {
+        let commit = try NormalCaptureWire.decode(Commit.self,data)
+        let envelope = try NormalCaptureWire.decode(RouteApprovalEnvelope.self,commit.leaseEnvelope)
+        let review = try NormalCaptureWire.decode(RouteApprovalEnvelope.self,commit.scopeEnvelope)
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation:publicKey)
+        let signed = Data("YNX/P05/measurement-network-lease/v1\0".utf8) + envelope.payload
+        guard commit.question == question, review.signature.count == 64,
+              ProtectionLease.hash(review.payload) == hash,
+              key.isValidSignature(envelope.signature,for:signed) else { throw RoutedQualificationFailure.invalidSignature }
+        let lease = try NormalCaptureWire.decode(Lease.self,envelope.payload)
+        let scope = try NormalCaptureWire.decode(Scope.self,review.payload)
+        let now = Date().timeIntervalSince1970
+        guard scope.schema == "P05_MEASUREMENT_NETWORK_SCOPE_1", scope.surface == "resources",
+              (scope.mode == "tor" && scope.purpose == "single-https-get") ||
+              (scope.mode == "nym" && scope.purpose == "nym-directory-only" &&
+               scope.componentSHA256["proofResponse"] == scope.responseSHA256), !scope.peers.isEmpty,
+              scope.peers.count <= 32, Set(scope.peers).sorted() == scope.peers,
+              let id = UUID(uuidString:scope.scopeID), id.uuidString.lowercased() == scope.scopeID,
+              scope.decisionPublicKeySHA256 == ProtectionLease.hash(publicKey),
+              scope.reviewPublicKeySHA256 != scope.decisionPublicKeySHA256,
+              scope.responseSHA256.wholeMatch(of: #/^[0-9a-f]{64}$/#) != nil,
+              scope.issuedAt > 0, scope.expiresAt > scope.issuedAt, scope.expiresAt - scope.issuedAt <= 300,
+              Double(scope.issuedAt) <= now, now < Double(scope.expiresAt),
+              lease.schema == "P05_MEASUREMENT_NETWORK_LEASE_1", lease.purpose == scope.purpose,
+              lease.questionDigest == ProtectionLease.hash(question), lease.scopeSHA256 == hash,
+              lease.deviceBinding == scope.deviceBinding,
+              UUID(uuidString:lease.grantID)?.uuidString == lease.grantID,
+              (1...300000).contains(lease.remainingMilliseconds) else { throw RoutedMeasurementFailure.invalidLease }
+        let deadline = sent.advanced(by:.milliseconds(Int64(lease.remainingMilliseconds)))
+        guard ContinuousClock.now < deadline else { throw RoutedQualificationFailure.expired }
+        return Self(scope:scope,action:id,deadline:deadline,grantID:lease.grantID,
+            questionSHA256:lease.questionDigest,commitSHA256:ProtectionLease.hash(data))
     }
 }

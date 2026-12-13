@@ -46,7 +46,7 @@ def main():
     alias.rmdir()
     alias.symlink_to(output, target_is_directory=True)
     core = sorted((NATIVE / 'Sources/YNXBrowserCore').glob('*.swift'))
-    names = ['BrowserRouteProtection.swift', 'RoutedBrowserPage.swift', 'PrivacyTorPlatform.swift',
+    names = ['BrowserRouteProtection.swift', 'MeasuredHTTPS.swift', 'RoutedBrowserPage.swift', 'PrivacyTorPlatform.swift',
              'BundledTorBackend.swift', 'TorExternalTransport.swift', 'TorProtectedRouteProvider.swift',
              'TorSnowflakePublicBrowserBackend.swift', 'SnowflakeSafePhaseRecorder.swift', 'TorPublicSearchDiagnostic.swift',
              'NymPublicSearchRuntime.swift', 'NymPublicDirectoryData.swift',

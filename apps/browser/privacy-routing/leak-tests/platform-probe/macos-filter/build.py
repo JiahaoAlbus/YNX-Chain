@@ -24,6 +24,9 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--team-id", default="NOT_CONFIGURED")
     parser.add_argument("--build-number", default="1", help="Use the Browser's reviewed decimal CFBundleVersion")
+    parser.add_argument("--network-review-public-key", help="Independent Ed25519 public key only, 64 lowercase hex digits")
+    parser.add_argument("--network-decision-public-key", help="Online Ed25519 public key only, 64 lowercase hex digits")
+    parser.add_argument("--network-approval-code-hash", help="Exact signed approval service CodeDirectory hash, 40 lowercase hex digits")
     parser.add_argument("--test-cohort", type=Path, help="Build/run only own-process identity tests plus reducer replay of this preserved C receipt; never activate NE")
     parser.add_argument("--test-lease", action="store_true", help="Only new health-lease/client/protocol delta; no old suite or activation")
     parser.add_argument("--test-start-gate", action="store_true", help="New suspended owned-child lifecycle/ACK delta only; no NE activation or vendor network")
@@ -39,6 +42,7 @@ def main():
         parser.error("Fresh absolute output directory required; preserve earlier artifacts")
     if args.team_id != "NOT_CONFIGURED" and not re.fullmatch(r"[A-Z0-9]{10}", args.team_id):
         parser.error("Exact reviewed ten-character Apple team identifier required")
+    network_pins = network_measurement_pins(parser, args)
     args.output.mkdir(mode=0o700)
     app = args.output / "YNX Route Filter Host.app"
     ext = app / "Contents/Library/SystemExtensions" / (PROVIDER + ".systemextension")
@@ -50,6 +54,8 @@ def main():
         host_info["YNXRouteFilterSetupVersion"] = 1
     ext_info = dict(common, CFBundleIdentifier=PROVIDER, CFBundleName="YNX Scoped Route Filter", CFBundleExecutable="YNXPrivacyFilter", CFBundlePackageType="SYSX", NetworkExtension={"NEProviderClasses": {"com.apple.networkextension.filter-data": "DataProvider"}, "NEMachServiceName": args.team_id + "." + PROVIDER})
     ext_info["YNXSyntheticAcceptanceCompiled"] = args.synthetic_acceptance
+    if network_pins is not None:
+        ext_info["YNXNetworkMeasurementPins"] = network_pins
     if args.synthetic_provider_self_fault: ext_info["YNXSyntheticProviderSelfFaultTesting"] = True
     for path, value in [(app / "Contents/Info.plist", host_info), (ext / "Contents/Info.plist", ext_info)]:
         path.write_bytes(plistlib.dumps(value))
@@ -76,7 +82,9 @@ def main():
     if args.synthetic_acceptance: client_sources += [str(HERE / "SyntheticCanaryProtocol.swift"), str(HERE / "SyntheticProofProtocol.swift")]
     if args.synthetic_provider_self_fault: client_sources += [str(HERE / "SyntheticProviderFaultProtocol.swift")]
     shared = [str(HERE / "RunPolicy.swift"), str(HERE / "RoutedEnrollment.swift"), str(HERE / "BootstrapGraphPolicy.swift"), str(HERE / "EpochProtectionPolicy.swift")] + client_sources + [str(c_object)]
-    run(swift + ["-module-name", "YNXPrivacyFilter"] + shared + [str(HERE / "RootPreparationModel.swift")] + ([str(HERE / "SyntheticCanaryPolicy.swift")] if args.synthetic_acceptance else []) + [str(HERE / "Provider.swift"), str(HERE / "ProviderMain.swift"), "-o", str(ext / "Contents/MacOS/YNXPrivacyFilter")])
+    provider_support = ([str(HERE / "SyntheticCanaryPolicy.swift")] if args.synthetic_acceptance else
+                        ["-D", "YNX_NETWORK_MEASUREMENT", str(HERE / "ProviderNetworkMeasurement.swift")])
+    run(swift + ["-module-name", "YNXPrivacyFilter"] + shared + [str(HERE / "RootPreparationModel.swift")] + provider_support + [str(HERE / "Provider.swift"), str(HERE / "ProviderMain.swift"), "-o", str(ext / "Contents/MacOS/YNXPrivacyFilter")])
     run(swift + ["-framework", "SystemExtensions", "-framework", "AppKit", "-module-name", "YNXFilterHost"] + shared + [str(HERE / "HostMain.swift"), "-o", str(app / "Contents/MacOS/YNXFilterHost")])
     client = args.output / "YNXRouteIsolation.framework"
     (client / "Modules").mkdir(parents=True)
@@ -142,9 +150,24 @@ def main():
     receipt = {"schema": "P05_NE_FILTER_BUILD_V2", "output": str(app), "teamID": args.team_id, "sdk": sdk, "moduleCache": str(cache), "commands": commands, "inputs": inputs, "hostSHA256": sha(app / "Contents/MacOS/YNXFilterHost"), "providerSHA256": sha(ext / "Contents/MacOS/YNXPrivacyFilter"), "nativeClientFramework": str(client), "nativeClientSHA256": sha(client / "YNXRouteIsolation"), "startHelper": str(helper), "startHelperRelativePath": "Contents/Helpers/YNXBackendStartGate", "startHelperSHA256": sha(helper), "codesignInvoked": False, "automaticLinkerAdHocSignatureIsNotAuthorizedSigning": True, "installed": False, "activated": False, "networkExtensionAcceptance": "NOT_RUN", "productionRouteAdmission": False, "syntheticAcceptanceCompiled": args.synthetic_acceptance}
     receipt["syntheticProviderSelfFaultCompiled"] = args.synthetic_provider_self_fault
     receipt["buildNumber"] = args.build_number
+    receipt["networkMeasurementTrustConfigured"] = network_pins is not None
+    receipt["networkMeasurementAdmission"] = False
     receipt["reviewedSigningRecipe"] = signing_recipe
     (args.output / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({"receipt": str(args.output / "build-receipt.json"), "app": str(app), "signedByAuthorizedIdentity": False, "activated": False}))
+
+def network_measurement_pins(parser, args):
+    """No environment defaults, automatic enrollment, key discovery or secret files."""
+    offline, online, service = (args.network_review_public_key, args.network_decision_public_key,
+                                args.network_approval_code_hash)
+    if all(value is None for value in (offline, online, service)):
+        return None
+    if (args.team_id == "NOT_CONFIGURED" or args.synthetic_acceptance or offline == online or
+            any(not re.fullmatch("[0-9a-f]{%d}" % size, value or "") or not value.strip("0")
+                for value, size in ((offline, 64), (online, 64), (service, 40)))):
+        parser.error("Network measurement needs a normal build, reviewed Team, distinct public keys and signed service hash")
+    return {"review": bytes.fromhex(offline), "decision": bytes.fromhex(online), "service": service}
+
 
 if __name__ == "__main__":
     main()
