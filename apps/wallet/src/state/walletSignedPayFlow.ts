@@ -105,13 +105,16 @@ export class WalletSignedPayFlow{
   })}
   /** Explicit submission only within the original intent/session lifetime.
    * Unknown is stored/read back BEFORE effect. No signing/broadcast occurs. */
-  settleOriginal(account:string,policy:Policy,guard:()=>void,transport:WalletSignedSettlementTransport):Promise<SignedPaySettlementState>{return this.serial(async()=>{
+  settleOriginal(account:string,policy:Policy,guard:()=>void,transport:WalletSignedSettlementTransport,reviewed:WalletSignedPayRecord):Promise<SignedPaySettlementState>{return this.serial(async()=>{
     const {record,original}=await this.originalForSettlement(account,policy,guard);
+    this.requireReviewed(record,reviewed);
     const authority=this.settlementAuthority(record,transport,guard,true);await authority.refresh();
     const prior=await this.loadSettlement(record,original,policy,authority.guard);authority.guard();if(prior?.phase==="verified")return prior;
     if(prior?.phase==="unknown")throw Error("PAY_SIGNED_SETTLEMENT_RESULT_UNKNOWN");
     const pending:SignedPaySettlementState=Object.freeze({version:2,account,hash:record.transfer.hash,intentDigest:record.paymentResult.intentDigest,idempotencyKey:signedPayIdempotencyKey(record),phase:"unknown",settlement:null});
+    await this.requireRetained(record,policy,authority.guard);authority.guard();
     await this.saveSettlement(pending,record,original,policy,authority.guard);await authority.refresh();authority.guard();
+    await this.requireRetained(record,policy,authority.guard);authority.guard();
     let response:unknown;try{response=await transport.submitOriginal(record,pending.idempotencyKey,authority.guard)}catch{throw Error("PAY_SIGNED_SETTLEMENT_RESULT_UNKNOWN")}
     // A trusted bound business response is public retained evidence after an
     // actual effect. Lock/background suppresses UI, never erases that fact.
@@ -121,13 +124,19 @@ export class WalletSignedPayFlow{
   })}
   /** Authenticated observation with a fresh same-account authority may recover
    * an old receipt. It cannot replace/re-sign/rebind the old intent or submit. */
-  readOriginalReceipt(account:string,policy:Policy,guard:()=>void,transport:WalletSignedSettlementTransport):Promise<SignedPaySettlementState>{return this.serial(async()=>{
+  readOriginalReceipt(account:string,policy:Policy,guard:()=>void,transport:WalletSignedSettlementTransport,reviewed:WalletSignedPayRecord):Promise<SignedPaySettlementState>{return this.serial(async()=>{
     const {record,original}=await this.originalForSettlement(account,policy,guard);
+    this.requireReviewed(record,reviewed);
     const authority=this.settlementAuthority(record,transport,guard,false);await authority.refresh();authority.guard();
+    await this.requireRetained(record,policy,authority.guard);authority.guard();
     const response=await transport.readOriginal(record,authority.guard);
-    const settlement=parseSignedPaySettlementResponse(response,record,original,policy,()=>{});
+    // A read has no remote side effect to preserve. Do not adopt an answer
+    // after revocation, expiration or a change of the reviewed original.
+    await authority.refresh();
+    await this.requireRetained(record,policy,authority.guard);authority.guard();
+    const settlement=parseSignedPaySettlementResponse(response,record,original,policy,authority.guard);
     const verified:SignedPaySettlementState=Object.freeze({version:2,account,hash:record.transfer.hash,intentDigest:record.paymentResult.intentDigest,idempotencyKey:signedPayIdempotencyKey(record),phase:"verified",settlement});
-    await this.saveSettlement(verified,record,original,policy,()=>{});guard();return verified;
+    await this.saveSettlement(verified,record,original,policy,authority.guard);authority.guard();return verified;
   })}
   acknowledgeSettled(account:string,reviewedHash:string,policy:Policy,guard:()=>void):Promise<WalletSignedPayReceipt>{return this.serial(async()=>{
     const {record,original}=await this.originalForSettlement(account,policy,guard);
@@ -170,6 +179,13 @@ export class WalletSignedPayFlow{
       if(hash!==null&&seen.has(hash))throw Error();return Object.freeze({receipts:Object.freeze(receipts),nextCursor:hash});
     }catch{guard();throw Error("PAY_SIGNED_RECEIPT_STORAGE_UNAVAILABLE")}
   })}
+  private requireReviewed(actual:WalletSignedPayRecord,reviewed:WalletSignedPayRecord){
+    if(!reviewed||canonicalJSON(actual)!==canonicalJSON(reviewed))throw Error("PAY_SIGNED_REVIEW_MISMATCH");
+  }
+  private async requireRetained(reviewed:WalletSignedPayRecord,policy:Policy,guard:()=>void){
+    const {record}=await this.originalForSettlement(reviewed.account,policy,guard);
+    guard();this.requireReviewed(record,reviewed);
+  }
   private async originalForSettlement(account:string,policy:Policy,guard:()=>void){
     if(payOwner(this.storage).has(account))throw Error("PAY_SIGNED_RECORD_UNAVAILABLE");
     const record=await this.load(account,policy,guard);guard();if(!record)throw Error("PAY_SIGNED_ORIGINAL_UNAVAILABLE");
@@ -224,8 +240,9 @@ export class WalletSignedPayFlow{
     if(prior===null){await this.storage.setItem(nodeKey,raw);guard()}if(await this.storage.getItem(nodeKey)!==raw)throw Error();guard();
     await this.storage.setItem(headKey,hash);guard();if(await this.storage.getItem(headKey)!==hash)throw Error();guard();
   }
-  checkOriginal(account:string,policy:Policy,chain:NativeChainClient,guard:()=>void):Promise<NativeTransferOutboxEntry>{return this.serial(async()=>{
+  checkOriginal(account:string,policy:Policy,chain:NativeChainClient,guard:()=>void,reviewed:WalletSignedPayRecord):Promise<NativeTransferOutboxEntry>{return this.serial(async()=>{
     const record=await this.load(account,policy,guard);guard();if(!record)throw Error("PAY_SIGNED_ORIGINAL_UNAVAILABLE");
+    this.requireReviewed(record,reviewed);
     let original=await this.readBoundOriginal(account,record.transfer.hash);guard();
     if(chain.origin!==record.origin)throw Error("PAY_SIGNED_ORIGINAL_MISMATCH");
     if(!original){original=await this.outbox.retainUnknown(account,record.origin,record.transfer,record.paymentResult.issuedAt,guard);guard()}

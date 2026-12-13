@@ -1161,7 +1161,7 @@ function WalletPayHistoryModal({account,close}:{account:WalletAccount;close:()=>
   const load=async(more:boolean)=>{const action=gate.acquire();if(!action)return;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);try{lease=scope.begin({account:account.account});const retained=await walletPayFlow.recovery(account.account,lease.assert);lease.assert();setRecovery(retained);const page=await walletPayFlow.history(account.account,lease.assert,more?cursor:null,10);lease.assert();if(more&&page.receipts.some(item=>receipts.some(prior=>prior.binding.hash===item.binding.hash)))throw new Error("Repeated receipt page");setReceipts(previous=>more?[...previous,...page.receipts]:page.receipts);setCursor(page.nextCursor);setLoaded(true)}catch{if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(c("Saved receipts could not be verified. Original records are kept; this does not permit paying again.","暂时无法核对已保存收据。原记录仍被保留，不代表可以重新付款。"))}finally{const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}};
   useEffect(()=>{setRecovery(null);setReceipts([]);setCursor(null);setLoaded(false);void load(false);return()=>scope.cancel()},[account.account,scope]);
   const recover=async(mode:"check"|"done")=>{if(offlineQA||!recovery?.hash||!recovery.actions.includes(mode))return;const action=gate.acquire();if(!action)return;const reviewedHash=recovery.hash;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);try{lease=scope.begin({account:account.account});
-    if(mode==="check")await walletPayFlow.checkOriginal(account.account,chainClient(),lease.assert);
+    if(mode==="check")await walletPayFlow.checkOriginal(account.account,chainClient(),lease.assert,recovery);
     else await walletPayFlow.acknowledgeSettled(account.account,reviewedHash,lease.assert);
     lease.assert();const retained=await walletPayFlow.recovery(account.account,lease.assert);lease.assert();setRecovery(retained);
     const page=await walletPayFlow.history(account.account,lease.assert,null,10);lease.assert();setReceipts(page.receipts);setCursor(page.nextCursor);setLoaded(true);
@@ -1269,11 +1269,11 @@ function WalletSignedPayModal({account,invoiceID,integration,close}:{account:Wal
     if(!recovery||!recovery.actions.includes(mode))return;const reviewed=recovery,action=gate.acquire();if(!action)return;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);
     try{
       lease=scope.begin({account:account.account});const guard=()=>current(lease!);guard();
-      if(mode==="check")await walletSignedPayFlow.checkOriginal(account.account,integration.policy,storedChainClient(reviewed.record.origin),guard);
+      if(mode==="check")await walletSignedPayFlow.checkOriginal(account.account,integration.policy,storedChainClient(reviewed.record.origin),guard,reviewed.record);
       else if(mode==="done")await walletSignedPayFlow.acknowledgeSettled(account.account,reviewed.record.transfer.hash,integration.policy,guard);
       else{const transport=await integration.getSettlementTransport(reviewed.record,guard);guard();
-        if(mode==="settle")await walletSignedPayFlow.settleOriginal(account.account,integration.policy,guard,transport);
-        else await walletSignedPayFlow.readOriginalReceipt(account.account,integration.policy,guard,transport);
+        if(mode==="settle")await walletSignedPayFlow.settleOriginal(account.account,integration.policy,guard,transport,reviewed.record);
+        else await walletSignedPayFlow.readOriginalReceipt(account.account,integration.policy,guard,transport,reviewed.record);
       }
       guard();await refreshSaved(lease);
     }catch(caught){if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(message(caught))}

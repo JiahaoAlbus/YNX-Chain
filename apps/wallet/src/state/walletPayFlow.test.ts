@@ -259,3 +259,18 @@ test("multiple completed invoices retain independent receipts across history pag
   assert.equal((await restarted.receipt(account,nextSigned.hash))?.transfer.hash,nextSigned.hash);
   await assert.rejects(()=>restarted.payReviewed(next,account,second.chain,guard,async()=>nextSigned),/PAY_INVOICE_ALREADY_PAID/);
 });
+
+test("a reopened legacy history action cannot check a payment other than the original invoice and hash on screen",async()=>{
+  const f=setup();await f.flow.payReviewed(invoice,account,f.chain,guard,async()=>signed);
+  const review=(await f.flow.recovery(account,guard))!;
+  const before=new Map(f.storage.values);let checks=0;
+  f.chain.checkTransferDurability=async(_transaction,hash)=>{
+    checks++;assert.equal(hash,signed.hash);return {status:"not_found",evidence:null};
+  };
+  for(const stale of [{...review,hash:"0x"+"0".repeat(64)},{...review,invoice:{...review.invoice,id:"invoice-002"}}]){
+    await assert.rejects(f.flow.checkOriginal(account,f.chain,guard,stale),/REVIEW_MISMATCH/);
+  }
+  assert.equal(checks,0);assert.deepEqual(f.storage.values,before);
+  assert.equal((await f.flow.checkOriginal(account,f.chain,guard,review)).hash,signed.hash);
+  assert.equal(checks,1);assert.equal(f.broadcasts(),1);
+});

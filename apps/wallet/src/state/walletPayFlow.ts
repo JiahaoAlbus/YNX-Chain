@@ -145,9 +145,12 @@ export class WalletPayFlow {
     });
   }
   /** Public original-hash status only. Does not sign, resend or settle. */
-  async checkOriginal(account:string,chain:NativeChainClient,guard:Guard):Promise<NativeTransferOutboxEntry>{
+  async checkOriginal(account:string,chain:NativeChainClient,guard:Guard,reviewed:WalletPayReview):Promise<NativeTransferOutboxEntry>{
     return this.serial(async()=>{
       guard();const binding=await this.load(account);guard();if(!binding)throw new WalletPayError("PAY_ORIGINAL_PAYMENT_MISSING");
+      if(!reviewed||reviewed.account!==account||reviewed.hash!==binding.hash||
+        JSON.stringify(reviewed.invoice)!==JSON.stringify(binding.invoice))
+        throw new WalletPayError("PAY_ORIGINAL_REVIEW_MISMATCH");
       if(binding.origin!==chain.origin)throw new WalletPayError("PAY_ORIGINAL_CHAIN_ORIGIN_REQUIRED");
       return this.outbox.checkStatus(account,binding.hash,chain,guard);
     });

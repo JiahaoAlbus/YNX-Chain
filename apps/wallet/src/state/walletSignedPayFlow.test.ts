@@ -36,7 +36,7 @@ test("r2 full Pay reject-before-write remains readable by normal owner without s
   const sameOwner=new WalletSignedPayFlow(f.storage,new NativeTransferOutbox(f.storage),f.legacy),recovery=(await sameOwner.recovery(f.account,f.policy,()=>{}))!;
   assert.equal(canonicalJSON(recovery.record),canonicalJSON(original));assert.equal(recovery.localRetention?.durable,false);assert.equal(recovery.localRetention?.storageCause?.message,'QA_PAY_WRITE_REJECTED');assert.deepEqual(recovery.actions,[]);
   assert.equal(recovery.paymentAuthorized,false);assert.equal(f.counts().reads,1);assert.equal(f.broadcasts(),0);assert.equal(f.operations.isUnlocked(),false);
-  await assert.rejects(sameOwner.settleOriginal(f.account,f.policy,()=>{},{} as any),/RECORD_UNAVAILABLE/);
+  await assert.rejects(sameOwner.settleOriginal(f.account,f.policy,()=>{},{} as any,record),/RECORD_UNAVAILABLE/);
   const cold=new Memory();cold.values=new Map(f.storage.values);const coldFlow=new WalletSignedPayFlow(cold,new NativeTransferOutbox(cold),{read:async()=>null,hasPaidInvoice:async()=>false});
   assert.equal(await coldFlow.read(f.account,f.policy,()=>{}),null);assert.equal(await coldFlow.recovery(f.account,f.policy,()=>{}),null);
   await assert.rejects(new NativeTransferOutbox(cold).sendNew(f.account,f.chain,()=>{},async()=>{throw Error('must not sign again')}));
@@ -154,8 +154,9 @@ test("existing native journal with different bytes is never overwritten by signe
     const other=createSignedNativeTransfer({accountSecret:"01".repeat(32),to:f.input.review.to,amount:26,nonce:3});
     // Native v1 retains its original serializer/order; do not use the signed
     // Pay record's canonical JSON encoder to rewrite that legacy wire.
+    const record=(await f.flow.read(f.account,f.policy,()=>{}))!;
     const changed=JSON.stringify({...original,...other});await f.storage.setItem(key,changed);
-    await assert.rejects(f.flow.checkOriginal(f.account,f.policy,f.chain,()=>{}),/ORIGINAL_MISMATCH/);
+    await assert.rejects(f.flow.checkOriginal(f.account,f.policy,f.chain,()=>{},record),/ORIGINAL_MISMATCH/);
     await assert.rejects(f.flow.recovery(f.account,f.policy,()=>{}),/ORIGINAL_MISMATCH/);
     assert.equal(f.storage.values.get(key),changed);assert.equal(f.broadcasts(),1);
   }finally{f.lease.finish()}
@@ -185,7 +186,7 @@ test("explicit original-hash check repairs a missing native journal conservative
     await f.flow.payReviewed(f.input);const record=(await f.flow.read(f.account,f.policy,()=>{}))!,before=f.counts();
     await f.storage.deleteItem(NATIVE_OUTBOX_PREFIX+f.account);
     let checked=0;f.chain.checkTransferDurability=async(transaction,hash)=>{checked++;assert.equal(hash,record.transfer.hash);assert.deepEqual(transaction,record.transfer.transaction);return {status:"not_found",evidence:null}};
-    const result=await f.flow.checkOriginal(f.account,f.policy,f.chain,()=>{});
+    const result=await f.flow.checkOriginal(f.account,f.policy,f.chain,()=>{},record);
     assert.equal(result.payload,record.transfer.payload);assert.equal(result.hash,record.transfer.hash);assert.equal(result.phase,"not_found");
     assert.equal(checked,1);assert.deepEqual(f.counts(),before);assert.equal(f.broadcasts(),1);
     assert.equal((await f.flow.recovery(f.account,f.policy,()=>{}))?.state,"transfer_unconfirmed");
