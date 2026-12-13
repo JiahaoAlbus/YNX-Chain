@@ -1,7 +1,7 @@
 import test from'node:test';import assert from'node:assert/strict';import{readFileSync}from'node:fs';import{runInNewContext}from'node:vm';
 const source=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
 function fixture(publishFails=false){
- const handlers=new Map(),calls=[],selection={identityBinding:{deviceId:'PUBLIC-original'},publicPair:{},generation:'1'},request={id:'PUBLIC-registration-review',method:'ynx_registerProductDeviceV4'};
+ const handlers=new Map(),calls=[],selection={identityBinding:{deviceId:'PUBLIC-original'},publicPair:{},generation:'1'},request={id:'PUBLIC-registration-review',method:'ynx_registerProductDeviceV4',review:{productId:'developer'}};
  const context={handleWalletIPC:(n,f)=>handlers.set(n,f),sensitiveIPC:f=>f(),safeIPC:f=>f(),accountChangeInProgress:false,keyAccess:{current:()=>({assert(){}})},mainWindow:{isDestroyed:()=>false,webContents:{send(n,v){if(publishFails)throw Error('PUBLIC publish');calls.push(['publish',n,v]);}}},originalDeviceCreation:{readStatusDATA:()=>({requestId:'PUBLIC-create'}),readOriginalRegistrationSelectionDATA(id){assert.equal(id,'PUBLIC-create');calls.push(['select']);return selection;}},originalDeviceRegistration:{async prepareReview(value){assert.equal(value,selection);calls.push(['prepare']);return request;},async rejectOriginal(id){calls.push(['reject',id]);return{phase:'cancelled-before-account'};},readStatusDATA:()=>({requestId:request.id,phase:'review'})},Object,Error};
  const start=source.indexOf("handleWalletIPC('wallet:prepare-device-registration'"),end=source.indexOf("handleWalletIPC('wallet:query-original-device'",start);assert(start>=0&&end>start);runInNewContext(source.slice(start,end),context);return{handlers,calls,context,request};
 }
@@ -24,4 +24,26 @@ test('normal local-save IPC works while locked without acquiring a key or effect
  const f=fixture(),digest='d'.repeat(64);f.context.keyAccess.current=()=>{throw Error('PUBLIC no key lease');};f.context.sensitiveIPC=()=>{throw Error('PUBLIC no new sensitive operation');};
  f.context.originalDeviceRegistration.saveOriginalCompletionOutcome=async value=>{assert.equal(value,digest);f.calls.push(['local-save',value]);return{stored:true,queryOnly:true,canRetry:false};};
  const fn=f.handlers.get('wallet:save-device-completion-original');assert.equal((await fn({},digest)).stored,true);assert.deepEqual(f.calls,[['local-save',digest]]);await assert.rejects(fn({},digest,{retry:true}),e=>e.code==='DEVICE_REGISTRATION_ORIGINAL_REQUEST_REQUIRED');assert.equal(f.calls.length,1);
+});
+
+test('Main retains an ordinary Wallet request before presenting its review or cancels on any failure',async()=>{
+ for(const fail of [false,true]){
+  const f=fixture();f.request.review.productId='wallet';
+  const pending={assertCurrent(){f.calls.push(['current']);}};
+  f.context.originalDeviceRegistration.readWalletClientPending=(selection,id)=>{
+   assert.equal(selection.generation,'1');assert.equal(id,f.request.id);return pending;
+  };
+  f.context.walletClient={async remember(original){
+   assert.equal(original,pending);f.calls.push(['persist']);
+   if(fail)throw Error('original unavailable');
+  }};
+  const call=f.handlers.get('wallet:prepare-device-registration')({});
+  if(fail){
+   await assert.rejects(call,/original unavailable/);
+   assert.deepEqual(f.calls,[['select'],['prepare'],['persist'],['reject',f.request.id]]);
+  }else{
+   assert.equal((await call).requestId,f.request.id);
+   assert.deepEqual(f.calls,[['select'],['prepare'],['persist'],['current'],['publish','wallet:provider-request',f.request]]);
+  }
+ }
 });

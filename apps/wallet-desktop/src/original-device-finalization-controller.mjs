@@ -60,7 +60,16 @@ export function createOriginalDeviceFinalizationController({vault,networkId,...e
   SourceAdmission:false,newSession:false,connected:false,keyGenerated:false,registrationResent:false,
   ...(active?.firstPresent?{firstCauseCode:safeCode(active.first)}:{})});
  async function finalizeOriginal(originalRequest){
-  if(arguments.length!==1)fail('DEVICE_FINALIZATION_ORIGINAL_REQUEST_REQUIRED');if(closed)fail('DEVICE_FINALIZATION_RETIRED');
+  if(arguments.length!==1||originalRequest?.productId==='wallet')fail('DEVICE_FINALIZATION_ORIGINAL_REQUEST_REQUIRED');
+  return finish(originalRequest,null);
+ }
+ async function finalizeWalletOriginal(originalRequest,expectedGeneration){
+  if(arguments.length!==2||originalRequest?.productId!=='wallet'||originalRequest.platform!=='macos'||
+     !expectedGeneration)fail('DEVICE_FINALIZATION_ORIGINAL_REQUEST_REQUIRED');
+  return finish(originalRequest,expectedGeneration);
+ }
+ async function finish(originalRequest,expectedGeneration){
+  if(closed)fail('DEVICE_FINALIZATION_RETIRED');
   if(active?.inFlight||active?.effectEntered||active?.cleanupDebt)fail('DEVICE_FINALIZATION_ORIGINAL_QUERY_ONLY');
   const request=parseProductSessionRequest(PRODUCT_SESSION_REGISTRY,originalRequest,new Date());if(request.version!=='4')fail('DEVICE_FINALIZATION_ORIGINAL_V4_REQUEST_REQUIRED');
   vault.authorization.current().assert();const r={security:vault.authorization.status(),phase:'acquiring-source',cleanup:{child:{},source:{}},effectEntered:false,firstPresent:false};active=r;
@@ -84,6 +93,8 @@ export function createOriginalDeviceFinalizationController({vault,networkId,...e
     for(const[k,v]of Object.entries(app))if(request[k]!==v)fail('DEVICE_FINALIZATION_APPLICATION_CHANGED');
     r.peer=captureOriginalDeviceV4RegisteredFinalizationSelection(r.originalReview,r.selected,app);current(r);
     r.selection=readOriginalDeviceV4RegisteredFinalizationForNative(r.peer);
+    if(expectedGeneration!==null&&r.selection.originalGeneration!==expectedGeneration)
+      fail('DEVICE_FINALIZATION_ORIGINAL_GENERATION_CHANGED');
     if(r.selection.identityBinding.deviceId!==request.deviceId)fail('DEVICE_FINALIZATION_ORIGINAL_DEVICE_CHANGED');
     try{r.child=call(r.source,'captureOriginalFinalization',r.peer);}catch(error){r.child=own(error,'partial');throw error;}
     current(r);await call(r.child,'recheck');current(r);r.phase='completing-original-local-association';r.effectEntered=true;
@@ -98,5 +109,5 @@ export function createOriginalDeviceFinalizationController({vault,networkId,...e
   })();r.inFlight=task;try{await task;}finally{r.inFlight=null;}return status();
  }
  async function close(){closed=true;if(active){retire(active);if(active.inFlight)try{await active.inFlight;}catch{}await drain(active);}await imagePreload.close();}
- return Object.freeze({finalizeOriginal,readStatusDATA:status,close});
+ return Object.freeze({finalizeOriginal,finalizeWalletOriginal,readStatusDATA:status,close});
 }

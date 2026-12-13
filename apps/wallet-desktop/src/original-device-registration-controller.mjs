@@ -368,6 +368,26 @@ export function createOriginalDeviceRegistrationController({vault,networkId,auth
   r.nativeMemberSaved=r.nativeMemberCaptured===true;r.completionEntrySaved=r.completionEntrySelected===true;r.responseSaved=r.responseCaptured===true;
   return saved;
  }
- return Object.freeze({prepareReview,prepareAccountApprovalReview,prepareCompletionReview,approveOriginal,rejectOriginal,readOriginalPairOutcome,readOriginalCompletionOutcome,saveOriginalCompletionOutcome,close,readStatusDATA:()=>status(active),
+ // Same Native pending owner and independent creation selection. Never a
+ // request provided by an open-url event, renderer, or account:read alias.
+ function readWalletClientPending(selection,reviewId){
+   const r=active;
+   if(!r||r.kind!=='pair'||r.phase!=='review'||r.request?.id!==reviewId||
+      r.view.request.productId!=='wallet'||r.view.request.platform!=='macos')fail('WALLET_CLIENT_ORIGINAL_REQUIRED');
+   const requestOriginal=canonicalJSON(r.view.request),{requestDigest}=r.view;
+   const {registrationOriginal,pendingId}=r.view.scope;
+   const assertCurrent=()=>{
+     current(r);
+     if(active!==r||r.decided||r.phase!=='review'||r.clientClosed)fail('WALLET_CLIENT_NOT_CURRENT');
+     const view=r.client.readOriginalRegistrationReviewDATA(selection);
+     if(canonicalJSON(view.request)!==requestOriginal||view.requestDigest!==requestDigest||
+        view.scope.registrationOriginal!==registrationOriginal||view.scope.pendingId!==pendingId)
+       fail('WALLET_CLIENT_NOT_CURRENT');
+     current(r);
+   };
+   assertCurrent();
+   return Object.freeze({requestOriginal,requestDigest,registrationOriginal,account:r.security.account,networkId,assertCurrent});
+ }
+ return Object.freeze({readWalletClientPending,prepareReview,prepareAccountApprovalReview,prepareCompletionReview,approveOriginal,rejectOriginal,readOriginalPairOutcome,readOriginalCompletionOutcome,saveOriginalCompletionOutcome,close,readStatusDATA:()=>status(active),
   isPendingReview:id=>active?.request?.id===id&&active.phase==='review'&&!active.retired&&!closed});
 }

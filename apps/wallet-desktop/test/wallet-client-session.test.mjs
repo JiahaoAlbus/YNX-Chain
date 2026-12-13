@@ -1,0 +1,107 @@
+// Public application and negative return only. No authority is established.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
+import {readFileSync,writeFileSync,realpathSync,rmSync,mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {canonicalJSON,createProductSessionRequest,productSessionRequestDigest,createProductSessionReturnURL} from '@ynx-chain/wallet-auth';
+import {PQ_PROTOCOL_VERSION,PQ_SUITE} from '@ynx-chain/wallet-auth/pq-wallet-contract';
+import {inspectProductSessionDeviceRegistrationOriginalV4Data} from '@ynx-chain/wallet-auth/product-session-device-registration-v4';
+import {walletDeviceLedger,walletClientSession} from '../src/wallet-client-session.mjs';
+import {originalJournal} from '../src/wallet-client-ledger.mjs';
+import {installedClientRegistry,clientNetwork,walletApplication} from '../src/wallet-client-application.mjs';
+
+const publicOnly=JSON.parse(readFileSync(new URL('./fixtures/pq-account-initial-public.json',import.meta.url))).expected;
+const account=publicOnly.owner,guard={account,assert(){}};
+function storage(){
+  const key=randomBytes(32);
+  return {isEncryptionAvailable:()=>true,encryptString(raw){
+    const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+    return Buffer.concat([iv,cipher.update(raw),cipher.final(),cipher.getAuthTag()]);
+  },decryptString(raw){
+    const cipher=createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));cipher.setAuthTag(raw.subarray(-16));
+    return Buffer.concat([cipher.update(raw.subarray(12,-16)),cipher.final()]).toString();
+  }};
+}
+function space(t){
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),'public-application-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));return dir;
+}
+const only={skip:process.platform==='win32'||!process.getuid()};
+test('private request state survives cold read, a pending stop, changes of profile and corruption',only,async t=>{
+  const dir=space(t),safe=storage(),open=()=>walletDeviceLedger(dir,safe);
+  const key='d'.repeat(64),request={nonce:'A'.repeat(32),state:'S'.repeat(32)};
+  const row={version:1,account,networkId:clientNetwork,phase:'review',requestDigest:key,
+    requestOriginal:canonicalJSON(request),registrationOriginal:'public registration bytes',sessionOriginal:null};
+  await open().remember(row,guard);
+  assert.deepEqual(await open().lookup(request.nonce,request.state,guard),row);
+  assert.equal(await open().lookup(request.state,request.nonce,guard),null);
+  await assert.rejects(open().remember(row,guard));
+  const path=join(dir,'wallet-device-sessions-v1','state-'+key+'.json');
+  const before=readFileSync(path,'utf8');
+  for(const field of [request.nonce,row.registrationOriginal,account])assert.ok(!before.includes(field));
+  const held=await open().load(key,guard);
+  await assert.rejects(walletDeviceLedger(dir,storage()).load(key,guard));
+  await assert.rejects(open().load(key,{account:'0x'+'f'.repeat(40),assert(){}}));
+  await assert.rejects(open().transition(held,'bound','forged',guard));
+  const reserved=await open().transition(held,'finalizing','original',guard);
+  assert.equal((await open().load(key,guard)).row.sessionOriginal,'original');
+  await assert.rejects(open().transition(reserved,'bound','other',guard));
+  const pendingBytes=readFileSync(path);
+  await assert.rejects(open().transition(held,'bound','stale',guard));
+  const stopped=await open().transition(reserved,'stopped',null,guard);
+  assert.equal((await open().load(key,guard)).row.phase,'stopped');
+  await assert.rejects(open().transition(stopped,'finalizing',null,guard));
+  await assert.rejects(open().transition(reserved,'bound','late',guard));
+  writeFileSync(path,pendingBytes);
+  assert.equal((await open().load(key,guard)).row.phase,'stopped');
+  await assert.rejects(open().transition(reserved,'bound','original',guard),{code:'WALLET_V4_REVOCATION_UNRESOLVED'});
+  const changed=JSON.parse(readFileSync(path,'utf8'));changed.iv=randomBytes(12).toString('base64url');
+  writeFileSync(path,JSON.stringify(changed)+'\n');
+  await assert.rejects(open().load(key,guard));
+});
+
+const pinned=(()=>{try{return installedClientRegistry();}catch{return null;}})();
+test('ordinary macOS identity, original nonce and device bind the negative return after a cold restart',
+  {skip:only.skip||!pinned},async t=>{
+  const dir=space(t),safe=storage(),at=new Date(),deviceId='wm-'+'89'.repeat(32);
+  const binding={protocolVersion:PQ_PROTOCOL_VERSION,suite:PQ_SUITE,chainId:clientNetwork,owner:account,
+    pkA:Buffer.from(publicOnly.pkA,'hex').toString('base64url'),pkB:Buffer.from(publicOnly.pkB,'hex').toString('base64url')};
+  const application=walletApplication(binding,deviceId,'installed-application');
+  const {account:address,...identity}=application.body.identity;
+  const registrationOriginal=canonicalJSON({...identity,version:'4',registrationId:'00000000-0000-4000-8000-000000000002',
+    generation:'1',revision:'1',pkA:'33'.repeat(2592),pkB:'44'.repeat(64),registeredAt:new Date(+at-1000).toISOString(),
+    expiresAt:new Date(+at+600000).toISOString(),revokedAt:null});
+  const {record,registrationDigest}=inspectProductSessionDeviceRegistrationOriginalV4Data(Buffer.from(registrationOriginal));
+  const request=createProductSessionRequest(pinned,{productId:'wallet',platform:'macos',deviceId,
+    deviceAlgorithm:PQ_SUITE,deviceRegistrationId:record.registrationId,deviceRegistrationRevision:'1',
+    deviceRegistrationDigest:registrationDigest,nonce:'N'.repeat(32),state:'S'.repeat(32),purpose:'Public client reference only',
+    scopes:['account:read']},at);
+  const raw=createProductSessionReturnURL(pinned,request,{result:'rejected',reason:'user_rejected'},at);
+  let currentDevice=deviceId;
+  const vault={authorization:{current:()=>guard},readWalletApplicationBinding:async()=>({deviceId:currentDevice,publicBinding:binding})};
+  const open=()=>walletClientSession({vault,profilePath:dir,safe,checkInstallation(){},
+    store:{readSessionOriginal:async()=>null},finalization:{finalizeWalletOriginal(){assert.fail('no issuer')}}});
+  const requestDigest=productSessionRequestDigest(pinned,request,at);
+  const pending={requestOriginal:canonicalJSON(request),requestDigest,registrationOriginal,account,networkId:clientNetwork,assertCurrent(){}};
+  await assert.rejects(open().remember(pending));
+  const intake=originalJournal(join(dir,'wallet-client-applications-v1'));
+  intake.claim('request',application.operationId,application.original);
+  intake.claim('receipt',application.operationId,canonicalJSON({version:1,operationId:application.operationId,digest:application.digest,received:true}));
+  await assert.rejects(open().remember({...pending,account:'0x'+(account[2]==='2'?'3':'2').repeat(40)}));
+  assert.equal(await open().remember(pending),requestDigest);
+  await assert.rejects(open().remember(pending),{code:'WALLET_CLIENT_QUERY_ONLY'});
+  const view=await open().callback(raw);
+  assert.equal(view.code,'WALLET_CLIENT_REJECTION_REPORTED');assert.equal(view.matched,true);
+  assert.equal(view.transactionAuthorized,false);assert.equal(view.authorityGranted,false);
+  assert.equal((await open().callback(raw+'&other=1')).matched,false);
+  assert.equal((await open().callback(raw.replace('N'.repeat(32),'B'.repeat(32)))).matched,false);
+  currentDevice='wm-'+'11'.repeat(32);await assert.rejects(open().callback(raw));currentDevice=deviceId;
+  await assert.rejects(open().manage('finish',requestDigest));
+  await assert.rejects(open().manage('current',requestDigest));
+  const stopped=await open().manage('stop',requestDigest);
+  assert.equal(stopped.remoteRevocationConfirmed,false);
+  assert.equal((await open().manage('current',requestDigest)).phase,'stopped');
+  assert.equal((await open().callback(raw)).matched,false);
+});

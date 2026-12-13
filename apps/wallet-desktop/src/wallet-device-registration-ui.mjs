@@ -39,6 +39,54 @@ export function bindDeviceRegistrationUI({root,api,readContext,readCreation}){
      finally{busy=false;await refresh();render();}
     });item.append(completion);
    }
+   if(row.productId==='wallet'&&row.recordVersion===3&&row.completionResponseRetained===true&&
+      typeof api.manageOriginalSession==='function'){
+     const panel=root.createElement('div'),note=root.createElement('p');item.append(panel);
+     let running=false;
+     const selected=historySelection;
+     const here=()=>historySelection===selected&&same(selected)&&panel.isConnected!==false;
+     function draw(phase,message){
+       panel.replaceChildren();note.textContent=message;panel.append(note);
+       function control(action,text){
+         const b=root.createElement('button');b.type='button';b.textContent=text;
+         b.addEventListener('click',async()=>{
+           if(running||busy||!here())return;
+           if(action==='confirm-stop'){
+             draw('confirm-stop','只停止本钱包使用这次授权。服务端是否撤销需另行确认，历史记录将保留。');return;
+           }
+           running=true;b.disabled=true;
+           try{
+             const answer=await api.manageOriginalSession(action,row.requestDigest);
+             if(!here())return;
+             const v=answer?.value;
+             if(answer?.ok!==true||v.account!==selected.account||v.requestDigest!==row.requestDigest||
+               v.transactionAuthorized!==false||v.retryAuthorized!==false||v.remoteRevocationConfirmed!==false)
+               throw Error('Unbound device response');
+             const text={
+               review:'本机尚未关联。请核对原申请，关联本身不会批准交易。',
+               finalizing:'上次本机关联结果未知。请保留原记录，不要重复提交。',
+               bound:'已保留本机关联。可查询当前账户读取权限。',
+               stopped:'本机已停止使用这次授权。服务端撤销尚未确认。',
+               observed:'查询时账户读取权限有效。此结果不代表可以签名或付款。'
+             }[v.phase];
+             if(!text||(action==='stop'&&v.phase!=='stopped')||
+               (v.phase==='observed'&&(action!=='current'||!Number.isFinite(Date.parse(v.expiresAt))||Date.parse(v.expiresAt)<=Date.now())))
+               throw Error('Unconfirmed authorization');
+             draw(v.phase,text);
+           }catch{if(here())draw('inspect',action==='stop'?'停止结果待核对。请检查本机记录，远端权限未确认。':'暂时无法确认权限。原申请已保留，请稍后查询。');}
+           finally{running=false;}
+         });
+         panel.append(b);
+       }
+       if(phase==='confirm-stop'){control('stop','确认仅停用本机权限');control('status','返回');return;}
+       if(phase==='inspect'){control('status','检查本机授权记录');return;}
+       if(phase==='review')control('finish','关联这个设备');
+       if(phase==='finalizing')control('current','核对原关联结果');
+       if(['bound','observed'].includes(phase))control('current','查询当前权限');
+       if(phase!=='stopped')control('confirm-stop','停用本机权限');
+     }
+     draw('inspect','设备关联和交易批准分别确认。');
+   }
    history.append(item);
   }
  }

@@ -358,6 +358,10 @@ async function act(action) {
 }
 
 function authorizationErrorText(result) {
+  if(result?.code==='WALLET_CLIENT_REFERENCE_UNKNOWN')
+    return '收到原申请的返回编号。请在安全设置里核对当前权限，返回链接本身不能授权。';
+  if(result?.code==='WALLET_CLIENT_REJECTION_REPORTED'&&result.matched===true)
+    return '原申请返回了拒绝提示。未授予新权限，可在安全设置里核对原记录。';
   if (result?.code?.startsWith('WALLET_CLIENT_')) return document.documentElement.lang.startsWith('zh')
     ? '无法核对钱包的原请求，授权状态未知。本次返回没有授予权限。'
     : 'Could not verify the original Wallet request. Authorization is unknown. This return granted no permissions.';

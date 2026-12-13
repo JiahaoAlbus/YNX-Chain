@@ -62,6 +62,7 @@ import {originalAuthIdentityStartupUnresolved} from '../../../packages/wallet-au
 import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {walletClientSession} from './wallet-client-session.mjs';
 import {walletClientIntake} from './wallet-client-intake.mjs';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
 import {isWalletClientReturn,consumeWalletClientReturn} from './wallet-client-return.mjs';
@@ -156,6 +157,7 @@ const evidencePath = process.env.YNX_WALLET_EVIDENCE_PATH;
 let mainWindow;
 let walletWindowTitle=app.isPackaged?"YNX Wallet":"YNX Wallet · 测试构建 / QA · 源码未验证";
 let authorizationController;
+let walletClient=null,unclaimedWalletReturn=null;
 let protocolReady = false;
 let lastCallback = null;
 let walletAuthority;
@@ -461,6 +463,12 @@ handleWalletIPC("wallet:camera-end", (_event, id) => safeIPC(() => {recipientCam
 let lastReviewAccount = null;
 let originalAdmissionSecurityStamp = null;
 keyAccess.subscribe(state => {
+  if(state.locked||state.authenticating||state.account!==lastReviewAccount)walletClient?.cancel();
+  if(walletClient&&unclaimedWalletReturn&&!state.locked&&!state.authenticating){
+    const delayed=unclaimedWalletReturn;unclaimedWalletReturn=null;
+    if(Date.now()>=delayed.at&&Date.now()-delayed.at<120000)
+      setImmediate(()=>{void handleCallback(delayed.raw).catch(()=>{});});
+  }
   const admissionStamp=[state.revision,state.locked,state.account,state.authenticating].join(':');
   if(admissionStamp!==originalAdmissionSecurityStamp){originalAdmissionSecurityStamp=admissionStamp;try{nativePayMainEntry?.cancel();}catch(cause){preservePayInvalidationFailure(cause);}originalAdmissionEntry.securityChanged();}
   recipientCameraPermission.invalidate();
@@ -744,6 +752,11 @@ handleWalletIPC('wallet:prepare-device-registration',(_event,...args)=>sensitive
  const state=originalDeviceCreation.readStatusDATA(),selection=originalDeviceCreation.readOriginalRegistrationSelectionDATA(state.requestId);let request;
  try{
   request=await originalDeviceRegistration.prepareReview(selection);keyAccess.current().assert();
+  if(request.review.productId==='wallet'){
+    if(!walletClient)throw Error('WALLET_CLIENT_REGISTRY_UNAVAILABLE');
+    const pending=originalDeviceRegistration.readWalletClientPending(selection,request.id);
+    await walletClient.remember(pending);pending.assertCurrent();
+  }
   if(!mainWindow||mainWindow.isDestroyed())throw Error('Wallet review window is unavailable.');
   mainWindow.webContents.send('wallet:provider-request',request);keyAccess.current().assert();return Object.freeze({requestId:request.id,phase:'review'});
  }catch(cause){if(request)try{await originalDeviceRegistration.rejectOriginal(request.id);}catch{}throw cause;}
@@ -758,6 +771,10 @@ handleWalletIPC('wallet:prepare-device-completion',(_event,...args)=>sensitiveIP
   if(!mainWindow||mainWindow.isDestroyed())throw Error('Wallet review window is unavailable.');
   mainWindow.webContents.send('wallet:provider-request',request);keyAccess.current().assert();return Object.freeze({requestId:request.id,phase:'review'});
  }catch(cause){if(request)try{await originalDeviceRegistration.rejectOriginal(request.id);}catch{}throw cause;}
+}));
+handleWalletIPC('wallet:manage-original-session',(_event,...args)=>sensitiveIPC(async()=>{
+  if(args.length!==2||!walletClient||accountChangeInProgress)throw Error('WALLET_CLIENT_ORIGINAL_REQUIRED');
+  return walletClient.manage(...args);
 }));
 handleWalletIPC('wallet:device-registration-history',(_event,...args)=>sensitiveIPC(async()=>{
  if(args.length)throw Object.assign(Error('Read the selected account only.'),{code:'DEVICE_REGISTRATION_ZERO_INPUT'});
@@ -1120,10 +1137,19 @@ handleWalletIPC("wallet:provider-action", (event, id, action) => sensitiveIPC(as
 async function handleCallback(rawValue) {
   if (typeof localAccountQA !== 'undefined' && localAccountQA) return;
   if (isWalletClientReturn(rawValue)) {
-    // This product graph has no admitted outbound Wallet request. Inbound
-    // DApp reviews and URL-supplied references cannot serve as its original.
     const recipient=mainWindow;
-    const result=await consumeWalletClientReturn(rawValue);
+    let result;
+    if(typeof walletClient!=='undefined'&&walletClient){
+      if(keyAccess.status().locked||keyAccess.status().authenticating){
+        // Preserve at most one untrusted return until a real foreground unlock.
+        // No browser launch, approval, or credential request from a deep link.
+        if(Buffer.byteLength(rawValue)<=4096&&!unclaimedWalletReturn)
+          unclaimedWalletReturn={raw:rawValue,at:Date.now()};
+        return;
+      }
+      try{result=await keyAccess.run(()=>walletClient.callback(rawValue));}catch{}
+    }
+    result??=await consumeWalletClientReturn(rawValue);
     if (recipient && recipient===mainWindow && !recipient.isDestroyed())
       recipient.webContents.send('wallet:authorization-error',{...result,acceptedForReview:false,callbackEmitted:false});
     return;
@@ -1361,6 +1387,14 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     transactionSender: new CanonicalTransactionSender({ network: accountNetwork, fetchImpl: net.fetch.bind(net), pqReadTypedOriginal:createPQTypedActionNodeReader().readOriginal, intentStore:originalTransactionIntentStore })
   });
   originalDeviceRegistration=createOriginalDeviceRegistrationController({vault:passwordVault,networkId:PQ_CANONICAL_NETWORK_ID,authority:walletAuthority});
+  if(process.platform==='darwin'&&app.isPackaged&&!localAccountQA&&!isolatedProfile){
+    const checkInstallation=()=>{
+      if(!app.isPackaged||app.getAppPath()!==path.join(process.resourcesPath,'app')||
+         app.getPath('userData')!==userData||accountChangeInProgress)throw Error('WALLET_CLIENT_CHANGED');
+    };
+    walletClient=walletClientSession({vault:passwordVault,store:originalTransactionIntentStore,
+      finalization:originalDeviceFinalization,profilePath:userData,safe:safeStorage,checkInstallation});
+  }
   authorizationController = new DesktopAuthorizationController({ authority: walletAuthority, openExternal: url => keyAccess.current().deliver(() => shell.openExternal(url)) });
   nativeWallet = new NativeWalletService({ vault: walletAuthority.vault, sender: walletAuthority.transactionSender, network: accountNetwork, onTransferAttempt: record => { mainWindow?.webContents.send("wallet:transfer-attempt",record); } });
   // Never load the legacy transfer service. Only authenticated reads of

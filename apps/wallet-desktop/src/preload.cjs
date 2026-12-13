@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("ynxWallet", {
   prepareDeviceRegistration:()=>ipcRenderer.invoke('wallet:prepare-device-registration'),
   prepareDeviceCompletion:digest=>ipcRenderer.invoke('wallet:prepare-device-completion',digest),
   deviceRegistrationStatus:()=>ipcRenderer.invoke('wallet:device-registration-status'),
+  manageOriginalSession:(action,digest)=>ipcRenderer.invoke('wallet:manage-original-session',action,digest),
   deviceRegistrationHistory:()=>ipcRenderer.invoke('wallet:device-registration-history'),
   deviceRegistrationOutcome:digest=>ipcRenderer.invoke('wallet:device-registration-outcome',digest),
   deviceCompletionOutcome:digest=>ipcRenderer.invoke('wallet:device-completion-outcome',digest),

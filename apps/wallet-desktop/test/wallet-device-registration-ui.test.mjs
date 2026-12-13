@@ -34,3 +34,40 @@ test('a successful IPC envelope without confirmed original storage never display
   assert.match(nodes.get('#app-device-local-save-status').textContent,/Local save unconfirmed/);assert.equal(nodes.get('#app-device-local-save').hidden,false);
  }
 });
+
+test('Wallet completion history offers read-only reconciliation after interrupted association, never a second finish',async()=>{
+ class Element{
+  children=[];textContent='';events={};
+  replaceChildren(){this.children=[];}
+  append(...nodes){this.children.push(...nodes);}
+  addEventListener(name,fn){this.events[name]=fn;}
+ }
+ const nodes=new Map(['#app-device-register','#app-device-register-cancel','#app-device-register-status','#app-device-registration-history'].map(id=>[id,new Element()]));
+ const context={account:'PUBLIC-account',revision:1,locked:false},calls=[],requestDigest='f'.repeat(64);
+ let unlock;
+ const ui=bindDeviceRegistrationUI({root:{querySelector:id=>nodes.get(id),createElement:()=>new Element()},
+   readContext:()=>context,readCreation:()=>({phase:'idle'}),api:{
+    async deviceRegistrationStatus(){return{ok:true,value:{phase:'idle'}};},
+    async deviceRegistrationHistory(){return{ok:true,value:[{recordVersion:3,productId:'wallet',createdAt:'PUBLIC time',requestDigest,completionResponseRetained:true}]};},
+    async manageOriginalSession(action,key){
+      calls.push([action,key]);
+      if(action==='current')await new Promise(resolve=>{unlock=resolve;});
+      return {ok:true,value:{account:'PUBLIC-account',requestDigest,phase:action==='status'?'finalizing':action==='stop'?'stopped':'observed',
+        transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false,expiresAt:new Date(Date.now()+30000).toISOString()}};
+    }
+   }});
+ await ui.refresh();const panel=nodes.get('#app-device-registration-history').children[0].children[3];
+ const find=label=>panel.children.find(el=>el.textContent===label);
+ await find('检查本机授权记录').events.click();
+ assert.equal(find('关联这个设备'),undefined);
+ const action=find('核对原关联结果');
+ const pending=action.events.click();await action.events.click();context.revision++;unlock();await pending;
+ assert.deepEqual(calls,[['status',requestDigest],['current',requestDigest]]);
+ assert.doesNotMatch(panel.children[0].textContent,/查询时账户读取权限有效/);
+ context.revision++;await ui.refresh();const second=nodes.get('#app-device-registration-history').children[0].children[3];
+ const click=label=>second.children.find(el=>el.textContent===label).events.click();
+ await click('检查本机授权记录');await click('停用本机权限');await click('确认仅停用本机权限');
+ assert.equal(second.children.length,1);
+ assert.match(second.children[0].textContent,/服务端撤销尚未确认/);
+ assert.deepEqual(calls.at(-1),['stop',requestDigest]);
+});

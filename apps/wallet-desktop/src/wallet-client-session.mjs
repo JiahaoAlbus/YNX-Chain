@@ -1,0 +1,243 @@
+// Main only. Match the original outbound registration before any callback or
+// device read. This local store cannot authorize a transaction or issue a role.
+import {join} from 'node:path';
+import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
+import {canonicalJSON,prepareWalletAttempt,parseProductSessionWalletURL,productSessionRequestDigest} from '@ynx-chain/wallet-auth';
+import {inspectProductSessionDeviceRegistrationOriginalV4Data} from '@ynx-chain/wallet-auth/product-session-device-registration-v4';
+import {PasswordVaultFile} from './password-vault-file.mjs';
+import {walletApplication,installedClientRegistry,clientNetwork,sha256} from './wallet-client-application.mjs';
+import {originalJournal} from './wallet-client-ledger.mjs';
+import {consumeWalletClientReturn,isWalletClientReturn} from './wallet-client-return.mjs';
+import {walletV4StorageKey,readWalletCurrent,inspectWalletClientOriginalDATA} from './wallet-v4-current.mjs';
+
+const binding=['productId','clientId','platform','applicationId','bundleId','packageId','origin','callback','deviceId'];
+const immutable=Object.freeze({transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false});
+const fail=code=>{throw Object.assign(Error(code),{code,data:{code}});};
+const check=ok=>{if(!ok)fail('WALLET_CLIENT_ORIGINAL_MISMATCH');};
+const digest=s=>{check(typeof s==='string'&&/^[a-f0-9]{64}$/.test(s));return s;};
+const same=(a,b)=>canonicalJSON(a)===canonicalJSON(b);
+function bytes(text,size,max){
+  check(typeof text==='string'&&text.length>0&&text.length<=max&&/^[\w-]+$/.test(text));
+  const data=Buffer.from(text,'base64url');
+  check(data.toString('base64url')===text&&(!size||data.length===size));
+  return data;
+}
+function indexKey(nonce,state){
+  check([nonce,state].every(v=>typeof v==='string'&&v.length>0&&v.length<=512));
+  return sha256(canonicalJSON(['wallet-device-return/v1',nonce,state]));
+}
+function seal(safe,key,row){
+  check(safe.isEncryptionAvailable()===true);
+  const raw=randomBytes(32),iv=randomBytes(12);
+  try{
+    const encrypted=safe.encryptString(raw.toString('base64url'));
+    check(Buffer.isBuffer(encrypted)&&encrypted.length>0&&encrypted.length<=4096);
+    const cipher=createCipheriv('aes-256-gcm',raw,iv);
+    cipher.setAAD(Buffer.from(key));
+    const body=Buffer.concat([cipher.update(canonicalJSON(row),'utf8'),cipher.final()]);
+    return {version:1,encrypted:encrypted.toString('base64url'),iv:iv.toString('base64url'),
+      ciphertext:body.toString('base64url'),tag:cipher.getAuthTag().toString('base64url')};
+  }finally{raw.fill(0);}
+}
+function open(safe,key,original){
+  check(safe.isEncryptionAvailable()===true);
+  const packet=JSON.parse(original);
+  check(packet.version===1&&JSON.stringify(packet)+'\n'===original&&
+    Object.keys(packet).sort().join()==='ciphertext,encrypted,iv,tag,version');
+  const raw=bytes(safe.decryptString(bytes(packet.encrypted,0,5500)),32,43);
+  try{
+    const cipher=createDecipheriv('aes-256-gcm',raw,bytes(packet.iv,12,16));
+    cipher.setAAD(Buffer.from(key));cipher.setAuthTag(bytes(packet.tag,16,22));
+    const body=Buffer.concat([cipher.update(bytes(packet.ciphertext,0,2097152)),cipher.final()]);
+    const row=JSON.parse(body.toString('utf8'));
+    check(Buffer.from(canonicalJSON(row)).equals(body)&&row.requestDigest===key);
+    return row;
+  }finally{raw.fill(0);}
+}
+
+// The caller supplies Electron's safeStorage in the installed macOS Main.
+// There is no portable plaintext fallback, even for a local stop.
+export function walletDeviceLedger(profilePath,safe){
+  const root=join(profilePath,'wallet-device-sessions-v1');
+  const index=()=>originalJournal(root);
+  const file=key=>new PasswordVaultFile(join(root,'state-'+digest(key)+'.json'));
+  // A stop is a non-authoritative veto. It must survive a process death
+  // or a stale state file between the claim and the encrypted state update.
+  function isStopped(key){
+    const marker=index().read('stop',digest(key));
+    if(marker===null)return false;
+    check(marker===key);
+    return true;
+  }
+  async function load(key,guard){
+    guard.assert();index();
+    const saved=await file(key).read();guard.assert();
+    if(!saved)return null;
+    const row=open(safe,key,saved.text);guard.assert();
+    check(['review','finalizing','bound','stopped'].includes(row.phase)&&row.account===guard.account&&
+      row.networkId===clientNetwork&&row.version===1);
+    if(isStopped(key))row.phase='stopped';
+    return {row,digest:saved.digest};
+  }
+  async function save(row,expected,guard){
+    guard.assert();const key=digest(row.requestDigest);
+    if(row.phase==='stopped')index().claim('stop',key,key);
+    else if(isStopped(key))fail('WALLET_V4_REVOCATION_UNRESOLVED');
+    const encrypted=seal(safe,key,row);
+    const revision=await file(key).publish(encrypted,expected,guard,async text=>check(same(open(safe,key,text),row)));
+    guard.assert();
+    if(row.phase!=='stopped'&&isStopped(key))fail('WALLET_V4_REVOCATION_UNRESOLVED');
+    return revision;
+  }
+  async function remember(row,guard){
+    check(row.phase==='review'&&row.account===guard.account&&row.networkId===clientNetwork);
+    const request=JSON.parse(row.requestOriginal),id=indexKey(request.nonce,request.state);
+    const saved=await load(row.requestDigest,guard);
+    if(saved||index().read('return',id)!==null)fail('WALLET_CLIENT_QUERY_ONLY');
+    // Reserve the nonce before publishing. Lost acknowledgements never reopen delivery.
+    guard.assert();check(index().claim('return',id,digest(row.requestDigest)));
+    await save(row,null,guard);
+  }
+  async function lookup(nonce,state,guard){
+    guard.assert();const key=index().read('return',indexKey(nonce,state));
+    if(!key)return null;
+    const saved=await load(digest(key),guard);
+    if(!saved)return null;
+    const request=JSON.parse(saved.row.requestOriginal);
+    check(request.nonce===nonce&&request.state===state);
+    return saved.row;
+  }
+  async function transition(saved,phase,sessionOriginal,guard){
+    const {row}=saved;
+    check(row.account===guard.account&&row.networkId===clientNetwork);
+    if(phase==='stopped')check(sessionOriginal===null&&row.phase!=='stopped');
+    else if(phase==='finalizing')check(row.phase==='review'&&(sessionOriginal===null||typeof sessionOriginal==='string'&&sessionOriginal.length>0));
+    else check(phase==='bound'&&row.phase==='finalizing'&&typeof sessionOriginal==='string'&&sessionOriginal.length>0&&
+      (!row.sessionOriginal||sessionOriginal===row.sessionOriginal));
+    const next={...row,phase,sessionOriginal:sessionOriginal??row.sessionOriginal};
+    const revision=await save(next,saved.digest,guard);
+    return {row:next,digest:revision};
+  }
+  return Object.freeze({load,remember,lookup,transition,isStopped});
+}
+
+function pendingView(row,current){
+  return Object.freeze({requestOriginal:row.requestOriginal,requestDigest:row.requestDigest,
+    registrationOriginal:row.registrationOriginal,account:row.account,networkId:clientNetwork,
+    assertCurrent:current});
+}
+export function walletClientSession({vault,store,finalization,profilePath,safe,checkInstallation}){
+  const ledger=walletDeviceLedger(profilePath,safe),busy=new Map(),stopped=new Set();
+  const checked=()=>{
+    checkInstallation();
+    const guard=vault.authorization.current();guard.assert();
+    return guard;
+  };
+  async function selected(guard){
+    guard.assert();
+    const {deviceId,publicBinding}=await vault.readWalletApplicationBinding(clientNetwork,'installed-application');
+    guard.assert();check(publicBinding.owner===guard.account);
+    const application=walletApplication(publicBinding,deviceId,'installed-application');
+    const inbox=originalJournal(join(profilePath,'wallet-client-applications-v1'));
+    const {operationId,digest,original}=application;
+    check(inbox.read('request',operationId)===original&&
+      inbox.read('receipt',operationId)===canonicalJSON({version:1,operationId,digest,received:true}));
+    return application;
+  }
+  function match(row,application){
+    const {identity}=application.body,request=JSON.parse(row.requestOriginal);
+    const {record,registrationDigest}=inspectProductSessionDeviceRegistrationOriginalV4Data(Buffer.from(row.registrationOriginal));
+    check(row.application===application.operationId&&row.account===identity.canonicalOwner&&
+      canonicalJSON(request)===row.requestOriginal&&request.version==='4'&&same(request.scopes,['account:read'])&&
+      request.chainId===application.body.chainId&&record.networkId===clientNetwork&&
+      record.canonicalOwner===identity.canonicalOwner&&record.revokedAt===null&&
+      binding.every(key=>request[key]===identity[key]&&record[key]===identity[key])&&
+      request.deviceRegistrationDigest===registrationDigest&&request.deviceRegistrationId===record.registrationId&&
+      request.deviceRegistrationRevision===record.revision&&record.registeredAt<=request.issuedAt&&record.expiresAt>=request.expiresAt);
+    return request;
+  }
+  async function remember(pending){
+    const guard=checked();
+    pending.assertCurrent();const application=await selected(guard);pending.assertCurrent();
+    const row={version:1,phase:'review',application:application.operationId,account:guard.account,networkId:clientNetwork,
+      requestOriginal:pending.requestOriginal,requestDigest:digest(pending.requestDigest),registrationOriginal:pending.registrationOriginal,
+      sessionOriginal:null};
+    check(pending.account===guard.account&&pending.networkId===clientNetwork);
+    const registry=installedClientRegistry(),at=new Date(),request=match(row,application);
+    const attempt=prepareWalletAttempt(registry,request,at);
+    check(attempt.automatic===false&&request.issuedAt<=at.toISOString()&&
+      canonicalJSON(parseProductSessionWalletURL(registry,attempt.url,at))===row.requestOriginal&&
+      productSessionRequestDigest(registry,request,at)===row.requestDigest);
+    // Wallet is both initiator and reviewer. Deliver the same validated
+    // request in-process. No self-openURL, web redirect or second approval.
+    pending.assertCurrent();await ledger.remember(row,guard);pending.assertCurrent();guard.assert();
+    return row.requestDigest;
+  }
+  async function callback(raw){
+    if(!isWalletClientReturn(raw)||Buffer.byteLength(raw)>4096)return consumeWalletClientReturn(raw);
+    const guard=checked(),params=new URL(raw).searchParams;
+    const row=await ledger.lookup(params.get('nonce'),params.get('state'),guard);
+    if(!row||row.phase==='stopped')return consumeWalletClientReturn(raw);
+    match(row,await selected(guard));
+    return consumeWalletClientReturn(raw,pendingView(row,()=>{checkInstallation();guard.assert();}));
+  }
+  async function manage(action,requestDigest){
+    const guard=checked(),key=digest(requestDigest);
+    if(!['finish','current','stop','status'].includes(action))fail('WALLET_CLIENT_BAD_ACTION');
+    if(action==='stop'){
+      stopped.add(key);busy.get(key)?.abort();
+    }else if(busy.has(key))fail('WALLET_CLIENT_BUSY');
+    const ctrl=new AbortController();
+    const pause=()=>{guard.assert();checkInstallation();};
+    const live=()=>{pause();if(stopped.has(key)||ctrl.signal.aborted||ledger.isStopped(key))fail('WALLET_V4_REVOCATION_UNRESOLVED');};
+    if(action!=='stop')busy.set(key,ctrl);
+    try{
+      let saved=await ledger.load(key,guard);check(saved);
+      const view=phase=>Object.freeze({...immutable,phase,requestDigest:key,account:guard.account});
+      if(action==='stop'){
+        if(saved.row.phase!=='stopped')await ledger.transition(saved,'stopped',null,guard);
+        pause();return view('stopped');
+      }
+      if(saved.row.phase==='stopped')return view('stopped');
+      if(action==='status')return view(saved.row.phase);
+      live();
+      const original=await store.readSessionOriginal(guard.account,key,live);
+      const request=match(saved.row,await selected(guard));live();
+      check(original&&canonicalJSON(original.request)===saved.row.requestOriginal&&
+        original.registrationOriginal===saved.row.registrationOriginal);
+      const observation=await inspectWalletClientOriginalDATA(store,guard.account,key,live);
+      check(!observation.outcomeUnknown&&Date.parse(observation.expiresAt)>Date.now());
+      const raw=original.completionSubmission.responseOriginal;
+      if(action==='finish'){
+        if(saved.row.phase!=='review')fail('WALLET_CLIENT_QUERY_ONLY');
+        saved=await ledger.transition(saved,'finalizing',raw,guard);live();
+        const {record}=inspectProductSessionDeviceRegistrationOriginalV4Data(Buffer.from(saved.row.registrationOriginal));
+        const result=await finalization.finalizeWalletOriginal(request,record.generation);live();
+        check(result.phase==='original-local-association-retained'&&result.account===guard.account&&
+          result.outcome?.localAssociationFinalized===true&&!result.cleanupUnresolved&&!result.cleanupFailureRetained);
+        const latest=await store.readSessionOriginal(guard.account,key,live);
+        check(latest&&canonicalJSON(latest)===canonicalJSON(original));
+        await ledger.transition(saved,'bound',raw,guard);live();
+        return view('bound');
+      }
+      // A lost Native acknowledgement is recoverable only by an authenticated
+      // current read of BOTH exact originals. Never re-enter finalization.
+      const recovering=saved.row.phase==='finalizing';
+      check((recovering||saved.row.phase==='bound')&&saved.row.sessionOriginal===raw);
+      const storage=Object.freeze({securityLevel:'os-protected',revocationRequested(){live();return false;},
+        async get(name){
+          live();const now=await ledger.load(key,guard);live();
+          check(now&&now.digest===saved.digest&&now.row.phase===saved.row.phase&&now.row.sessionOriginal===raw);
+          if(name===walletV4StorageKey)return now.row.sessionOriginal;
+          if(name===walletV4StorageKey+':revoke')return null;
+          fail('WALLET_V4_STORAGE_KEY');
+        }});
+      const result=await readWalletCurrent({store,account:guard.account,requestDigest:key,assertCurrent:live,storage,signal:ctrl.signal});
+      live();check(result.currentObserved===true&&result.requestDigest===key&&result.transactionAuthorized===false);
+      if(recovering){await ledger.transition(saved,'bound',raw,guard);live();}
+      check(Date.parse(result.expiresAt)>Date.now());
+      return Object.freeze({...view('observed'),expiresAt:result.expiresAt,checkedAt:new Date().toISOString()});
+    }finally{if(busy.get(key)===ctrl)busy.delete(key);}
+  }
+  return Object.freeze({remember,callback,manage,cancel(){for(const ctrl of busy.values())ctrl.abort();}});
+}
