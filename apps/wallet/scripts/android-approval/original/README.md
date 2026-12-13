@@ -53,6 +53,11 @@ operation ledger and hardware audit record.
 
 ## Before commissioning or issuing
 
+For a first hardware endorsement, see the [read-only hardware review
+helper](hardware/README.md). It prepares the exact pending line for an
+independent reviewer, checks an externally supplied signature and compares
+an existing registration without installing or replacing it.
+
 Run the checks on the independent issuer host, as the approved service
 user with its normal protected launcher. The checks do not open the token
 KeyStore, resolve a PKCS#11 signing service, log in, generate keys, write a

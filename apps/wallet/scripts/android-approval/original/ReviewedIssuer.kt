@@ -78,13 +78,35 @@ internal class ReviewedIssuer private constructor(
     companion object {
         private val home = Path.of("/opt/ynx/android-approval/v2")
 
-        private fun registry() {
+        fun registry(): Path {
             var directory = Path.of("/")
             for (child in home) {
                 directory = directory.resolve(child)
                 val permissions = if (directory == home) "rwxr-x---" else "rwxr-xr-x"
                 check(FileIdentity.checkPath(directory, true, permissions).uid == 0L)
             }
+            return home
+        }
+
+        const val HARDWARE_SCOPE = "YNX2-HARDWARE-LOCAL-ALWAYS-SENSITIVE-NEVER-EXTRACTABLE"
+
+        fun checkTokenNames(provider: String, alias: String) {
+            require(provider.matches(Regex("SunPKCS11-[A-Za-z0-9_.-]{1,80}")))
+            require(alias.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")))
+        }
+
+        fun checkCertificate(cert: X509Certificate, certificate: String, keyHash: String) {
+            cert.checkValidity()
+            require(fingerprint(cert.encoded) == certificate && fingerprint(cert.publicKey.encoded) == keyHash)
+            require(cert.keyUsage?.firstOrNull() == true && cert.basicConstraints < 0)
+        }
+
+        fun requireSoftwareVerification() {
+            for (p in listOf(java.security.KeyFactory.getInstance("EC").provider,
+                Signature.getInstance("SHA256withECDSA").provider)) {
+                require(p.name == "SunEC" && p.javaClass.module.name == "jdk.crypto.ec")
+            }
+            require(java.security.MessageDigest.getInstance("SHA-256").provider.name == "SUN")
         }
 
         fun open(): ReviewedIssuer = open(null)
@@ -95,11 +117,7 @@ internal class ReviewedIssuer private constructor(
             // Keep lookup and all public verification on the JDK software
             // providers. Only the explicit issue path selects the token.
             probe?.stage = "PUBLIC_CRYPTO_PROVIDERS"
-            for (p in listOf(java.security.KeyFactory.getInstance("EC").provider,
-                Signature.getInstance("SHA256withECDSA").provider)) {
-                require(p.name == "SunEC" && p.javaClass.module.name == "jdk.crypto.ec")
-            }
-            require(java.security.MessageDigest.getInstance("SHA-256").provider.name == "SUN")
+            requireSoftwareVerification()
             probe?.stage = "APK_ISSUER_ASSET"
             val public = originalFile(home.resolve(IssuerChallenge.ASSET), 0, "r--r-----", 256)
             probe?.stage = "APPROVER_ASSET"
@@ -114,10 +132,9 @@ internal class ReviewedIssuer private constructor(
             val (statement, signature) = asciiLines(row, 2)
             reviewKey.verifySignature((statement + "\n").toByteArray(Charsets.US_ASCII), signature.unhex())
             val f = statement.split(" ")
-            require(f.size == 15 && f[0] == "YNX2-HARDWARE-LOCAL-ALWAYS-SENSITIVE-NEVER-EXTRACTABLE")
+            require(f.size == 15 && f[0] == HARDWARE_SCOPE)
             require(f[1] == fingerprint(public) && f[2] == fingerprint(reviewer))
-            require(f[3].matches(Regex("SunPKCS11-[A-Za-z0-9_.-]{1,80}")))
-            require(f[4].matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")))
+            checkTokenNames(f[3], f[4])
             val cert = originalHash(f[5])
             probe?.stage = "HARDWARE_EVIDENCE"
             val evidence = originalFile(home.resolve("hardware-review"), 0, "r--r-----", 1048576)
@@ -162,9 +179,7 @@ internal class ReviewedIssuer private constructor(
     }
 
     fun matchCertificate(cert: X509Certificate) {
-        cert.checkValidity()
-        require(fingerprint(cert.encoded) == certificate && fingerprint(cert.publicKey.encoded) == issuer.keyHash)
-        require(cert.keyUsage?.firstOrNull() == true && cert.basicConstraints < 0)
+        checkCertificate(cert, certificate, issuer.keyHash)
     }
 
     fun issue(review: OriginalReview, expectedReview: String) {

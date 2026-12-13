@@ -39,7 +39,7 @@ internal fun originalFile(path: Path, owner: Long, permissions: String, limit: I
 internal class OriginalLedger(private val directory: Path, private val identity: FileIdentity) {
     private val mode = "rw-------"
 
-    private fun current() {
+    fun current() {
         check(identity == FileIdentity.checkPath(directory, true, "rwx------"))
     }
 
