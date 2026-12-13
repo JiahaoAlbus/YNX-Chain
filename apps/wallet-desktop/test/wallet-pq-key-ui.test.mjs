@@ -14,7 +14,7 @@ function fixture(account='TEST-A'){
  const api={generatePQKeys:async()=>{generates++;return {ok:true,value:{persisted:true,phase:'saved'}};},recoverPQKeys:async()=>{reads++;reconciles++;return {ok:true,value:{persisted:true,phase:'saved'}};}};
  const ui=createPQKeyPreparationUI({api,getKeyState:()=>state,document:doc});ui.render();
  const [title,help,prepare,check,result,dialog]=panel.children[0].children,[notice,confirm,cancel]=dialog.children;
- return {ui,api,prepare,check,result,dialog,confirm,cancel,policyCheck:panel.children[0].children[6],policyResult:panel.children[0].children[7],publicRead:panel.children[0].children[8],publicResult:panel.children[0].children[9],publicDetails:panel.children[0].children[10],get publicJSON(){return panel.children[0].children[10]?.children[1];},lock:()=>state={...state,revision:2,locked:true},unlock:()=>state={...state,revision:3,locked:false},select:account=>state={...state,account,revision:state.revision+1},counts:()=>({generates,reads,reconciles})};
+ return {fingerprint:panel.children[0].children.at(-1),ui,api,prepare,check,result,dialog,confirm,cancel,policyCheck:panel.children[0].children[6],policyResult:panel.children[0].children[7],publicRead:panel.children[0].children[8],publicResult:panel.children[0].children[9],publicDetails:panel.children[0].children[10],get publicJSON(){return panel.children[0].children[10]?.children[1];},lock:()=>state={...state,revision:2,locked:true},unlock:()=>state={...state,revision:3,locked:false},select:account=>state={...state,account,revision:state.revision+1},counts:()=>({generates,reads,reconciles})};
 }
 const settled=()=>new Promise(resolve=>setImmediate(resolve));
 test('PQ preparation UI requires modal confirmation; cancel does not generate',async()=>{
@@ -78,4 +78,19 @@ test('public proposal reads allow another account while bounding outstanding rea
 });
 test('public proposal: rendering a new locked generation clears an already shown tuple',async()=>{
  const f=fixture(publicOwner);f.api.readPQPublicProposal=async()=>({ok:true,value:publicPacket()});f.ui.render();assert(f.publicRead);f.publicRead.click();await settled();assert(f.publicJSON.value);f.lock();f.ui.render();assert.equal(f.publicJSON.value,'');assert.equal(f.publicDetails.hidden,true);assert.equal(f.publicRead.disabled,true);
+});
+test('compare opens only the selected public fingerprint, re-reads and invalidates late matching answers',async()=>{
+ const f=fixture(publicOwner);
+ let calls=0,resolveRead;
+ f.api.readPQPublicProposal=async()=>{calls++;if(calls===3)return new Promise(resolve=>{resolveRead=resolve;});return {ok:true,value:publicPacket()};};
+ f.ui.render();f.publicRead.click();await new Promise(resolve=>setImmediate(resolve));
+ const [digest,,input,button,status]=f.fingerprint.children;
+ const enter=value=>{input.value=value;input.listeners.input();button.click();};
+ assert.equal(digest.textContent,publicPacket().publicBindingSHA256);
+ enter('invalid');assert.match(status.textContent,/64/);assert.equal(calls,1);
+ enter('00'.repeat(32));await new Promise(resolve=>setImmediate(resolve));
+ assert.match(status.textContent,/Mismatch/);
+ enter(digest.textContent);f.ui.invalidate();resolveRead({ok:true,value:publicPacket()});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.fingerprint.hidden,true);assert.equal(status.textContent,'');assert.equal(input.value,'');
 });

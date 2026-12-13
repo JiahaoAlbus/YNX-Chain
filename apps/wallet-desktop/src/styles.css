@@ -95,3 +95,9 @@ input[type="password"]{unicode-bidi:plaintext}
 
 /* Deletion identifiers are fixed hashes; keep them readable at narrow widths. */
 .walletconnect-delete-status p { overflow-wrap: anywhere; }
+
+#public-key-check:not([hidden]) {display:grid;gap:10px;min-width:0;margin-top:12px}
+#public-key-check code {overflow-wrap:anywhere;user-select:all;font-size:13px;line-height:1.5}
+#public-key-check input {min-width:0;width:100%;box-sizing:border-box}
+#public-key-check label {line-height:1.5}
+#public-key-check button {justify-self:start}

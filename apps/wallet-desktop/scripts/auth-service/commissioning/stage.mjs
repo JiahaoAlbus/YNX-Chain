@@ -28,11 +28,15 @@ export function inventory(dir){
 }
 
 const baseline='b1697c15973dfbd5200a2d54dbfdfb08ddf5540011e3ab72325e0fd59985c9af';
-export async function verifiedStage(root){
+export const retainedDigest='18d064ef6af38dcc7ec1920eabcb9a6fab834fd7d35fb8bf5ce09a2245522a75';
+export function verifiedStage(root){return verified(root,baseline);}
+// Issuer review only. No existing runtime selector accepts this successor.
+export function verifiedRetainedIssuer(root){return verified(root,retainedDigest);}
+async function verified(root,expectedSDK){
   const stage=resolve(root),sdk=join(stage,'packages/wallet-auth');
   check(realpathSync(stage)===stage&&process.versions.node==='26.7.0'&&process.versions.openssl==='3.6.4','SERVICE6_HOST');
   const stamp=inventory(sdk);
-  check(stamp.count===10427&&stamp.digest===baseline,'SERVICE6_SDK');
+  check(stamp.count===10427&&stamp.digest===expectedSDK,'SERVICE6_SDK');
   const journals={};
   for(const kind of ['current','root']){
     const digest=sha(file(join(stage,'apps/wallet-desktop/native/original-source-'+kind+'-dirfd.node')));

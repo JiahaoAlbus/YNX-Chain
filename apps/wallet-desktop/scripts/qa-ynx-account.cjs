@@ -11,13 +11,14 @@ const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
 const pairRun=process.argv.includes('--pair-backup');
 let recoveryCode;
+const compareRegistration=process.argv.includes('--verify-registration');
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
   assert.ok(bundle&&previous!==bundle);
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
   assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),process.env.YNX_QA_REQUIRE_NATIVE==='1'?
-    (pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
+    (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
 const profiles=homes.map(home=>{
@@ -208,6 +209,19 @@ async function exercise(mode){
       if(original)assert.ok(JSON.stringify(original)===JSON.stringify(proposal));
 
       console.log(mode,'verified selected account and two public keys, no signing/registration',proposal.publicBindingSHA256);
+      if(!upgrading&&compareRegistration){
+        step=mode+' registration fingerprint comparison';
+        const compare=async(pin,pattern)=>{
+          await page.fill('#pq-fingerprint-review',pin);
+          await click('#pq-fingerprint-check');
+          await page.waitForFunction(re=>new RegExp(re).test(document.getElementById('pq-fingerprint-result').textContent),pattern,{timeout:7000});
+        };
+        const pin=proposal.publicBindingSHA256;
+        assert.equal(await page.textContent('#pq-fingerprint'),pin);
+        await compare((pin[0]==='a'?'b':'a')+pin.slice(1),'Mismatch|不一致');
+        await compare(pin,'Fingerprints match|摘要一致');
+        console.log(mode,'verified registration mismatch and exact public fingerprint, no grant');
+      }
       if(focusedBackup)return proposal;
       await click('#desktop-pq-tools > summary');
       await click('.nav-item[data-view="overview"]');

@@ -13,7 +13,7 @@ test('PUBLIC proposal fails before read when locked, and late lock/wrong account
 });
 test('normal Main public proposal IPC fixes network/Vault, rejects caller overrides and has no Source dependency',async()=>{
  const text=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8'),start=text.indexOf("handleWalletIPC('wallet:pq-public-proposal'"),end=text.indexOf("handleWalletIPC('wallet:pq-keys-recover'",start),handlers=new Map(),vault={},guard={account:binding.owner,assert(){}},calls=[];
- runInNewContext(text.slice(start,end),{handleWalletIPC:(name,fn)=>handlers.set(name,fn),sensitiveIPC:fn=>fn(),passwordVault:vault,PQ_CANONICAL_NETWORK_ID:networkId,keyAccess:{current:()=>guard},readPQPublicProposal:input=>{assert.equal(input.vault,vault);assert.equal(input.guard,guard);assert.equal(input.networkId,networkId);calls.push(input);return{PUBLIC:true};}});
+ runInNewContext(text.slice(start,end),{handleWalletIPC:(name,fn)=>handlers.set(name,fn),sensitiveIPC:fn=>fn(),walletAuthority:{vault},PQ_CANONICAL_NETWORK_ID:networkId,keyAccess:{current:()=>guard},readPQPublicProposal:input=>{assert.equal(input.vault,vault);assert.equal(input.guard,guard);assert.equal(input.networkId,networkId);calls.push(input);return{PUBLIC:true};}});
  assert.equal((await handlers.get('wallet:pq-public-proposal')({})).PUBLIC,true);await assert.rejects(handlers.get('wallet:pq-public-proposal')({},{networkId:'b'.repeat(64)}),{code:'PQ_PUBLIC_PROPOSAL_ARGUMENTS_FORBIDDEN'});assert.equal(calls.length,1);
 });
 test('normal preload exposes only fixed zero-argument PUBLIC proposal read, not a CLI/file/provider hook',async()=>{

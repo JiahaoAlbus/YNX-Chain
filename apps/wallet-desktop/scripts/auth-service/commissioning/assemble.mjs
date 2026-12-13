@@ -1,7 +1,7 @@
 // Offline derivation only. Outputs are never installed and are not activation evidence.
 import {mkdirSync,writeFileSync,lstatSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
-import {verifiedStage,file,sha,check} from './stage.mjs';
+import {verifiedStage,verifiedRetainedIssuer,file,sha,check} from './stage.mjs';
 import {prepareObserver} from './observer.mjs';
 import {prepareSource} from './source.mjs';
 import {reviewTransition,renderTransition} from './transition.mjs';
@@ -24,9 +24,12 @@ function assertAdministrativePath(path){
   }
 }
 async function assemble(){
-  const [stage,dest,original,approvedDigest]=process.argv.slice(2);
-  check(process.argv.length===4||process.argv.length===6,'SERVICE6_USAGE');
-  const out=resolve(dest),ctx=await verifiedStage(stage);
+  const retained=process.argv[2]==='--retained-issuer';
+  const args=process.argv.slice(retained?3:2);
+  const [stage,dest,original,approvedDigest]=args;
+  check(args.length===2||args.length===4,'SERVICE6_USAGE');
+  const out=resolve(dest),ctx=await (retained?verifiedRetainedIssuer:verifiedStage)(stage);
+  if(retained)ctx.inputs.issuanceResultFormat='original-envelope-in-terminal-v2';
   const {load,exact,canonical,inputs}=ctx;
   const {holdFile,ref}=await load('scripts/runtime-image-commissioning/protected-inputs.mjs');
   const held=[],finalChecks=[];
@@ -57,6 +60,7 @@ async function assemble(){
       exact(selected,['version','sdkDigest','mode','request']);
       check(selected.version===1&&selected.sdkDigest===inputs.stamp.digest,'SERVICE6_VERSION');
       mode=selected.mode;
+      if(retained)check(['issuer-request','issuer'].includes(mode),'RETAINED_ISSUER_MODE');
       check(['observer-request','observer','issuer-request','issuer','current','gateway','transition'].includes(mode),'SERVICE6_MODE');
       if(mode==='gateway')exact(selected.request,['observer','source']);
       const needObserver=['observer-request','observer','gateway'].includes(mode);

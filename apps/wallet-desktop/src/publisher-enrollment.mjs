@@ -7,6 +7,7 @@ import {canonicalJSON,exactFields} from '../../../packages/wallet-auth/src/canon
 import {ORIGINAL_WALLET_SERVICE_ROLE_PURPOSE as purpose,initializeOriginalWalletServiceRoleHolder,
   createOriginalWalletServiceRoleEnrollmentCodec} from '../../../packages/wallet-auth/src/original-wallet-service-role-enrollment-state.js';
 
+import {scheduledReview,digestOf} from './publisher-window.mjs';
 const planPath='/Library/Application Support/YNX Wallet QA/Publisher/first-enrollment.json';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)&&!/^0+$/.test(x);
@@ -45,11 +46,12 @@ export function firstHolder(state){
 
 export function firstPublisherOperation(pin,account,vaultId,holderPublicKey,now){
   const plan=original(pin);
-  exactFields(plan,['version','account','vaultId','holderPublicKey','root','operationId','registryDigest',
+  const scheduled=plan.version===2?scheduledReview(plan):null;
+  if(!scheduled)exactFields(plan,['version','account','vaultId','holderPublicKey','root','operationId','registryDigest',
     'gatewayManifestDigest','targetConsumerManifestDigest','issuedAt','expiresAt']);
   const {root,operationId,registryDigest,gatewayManifestDigest,targetConsumerManifestDigest,issuedAt,expiresAt}=plan;
   exactFields(root,['version','purpose','rootId','rootKeyId','publicKey']);
-  requireInput(plan.version===1&&plan.account===account&&plan.vaultId===vaultId&&plan.holderPublicKey===holderPublicKey&&
+  requireInput((plan.version===1||scheduled!==null)&&plan.account===account&&plan.vaultId===vaultId&&plan.holderPublicKey===holderPublicKey&&
     root.version===1&&root.purpose===purpose&&typeof root.publicKey==='string'&&root.publicKey.startsWith('-----BEGIN PUBLIC KEY-----')&&
     !root.publicKey.includes('PRIVATE')&&[registryDigest,gatewayManifestDigest,targetConsumerManifestDigest].every(digest));
   const key=createPublicKey(root.publicKey);
@@ -63,7 +65,7 @@ export function firstPublisherOperation(pin,account,vaultId,holderPublicKey,now)
   function begin(state){
     current();
     requireInput(!state.rootAnchor&&!state.operations.length&&!state.history.length);
-    return codec.begin(state,{version:'ynx-wallet-service-role-enrollment-review/v1',purpose,rootId,rootKeyId,
+    return codec.begin(state,scheduled??{version:'ynx-wallet-service-role-enrollment-review/v1',purpose,rootId,rootKeyId,
       service:'wallet-product-session-v2',productId:'developer',platform:'macos',gatewayOrigin:'https://wallet-auth.ynxweb4.com',
       ...binding,operationId,holderPublicKey,issuedAt,expiresAt,nonce:randomBytes(32).toString('base64url')}).state;
   }
@@ -71,7 +73,7 @@ export function firstPublisherOperation(pin,account,vaultId,holderPublicKey,now)
     current();
     const checked=codec.assertStored(state);
     const op=checked.operations[0];
-    requireInput(checked.operations.length===1&&op.review.operationId===operationId&&
+    requireInput(checked.operations.length===1&&(!scheduled||canonicalJSON(scheduled)===canonicalJSON(op.review))&&op.review.operationId===operationId&&
       op.review.issuedAt===issuedAt&&op.review.expiresAt===expiresAt&&op.review.holderPublicKey===holderPublicKey);
     // The codec verifies the exact original receipt. A caller cannot switch status.
     const mutation=signed?.body?.decision==='revoked'?codec.recordRevoked(checked,operationId,signed):
@@ -102,5 +104,16 @@ export function selectedCommand(account){
   requireInput(plan.account===account&&typeof plan.operationId==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(plan.operationId));
   const decision=action==='receipt'?receipt?.body?.decision:'pending';
   requireInput(action==='begin'||decision==='approved'||decision==='revoked');
+  // The scheduled operation has a separate start path with a user review
+  // before its fixed window and a strictly bound exchange directory.
+  if(plan.version===2)requireInput(action==='receipt');
   return {command,operationId:plan.operationId,decision};
+}
+
+export function scheduledSelection(account){
+  const selection=original(null,dirname(planPath)+'/exchange.json');
+  const plan=original(selection.operatorDigest);
+  const review=scheduledReview(plan);
+  requireInput(plan.account===account&&digestOf(review)===selection.reviewDigest);
+  return {selection,plan,review};
 }

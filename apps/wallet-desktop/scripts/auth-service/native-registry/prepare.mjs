@@ -52,7 +52,13 @@ export async function prepareFirstEnrollment(c,request,now){
   for(const verify of finalChecks)verify();
   check(review.messageSHA256===sha(message)&&review.bodySHA256===sha(enrollment)&&
     review.owner===roles.root.owner,'REGISTRY_REVIEW');
-  return {capture,root,enrollment,message,review};
+  // Share only the comparison code. It is not evidence of a successful
+  // application or a substitute for the original key-possession proof.
+  const {PQ_PROTOCOL_VERSION,PQ_SUITE}=await c.load('src/pq-wallet-contract.js');
+  const {owner,pkA,pkB}=roles.subject;
+  const subjectFingerprint=sha(canonical({kind:'YNX_WALLET_PQ_PUBLIC_PROPOSAL/v1',
+    protocolVersion:PQ_PROTOCOL_VERSION,suite:PQ_SUITE,networkId,nativeChainId:node.nativeChainId,owner,pkA,pkB}));
+  return {capture,root,enrollment,message,review,subjectFingerprint};
 }
 async function run(){
   const [stage,path,pin,out]=process.argv.slice(2);
@@ -75,7 +81,7 @@ async function run(){
   try{
     const request=JSON.parse(handle.bytes.toString('utf8'));
     check(handle.bytes.equals(Buffer.from(c.canonical(request))),'REGISTRY_REVIEW_CANONICAL');
-    const {capture,root,enrollment,message,review}=await prepareFirstEnrollment(c,request,Date.now());
+    const {capture,root,enrollment,message,review,subjectFingerprint}=await prepareFirstEnrollment(c,request,Date.now());
     handle.current();
     const exclusive=Math.min(request.expiresAtMs,capture.observedAtMs+5000);
     const checkTime=()=>check(Date.now()>=capture.observedAtMs&&Date.now()<exclusive,'REGISTRY_EXPIRED');
@@ -88,7 +94,7 @@ async function run(){
       writeFileSync(join(out,name),bytes,{flag:'wx',mode:0o600});files[name]=sha(bytes);
     }
     handle.current();checkTime();
-    receipt={files,selectionSHA256:pin,checkpoint:capture.checkpoint,observedAtMs:capture.observedAtMs,
+    receipt={files,subjectFingerprint,selectionSHA256:pin,checkpoint:capture.checkpoint,observedAtMs:capture.observedAtMs,
       validUntilExclusive:exclusive,approved:false,identityIssued:false};
   }finally{handle.close();}
   check(Date.now()<receipt.validUntilExclusive,'REGISTRY_EXPIRED');

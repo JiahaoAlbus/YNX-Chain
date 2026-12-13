@@ -29,7 +29,13 @@ if(phase==='active'||phase==='reopened'){
   await assert.rejects(prepareFirstEnrollment(c,{...request,productId:'wallet'},now),{code:'REGISTRY_SCOPE'});
   await assert.rejects(prepareFirstEnrollment(c,{...request,signatureContract:{...request.signatureContract,
     purpose:'wrong'}},now),{code:'REGISTRY_SIGNATURE_SCOPE'});
-  const {capture:data,root,enrollment,message,review}=await prepareFirstEnrollment(c,request,now);
+  const {capture:data,root,enrollment,message,review,subjectFingerprint}=await prepareFirstEnrollment(c,request,now);
+  const {createHash}=await import('node:crypto');
+  const subject=owners[3];
+  const expected=createHash('sha256').update(c.canonical({kind:'YNX_WALLET_PQ_PUBLIC_PROPOSAL/v1',
+    protocolVersion:'YNX-BATCH/v0.1',suite:'ML-DSA-87+SHA3-512/AND/SLH-DSA-SHA2-256f+SHA-512',
+    networkId:network,nativeChainId:'6423',owner:subject.owner,pkA:subject.pkA,pkB:subject.pkB})).digest('hex');
+  assert.equal(subjectFingerprint,expected);
   assert.equal(review.purpose,'AUTH-SOURCE-ENROLLMENT');
   assert.equal(review.owner,owners[0].owner);
   assert.equal(review.keyVersion,'1');

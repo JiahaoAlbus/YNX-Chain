@@ -1,3 +1,4 @@
+import {fingerprintCheck} from './registration-fingerprint.mjs';
 const publicProposalFields=['kind','protocolVersion','suite','networkId','nativeChainId','owner','pkA','pkB','publicBindingSHA256','chainRegistrationVerified','SourceAdmission','signed','broadcast','privateMaterialIncluded'];
 function publicProposalJSON(value,owner){
  if(!value||Object.getPrototypeOf(value)!==Object.prototype)throw Error('PUBLIC_PROPOSAL_UNAVAILABLE');
@@ -28,7 +29,16 @@ export function createPQKeyPreparationUI({api,getKeyState,document:doc=document}
  section.append(panel);
  let busy=false,publicScope=null,review=null,original=null,generation=0;const policyReads=new Map(),publicReads=new Map();
  const same=s=>{const now=getKeyState();return !now.locked&&!now.authenticating&&s.account===now.account&&s.revision===now.revision;};
- function clearPublic(){publicScope=null;publicJSON.value='';publicResult.textContent='';publicDetails.hidden=true;}
+ const fingerprint=fingerprintCheck({doc,language:()=>doc.documentElement?.lang?.startsWith('zh')?'zh':'en',
+   check:async()=>{
+     const selected=publicScope,token=generation;
+     if(!selected||!same(selected)||busy||publicReads.size)throw Error('PQ_PUBLIC_PROPOSAL_BUSY');
+     const fresh=await api.readPQPublicProposal();
+     if(fresh?.ok!==true||publicScope!==selected||token!==generation||!same(selected))throw Error('PQ_PUBLIC_PROPOSAL_CHANGED');
+     return JSON.parse(publicProposalJSON(fresh.value,selected.account)).publicBindingSHA256;
+   }});
+ panel.append(fingerprint.box);
+ function clearPublic(){fingerprint.clear();publicScope=null;publicJSON.value='';publicResult.textContent='';publicDetails.hidden=true;}
  function render(){const security=getKeyState(),policyBusy=policyReads.has(security.account),publicBusy=publicReads.has(security.account);if(publicScope&&!same(publicScope))clearPublic();if(review&&!same(review)){review=null;dialog.close();}prepare.disabled=typeof api.generatePQKeys!=='function'||!security.account||busy||policyBusy||publicBusy||security.locked||security.authenticating||original?.phase&&original.phase!=='idle';check.disabled=typeof api.recoverPQKeys!=='function'||!security.account||busy||policyBusy||publicBusy||security.locked||security.authenticating;confirm.disabled=busy||policyBusy||publicBusy||!review||!same(review);publicRead.disabled=typeof api.readPQPublicProposal!=='function'||busy||policyBusy||publicBusy||publicReads.size>=2||!security.account||security.locked||security.authenticating;policyCheck.disabled=typeof api.pqAccountAuthorization!=='function'||!security.account||busy||policyBusy||policyReads.size>=2||publicBusy||security.locked||security.authenticating;}
  function display(value){original=value;result.textContent=value?.persisted===true?'独立密钥已加密保存在本地；未注册、未签名、未广播，尚非独立备份。 / Encrypted local custody verified; no registration, signature, broadcast or independent backup.':value?.persistenceAttempted?'原保存结果尚未确认；仅核对原记录，不会再次保存或生成。 / Original save unconfirmed; check only, without saving or generating again.':value?.preparationUnknown?'原生成结果未知；不会再次生成。 / Original generation unknown; no replacement generation.':value?.phase==='idle'?'当前进程尚未发起准备；已有密钥会由保险库拒绝覆盖。 / No preparation entered in this process; existing keys cannot be overwritten.':'原操作未完成；不会自动重试。 / Original operation incomplete; no automatic retry.';}
  async function perform(action){if(busy)return;const state={...getKeyState()},token=generation;if(!same(state))return;busy=true;render();try{const response=await action();if(token!==generation||!same(state))return;if(response?.ok===true)display(response.value);else {const code=response?.error?.data?.code??response?.error?.code;result.textContent=['PASSWORD_VAULT_PQ_ORIGINAL_EXISTS','PQ_KEY_ORIGINAL_REQUIRES_RECOVERY'].includes(code)?'当前账户已有原密钥或原准备记录；请点击“核对原准备结果”，不会再次生成。 / Original keys or preparation already exist; check the original result, without another generation.':'操作未确认；保留原记录，不会自动重新生成或保存。 / Unconfirmed; originals retained, no automatic regeneration or save.';}}catch{if(token===generation&&same(state))result.textContent='通道不可用；不会自动重试。 / Channel unavailable; no automatic retry.';}finally{busy=false;render();}}
@@ -49,7 +59,7 @@ export function createPQKeyPreparationUI({api,getKeyState,document:doc=document}
  })();});
  publicRead.addEventListener('click',()=>{if(publicRead.disabled)return;void(async()=>{
   const state={...getKeyState()},token=generation;if(!same(state)||publicReads.has(state.account)||publicReads.size>=2)return;const physical={};publicReads.set(state.account,physical);clearPublic();render();
-  try{const response=await api.readPQPublicProposal();if(token!==generation||!same(state))return;if(response?.ok!==true)throw Error('PUBLIC_PROPOSAL_UNAVAILABLE');const json=publicProposalJSON(response.value,state.account);publicScope=state;publicJSON.value=json;publicDetails.hidden=false;publicResult.textContent='本地 PQ 公钥提案已读取，链上登记尚未核对。此信息不包含私钥、助记词或备份凭据，也不代表签名或授权。 / Local PQ public proposal read; chain registration not verified. No private key, recovery phrase or backup credential is included; this is not a signature or approval.';}
+  try{const response=await api.readPQPublicProposal();if(token!==generation||!same(state))return;if(response?.ok!==true)throw Error('PUBLIC_PROPOSAL_UNAVAILABLE');const json=publicProposalJSON(response.value,state.account);publicScope=state;publicJSON.value=json;publicDetails.hidden=false;fingerprint.show(JSON.parse(json).publicBindingSHA256);publicResult.textContent='本地 PQ 公钥提案已读取，链上登记尚未核对。此信息不包含私钥、助记词或备份凭据，也不代表签名或授权。 / Local PQ public proposal read; chain registration not verified. No private key, recovery phrase or backup credential is included; this is not a signature or approval.';}
   catch{if(token===generation&&same(state)){clearPublic();publicResult.textContent='本地 PQ 公钥提案暂不可用，请先核对原密钥准备结果。 / Local PQ public proposal unavailable. Check the original key preparation result.';}}
   finally{if(publicReads.get(state.account)===physical)publicReads.delete(state.account);render();}
  })();});
