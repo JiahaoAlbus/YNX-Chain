@@ -1,3 +1,4 @@
+import {capturePQTransferV2OriginalDATA} from './wallet-pq-v2-original.mjs';
 import { randomUUID,createHash } from "node:crypto";
 import {types as nativeTypes} from 'node:util';
 import { Wallet, TypedDataEncoder, formatEther, getBytes, isAddress, isHexString } from "ethers";
@@ -938,7 +939,7 @@ export class DesktopWalletAuthority {
         if(!reviewed||!store)throw providerError(4100,'PQ_AUTHORIZATION_SOURCE_NOT_SUPPLIED','Original policy and journal are required.');
         if(!this.#pqTxSource||!this.#pqTxRecognized||!capsule)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','A separate original transaction approval is required; no fallback signer is available.');
         if(typeof store.capturePQTransferMember!=='function'||typeof this.vault.withPQNativeTransaction!=='function'||typeof this.vault.assertPQNativeTransactionAvailable!=='function')throw providerError(4100,'PQ_NATIVE_MATCHED_BINDING_REQUIRED','Original Native transaction custody and journal are required; no portable signer fallback is available.');
-        this.vault.assertPQNativeTransactionAvailable();
+        this.vault.assertPQNativeTransactionAvailable(2);
         const {snapshot:refreshed}=await reviewed.owner.recheck();guard.assert();assertPQAuthorizationCurrent(reviewed.snapshot,refreshed);
         const plan=planPQNativeTransfer(refreshed,reviewed.plan.transfer);guard.assert();
         const nativePolicy=reviewed.owner.copyOriginalPolicyBytes();guard.assert();
@@ -955,9 +956,13 @@ export class DesktopWalletAuthority {
           this.#pqTxOwners.add(auth);guard.assert();
           if(this.#pqTxRecognized(auth)!==true)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original transaction permission is not recognized.');
           if(await auth.recheck()!==undefined||auth.assertCurrent()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native transaction permission must remain current.');guard.assert();
-          await store.reserveOriginal(status.account,'pq-transfer',{intent:reviewed.preview,operationId:pending.id});
+          const v2Original=capturePQTransferV2OriginalDATA({intent:reviewed.preview,review:auth.readOriginal(),
+            policyOriginal:nativePolicy,signingSnapshot:refreshed});
+          const v2Marker=Object.freeze({account:status.account,kind:'pq-transfer',intent:reviewed.preview,operationId:pending.id,v2Original});
+          current();
+          await store.reserveOriginal(status.account,'pq-transfer',{intent:reviewed.preview,operationId:pending.id,v2Original});
           guard.assert();if(auth.assertCurrent()!==undefined||auth.enterSign()!==undefined)throw providerError(4100,'PQ_TRANSACTION_PERMISSION_NOT_SUPPLIED','Original Native sign entry must be exact.');
-          await this.vault.withPQNativeTransaction(pqRegisteredPublicBinding(refreshed),{messageOriginal:Buffer.from(encodePQNativeTransfer(plan.transfer)),policyOriginal:nativePolicy,nativeChainId:plan.transfer.nativeChainId,keyVersion:refreshed.activeRevision,executionHeight:refreshed.executionHeight},outcome=>{
+          await this.vault.withPQNativeTransaction(pqRegisteredPublicBinding(refreshed),{v2Marker,messageOriginal:Buffer.from(encodePQNativeTransfer(plan.transfer)),policyOriginal:nativePolicy,nativeChainId:plan.transfer.nativeChainId,keyVersion:refreshed.activeRevision,executionHeight:refreshed.executionHeight},outcome=>{
             const disposition=nativeResultDisposition(outcome);
             unconfirmed=disposition==='retain-only';
             const captured=store.capturePQTransferMember(status.account,outcome.member,{

@@ -1,4 +1,4 @@
-// Main-only synchronous NAPI -> original Auth C exports. All seven calls stay
+// Main-only synchronous NAPI -> original Auth C exports. All calls stay
 // on the same Node main thread. No async pool, DER, provider or IPC interface.
 #include "pq-transaction/NativePQCustody.h"
 static bool PQTXArgs(napi_env env,napi_callback_info info,size_t want,napi_value *out){
@@ -48,8 +48,57 @@ static napi_value PQInitialOpen(napi_env env,napi_callback_info info){
 }
 static napi_value PQInitialOnce(napi_env env,napi_callback_info info){napi_value a[1];uint64_t id;if(!PQTXArgs(env,info,1,a)||!PQTXID(env,a[0],&id))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");return PQTXCopyResult(env,id,ynx_auth_pq_native_account_initial_once_v1(id));}
 template<int32_t (*Call)(uint64_t)>static napi_value PQTXStatus(napi_env env,napi_callback_info info){napi_value a[1],result;uint64_t id;if(!PQTXArgs(env,info,1,a)||!PQTXID(env,a[0],&id))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");if(napi_create_int32(env,Call(id),&result)!=napi_ok)return nullptr;return result;}
+#if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
+static_assert(sizeof(YNXTransactionOutcomeV2)==16 &&
+              offsetof(YNXTransactionOutcomeV2,original_status)==8 &&
+              offsetof(YNXTransactionOutcomeV2,original_cleanup)==12, "Core V2 LP64 required");
+enum class OriginalPQInvocation { Sign, Read, Copy };
+template<OriginalPQInvocation mode>
+static napi_value PQTXOriginalV2(napi_env env,napi_callback_info info){
+ constexpr bool signing=mode==OriginalPQInvocation::Sign,copying=mode==OriginalPQInvocation::Copy;
+ napi_value args[2],result,member,outcome;
+ uint64_t id=0;const uint8_t* op=nullptr;size_t length=0;
+ if(!PQTXArgs(env,info,signing?2:1,args)||
+    ((signing||copying)&&!PQTXID(env,args[0],&id))||
+    (!copying&&!PQTXBytes(env,args[signing?1:0],128,&op,&length)))
+    return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");
+ // Capture the locator before any allocation and never borrow JS storage
+ // into Core. No network, profile, path, policy or grant comes from N-API.
+ uint8_t locator[128]={};
+ if(!copying)memcpy(locator,op,length);
+ void* raw=nullptr;
+ if(napi_create_object(env,&result)!=napi_ok||
+    napi_create_buffer(env,98304,&raw,&member)!=napi_ok||!raw)return nullptr;
+ auto* buffer=static_cast<uint8_t*>(raw);
+ memset(buffer,0,98304);
+ int32_t callStatus=11,nativeStatus=1;
+ YNXTransactionOutcomeV2 data{0,11,0};
+ if(signing)nativeStatus=ynx_auth_pq_native_transaction_once_v2(id,locator,length,buffer,98304,&data,&callStatus);
+ else if(copying)nativeStatus=ynx_auth_pq_native_copy_outcome_v2(id,buffer,98304,&data,&callStatus);
+ else nativeStatus=ynx_auth_pq_native_read_original_v2(locator,length,buffer,98304,&data,&callStatus);
+ if(data.member_length>98304)return Error(env,"PQ_NATIVE_PUBLIC_OUTPUT_BOUNDS");
+ if(!PQTXInt(env,result,"nativeStatus",nativeStatus)||!PQTXInt(env,result,"callStatus",callStatus)||
+    napi_create_buffer_copy(env,sizeof(data),&data,nullptr,&outcome)!=napi_ok||
+    napi_set_named_property(env,result,"outcome",outcome)!=napi_ok||
+    napi_set_named_property(env,result,"memberBuffer",member)!=napi_ok)return nullptr;
+ return result;
+}
+static napi_value PQTXCapabilitiesV2(napi_env env,napi_callback_info info){
+ napi_value unused[1],result;
+ if(!PQTXArgs(env,info,0,unused))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");
+ if(napi_create_uint32(env,ynx_auth_pq_native_capabilities_v2(),&result)!=napi_ok)return nullptr;
+ return result;
+}
+#endif
 static bool RegisterOriginalPQTransaction(napi_env env,napi_value exports){
  struct Entry{const char*name;napi_callback callback;};
- Entry rows[]={{"originalPQOpen",PQTXOpen},{"originalPQCurrent",PQTXStatus<ynx_auth_pq_native_current_v1>},{"originalPQRetire",PQTXStatus<ynx_auth_pq_native_retire_v1>},{"originalPQTransactionOnce",PQTXOnce},{"originalPQCopyOutcome",PQTXCopy},{"originalPQClose",PQTXStatus<ynx_auth_pq_native_close_v1>},{"originalPQReleaseClosed",PQTXStatus<ynx_auth_pq_native_release_closed_v1>},{"originalPQCapabilities",PQTXCapabilities},{"originalPQOpenInitial",PQInitialOpen},{"originalPQInitialOnce",PQInitialOnce}};
+ Entry rows[]={{"originalPQOpen",PQTXOpen},{"originalPQCurrent",PQTXStatus<ynx_auth_pq_native_current_v1>},{"originalPQRetire",PQTXStatus<ynx_auth_pq_native_retire_v1>},{"originalPQTransactionOnce",PQTXOnce},{"originalPQCopyOutcome",PQTXCopy},{"originalPQClose",PQTXStatus<ynx_auth_pq_native_close_v1>},{"originalPQReleaseClosed",PQTXStatus<ynx_auth_pq_native_release_closed_v1>},{"originalPQCapabilities",PQTXCapabilities},{"originalPQOpenInitial",PQInitialOpen},{"originalPQInitialOnce",PQInitialOnce},
+#if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
+  {"originalPQTransactionOnceV2",PQTXOriginalV2<OriginalPQInvocation::Sign>},
+  {"originalPQReadOriginalV2",PQTXOriginalV2<OriginalPQInvocation::Read>},
+  {"originalPQCopyOutcomeV2",PQTXOriginalV2<OriginalPQInvocation::Copy>},
+  {"originalPQV2Capabilities",PQTXCapabilitiesV2},
+#endif
+ };
  for(auto&r:rows){napi_property_descriptor d={r.name,nullptr,r.callback,nullptr,nullptr,nullptr,napi_default,nullptr};if(napi_define_properties(env,exports,1,&d)!=napi_ok)return false;}return true;
 }

@@ -53,7 +53,8 @@ export function projectPendingTransactions(response,account){
       if(hasIntent&&hasTypedIntent)throw Error('Ambiguous original signing intent');
       const hasUnverified=Object.hasOwn(source,'unverifiedResultInMemory'),hasOperation=Object.hasOwn(source,'signingOperation');
       if(hasOperation&&(hasIntent||hasTypedIntent))throw Error('Ambiguous original signing operation');
-      const row=values(source,["hash","account","status","canRetryExact","to","amount","signingUnknown",...(hasIntent?['signingIntent']:[]),...(hasTypedIntent?['typedSigningIntent']:[]),...(hasUnverified?['unverifiedResultInMemory']:[]),...(hasOperation?['signingOperation']:[])]);
+      const row=values(source,["hash","account","status","canRetryExact","to","amount","signingUnknown",...(hasIntent?['signingIntent']:[]),...(hasTypedIntent?['typedSigningIntent']:[]),...(hasUnverified?['unverifiedResultInMemory']:[]),...(hasOperation?['signingOperation']:[]),...(Object.hasOwn(source,'originalQuery')?['originalQuery']:[])]);
+      if(Object.hasOwn(row,'originalQuery')&&!hasIntent)throw Error('Missing original transfer');
       if(row.account!==account||row.hash!==null||row.to!==null||row.amount!==null||row.status!=="signing_unknown"||row.canRetryExact!==false||row.signingUnknown!==true)throw Error("Invalid unknown signing display");
       if(hasUnverified&&row.unverifiedResultInMemory!==true)throw Error('Invalid original memory retention display');
       if(hasOperation){const operation=values(row.signingOperation,['kind','operationId']);if(!['pq-revocation','pq-migration','pq-account-initial'].includes(operation.kind)||typeof operation.operationId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(operation.operationId))throw Error('Invalid original signing operation');row.signingOperation=Object.freeze(operation);}
@@ -61,6 +62,12 @@ export function projectPendingTransactions(response,account){
         const intent=values(row.signingIntent,['operationId','networkId','nativeChainId','recipient','amountAtoms','feeAtoms','nonce']);
         const decimal=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)&&BigInt(value)<=18446744073709551615n;
         if(typeof intent.operationId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(intent.operationId)||typeof intent.networkId!=='string'||!/^[0-9a-f]{64}$/.test(intent.networkId)||typeof intent.recipient!=='string'||!ACCOUNT.test(intent.recipient)||![intent.nativeChainId,intent.amountAtoms,intent.feeAtoms,intent.nonce].every(decimal)||intent.nativeChainId==='0'||intent.amountAtoms==='0')throw Error('Invalid original signing intent display');
+        if(Object.hasOwn(row,'originalQuery')){
+          const read=values(row.originalQuery,['operationId','queryOnly','hash']);
+          if(read.operationId!==intent.operationId||read.queryOnly!==true||
+            (read.hash!==null&&(typeof read.hash!=='string'||!HASH.test(read.hash))))throw Error('Invalid original reference');
+          row.originalQuery=Object.freeze(read);
+        }
         row.signingIntent=Object.freeze(intent);
       }
       if(hasTypedIntent){
@@ -148,4 +155,17 @@ export function projectPQEthereumNodeObservation(response,{account,hash,operatio
   if(envelope.ok!==true||!ACCOUNT.test(account??'')||!HASH.test(hash??'')||row.account!==account||row.hash!==hash||row.operationId!==operationId||row.kind!=='pq-ethereum-value'||row.source!=='configured-rpc'||!['unknown','committed-on-configured-rpc'].includes(row.observation)||['independentFinality','consensusFinality','canRetry','clearsOriginal'].some(k=>row[k]!==false))throw Error('Unbound Ethereum observation');
   if(row.observation==='committed-on-configured-rpc'&&(!HASH.test(row.abciHash??'')||! /^[1-9][0-9]{0,19}$/.test(row.executionHeight??'')||BigInt(row.executionHeight)>18446744073709551615n))throw Error('Invalid Ethereum observation identity');
   return Object.freeze({observation:row.observation});
+}
+
+
+export function projectOriginalSignatureRead(response,account,intent){
+  const result=values(response,['ok','value']);
+  if(result.ok!==true)throw Error('Original read unavailable');
+  const item=values(result.value,['account','operationId','networkId','observation','hash','queryOnly','canRetry','submissionUnknown']);
+  if(item.account!==account||item.operationId!==intent.operationId||item.networkId!==intent.networkId||
+    item.queryOnly!==true||item.canRetry!==false||item.submissionUnknown!==true||
+    !['unknown','recorded-member','recorded-failure'].includes(item.observation)||
+    (item.observation==='recorded-member'?typeof item.hash!=='string'||!HASH.test(item.hash):item.hash!==null))
+    throw Error('Unbound original read');
+  return Object.freeze(item);
 }

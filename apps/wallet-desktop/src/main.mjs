@@ -1,3 +1,4 @@
+import {readInterruptedTransfer} from './wallet-pq-original-read.mjs';
 import {publisherItem} from './publisher-host.mjs';
 import {checkLocalTransferDraft} from './local-transfer-draft.mjs';
 import { isolatedLedger } from './isolated-ledger.mjs';
@@ -862,6 +863,14 @@ handleWalletIPC('wallet:pq-revocation-review',(_event,input)=>sensitiveIPC(async
     mainWindow.webContents.send('wallet:provider-request',response.request);guard.assert();
     return {requestId:response.request.id,submitted:false};
   }catch(error){if(typeof response?.request?.id==='string')walletAuthority.expire(response.request.id);throw error;}
+}));
+handleWalletIPC('wallet:pq-original-signature',(_event,...args)=>sensitiveIPC(async()=>{
+  const guard=keyAccess.current();guard.assert();
+  if(args.length!==1||accountChangeInProgress||isolatedProfile||!app.isPackaged)
+    throw Error('PQ_NATIVE_ORIGINAL_READ_REQUIRED');
+  const result=await readInterruptedTransfer({store:walletAuthority.transactionSender.submissions.intentStore,
+    vault:walletAuthority.vault,operationId:args[0],networkId:PQ_CANONICAL_NETWORK_ID,guard});
+  guard.assert();return result;
 }));
 handleWalletIPC('wallet:pq-original-save',(_event,hash)=>sensitiveIPC(async()=>{
   const guard=keyAccess.current(),status=await walletAuthority.accountStatus();guard.assert();

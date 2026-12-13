@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld("ynxWallet", {
   preparePQMigration:input=>ipcRenderer.invoke('wallet:pq-migration-review',input),
   preparePQRevocation:input=>ipcRenderer.invoke('wallet:pq-revocation-review',input),
   savePQOriginal:hash=>ipcRenderer.invoke('wallet:pq-original-save',hash),
+  readOriginalSignature:operationId=>ipcRenderer.invoke('wallet:pq-original-signature',operationId),
   reconcilePQOriginal:hash=>ipcRenderer.invoke('wallet:pq-original-reconcile',hash),
   readPQProgress:hash=>ipcRenderer.invoke('wallet:pq-progress-read',hash),
   preparePQBroadcast:hash=>ipcRenderer.invoke('wallet:pq-broadcast-review',hash),

@@ -86,7 +86,13 @@ test('early custody cannot replace permission, overwrite a different operation o
     const reserve=f.store.reserveOriginal.bind(f.store);
     f.store.reserveOriginal=async(...args)=>{
       const selected=await reserve(...args),state=JSON.parse(await readFile(f.filePath,'utf8'));
+      // Replace the whole preparation with its valid pre-V2 version. A partial
+      // V2 record lacking the operation is instead rejected as corruption.
       delete state.preparations[0].operationId;
+      delete state.preparations[0].v2Original;
+      delete state.v2Transfers;
+      delete state.v2Reads;
+      state.schemaVersion=12;
       const {writeFile}=await import('node:fs/promises');
       await writeFile(f.filePath,JSON.stringify(state));
       return selected;

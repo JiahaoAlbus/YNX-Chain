@@ -6,7 +6,7 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const MAX_BYTES=8_388_608,MAX_KNOWN_SCHEMA=14;
+const MAX_BYTES=8_388_608,MAX_KNOWN_SCHEMA=15;
 const fail=code=>{throw Object.assign(Error(code),{code});};
 export async function inspectJournalSchema(filePath){
  if(typeof filePath!=='string'||!path.isAbsolute(filePath)||path.normalize(filePath)!==filePath||filePath.includes('\0'))fail('JOURNAL_PATH_INVALID');

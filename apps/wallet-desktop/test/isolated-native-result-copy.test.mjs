@@ -14,7 +14,23 @@ import {isolatedReview,publicTransfer} from './helpers/isolated-transfer-member.
 function isolatedOwner(data,{loseAck=false,late=false,firstCause=false}={}){
   const counts={once:0,copy:0,close:0,release:0};
   const raw=()=>({callStatus:0,copyStatus:0,primitiveStatus:0,cleanupStatus:2,selected:true,member:Buffer.from(data.wire)});
+  const v2=()=>{
+    const outcome=Buffer.alloc(16),memberBuffer=Buffer.alloc(98304);
+    outcome.writeBigUInt64LE(BigInt(data.wire.length));outcome.writeUInt32LE(2,12);memberBuffer.set(data.wire);
+    return {nativeStatus:0,callStatus:0,outcome,memberBuffer};
+  };
   const api={
+    originalPQV2Capabilities:()=>2,
+    originalPQReadOriginalV2:()=>assert.fail('No cold reads during the signing callback'),
+    originalPQTransactionOnceV2(id,operation){
+      assert.equal(id,1n);assert.match(operation.toString('ascii'),/^[a-z0-9_-]+$/i);
+      counts.once++;if(loseAck)throw firstCause;return v2();
+    },
+    originalPQCopyOutcomeV2(id){
+      assert.equal(id,1n);counts.copy++;
+      if(late&&!counts.close)throw Error('isolated V2 copy not yet available');
+      return v2();
+    },
     originalPQOpen:()=>({status:0,ownerId:1n}),
     originalPQCurrent:()=>0,originalPQRetire:()=>0,
     originalPQTransactionOnce(id){assert.equal(id,1n);counts.once++;if(loseAck)throw firstCause;return raw();},

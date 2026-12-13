@@ -411,9 +411,17 @@ export class PasswordWalletVault {
   /** Original reviewed TX-BATCH only. Encrypted backup+credential enter the
    * same-process private Native module; no portable handle/DER is produced.
    * Main's capture callback must adopt PUBLIC output before late checks. */
-  assertPQNativeTransactionAvailable(){
+  readPQTransactionOriginalV2(marker,guard){
+    guard.assert();
+    if(!marker?.account||marker.account!==guard.account||this.authorization.status().account!==marker.account)
+      fail('ACCOUNT_CHANGED','The original belongs to a different account.');
+    const result=this.#pqNativeCustody.readOriginalV2(marker,guard);
+    guard.assert();return result;
+  }
+  assertPQNativeTransactionAvailable(version=1){
     if(this.pqCleanupUnresolved())fail('PQ_KEY_CLEANUP_UNRESOLVED','Preserve original cleanup before another key acquisition.');
-    this.#pqNativeCustody.assertAvailable();
+    if(version===2)this.#pqNativeCustody.assertAvailableV2();
+    else this.#pqNativeCustody.assertAvailable();
   }
   async withPQNativeTransaction(expectedBinding,request,capture,permission){
     return this.#withPQNativeOriginal(expectedBinding,request,capture,permission,false);
@@ -428,7 +436,7 @@ export class PasswordWalletVault {
   async #withPQNativeOriginal(expectedBinding,request,capture,permission,initial){
     if(typeof capture!=='function'||typeof permission?.assert!=='function')fail('PQ_NATIVE_ORIGINAL_APPROVAL_REQUIRED','Original transaction approval and public result capture are required.');
     permission.assert();if(this.pqCleanupUnresolved())fail('PQ_KEY_CLEANUP_UNRESOLVED','Preserve original cleanup before another key acquisition.');
-    if(initial)this.assertPQNativeInitialAvailable();else this.assertPQNativeTransactionAvailable();
+    if(initial)this.assertPQNativeInitialAvailable();else this.assertPQNativeTransactionAvailable(request?.v2Marker?2:1);
     const sdk=this.#pqRequired(),guard=bindPermissionGuard(this.authorization.current(),permission),security=this.authorization.status();
     const current=await this.#readUnlocked(guard),account=current.vault.activeAccount;
     if(guard.account!==account||expectedBinding?.owner!==account)throw cancelled();

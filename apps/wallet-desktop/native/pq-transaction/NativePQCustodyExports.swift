@@ -4,10 +4,14 @@ import Foundation
 private let custodyLock = NSLock()
 private var custodyOwners: [UInt64: PQNativeOpenedAccount] = [:]
 private var custodyNextID: UInt64 = 1
-private func failureCode(_ cause: Error) -> Int32 {
+func failureCode(_ cause: Error) -> Int32 {
     guard let error = cause as? PQNativeFailure else { return 1 }
     switch error { case .bounds: return 2; case .canonical: return 3; case .binding: return 4; case .authentication: return 5
-    case .closed: return 6; case .purpose: return 7; case .duplicate: return 8; case .crypto(let code, _): return 100 + max(0, min(code, 10)) }
+    case .closed: return 6; case .purpose: return 7; case .duplicate: return 8; case .crypto(let code, _): return 100 + max(0, min(code, 11))
+    #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+    case .profile(let code): return code
+    #endif
+    }
 }
 private func owned(_ id: UInt64) throws -> PQNativeOpenedAccount {
     custodyLock.lock(); defer { custodyLock.unlock() }
@@ -113,3 +117,79 @@ func nativePQAccountInitial(_ id: UInt64) -> Int32 {
     return 7
     #endif
 }
+
+#if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+// These C entry points select by bounded ASCII locator only. The original
+// approval/profile remains a strongly linked dependency of the release.
+private enum PQOriginalCallV2 {
+    case sign(UInt64), read, copy(UInt64)
+}
+private func originalCallV2(_ kind: PQOriginalCallV2,
+                            _ operation: UnsafePointer<UInt8>?, _ count: Int,
+                            _ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int,
+                            _ outcome: UnsafeMutablePointer<YNXTransactionOutcomeV2>?,
+                            _ call: UnsafeMutablePointer<Int32>?) -> Int32 {
+    guard Thread.isMainThread, let buffer = buffer, capacity == 98_304, let outcome = outcome, let call = call,
+          MemoryLayout<YNXTransactionOutcomeV2>.size == 16,
+          UInt(bitPattern: outcome) % 8 == 0, UInt(bitPattern: call) % 4 == 0,
+          !overlap(buffer, capacity, outcome, 16), !overlap(buffer, capacity, call, 4),
+          !overlap(outcome, 16, call, 4) else { return 1 }
+    let locator: Data
+    switch kind {
+    case .copy:
+        guard operation == nil, count == 0 else { return 1 }
+        locator = Data()
+    case .read, .sign:
+        guard let op = operation, count > 0, count <= 128,
+              !overlap(buffer, capacity, op, count), !overlap(outcome, 16, op, count),
+              !overlap(call, 4, op, count) else { return 1 }
+        locator = Data(bytes: op, count: count)
+        guard locator.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+            (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return 3 }
+    }
+    do {
+        let result: PQOriginalOutputV2
+        switch kind {
+        case .copy(let id): result = try owned(id).copyOriginalV2()
+        case .sign(let id): result = try PQNativeOpenedAccount.originalV2(operation: locator, signer: owned(id))
+        case .read: result = try PQNativeOpenedAccount.originalV2(operation: locator, signer: nil)
+        }
+        // A revoked read, release failure or other ownership error must not
+        // leak an original to a new reader. A signer still keeps the original
+        // public outcome for the one previously selected owner.
+        if case .read = kind, result.nativeStatus != 0 {
+            memset(buffer, 0, capacity)
+            outcome.pointee = YNXTransactionOutcomeV2(member_length: 0, original_status: 11, original_cleanup: 0)
+            call.pointee = 11
+            return result.nativeStatus
+        }
+        guard result.outcome.member_length >= 0, result.outcome.member_length <= capacity else { return 2 }
+        result.copyMember(to: buffer)
+        outcome.pointee = result.outcome
+        call.pointee = result.callStatus
+        return result.nativeStatus
+    } catch { return failureCode(error) }
+}
+@_cdecl("ynx_auth_pq_native_transaction_once_v2")
+func nativePQOnceV2(_ id: UInt64, _ op: UnsafePointer<UInt8>?, _ count: Int,
+                    _ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int,
+                    _ outcome: UnsafeMutablePointer<YNXTransactionOutcomeV2>?,
+                    _ call: UnsafeMutablePointer<Int32>?) -> Int32 {
+    originalCallV2(.sign(id), op, count, buffer, capacity, outcome, call)
+}
+@_cdecl("ynx_auth_pq_native_read_original_v2")
+func nativePQReadV2(_ op: UnsafePointer<UInt8>?, _ count: Int,
+                    _ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int,
+                    _ outcome: UnsafeMutablePointer<YNXTransactionOutcomeV2>?,
+                    _ call: UnsafeMutablePointer<Int32>?) -> Int32 {
+    originalCallV2(.read, op, count, buffer, capacity, outcome, call)
+}
+@_cdecl("ynx_auth_pq_native_copy_outcome_v2")
+func nativePQCopyV2(_ id: UInt64, _ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int,
+                    _ outcome: UnsafeMutablePointer<YNXTransactionOutcomeV2>?,
+                    _ call: UnsafeMutablePointer<Int32>?) -> Int32 {
+    originalCallV2(.copy(id), nil, 0, buffer, capacity, outcome, call)
+}
+@_cdecl("ynx_auth_pq_native_capabilities_v2")
+func nativePQCapabilitiesV2() -> UInt32 { 2 }
+#endif

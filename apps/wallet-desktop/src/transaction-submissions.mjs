@@ -30,6 +30,9 @@ function unknownSigning(account,marker){
   if(marker&&(Object.hasOwn(marker,'pqMemberUnverified')||Object.hasOwn(marker,'pqRequestUnverified')||marker.pqMigrationParts&&Object.keys(marker.pqMigrationParts).length))row.unverifiedResultInMemory=true;
   if(marker?.kind==='pq-transfer'&&marker.intent){
     const intent=parsePQTransferPreviewIntent(marker.intent,account);
+    if(marker.v2Original&&marker.operationId===intent.id){
+      row.originalQuery=Object.freeze({operationId:intent.id,queryOnly:true,hash:marker.originalReadHash??null});
+    }
     // The saved pre-sign preview does not prove that signing failed or never
     // occurred. Expose only original intent DATA, never its old signed:false
     // flag as the outcome of a possibly-entered Native call.

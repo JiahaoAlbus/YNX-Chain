@@ -6,7 +6,11 @@ import CryptoKit
 import CommonCrypto
 @_silgen_name("ynx_auth_native_wipe_v1") private func nativeWipe(_ buffer: UnsafeMutableRawPointer, _ count: Int)
 
-enum PQNativeFailure: Error { case bounds, canonical, binding, authentication, closed, purpose, duplicate, crypto(Int32, UInt32) }
+enum PQNativeFailure: Error { case bounds, canonical, binding, authentication, closed, purpose, duplicate, crypto(Int32, UInt32)
+    #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+    case profile(Int32)
+    #endif
+}
 enum PQNativePurpose: UInt32 { case transaction = 1, accountInitial = 2 }
 #if YNX_ACCOUNT_INITIAL_NATIVE_V1
 fileprivate struct PQInitialSelection {
@@ -44,6 +48,10 @@ final class PQNativeOpenedAccount {
     fileprivate var closeResult: Result<Void, PQNativeFailure>?
     fileprivate var output: PQNativeBytes?
     fileprivate var outputLength = 0
+    #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+    fileprivate var selectedV2: PQOriginalOutputV2?
+    fileprivate var inOriginalCall = false
+    #endif
     fileprivate var primitiveStatus: Int32 = -1, primitiveCleanup: UInt32 = 0
     #if YNX_ACCOUNT_INITIAL_NATIVE_V1
     fileprivate var initialSelection: PQInitialSelection?
@@ -61,6 +69,9 @@ final class PQNativeOpenedAccount {
     // is not made successful by zeroing storage or returning an empty pointer.
     func close() -> Result<Void, PQNativeFailure> {
         guard pthread_equal(thread, pthread_self()) != 0 else { return .failure(.closed) }
+        #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+        guard !inOriginalCall else { return .failure(.closed) }
+        #endif
         if let result = closeResult { return result }
         retired = true; keys.wipe()
         let result: Result<Void, PQNativeFailure> = first.map { .failure($0) } ?? .success(())
@@ -80,6 +91,11 @@ final class PQNativeOpenedAccount {
     // original nonce journal and independent broadcast permission remain Main's
     // real caller operands, not inferred from the public expected DTO.
     func attemptTransaction(message: Data, policy: Data, nativeChainID: UInt64, keyVersion: String, executionHeight: String) throws {
+        #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+        // The registered profile owns ordinary V2 operations exclusively.
+        // Neither a missing profile nor a lost receipt permits V1 signing.
+        throw PQNativeFailure.purpose
+        #else
         try current(); guard purpose == .transaction else { throw PQNativeFailure.purpose }
         guard !selected else { throw PQNativeFailure.duplicate }
         guard nativeChainID > 0 && !message.isEmpty && message.count <= 8192 && !policy.isEmpty && policy.count <= 8_388_608 else { throw PQNativeFailure.bounds }
@@ -107,6 +123,7 @@ final class PQNativeOpenedAccount {
             try current()
         } catch let cause as PQNativeFailure { if first == nil { first = cause }; throw cause }
         catch { if first == nil { first = .closed }; throw PQNativeFailure.closed }
+        #endif
     }
     #if YNX_ACCOUNT_INITIAL_NATIVE_V1
     // Dedicated birth path; all public selection bytes were captured BEFORE
@@ -143,6 +160,11 @@ final class PQNativeOpenedAccount {
     // Public-only reconciliation remains available after late lock/close/error.
     func copyOriginalOutcome() throws -> (selected: Bool, status: Int32, cleanup: UInt32, member: Data?) {
         guard pthread_equal(thread, pthread_self()) != 0 else { throw PQNativeFailure.closed }
+        #if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+        // An unselected owner may still be closed by ordinary V1 lifecycle
+        // code. Only the V2 copy route may access a selected V2 result.
+        if selectedV2 != nil { throw PQNativeFailure.purpose }
+        #endif
         let member: Data?
         if primitiveStatus == 0 && primitiveCleanup == 2 && outputLength > 0, let output = output, outputLength <= output.count {
             member = Data(bytes: output.raw!, count: outputLength)
@@ -244,3 +266,182 @@ enum PQBackupNativeDecoder {
         return PQNativeOpenedAccount(purpose: purpose, binding: binding, network: network, owner: Data(owner.utf8), pkA: pkA, pkB: pkB, keys: keys)
     }
 }
+
+#if YNX_TRANSACTION_ORIGINAL_NATIVE_V2
+// Deliberately no path, enrollment dictionary, key or profile supplied by JS.
+// Only the independently linked Auth producer may return this lease. Freeze
+// every public span first and compare it again after the Core call.
+private final class PQOriginalInputsV2 {
+    private let storage: [PQNativeBytes]
+    let request: YNXTransactionOriginalRequestV2
+
+    init(_ original: YNXTransactionOriginalRequestV2, operation: Data, account: PQNativeOpenedAccount?) throws {
+        guard original.abi_version == 2,
+              original.struct_size == MemoryLayout<YNXTransactionOriginalRequestV2>.size,
+              original.profile_fd >= 0, original.profile_device != 0, original.profile_inode != 0,
+              original.expected.native_chain_id == 6423 else { throw PQNativeFailure.binding }
+        var held: [PQNativeBytes] = []
+        func pin(_ source: YNXTransactionBytesV1, _ min: Int, _ max: Int, equal: Data? = nil,
+                 decimal: Bool = false, transfer: Bool = false) throws -> YNXTransactionBytesV1 {
+            guard let bytes = source.bytes, source.length >= min, source.length <= max else { throw PQNativeFailure.bounds }
+            let value = Data(bytes: bytes, count: source.length)
+            if let expected = equal, value != expected { throw PQNativeFailure.binding }
+            if decimal {
+                guard let text = String(data: value, encoding: .ascii) else { throw PQNativeFailure.canonical }
+                _ = try PQNativeOpenedAccount.positiveU64(text)
+            }
+            if transfer {
+                // Only the existing thirteen-field native transfer enters
+                // this role. Core verifies the entire message and policy.
+                let tag = Array("YNX-NATIVE-TRANSFER/v2".utf8)
+                let prefix: [UInt8] = [0, 0, 0, 13, 0, 0, 0, UInt8(tag.count)]
+                guard value.starts(with: prefix + tag) else { throw PQNativeFailure.purpose }
+            }
+            let copy = try PQNativeBytes(publicData: value)
+            held.append(copy)
+            return YNXTransactionBytesV1(bytes: UnsafePointer(copy.raw!.assumingMemoryBound(to: UInt8.self)), length: copy.count)
+        }
+        var req = original
+        req.operation_id = try pin(original.operation_id, 1, 128, equal: operation)
+        req.review_original = try pin(original.review_original, 1, 8_388_608)
+        req.message_original = try pin(original.message_original, 1, 8192, transfer: true)
+        req.policy_original = try pin(original.policy_original, 1, 8_388_608)
+        let e = original.expected
+        req.expected.network_id = try pin(e.network_id, 32, 32, equal: account?.network)
+        req.expected.owner = try pin(e.owner, 42, 42, equal: account?.owner)
+        req.expected.key_version = try pin(e.key_version, 1, 20, decimal: true)
+        req.expected.execution_height = try pin(e.execution_height, 1, 20, decimal: true)
+        req.expected.pk_a = try pin(e.pk_a, 2592, 2592, equal: account?.pkA)
+        req.expected.pk_b = try pin(e.pk_b, 64, 64, equal: account?.pkB)
+        storage = held
+        request = req
+    }
+
+    func matches(_ original: YNXTransactionOriginalRequestV2) -> Bool {
+        let e = original.expected
+        guard original.abi_version == request.abi_version, original.struct_size == request.struct_size,
+              original.profile_fd == request.profile_fd, original.profile_device == request.profile_device,
+              original.profile_inode == request.profile_inode, e.native_chain_id == request.expected.native_chain_id else { return false }
+        let inputs = [original.operation_id, original.review_original, original.message_original, original.policy_original,
+                      e.network_id, e.owner, e.key_version, e.execution_height, e.pk_a, e.pk_b]
+        for (span, copy) in zip(inputs, storage) {
+            guard let bytes = span.bytes, span.length == copy.count, memcmp(bytes, copy.raw!, copy.count) == 0 else { return false }
+        }
+        return inputs.count == storage.count
+    }
+}
+
+// Captured before late current/release checks. Copying does not enter Core.
+final class PQOriginalOutputV2 {
+    let member: PQNativeBytes
+    var nativeStatus: Int32 = 0
+    var callStatus: Int32 = 11
+    var outcome = YNXTransactionOutcomeV2(member_length: 0, original_status: 11, original_cleanup: 0)
+    init() throws { member = try PQNativeBytes(count: 98_304) }
+    func copyMember(to output: UnsafeMutablePointer<UInt8>) {
+        memset(output, 0, member.count)
+        if outcome.member_length > 0 && outcome.member_length <= member.count {
+            memcpy(output, member.raw!, outcome.member_length)
+        }
+    }
+    func retainFailure(_ code: Int32) {
+        if nativeStatus == 0 && code != 0 { nativeStatus = code }
+    }
+}
+
+private let pqProfileCallLock = NSLock()
+extension PQNativeOpenedAccount {
+    func copyOriginalV2() throws -> PQOriginalOutputV2 {
+        guard pthread_equal(thread, pthread_self()) != 0, !inOriginalCall,
+              let held = selectedV2 else { throw PQNativeFailure.closed }
+        return held
+    }
+
+    // A nil signer is a distinct keyless entry and can only read an original.
+    // Selection precedes acquisition. A partial lease is still released once.
+    static func originalV2(operation: Data, signer: PQNativeOpenedAccount?) throws -> PQOriginalOutputV2 {
+        guard Thread.isMainThread, pqProfileCallLock.try() else { throw PQNativeFailure.closed }
+        defer { pqProfileCallLock.unlock() }
+        let result = try PQOriginalOutputV2()
+        var enteredCore = false
+        if let owner = signer {
+            try owner.current()
+            guard owner.purpose == .transaction else { throw PQNativeFailure.purpose }
+            guard !owner.selected else { throw PQNativeFailure.duplicate }
+            owner.selected = true
+            owner.selectedV2 = result
+            owner.inOriginalCall = true
+        }
+        defer {
+            if let owner = signer {
+                owner.keys.wipe()
+                owner.inOriginalCall = false
+                if owner.first == nil {
+                    // Keep a failed Core call as first cause even if Current
+                    // or release also failed later. The retained packet keeps
+                    // the separate profile failure for debt handling.
+                    if enteredCore && result.callStatus != 0 {
+                        owner.first = .crypto(result.callStatus, result.outcome.original_cleanup)
+                    } else if result.nativeStatus != 0 {
+                        owner.first = .profile(result.nativeStatus)
+                    }
+                }
+            }
+        }
+        var lease = YNXDesktopPQOriginalLeaseV2()
+        let mode: UInt32 = signer == nil ? 2 : 1
+        let acquired = operation.withUnsafeBytes { (op: UnsafeRawBufferPointer) -> Int32 in
+            ynx_auth_pq_profile_acquire_v2(mode, op.bindMemory(to: UInt8.self).baseAddress, op.count, &lease)
+        }
+        let token = lease.token
+        defer {
+            if token != 0 { result.retainFailure(ynx_auth_pq_profile_release_v2(token)) }
+        }
+        result.retainFailure(acquired)
+        guard acquired == 0, token != 0 else { result.retainFailure(4); return result }
+        do {
+            let pins = try PQOriginalInputsV2(lease.request, operation: operation, account: signer)
+            result.retainFailure(ynx_auth_pq_profile_current_v2(token))
+            guard result.nativeStatus == 0, pins.matches(lease.request) else { result.retainFailure(4); return result }
+            try signer?.current()
+            var request = pins.request
+            let output = result.member.raw!.assumingMemoryBound(to: UInt8.self)
+            if let owner = signer {
+                let a = try PQNativeBytes(publicData: owner.pkA), b = try PQNativeBytes(publicData: owner.pkB)
+                var key = YNXTransactionKeyBorrowV2()
+                key.struct_size = MemoryLayout<YNXTransactionKeyBorrowV2>.size
+                key.pkcs8_a = owner.span(owner.keys, length: 54)
+                key.pkcs8_b = owner.span(owner.keys, offset: 54, length: 150)
+                key.pk_a = owner.span(a)
+                key.pk_b = owner.span(b)
+                enteredCore = true
+                result.callStatus = withExtendedLifetime((pins, a, b)) {
+                    YNXTransactionBatchSignOnceV2(&request, &key, output, 98_304, &result.outcome)
+                }
+                owner.keys.wipe()
+            } else {
+                result.callStatus = withExtendedLifetime(pins) {
+                    YNXTransactionBatchReadOriginalV2(&request, output, 98_304, &result.outcome)
+                }
+            }
+            result.retainFailure(ynx_auth_pq_profile_current_v2(token))
+            if !pins.matches(lease.request) { result.retainFailure(4) }
+            try signer?.current()
+            let info = result.outcome
+            let returnedMember = info.original_status == 0 && info.original_cleanup == 2 &&
+                info.member_length > 0 && info.member_length <= 98_304
+            if result.callStatus == 0 {
+                if signer == nil || !returnedMember { result.retainFailure(4) }
+            } else if result.callStatus == 12 {
+                let recordedFailure = info.member_length == 0 && (
+                    ((info.original_status == 7 || info.original_status == 8) && info.original_cleanup == 2) ||
+                    (info.original_status == 9 && info.original_cleanup == 3) ||
+                    (info.original_status == 10 && info.original_cleanup == 0))
+                if signer != nil || !(returnedMember || recordedFailure) { result.retainFailure(4) }
+            } else if info.member_length != 0 { result.retainFailure(4) }
+        } catch let cause as PQNativeFailure { result.retainFailure(failureCode(cause)) }
+          catch { result.retainFailure(1) }
+        return result
+    }
+}
+#endif

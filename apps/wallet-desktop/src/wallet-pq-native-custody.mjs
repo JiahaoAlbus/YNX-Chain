@@ -1,16 +1,54 @@
 import {createRequire} from 'node:module';
 import {types} from 'node:util';
+import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {pqRegisteredPublicBinding} from '@ynx-chain/wallet-auth/pq-wallet-policy';
+import {pqTransferV2PublicOperandsDATA,inspectPQTransferV2SignDATA,inspectPQTransferV2ReadDATA,parsePQTransferV2OriginalDATA} from './wallet-pq-v2-original.mjs';
 import {validatePQPublicBinding,exactPQRecord} from '@ynx-chain/wallet-auth/pq-wallet-contract';
 const require=createRequire(import.meta.url);
 const names=['originalPQOpen','originalPQCurrent','originalPQRetire','originalPQTransactionOnce','originalPQCopyOutcome','originalPQClose','originalPQReleaseClosed','originalPQCapabilities'];
 const failure=(code,status)=>Object.assign(Error(code),{code,...(status===undefined?{}:{nativeStatus:status})});
 const buffer=(value,max)=>Buffer.isBuffer(value)&&!(value.buffer instanceof SharedArrayBuffer)&&value.length>0&&value.length<=max;
 function fixedNative(){if(process.platform!=='darwin')throw failure('PQ_NATIVE_PLATFORM_NOT_SUPPLIED');return require('../native/original-auth-identity.node');}
+// Capability selection is not admission. The private addon must independently
+// find a current registered lease for the exact operation. V1 never substitutes.
+export function assertPQTransactionV2Available(api){
+ const required=['originalPQV2Capabilities','originalPQTransactionOnceV2','originalPQCopyOutcomeV2','originalPQReadOriginalV2'];
+ if(!api||required.some(k=>typeof api[k]!=='function')||api.originalPQV2Capabilities()!==2)
+   throw failure('PQ_NATIVE_V2_ORIGINAL_OWNER_NOT_SUPPLIED');
+}
+function checkedOriginal(raw,marker,read){
+ exactPQRecord(raw,['nativeStatus','callStatus','outcome','memberBuffer']);
+ if(!Number.isInteger(raw.nativeStatus))throw failure('PQ_NATIVE_OUTCOME_INVALID');
+ if(raw.nativeStatus!==0)throw failure('PQ_NATIVE_ORIGINAL_UNAVAILABLE',raw.nativeStatus);
+ const result=(read?inspectPQTransferV2ReadDATA:inspectPQTransferV2SignDATA)(
+   marker,marker.v2Original,raw.callStatus,raw.outcome,raw.memberBuffer);
+ const length=result.memberVerified?Number(Buffer.from(raw.outcome).readBigUInt64LE(0)):0;
+ return Object.freeze({result,member:Buffer.from(raw.memberBuffer.subarray(0,length))});
+}
+const originalReads=new WeakMap();
+// The store accepts only results obtained via the private, fixed read path.
+// Returning the same verified member never grants permission to broadcast it.
+export function takeVerifiedTransferRead(marker,ticket){
+ const state=originalReads.get(ticket);
+ if(!state||state.marker!==canonicalJSON(marker))throw failure('PQ_NATIVE_ORIGINAL_READ_REQUIRED');
+ originalReads.delete(ticket);return state;
+}
 // Sole Main-private fixed addon. An owner ID is custody, never Source or user
 // approval. No portable fallback, store, renderer/preload export or async pool.
 export function createOriginalNativePQCustody({load=fixedNative}={}){
  let native;const held=new Set();
  function available(initial=false){native??=load();const required=initial?[...names,'originalPQOpenInitial','originalPQInitialOnce']:names,capability=initial?3:1;if(required.some(name=>typeof native?.[name]!=='function')||(native.originalPQCapabilities()&capability)!==capability)throw failure('PQ_NATIVE_MATCHED_BINDING_REQUIRED');return native;}
+ function availableV2(){const api=available();assertPQTransactionV2Available(api);return api;}
+ function readOriginalV2(marker,guard){
+   guard.assert();const data=parsePQTransferV2OriginalDATA(marker,marker.v2Original);
+   const api=availableV2();guard.assert();
+   const packet=api.originalPQReadOriginalV2(Buffer.from(data.operationId,'ascii'));
+   const {member,result}=checkedOriginal(packet,marker,true);guard.assert();
+   const ticket=Object.freeze({...result});
+   if(load===fixedNative&&result.memberVerified)
+     originalReads.set(ticket,Object.freeze({marker:canonicalJSON(marker),member,result}));
+   return ticket;
+ }
  function openOwner(wire,credential,expected,initial=null){
   const api=available(initial!==null),binding=validatePQPublicBinding(expected);
   if(!buffer(wire,196608)||typeof credential!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(credential))throw failure('PQ_NATIVE_BACKUP_BINDING_REQUIRED');
@@ -18,6 +56,7 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
   try{packet=initial===null?api.originalPQOpen(wire,password,Buffer.from(JSON.stringify(binding))):api.originalPQOpenInitial(wire,password,Buffer.from(JSON.stringify(binding)),initial.messageOriginal,initial.genesisOriginal,initial.genesisPin,BigInt(initial.nativeChainId),Buffer.from(initial.executionHeight));}finally{password.fill(0);}
   // Retain the original returned ID before inspecting status/currentness.
   const id=Object.getOwnPropertyDescriptor(packet??{},'ownerId')?.value;
+  let originalV2=null;
   let selected=false,retired=false,released=false,firstOutcome=null,notified=false,captureFailed=false,captureCause,closeResult=null,closeEntered=false,debt=false;
   const owner={};if(typeof id==='bigint'&&id>0n)held.add(owner);
   const check=code=>{if(code!==0)throw failure('PQ_NATIVE_CUSTODY_FAILED',code);};
@@ -41,11 +80,38 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
   }
   function copy(capture){
    if(released)throw failure('PQ_NATIVE_RETIRED');
+   if(originalV2)return retainV2(api.originalPQCopyOutcomeV2(id),capture,true);
    return retain(api.originalPQCopyOutcome(id),capture,true);
   }
   function retire(){if(released||retired)return;retired=true;try{check(api.originalPQRetire(id));}catch(error){debt=true;throw error;}}
+  function retainV2(raw,capture,readbackOnly){
+   const {result,member}=checkedOriginal(raw,originalV2,false);
+   if(!result.memberVerified||result.callStatus!==0)throw failure('PQ_NATIVE_SIGN_RESULT_UNCONFIRMED',result.callStatus);
+   return retain({callStatus:result.callStatus,copyStatus:0,primitiveStatus:result.originalStatus,
+     cleanupStatus:result.originalCleanup,selected:true,member},capture,readbackOnly);
+  }
+  function transactionV2(request,capture){
+   assertPQTransactionV2Available(api);
+   exactPQRecord(request,['v2Marker','messageOriginal','policyOriginal','nativeChainId','keyVersion','executionHeight']);
+   const m=request.v2Marker,data=parsePQTransferV2OriginalDATA(m,m.v2Original);
+   const operands=pqTransferV2PublicOperandsDATA(m,data);
+   if(!buffer(request.messageOriginal,8192)||!buffer(request.policyOriginal,8388608)||
+      !operands.message_original.equals(request.messageOriginal)||!operands.policy_original.equals(request.policyOriginal)||
+      request.nativeChainId!==m.intent.nativeChainId||request.keyVersion!==m.intent.policyRevision||
+      request.executionHeight!==data.signingSnapshot.executionHeight||
+      canonicalJSON(pqRegisteredPublicBinding(data.signingSnapshot))!==canonicalJSON(binding))
+     throw failure('PQ_NATIVE_TRANSACTION_BINDING_REQUIRED');
+   current();selected=true;
+   originalV2=Object.freeze({account:m.account,kind:m.kind,operationId:m.operationId,intent:data.intent,v2Original:data});
+   try{return detached(retainV2(api.originalPQTransactionOnceV2(id,operands.operation_id),capture,false));}
+   catch(cause){try{copy(capture);}catch{}throw cause;}
+  }
   function transaction(request,capture){
+   if(initial===null&&request&&!types.isProxy(request)&&
+      ['operationId','operation_id','reviewOriginal','review_original','abi_version','version'].some(key=>Object.hasOwn(request,key)))
+     assertPQTransactionV2Available();
    if(typeof capture!=='function')throw failure('PQ_NATIVE_ORIGINAL_CAPTURE_REQUIRED');current();if(selected)throw failure('PQ_NATIVE_SIGN_ONCE');
+   if(initial===null&&request&&!types.isProxy(request)&&Object.hasOwn(request,'v2Marker'))return transactionV2(request,capture);
    if(initial===null){exactPQRecord(request,['messageOriginal','policyOriginal','nativeChainId','keyVersion','executionHeight']);
    if(!buffer(request.messageOriginal,8192)||!buffer(request.policyOriginal,8388608)||typeof request.nativeChainId!=='string'||! /^[1-9][0-9]{0,19}$/.test(request.nativeChainId)||BigInt(request.nativeChainId)>18446744073709551615n||![request.keyVersion,request.executionHeight].every(v=>typeof v==='string'&&/^[1-9][0-9]{0,19}$/.test(v)&&BigInt(v)<=18446744073709551615n))throw failure('PQ_NATIVE_TRANSACTION_BINDING_REQUIRED');}
    selected=true;let raw,failed=false,cause;
@@ -79,5 +145,5 @@ export function createOriginalNativePQCustody({load=fixedNative}={}){
   const initial=Object.freeze({...request,messageOriginal:Buffer.from(request.messageOriginal),genesisOriginal:Buffer.from(request.genesisOriginal),genesisPin:Buffer.from(request.genesisPin)});
   return openOwner(wire,credential,expected,initial);
  }
- return Object.freeze({assertAvailable:()=>{available();},assertInitialAvailable:()=>{available(true);},open:(wire,credential,expected)=>openOwner(wire,credential,expected),openInitial,cleanupUnresolved:()=>held.size!==0});
+ return Object.freeze({readOriginalV2,assertAvailableV2:()=>{availableV2();},assertAvailable:()=>{available();},assertInitialAvailable:()=>{available(true);},open:(wire,credential,expected)=>openOwner(wire,credential,expected),openInitial,cleanupUnresolved:()=>held.size!==0});
 }

@@ -65,7 +65,8 @@ export async function isolatedReview(t,{account,chainId,snapshot,transfer,action
     pqPolicySource:async()=>policy,pqPolicyRecognized:c=>c===policy,pqNetworkId:chainId,
     pqTransactionPermissionSource:async(request,selected,borrow)=>{
       assert.equal(selected,capsule);assert.equal(request.action,'sign');
-      permission={assertCurrent:borrow.assertCurrent,recheck:borrow.recheck,enterSign:()=>borrow.enterOriginal('sign'),
+      permission={readOriginal(){const {request,issuedAt,expiresAt}=borrow.readOriginal();return {...request,issuedAt,expiresAt};},
+        assertCurrent:borrow.assertCurrent,recheck:borrow.recheck,enterSign:()=>borrow.enterOriginal('sign'),
         complete(value){options.beforeComplete?.();borrow.completeOriginal(value);counts.completed++;},close:options.close??borrow.close};
       return permission;
     },pqTransactionPermissionRecognized:p=>p===permission});

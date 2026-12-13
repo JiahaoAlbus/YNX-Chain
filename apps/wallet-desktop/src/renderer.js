@@ -35,7 +35,7 @@ import { createReceiveCodeUI } from "./native-receive-code-ui.mjs";
 import { createReceiveReadQueue } from "./receive-read-queue.mjs";
 import { createPaymentRecipientUI } from "./native-payment-recipient-ui.mjs";
 import { createTransactionHistoryUI } from "./transaction-history-ui.mjs";
-import { projectTransactionResolution, projectPendingTransactions,projectPQOriginalObservation,projectPQEthereumNodeObservation } from "./transaction-resolution-display.mjs";
+import { projectTransactionResolution, projectPendingTransactions,projectOriginalSignatureRead,projectPQOriginalObservation,projectPQEthereumNodeObservation } from "./transaction-resolution-display.mjs";
 import {createPQTransferReviewUI} from './wallet-pq-transfer-ui.mjs';
 const pqTransferReviewUI=createPQTransferReviewUI({api:window.ynxWallet,getKeyState:()=>keyState,getDraftRevision:()=>paymentDraftRevision});
 import {createPQTypedActionReviewUI} from './wallet-pq-typed-action-ui.mjs';
@@ -1086,6 +1086,34 @@ async function refreshTransactions() {
           const facts=document.createElement('p');
           facts.textContent=`原操作 / Original operation: ${intent.operationId}\n收款地址 / Recipient: ${intent.recipient}\n金额（原子单位） / Amount (atoms): ${intent.amountAtoms}\n最高费用（原子单位） / Maximum fee (atoms): ${intent.feeAtoms}\nNonce: ${intent.nonce}\nNetwork: ${intent.networkId} · ${intent.nativeChainId}`;
           facts.style.whiteSpace='pre-wrap';row.append(facts);
+          if(record.originalQuery){
+            const recovered=hash=>{
+              description.textContent='已找到原签名。提交和到账仍未确认，请勿重复付款。';
+              const line=document.createElement('p');line.textContent='原交易哈希 '+hash;
+              line.style.overflowWrap='anywhere';row.append(line);
+            };
+            if(record.originalQuery.hash)recovered(record.originalQuery.hash);
+            else if(!record.unverifiedResultInMemory&&typeof window.ynxWallet.readOriginalSignature==='function'){
+              const read=document.createElement('button');read.type='button';read.textContent='查询原签名';
+              read.disabled=security.locked||security.authenticating;
+              read.addEventListener('click',async()=>{
+                if(!readCurrent()||read.disabled||security.locked||security.authenticating)return;
+                read.disabled=true;
+                try{
+                  const outcome=await window.ynxWallet.readOriginalSignature(intent.operationId);
+                  if(!readCurrent())return;
+                  const view=projectOriginalSignatureRead(outcome,account,intent);
+                  if(view.hash){read.remove();recovered(view.hash);return;}
+                  description.textContent=view.observation==='recorded-failure'
+                    ?'原签名器记录了失败。请保留原操作，未发起新的转账。'
+                    :'尚未取得原签名结果。保留原操作，稍后再查，请勿重复付款。';
+                }catch{
+                  if(readCurrent())description.textContent='暂时无法查询原签名。请使用已登记的原设备，勿重新签名或付款。';
+                }finally{if(readCurrent())read.disabled=false;}
+              });
+              row.append(read);
+            }
+          }
         }
         if(record.typedSigningIntent){
           const intent=record.typedSigningIntent,facts=document.createElement('p');

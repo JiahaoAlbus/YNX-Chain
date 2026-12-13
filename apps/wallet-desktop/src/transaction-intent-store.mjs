@@ -19,6 +19,8 @@ import {parsePQOriginalRecord,createPQOriginalRecord,PQ_ORIGINAL_RESERVE_BYTES,P
 import {verifyPQRegisteredMemberData} from '@ynx-chain/wallet-auth/pq-registered-member';
 import {preparePQTransferTransport,decodePQTransferRequest,encodePQNativeTransfer,pqPublicBindingToRegistrationKeys} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {pqTypedOriginalSummary,createPQTypedOriginalFromMember} from './wallet-pq-typed-original.mjs';
+import {takeVerifiedTransferRead} from './wallet-pq-native-custody.mjs';
+import {parsePQTransferV2OriginalDATA} from './wallet-pq-v2-original.mjs';
 import {parsePQTypedPreparation,assertPQTypedPreparationOriginal} from './wallet-pq-typed-preparation.mjs';
 import {createPQEthereumValueOriginalFromMember,parsePQEthereumValuePreparation,assertPQEthereumValuePreparationOriginal,pqEthereumOriginalFacts} from './wallet-pq-ethereum-value-original.mjs';
 import {createPQAccountInitialOriginalFromMember} from './wallet-pq-account-initial-original.mjs';
@@ -97,7 +99,65 @@ export function assertIntentReceipt(intent, receipt, capabilities = intent.capab
   try { assertCompatibleIntentCapabilities(intent.capabilities, capabilities); return validateDurableReceipt(intent, receipt, capabilities); }
   catch { throw invalid(); }
 }
+// Schema 15 binds the exact actor query operands to the original permission
+// before entering SignOnceV2. Save moves that same binding to signed history in
+// one replace. Never infer a V2 review from an older account/operation marker.
+function validatedV2Marker(marker) {
+  const data=parsePQTransferV2OriginalDATA(marker,marker.v2Original);
+  return freezePublic({kind:'pq-transfer',account:data.intent.principal,operationId:data.operationId,intent:data.intent,v2Original:data});
+}
+function v2Identity(marker){return JSON.stringify([marker.account,marker.operationId])}
+// A confirmed original signature after a crash is evidence only. In particular
+// do not turn a possibly submitted member into a fresh 'unsubmitted' action.
+function verifiedV2Read(marker,record,fromCapture=false){
+  if(record?.status!==(fromCapture?'signed-unsubmitted':'signature-recovered-submission-unknown'))throw invalid();
+  const row=parsePQOriginalRecord({...record,status:'signed-unsubmitted'});
+  if(v2Identity(marker)!==v2Identity(row)||row.kind!=='pq-transfer')throw invalid();
+  assertPQTransferIntentOriginal(marker.intent,row);
+  const {intent,signingSnapshot}=marker.v2Original;
+  const checked=verifyPQRegisteredMemberData(signingSnapshot,Buffer.from(row.wire,'base64url'),{
+    chainId:intent.networkId,owner:intent.principal,keyVersion:intent.policyRevision,
+    executionHeight:signingSnapshot.executionHeight,purpose:'TX-BATCH',
+    message:encodePQNativeTransfer(JSON.parse(marker.v2Original.reviewOriginal).transfer)
+  });
+  if(checked.signatureVerified!==true||checked.memberCount!==1||checked.memberIndex!==0)throw invalid();
+  return Object.freeze({...row,status:'signature-recovered-submission-unknown'});
+}
 function parseState(data) {
+  if(data?.schemaVersion===15){
+    if(!Array.isArray(data.preparations)||!Array.isArray(data.v2Transfers))throw invalid();
+    const {v2Transfers,v2Reads,...base}=data;
+    if(!Array.isArray(v2Reads)||v2Reads.length>data.preparations.length)throw invalid();
+    const markers=new Map(),seen=new Set();
+    try{
+      const preparations=data.preparations.map((marker,index)=>{
+        if(!marker||!Object.hasOwn(marker,'v2Original'))return marker;
+        const checked=validatedV2Marker(marker);
+        markers.set(index,checked);seen.add(v2Identity(checked));
+        const {v2Original,...legacy}=checked;return legacy;
+      });
+      const prior=parseState({...base,schemaVersion:14,preparations});
+      const signed=new Map(pqAllOriginals(prior).map(row=>[row.hash,row]));
+      if(v2Transfers.length>signed.size)throw invalid();
+      const retained=v2Transfers.map(entry=>{
+        if(!entry||Object.keys(entry).sort().join()!=='hash,marker')throw invalid();
+        const marker=validatedV2Marker(entry.marker),id=v2Identity(marker),row=signed.get(entry.hash);
+        if(!row||seen.has(id)||id!==v2Identity(row)||row.kind!=='pq-transfer')throw invalid();
+        assertPQTransferIntentOriginal(marker.intent,row);
+        seen.add(id);
+        return {hash:row.hash,marker};
+      });
+      const observed=new Set();
+      const recovered=v2Reads.map(row=>{
+        const id=v2Identity(row),marker=[...markers.values()].find(m=>v2Identity(m)===id);
+        if(!marker||observed.has(id)||signed.has(row.hash))throw invalid();
+        observed.add(id);
+        return verifiedV2Read(marker,row);
+      });
+      return {...prior,schemaVersion:15,v2Transfers:retained,v2Reads:recovered,
+        preparations:prior.preparations.map((marker,index)=>markers.get(index)??marker)};
+    }catch{throw invalid()}
+  }
   if(data?.schemaVersion===13||data?.schemaVersion===14){
     if(!Array.isArray(data.preparations))throw invalid();
     const operations=data.preparations.map(marker=>{
@@ -565,7 +625,12 @@ export class FileTransactionIntentStore {
   }
   localOriginal(account){return owner(this).get(account)??null}
   originalOwnerRevision(account){return ownerRevision(this,account)}
-  async unresolvedPreparation(account){const marker=(await this.#read()).preparations?.find(x=>x.account===account)??null;return marker?freezePublic(marker):null}
+  async unresolvedPreparation(account){
+    const state=await this.#read(),marker=state.preparations?.find(x=>x.account===account);
+    if(!marker)return null;
+    const read=marker.v2Original&&state.v2Reads?.find(row=>v2Identity(row)===v2Identity(marker));
+    return read?freezePublic({...marker,originalReadHash:read.hash}):freezePublic(marker);
+  }
   async assertNoPreparation(account){
     this.#assertPQTerminalStored(account);
     const state=await this.#read();if(owner(this).has(account)||state.preparations?.some(x=>x.account===account)||state.pqOriginals?.some(x=>x.account===account))throw capabilityError("TRANSACTION_SIGNING_RESULT_UNKNOWN","An original signing operation remains unresolved. Do not sign or send a replacement.");
@@ -573,22 +638,31 @@ export class FileTransactionIntentStore {
   async reserveOriginal(account,kind,options={}){
     this.#assertPQTerminalStored(account);
     if(!ACCOUNT.test(account??"")||!["native","pay",...PQ_ORIGINAL_KINDS].includes(kind))throw invalid();
-    if(!options||Object.keys(options).some(k=>!['reserveBytes','intent','operationId'].includes(k))||Object.values(Object.getOwnPropertyDescriptors(options)).some(d=>!Object.hasOwn(d,'value'))||Object.hasOwn(options,'reserveBytes')&&kind!=='pq-typed-action'||Object.hasOwn(options,'intent')&&!['pq-transfer','pq-ethereum-value','pq-typed-action'].includes(kind)||kind==='pq-ethereum-value'&&!Object.hasOwn(options,'intent')||Object.hasOwn(options,'operationId')&&(!['pq-revocation','pq-migration','pq-account-initial','pq-transfer'].includes(kind)||typeof options.operationId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(options.operationId)))throw invalid();
+    if(!options||Object.keys(options).some(k=>!['reserveBytes','intent','operationId','v2Original'].includes(k))||Object.values(Object.getOwnPropertyDescriptors(options)).some(d=>!Object.hasOwn(d,'value'))||Object.hasOwn(options,'reserveBytes')&&kind!=='pq-typed-action'||Object.hasOwn(options,'intent')&&!['pq-transfer','pq-ethereum-value','pq-typed-action'].includes(kind)||kind==='pq-ethereum-value'&&!Object.hasOwn(options,'intent')||Object.hasOwn(options,'operationId')&&(!['pq-revocation','pq-migration','pq-account-initial','pq-transfer'].includes(kind)||typeof options.operationId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(options.operationId)))throw invalid();
     let intent=null;if(Object.hasOwn(options,'intent'))try{intent=kind==='pq-transfer'?parsePQTransferPreviewIntent(options.intent,account):kind==='pq-typed-action'?parsePQTypedPreparation(options.intent,account):parsePQEthereumValuePreparation(options.intent,account)}catch{throw invalid()}
     const operationId=options.operationId??null;
     if(kind==='pq-transfer'&&intent&&operationId&&intent.id!==operationId)throw invalid();
+    let v2=null;
+    if(Object.hasOwn(options,'v2Original')){
+      if(kind!=='pq-transfer'||!intent||!operationId)throw invalid();
+      try{v2=validatedV2Marker({kind,account,intent,operationId,v2Original:options.v2Original});}catch{throw invalid();}
+    }
     const reserveBytes=options.reserveBytes??PQ_ORIGINAL_RESERVE_BYTES;
     if(!Number.isSafeInteger(reserveBytes)||reserveBytes<PQ_ORIGINAL_RESERVE_BYTES||reserveBytes>PRIVATE_FILE_MAX_BYTES)throw invalid();
     const slots=owner(this);if(slots.has(account)||slots.size>=ORIGINAL_OWNER_LIMIT)throw capabilityError("TRANSACTION_SIGNING_RESULT_UNKNOWN","Original operation capacity or account conflict; nothing new was signed.");
-    const slot={account,kind,native:null,pay:null,pq:null,originalCause:null,storageCause:null,originalCausePresent:false,storageCausePresent:false,...(intent?{intent}:{}),...(operationId?{operationId}:{}),...(kind==='pq-migration'?{pqMigrationParts:Object.create(null)}:{})};slots.set(account,slot);advanceOwnerRevision(this,account);
+    const slot={account,kind,native:null,pay:null,pq:null,originalCause:null,storageCause:null,originalCausePresent:false,storageCausePresent:false,...(v2?{v2Original:v2.v2Original}:{}),...(intent?{intent}:{}),...(operationId?{operationId}:{}),...(kind==='pq-migration'?{pqMigrationParts:Object.create(null)}:{})};slots.set(account,slot);advanceOwnerRevision(this,account);
     try{await this.#mutate(async()=>{
       let state=paySuccessor(await this.#read());
       if(intent||operationId)state={...pqProgressSuccessor(state),schemaVersion:Math.max(operationId?(kind==='pq-transfer'?14:13):12,state.schemaVersion),pqFinalityObservations:state.pqFinalityObservations??[],pqHistory:state.pqHistory??[]};
       if(state.preparations?.some(x=>x.account===account)||state.pqOriginals?.some(x=>x.account===account)||state.records.some(x=>x.account===account)||state.signedPayments.some(x=>evmAddressFromYNX(x.account)===account)||(state.preparations?.length??0)>=ORIGINAL_OWNER_LIMIT)throw invalid();
+      if(v2){
+        if(pqAllOriginals(state).some(row=>v2Identity(row)===v2Identity(v2)))throw invalid();
+        state={...state,schemaVersion:15,v2Transfers:state.v2Transfers??[],v2Reads:state.v2Reads??[]};
+      }
       const pq=PQ_ORIGINAL_KINDS.includes(kind);
       const outstanding=(state.preparations??[]).filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
       if(pq&&Buffer.byteLength(JSON.stringify(state))+reserveBytes+outstanding+pqCoreResponseReservedBytes(state)+pqPayReservedBytes(state)+(operationId?Buffer.byteLength(JSON.stringify(operationId))+40:0)+(['pq-ethereum-value','pq-typed-action'].includes(kind)&&intent?Buffer.byteLength(JSON.stringify(intent))+256:0)>PRIVATE_FILE_MAX_BYTES)throw invalid();
-      await this.#write({...state,schemaVersion:pq?Math.max(6,state.schemaVersion):Math.max(5,state.schemaVersion),...(pq?{pqOriginals:state.pqOriginals??[]}:{}),preparations:[...(state.preparations??[]),{account,kind,...(intent?{intent}:{}),...(operationId?{operationId}:{}),...(kind==='pq-typed-action'?{maxBytes:reserveBytes}:{})}]});
+      await this.#write({...state,schemaVersion:pq?Math.max(6,state.schemaVersion):Math.max(5,state.schemaVersion),...(pq?{pqOriginals:state.pqOriginals??[]}:{}),preparations:[...(state.preparations??[]),v2??{account,kind,...(intent?{intent}:{}),...(operationId?{operationId}:{}),...(kind==='pq-typed-action'?{maxBytes:reserveBytes}:{})}]});
     });return slot}catch(error){if(slots.delete(account))advanceOwnerRevision(this,account);throw error}
   }
   captureOriginal(account,value,kind){
@@ -656,6 +730,7 @@ export class FileTransactionIntentStore {
       // put an unverified transfer in slot.pq, even for a later manual save.
       const intent=slot.intent;
       if(!intent||!signingSnapshot||slot.operationId!==operationId||intent.id!==operationId)throw invalid();
+      if(slot.v2Original&&canonicalJSON(signingSnapshot)!==canonicalJSON(slot.v2Original.signingSnapshot))throw invalid();
       const pair=pqPublicBindingToRegistrationKeys(registeredPublicBinding),decoded=decodePQTransferRequest(slot.pqMemberData);
       if(pair.owner!==account||pair.chainId!==intent.networkId||decoded.pkA!==pair.pkA||decoded.pkB!==pair.pkB)
         throw capabilityError('PQ_NATIVE_ORIGINAL_BINDING','Keep the returned original; it does not match the registered signing pair.');
@@ -826,7 +901,9 @@ export class FileTransactionIntentStore {
           if(!marker.intent||canonicalJSON(marker.intent)!==canonicalJSON(slot.intent))throw invalid();
           (slot.kind==='pq-transfer'?assertPQTransferIntentOriginal:slot.kind==='pq-typed-action'?assertPQTypedPreparationOriginal:assertPQEthereumValuePreparationOriginal)(marker.intent,original);
         }
-        const next={...state,pqOriginals:[...state.pqOriginals,original],preparations:state.preparations.filter(x=>x.account!==account)};
+        if(canonicalJSON(marker.v2Original??null)!==canonicalJSON(slot.v2Original??null))throw invalid();
+        const next={...state,pqOriginals:[...state.pqOriginals,original],preparations:state.preparations.filter(x=>x.account!==account),
+          ...(marker.v2Original?{v2Transfers:[...state.v2Transfers,{hash,marker}]}:{})};
         const budget=slot.kind==='pq-typed-action'?(marker.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES;
         const remaining=next.preparations.filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
         // A successful save must not consume space promised to another original
@@ -838,6 +915,44 @@ export class FileTransactionIntentStore {
         if(!retaining)this.originalSaved(account);
         return Object.freeze({account,hash,savedLocally:true,submitted:false,confirmed:false});
       }catch(error){this.originalFailed(account,error,{storage:true});throw error;}
+    });
+  }
+  // Main-only lookup. No current grant, no replay, no marker migration.
+  async readPQV2Original(account,operationId,guard){
+    if(!ACCOUNT.test(account??'')||typeof operationId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(operationId)||typeof guard!=='function')throw invalid();
+    guard();const state=await this.#read();guard();
+    const matches=m=>m.account===account&&m.operationId===operationId;
+    const pending=state.preparations?.find(m=>matches(m)&&m.v2Original);
+    const retained=state.v2Transfers?.find(r=>matches(r.marker));
+    if(!pending&&!retained)return null;
+    const marker=validatedV2Marker(pending??retained.marker);
+    const read=state.v2Reads?.find(matches);
+    guard();return Object.freeze({marker,hash:retained?.hash??read?.hash??null,queryOnly:true});
+  }
+  async retainPQV2Read(marker,ticket,guard){
+    if(typeof guard!=='function')throw invalid();
+    const checked=validatedV2Marker(marker);
+    const {result,member}=takeVerifiedTransferRead(checked,ticket);
+    const record=verifiedV2Read(checked,createPQOriginalRecord({
+      account:checked.account,operationId:checked.operationId,kind:'pq-transfer',request:preparePQTransferTransport(member)
+    }),true);
+    if(record.hash!==result.transportHash)throw invalid();
+    const current=()=>{guard();if(owner(this).has(checked.account))throw invalid();};
+    return this.#mutate(async()=>{
+      current();const state=await this.#read();current();
+      const same=row=>v2Identity(row)===v2Identity(checked);
+      const pending=state.preparations?.find(same);
+      if(!pending||canonicalJSON(pending)!==canonicalJSON(checked))throw invalid();
+      const held=state.v2Reads.find(same);
+      if(held&&canonicalJSON(record)!==canonicalJSON(held))throw invalid();
+      if(!held){
+        try{await this.#write({...state,v2Reads:[...state.v2Reads,record]},current);}
+        finally{advanceOwnerRevision(this,checked.account);}
+      }
+      current();const stored=await this.#read();current();
+      if(!stored.v2Reads?.some(row=>canonicalJSON(record)===canonicalJSON(row))||
+         !stored.preparations.some(row=>canonicalJSON(row)===canonicalJSON(checked)))throw invalid();
+      return record.hash;
     });
   }
   async readPQOriginals(account,guard){
