@@ -2,18 +2,19 @@
 // file names, service endpoints or proof/approval values.
 export function mountWalletClientIntake({doc,api,security}) {
   const el=id=>doc.getElementById('client-'+id);
+  const start=el('inbox-start'),stop=el('inbox-stop');
   const panel=el('enrollment'),inspect=el('inspect'),action=el('action'),
     status=el('state'),facts=el('details'),notice=el('notice'),save=el('review'),setup=el('key-start'),read=el('key-read');
   function extra(node,show){if(node){node.disabled=node.hidden=!show;}}
   const t=(zh,en)=>doc.documentElement.lang.startsWith('zh')?zh:en;
   let epoch=0,view=null,phase='',busy=false;
   function invalidate(){
-    for(const node of [save,setup,read])extra(node,false);
+    for(const node of [start,stop,save,setup,read])extra(node,false);
     ++epoch;view=null;phase='';busy=false;facts.replaceChildren();
     notice.textContent='';status.textContent='';action.hidden=true;action.disabled=true;inspect.disabled=false;
   }
   function describe(){
-    for(const node of [save,setup,read])extra(node,false);
+    for(const node of [start,stop,save,setup,read])extra(node,false);
     action.hidden=true;action.disabled=true;inspect.disabled=busy;
     facts.replaceChildren();notice.textContent='';
     if(busy){status.textContent=t('正在核对原申请…','Checking the original request…');return;}
@@ -62,6 +63,13 @@ export function mountWalletClientIntake({doc,api,security}) {
       if(view.isolated)notice.textContent+=' '+t('仅限本机演练，不能转为正式登记。','Local rehearsal only. Cannot be used for enrollment.');
       if(view.keyAttempted&&!view.confirmationSHA256)notice.textContent+=' '+t('本机确认密钥状态未知，请先核对原密钥。','Setup outcome unknown. Check the original key.');
     }
+    if(view.isolated===true){
+      extra(start,!view.available&&view.canStartInbox===true);
+      extra(stop,view.available&&view.ownsInbox===true);
+      if(view.canStartInbox===true||view.ownsInbox===true)notice.textContent+=' '+t(
+        '只在这台 Mac 上演练。开启收件不会自动发送。锁定或退出钱包后收件会停止，已存申请会保留。',
+        'Local test only. Starting the inbox sends nothing. Locking or quitting stops it and keeps the original request.');
+    }
     action.textContent=send?t('确认发送公开申请','Send public request'):t('查询原申请','Look up original request');
     action.hidden=!view.available;action.disabled=!view.available;
   }
@@ -94,7 +102,7 @@ export function mountWalletClientIntake({doc,api,security}) {
   panel.addEventListener('toggle',()=>{if(!panel.open)invalidate();});
   inspect.addEventListener('click',()=>void run('inspect'));
   action.addEventListener('click',()=>{if(!action.disabled&&!action.hidden&&view)void run(view.status==='ready'?'submit':'lookup');});
-  for(const [node,verb] of [[save,'export'],[setup,'confirmation-create'],[read,'confirmation-read']])
+  for(const [node,verb] of [[start,'start-inbox'],[stop,'stop-inbox'],[save,'export'],[setup,'confirmation-create'],[read,'confirmation-read']])
     node?.addEventListener('click',()=>{if(!node.disabled&&!node.hidden&&view)void run(verb);});
   return Object.freeze({invalidate,relabel:describe});
 }

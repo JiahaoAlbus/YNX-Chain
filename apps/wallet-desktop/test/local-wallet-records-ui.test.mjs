@@ -173,3 +173,75 @@ test('component details accept only known codes and never elevate mode, files or
   f.doc.documentElement.lang='zh-CN';state=sampleReadiness;await f.runtime.refresh();
   assert.match(status.textContent,/未就绪/);assert.match(f.get('runtime-readiness-impact').textContent,/未开放/);
 });
+
+test('QA identifies each partial refund by its own native hash and the original payment hash across refresh',async()=>{
+ const settlementNativeHash='0x'+'5'.repeat(64);
+ const refund={...payment,kind:'invoice_refund',refundId:'refund-001',amount:'30',
+   settlementNativeHash,nativeHash:'0x'+'6'.repeat(64),submissionPacketSaved:true,queryPacketSaved:true};
+ const other={...refund,refundId:'refund-002',operationId:'other_op',hash:'0x'+'7'.repeat(64),
+   nativeHash:'0x'+'8'.repeat(64),amount:'10'};
+ const f=fixture({payments:()=>[refund,other]});
+ await f.ui.openPayments();
+ const list=f.get('local-payments-list'),input=f.get('local-payments-search');
+ for(const id of [refund.nativeHash,refund.refundId,refund.hash,settlementNativeHash])assert.ok(text(list).includes(id),id);
+ assert.match(text(list),/Result unknown/);
+ assert.match(text(list),/Query response saved locally/);
+ assert.match(text(list),/YNXT atoms/);
+ for(const key of [refund.refundId,refund.nativeHash,refund.hash]){
+   input.value=key;input.emit('input');assert.equal(list.children.length,1);assert.ok(!text(list).includes(other.refundId));
+ }
+ input.value=settlementNativeHash;input.emit('input');assert.equal(list.children.length,2);
+ input.value=other.refundId;input.emit('input');list.children[0].open=true;
+ await f.get('local-payments-refresh').emit('click');
+ assert.equal(input.value,other.refundId);assert.equal(list.children.length,1);assert.equal(list.children[0].open,true);
+ f.doc.documentElement.lang='zh';await f.ui.relabel();
+ assert.ok(text(list).includes('原付款原生哈希'));assert.ok(text(list).includes('结果未知'));
+ assert.ok(!text(list).includes(refund.refundId));assert.equal(input.value,other.refundId);
+ assert.deepEqual(f.calls,Array(3).fill(['local-payment-records']));
+ f.state.account=second;f.state.revision++;await f.ui.sync();
+ assert.equal(input.value,'');assert.equal(list.children.length,0);
+});
+
+test('malformed refund references and contradictory local progress fail closed and erase the previous selection',async()=>{
+ const valid={...payment,kind:'invoice_refund',nativeHash:'0x'+'7'.repeat(64),refundId:'refund-001',
+   settlementNativeHash:'0x'+'8'.repeat(64),submissionPacketSaved:true};
+ let row=valid;
+ const f=fixture({payments:()=>[row]}),list=f.get('local-payments-list'),input=f.get('local-payments-search');
+ await f.ui.openPayments();
+ input.value=valid.nativeHash;input.emit('input');
+ for(const change of [{nativeHash:null},{settlementNativeHash:'missing'},{refundId:undefined},
+     {kind:'invoice_settle'},{queryPacketSaved:'true'},{status:'signed-unsubmitted'}]){
+   row={...valid,...change};
+   await f.get('local-payments-refresh').emit('click');
+   assert.equal(input.value,'');assert.equal(list.children.length,0);
+   assert.match(f.get('local-payments-status').textContent,/remains unknown/);
+ }
+});
+
+test('QA refresh retains an expanded original beyond page one only while unlocked on the same sheet',async()=>{
+ const rows=Array.from({length:25},(_,n)=>({...payment,hash:'0x'+String(n).padStart(64,'0'),operationId:'item_'+n}));
+ const f=fixture({payments:()=>rows});
+ await f.ui.openPayments();
+ const list=f.get('local-payments-list'),input=f.get('local-payments-search');
+ input.value='item_';input.emit('input');f.get('local-payments-more').emit('click');
+ list.children[23].open=true;
+ await f.get('local-payments-refresh').emit('click');
+ assert.equal(list.children.length,25);assert.equal(list.children[23].open,true);
+ f.win.emit('blur');
+ assert.equal(list.children.length,0);assert.equal(input.value,'');
+});
+
+test('QA cannot adopt an old payment page from a replaced store even for the same unlocked account',async()=>{
+ const routes=new Map(),wait=Promise.withResolvers(),entered=Promise.withResolvers();
+ const store={localPaymentRecords(user,network,guard,includePublicReferences){
+   guard();assert.equal(includePublicReferences,true);entered.resolve();return wait.promise;
+ }};
+ const wallet={accountStatus:async()=>({initialized:true,account}),transactionSender:{submissions:{intentStore:store}}};
+ installLocalRecordReaders({handle:(name,fn)=>routes.set(name,fn),reply:fn=>fn(),networkId,
+   authority:()=>wallet,changing:()=>false,security:{status:()=>({account,revision:1}),assertUnlocked(){}}});
+ const pending=routes.get('wallet:local-payment-records')({});
+ await entered.promise;
+ wallet.transactionSender.submissions.intentStore={...store};
+ wait.resolve([payment]);
+ await assert.rejects(pending,/STALE_PAYMENT_STORE/);
+});

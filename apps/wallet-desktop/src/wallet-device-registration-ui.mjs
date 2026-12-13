@@ -1,3 +1,4 @@
+import {mountWalletV4Management} from './wallet-v4-management-ui.mjs';
 function accountApprovalText(signed) {
  if(signed === true) return '原账户批准已保存，日志中没有配对提交记录。 / Original account approval saved. No pairing submission is recorded.';
  if(signed === false) return '原账户批准结果未知，日志中没有配对提交记录。 / Original account approval outcome is unknown. No pairing submission is recorded.';
@@ -86,6 +87,7 @@ export function bindDeviceRegistrationUI({root,api,readContext,readCreation}){
        if(phase!=='stopped')control('confirm-stop','停用本机权限');
      }
      draw('inspect','设备关联和交易批准分别确认。');
+     mountWalletV4Management({root,api,item,row,selected,here,isBusy:()=>busy||running});
    }
    history.append(item);
   }

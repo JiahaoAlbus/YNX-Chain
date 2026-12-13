@@ -1,17 +1,28 @@
 const fail=code=>{throw Object.assign(Error(code),{code});};
-// The private client selects a bill operation by map key. Check the echoed
-// native hash in its summary too, before making the original visible to IPC.
+// Bind the exact read result before exposing it through IPC. The whole
+// archive GET has no hash. It is scoped to the same order AND invoice.
 function assertOriginalRead(input,result){
-  if(result?.ok===false||!['recover','recover-archive'].includes(input?.action))return;
-  const archive=input.action==='recover-archive';
-  const fields=archive?['productId','sourceOrder','merchant','invoiceId','nativeHash']:['merchant','invoiceId'];
-  const original=archive?result?.archiveReceipt:result?.bill;
-  if(result?.queryOnly!==true||result.canRetry!==false||result.approvalRequired!==false||result.walletRequest||
-     !/^0x[0-9a-f]{64}$/.test(input.nativeHash??'')||result.reference?.nativeHash!==input.nativeHash||
-     fields.some(field=>result.reference?.[field]!==input[field]||original?.[field]!==input[field])||
-     (!archive&&(!Array.isArray(result.operations)||result.operations.filter(row=>row?.nativeHash===input.nativeHash).length!==1))){
-    fail('NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED');
+  if(!['recover','recover-archive','reconcile-archive'].includes(input?.action))return;
+  const changed=()=>fail('NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED');
+  if(result?.walletRequest||result?.approvalRequired===true)changed();
+  if(result?.ok===false)return;
+  const aggregate=input.action==='reconcile-archive',bill=input.action==='recover';
+  const fields=bill?['merchant','invoiceId']:['productId','sourceOrder','merchant','invoiceId'];
+  const original=bill?result?.bill:aggregate?result?.reconciliation:result?.archiveReceipt;
+  if(result?.queryOnly!==true||result.canRetry!==false||result.approvalRequired!==false||
+     fields.some(field=>result.reference?.[field]!==input[field]||original?.[field]!==input[field]))changed();
+  if(aggregate){
+    if(result.reference?.nativeHash!==undefined||original?.version!=='ynx.pay.native.archive-reconciliation/v1'||
+       original.queryOnly!==true||original.canRetry!==false||original.dataOnly!==true||
+       original.SourceAdmission!==false||original.nativeGrant!==false||
+       !Array.isArray(original.receipts)||original.receipts.some(row=>fields.some(key=>row?.[key]!==input[key]))||
+       !Array.isArray(original.pendingOriginals)||original.completeKnownOriginals!==(original.pendingOriginals.length===0)||
+       (!original.completeKnownOriginals&&(result.outcomeUnknown!==true||result.recoveryOnly!==true)))changed();
+    return;
   }
+  if(!/^0x[0-9a-f]{64}$/.test(input.nativeHash??'')||result.reference?.nativeHash!==input.nativeHash||
+     (bill?(!Array.isArray(result.operations)||result.operations.filter(row=>row?.nativeHash===input.nativeHash).length!==1)
+          :original?.nativeHash!==input.nativeHash))changed();
 }
 // P06 owns orchestration. Main only publishes its SAME pending request into
 // the existing approval UI; summary DATA never becomes an approval packet.

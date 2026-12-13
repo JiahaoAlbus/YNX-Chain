@@ -1,4 +1,6 @@
-// macOS development launcher. Keep the Electron distribution unmodified.
+// macOS development launcher. Preserve upstream archives and signed products.
+// Only a new current-device local QA copy receives an ad-hoc resource seal.
+import {sealDevelopmentLauncher} from './qa-mac/local-seal.mjs';
 // No publisher identity, provider, release receipt, notarization or update.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -147,6 +149,7 @@ export function verifyQaScope(runtime){
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
     'wallet-client-application.mjs','wallet-client-intake.mjs','wallet-client-intake-ui.mjs','wallet-client-ledger.mjs',
     'wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
+    'wallet-v4-management.mjs','wallet-v4-management-ui.mjs','wallet-local-inbox.mjs',
     'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
     'features/cross-chain/cctp-readonly-journal.mjs']){
@@ -206,7 +209,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
   // Unprivileged, opt-in, public intake only. No issuer tools, key material,
   // private activation inputs or automatic background service in the app.
   if(nativeInputs){
-    for(const name of ['receive.mjs','review.mjs']){
+    for(const name of ['receive.mjs','review.mjs','isolated-inbox.cjs']){
       const rel='scripts/auth-service/client-intake/'+name;
       if(!lstatSync(path.join(source,rel)).isFile())throw Error('Missing public inbox');
       cpSync(path.join(source,rel),path.join(runtime,rel),{errorOnExist:true,force:false});
@@ -251,8 +254,14 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${currentSDK?11:nativeInputs?10:2}</string>
+<key>CFBundleVersion</key><string>${currentSDK?12:nativeInputs?10:2}</string>
 </dict></plist>`);
+  if(currentSDK){
+    const facts=sealDevelopmentLauncher(app);
+    verifyQaScope(runtime);checkQaLinks(resources);
+    console.log('Local account QA resource seal only',facts);
+    return;
+  }
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu
 umask 077

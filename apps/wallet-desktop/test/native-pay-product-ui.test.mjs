@@ -166,6 +166,7 @@ test('lost archive IPC retains the exact refund GET and 100/30/70 requires an ex
  for(const [field,amount] of [['paidAtoms','100'],['refundedAtoms','30'],['netPaidAtoms','70']]){
   assert.ok(text(f.ui.element).includes('archiveReceipt.'+field+'  '+amount));
  }
+ assert.match(text(f.ui.element),/本笔退款 30.*当时累计退款 30.*当时净支付 70/);
  assert.match(text(f.ui.element),/UNKNOWN/);assert.ok(node(f,'select').disabled);assert.equal(f.reviews(),0);
 });
 test('closing during archive read keeps its hash for the original account only; a late reply cannot take over',async()=>{
@@ -222,4 +223,102 @@ test('lost order reconciliation reply never constructs a GET from partial fields
  assert.equal(all(f.ui.element,n=>n.tagName==='button'&&n.type==='button'&&n.textContent.startsWith('Read original order receipt')).length,0);
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].action,'order-reconcile-operation');
  assert.ok(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+
+const aggregateRef={productId:'shop.order',sourceOrder:'order:public',merchant:account,invoiceId:'public-invoice'};
+const archiveQuery=f=>all(f.ui.element,n=>n.type==='button'&&n.textContent.startsWith('Reconcile original archive'))[0];
+const nextArchive=f=>all(f.ui.element,n=>n.type==='button'&&n.textContent.includes('下一页'))[0];
+async function openAggregate({lost=false,refunds=2,pending=0}={}){
+ const {createPrivateNativeProductPayClient}=await import('../src/native-pay-client/merchant-invoice-approval.mjs');
+ const reads=[],genesis='a'.repeat(64),nativeChainId='6423';
+ const hashAt=i=>'0x'+i.toString(16).padStart(64,'0');
+ const totals={...aggregateRef,genesis,nativeChainId,principalAtoms:'100',paidAtoms:'100',
+  refundedAtoms:String(refunds),netPaidAtoms:String(100-refunds),proofVerification:'original-independent-core-verifier',
+  dataOnly:true,queryOnly:true,canRetry:false,SourceAdmission:false,nativeGrant:false};
+ const receipts=Array.from({length:refunds+1},(_,i)=>({...totals,version:'ynx.pay.native.archive-receipt/v1',
+   sessionId:'public-session',kind:i?'invoice_refund':'invoice_settle',status:'confirmed',
+   nativeHash:hashAt(1+i),abciHash:hashAt(1000+i),executionHeight:String(2n**54n+BigInt(i)),
+   settlementNativeHash:hashAt(1),eventClaim:'5'.repeat(64),termsHash:'6'.repeat(64),archiveDigest:'7'.repeat(64),
+   principalAtoms:i?'1':'100',refundedAtoms:String(i),netPaidAtoms:String(100-i)}));
+ const projection={...totals,version:'ynx.pay.native.archive-reconciliation/v1',receipts,
+  completeKnownOriginals:!pending,pendingOriginals:Array.from({length:pending},(_,i)=>hashAt(i+2000))};
+ const pay=createPrivateNativeProductPayClient({origin:'https://public.invalid',async requestPrivate(req){
+  req.assertCurrent();reads.push([req.method,req.path,req.body]);
+  return {method:req.method,requestPath:req.path,status:200,contentType:'application/json',body:Buffer.from(JSON.stringify(projection))};
+ }});
+ const entry=createNativePayMainEntry({getContext:()=>({account,revision:1,locked:false,focused:true}),getMain:()=>null});
+ entry.compose({pay,current(){},readOriginalInvoiceIntent(selected,current){
+  current();assert.deepEqual(selected,{productId:aggregateRef.productId,sourceOrder:aggregateRef.sourceOrder});
+  return {...selected,merchant:account,recipient:account,genesis,nativeChainId,assetId:'YNXT',unitVersion:'1',amountAtoms:'100',domainData:{}};
+ },readOriginalArchiveReconciliation:pay.readOriginalArchiveReconciliation});
+ const service=createWalletNativePayProduct({entry:{invoke:entry.invokeResult},getMain:()=>null,getGuard:()=>({account,assert(){}}),
+  publishReview(){assert.fail('archive read cannot publish a review');}});
+ const handlers=new Map();
+ installWalletNativePayProductIPC({handleWalletIPC:(k,fn)=>handlers.set(k,fn),sensitiveIPC:async fn=>ok(await fn()),service});
+ const f=fixture({nativePayInvoke:async req=>{
+  const reply=await handlers.get('wallet:native-pay-invoke')({},req);
+  assert.equal(reply.value.ok,true,reply.value.code);
+  if(lost&&reads.length===1)throw Error('PUBLIC_IPC_LOST');
+  return reply;
+ }});
+ await f.ui.open();await send(f,'reconcile-archive',aggregateRef);
+ return {f,reads,projection};
+}
+test('lost aggregate GET keeps the original archive selector through close and focus changes, never a POST',async()=>{
+ const {f,reads}=await openAggregate({lost:true,refunds:30});
+ const original=['GET','/v5/pay/products/shop.order/order%3Apublic/invoices/'+account+'/public-invoice/archive-reconciliation',undefined];
+ assert.deepEqual(reads,[original]);
+ assert.ok(archiveQuery(f),'no original read offered after lost IPC');
+ assert.ok(text(f.ui.element).includes(aggregateRef.sourceOrder));
+ await f.ui.close();
+ f.set({account:'0x'+'b'.repeat(40),keyRevision:2});await f.ui.open();
+ assert.equal(archiveQuery(f),undefined);
+ await f.ui.close();f.set({account,keyRevision:3});await f.ui.open();
+ assert.ok(node(f,'select').disabled);assert.deepEqual(reads,[original]);
+ await archiveQuery(f).fire('click');await tick();
+ assert.deepEqual(reads,[original,original]);assert.equal(f.reviews(),0);
+ assert.match(text(f.ui.element),/累计已付 100.*累计退款 30.*净支付 70/);
+ assert.match(text(f.ui.element),/本笔付款 100.*当时累计退款 0.*当时净支付 100/);
+ assert.match(text(f.ui.element),/本笔退款 1.*当时累计退款 2.*当时净支付 98/);
+ assert.match(text(f.ui.element),/UNKNOWN/);
+});
+test('a large same-order history displays all receipts and pending originals by page without a second read',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:51,pending:53});
+ assert.equal(reads.length,1);
+ const root=f.ui.element;
+ assert.match(text(root),/reconciliation\.receipts\[0\]\.nativeHash/);
+ assert.ok(nextArchive(f),'no way to inspect rows beyond the first preview');
+ let count=0;
+ while(nextArchive(f)&&!nextArchive(f).disabled&&count++<20)await nextArchive(f).fire('click');
+ assert.ok(count>0&&count<=20);
+ assert.ok(text(root).includes(projection.receipts.at(-1).nativeHash));
+ assert.ok(text(root).includes(projection.pendingOriginals.at(-1)));
+ assert.match(text(root),/UNKNOWN/);
+ assert.equal(reads.length,1);assert.equal(f.reviews(),0);
+ const previous=all(root,n=>n.type==='button'&&n.textContent.includes('上一页'))[0];
+ assert.ok(previous);await f.ui.close();await previous.fire('click');
+ assert.ok(!text(root).includes(aggregateRef.sourceOrder));assert.equal(reads.length,1);
+});
+
+test('an aggregate read cannot return another order or request Main review',async()=>{
+ const request={action:'reconcile-archive',...aggregateRef};
+ const review={id:'PUBLIC',method:'ynx_signPQNativeAction',review:{account}};
+ const archive={...aggregateRef,version:'ynx.pay.native.archive-reconciliation/v1',queryOnly:true,
+  dataOnly:true,canRetry:false,SourceAdmission:false,nativeGrant:false,
+  receipts:[aggregateRef],pendingOriginals:[],completeKnownOriginals:true};
+ for(const patch of [{reference:{...aggregateRef,sourceOrder:'other-order'}},
+  {reconciliation:{...archive,merchant:'0x'+'9'.repeat(40)}},{reconciliation:{...archive,invoiceId:'other-bill'}},
+  {reconciliation:{...archive,productId:'cloud.ide-usage'}},
+  {reconciliation:{...archive,receipts:[{...aggregateRef,invoiceId:'other-bill'}]}},
+  {reconciliation:{...archive,pendingOriginals:[hash],completeKnownOriginals:false}},
+  {walletRequest:review,approvalRequired:true},
+  {queryOnly:false},{canRetry:true}]){
+  let published=0;
+  const service=createWalletNativePayProduct({
+   entry:{async invoke(){return {ok:true,queryOnly:true,approvalRequired:false,canRetry:false,
+    reference:aggregateRef,reconciliation:archive,...patch};}},
+   getGuard:()=>({account,assert(){}}),getMain:()=>({pendingRequests:()=>[review]}),publishReview(){published++;}});
+  await assert.rejects(service.invoke(request),{code:'NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED'});
+  assert.equal(published,0);
+ }
 });

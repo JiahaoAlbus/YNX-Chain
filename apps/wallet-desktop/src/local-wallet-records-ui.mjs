@@ -18,6 +18,18 @@ function paymentKey(row) {
       !optional(row.intentId,/^npi_[0-9a-f]{48}$/) || !optional(row.merchant,accountId) ||
       !optional(row.amount,/^[1-9][0-9]{0,19}$/) ||
       row.amount != null && (row.kind==='invoice_terms' || BigInt(row.amount)>18446744073709551615n)) return null;
+  // Older Main may omit the entire extension. Never infer the native hash
+  // from the ABCI transport hash or turn saved packets into confirmations.
+  const hasRef=['nativeHash','refundId','settlementNativeHash','submissionPacketSaved','queryPacketSaved']
+    .some(k=>Object.hasOwn(row,k));
+  if(hasRef){
+    if(!matches(row.nativeHash,hashId))return null;
+    if(row.kind==='invoice_refund'){
+      if(!matches(row.refundId,/^[a-z0-9][a-z0-9._:-]{0,63}$/)||!matches(row.settlementNativeHash,hashId))return null;
+    }else if(Object.hasOwn(row,'refundId')||Object.hasOwn(row,'settlementNativeHash'))return null;
+    for(const k of ['submissionPacketSaved','queryPacketSaved'])
+      if(Object.hasOwn(row,k)&&(row[k]!==true||row.status!=='unknown'))return null;
+  }
   return row.hash;
 }
 function permissionKey(row) {
@@ -37,6 +49,7 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
 
   function paymentRow(row) {
     const item=doc.createElement('details'),summary=make('summary',t(...kinds[row.kind])+' · '+(row.invoiceId??row.operationId));
+    if(row.refundId)summary.append(make('span',t('Refund ID · ','退款编号 · ')+row.refundId));
     summary.append(make('span',row.status==='unknown'
       ? t('Result unknown · do not repeat','结果未知 · 请勿重复操作')
       : t('Signature saved · submission not confirmed','已保存签名 · 未确认提交')));
@@ -47,11 +60,21 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
       facts.append(make('dt',name),data);
     };
     fact(t('Invoice','账单编号'),row.invoiceId);
-    fact(t('Original amount','原操作金额'),row.amount && row.amount+' YNXT');
+    fact(t('Original amount (YNXT atoms)','原操作金额（YNXT 原子量）'),row.amount);
     fact(t('Merchant','商户地址'),row.merchant);
     fact(t('Invoice intent','账单意向'),row.intentId);
     fact(t('Operation ID','原操作编号'),row.operationId);
-    fact(t('Original hash','原传输哈希'),row.hash);
+    fact(t('Native hash','原生哈希'),row.nativeHash);
+    fact(t('ABCI transport hash','ABCI 传输哈希'),row.hash);
+    fact(t('Original payment native hash','原付款原生哈希'),row.settlementNativeHash);
+    if(row.submissionPacketSaved||row.queryPacketSaved){
+      const saved=[];
+      if(row.submissionPacketSaved)saved.push(t('Submission response saved locally','本机已保存提交响应'));
+      if(row.queryPacketSaved)saved.push(t('Query response saved locally','本机已保存查询响应'));
+      saved.push(t('Outcome unknown. These responses do not confirm payment or refund.',
+        '结果未知。保存响应不代表付款或退款到账。'));
+      fact(t('Local progress','本机进度'),saved.join(' · '));
+    }
     item.append(summary,facts);
     return item;
   }
@@ -99,29 +122,45 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     const button=byId(prefix+'-refresh'),more=byId(prefix+'-more');
     const list=byId(prefix+'-list'),status=byId(prefix+'-status');
     let generation=0,scope=null,rows=[],shown=0;
+    const visibleKeys=new Map();
+    let expanded=null;
     function current(ticket){
       const now=getContext();
       return generation===ticket && !!scope && visible() && !now.locked && now.account===scope.account &&
         now.revision===scope.revision && doc.visibilityState!=='hidden' && doc.hasFocus();
     }
     function clear(){
-      generation++;scope=null;rows=[];shown=0;
+      generation++;scope=null;rows=[];shown=0;visibleKeys.clear();expanded=null;
       list.replaceChildren();status.textContent='';more.hidden=true;button.disabled=true;
       if(searchable){filter.hidden=true;search.value='';}
     }
-    function showPage(reset){
+    function showPage(reset,limit=20){
       if(!current(generation)){clear();return;}
       const needle=searchable?search.value.trim():'';
-      const matches=needle?rows.filter(row=>[row.hash,row.invoiceId,row.intentId,row.operationId].some(id=>id?.includes(needle))):rows;
-      if(reset){list.replaceChildren();shown=0;}
-      const end=Math.min(matches.length,shown+20);
+      const matches=needle?rows.filter(row=>[row.hash,row.nativeHash,row.settlementNativeHash,row.refundId,
+        row.invoiceId,row.intentId,row.operationId,row.merchant].some(id=>id?.includes(needle))):rows;
+      if(reset){list.replaceChildren();shown=0;visibleKeys.clear();}
+      const end=Math.min(matches.length,shown+limit);
       const ticket=generation;
-      for(;shown<end;shown++)list.append(render(matches[shown],()=>current(ticket)));
+      for(;shown<end;shown++){
+        const row=matches[shown],item=render(row,()=>current(ticket));
+        if(searchable){
+          const identity=row.hash+'|'+row.operationId;
+          visibleKeys.set(identity,item);
+          if(expanded?.has(identity))item.open=true;
+        }
+        list.append(item);
+      }
       more.hidden=shown>=matches.length;
       status.textContent=!rows.length?empty():!matches.length?t('No matching local record.','未查到匹配的本机记录。'):
         t('Showing '+shown+' of '+matches.length,'已显示 '+shown+' 条，共 '+matches.length+' 条');
     }
     async function refresh(){
+      // Keep the user's selection only for a refresh of this unlocked sheet.
+      // No references survive close, blur, account changes or failed reads.
+      const keep=searchable&&current(generation)&&!filter.hidden;
+      const saved=keep?{needle:search.value,shown,account:scope.account,revision:scope.revision,
+        open:new Set([...visibleKeys].filter(([,node])=>node.open).map(([id])=>id))}:null;
       clear();
       if(!visible())return;
       const before=getContext();
@@ -129,7 +168,7 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
         status.textContent=t('Select an account and unlock Wallet first.','请先选择账户并解锁钱包。');
         return;
       }
-      scope=before;
+      scope={account:before.account,revision:before.revision};
       const ticket=generation;
       if(!current(ticket))return;
       status.textContent=t('Reading local records…','正在读取本机记录…');
@@ -145,12 +184,19 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
           ids.add(id);
         }
         rows=page.rows;
-        if(searchable)filter.hidden=!rows.length;
-        showPage(true);
+        if(searchable){
+          search.placeholder=t('Invoice, refund, merchant, operation ID or hash','账单、退款编号、商户、操作编号或哈希');
+          filter.hidden=!rows.length;
+          if(rows.length&&saved?.account===scope.account&&saved.revision===scope.revision){
+            search.value=saved.needle;
+            expanded=saved.open;
+          }
+        }
+        showPage(true,expanded?Math.max(20,saved.shown):20);
       }catch{
         if(!current(ticket))return;
-        rows=[];list.replaceChildren();more.hidden=true;
-        if(searchable)filter.hidden=true;
+        rows=[];list.replaceChildren();more.hidden=true;visibleKeys.clear();expanded=null;
+        if(searchable){filter.hidden=true;search.value='';}
         status.textContent=failed();
       }finally{
         if(current(ticket))button.disabled=false;
@@ -158,7 +204,7 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     }
     button.addEventListener('click',()=>{if(!button.disabled)return refresh();});
     more.addEventListener('click',()=>{if(!more.hidden)showPage(false);});
-    if(searchable)search.addEventListener('input',()=>{if(!filter.hidden)showPage(true);});
+    if(searchable)search.addEventListener('input',()=>{if(!filter.hidden){expanded=null;showPage(true);}});
     return {clear,refresh};
   }
 

@@ -10,7 +10,11 @@ const jsqr=require('jsqr');
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
 const intakeRun=process.argv.includes('--verify-intake');
-let checkOnly=false,originalApplication=null;
+const reviewExport=process.argv.includes('--review-export');
+if(reviewExport)assert.ok(intakeRun&&bundle);
+const embeddedInbox=process.argv.includes('--embedded-inbox');
+if(embeddedInbox)assert.ok(reviewExport&&intakeRun&&bundle);
+let checkOnly=false,originalApplication=null,originalPacket=null;
 async function localInbox(profile){
   const {spawn}=require('node:child_process');
   const child=spawn(process.execPath,['--no-global-search-paths',path.join(resources,'apps/wallet-desktop/scripts/auth-service/client-intake/receive.mjs'),'start','isolated',fs.realpathSync(profile)],
@@ -34,11 +38,15 @@ const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousInde
 if(previous){
   assert.ok(bundle&&previous!==bundle);
   const fromNine=process.argv.includes('--from-build-nine');
+  const fromTen=process.argv.includes('--from-build-ten');
+  const fromEleven=process.argv.includes('--from-build-eleven');
+  if(fromEleven)assert.ok(!fromNine&&!fromTen&&embeddedInbox&&pairRun&&compareRegistration&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
+  if(fromTen)assert.ok(!fromNine&&reviewExport&&pairRun&&compareRegistration&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromNine)assert.ok(pairRun&&compareRegistration&&intakeRun&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const fromEight=process.argv.includes('--from-build-eight');
   if(fromEight)assert.ok(pairRun&&compareRegistration&&verifyRemoval&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromEleven?'0d59819fbad35b0e68908af07543f82fcb3cfcfd8be32b70e13b5fd23a3c745b':fromTen?'52384e1f3985fd30caee3a7778bcb66ecca7a6653b9b9c6395ec08fef32c2ed3':fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
     (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ynx-local-account-')));
@@ -240,15 +248,23 @@ async function exercise(mode){
     if(mode==='cold'&&verifyRemoval){
       step='installed saved site removal';
       await click('.nav-item[data-view="connections"]');
-      await visible('.local-remove');
-      assert.equal(await page.textContent('.local-origin strong'),retired);
-      await click('.local-remove');await click('.local-cancel');
-      assert.equal(await savedPermission.hasAccount(retired,selectedAccount),true);
-      await click('.local-remove');await click('.local-confirm');
+      if(checkOnly){
+        // The first cold run already removed this one local permission.
+        // A second process must still see the deletion, never re-grant it.
+        assert.equal(await savedPermission.hasAccount(retired,selectedAccount),false);
+        await click('#local-app-permissions-refresh');
+      }else{
+        await visible('.local-remove');
+        assert.equal(await page.textContent('.local-origin strong'),retired);
+        await click('.local-remove');await click('.local-cancel');
+        assert.equal(await savedPermission.hasAccount(retired,selectedAccount),true);
+        await click('.local-remove');await click('.local-confirm');
+      }
       await page.waitForFunction(()=>/No saved address permissions|本机未找到/.test(document.getElementById('local-app-permissions-status').textContent),null,{timeout:7000});
       assert.equal(await savedPermission.hasAccount(retired,selectedAccount),false);
       await click('.nav-item[data-view="overview"]');
-      console.log('Isolated stored site: cancel preserved, confirm removed, disk and UI agree');
+      assert.equal(await page.locator('.local-remove').count(),0);
+      console.log(checkOnly?'No previously removed site returned after restart':'Isolated stored site: cancel preserved, confirm removed, disk and UI agree');
     }
     async function selectedProposal(expected,original){
       step=mode+' dual key preparation';
@@ -286,12 +302,23 @@ async function exercise(mode){
         // Own isolated service process. The second run uses the same account
         // and fresh service/Wallet processes. Recovery in a different vault
         // must not associate the old device with the new installation.
-        const close=await localInbox(profiles[index]);
+        const close=embeddedInbox?async()=>{}:await localInbox(profiles[index]);
         try{
           await click('#client-enrollment > summary');
           await click('#client-inspect');
           const wait=async re=>page.waitForFunction(re=>new RegExp(re).test(document.getElementById('client-state').textContent),re,{timeout:6000});
-          await wait(checkOnly?'Original receipt|已核对本机收件':'Review the details|请核对以上');
+          if(embeddedInbox){
+            await visible('#client-inbox-start');assert.ok(await page.locator('#client-action').isHidden());
+            if(!index){
+              await click('#client-inbox-start');await visible('#client-inbox-stop');
+              await visible('#client-action');
+              const files=fs.readdirSync(path.join(profiles[index],'isolated-received-v1'));
+              assert.equal(files.length,checkOnly?1:0);
+              console.log('Embedded inbox started explicitly, no new submission',checkOnly?'cold':'first');
+            }
+          }
+          await wait(checkOnly?'Original receipt|已核对本机收件':embeddedInbox&&index?
+            'Local inbox unavailable|本机收件服务未启动':'Review the details|请核对以上');
           const facts=await page.locator('#client-details dd').allTextContents();
           assert.equal(facts[0],expected);assert.equal(facts[1],'YNX Testnet · 6423');
           assert.match(facts[2],/^[a-f0-9]{64}$/);assert.equal(facts[3],proposal.publicBindingSHA256);
@@ -309,6 +336,36 @@ async function exercise(mode){
             assert.ok(original.equals(received));assert.equal(JSON.parse(original).body.profile,'isolated-application');
             assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
             assert.deepEqual(await page.locator('#client-details dd').allTextContents(),facts);
+            if(reviewExport){
+              step=checkOnly?'repeat public export':'public export';
+              for(const button of ['#client-key-start','#client-key-read'])assert.ok(await page.locator(button).isHidden());
+              const file=path.join(home,checkOnly?'reopened.ynxreview':'application.ynxreview');
+              assert.ok(!fs.existsSync(file));
+              // Only choose a fresh destination in this run's own temporary home.
+              await app.evaluate(({dialog},output)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:output});},file);
+              await click('#client-review');
+              await wait('Public request saved|已保存并重新核对');
+              const packet=fs.readFileSync(file);
+              const saved=require('node:crypto').createHash('sha256').update(packet).digest('hex');
+              assert.deepEqual(await page.locator('#client-details dd').allTextContents(),[...facts,saved]);
+              const verifier=path.join(resources,'apps/wallet-desktop/scripts/auth-service/client-intake/review.mjs');
+              const result=require('node:child_process').spawnSync(process.execPath,['--no-addons','--no-global-search-paths',verifier,
+                'isolated',fs.realpathSync(profiles[index]),op,file],{encoding:'utf8',env:{},timeout:10000});
+              assert.equal(result.status,0);
+              const check=JSON.parse(result.stdout);
+              assert.equal(check.profile,'isolated-application');assert.equal(check.state,'matched-original');
+              assert.equal(check.operationId,op);assert.equal(check.address,expected);assert.equal(check.binding,facts[3]);
+              assert.equal(check.packetSHA256,saved);
+              for(const name of ['registered','identityVerified','authorized'])assert.equal(check[name],false);
+              if(checkOnly)assert.ok(originalPacket.equals(packet));else originalPacket=packet;
+              console.log('Independent receipt matches public export, no enrollment or permission',checkOnly?'cold':'initial');
+            }
+            if(embeddedInbox&&checkOnly){
+              await click('#client-inbox-stop');await visible('#client-inbox-start');
+              assert.ok(await page.locator('#client-action').isHidden());
+              assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
+              console.log('Stopped only the embedded inbox, original retained.');
+            }
             console.log(checkOnly?'Cold lookup matched original':'Stored application matched receipt',op,'duplicate submit refused, no authority');
           }else console.log('Fresh restored vault has independent device, unchanged keys, no submission.');
           await click('#client-enrollment > summary');
@@ -495,7 +552,9 @@ async function exercise(mode){
     }
     if(process.env.YNX_QA_REQUIRE_MANIFEST==='1'){
       const {verifyInstalledAuthClosure,verifyWalletClientAuthClosure}=await import('./install-wallet-auth-closure.mjs');
-      console.log('Installed Auth runtime',(intakeRun?verifyWalletClientAuthClosure:verifyInstalledAuthClosure)(sdk));
+      const verify=reviewExport?(await import('./auth-service/delta/current-device/closure.mjs')).verifyWalletCurrentAuthClosure:
+        intakeRun?verifyWalletClientAuthClosure:verifyInstalledAuthClosure;
+      console.log('Installed Auth runtime',verify(sdk));
     }
   }
   await exercise('create');

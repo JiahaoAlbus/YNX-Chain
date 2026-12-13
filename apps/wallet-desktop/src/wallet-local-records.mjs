@@ -20,8 +20,16 @@ export function installLocalRecordReaders({handle,reply,security,authority,chang
     current();
     return Object.freeze({account,rows});
   }));
-  register('local-payment-records',(wallet,account,current)=>
-    wallet.transactionSender.submissions.intentStore.localPaymentRecords(account,networkId,current));
+  register('local-payment-records',async(wallet,account,current)=>{
+    const store=wallet.transactionSender.submissions.intentStore;
+    const guard=()=>{
+      current();
+      if(wallet.transactionSender.submissions.intentStore!==store)throw Error('STALE_PAYMENT_STORE');
+    };
+    const rows=await store.localPaymentRecords(account,networkId,guard,true);
+    guard();
+    return rows;
+  });
   if(!allowLocalRemoval){
     register('local-app-permissions',(wallet,account,current)=>wallet.permissions.localAccountGrants(account,current));
     return;

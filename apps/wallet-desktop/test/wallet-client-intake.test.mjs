@@ -32,7 +32,10 @@ test('installed client, independent inbox, cold receipts, interrupted send and a
   const current=process.env.YNX_CURRENT_DEVICE_GRAPH==='1';
   if(current)assert.equal(verifyWalletCurrentAuthClosure(sdk).files,823);
   else assert.equal(verifyWalletClientAuthClosure(sdk).files,822);
-  assert.throws(()=>verifyInstalledAuthClosure(sdk),{code:'AUTH_BUILD_DIGEST'});
+  // The device-current profile changes both length and bytes of the
+  // manifest. The 822-file profile previously changed its digest only.
+  assert.throws(()=>verifyInstalledAuthClosure(sdk),{code:current?'AUTH_BUILD_SIZE':'AUTH_BUILD_DIGEST'});
+  if(current)assert.throws(()=>verifyWalletClientAuthClosure(sdk),{code:'AUTH_BUILD_SIZE'});
   const {walletApplication,clientNetwork,parseWalletApplication}=await load('src/wallet-client-application.mjs');
   const {walletClientIntake}=await load('src/wallet-client-intake.mjs');
   const {openIntake}=await load('scripts/auth-service/client-intake/receive.mjs');

@@ -63,6 +63,7 @@ import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {walletClientSession} from './wallet-client-session.mjs';
+import {createWalletV4Management} from './wallet-v4-management.mjs';
 import {reviewDeviceKey} from './wallet-confirmation-key.mjs';
 import {walletClientIntake} from './wallet-client-intake.mjs';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
@@ -157,7 +158,7 @@ const evidencePath = process.env.YNX_WALLET_EVIDENCE_PATH;
 let mainWindow;
 let walletWindowTitle=app.isPackaged?"YNX Wallet":"YNX Wallet · 测试构建 / QA · 源码未验证";
 let authorizationController;
-let walletClient=null,unclaimedWalletReturn=null;
+let walletClient=null,walletManagement=null,localInbox=null,unclaimedWalletReturn=null;
 let protocolReady = false;
 let lastCallback = null;
 let walletAuthority;
@@ -443,7 +444,8 @@ async function shutdownOriginalPQWallet(){
   // The registration client must settle its child/callback custody before the
   // original creation parent closes. Other owners still drain after a failure.
   const registration=await Promise.allSettled([settle('registration',()=>originalDeviceRegistration?.close()),settle('finalization',()=>originalDeviceFinalization?.close())]);
-  const others=await Promise.allSettled([settle('pq-reviews',()=>walletAuthority?.shutdownPQReviews()),settle('pay-entry',()=>nativePayMainEntry?.shutdown()),settle('device-creation',()=>originalDeviceCreation?.close()),settle('device-query',()=>originalDeviceQuery?.close()),settle('finality',()=>pqFinalityCollection?.join()),settle('ide-peer',()=>originalIDEIdentityPeerOwner.shutdown()),settle('project-control',()=>originalProjectControl.shutdown()),settle('agent-view',()=>agentDelegationsService.close()),settle('standalone-pay',()=>standalonePayNavigationSteps?.close())]);
+  const others=await Promise.allSettled([...(typeof localInbox!=='undefined'&&localInbox?
+    [settle('local-inbox',()=>localInbox.shutdown())]:[]),settle('pq-reviews',()=>walletAuthority?.shutdownPQReviews()),settle('pay-entry',()=>nativePayMainEntry?.shutdown()),settle('device-creation',()=>originalDeviceCreation?.close()),settle('device-query',()=>originalDeviceQuery?.close()),settle('finality',()=>pqFinalityCollection?.join()),settle('ide-peer',()=>originalIDEIdentityPeerOwner.shutdown()),settle('project-control',()=>originalProjectControl.shutdown()),settle('agent-view',()=>agentDelegationsService.close()),settle('standalone-pay',()=>standalonePayNavigationSteps?.close())]);
   const failed=[...registration,...others].find(r=>r.status==='rejected');
   // Child owners must drain before releasing the namespace admission parent.
   if(!failed&&!retireFailed)try{
@@ -468,7 +470,11 @@ handleWalletIPC("wallet:camera-end", (_event, id) => safeIPC(() => {recipientCam
 let lastReviewAccount = null;
 let originalAdmissionSecurityStamp = null;
 keyAccess.subscribe(state => {
-  if(state.locked||state.authenticating||state.account!==lastReviewAccount)walletClient?.cancel();
+  if(state.locked||state.authenticating||state.account!==lastReviewAccount){
+    walletClient?.cancel();
+    walletManagement?.cancel();
+    if(localInbox)void localInbox.close().catch(()=>{});
+  }
   if(walletClient&&unclaimedWalletReturn&&!state.locked&&!state.authenticating){
     const delayed=unclaimedWalletReturn;unclaimedWalletReturn=null;
     if(Date.now()>=delayed.at&&Date.now()-delayed.at<120000)
@@ -782,6 +788,11 @@ handleWalletIPC('wallet:prepare-device-completion',(_event,...args)=>sensitiveIP
 }));
 handleWalletIPC('wallet:manage-original-session',(_event,...args)=>sensitiveIPC(async()=>{
   if(args.length!==2||!walletClient||accountChangeInProgress)throw Error('WALLET_CLIENT_ORIGINAL_REQUIRED');
+  if(['revocation-review','revocation-save','revocation-history'].includes(args[0])){
+    if(!walletManagement)throw Error('WALLET_CLIENT_ORIGINAL_REQUIRED');
+    return walletManagement.manage(...args);
+  }
+  if(args[0]==='stop')walletManagement?.cancel();
   if(args[0]==='finish'||args[0]==='current')await refreshInstalledImage();
   return walletClient.manage(...args);
 }));
@@ -1317,7 +1328,12 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   }
   originalAdmissionVault=passwordVault;
   if(process.platform==='darwin'){
-    const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA,
+    if(localAccountQA){
+      const {localWalletInbox}=await import('./wallet-local-inbox.mjs');
+      const {utilityProcess}=await import('electron');
+      localInbox=localWalletInbox({app,utilityProcess,profilePath:userData});
+    }
+    const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA,localInbox,
       chooseReviewFile:operationId=>keyAccess.withOwnedDialog(async()=>{
         const selected=await dialog.showSaveDialog(mainWindow,{
           title:'Save public application / 保存设备申请与收件凭据',
@@ -1435,6 +1451,25 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     };
     walletClient=walletClientSession({vault:passwordVault,store:originalTransactionIntentStore,
       finalization:originalDeviceFinalization,profilePath:userData,safe:safeStorage,checkInstallation});
+    walletManagement=createWalletV4Management({
+      vault:passwordVault,store:originalTransactionIntentStore,profilePath:userData,safe:safeStorage,checkInstallation,
+      confirmReview:({address,deviceId,operationId,requestDigest,expiresAt})=>keyAccess.withOwnedDialog(async()=>{
+        const guard=keyAccess.current();guard.assert();checkInstallation();
+        const window=mainWindow;
+        if(!window||window.isDestroyed()||!window.isVisible())return false;
+        const {response}=await dialog.showMessageBox(window,{
+          type:'question',defaultId:0,cancelId:0,noLink:true,
+          buttons:['取消 / Cancel','仅保存到这台 Mac / Save locally'],
+          message:'保存撤销意向？ / Save a revocation note?',
+          detail:['这只会记录你的选择。不会发送请求、停用设备或撤销权限。',
+            'This only saves your choice. It will not send a request, stop the device or revoke access.',
+            'YNX Testnet · 6423','账户 / Account  '+address,'设备 / Device  '+deviceId,
+            '有效期 / Expires  '+expiresAt,'原申请 / Request  '+requestDigest,'操作 / Operation  '+operationId].join('\n')
+        });
+        guard.assert();checkInstallation();
+        return response===1&&window===mainWindow&&!window.isDestroyed()&&window.isVisible();
+      })
+    });
   }
   authorizationController = new DesktopAuthorizationController({ authority: walletAuthority, openExternal: url => keyAccess.current().deliver(() => shell.openExternal(url)) });
   nativeWallet = new NativeWalletService({ vault: walletAuthority.vault, sender: walletAuthority.transactionSender, network: accountNetwork, onTransferAttempt: record => { mainWindow?.webContents.send("wallet:transfer-attempt",record); } });

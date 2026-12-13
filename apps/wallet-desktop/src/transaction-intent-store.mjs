@@ -961,9 +961,13 @@ export class FileTransactionIntentStore {
   }
   // Never expose a signed packet, session, authority or response body. Read
   // original and progress from the same authenticated/validated snapshot.
-  async localPaymentRecords(account,networkId,guard){
-    if(!ACCOUNT.test(account??'')||!/^[0-9a-f]{64}$/.test(networkId??'')||typeof guard!=='function')throw invalid();
-    guard();const state=await this.#read();guard();
+  async localPaymentRecords(account,networkId,guard,includePublicReferences=false){
+    if(!ACCOUNT.test(account??'')||!/^[0-9a-f]{64}$/.test(networkId??'')||typeof guard!=='function'||
+       typeof includePublicReferences!=='boolean')throw invalid();
+    guard();
+    const revision=includePublicReferences?ownerRevision(this,account):null;
+    const state=await this.#read();guard();
+    if(includePublicReferences&&ownerRevision(this,account)!==revision)throw invalid();
     const rows=[];
     for(const original of pqAllOriginals(state)){
       if(original.account!==account||original.kind!=='pq-typed-action'||original.typed.networkId!==networkId)continue;
@@ -979,7 +983,16 @@ export class FileTransactionIntentStore {
         (progress!=null&&progress.status!=='signed-unsubmitted');
       const {invoiceID:invoiceId,amount}=action.payload;
       const merchant=action.kind==='invoice_settle'?action.payload.merchant:account;
-      rows.push(Object.freeze({operationId,hash,kind:action.kind,invoiceId,merchant,
+      // These references come from the same verified original, never from a
+      // packet. Packet presence is a local storage fact, even for a bad reply.
+      const references=includePublicReferences?{
+        nativeHash:original.typed.memberHash,
+        ...(action.kind==='invoice_refund'?{refundId:action.payload.refundID,
+          settlementNativeHash:'0x'+action.payload.settlementHashHex}:{}),
+        ...(target&&progress.result!=null?{submissionPacketSaved:true}:{}),
+        ...(target&&progress.queryResult!=null?{queryPacketSaved:true}:{})
+      }:{};
+      rows.push(Object.freeze({operationId,hash,kind:action.kind,invoiceId,merchant,...references,
         ...(target?.intentId?{intentId:target.intentId}:{}),
         ...(action.kind!=='invoice_terms'?{amount:String(amount)}:{}),
         status:uncertain?'unknown':'signed-unsubmitted'}));

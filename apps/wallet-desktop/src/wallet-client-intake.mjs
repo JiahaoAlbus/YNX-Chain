@@ -47,11 +47,13 @@ function exchange(path,isolated,row,action,begin) {
     });
   });
 }
-export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,confirmation}) {
+export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,confirmation,localInbox=null}) {
   const profile=isolated?'isolated-application':'installed-application';
   const busy=new Set();
   return async function handle(action,selected) {
-    if(!['inspect','submit','lookup','export','confirmation-create','confirmation-read'].includes(action)||(action==='inspect'?selected!==undefined:
+    const changeInbox=action==='start-inbox'||action==='stop-inbox';
+    if((changeInbox&&(!isolated||!localInbox))||
+       !['inspect','submit','lookup','export','confirmation-create','confirmation-read','start-inbox','stop-inbox'].includes(action)||(action==='inspect'?selected!==undefined:
         typeof selected!=='string'||!/^[0-9a-f]{64}$/.test(selected)))fail('WALLET_CLIENT_BAD_ACTION');
     const guard=vault.authorization.current();
     const load=async()=>{
@@ -91,7 +93,23 @@ export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,
           fail('WALLET_CLIENT_CHANGED');
         guard.assert();
       };
-      if(action==='export'){
+      if(changeInbox){
+        // Start/stop cannot act as 'submit', including after a lost response.
+        guard.assert();
+        if(action==='start-inbox'){
+          if(available)fail('WALLET_CLIENT_CHANGED');
+          await localInbox.open(guard);
+        }else{
+          if(!localInbox.owns())fail('WALLET_CLIENT_CHANGED');
+          await localInbox.close();
+        }
+        guard.assert();
+        if((await load()).original!==row.original||record('request')!==application||
+           record('receipt')!==ack||record('sent')!==attempt||keyFromRecord()!==point)fail('WALLET_CLIENT_CHANGED');
+        available=false;
+        try{intakePeer(path,isolated);available=true;}catch{}
+        if(action==='start-inbox'&&(!available||!localInbox.owns()))fail(missing);
+      }else if(action==='export'){
         if(!ack||!application||!chooseReviewFile)fail('WALLET_CLIENT_ORIGINAL_REQUIRED');
         const file=await chooseReviewFile(operationId);
         await stillHere();
@@ -151,6 +169,7 @@ export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,
       guard.assert();
       return Object.freeze({account:guard.account,address:body.identity.account,networkId:clientNetwork,
         binding:body.publicBindingSHA256,operationId,status,available,isolated,registered:false,authorized:false,
+        ...(isolated&&localInbox?{canStartInbox:!available,ownsInbox:available&&localInbox.owns()}:{}),
         publicFile,confirmationSHA256,canInspectKey:!!confirmation&&!isolated&&status==='received',
         keyAttempted:!isolated&&!!record('confirmation-started')});
     }finally{busy.delete(operationId);}

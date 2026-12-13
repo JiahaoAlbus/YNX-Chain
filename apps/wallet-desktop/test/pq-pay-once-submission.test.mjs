@@ -164,3 +164,21 @@ test('failed Native join preserves cleanup debt and never notifies join witness 
  let observed=0;const f=await setup(t,rows[0],{sourceJoin:async()=>{throw false;},onJoined:owner=>{if(typeof owner.submitMerchantMemberPacket==='function')observed++;}});
  await assert.rejects(f.controller.broadcast(rows[0].original.hash,f.guard,f.request(),f.target),e=>e===false);assert.equal(observed,0);assert.equal(f.calls.cleanup.includes('source-close'),false);assert.throws(()=>f.controller.assertSafeToClose(),{code:'PQ_TRANSACTION_CLEANUP_PENDING'});
 });
+
+test('QA public original refund cold read keeps its own hash, refund ID and the payment it referenced',async t=>{
+ const {original:settlement}=rows[1],{original}=rows[2],{typed,account,kind,operationId,hash}=original;
+ const dir=await fs.mkdtemp(join(tmpdir(),'ynx-wallet-public-cold-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const filePath=join(dir,'journal.json'),writer=new FileTransactionIntentStore({filePath}),guard=()=>{};
+ await writer.reserveOriginal(account,kind);
+ writer.captureOriginal(account,original,kind);
+ await writer.saveOriginal(account,hash,guard);
+ const baseline=await fs.readFile(filePath),cold=new FileTransactionIntentStore({filePath});
+ const projection=await cold.localPaymentRecords(account,typed.networkId,guard,true);
+ assert.deepEqual(projection,[{operationId,hash,kind:'invoice_refund',invoiceId:typed.review.action.payload.invoiceID,
+   merchant:account,amount:typed.review.action.payload.amount,nativeHash:typed.memberHash,
+   refundId:typed.review.action.payload.refundID,settlementNativeHash:settlement.typed.memberHash,status:'signed-unsubmitted'}]);
+ assert.notEqual(projection[0].settlementNativeHash,settlement.hash);
+ assert.deepEqual(await cold.localPaymentRecords(settlement.account,typed.networkId,guard,true),[]);
+ assert.deepEqual(await fs.readFile(filePath),baseline);
+});

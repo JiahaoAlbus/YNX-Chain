@@ -127,3 +127,30 @@ test('payment index cold-reads the exact original across submission uncertainty 
  assert.deepEqual(await read(),[{...row,status:'unknown'}]);
  assert.equal(await f.read(),uncertain);
 });
+
+test('cold payment IPC exposes only exact native and ABCI references plus local packet presence',async t=>{
+ const {installLocalRecordReaders}=await import('../src/wallet-local-records.mjs');
+ const f=await fixture(t),{account,hash,operationId,typed}=original;
+ const {target}=await f.store.bindPQPaySubmissionTarget(account,hash,ref,guard);
+ await f.store.beginPQSubmission(account,hash,guard,target);
+ await f.store.savePQPaySubmissionPacket(account,hash,packet(Buffer.from('PUBLIC-UNTRUSTED-SUBMISSION')));
+ const query=await f.store.beginPQPayQuery(account,hash,guard);
+ await f.store.savePQPayQueryPacket(account,hash,packet(Buffer.from('PUBLIC-UNTRUSTED-QUERY'),{requestPath:query.request.requestPath}));
+ const before=await f.read(),store=f.cold(),channels=new Map();
+ const wallet={accountStatus:async()=>({initialized:true,account}),transactionSender:{submissions:{intentStore:store}}};
+ installLocalRecordReaders({networkId:typed.networkId,authority:()=>wallet,changing:()=>false,
+  security:{status:()=>({account,revision:1}),assertUnlocked:guard},reply:fn=>fn(),
+  handle:(k,v)=>channels.set(k,v)});
+ const read=channels.get('wallet:local-payment-records');
+ await assert.rejects(read({},true),{code:'WALLET_LOCAL_RECORDS_UNAVAILABLE'});
+ const base={hash,operationId,status:'unknown',kind:'invoice_terms',merchant:account,
+  invoiceId:typed.review.action.payload.invoiceID,intentId:ref.intentId};
+ assert.deepEqual(await store.localPaymentRecords(account,typed.networkId,guard),[base]);
+ const result=await read({});
+ assert.notEqual(typed.memberHash,hash);
+ assert.deepEqual(result,{account,rows:[{...base,nativeHash:typed.memberHash,
+   submissionPacketSaved:true,queryPacketSaved:true}]});
+ assert.deepEqual(await store.localPaymentRecords(account,'77'.repeat(32),guard,true),[]);
+ await assert.rejects(store.localPaymentRecords(account,typed.networkId,guard,{}));
+ assert.equal(await f.read(),before);
+});

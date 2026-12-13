@@ -16,9 +16,9 @@ export function nativePayUIRequest(action,values){
  return Object.freeze(result);
 }
 const recoveryNames=new Set(['invoice','intent','lookup-intent','recover','recover-archive','reconcile-archive','order-invoice','order-receipt','order-reconcile']);
-// Only these two already selected hash reads have an exact GET fallback.
-// In particular, order-reconcile-operation and intent lookup are not GETs.
-const isHashRead = action => action==='recover'||action==='recover-archive';
+// Only exact GETs with all original selectors. An order-only lookup can
+// include an intent POST, so never reconstruct one from a lost reply.
+const isOriginalRead = action => action==='recover'||action==='recover-archive'||action==='reconcile-archive';
 const refFields=['merchant','invoiceId','intentId','productId','sourceOrder','nativeHash','refundId'];
 const primitive=v=>typeof v==='string'&&v.length<=512||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v);
 // Keep the display bounded without hiding the requested operation among
@@ -32,16 +32,57 @@ function originalPreview(rows,nativeHash){
  }
  return preview;
 }
-export function nativePayUIDisplay(reply){
+const pageSize=10;
+function archivePage(rows,page){
+ const start=page*pageSize;
+ return rows.slice(start,start+pageSize).map((row,i)=>[start+i,row]);
+}
+// A single refund's principal is the amount of that operation. Its net and
+// refund totals are a snapshot at that receipt, not today's order balance.
+function receiptCaption(row){
+ if(row?.version!=='ynx.pay.native.archive-receipt/v1'||row.dataOnly!==true||row.queryOnly!==true||
+    !['invoice_settle','invoice_refund'].includes(row.kind))return '';
+ const payment=row.kind==='invoice_settle';
+ if(row.status==='confirmed_failed')return payment?'Payment failed / 此笔付款失败':'Refund failed / 此笔退款失败';
+ if(row.status!=='confirmed')return '';
+ const {principalAtoms,refundedAtoms,netPaidAtoms}=row;
+ for(const amount of [principalAtoms,refundedAtoms,netPaidAtoms])
+  if(typeof amount!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(amount)||BigInt(amount)>18446744073709551615n)
+   throw Error('Original receipt amount unavailable.');
+ return (payment?'Payment ':'Refund ')+principalAtoms+' · Refunded to date '+refundedAtoms+' · Net then '+netPaidAtoms+
+  ' (atoms) / '+(payment?'本笔付款 ':'本笔退款 ')+principalAtoms+' · 当时累计退款 '+refundedAtoms+' · 当时净支付 '+netPaidAtoms+'（原子量）';
+}
+function archiveSummary(value){
+ if(!value.ok||!value.reconciliation)return null;
+ const item=value.reconciliation;
+ if(item.version!=='ynx.pay.native.archive-reconciliation/v1'||value.queryOnly!==true||
+    value.approvalRequired!==false||value.walletRequest||item.dataOnly!==true||
+    !Array.isArray(item.receipts)||!Array.isArray(item.pendingOriginals)||
+    item.receipts.length>1024||item.pendingOriginals.length>1024||
+    item.completeKnownOriginals!==(item.pendingOriginals.length===0)||
+    (item.pendingOriginals.length>0&&value.outcomeUnknown!==true)||
+    ['productId','sourceOrder','merchant','invoiceId'].some(key=>item[key]!==value.reference?.[key]))
+   throw Error('Original archive unavailable.');
+ const {paidAtoms,refundedAtoms,netPaidAtoms}=item;
+ if(![paidAtoms,refundedAtoms,netPaidAtoms].every(v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(v)&&BigInt(v)<=18446744073709551615n)||
+    BigInt(paidAtoms)-BigInt(refundedAtoms)!==BigInt(netPaidAtoms))throw Error('Original archive amounts unavailable.');
+ const receipts=item.receipts.length,pending=item.pendingOriginals.length;
+ return {pages:Math.max(1,Math.ceil(Math.max(receipts,pending)/pageSize)),
+  text:'Known order receipts (atoms) · Paid '+paidAtoms+' · Refunded '+refundedAtoms+' · Net '+netPaidAtoms+
+   ' · Receipts '+receipts+' · Pending '+pending+' / 已知订单回执（原子量） · 累计已付 '+paidAtoms+
+   ' · 累计退款 '+refundedAtoms+' · 净支付 '+netPaidAtoms+' · 回执 '+receipts+' · 待核 '+pending};
+}
+export function nativePayUIDisplay(reply,page=0){
  if(reply?.ok!==true){const error=Error('Main request failed. Original result is unconfirmed.');if(typeof reply?.error?.code==='string'&&/^[A-Z0-9_]{1,128}$/.test(reply.error.code))error.code=reply.error.code;throw error;}
  const value=reply.value;if(value?.version!=='ynx.pay.main-result/v1'||typeof value.ok!=='boolean'||value.canRetry!==false)throw Error('Unrecognized original Pay result. Do not retry.');
  for(const section of ['bill','archiveReceipt','reconciliation'])if(value[section])for(const [key,item]of Object.entries(value[section]))if((key.endsWith('Atoms')||['expiresAtHeight','executionHeight','executionIndex','executionMember','executionEvent'].includes(key))&&item!==undefined&&typeof item!=='string')throw Error('Original quantities must remain strings.');
  const facts=[];for(const key of ['phase','reason','code','outcome','queryOnly','recoveryOnly','clientIndependentFinality','approvalRequired','paymentAuthorized','httpStatus','outcomeUnknown'])if(primitive(value[key]))facts.push([key,String(value[key])]);
  for(const section of ['reference','intent','bill'])for(const key of section==='bill'?['merchant','invoiceId','sourceOrder','status','refundStatus','assetId','unitVersion','principalAtoms','paidAtoms','refundedAtoms','netPaidAtoms','termsFeeAtoms','paymentFeeAtoms','refundFeeAtoms','maxFeeAtoms','expiresAtHeight','termsNativeHash','settlementNativeHash']:section==='intent'?['intentId','originalOperation','state','phase','termsNativeHash']:refFields)if(primitive(value[section]?.[key]))facts.push([section+'.'+key,String(value[section][key])]);
+ const archive=archiveSummary(value);
  const archiveFields=["version","productId","storeId","sourceOrder","merchant","invoiceId","sessionId","nativeHash","abciHash","kind","status","archiveDigest","termsHash","settlementNativeHash","eventClaim","executionHeight","executionIndex","executionMember","executionEvent","assetId","unitVersion","refundId","payer","recipient","principalAtoms","paidAtoms","refundedAtoms","netPaidAtoms","proofVerification","dataOnly","queryOnly","canRetry","SourceAdmission","nativeGrant","completeKnownOriginals"];
- for(const section of ['archive','archiveReceipt','reconciliation']){const item=value[section];if(!item||typeof item!=='object')continue;for(const key of archiveFields)if(primitive(item[key]))facts.push([section+'.'+key,String(item[key])]);if(Array.isArray(item.receipts))for(const [i,row]of item.receipts.slice(0,50).entries())for(const key of archiveFields)if(primitive(row?.[key]))facts.push([section+'.receipts['+i+'].'+key,String(row[key])]);}
+ for(const section of ['archive','archiveReceipt','reconciliation']){const item=value[section];if(!item||typeof item!=='object')continue;for(const key of archiveFields)if(primitive(item[key]))facts.push([section+'.'+key,String(item[key])]);if(Array.isArray(item.receipts))for(const [i,row]of archive&&section==='reconciliation'?archivePage(item.receipts,page):item.receipts.slice(0,50).entries())for(const key of archiveFields)if(primitive(row?.[key]))facts.push([section+'.receipts['+i+'].'+key,String(row[key])]);}
  for(const [i,op]of originalPreview(value.operations,value.reference?.nativeHash))for(const key of ['nativeHash','abciHash','kind','status','failure'])if(primitive(op?.[key]))facts.push(['operations['+i+'].'+key,String(op[key])]);
- for(const [i,hash]of originalPreview(value.pendingOriginals,value.reference?.nativeHash))if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash))facts.push(['pendingOriginals['+i+']',hash]);
+ for(const [i,hash]of archive?archivePage(value.reconciliation.pendingOriginals,page):originalPreview(value.pendingOriginals,value.reference?.nativeHash))if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash))facts.push(['pendingOriginals['+i+']',hash]);
  for(const key of ['id','method','approvalRequired'])if(primitive(value.walletRequest?.[key]))facts.push(['walletRequest.'+key,String(value.walletRequest[key])]);
  for(const key of ['merchant','invoiceId','nativeHash','abciHash','kind','owner','status'])if(primitive(value.reconciledOriginal?.[key]))facts.push(['reconciledOriginal.'+key,String(value.reconciledOriginal[key])]);
  const recoveries=[];
@@ -49,11 +90,11 @@ export function nativePayUIDisplay(reply){
   if(!recoveryNames.has(item.action))continue;
   const request=nativePayUIRequest(item.action,item);
   if(Object.keys(item).length!==Object.keys(request).length)continue;
-  if((isHashRead(item.action)||item.action==='lookup-intent')&&
+  if((isOriginalRead(item.action)||item.action==='lookup-intent')&&
      NATIVE_PAY_UI_ACTIONS[item.action].some(field=>request[field]!==value.reference?.[field]))continue;
   recoveries.push(request);
  }catch{}
- return {failed:value.ok===false,unknown:value.ok===false||value.outcomeUnknown===true,review:value.ok===true&&value.approvalRequired===true&&typeof value.walletRequest?.id==='string',facts,recoveries};
+ return {failed:value.ok===false,unknown:value.ok===false||value.outcomeUnknown===true,review:value.ok===true&&value.approvalRequired===true&&typeof value.walletRequest?.id==='string',facts,recoveries,...(archive?{archive}:{})};
 }
 const signingKinds=Object.freeze({
  'terms-review':'invoice_terms','pay-review':'invoice_settle','refund-review':'invoice_refund',
@@ -111,8 +152,47 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  const status=make('p');status.setAttribute('role','status');const form=make('form'),select=make('select');select.setAttribute('aria-label','Pay operation / Pay 操作');
  for(const [action,text]of Object.entries(labels)){const option=make('option',text);option.value=action;select.append(option);}select.value='invoice';
  const fields=make('div'),submit=make('button','Read invoice / 读取账单');submit.type='submit';const facts=make('dl');facts.className='network-facts';const recoveries=make('div'),review=make('button','Open original Main review / 查看主进程原审核');review.type='button';review.hidden=true;
- const cancel=make('button','Cancel held review / 取消待审核请求');cancel.type='button';const close=make('button','Close / 关闭');close.type='button';form.append(select,fields,submit);root.append(title,intro,status,form,facts,recoveries,review,cancel,close);doc.body.append(root);
+ const history=make('div');history.setAttribute('aria-live','polite');
+ const cancel=make('button','Cancel held review / 取消待审核请求');cancel.type='button';const close=make('button','Close / 关闭');close.type='button';form.append(select,fields,submit);root.append(title,intro,status,form,history,facts,recoveries,review,cancel,close);doc.body.append(root);
  let epoch=0,opened=false,busy=false,ready=false,held=false,unknown=false,debt=false,touched=false,cancelFlight=null,signSelection=null,flight=null;const inputs=new Map(),unknownAccounts=new Map();
+ let historyPage=null;
+ function clearFacts(){historyPage=null;history.replaceChildren();facts.replaceChildren();}
+ function showFacts(reply,view,before,token,page=0){
+  clearFacts();
+  if(view.archive){
+   const {text,pages}=view.archive;
+   history.append(make('p',text));
+   if(pages>1){
+    const active={};historyPage=active;
+    const step=(label,n)=>{
+     const button=make('button',label);button.type='button';button.disabled=n<0||n>=pages;
+     button.addEventListener('click',()=>{
+      if(historyPage!==active||button.disabled||busy||debt||held||!ready||!live(before,token))return;
+      showFacts(reply,nativePayUIDisplay(reply,n),before,token,n);
+     });
+     return button;
+    };
+    history.append(step('Previous / 上一页',page-1),make('span',' '+(page+1)+' / '+pages+' '),step('Next / 下一页',page+1));
+   }
+   const rows=archivePage(reply.value.reconciliation.receipts,page);
+   if(rows.length){
+    const details=make('details');
+    details.append(make('summary','Receipt amounts on this page / 本页逐笔金额'));
+    for(const [index,row] of rows){
+     const caption=receiptCaption(row);
+     if(caption)details.append(make('p','['+index+'] '+caption));
+    }
+    history.append(details);
+   }
+  }else if(!view.failed&&reply.value.queryOnly===true){
+   const caption=receiptCaption(reply.value.archiveReceipt);
+   if(caption)history.append(make('p',caption));
+  }
+  for(const [key,value]of view.facts){
+   const dt=make('dt',key),dd=make('dd',value);dd.dir='ltr';facts.append(dt,dd);
+  }
+  facts.scrollTop=0;
+ }
  const retainUnknown=(account,items=[])=>{if(!unknownAccounts.has(account)||items.length)unknownAccounts.set(account,items);};
  const context=()=>getContext(),live=(before,token)=>{const after=context();return opened&&epoch===token&&typeof before.account==='string'&&/^0x[0-9a-f]{40}$/.test(before.account)&&before.account===after.account&&before.keyRevision===after.keyRevision&&!after.locked&&after.focused!==false;};
  // Readiness is read-only: locked/empty contexts may explain refusal, but cannot enable an operation.
@@ -122,7 +202,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  function showRecoveries(items,before,token){
   recoveries.replaceChildren();
   for(const item of items){
-   if(isHashRead(item.action)){
+   if(isOriginalRead(item.action)){
     const reference=make('p',NATIVE_PAY_UI_ACTIONS[item.action].map(key=>fieldLabels[key]+' · '+item[key]).join(' · '));
     reference.dir='ltr';recoveries.append(reference);
    }
@@ -133,7 +213,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  }
  select.addEventListener('change',fieldForm);fieldForm();
  async function invalidate(reason='Pay context changed. Original results are retained. / Pay 上下文已变更，原结果保留。'){
-  if(busy&&flight){retainUnknown(flight.account,flight.reads);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;facts.replaceChildren();recoveries.replaceChildren();for(const input of inputs.values())input.value='';status.textContent=reason;
+  if(busy&&flight){retainUnknown(flight.account,flight.reads);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;clearFacts();recoveries.replaceChildren();for(const input of inputs.values())input.value='';status.textContent=reason;
   if(cancelFlight)return cancelFlight;
   if(!touched){paint();return true;}
   if(typeof api.nativePayCancel!=='function'){debt=true;status.textContent='Cancel unavailable; cleanup is unconfirmed. / 无取消接口，清理未确认。';paint();return false;}
@@ -145,9 +225,9 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
   if(!live(before,token))return;
   // This is an immutable renderer selector, not a receipt, Source or journal.
   // Main must obtain the current account's Source again for each explicit click.
-  const owner={account:before.account,reads:isHashRead(request.action)?[request]:[]};
-  flight=owner;busy=true;touched=true;facts.replaceChildren();recoveries.replaceChildren();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
-  try{const reply=await api.nativePayInvoke(request);if(!live(before,token))return;const view=nativePayUIDisplay(reply);unknown=unknown||view.unknown;held=view.review;signSelection=view.review&&reply.value.walletRequest.method==='ynx_signPQNativeAction'&&Object.hasOwn(signingKinds,request.action)?{reviewId:reply.value.walletRequest.id,request,context:before,token,consumed:false,orderBinding:request.action.startsWith('order-')?orderReviewBinding(request,reply.value):null}:null;facts.replaceChildren();recoveries.replaceChildren();for(const [key,value]of view.facts){const dt=make('dt',key),dd=make('dd',value);dd.dir='ltr';facts.append(dt,dd);}review.hidden=!view.review;
+  const owner={account:before.account,reads:isOriginalRead(request.action)?[request]:[]};
+  flight=owner;busy=true;touched=true;clearFacts();recoveries.replaceChildren();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
+  try{const reply=await api.nativePayInvoke(request);if(!live(before,token))return;const view=nativePayUIDisplay(reply);unknown=unknown||view.unknown;held=view.review;signSelection=view.review&&reply.value.walletRequest.method==='ynx_signPQNativeAction'&&Object.hasOwn(signingKinds,request.action)?{reviewId:reply.value.walletRequest.id,request,context:before,token,consumed:false,orderBinding:request.action.startsWith('order-')?orderReviewBinding(request,reply.value):null}:null;showFacts(reply,view,before,token);recoveries.replaceChildren();review.hidden=!view.review;
    status.textContent=(view.failed||view.unknown)?'Pay failed or outcome UNKNOWN. No automatic retry; use only original recovery below. / Pay 失败或结果未知，不自动重试；仅用下列原件恢复。':view.review?'Original Main review requested; nothing is approved by this screen. / 已请求主进程原审核，本页面未批准任何操作。':'Original Pay query completed. This is not payment or consensus finality. / 原 Pay 查询已返回，不代表付款或共识最终性。';
    const reads=owner.reads.length?owner.reads:view.recoveries;
    if(view.unknown)retainUnknown(before.account,reads);
@@ -155,7 +235,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
    showRecoveries(reads,before,token);
   }catch(error){
    if(live(before,token)){
-    unknown=true;retainUnknown(before.account,owner.reads);
+    clearFacts();unknown=true;retainUnknown(before.account,owner.reads);
     showRecoveries(unknownAccounts.get(before.account),before,token);
     status.textContent=(error.code?error.code+' · ':'')+'Original result is unconfirmed. Preserve references; no automatic retry or new signature. / 原结果未确认，请保留标识；不自动重试或重新签名。';
    }
