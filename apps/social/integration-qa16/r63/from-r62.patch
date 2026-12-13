@@ -1,0 +1,291 @@
+diff --git a/cmd/ynx-sociald/main.go b/cmd/ynx-sociald/main.go
+index 68ded3507..e76506bbd 100644
+--- a/cmd/ynx-sociald/main.go
++++ b/cmd/ynx-sociald/main.go
+@@ -27,7 +27,21 @@ func main() {
+ 	dedicatedSource := flag.Bool("dedicated-sealed-source", false, "select this dedicated Linux sealed-source process; never grants custody or signing permission")
+ 	checkRegistered := flag.Bool("check-m1qa-registration", false, "verify independently admitted public login and operation files without starting any listener or opening a signer")
+ 	ordinary := flag.Bool("dedicated-m1qa-ordinary-source", false, "select approved QA ordinary-separated-uid-v1 public inputs, no implicit fallback")
++	checkCourier := flag.Bool("check-m1qa-courier", false, "verify the fixed QA transport service over pinned local TLS without logging in")
+ 	flag.Parse()
++	if *checkCourier {
++		if flag.NFlag() != 1 || flag.NArg() != 0 {
++			log.Fatal("M1QA_CHECK_MUST_BE_EXCLUSIVE")
++		}
++		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
++		err := kernel.CheckM1QACourierDiscovery(ctx)
++		cancel()
++		if err != nil {
++			log.Fatal("M1QA_COURIER_DISCOVERY_UNAVAILABLE")
++		}
++		fmt.Println("M1QA_COURIER_LOCAL_TLS13_PINNED_LOGIN_DISCOVERY_OK_NO_DEVICE_OR_ACCOUNT")
++		return
++	}
+ 	if *ordinary {
+ 		if *dedicatedSource || *checkConfig || *checkRegistered || flag.NArg() != 0 {
+ 			log.Fatal("M1QA_SOURCE_SELECTION_CONFLICT")
+diff --git a/internal/social/kernel/matrix_courier.go b/internal/social/kernel/matrix_courier.go
+index 672a82bd6..01551e700 100644
+--- a/internal/social/kernel/matrix_courier.go
++++ b/internal/social/kernel/matrix_courier.go
+@@ -314,6 +314,9 @@ func newMatrixCourierProducer(config MatrixCourierConfig) (*matrixCourierProduce
+ 	if filepath.Clean(config.HTTP.AdminTokenFile) == filepath.Clean(config.LedgerKeyFile) || filepath.Clean(config.HTTP.RegistrationSecretFile) == filepath.Clean(config.LedgerKeyFile) {
+ 		return nil, ErrMatrixCourierConfiguration
+ 	}
++	if !validMatrixCourierRoute(config.HTTP) {
++		return nil, ErrMatrixCourierConfiguration
++	}
+ 	ledger, err := openMatrixCourierLedger(config.StateDirectory, config.LedgerKeyFile, config.ServiceScope)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/social/kernel/matrix_courier_http.go b/internal/social/kernel/matrix_courier_http.go
+index 681b3f634..fa3b45e5a 100644
+--- a/internal/social/kernel/matrix_courier_http.go
++++ b/internal/social/kernel/matrix_courier_http.go
+@@ -15,7 +15,6 @@ import (
+ 	"encoding/json"
+ 	"io"
+ 	"mime"
+-	"net"
+ 	"net/http"
+ 	"net/http/httptrace"
+ 	"net/textproto"
+@@ -34,6 +33,7 @@ import (
+ const matrixCourierHTTPBound = 32768
+ 
+ type MatrixCourierHTTPConfig struct {
++	TransportRoute string `json:"transportRoute,omitempty"`
+ 	Origin, ServerName, TLSSPKISHA256, AdminTokenFile, RegistrationSecretFile string
+ 	RequestTimeout                                                            time.Duration
+ }
+@@ -131,6 +131,29 @@ func matrixHTTPReadSecret(name string, maximum int) ([]byte, error) {
+ 	}
+ 	return raw, nil
+ }
++// Reused by the bounded public discovery check without opening service
++// credentials or performing any account operation.
++func matrixCourierTransport(cfg MatrixCourierHTTPConfig) *http.Transport {
++	pin, _ := hex.DecodeString(cfg.TLSSPKISHA256)
++	t := &http.Transport{
++		Proxy: nil, DisableKeepAlives: true, DisableCompression: true,
++		ForceAttemptHTTP2: false, TLSNextProto: make(map[string]func(string, *tls.Conn) http.RoundTripper),
++		MaxResponseHeaderBytes: matrixCourierHTTPBound,
++		DialContext:            matrixCourierDial(cfg),
++		TLSHandshakeTimeout:    cfg.RequestTimeout,
++		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}, VerifyConnection: func(state tls.ConnectionState) error {
++			if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
++				return matrixHTTPRefusal("COURIER_TLS_VERIFICATION", false)
++			}
++			sum := sha256.Sum256(state.PeerCertificates[0].RawSubjectPublicKeyInfo)
++			if subtle.ConstantTimeCompare(sum[:], pin) != 1 {
++				return matrixHTTPRefusal("COURIER_TLS_PIN_MISMATCH", false)
++			}
++			return nil
++		}},
++	}
++	return t
++}
+ func newMatrixCourierHTTP(cfg MatrixCourierHTTPConfig) (*matrixCourierHTTP, error) {
+ 	u, err := url.Parse(cfg.Origin)
+ 	if err != nil || !matrixCourierOrigin(cfg.Origin) || u.RawPath != "" || u.Opaque != "" {
+@@ -157,6 +180,9 @@ func newMatrixCourierHTTP(cfg MatrixCourierHTTPConfig) (*matrixCourierHTTP, erro
+ 		return nil, matrixHTTPRefusal("COURIER_HTTP_WINDOW", false)
+ 	}
+ 	cfg.Origin = u.Scheme + "://" + u.Host
++	if !validMatrixCourierRoute(cfg) {
++		return nil, ErrMatrixCourierConfiguration
++	}
+ 	admin, err := matrixHTTPReadSecret(cfg.AdminTokenFile, 4096)
+ 	if err != nil {
+ 		return nil, err
+@@ -175,24 +201,7 @@ func newMatrixCourierHTTP(cfg MatrixCourierHTTPConfig) (*matrixCourierHTTP, erro
+ 		matrixHTTPWipe(registration)
+ 		return nil, matrixHTTPRefusal("COURIER_SERVICE_SECRET_FORMAT", false)
+ 	}
+-	pin, _ := hex.DecodeString(cfg.TLSSPKISHA256)
+-	t := &http.Transport{
+-		Proxy: nil, DisableKeepAlives: true, DisableCompression: true,
+-		ForceAttemptHTTP2: false, TLSNextProto: make(map[string]func(string, *tls.Conn) http.RoundTripper),
+-		MaxResponseHeaderBytes: matrixCourierHTTPBound,
+-		DialContext:            (&net.Dialer{Timeout: cfg.RequestTimeout}).DialContext,
+-		TLSHandshakeTimeout:    cfg.RequestTimeout,
+-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}, VerifyConnection: func(state tls.ConnectionState) error {
+-			if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+-				return matrixHTTPRefusal("COURIER_TLS_VERIFICATION", false)
+-			}
+-			sum := sha256.Sum256(state.PeerCertificates[0].RawSubjectPublicKeyInfo)
+-			if subtle.ConstantTimeCompare(sum[:], pin) != 1 {
+-				return matrixHTTPRefusal("COURIER_TLS_PIN_MISMATCH", false)
+-			}
+-			return nil
+-		}},
+-	}
++	t := matrixCourierTransport(cfg)
+ 	h := &matrixCourierHTTP{cfg: cfg, transport: t, admin: admin, registration: registration}
+ 	h.client = &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+ 	return h, nil
+diff --git a/internal/social/kernel/matrix_courier_route.go b/internal/social/kernel/matrix_courier_route.go
+new file mode 100644
+index 000000000..f07089c52
+--- /dev/null
++++ b/internal/social/kernel/matrix_courier_route.go
+@@ -0,0 +1,93 @@
++package kernel
++
++import (
++	"context"
++	"encoding/json"
++	"io"
++	"mime"
++	"net"
++	"net/http"
++	"time"
++)
++
++// The QA daemon and Synapse are co-located. Change only TCP routing when
++// explicitly selected by the operator. The origin in requests, SNI, PKI,
++// SPKI check, device namespace and client-visible MXC address stay unchanged.
++// A route failure never selects a second endpoint.
++const (
++	qaMatrixRoute     = "sg-qa-local-v1"
++	qaMatrixName      = "social-qa.ynxweb4.com"
++	qaMatrixAuthority = qaMatrixName + ":18444"
++	qaMatrixOrigin    = "https://" + qaMatrixAuthority
++	qaMatrixSPKI      = "c64c37166da6601d771390e59abf13f4d4b9f33d2f2a8bd5495b4a09db5c0c94"
++)
++
++func validMatrixCourierRoute(c MatrixCourierHTTPConfig) bool {
++	return c.TransportRoute == "" || (c.TransportRoute == qaMatrixRoute && c.Origin == qaMatrixOrigin && c.ServerName == qaMatrixName && c.TLSSPKISHA256 == qaMatrixSPKI)
++}
++func matrixCourierDial(c MatrixCourierHTTPConfig) func(context.Context, string, string) (net.Conn, error) {
++	d := net.Dialer{Timeout: c.RequestTimeout}
++	if c.TransportRoute == "" {
++		return d.DialContext
++	}
++	return func(ctx context.Context, network, address string) (net.Conn, error) {
++		if !validMatrixCourierRoute(c) || network != "tcp" || address != qaMatrixAuthority {
++			return nil, ErrMatrixCourierConfiguration
++		}
++		return d.DialContext(ctx, "tcp4", "127.0.0.1:18444")
++	}
++}
++func matrixLoginDiscovery(raw []byte) bool {
++	if len(raw) == 0 || len(raw) > matrixCourierHTTPBound || matrixHTTPJSONObject(raw) != nil {
++		return false
++	}
++	var reply map[string]json.RawMessage
++	if json.Unmarshal(raw, &reply) != nil {
++		return false
++	}
++	var flows []map[string]json.RawMessage
++	if json.Unmarshal(reply["flows"], &flows) != nil {
++		return false
++	}
++	for _, f := range flows {
++		var typ string
++		if json.Unmarshal(f["type"], &typ) != nil {
++			return false
++		}
++		if typ == "m.login.password" {
++			return true
++		}
++	}
++	return false
++}
++
++// CheckM1QACourierDiscovery verifies availability only. This fixed public GET
++// shares the production TLS transport and has no cookies or credentials.
++func CheckM1QACourierDiscovery(ctx context.Context) error {
++	if ctx == nil {
++		return ErrMatrixCourierConfiguration
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	cfg := MatrixCourierHTTPConfig{TransportRoute: qaMatrixRoute, Origin: qaMatrixOrigin, ServerName: qaMatrixName, TLSSPKISHA256: qaMatrixSPKI, RequestTimeout: 10 * time.Second}
++	t := matrixCourierTransport(cfg)
++	defer t.CloseIdleConnections()
++	req, e := http.NewRequestWithContext(ctx, http.MethodGet, qaMatrixOrigin+"/_matrix/client/v3/login", nil)
++	if e != nil {
++		return ErrMatrixCourierConfiguration
++	}
++	req.Header.Set("Accept", "application/json")
++	r, e := t.RoundTrip(req)
++	if e != nil {
++		return ErrMatrixCourierConfiguration
++	}
++	raw, read := io.ReadAll(io.LimitReader(r.Body, matrixCourierHTTPBound+1))
++	defer matrixHTTPWipe(raw)
++	end := r.Body.Close()
++	mt, _, parse := mime.ParseMediaType(r.Header.Get("Content-Type"))
++	if read != nil || end != nil || parse != nil || mt != "application/json" || r.StatusCode != http.StatusOK || r.TLS == nil || r.TLS.ServerName != qaMatrixName || len(r.TLS.VerifiedChains) == 0 || !matrixLoginDiscovery(raw) {
++		return ErrMatrixCourierConfiguration
++	}
++	return ctx.Err()
++}
+diff --git a/internal/social/kernel/matrix_courier_route_test.go b/internal/social/kernel/matrix_courier_route_test.go
+new file mode 100644
+index 000000000..ddf302b09
+--- /dev/null
++++ b/internal/social/kernel/matrix_courier_route_test.go
+@@ -0,0 +1,60 @@
++package kernel
++
++import (
++	"context"
++	"crypto/tls"
++	"errors"
++	"testing"
++	"time"
++)
++
++func TestCourierQAOnlyExactOrigin(t *testing.T) {
++	c := MatrixCourierHTTPConfig{TransportRoute: qaMatrixRoute, Origin: qaMatrixOrigin, ServerName: qaMatrixName, TLSSPKISHA256: qaMatrixSPKI, RequestTimeout: time.Second}
++	if !validMatrixCourierRoute(c) || !validMatrixCourierRoute(MatrixCourierHTTPConfig{}) {
++		t.Fatal("route")
++	}
++	for _, key := range []string{"origin", "spki", "namespace", "route"} {
++		bad := c
++		switch key {
++		case "origin":
++			bad.Origin = "https://social.ynxweb4.com:18444"
++		case "spki":
++			bad.TLSSPKISHA256 = ""
++		case "namespace":
++			bad.ServerName = "social.ynxweb4.com"
++		case "route":
++			bad.TransportRoute = "arbitrary"
++		}
++		if validMatrixCourierRoute(bad) {
++			t.Fatal(key)
++		}
++		if _, err := newMatrixCourierHTTP(bad); err == nil {
++			t.Fatal("bad config")
++		}
++	}
++	tr := matrixCourierTransport(c)
++	if tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.MinVersion != tls.VersionTLS13 || tr.TLSClientConfig.VerifyConnection == nil || tr.Proxy != nil {
++		t.Fatal("tls")
++	}
++	if tr.TLSClientConfig.VerifyConnection(tls.ConnectionState{}) == nil {
++		t.Fatal("chain required")
++	}
++	if _, err := tr.DialContext(context.Background(), "tcp", "localhost:18444"); !errors.Is(err, ErrMatrixCourierConfiguration) {
++		t.Fatal("other destination")
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if !errors.Is(CheckM1QACourierDiscovery(ctx), context.Canceled) {
++		t.Fatal("canceled")
++	}
++}
++func TestCourierQADiscovery(t *testing.T) {
++	if !matrixLoginDiscovery([]byte(`{"flows":[{"type":"other"},{"type":"m.login.password"}]}`)) {
++		t.Fatal("discovery")
++	}
++	for _, s := range []string{`{"flows":[]}`, `{"flows":[],"flows":[{"type":"m.login.password"}]}`, `{"flows":[{"Type":"m.login.password"}]}`, `{"flows":[{"type":"m.login.password"}]}x`} {
++		if matrixLoginDiscovery([]byte(s)) {
++			t.Fatal("bad flow")
++		}
++	}
++}

@@ -1,0 +1,22 @@
+{
+  "cmd/ynx-sociald/main.go": {
+    "previous": "827ba7eb0134c1488d565b6582660a8826ed49ff50976a7c18505d69dbc5d123",
+    "sha256": "b20a244f38af434e8fb6ad490e248ab14885a3a0717352f1df1e646f84480d66"
+  },
+  "internal/social/kernel/matrix_courier.go": {
+    "previous": "f6dab716121984936837f9021a34296191e4026ad2d96e26a254a36195c743b8",
+    "sha256": "7a24edf83a8b26faff10470db59eb629f77b0a94aaadd6272027bc1b559aa316"
+  },
+  "internal/social/kernel/matrix_courier_http.go": {
+    "previous": "983739d79b32a2eb060da2da7de2f95b8e46400dd26e34d56d388e1101142365",
+    "sha256": "c107ad8e544db860be840428ffbc7ff5323321956282a53b4e16fe42e2812f2e"
+  },
+  "internal/social/kernel/matrix_courier_route.go": {
+    "previous": null,
+    "sha256": "a4152e590b6def63be299e19119b7b56e6c48a9de434462c3319df6c06d002a3"
+  },
+  "internal/social/kernel/matrix_courier_route_test.go": {
+    "previous": null,
+    "sha256": "1346f0a177095dc7e0d838133a20bc359ed85f25d1b9ec31f71f4fadc08b5f0b"
+  }
+}
