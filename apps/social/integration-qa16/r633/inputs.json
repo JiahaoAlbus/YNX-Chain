@@ -1,0 +1,37 @@
+{
+  "files": {
+    "internal/social/kernel/social_login_http.go": {
+      "before": "20a1ebc5e40ce08c0853c91904a93e714d46eb1fa499b4830f5f634896293eca",
+      "after": "0477710516245e2a861834a93ae3e59153cd71c9fa6a07b15b6e690c4d65ee8d"
+    },
+    "internal/social/kernel/social_login_r10_resume_test.go": {
+      "before": null,
+      "after": "fca75f8a2ea96ff251c5dae528ebe9cc11b1ba801cad2b6de9cdbe14fb37af66"
+    },
+    "internal/social/kernel/social_contact_http.go": {
+      "before": "3225137c573fb8a6bead2dac7d363c336e6b68fd4878ed6b433c016d6716be21",
+      "after": "9fd7ba27659f7d9b5d20748b96c1db93a389b1a53704ce6c0740515bcad14bce"
+    },
+    "internal/social/kernel/social_contact_read.go": {
+      "before": null,
+      "after": "14a7cdb740d823ed410ba7eef08a6d1a4a6025f99a1831c2fbc758d008fae74c"
+    },
+    "internal/social/kernel/social_contact_history.go": {
+      "before": "e6792b2b1b2e502534c369c06d81fa60790e46a1b11d8659778b2606583e67e5",
+      "after": "c11dc98436775182ee70bd640fd13e7daa6c3bacdb0d76db374f7827f35a7854"
+    },
+    "internal/social/kernel/social_contact_read_test.go": {
+      "before": null,
+      "after": "5d7d21b1dfce7e52e5607ceca378540a57f31d95bb5bcddb34429f954264095b"
+    },
+    "internal/social/kernel/social_contact_journal.go": {
+      "before": "dfffc88d85ea50c8e5f19db32f84c71ace527d1731ac8b424e51afb89713572f",
+      "after": "9f0abc6dba2aed909bea01213553c9d320799d7db8d29b9e26caf9de3beffff3"
+    }
+  },
+  "patchSHA256": "683bd29f3dcd99b8f1e761678825b159e5e81d0c09cae8ddc0a1d8a0b27b40b1",
+  "artifacts": {
+    "ynx-social-m1qa-release": "2b7a20cbfcfbb9f7a120953d39b38e324ca6238d0642d69db68c667371b20e22",
+    "ynx-sociald-r6.3.3-unregistered": "59eebcfe5ac3fc34e8cbbb7cc8324ad72df119147dae03c60192b857fdaede74"
+  }
+}

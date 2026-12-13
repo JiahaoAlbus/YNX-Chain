@@ -1,0 +1,589 @@
+diff --git a/internal/social/kernel/social_login_http.go b/internal/social/kernel/social_login_http.go
+--- a/internal/social/kernel/social_login_http.go
++++ b/internal/social/kernel/social_login_http.go
+@@ -99,7 +99,7 @@
+ 			refuse(http.StatusConflict, "LOGIN_ATTEMPT_REQUIRES_RESOLUTION")
+ 			return
+ 		}
+-		writeSocialLoginStartResponse(r.Context(), w, start, err, h.loginProfile())
++		writeOriginalLoginLookup(w, r, h.loginProfile(), start, err)
+ 		return
+ 	}
+ 	if path == "/v4/login/start" {
+@@ -294,3 +294,28 @@
+ 		AuthorizeURL string `json:"authorizeUrl"`
+ 	}{start.AuthorizeURL()})
+ }
++
++// This is a read of an existing transaction. The captured response is still
++// unverified. Only the independent /account verifier may observe an account.
++// Keep the old wire contract unless the matching QA client opts in. Never
++// interpret a joined error (notably lost profile currency) as a phase conflict.
++func writeOriginalLoginLookup(w http.ResponseWriter, r *http.Request, p socialLoginProfile, start SocialLoginStart, err error) {
++	values := r.Header.Values("X-YNX-Social-Login-Progress")
++	v := start.View()
++	if p == socialLoginM1QA && len(values) == 1 && values[0] == "captured-v1" &&
++		err == ErrSocialLoginConflict && start.AuthorizeURL() == "" &&
++		v.Phase == SocialLoginFamilyCaptured && socialLoginToken(start.TransactionID()) &&
++		socialLoginToken(start.CookieBinding()) && r.Context().Err() == nil && time.Now().Before(v.ExpiresAt) {
++		socialLoginSetCookiesForProfile(w, start, p)
++		if r.Context().Err() == nil && time.Now().Before(v.ExpiresAt) {
++			writeSocialAccountResult(w, http.StatusOK, v)
++		} else {
++			writeSocialAccountResult(w, http.StatusConflict, struct {
++				Status              string `json:"status"`
++				DeviceAuthorization string `json:"deviceAuthorization"`
++			}{"LOGIN_ATTEMPT_REQUIRES_RESOLUTION", "REQUIRED"})
++		}
++		return
++	}
++	writeSocialLoginStartResponse(r.Context(), w, start, err, p)
++}
+diff --git a/internal/social/kernel/social_login_r10_resume_test.go b/internal/social/kernel/social_login_r10_resume_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/social/kernel/social_login_r10_resume_test.go
+@@ -0,0 +1,130 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestR10SealedLoginProgress(t *testing.T) {
++	ctx := context.Background()
++	dir, seal, reg, _ := newRotationFixture(t)
++	open := func() *SocialLoginTransactions {
++		s, e := openLoginJournal(dir, seal, socialLoginM1QA, reg, "")
++		if e != nil {
++			t.Fatal(e)
++		}
++		return s
++	}
++	s := open()
++	key := r160Key(156)
++	original, e := s.BeginOriginal(ctx, SocialLoginIntentB, key)
++	if e != nil {
++		t.Fatal(e)
++	}
++	id, pair := original.TransactionID(), original.CookieBinding()
++	u, e := url.Parse(original.AuthorizeURL())
++	if e != nil {
++		t.Fatal(e)
++	}
++	q := url.Values{"state": {u.Query().Get("state")}, "code": {r160Key(157)}}
++	if _, e = s.BindCallback(ctx, id, pair, socialLoginM1QA.redirect()+"?"+q.Encode()); e != nil {
++		t.Fatal(e)
++	}
++	check := func(h *SocialLoginTransactions, want bool) {
++		t.Helper()
++		st, err := h.ObserveOriginalStart(ctx, key)
++		if err != ErrSocialLoginConflict {
++			t.Fatal("wrong phase error")
++		}
++		req := s89Request(http.MethodGet, "/m1qa/v4/login/original", "", key)
++		req.Header.Set("X-YNX-Social-Login-Progress", "captured-v1")
++		writer := httptest.NewRecorder()
++		writeOriginalLoginLookup(writer, req, socialLoginM1QA, st, err)
++		if !want {
++			if writer.Code != 409 {
++				t.Fatal("escaped unresolved attempt")
++			}
++			return
++		}
++		var view SocialLoginView
++		if writer.Code != 200 || len(writer.Result().Cookies()) != 2 || json.Unmarshal(writer.Body.Bytes(), &view) != nil ||
++			view.Intent != SocialLoginIntentB || view.Phase != SocialLoginFamilyCaptured || !view.ExpiresAt.Equal(st.View().ExpiresAt) {
++			t.Fatal("original phase unavailable")
++		}
++		exact, _ := json.Marshal(view)
++		if !bytes.Equal(bytes.TrimSpace(writer.Body.Bytes()), exact) {
++			t.Fatal("extra response data")
++		}
++		for _, bad := range []string{"unrequested", "duplicate", "profile", "cancelled", "expired", "late", "incomplete", "old"} {
++			w := httptest.NewRecorder()
++			r := req.Clone(ctx)
++			p := socialLoginM1QA
++			v, e := st, err
++			switch bad {
++			case "unrequested":
++				r.Header.Del("X-YNX-Social-Login-Progress")
++			case "duplicate":
++				r.Header.Add("X-YNX-Social-Login-Progress", "captured-v1")
++			case "profile":
++				p = socialLoginProduction
++			case "cancelled":
++				c, cancel := context.WithCancel(ctx)
++				cancel()
++				r = r.WithContext(c)
++			case "expired":
++				v.view.ExpiresAt = time.Now()
++			case "late":
++				e = errors.Join(err, ErrSocialLoginUnknown)
++			case "incomplete":
++				v.binding = ""
++			case "old":
++				e = ErrSocialLoginExpired
++			}
++			writeOriginalLoginLookup(w, r, p, v, e)
++			if w.Code != 409 || bytes.Contains(w.Body.Bytes(), []byte("FAMILY_RESPONSE")) {
++				t.Fatal(bad)
++			}
++		}
++		// Boot without a registered supplier still refuses the complete HTTP request.
++		w := httptest.NewRecorder()
++		NewSocialLoginHTTPHandler(&SocialLoginConsumer{store: h}).ServeHTTP(w, req)
++		if w.Code != 409 || len(w.Result().Cookies()) != 0 {
++			t.Fatal("supplier bypass")
++		}
++	}
++	check(s, false)
++	if _, e = s.PrepareRedemption(ctx, id, pair); e != nil {
++		t.Fatal(e)
++	}
++	check(s, false)
++	exp := time.Now().UTC().Add(time.Minute).Format("2006-01-02T15:04:05.000Z")
++	// Public, ephemeral shape only. No grant is consulted or issued.
++	b, _ := json.Marshal(map[string]any{"grantToken": r160Key(158), "expiresAt": exp,
++		"identity": map[string]any{"subject": "local", "account": "local", "generation": 1, "expiresAt": exp},
++		"audience": SocialLoginAudience, "scopes": []string{SocialLoginScope}, "approvedProfile": 1,
++		"approvedClientsDigest": strings.Repeat("a", 64), "familyId": r160Key(159), "familyEpoch": 0,
++		"refreshHandle": r160Key(160), "absoluteExpiresAt": exp, "idleExpiresAt": exp})
++	if _, e = s.CaptureFamilyCandidate(ctx, id, pair, b); e != nil {
++		t.Fatal(e)
++	}
++	prior := r160File(t, s)
++	if e = s.Close(); e != nil {
++		t.Fatal(e)
++	}
++	s = open()
++	defer s.Close()
++	check(s, true)
++	if !bytes.Equal(prior, r160File(t, s)) {
++		t.Fatal("lookup changed the sealed journal")
++	}
++}
+diff --git a/internal/social/kernel/social_contact_http.go b/internal/social/kernel/social_contact_http.go
+--- a/internal/social/kernel/social_contact_http.go
++++ b/internal/social/kernel/social_contact_http.go
+@@ -16,8 +16,6 @@
+ )
+ 
+ const socialContactCommandPath = "/v4/contacts/command"
+-const socialContactListPath = "/v4/contacts/list"
+-const socialContactHistoryPath = "/v4/contacts/history"
+ const socialContactHTTPRequestLimit = 8192
+ const socialContactHTTPResponseLimit = 1048576
+ 
+@@ -176,6 +174,7 @@
+ 	committed := false
+ 	var originalCallbackErr error
+ 	var response []byte
++	var read *socialContactRead
+ 	// The authenticated source calls this at most once. No response or contact
+ 	// state is accepted merely because the outer function returned nil.
+ 	err = h.source.withCurrentActor(r.Context(), r, original, func(actor string) (callbackErr error) {
+@@ -220,19 +219,12 @@
+ 			}
+ 			defer clear(receipt)
+ 			value = map[string]any{"version": 1, "state": "CONTACT_COMMAND_OBSERVED", "operation": command.Operation, "record": observed.Record, "sequence": strconv.FormatUint(observed.Sequence, 10), "replayed": observed.Replayed, "receipt": base64.RawURLEncoding.EncodeToString(receipt)}
+-		case socialContactListPath:
+-			records, err := h.journal.list(r.Context(), actor, now)
+-			if err != nil {
+-				return err
+-			}
+-			value = map[string]any{"version": 1, "state": "CONTACTS_OBSERVED", "records": records}
+-		case socialContactHistoryPath:
+-			history, err := h.journal.history(r.Context(), actor, fields["peer"], now)
+-			if err != nil {
+-				return err
+-			}
+-			defer clear(history)
+-			value = map[string]any{"version": 1, "state": "CONTACT_HISTORY_OBSERVED", "history": base64.RawURLEncoding.EncodeToString(history)}
++		case socialContactListPath, socialContactHistoryPath:
++			var readErr error
++			read, value, readErr = h.journal.observeContactRead(r.Context(), path, actor, fields["peer"], now)
++			if readErr != nil {
++				return readErr
++			}
+ 		}
+ 		var err error
+ 		response, err = json.Marshal(value)
+@@ -257,6 +249,11 @@
+ 	if err == nil {
+ 		err = r.Context().Err()
+ 	}
++	// The original Source has returned from its final current/cleanup checks.
++	// Revalidate only buffered reads. A command receipt describes its own effect.
++	if err == nil && (path == socialContactListPath || path == socialContactHistoryPath) {
++		err = read.current(r.Context(), h.journal)
++	}
+ 	if err != nil {
+ 		// Even an auth/cleanup failure after a successful write cannot be presented
+ 		// as a definitive non-effect. The journal keeps the original operation ID.
+@@ -267,6 +264,10 @@
+ 	if len(response) == 0 {
+ 		fail(http.StatusServiceUnavailable, "CONTACT_SOURCE_RESULT_REQUIRED")
+ 		return
++	}
++	if read != nil {
++		// A history or a large list can otherwise switch to chunked transfer.
++		w.Header().Set("Content-Length", strconv.Itoa(len(response)))
+ 	}
+ 	w.WriteHeader(http.StatusOK)
+ 	_, _ = w.Write(response) // A lost HTTP reply never triggers a new commit here.
+diff --git a/internal/social/kernel/social_contact_read.go b/internal/social/kernel/social_contact_read.go
+new file mode 100644
+--- /dev/null
++++ b/internal/social/kernel/social_contact_read.go
+@@ -0,0 +1,107 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"encoding/base64"
++	"strings"
++	"time"
++)
++
++const socialContactListPath = "/v4/contacts/list"
++const socialContactHistoryPath = "/v4/contacts/history"
++
++// A read is business data captured during the original actor loan. It cannot
++// authenticate the actor, authorize a command or replace a protected checkpoint.
++type socialContactRead struct {
++	journal     *socialContactJournal
++	path, actor string
++	observedMS  int64
++	sequence    uint64
++	head        string
++	records     []socialContactRecord
++}
++
++// Capture the response and its journal position under the same lock. Neither
++// the caller's Native cleanup nor network I/O may run with this lock held.
++func (s *socialContactJournal) observeContactRead(ctx context.Context, path, actor, peer string, nowMS int64) (*socialContactRead, any, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	read := &socialContactRead{journal: s, path: path, observedMS: nowMS, sequence: s.sequence, head: s.head}
++	switch path {
++	case socialContactListPath:
++		rows, err := s.listLocked(ctx, actor, nowMS)
++		if err != nil {
++			return nil, nil, err
++		}
++		read.actor, read.records = strings.Clone(actor), rows
++		return read, map[string]any{"version": 1, "state": "CONTACTS_OBSERVED", "records": rows}, nil
++	case socialContactHistoryPath:
++		history, err := s.historyLocked(ctx, actor, peer, nowMS)
++		if err != nil {
++			return nil, nil, err
++		}
++		defer clear(history)
++		return read, map[string]any{"version": 1, "state": "CONTACT_HISTORY_OBSERVED", "history": base64.RawURLEncoding.EncodeToString(history)}, nil
++	default:
++		return nil, nil, errSocialContactInvalid
++	}
++}
++
++// This is the read's final consistency point, after a successful Source return.
++// Never replace the original bytes with a later result outside the loan.
++func (read *socialContactRead) current(ctx context.Context, s *socialContactJournal) error {
++	if read == nil || s == nil || read.journal != s {
++		return errSocialContactDenied
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if err := s.ready(ctx); err != nil {
++		return err
++	}
++	if s.sequence < read.sequence || (s.sequence == read.sequence && s.head != read.head) {
++		return errSocialContactStale
++	}
++	switch read.path {
++	case socialContactHistoryPath:
++		// A history includes the global sequence and journal digest.
++		if s.sequence != read.sequence {
++			return errSocialContactStale
++		}
++	case socialContactListPath:
++		if s.sequence != read.sequence {
++			// A change to another pair need not invalidate this list. Check
++			// membership and the exact original rows, without constructing a
++			// fresh response or borrowing a new identity after Source cleanup.
++			count := 0
++			for pair := range s.heads {
++				if pair.Left == read.actor || pair.Right == read.actor {
++					count++
++				}
++			}
++			if count != len(read.records) {
++				return errSocialContactStale
++			}
++			for _, row := range read.records {
++				id := s.heads[socialContactPairFor(row.From, row.To)]
++				if id != row.RequestID || socialContactAt(s.records[id], read.observedMS) != row {
++					return errSocialContactStale
++				}
++			}
++		}
++	default:
++		return errSocialContactInvalid
++	}
++	now := time.Now().UnixMilli()
++	if now < read.observedMS || now < s.atMS {
++		return errSocialContactStale
++	}
++	// A pending request can expire even without another journal append.
++	for _, row := range read.records {
++		if socialContactAt(row, now) != row {
++			return errSocialContactStale
++		}
++	}
++	return ctx.Err()
++}
+diff --git a/internal/social/kernel/social_contact_history.go b/internal/social/kernel/social_contact_history.go
+--- a/internal/social/kernel/social_contact_history.go
++++ b/internal/social/kernel/social_contact_history.go
+@@ -50,6 +50,9 @@
+ }
+ func(s *socialContactJournal)history(ctx context.Context,actor,peer string,nowMS int64)([]byte,error){
+ 	s.mu.Lock();defer s.mu.Unlock()
++	return s.historyLocked(ctx, actor, peer, nowMS)
++}
++func (s *socialContactJournal) historyLocked(ctx context.Context, actor, peer string, nowMS int64) ([]byte, error) {
+ 	if err:=s.ready(ctx);err!=nil{return nil,err}
+ 	if !socialContactToken(actor,256)||!socialContactToken(peer,256)||actor==peer||nowMS<s.atMS{return nil,errSocialContactInvalid}
+ 	pair:=socialContactPairFor(actor,peer)
+diff --git a/internal/social/kernel/social_contact_read_test.go b/internal/social/kernel/social_contact_read_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/social/kernel/social_contact_read_test.go
+@@ -0,0 +1,201 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++// Local journal and response data only. No test actor Source, credentials,
++// enrollment, Native grants or network listener.
++func contactReadJournal(t *testing.T) *socialContactJournal {
++	t.Helper()
++	parent := t.TempDir()
++	if err := os.Chmod(parent, 0700); err != nil {
++		t.Fatal(err)
++	}
++	dir := filepath.Join(parent, "journal")
++	if err := provisionSocialContactJournal(dir); err != nil {
++		t.Fatal(err)
++	}
++	s, err := openSocialContactJournal(dir)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() {
++		if s.closed {
++			return
++		}
++		if err := s.Close(); err != nil {
++			t.Error(err)
++		}
++	})
++	return s
++}
++
++func contactReadTransition(t *testing.T, s *socialContactJournal, actor, target, action string, prior socialContactRecord, ms int64) socialContactRecord {
++	t.Helper()
++	cmd := socialContactCommand{Actor: actor, Peer: target, Action: action,
++		Operation: "public-journal-" + actor + "-" + action + "-" + target,
++		RequestID: prior.RequestID, ExpectedRevision: prior.Revision}
++	got, err := s.commit(context.Background(), cmd, ms)
++	if err != nil || got.Replayed {
++		t.Fatalf("%s: replay=%v error=%v", action, got.Replayed, err)
++	}
++	return got.Record
++}
++
++func contactReadSnapshot(t *testing.T, s *socialContactJournal, path string, ms int64) *socialContactRead {
++	t.Helper()
++	ctx := context.Background()
++	target := ""
++	if path == socialContactHistoryPath {
++		target = "public-B"
++	}
++	read, payload, err := s.observeContactRead(ctx, path, "public-A", target, ms)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got, err := json.Marshal(payload)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var original any
++	if path == socialContactListPath {
++		rows, err := s.list(ctx, "public-A", ms)
++		if err != nil {
++			t.Fatal(err)
++		}
++		original = map[string]any{"version": 1, "state": "CONTACTS_OBSERVED", "records": rows}
++	} else {
++		history, err := s.history(ctx, "public-A", target, ms)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := decodeSocialContactHistory(history); err != nil {
++			t.Fatal(err)
++		}
++		original = map[string]any{"version": 1, "state": "CONTACT_HISTORY_OBSERVED", "history": base64.RawURLEncoding.EncodeToString(history)}
++	}
++	want, err := json.Marshal(original)
++	if err != nil || !bytes.Equal(got, want) {
++		t.Fatalf("wire payload changed: %v", err)
++	}
++	return read
++}
++
++func TestContactReadRelationshipChangedBeforePublication(t *testing.T) {
++	for _, action := range []string{"block", "remove", "withdraw", "reject", "accept"} {
++		t.Run(action, func(t *testing.T) {
++			s := contactReadJournal(t)
++			ctx := context.Background()
++			ms := time.Now().UnixMilli() - 10000
++			row := contactReadTransition(t, s, "public-A", "public-B", "request", socialContactRecord{}, ms)
++			if action == "block" || action == "remove" {
++				row = contactReadTransition(t, s, "public-B", "public-A", "accept", row, ms+1)
++				if row.State != "accepted" {
++					t.Fatal("missing accepted relation")
++				}
++			}
++			list := contactReadSnapshot(t, s, socialContactListPath, ms+2)
++			history := contactReadSnapshot(t, s, socialContactHistoryPath, ms+2)
++			from, to := "public-B", "public-A"
++			if action == "withdraw" {
++				from, to = to, from
++			}
++			next := contactReadTransition(t, s, from, to, action, row, ms+3)
++			seq := s.sequence
++			for _, read := range []*socialContactRead{list, history} {
++				if err := read.current(ctx, s); !errors.Is(err, errSocialContactStale) {
++					t.Fatalf("published obsolete %s: %v", read.path, err)
++				}
++				fresh := contactReadSnapshot(t, s, read.path, ms+4)
++				if err := fresh.current(ctx, s); err != nil {
++					t.Fatal(err)
++				}
++				if read == list && (len(fresh.records) != 1 || fresh.records[0] != next) {
++					t.Fatal("wrong current row")
++				}
++			}
++			if s.sequence != seq || s.lastEvent.Record != next {
++				t.Fatal("read modified journal")
++			}
++		})
++	}
++}
++
++func TestContactReadMembershipAndCheckpoint(t *testing.T) {
++	s := contactReadJournal(t)
++	ctx := context.Background()
++	ms := time.Now().UnixMilli() - 10000
++	empty := contactReadSnapshot(t, s, socialContactListPath, ms)
++	if err := empty.current(ctx, s); err != nil {
++		t.Fatal(err)
++	}
++	contactReadTransition(t, s, "public-B", "public-A", "request", socialContactRecord{}, ms+1)
++	if err := empty.current(ctx, s); !errors.Is(err, errSocialContactStale) {
++		t.Fatalf("lost incoming request: %v", err)
++	}
++	list := contactReadSnapshot(t, s, socialContactListPath, ms+2)
++	history := contactReadSnapshot(t, s, socialContactHistoryPath, ms+2)
++	contactReadTransition(t, s, "public-C", "public-D", "request", socialContactRecord{}, ms+3)
++	if err := list.current(ctx, s); err != nil {
++		t.Fatalf("unrelated update blocked list: %v", err)
++	}
++	if err := history.current(ctx, s); !errors.Is(err, errSocialContactStale) {
++		t.Fatalf("obsolete global checkpoint: %v", err)
++	}
++	contactReadTransition(t, s, "public-C", "public-A", "request", socialContactRecord{}, ms+4)
++	if err := list.current(ctx, s); !errors.Is(err, errSocialContactStale) {
++		t.Fatalf("lost second request: %v", err)
++	}
++}
++
++func TestContactReadPendingExpiresWithoutAppend(t *testing.T) {
++	s := contactReadJournal(t)
++	ms := time.Now().UnixMilli() - socialContactRequestLifetimeMS - 10000
++	row := contactReadTransition(t, s, "public-A", "public-B", "request", socialContactRecord{}, ms)
++	old := contactReadSnapshot(t, s, socialContactListPath, row.ExpiresMS-1)
++	if err := old.current(context.Background(), s); !errors.Is(err, errSocialContactStale) {
++		t.Fatalf("obsolete pending: %v", err)
++	}
++	expired := contactReadSnapshot(t, s, socialContactListPath, row.ExpiresMS)
++	if err := expired.current(context.Background(), s); err != nil || expired.records[0].State != "expired" {
++		t.Fatalf("expired projection: %v", err)
++	}
++}
++
++func TestContactReadRetainsOriginalFailure(t *testing.T) {
++	s := contactReadJournal(t)
++	ms := time.Now().UnixMilli() - 10000
++	read := contactReadSnapshot(t, s, socialContactListPath, ms)
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if err := read.current(ctx, s); !errors.Is(err, context.Canceled) {
++		t.Fatalf("cancel: %v", err)
++	}
++	if err := read.current(context.Background(), contactReadJournal(t)); !errors.Is(err, errSocialContactDenied) {
++		t.Fatalf("substituted journal: %v", err)
++	}
++	if err := os.Rename(filepath.Join(s.directory, socialContactFile), filepath.Join(s.directory, "retained")); err != nil {
++		t.Fatal(err)
++	}
++	first := read.current(context.Background(), s)
++	if !errors.Is(first, errSocialContactCorrupt) || !errors.Is(first, errSocialContactUnknown) {
++		t.Fatalf("lost physical failure: %v", first)
++	}
++	if again := read.current(context.Background(), s); again != first || s.primary != first {
++		t.Fatal("first error replaced")
++	}
++	if err := s.Close(); err != first {
++		t.Fatalf("close lost first: %v", err)
++	}
++}
+diff --git a/internal/social/kernel/social_contact_journal.go b/internal/social/kernel/social_contact_journal.go
+--- a/internal/social/kernel/social_contact_journal.go
++++ b/internal/social/kernel/social_contact_journal.go
+@@ -475,6 +475,9 @@
+ func (s *socialContactJournal) list(ctx context.Context, actor string, nowMS int64) ([]socialContactRecord, error) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
++	return s.listLocked(ctx, actor, nowMS)
++}
++func (s *socialContactJournal) listLocked(ctx context.Context, actor string, nowMS int64) ([]socialContactRecord, error) {
+ 	if err := s.ready(ctx); err != nil {
+ 		return nil, err
+ 	}
