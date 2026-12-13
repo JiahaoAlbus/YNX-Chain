@@ -125,3 +125,10 @@ test("isolated custody lab mounts HTTPS observation and the original lookup with
   page.press("wallet-tab-records");
   assert.ok(page.has("OriginalLookup"));
 });
+test("the installed custody account page exposes local request history without starting a relay",()=>{
+  const page=renderDashboard(true,false,true);
+  page.press("wallet-tab-account");
+  assert.ok(page.has("LocalReviewHistory"));
+  assert.equal(page.nodes.find(n=>n.type==="LocalReviewHistory")?.props.account,"local-public-account");
+  assert.equal(page.has("WalletConnectButton"),false);
+});

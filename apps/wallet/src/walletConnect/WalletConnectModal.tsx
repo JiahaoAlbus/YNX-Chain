@@ -24,12 +24,14 @@ import {NativeTransferOutbox,type NativeTransferOutboxEntry} from "../chain/nati
 let configError: string | null = null;
 let config = null;
 try { config = walletConnectRuntimeConfig(); } catch (error) { configError = error instanceof Error ? error.message : "WalletConnect configuration is invalid."; }
-export const walletConnectRuntime = new WalletConnectRuntime(config, undefined, undefined, new WalletConnectPairingJournal(platformSecureStorage),new PendingReviewRecovery(platformSecureStorage));
+const pendingReviews=new PendingReviewRecovery(platformSecureStorage);
+export const walletConnectRuntime = new WalletConnectRuntime(config, undefined, undefined, new WalletConnectPairingJournal(platformSecureStorage),pendingReviews);
 const reviewRecovery=new WalletConnectReviewRecovery();
 const securityStore=new WalletConnectSecurityStore(platformSecureStorage),broadcastJournal=new WalletConnectBroadcastJournal(platformSecureStorage);
 // Reuse the same writer for local-only revocation without starting WalletKit.
 export const localWalletConnectPermissions=Object.freeze({
   read:securityStore.localGrants.bind(securityStore),
+  outcomes:pendingReviews.outcomes.bind(pendingReviews),
   revoke:securityStore.revokeLocalGrant.bind(securityStore)
 });
 const walletConnectNativeOutbox=new NativeTransferOutbox(platformSecureStorage);
@@ -71,7 +73,7 @@ function WalletConnectSheet({ account,withAccountSecret,inbound,clearInbound,clo
   const startViewOperation=():WalletOperationLease|null=>{if(!scanCurrent()||AppState.currentState!=="active")return null;try{const lease=viewOperations.begin(account.account);setBusy(true);setError(null);return lease;}catch{return null;}};
   const finishViewOperation=(lease:WalletOperationLease)=>{if(lease.ownsScope())setBusy(false);lease.finish();};
   const disconnect = async (topic: string) => { const lease=startViewOperation();if(!lease)return;try { await revokeAndDisconnectWalletConnectSession(walletConnectRuntime,securityStore,topic); } catch (caught) { if(lease.isCurrent())setError(message(caught)); } finally { finishViewOperation(lease); } };
-  const rejectProposal=async()=>{const lease=startViewOperation();if(!lease)return;const proposal=snapshot.proposal;try{if(walletConnectRuntime.snapshot().proposal!==proposal)throw new Error("Proposal changed before rejection.");await walletConnectRuntime.rejectProposal();if(lease.isCurrent()&&(!walletConnectRuntime.snapshot().proposal||walletConnectRuntime.snapshot().proposal===proposal))setProposalReview(null)}catch(caught){if(lease.isCurrent())setError(message(caught))}finally{finishViewOperation(lease)}};
+  const rejectProposal=async()=>{const lease=startViewOperation();if(!lease)return;const proposal=snapshot.proposal;try{if(walletConnectRuntime.snapshot().proposal!==proposal)throw new Error("Proposal changed before rejection.");await walletConnectRuntime.rejectProposal(lease.assert);if(lease.isCurrent()&&(!walletConnectRuntime.snapshot().proposal||walletConnectRuntime.snapshot().proposal===proposal))setProposalReview(null)}catch(caught){if(lease.isCurrent())setError(message(caught))}finally{finishViewOperation(lease)}};
   const approveProposal=async()=>{if(!proposalReview)return;const lease=startViewOperation();if(!lease)return;const proposal=snapshot.proposal;const current=()=>lease.isCurrent()&&(!walletConnectRuntime.snapshot().proposal||walletConnectRuntime.snapshot().proposal===proposal);let approved=false;try{lease.assert();if(walletConnectRuntime.snapshot().proposal!==proposal)throw new Error("Proposal changed before approval.");const session=await walletConnectRuntime.approveProposal(proposalReview.namespaces as any);approved=true;await createPersistAndPublishWalletConnectSession(walletConnectRuntime,securityStore,session.topic,()=>{lease.assert();if(!current())throw new Error("Original proposal changed.");return createWalletConnectSessionApproval(proposalReview,{approved:true,topic:session.topic},new Date());},()=>{lease.assert();if(!current())throw new Error("Original proposal changed.");});if(lease.isCurrent()&&(!walletConnectRuntime.snapshot().proposal||walletConnectRuntime.snapshot().proposal===proposal))setProposalReview(null)}catch(caught){if(current()){setError(message(caught));if(!approved&&walletConnectRuntime.snapshot().proposal===proposal)await walletConnectRuntime.rejectProposal().catch(()=>{})}}finally{finishViewOperation(lease)}};
   const decideRequest=async(approved:boolean)=>{
     if(!requestReview||!reviewedEvent.current)return;
@@ -92,7 +94,8 @@ function WalletConnectSheet({ account,withAccountSecret,inbound,clearInbound,clo
           if(!sessions.some(session=>session.topic===requestReview.topic&&session.account===requestReview.account&&session.sessionBinding===requestReview.sessionBinding))throw new Error("Wallet request session is no longer authorized.");
           return finalizeWalletConnectRequestReview(requestReview,{approved},replayStore,new Date());
         },assertCurrent);
-        await walletConnectRuntime.decideReviewedRequest(event,assertCurrent);
+        if(approved)await walletConnectRuntime.decideReviewedRequest(event,assertCurrent);
+        else await walletConnectRuntime.declineReviewedRequest(event,assertCurrent);
         assertCurrent();
       };
       if(!approved){await commitDecision();await requestLease.reject();if(current()){setRequestReview(null);setPrepared(null);}return;}

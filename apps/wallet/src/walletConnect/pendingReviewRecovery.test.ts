@@ -152,9 +152,9 @@ test("SDK optional-only namespace yields minimum YNX permission and cold review 
 });
 test("actual Native approval handler keeps failed authentication undecided, retries once, and never signs a missing original record",async()=>{
  const source=readFileSync(new URL("./WalletConnectModal.tsx",import.meta.url),"utf8"),handler=source.slice(source.indexOf("  const startViewOperation"),source.indexOf("  const disconnect ="))+source.slice(source.indexOf("  const decideRequest="),source.indexOf("  const checkBroadcast="));
- for(const mode of ["auth-retry","missing","stale-view","background"]){const s=storage(),f=fixture();f.proposal.params.requiredNamespaces.eip155.methods=["personal_sign"];f.event.params.request={method:"personal_sign",params:["0x01",account]} as any;f.session.namespaces.eip155.methods=["personal_sign"];
+ for(const mode of ["auth-retry","missing","stale-view","background","declined"]){const s=storage(),f=fixture();f.proposal.params.requiredNamespaces.eip155.methods=["personal_sign"];f.event.params.request={method:"personal_sign",params:["0x01",account]} as any;f.session.namespaces.eip155.methods=["personal_sign"];
  const approval=createWalletConnectSessionApproval(reviewWalletConnectSessionProposal(f.proposal,{account,now:new Date(f.now)}),{approved:true,topic},new Date(f.now)),securityStore=new WalletConnectSecurityStore(s),pending=new PendingReviewRecovery(s),recovery=new WalletConnectReviewRecovery();await securityStore.saveSession(approval);await pending.capture("request",f.event as any,account,pendingSessionBinding(f.session),new Date(f.now),Math.floor(f.now/1000)*1000+300000);const review=await securityStore.updateReplay(replay=>recovery.review(f.event as any,approval,replay,new Date(f.now)));await pending.remember(f.event as any,review,new Date(f.now),()=>{});if(mode==="missing")s.values.delete("ynx.wallet.walletconnect.pending-reviews.v1");
- let authenticate=false,signs=0;const replies:any[]=[],runtime={requestRecovery:()=>pending.get(f.event as any),decideReviewedRequest:()=>pending.decide("request",f.event),requestOutcomeUnconfirmed:()=>pending.end("request",f.event),bindReviewedRequest:()=>({assertCurrent(){},reject:async(code:number)=>{replies.push({error:code});},respond:async(result:any)=>{await pending.assertDecided(f.event as any);replies.push({result});}})};
+ let authenticate=false,signs=0;const replies:any[]=[],runtime={requestRecovery:()=>pending.get(f.event as any),decideReviewedRequest:()=>pending.decide("request",f.event),declineReviewedRequest:(event:any,guard:()=>void)=>pending.decline("request",event,account,pendingSessionBinding(f.session),guard),requestOutcomeUnconfirmed:()=>pending.end("request",f.event),bindReviewedRequest:()=>({assertCurrent(){},reject:async(code:number)=>{replies.push({error:code});},respond:async(result:any)=>{await pending.assertDecided(f.event as any);replies.push({result});}})};
  const viewOperations=new WalletConnectViewOperations();viewOperations.setAccount("synthetic-native-account");const context:any={viewOperations,walletConnectNativeOutbox:{read:async()=>null},setNativePending(){},finalizeWalletConnectRequestReview,requestReview:review,reviewedEvent:{current:f.event},walletConnectRuntime:runtime,securityStore,evmAddress:account,account:{account:"synthetic-native-account"},nativePrepared:{kind:"product"},prepared:null,broadcastJournal:{read:async()=>null},setBusy(){},setError(){},setBroadcast(){},setRequestReview(){},setPrepared(){},walletConnectRejection:()=>({code:5000,message:"Rejected"}),message:(error:Error)=>error.message,evmAddressFromYNX:()=>account,signNativeSignIn:()=>{signs++;return "synthetic-result";},withAccountSecret:async(_account:any,_assert:any,use:any)=>{if(!authenticate)throw new Error("Authentication canceled");return use("synthetic-only",()=>{});}};
  // Use the actual render-owned view guard; the entry handler must not regain
  // authority merely because its operation can begin after a stale render.
@@ -163,6 +163,15 @@ test("actual Native approval handler keeps failed authentication undecided, retr
  if(mode==="stale-view")viewOperations.cancel();
  if(mode==="background")context.AppState.currentState="background";
  const compiled=ts.transpileModule(handler+"\nreturn decideRequest;",{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText,decide=new Function(...Object.keys(context),compiled)(...Object.values(context));
+ if(mode==="declined"){
+   await decide(false);
+   assert.equal(signs,0);assert.deepEqual(replies,[{error:undefined}]);
+   const cold=new PendingReviewRecovery(s);
+   assert.equal((await cold.outcomes(account,()=>{}))[0]!.declined,true);
+   await assert.rejects(cold.assertDecided(f.event as any));
+   assert.equal((await securityStore.load()).replayStore.snapshot()[0]?.status,"consumed");
+   continue;
+ }
  if(mode==="auth-retry"){await decide(true);assert.equal(signs,0);assert.equal(replies.length,0);assert.equal((await pending.get(f.event as any))?.state,"undecided");assert.equal((await securityStore.load()).replayStore.snapshot()[0]?.status,"reserved");authenticate=true;await decide(true);assert.equal(signs,1);assert.equal(replies.length,1);assert.equal((await securityStore.load()).replayStore.snapshot()[0]?.status,"consumed");await decide(true);assert.equal(signs,1);}else{authenticate=true;await decide(true);assert.equal(signs,0);assert.equal(replies.some(reply=>"result" in reply),false);}
  if(mode==="stale-view"||mode==="background"){
    assert.equal(replies.length,0);assert.equal((await pending.get(f.event as any))?.state,"undecided");
@@ -269,4 +278,66 @@ test("local revocation refuses rebound approvals, stale accounts, corrupt rows a
   await assert.rejects(store.revokeLocalGrant(row!,account,()=>{if(fault==="locked")throw Error("stale")}));
   assert.deepEqual([...s.values],prior);
  }
+});
+
+test("declined request is terminal before the response, readable after restart and never a positive decision",async()=>{
+ const s=storage(),f=fixture(),store=new PendingReviewRecovery(s);
+ await store.capture("request",f.event as any,account,pendingSessionBinding(f.session),new Date(f.now),f.now+120000);
+ const sdk=client(f,[f.event]),runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,new WalletConnectPairingJournal(s),store);
+ await runtime.start();await runtime.resumeAfterUnlock(account);
+ const current=runtime.snapshot().request!;
+ assert.ok(current);
+ await runtime.declineReviewedRequest(current,()=>{});
+ assert.equal(sdk.responses.length,0);
+ await assert.rejects(runtime.respond([account]),{code:"WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE"});
+ assert.equal(sdk.responses.length,0);
+ const before=[...s.values];
+ const cold=new PendingReviewRecovery(s,()=>f.now+400000);
+ const rows=await cold.outcomes(account,()=>{});
+ assert.equal(rows.length,1);assert.equal(rows[0]!.declined,true);
+ assert.equal(rows[0]!.kind,"request");assert.equal(rows[0]!.id,f.event.id);
+ assert.deepEqual(Object.keys(rows[0]!).sort(),["declined","digest","id","kind","receivedAt"]);
+ assert.ok(!JSON.stringify(rows).includes(topic));
+ assert.deepEqual(await cold.outcomes("0x"+"2".repeat(40),()=>{}),[]);
+ await assert.rejects(cold.assertDecided(f.event as any));
+ await assert.rejects(cold.recover("request",f.event,account,pendingSessionBinding(f.session)));
+ assert.deepEqual([...s.values],before);
+ await store.end("request",current);
+ assert.deepEqual(await cold.outcomes(account,()=>{}),rows);
+});
+
+test("original proposal refusal survives loss of the SDK response without marking automatic rejection as a user choice",async()=>{
+ for(const explicit of [true,false]){
+  const s=storage(),f=fixture(),store=new PendingReviewRecovery(s),journal=new WalletConnectPairingJournal(s);
+  await store.capture("proposal",f.proposal as any,account,null,new Date(f.now),f.now+120000);
+  await journal.review(pairTopic,f.expiry);
+  const sdk=client(f,[],[f.proposal.params]);
+  sdk.rejectSession=async()=>{throw Error("lost reply")};
+  const runtime=new WalletConnectRuntime({projectId:"f".repeat(32)},(async()=>sdk) as any,30000,journal,store);
+  await runtime.start();await runtime.resumeAfterUnlock(account);assert.ok(runtime.snapshot().proposal);
+  await assert.rejects(runtime.rejectProposal(explicit?()=>{}:undefined),/lost reply/);
+  const rows=await new PendingReviewRecovery(s).outcomes(account,()=>{});
+  assert.equal(rows.length,1);assert.equal(rows[0]!.declined,explicit);assert.equal(rows[0]!.kind,"proposal");
+  assert.equal(sdk.approves,0);
+ }
+});
+
+test("decline rejects stale or changed originals, and read-only history stops on ambiguity and account changes",async()=>{
+ const s=storage(),f=fixture(),store=new PendingReviewRecovery(s),session=pendingSessionBinding(f.session);
+ await store.capture("request",f.event as any,account,session,new Date(f.now),f.now+120000);
+ assert.deepEqual(await store.outcomes(account,()=>{}),[]);
+ const before=[...s.values];
+ await assert.rejects(store.decline("request",f.event as any,account,session,()=>{throw Error("locked")}));
+ await assert.rejects(store.decline("request",f.event as any,"0x"+"2".repeat(40),session,()=>{}));
+ await assert.rejects(store.decline("request",f.event as any,account,session+"!",()=>{}));
+ assert.deepEqual([...s.values],before);
+ await store.decline("request",f.event as any,account,session,()=>{});
+ let count=0;
+ await assert.rejects(store.outcomes(account,()=>{if(++count===2)throw Error("locked")}),/locked/);
+ const [key,bytes]=[...s.values][0]!;
+ const data=JSON.parse(bytes);data.records[0].state="decided";
+ s.values.set(key,JSON.stringify(data));
+ const cold=new PendingReviewRecovery(s);
+ await assert.rejects(cold.outcomes(account,()=>{}),{code:"WALLETCONNECT_RECOVERY_STORAGE_INVALID"});
+ await assert.rejects(cold.assertDecided(f.event as any));
 });

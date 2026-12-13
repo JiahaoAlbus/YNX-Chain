@@ -33,6 +33,7 @@ import { WalletScanner } from "./src/state/WalletScanner";
 import { WalletScanSession } from "./src/state/walletScanSession";
 import type { WalletScanResult } from "./src/state/walletScan";
 import { WalletConnectButton, walletConnectRuntime, localWalletConnectPermissions } from "./src/walletConnect/WalletConnectModal";
+import type { LocalReviewOutcome } from "./src/walletConnect/pendingReviewRecovery";
 import type { LocalGrant } from "./src/walletConnect/securityStore";
 import { walletConnectPermissionLabel } from "./src/walletConnect/permissionPresentation";
 import { walletConnectAddressOnlyCopy } from "./src/walletConnect/addressOnlyPresentation";
@@ -545,6 +546,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
         <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
         {custodyPreview&&!custodyLab?<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
+        {(!offlineQA||custodyPreview&&!custodyLab)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
         {Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
           ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
               onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(
@@ -788,6 +790,43 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
         <Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,typeof state==="object"||state==="idle"?(secure?"tlsHint":"hint"):state)}</Text>}
     </View>
     <SecondaryButton label={labCopy(locale,state==="loading"?"loading":state==="idle"?"refresh":"retry")} disabled={state==="loading"} onPress={()=>void refresh()}/>
+  </>;
+}
+
+function LocalReviewHistory({account,locale}:{account:string;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,account);
+  const [rows,setRows]=useState<readonly LocalReviewOutcome[]|null>(null);
+  const [status,setStatus]=useState<"idle"|"busy"|"unknown">("idle");
+  const [limit,setLimit]=useState(8);
+  const pending=useRef(false);
+  const label=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
+  useEffect(()=>operations.subscribe(()=>{setRows(null);setStatus("idle");setLimit(8)}),[operations]);
+  const read=async()=>{
+    if(pending.current||AppState.currentState!=="active"||!operations.isUnlocked())return;
+    let lease:WalletOperationLease;
+    try{lease=scope.begin({account})}catch{return}
+    pending.current=true;setStatus("busy");setRows(null);setLimit(8);
+    try{
+      const original=await localWalletConnectPermissions.outcomes(evmAddressFromYNX(account),lease.assert);
+      lease.assert();setRows(original);setStatus("idle");
+    }catch{if(lease.ownsScope())setStatus("unknown")}
+    finally{pending.current=false;lease.finish()}
+  };
+  return <>
+    <SecondaryButton label={label("App request history on this device","本机应用请求记录")} disabled={status==="busy"} onPress={()=>void read()}/>
+    {status==="unknown"?<Text accessibilityRole="alert" style={styles.error}>{label("Cannot verify local requests. Keep the originals.","无法核对本机请求，请保留原记录。")}</Text>:null}
+    {rows?<View style={styles.auditRow}>
+      <Text style={styles.infoBody}>{rows.length?
+        label("Local decisions only. Delivery, active permissions and transaction results are unverified. Do not repeat payments.","仅显示本机处理记录。未核实对方是否收到、授权是否有效或交易结果，请勿重复付款。"):
+        label("No local decision records found for this account. The remote app was not queried.","未找到此账户的本机处理记录，未查询远端。")}</Text>
+      {rows.slice(0,limit).map(item=><View key={item.digest} style={styles.auditRow}>
+        <Text selectable style={styles.infoTitle}>{item.kind==="proposal"?label("Connection","连接申请"):label("Request","应用请求")} #{item.id}</Text>
+        <Text style={styles.footnote}>{formatDateTime(locale,new Date(item.receivedAt))} UTC</Text>
+        <Text style={styles.infoBody}>{item.declined?label("Declined on this device","本机已拒绝"):label("Result unknown","结果未知")}</Text>
+        <Text selectable style={styles.footnote}>{item.digest}</Text>
+      </View>)}
+      {rows.length>limit?<SecondaryButton label={label("Earlier records","更早的记录")} onPress={()=>setLimit(value=>value+8)}/>:null}
+    </View>:null}
   </>;
 }
 

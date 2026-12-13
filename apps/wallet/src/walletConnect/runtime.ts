@@ -213,10 +213,17 @@ export class WalletConnectRuntime {
     this.#approvedPairTopics.add(proposal.params.pairingTopic);
     return session;
   }
-  async rejectProposal(): Promise<void> {
+  async rejectProposal(userGuard?:()=>void): Promise<void> {
     const proposal = this.#snapshot.proposal; if (!proposal) return;
     const generation=this.#reviewGeneration,client=this.#client;
-    this.pendingRecovery&&await this.pendingRecovery.end("proposal",proposal);
+    if(userGuard){
+      userGuard();
+      if(this.pendingRecovery){
+        if(!this.#account)throw Error("WalletConnect account unavailable.");
+        await this.pendingRecovery.decline("proposal",proposal,this.#account,null,userGuard);
+      }
+      userGuard();
+    }else if(this.pendingRecovery)await this.pendingRecovery.end("proposal",proposal);
     if(this.#snapshot.proposal!==proposal||this.#reviewGeneration!==generation||this.#client!==client)return;
     this.#set({proposal:null});
     await this.#require().rejectSession({ id: proposal.id, reason: getSdkError("USER_REJECTED") });
@@ -332,6 +339,14 @@ export class WalletConnectRuntime {
   async restore(): Promise<void> { await this.start(); this.#refreshSessions();await this.#restorePending(); }
   requestRecovery(event:WalletConnectRequest){return this.pendingRecovery?.get(event)??Promise.resolve(null);}
   rememberReview(event:WalletConnectRequest,review:WalletConnectRequestReview,at:Date){return this.pendingRecovery?.remember(event,review,at,()=>{if(this.#snapshot.request!==event)throw new Error("Request changed before review was saved.");})??Promise.resolve();}
+  async declineReviewedRequest(event:WalletConnectRequest,assertCurrent:()=>void){
+    assertCurrent();
+    const account=this.#account,session=this.#client?.getActiveSessions()[event.topic];
+    if(!this.pendingRecovery||event!==this.#snapshot.request||!account||!session)
+      throw Error("WalletConnect original review unavailable.");
+    await this.pendingRecovery.decline("request",event,account,pendingSessionBinding(session),assertCurrent);
+    assertCurrent();
+  }
   decideReviewedRequest(event:WalletConnectRequest,assertCurrent:()=>void){return this.pendingRecovery?.decide("request",event,assertCurrent)??Promise.resolve();}
   requestOutcomeUnconfirmed(event:WalletConnectRequest){return this.pendingRecovery?.end("request",event)??Promise.resolve();}
   async #restorePending():Promise<void>{

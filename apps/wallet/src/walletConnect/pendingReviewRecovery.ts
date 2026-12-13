@@ -6,13 +6,23 @@ import type { WalletConnectRequestReview } from "@ynx-chain/wallet-auth";
 
 const KEY="ynx.wallet.walletconnect.pending-reviews.v1";
 type Kind="request"|"proposal";
-export type PendingReviewRecord={kind:Kind;key:string;event:any;digest:string;account:string;session:string|null;receivedAt:number;deadline:number;eligible:boolean;state:"undecided"|"decided"|"outcome-unconfirmed";review:WalletConnectRequestReview|null;reviewedAt:number|null};
+export type PendingReviewRecord={kind:Kind;key:string;event:any;digest:string;account:string;session:string|null;receivedAt:number;deadline:number;eligible:boolean;state:"undecided"|"decided"|"outcome-unconfirmed";review:WalletConnectRequestReview|null;reviewedAt:number|null;declineDigest?:string};
+export type LocalReviewOutcome=Readonly<{
+  id:number; kind:Kind; receivedAt:number; digest:string; declined:boolean;
+}>;
 const failure=(code:string)=>Object.assign(new Error(`${code}: Return to the app for a fresh request; existing Wallet data is retained.`),{code});
 const clone=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 export const pendingReviewKey=(kind:Kind,event:any)=>kind==="request"?`request:${event.topic}:${event.id}`:`proposal:${event.id}`;
 const canonical=(value:any):string=>JSON.stringify(value&&typeof value==="object"?Array.isArray(value)?value.map(item=>JSON.parse(canonical(item))):Object.fromEntries(Object.keys(value).sort().filter(key=>value[key]!==undefined).map(key=>[key,JSON.parse(canonical(value[key]))])):value);
 const fingerprint=(kind:Kind,event:any)=>bytesToHex(sha256(utf8ToBytes(canonical(kind==="request"?{id:event.id,topic:event.topic,params:event.params,verifyContext:event.verifyContext}:{id:event.id,params:event.params}))));
 export const pendingSessionBinding=(session:any)=>canonical({topic:session.topic,namespaces:session.namespaces,peer:session.peer,expiry:session.expiry});
+
+// A local rejection cannot be consumed as a positive decision. Keep the
+// original state recognized as terminal by older readers, and bind the
+// optional refusal marker to the original event, account and session.
+const declinedBinding=(r:PendingReviewRecord)=>bytesToHex(sha256(utf8ToBytes(canonical([
+  "YNX_WALLETCONNECT_LOCAL_DECLINE_V1",r.account,r.session,r.key,r.digest,r.receivedAt,r.deadline
+]))));
 
 /** Uses the original platform secure adapter. Neither a password nor a key,
  * signature or executed result is copied into this independent versioned key. */
@@ -29,6 +39,8 @@ export class PendingReviewRecovery {
     this.#quarantined=new Set(value.quarantined??[]);
     const keys=new Set<string>(),valid:PendingReviewRecord[]=[];
     for(const record of value.records){let accepted=false;try{accepted=Boolean(record&&["request","proposal"].includes(record.kind)&&record.event&&record.key===pendingReviewKey(record.kind,record.event)&&!keys.has(record.key)&&record.digest===fingerprint(record.kind,record.event)&&/^0x[0-9a-fA-F]{40}$/.test(record.account)&&typeof record.eligible==="boolean"&&(record.session===null||typeof record.session==="string")&&Number.isSafeInteger(record.receivedAt)&&Number.isSafeInteger(record.deadline)&&record.deadline>record.receivedAt&&record.deadline<=record.receivedAt+300_000&&["undecided","decided","outcome-unconfirmed"].includes(record.state)&&(record.reviewedAt===null||Number.isSafeInteger(record.reviewedAt))&&(record.review===null||record.review&&typeof record.review.requestDigest==="string"&&Number.isFinite(Date.parse(record.review.expiresAt))&&Date.parse(record.review.expiresAt)<=record.deadline));}catch{}
+      if(accepted&&record.declineDigest!==undefined)
+        accepted=record.state==="outcome-unconfirmed"&&record.declineDigest===declinedBinding(record);
       if(accepted){keys.add(record.key);valid.push(record);}else{
         // A damaged review with an identifiable ID stays a tombstone. Unrelated
         // fresh IDs can still be reviewed; never manufacture its lost deadline.
@@ -58,6 +70,39 @@ export class PendingReviewRecovery {
   });}
   get(event:WalletConnectRequest):Promise<PendingReviewRecord|null>{return this.#serialize(async()=>{const record=(await this.#read()).find(item=>item.key===pendingReviewKey("request",event));return record?clone(record):null;});}
   remember(event:WalletConnectRequest,review:WalletConnectRequestReview,at:Date,assertCurrent:()=>void):Promise<void>{return this.#update("request",event,record=>{assertCurrent();if(record.state!=="undecided"||record.deadline<=this.now()||Date.parse(review.expiresAt)>record.deadline)throw failure("WALLETCONNECT_REQUEST_EXPIRED");if(record.review&&record.review.requestDigest!==review.requestDigest)throw failure("WALLETCONNECT_REQUEST_ID_CONFLICT");record.review=review;record.reviewedAt=at.getTime();},assertCurrent);}
+  decline(kind:Kind,event:WalletConnectRequest|WalletConnectProposal,account:string,session:string|null,
+          assertCurrent:()=>void):Promise<void>{
+    return this.#update(kind,event,record=>{
+      assertCurrent();
+      if(record.state!=="undecided"||!record.eligible||record.account!==account||
+         record.session!==session||record.deadline<=this.now())
+        throw failure("WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE");
+      record.state="outcome-unconfirmed";
+      record.declineDigest=declinedBinding(record);
+    },assertCurrent);
+  }
+
+  // Do not hydrate the SDK, start a relay, or expose topic, peer details,
+  // parameters or signatures. An old decision says nothing about delivery.
+  outcomes(address:string,assertCurrent:()=>void):Promise<readonly LocalReviewOutcome[]>{
+    return this.#serialize(async()=>{
+      assertCurrent();
+      if(!/^0x[0-9a-fA-F]{40}$/.test(address))throw failure("WALLETCONNECT_RECOVERY_STORAGE_INVALID");
+      const rows=await this.#read();assertCurrent();
+      if(this.#quarantined.size)throw failure("WALLETCONNECT_RECOVERY_STORAGE_INVALID");
+      const results:LocalReviewOutcome[]=[];
+      for(const row of rows){
+        if(row.account.toLowerCase()!==address.toLowerCase()||row.state==="undecided")continue;
+        if(!Number.isSafeInteger(row.event.id)||row.event.id<0||!Number.isFinite(new Date(row.receivedAt).getTime()))
+          throw failure("WALLETCONNECT_RECOVERY_STORAGE_INVALID");
+        results.push(Object.freeze({kind:row.kind,id:row.event.id,receivedAt:row.receivedAt,digest:row.digest,
+          declined:row.declineDigest!==undefined}));
+      }
+      assertCurrent();
+      return Object.freeze(results.sort((a,b)=>b.receivedAt-a.receivedAt));
+    });
+  }
+
   decide(kind:Kind,event:any,assertCurrent:()=>void=()=>{}):Promise<void>{return this.#update(kind,event,record=>{assertCurrent();if(record.state!=="undecided"||record.deadline<=this.now())throw failure("WALLETCONNECT_REQUEST_ALREADY_DECIDED_OR_CHANGED");record.state="decided";},assertCurrent);}
   assertDecided(event:WalletConnectRequest):Promise<void>{return this.#serialize(async()=>{const record=(await this.#read()).find(item=>item.key===pendingReviewKey("request",event));if(!record||record.state!=="decided"||record.digest!==fingerprint("request",event))throw failure("WALLETCONNECT_ORIGINAL_REVIEW_UNAVAILABLE");});}
   end(kind:Kind,event:any):Promise<void>{return this.#update(kind,event,record=>{record.state="outcome-unconfirmed";},()=>{},true);}
