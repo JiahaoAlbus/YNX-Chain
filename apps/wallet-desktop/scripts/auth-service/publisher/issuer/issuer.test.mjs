@@ -110,3 +110,41 @@ test('a different protected key cannot consume an original operation, without si
   await assert.rejects(matchIssuerKey(key.privateKey,root),{code:'ISSUER_CUSTODY_KEY_MISMATCH'});
   await assert.rejects(issuerPublicKey(key.publicKey),{code:'ISSUER_CUSTODY_HANDLE'});
 });
+
+test('cold device read checks an isolated signed revocation without the key and never retries an unresolved claim',async()=>{
+  const {readDeviceOriginal,issuerPublicKey}=await import('./device.mjs');
+  const dbPath=join(dir,'custody-readonly.db');
+  initialize(dbPath);
+  const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const anchor={...root,publicKey:await issuerPublicKey(pair.privateKey)};
+  const policy={...admin,selection:{...selection,rootDigest:sha(canonical(anchor))}};
+  const material={...readback,rootAnchor:{...readback.rootAnchor,publicKey:
+    Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url')}};
+  const live=ledger(dbPath);
+  let input,stored;
+  try{
+    bindPlan(ctx,live,policy,anchor,review,guard);
+    const msg=request(ctx,live.read(id),anchor,policy,material,'receipt',issuedAt);
+    input={operationId:id,reviewDigest,adminDigest:sha(canonical(policy)),phase:'receipt',
+      requestDigest:sha(msg),action:'lookup-original',readback:null};
+    live.claim(id,'receipt',input.requestDigest,guard,sha(canonical(material)));
+    const missing=readDeviceOriginal(ctx,live,policy,anchor,guard,input);
+    assert.equal(missing.original,null);
+    const body=ctx.parse(msg.subarray(Buffer.byteLength(ctx.enrollment.ORIGINAL_WALLET_SERVICE_ROLE_RECEIPT_DOMAIN)));
+    assert.equal(body.decision,'revoked');
+    stored={body,signature:Buffer.from(await crypto.subtle.sign('Ed25519',pair.privateKey,msg)).toString('base64url')};
+    live.record(id,'receipt',input.requestDigest,stored,op=>checkOriginal(ctx,op,anchor,'receipt',stored));
+  }finally{live.close();}
+  const bytes=readFileSync(dbPath);
+  const cold=ledger(dbPath,true);
+  try{
+    const read=(req,check=guard)=>readDeviceOriginal(ctx,cold,policy,anchor,check,req);
+    assert.deepEqual(read(input).original,stored);
+    for(const field of ['operationId','reviewDigest','requestDigest','adminDigest','phase','action','readback'])
+      assert.throws(()=>read({...input,[field]:sha('other')}));
+    let checks=0;
+    assert.throws(()=>read(input,()=>{if(++checks===3)throw Error('custody changed')}),/custody changed/);
+    assert.throws(()=>cold.claim(id,'role',sha('other'),guard,'a'),{code:'ISSUER_LOOKUP_ONLY'});
+  }finally{cold.close();}
+  assert.deepEqual(bytes,readFileSync(dbPath));
+});

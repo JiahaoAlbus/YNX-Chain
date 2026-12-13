@@ -1,3 +1,4 @@
+import {isWalletClientReturn,consumeWalletClientReturn} from '../src/wallet-client-return.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -24,7 +25,7 @@ test('incoming invoice requires explicit selection, preserves active drafts and 
 test('actual Main and preload route only the identifier and do not invoke authorization',async()=>{
  const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8'),start=main.indexOf('async function handleCallback(rawValue)'),end=main.indexOf('\nasync function changeActiveAccount(',start);assert.ok(start>=0&&end>start);
  const sent=[],listeners=new Map();let auth=0,shown=0,focused=0,exposed;
- const handle=runInNewContext(main.slice(start,end)+';handleCallback;', {parsePayInvoiceActivation,mainWindow:{isDestroyed:()=>false,show(){shown++},focus(){focused++},webContents:{send:(...args)=>sent.push(args)}},authorizationController:{receive(){auth++;throw Error('MUST_NOT_AUTHORIZE')}},parseWalletConnectActivation(){auth++;throw Error('MUST_NOT_PAIR')}});
+ const handle=runInNewContext(main.slice(start,end)+';handleCallback;', {isWalletClientReturn,consumeWalletClientReturn,parsePayInvoiceActivation,mainWindow:{isDestroyed:()=>false,show(){shown++},focus(){focused++},webContents:{send:(...args)=>sent.push(args)}},authorizationController:{receive(){auth++;throw Error('MUST_NOT_AUTHORIZE')}},parseWalletConnectActivation(){auth++;throw Error('MUST_NOT_PAIR')}});
  await handle(link);await handle(link+'?x=1');assert.deepEqual(sent,[['wallet:pay-invoice-link',id]]);assert.equal(auth,0);assert.equal(shown,1);assert.equal(focused,1);
  runInNewContext(readFileSync(new URL('../src/preload.cjs',import.meta.url),'utf8'),{require:()=>({contextBridge:{exposeInMainWorld:(_name,value)=>{exposed=value}},ipcRenderer:{on:(name,fn)=>listeners.set(name,fn),invoke(){throw Error('MUST_NOT_INVOKE')}}})});
  const received=[];exposed.onPayInvoiceLink(value=>received.push(value));listeners.get('wallet:pay-invoice-link')({},id);assert.deepEqual(received,[id]);
@@ -56,4 +57,22 @@ test('opening a linked invoice retains an existing UNKNOWN and does not request 
  const api={onSecurityState(){},onAccountStatus(){},onPayInvoiceLink(fn){receiver=fn},payCancel:async()=>({ok:true}),payStatus:async()=>({ok:true,value:{available:true,paymentAuthorized:false}}),payRestore:async()=>{calls.push('restore');return {ok:true,value:{kind:'original',original}}},payReview(){calls.push('review')},payAction(){calls.push('action')}};
  mountDesktopPayUI({document:doc,api,getContext:()=>state});receiver(id);body.children[0].children[1].handlers.click();for(let i=0;i<20&&!calls.includes('restore');i++)await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(calls,['restore']);assert.equal(get('#protected-pay-reference').value,id);assert.equal(get('#protected-pay-reference').disabled,true);assert.equal(get('#protected-pay-review').disabled,true);assert.match(get('#protected-pay-facts').children[0].textContent,/unknown/i);
+});
+
+test('reserved Wallet return never becomes a DApp, Pay or approval request',async()=>{
+  const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8'),start=main.indexOf('async function handleCallback(rawValue)'),end=main.indexOf('\nasync function changeActiveAccount(',start);
+  const messages=[];
+  const context={isWalletClientReturn,consumeWalletClientReturn,localAccountQA:false,
+    mainWindow:{isDestroyed:()=>false,webContents:{send:(...args)=>messages.push(args)}}};
+  const handle=runInNewContext(main.slice(start,end)+';handleCallback;',context);
+  const raw='ynxwallet://wallet-auth/callback?result=reference&reference=PUBLIC_UNVERIFIED';
+  await handle(raw);await handle('ynxwallet://wallet-auth/incorrect');
+  assert.deepEqual(messages.map(x=>x[1].code),['WALLET_CLIENT_ORIGINAL_REQUIRED','WALLET_CLIENT_RETURN_INVALID']);
+  for(const [channel,info] of messages){
+    assert.equal(channel,'wallet:authorization-error');
+    assert.equal(info.authorityGranted,false);assert.equal(info.transactionAuthorized,false);
+    assert.equal(info.outcomeUnknown,true);assert.equal(info.callbackEmitted,false);
+    assert.ok(!JSON.stringify(info).includes('PUBLIC_UNVERIFIED'));
+  }
+  context.localAccountQA=true;await handle(raw);assert.equal(messages.length,2);
 });

@@ -5,13 +5,15 @@ import {cpSync,mkdirSync,writeFileSync,readFileSync,realpathSync,lstatSync} from
 import {spawnSync} from 'node:child_process';
 import {join,dirname,resolve} from 'node:path';
 import assert from 'node:assert/strict';
-import {file,sha,inventory,retainedDigest} from '../commissioning/stage.mjs';
+import {file,sha,inventory,retainedDigest,verifiedWalletReview,walletReviewDigest} from '../commissioning/stage.mjs';
 import {openReader} from './read.mjs';
 
-const [stage,out]=process.argv.slice(2);
+const wallet=process.argv[2]==='--wallet-review';
+const [stage,out]=process.argv.slice(wallet?3:2);
+if(wallet)await verifiedWalletReview(stage);
 assert.equal(resolve(out),out);assert.equal(realpathSync(dirname(out)),dirname(out));
 assert.equal(lstatSync(dirname(out)).mode&0o777,0o700);
-const sdk=join(stage,'packages/wallet-auth'),expected=retainedDigest;
+const sdk=join(stage,'packages/wallet-auth'),expected=wallet?walletReviewDigest:retainedDigest;
 assert.equal(inventory(sdk).digest,expected);
 openReader(stage);
 mkdirSync(out,{mode:0o700});

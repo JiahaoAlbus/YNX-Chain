@@ -54,3 +54,18 @@ async function verified(root,expectedSDK){
     daemonDigest:sha(file(join(sdk,'scripts/ynx-wallet-gatewayd.mjs')))};
   return {sdk,load,canonical,exact,inputs};
 }
+
+// This graph can be inspected but cannot qualify through a service6 decision.
+// The accompanying request-current reader is not part of the SDK inventory.
+export const walletReviewDigest='9d50b939c79c448903c2389a700bf16b13020e9ca851d75a2944ca4297dc30a6';
+export async function verifiedWalletReview(root){
+  const ctx=await verified(root,walletReviewDigest);
+  const adapter=join(resolve(root),'apps/wallet-desktop/scripts/auth-service/client-scope/wallet-current.mjs');
+  const readerSHA256=sha(file(adapter));
+  check(readerSHA256==='bf0248d9bd2525f1de98c5ce8c6807829c711d1bd9832880186ecf9516958757'&&
+    ctx.inputs.registryFileDigest==='5f2ea2546573903d684c2d19f0b568185f043130e44d50e537612deeac579bb6'&&
+    ctx.inputs.registryDigest==='3a14a20e835778b1baa690367256d5dff0a6457df20571a1a6042845a7dfed68',
+    'WALLET_REVIEW_BINDING');
+  ctx.inputs.walletCurrentReaderSHA256=readerSHA256;
+  return ctx;
+}

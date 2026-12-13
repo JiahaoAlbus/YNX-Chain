@@ -1,6 +1,7 @@
+import {randomUUID} from 'node:crypto';
 // Local inspection only. There is no request URL, account, file or cursor from
 // the renderer. Recheck selection, lock generation and focus on every read.
-export function installLocalRecordReaders({handle,reply,security,authority,changing,networkId}){
+export function installLocalRecordReaders({handle,reply,security,authority,changing,networkId,allowLocalRemoval=false}){
   const register=(name,read)=>handle('wallet:'+name,(_event,...args)=>reply(async()=>{
     const refused=()=>{throw Object.assign(Error('Unlock the selected Wallet and refresh its records.'),{code:'WALLET_LOCAL_RECORDS_UNAVAILABLE'});};
     if(args.length)refused();
@@ -21,5 +22,33 @@ export function installLocalRecordReaders({handle,reply,security,authority,chang
   }));
   register('local-payment-records',(wallet,account,current)=>
     wallet.transactionSender.submissions.intentStore.localPaymentRecords(account,networkId,current));
-  register('local-app-permissions',(wallet,account,current)=>wallet.permissions.localAccountGrants(account,current));
+  if(!allowLocalRemoval){
+    register('local-app-permissions',(wallet,account,current)=>wallet.permissions.localAccountGrants(account,current));
+    return;
+  }
+  // No renderer-selected origin, account or timestamp. One ticket from the
+  // latest completed list authorizes removal only. Never grants access.
+  let generation=0;
+  const active=new Map();
+  register('local-app-permissions',async(wallet,account,current)=>{
+    active.clear();
+    const generationAtRead=++generation;
+    const grants=await wallet.localPermissionSelections(account,current);
+    current();
+    if(generationAtRead!==generation)throw Error('STALE_LIST');
+    return grants.map(({row,remove})=>{
+      const removalId=randomUUID();
+      active.set(removalId,{current,remove,account});
+      return Object.freeze({...row,removalId});
+    });
+  });
+  handle('wallet:remove-local-grant',(_event,...args)=>reply(async()=>{
+    const entry=args.length===1&&active.get(args[0]);
+    if(!entry)throw Error('STALE_PERMISSION');
+    generation++;active.clear();
+    entry.current();
+    if(await entry.remove()!==true)throw Error('LOCAL_REMOVAL_UNCONFIRMED');
+    entry.current();
+    return {account:entry.account,removalId:args[0],removedLocally:true};
+  }));
 }

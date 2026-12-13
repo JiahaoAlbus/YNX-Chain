@@ -86,6 +86,38 @@ export class FilePermissionStore {
   async revoke(originInput){const key=origin(originInput);return this.epoch.revoke(key,assertNoUncertain=>serialize(this.filePath,async()=>{assertNoUncertain();const state=await this.#read();assertNoUncertain();delete state.origins[key];await this.#write(state)}))}
   async revokeAll(){return this.epoch.revoke(null,assertNoUncertain=>serialize(this.filePath,async()=>{assertNoUncertain();await this.#read();assertNoUncertain();await this.#write(empty())}))}
   async hasAccount(originInput,accountInput){const key=origin(originInput),selected=account(accountInput),lease=this.authorizationLease(key);const state=await this.#read();lease.assert();return state.origins[key]?.accounts.includes(selected)??false}
+  // Main keeps these closures private. A subsequent mutation (even an
+  // identical re-grant in another instance) retires every old selection.
+  async selectedGrants(accountInput,guard){
+    const revision=mutationRevisions.get(this.filePath);
+    const rows=await this.localAccountGrants(accountInput,guard);
+    const stable=()=>{
+      guard();
+      if(mutations.has(this.filePath)||mutationRevisions.get(this.filePath)!==revision)throw refusal();
+    };
+    stable();
+    return rows.map(row=>{
+      const lease=this.authorizationLease(row.origin);
+      let consumed=false;
+      return Object.freeze({row,revoke:cancelPending=>{
+        if(consumed||typeof cancelPending!=='function')throw refusal();
+        consumed=true;stable();lease.assert();
+        return serialize(this.filePath,async()=>{
+          guard();lease.assert();
+          const state=await this.#read(),actual=state.origins[row.origin];
+          guard();lease.assert();
+          if(!actual||actual.approvedAt!==row.approvedAt||actual.accounts[0]!==accountInput)throw refusal();
+          return this.epoch.revoke(row.origin,async assertKnown=>{
+            assertKnown();guard();
+            cancelPending(row.origin);
+            delete state.origins[row.origin];
+            await this.#write(state,{assert(){assertKnown();guard();}});
+            return true;
+          });
+        });
+      }});
+    });
+  }
   async localAccountGrants(accountInput,guard){
     const selected=account(accountInput),revision=mutationRevisions.get(this.filePath);
     const current=()=>{

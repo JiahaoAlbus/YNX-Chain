@@ -62,6 +62,7 @@ import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
+import {isWalletClientReturn,consumeWalletClientReturn} from './wallet-client-return.mjs';
 import {installLocalRecordReaders} from './wallet-local-records.mjs';
 import { FilePermissionStore } from "./desktop-permission-store.mjs";
 import { CanonicalTransactionSender } from "./canonical-transaction-sender.mjs";
@@ -137,7 +138,7 @@ const accountChannels = new Set([
   'receive-compatibility-code','transaction-history','pending-transactions','transfer-attempts',
   // Local generation uses the same reviewed Vault reservation, never a transaction permission.
   'local-pair-file','pq-keys-status','pq-keys-recover','pq-keys-generate','pq-public-proposal',
-  'runtime-readiness','local-payment-records','local-app-permissions','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
+  'runtime-readiness','local-payment-records','local-app-permissions','remove-local-grant','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
 const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
@@ -879,7 +880,7 @@ handleWalletIPC('wallet:pq-progress-flush',(_event,hash)=>sensitiveIPC(async()=>
   if(guard.account!==status.account)throw Object.assign(Error('Select the original account.'),{data:{code:'ACCOUNT_CHANGED'}});
   return walletAuthority.transactionSender.submissions.intentStore.flushPQProgressResult(status.account,hash,()=>guard.assert());
 }));
-installLocalRecordReaders({handle:handleWalletIPC,reply:safeIPC,security:keyAccess,
+installLocalRecordReaders({allowLocalRemoval:true,handle:handleWalletIPC,reply:safeIPC,security:keyAccess,
   authority:()=>walletAuthority,changing:()=>accountChangeInProgress,networkId:PQ_CANONICAL_NETWORK_ID});
 handleWalletIPC("wallet:transaction-history", (_event, cursor) => safeIPC(async () => {
   const captured = keyAccess.status(), account = (await walletAuthority.accountStatus()).account;
@@ -1108,6 +1109,15 @@ handleWalletIPC("wallet:provider-action", (event, id, action) => sensitiveIPC(as
 
 async function handleCallback(rawValue) {
   if (typeof localAccountQA !== 'undefined' && localAccountQA) return;
+  if (isWalletClientReturn(rawValue)) {
+    // This product graph has no admitted outbound Wallet request. Inbound
+    // DApp reviews and URL-supplied references cannot serve as its original.
+    const recipient=mainWindow;
+    const result=await consumeWalletClientReturn(rawValue);
+    if (recipient && recipient===mainWindow && !recipient.isDestroyed())
+      recipient.webContents.send('wallet:authorization-error',{...result,acceptedForReview:false,callbackEmitted:false});
+    return;
+  }
   const payInvoice = parsePayInvoiceActivation(rawValue);
   if (payInvoice) {
     if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); mainWindow.webContents.send('wallet:pay-invoice-link', payInvoice); }

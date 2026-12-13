@@ -64,7 +64,7 @@ async function run([stage,proposal,pin,dir,selectionPin,out,...extra]){
   check(Date.now()<plan.issuedAt,'PREFLIGHT_EXPIRED');
   const receipt={operationId:plan.operationId,files,snapshotDigest:selection.snapshotDigest,
     selectionPin,pin,reviewDigest:exchange.reviewDigest,approved:false,admitted:false};
-  saveNew(join(out,'REVIEW.json'),ctx.canonical(receipt));
+  saveNew(join(out,'REVIEW-INDEX.json'),ctx.canonical(receipt));
   console.log(JSON.stringify(receipt));
 }
 if(import.meta.main)run(process.argv.slice(2)).catch(e=>{

@@ -117,6 +117,7 @@ contextBridge.exposeInMainWorld("ynxWallet", {
   pendingTransactions: () => ipcRenderer.invoke("wallet:pending-transactions"),
   runtimeReadiness: () => ipcRenderer.invoke('wallet:runtime-readiness'),
   localPaymentRecords: () => ipcRenderer.invoke('wallet:local-payment-records'),
+  removeLocalGrant: id => ipcRenderer.invoke('wallet:remove-local-grant',id),
   localAppPermissions: () => ipcRenderer.invoke('wallet:local-app-permissions'),
   transactionHistory: cursor => ipcRenderer.invoke("wallet:transaction-history", cursor),
   transactionStatus: hash => ipcRenderer.invoke("wallet:transaction-status", hash),

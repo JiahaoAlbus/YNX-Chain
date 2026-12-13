@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {dirname,join} from 'node:path';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {verifiedStage} from '../commissioning/stage.mjs';
+import {verifiedStage,verifiedWalletReview} from '../commissioning/stage.mjs';
 import {prepareFirstEnrollment} from './prepare.mjs';
 import {captureRegistration,compareCurrent} from './live.mjs';
+export async function testRegistry(wallet){
 const [stage,phase,origin,spki,network,path]=process.argv.slice(2);
-const c=await verifiedStage(stage);
+const c=await (wallet?verifiedWalletReview:verifiedStage)(stage);
 const owners=JSON.parse(readFileSync(path,'utf8'));
 const node={origin,spki,nativeChainId:'6423'};
 assert.equal(new URL(origin).hostname,'127.0.0.1');
@@ -26,7 +27,12 @@ if(phase==='active'||phase==='reopened'){
       currentFrame:'TEST-NO-AUTHORITY/CURRENT'},
     sourceId:'UNSIGNED-QA',applicationId:'com.ynxweb4.developer.testnetpreview',productId:'developer',
     currentStatePath:'/UNAPPROVED/test-only',spki,issuedAtMs:now-1000,expiresAtMs:now+20000};
-  await assert.rejects(prepareFirstEnrollment(c,{...request,productId:'wallet'},now),{code:'REGISTRY_SCOPE'});
+  if(wallet){
+    await assert.rejects(prepareFirstEnrollment(c,request,now),{code:'REGISTRY_SCOPE'});
+    request.productId='wallet';request.applicationId='com.ynxweb4.wallet.macos';
+    await assert.rejects(prepareFirstEnrollment(c,{...request,applicationId:'com.ynxweb4.wallet.accountqa'},now),{code:'REGISTRY_SCOPE'});
+    await assert.rejects(prepareFirstEnrollment(c,{...request,purpose:'product-session-device-http-binary-source-v5'},now),{code:'REGISTRY_CLIENT_BINDING'});
+  }else await assert.rejects(prepareFirstEnrollment(c,{...request,productId:'wallet'},now),{code:'REGISTRY_SCOPE'});
   await assert.rejects(prepareFirstEnrollment(c,{...request,signatureContract:{...request.signatureContract,
     purpose:'wrong'}},now),{code:'REGISTRY_SIGNATURE_SCOPE'});
   const {capture:data,root,enrollment,message,review,subjectFingerprint}=await prepareFirstEnrollment(c,request,now);
@@ -42,6 +48,11 @@ if(phase==='active'||phase==='reopened'){
   assert.ok(message.length>0);
   assert.ok(!Object.hasOwn(review,'decision'));
   assert.equal(JSON.parse(root).rootOwner,owners[0].owner);
+  const body=JSON.parse(enrollment);
+  assert.equal(body.productId,request.productId);assert.equal(body.applicationId,request.applicationId);
+  assert.equal(body.registryDigest,c.inputs.registryDigest);
+  if(wallet)console.log(JSON.stringify({applicationId:body.applicationId,registryDigest:body.registryDigest,
+    sdkDigest:c.inputs.stamp.digest,reviewMessage:review.messageSHA256,approved:false}));
   assert.equal(JSON.parse(enrollment).profileOwner,owners[1].owner);
   assert.deepEqual(JSON.parse(enrollment).operations,['device.registered-finalize']);
   assert.equal(data.consensusFinality,false);
@@ -80,3 +91,5 @@ console.log(JSON.stringify({phase,result,network,committedHeight:value.committed
   block:value.committedBlockHash,checkpoint:value.checkpointIntegrity,
   committed:value.committedAuthorizationStatus,next:value.authorizationStatus,
   roleGranted:false,deviceRegistered:false}));
+}
+if(import.meta.main)await testRegistry(false);

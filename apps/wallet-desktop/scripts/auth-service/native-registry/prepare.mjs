@@ -2,7 +2,7 @@
 // Wallet enrollment. No path to key loading, private operations or grants.
 import {join,dirname,resolve} from 'node:path';
 import {lstatSync,realpathSync,mkdirSync,writeFileSync} from 'node:fs';
-import {verifiedStage,check,sha,file} from '../commissioning/stage.mjs';
+import {verifiedStage,verifiedWalletReview,walletReviewDigest,check,sha,file} from '../commissioning/stage.mjs';
 import {prepareSource} from '../commissioning/source.mjs';
 import {captureRegistration} from './live.mjs';
 
@@ -20,7 +20,11 @@ export async function prepareFirstEnrollment(c,request,now){
     v4.PRODUCT_DEVICE_V4_REGISTERED_FINALIZATION_OPERATIONS:purpose===v5.PRODUCT_SESSION_HTTP_PROOF_V5_SOURCE_PURPOSE?
     v5.PRODUCT_SESSION_HTTP_PROOF_V5_SOURCE_OPERATIONS:null;
   const {productPlatformBinding}=await c.load('src/product-session-registry.js');
-  const product=productPlatformBinding(JSON.parse(file(join(c.sdk,'product-session-registry.json'))),'developer','macos');
+  const client=c.inputs.stamp.digest===walletReviewDigest;
+  const product=productPlatformBinding(JSON.parse(file(join(c.sdk,'product-session-registry.json'))),client?'wallet':'developer','macos');
+  if(client)check(purpose===v4.PRODUCT_DEVICE_V4_REGISTERED_FINALIZATION_PURPOSE&&
+    product.applicationId==='com.ynxweb4.wallet.macos'&&product.callback==='ynxwallet://wallet-auth/callback'&&
+    product.clientId==='ynx-wallet-macos-v1'&&canonical(product.scopes)==='["account:read"]','REGISTRY_CLIENT_BINDING');
   const id=v=>typeof v==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
   check(version===1&&sdkDigest===c.inputs.stamp.digest&&operations&&id(rootId)&&id(sourceId)&&
     product.chainId==='ynx_6423-1'&&productId===product.productId&&applicationId===product.applicationId&&typeof applicationId==='string'&&/^[A-Za-z][A-Za-z0-9.-]{2,131}$/.test(applicationId)&&
@@ -61,13 +65,14 @@ export async function prepareFirstEnrollment(c,request,now){
   return {capture,root,enrollment,message,review,subjectFingerprint};
 }
 async function run(){
-  const [stage,path,pin,out]=process.argv.slice(2);
-  check(process.argv.length===6&&process.getuid()!==0&&resolve(path)===path&&resolve(out)===out&&
+  const client=process.argv[2]==='--wallet-review';
+  const [stage,path,pin,out]=process.argv.slice(client?3:2);
+  check(process.argv.length===(client?7:6)&&process.getuid()!==0&&resolve(path)===path&&resolve(out)===out&&
     /^[a-f0-9]{64}$/.test(pin),'REGISTRY_USAGE');
   const parent=dirname(out),s=lstatSync(parent);
   check(s.isDirectory()&&parent===realpathSync(parent)&&s.uid===process.getuid()&&
     (s.mode&0o7777)===0o700,'REGISTRY_DESTINATION');
-  const c=await verifiedStage(stage);
+  const c=await (client?verifiedWalletReview:verifiedStage)(stage);
   for(let p=dirname(path);;p=dirname(p)){
     const f=lstatSync(p);
     check(f.isDirectory()&&f.uid===0&&!(f.mode&0o022),'REGISTRY_REVIEW_PARENT');
@@ -94,7 +99,8 @@ async function run(){
       writeFileSync(join(out,name),bytes,{flag:'wx',mode:0o600});files[name]=sha(bytes);
     }
     handle.current();checkTime();
-    receipt={files,subjectFingerprint,selectionSHA256:pin,checkpoint:capture.checkpoint,observedAtMs:capture.observedAtMs,
+    receipt={files,subjectFingerprint,selectionSHA256:pin,
+      ...(client?{applicationId:request.applicationId,registryDigest:c.inputs.registryDigest,sdkDigest:c.inputs.stamp.digest}:{}),checkpoint:capture.checkpoint,observedAtMs:capture.observedAtMs,
       validUntilExclusive:exclusive,approved:false,identityIssued:false};
   }finally{handle.close();}
   check(Date.now()<receipt.validUntilExclusive,'REGISTRY_EXPIRED');

@@ -72,3 +72,20 @@ This is neither a Comet finality proof nor a transfer.
    bytes and review to this capture at the same live state. Reconcile any
    loss of response by original operation only. Never use a draft, test
    credential, earlier checkpoint or successful local read as authority.
+
+## Ordinary Wallet, separate from the developer service
+
+After client-scope/compose.mjs verify, use the exact joint stage. The
+old developer stage is deliberately refused in this mode.
+
+    bash run-isolated.sh --wallet-review "$CHAIN_REPO" "$JOINT" "$NEW_PRIVATE_DIRECTORY"
+    node --no-addons prepare.mjs --wallet-review "$JOINT" "$INPUT" "$INPUT_SHA256" "$NEW_OUTPUT"
+
+The first command uses only the disposable local ledger. Do not use its
+keys, digests, outputs or unsigned reviews as live enrollment material.
+The second uses independently selected public inputs following the format
+above, with the joint SDK digest, wallet product, com.ynxweb4.wallet.macos
+application and product-session-device-registered-finalization-source-v4
+purpose. The output remains unsigned. The authorized issuer must recheck
+the live four roles, original product enrollment, network and registry.
+Do not substitute V5, the offline QA bundle, or the developer publisher.

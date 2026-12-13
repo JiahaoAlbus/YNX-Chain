@@ -117,3 +117,24 @@ export function scheduledSelection(account){
   requireInput(plan.account===account&&digestOf(review)===selection.reviewDigest);
   return {selection,plan,review};
 }
+
+// Only a NEW scheduled request must still match the pre-reviewed empty Vault.
+// A retained operation is read against its own evidence after the Vault changes.
+export function verifyScheduledSnapshot(index,{plan,review,selection},before){
+  exactFields(index,['operationId','files','snapshotDigest','selectionPin','pin','reviewDigest','approved','admitted']);
+  exactFields(index.files,['first-enrollment.json','exchange.json','root.json','review.json','selection.unsigned']);
+  const {account,vaultId,snapshotDigest,readback}=before;
+  requireInput(index.approved===false&&index.admitted===false&&index.operationId===plan.operationId&&
+    digest(index.pin)&&digest(snapshotDigest)&&index.snapshotDigest===snapshotDigest&&
+    account===plan.account&&vaultId===plan.vaultId&&readback.holderPublicKey===plan.holderPublicKey&&
+    readback.rootAnchor===null&&readback.operations.length===0&&readback.history.length===0&&
+    index.selectionPin===digestOf({account,vaultId,snapshotDigest,readbackSHA256:digestOf(readback)})&&
+    index.files['first-enrollment.json']===digestOf(plan)&&index.files['exchange.json']===digestOf(selection)&&
+    index.files['root.json']===digestOf(plan.root)&&digest(index.files['selection.unsigned'])&&
+    index.files['review.json']===digestOf(review)&&index.reviewDigest===selection.reviewDigest&&
+    selection.reviewDigest===digestOf(review)&&selection.operatorDigest===digestOf(plan));
+  return digestOf(index);
+}
+export function scheduledSnapshot(source,before){
+  return verifyScheduledSnapshot(original(null,dirname(planPath)+'/REVIEW-INDEX.json'),source,before);
+}

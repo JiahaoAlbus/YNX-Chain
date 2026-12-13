@@ -45,3 +45,19 @@ test('clock expiry or lost operator lease stops without releasing any material',
   await assert.rejects(until(Date.now()+10000,()=>{throw Error('lost');},()=>++reads));
   assert.equal(reads,0);
 });
+
+import {verifyScheduledSnapshot} from '../src/publisher-enrollment.mjs';
+test('scheduled write requires the original Vault generation and independently pinned exchange',()=>{
+  const source=preflight(ctx,input,stamp,publicState,1000);
+  const {plan,review,exchange:selection,unsigned}=source;
+  const row={plan,review,selection},before={...stamp,readback:publicState};
+  const files={'first-enrollment.json':digestOf(plan),'exchange.json':digestOf(selection),
+    'review.json':digestOf(review),'root.json':digestOf(plan.root),'selection.unsigned':digestOf(unsigned)};
+  const index={operationId:plan.operationId,reviewDigest:digestOf(review),snapshotDigest:stamp.snapshotDigest,
+    selectionPin:digestOf(stamp),files,pin:digestOf(input),approved:false,admitted:false};
+  assert.equal(verifyScheduledSnapshot(index,row,before),digestOf(index));
+  for(const patch of [{account:'0x'+'1'.repeat(40)},{vaultId:'d'.repeat(32)},{snapshotDigest:digestOf('new')},
+    {readback:{...publicState,operations:[{}]}}])assert.throws(()=>verifyScheduledSnapshot(index,row,{...before,...patch}));
+  for(const patch of [{approved:true},{admitted:true},{files:{...files,'exchange.json':digestOf('new')}},
+    {selectionPin:digestOf('other')}])assert.throws(()=>verifyScheduledSnapshot({...index,...patch},row,before));
+});

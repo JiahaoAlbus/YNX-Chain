@@ -11,13 +11,18 @@ const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
 const pairRun=process.argv.includes('--pair-backup');
 let recoveryCode;
+const verifyRemoval=process.argv.includes('--verify-removal');
+let savedPermission,selectedAccount;
+const retired='https://retired.invalid';
 const compareRegistration=process.argv.includes('--verify-registration');
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
   assert.ok(bundle&&previous!==bundle);
+  const fromEight=process.argv.includes('--from-build-eight');
+  if(fromEight)assert.ok(pairRun&&compareRegistration&&verifyRemoval&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
     (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(os.tmpdir(),'ynx-local-account-')));
@@ -53,14 +58,24 @@ async function exercise(mode){
       // Renderer focus can arrive one turn before the OS window event at
       // startup. Require both on this exact window before filling anything.
       const until=performance.now()+30000;
+      let osFocused=false,rendererFocused=false;
       const focused=()=>app.evaluate(({BrowserWindow})=>{
         const [main]=BrowserWindow.getAllWindows();
         return Boolean(main&&main.isFocused()&&main===BrowserWindow.getFocusedWindow());
       });
+      // Cold app handoff can transiently focus the renderer and immediately
+      // lock it again. Wait for steady focus before entering test credentials.
+      let since=null;
       while(performance.now()<until){
-        if(await focused()&&await page.evaluate(()=>document.hasFocus())&&await focused())return;
+        osFocused=await focused();
+        rendererFocused=await page.evaluate(()=>document.hasFocus());
+        if(osFocused&&rendererFocused&&await focused()){
+          since??=performance.now();
+          if(performance.now()-since>=100)return;
+        }else since=null;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
+      console.log('No stable Wallet focus',{osFocused,rendererFocused});
       assert.fail('Wallet window must have OS and renderer focus');
     };
     // Activate once at launch after navigation, while the QA user is idle.
@@ -190,6 +205,19 @@ async function exercise(mode){
     const focusedBackup=pairRun&&bind===-1;
     const first=focusedBackup?(await page.evaluate(()=>window.ynxWallet.accountStatus())).value.ynxAccount:await receive();
     if(mode==='create')address=first;
+    if(mode==='cold'&&verifyRemoval){
+      step='installed saved site removal';
+      await click('.nav-item[data-view="connections"]');
+      await visible('.local-remove');
+      assert.equal(await page.textContent('.local-origin strong'),retired);
+      await click('.local-remove');await click('.local-cancel');
+      assert.equal(await savedPermission.hasAccount(retired,selectedAccount),true);
+      await click('.local-remove');await click('.local-confirm');
+      await page.waitForFunction(()=>/No saved address permissions|本机未找到/.test(document.getElementById('local-app-permissions-status').textContent),null,{timeout:7000});
+      assert.equal(await savedPermission.hasAccount(retired,selectedAccount),false);
+      await click('.nav-item[data-view="overview"]');
+      console.log('Isolated stored site: cancel preserved, confirm removed, disk and UI agree');
+    }
     async function selectedProposal(expected,original){
       step=mode+' dual key preparation';
       await click('.nav-item[data-view="security"]');
@@ -405,6 +433,15 @@ async function exercise(mode){
     }
   }
   await exercise('create');
+  if(verifyRemoval){
+    step='isolated saved site setup';
+    const {FilePermissionStore}=await import('../src/desktop-permission-store.mjs');
+    const {evmAddressFromYNX}=await import('@ynx-chain/wallet-auth');
+    selectedAccount=evmAddressFromYNX(address).toLowerCase();
+    savedPermission=new FilePermissionStore(path.join(profiles[0],'wallet-permissions-v1.json'));
+    assert.deepEqual(await savedPermission.localAccountGrants(selectedAccount,()=>{}),[]);
+    await savedPermission.grantAccount(retired,selectedAccount,new Date().toISOString());
+  }
   if(process.argv[4]==='--lab'){
     step='lab startup';
     const {start}=await import('./account-lab/network.mjs');

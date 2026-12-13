@@ -1,7 +1,7 @@
 // Offline derivation only. Outputs are never installed and are not activation evidence.
 import {mkdirSync,writeFileSync,lstatSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
-import {verifiedStage,verifiedRetainedIssuer,file,sha,check} from './stage.mjs';
+import {verifiedStage,verifiedRetainedIssuer,verifiedWalletReview,file,sha,check} from './stage.mjs';
 import {prepareObserver} from './observer.mjs';
 import {prepareSource} from './source.mjs';
 import {reviewTransition,renderTransition} from './transition.mjs';
@@ -25,11 +25,12 @@ function assertAdministrativePath(path){
 }
 async function assemble(){
   const retained=process.argv[2]==='--retained-issuer';
-  const args=process.argv.slice(retained?3:2);
+  const wallet=process.argv[2]==='--wallet-review';
+  const args=process.argv.slice(retained||wallet?3:2);
   const [stage,dest,original,approvedDigest]=args;
   check(args.length===2||args.length===4,'SERVICE6_USAGE');
-  const out=resolve(dest),ctx=await (retained?verifiedRetainedIssuer:verifiedStage)(stage);
-  if(retained)ctx.inputs.issuanceResultFormat='original-envelope-in-terminal-v2';
+  const out=resolve(dest),ctx=await (wallet?verifiedWalletReview:retained?verifiedRetainedIssuer:verifiedStage)(stage);
+  if(retained||wallet)ctx.inputs.issuanceResultFormat='original-envelope-in-terminal-v2';
   const {load,exact,canonical,inputs}=ctx;
   const {holdFile,ref}=await load('scripts/runtime-image-commissioning/protected-inputs.mjs');
   const held=[],finalChecks=[];
@@ -60,6 +61,9 @@ async function assemble(){
       exact(selected,['version','sdkDigest','mode','request']);
       check(selected.version===1&&selected.sdkDigest===inputs.stamp.digest,'SERVICE6_VERSION');
       mode=selected.mode;
+      // Published service credentials for the developer role are separate.
+      // Do not use them to select a Wallet client listener.
+      if(wallet)check(['issuer-request','issuer','current','transition'].includes(mode),'WALLET_REVIEW_MODE');
       if(retained)check(['issuer-request','issuer'].includes(mode),'RETAINED_ISSUER_MODE');
       check(['observer-request','observer','issuer-request','issuer','current','gateway','transition'].includes(mode),'SERVICE6_MODE');
       if(mode==='gateway')exact(selected.request,['observer','source']);
@@ -103,6 +107,8 @@ async function assemble(){
         currentDaemon:'scripts/ynx-wallet-gatewayd.mjs',transitionOperator:'scripts/ynx-auth-source-transition.mjs'},
       observer:{productId:'developer',platform:'macos',service:'wallet-product-session-v2',
         publisherRole:'wallet-product-session-v2-admission-publisher/v1',runtimeInstance:'wallet-product-session-v2-runtime-instance/v1'},
+      ...(wallet?{walletClient:{productId:'wallet',platform:'macos',applicationId:'com.ynxweb4.wallet.macos',
+        callback:'ynxwallet://wallet-auth/callback',sessionGranted:false,transactionAuthorized:false}}:{}),
       files,admitted:false,installed:false,identityIssued:false,keysOpened:false};
     const finish=()=>{for(const f of finalChecks)f();for(const h of held)h.current();};
     finish();

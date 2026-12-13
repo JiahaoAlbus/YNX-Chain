@@ -1,6 +1,6 @@
 // Offline authoring against reviewed originals. Never opens a role key.
 import {isAbsolute,normalize} from 'node:path';
-import {check,sha} from './stage.mjs';
+import {check,sha,walletReviewDigest} from './stage.mjs';
 const digest=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const roles=['root','profile','current','subject'];
 const path=p=>typeof p==='string'&&isAbsolute(p)&&normalize(p)===p&&p!=='/'&&!p.includes('\0');
@@ -31,8 +31,16 @@ export async function prepareSource(context,request,mode){
   check(url.protocol==='https:'&&node.origin===url.origin&&digest(node.spki)&&
     typeof node.nativeChainId==='string'&&/^[1-9][0-9]*$/.test(node.nativeChainId),'SOURCE_NODE');
   check(allowed.includes(policy.signatureContract.purpose),'SOURCE_SCOPE');
+  const wallet=context.inputs?.stamp?.digest===walletReviewDigest;
+  if(wallet)check(policy.signatureContract.purpose==='product-session-device-registered-finalization-source-v4'&&
+    policy.productId==='wallet'&&policy.applicationId==='com.ynxweb4.wallet.macos'&&
+    node.nativeChainId==='6423'&&policy.endpoint==='https://wallet-auth.ynxweb4.com/v1/auth-identity/source-current',
+    'WALLET_ISSUE_SCOPE');
+  const checkWallet=e=>check(e.registryDigest===context.inputs.registryDigest&&e.applicationId===policy.applicationId&&
+    e.productId==='wallet'&&e.platform==='macos','WALLET_ISSUE_REGISTRY');
   const rootRaw=read(request.root,16384),root=JSON.parse(rootRaw);
   check(sha(rootRaw)===policy.rootDigest,'SOURCE_ROOT');
+  if(wallet)check(root.networkId==='16366ff25bcc73c6bb95d12733be74d1ac885d3daf518ddd0e4bd4438cff243f','WALLET_ISSUE_NETWORK');
   exact(registrations,roles);
   exact(registrationWindow,['notBeforeMs','expiresAtMs']);
   const views={};
@@ -60,6 +68,8 @@ export async function prepareSource(context,request,mode){
     const verifyAt=at=>{
       const data=api.inspectOriginalProductDeviceV4IssuanceBodyDATA(role,rootRaw,enrollmentRaw,bodyRaw,policy,views,at);
       check(data.dataOnly===true&&data.authorized===false,'ISSUE_DATA');
+      if(wallet)checkWallet(role==='enrollment'?JSON.parse(bodyRaw):
+        api.verifyOriginalAuthSourceEnrollmentV2(rootRaw,enrollmentRaw,policy,views,at).enrollment);
     };
     verifyAt(start);
     finalChecks.push(()=>verifyAt(Date.now()));
@@ -91,6 +101,7 @@ export async function prepareSource(context,request,mode){
   const verify=at=>profiles.map(raw=>{
     const data=api.verifyOriginalAuthSourceProfileV2(rootRaw,enrollmentRaw,raw,policy,views,at);
     check(data.dataOnly&&data.nativeAdmission===false&&data.profile.selection.runtimeImageBindingV1,'CURRENT_PROFILE');
+    if(wallet)checkWallet(data.enrollment);
     return data;
   });
   const data=verify(start);

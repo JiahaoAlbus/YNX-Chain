@@ -65,11 +65,129 @@ The digest changes even though every existing product is preserved.
 Device creation and identity lookup import the SDK's own JSON file directly.
 An app-only overlay would leave them on the previous registry. The matching
 service, SDK, client build and original enrollment must all be reviewed for
-the new registry. Existing native-registry/prepare.mjs explicitly restricts
-the service enrollment to developer/macos. Do not submit this proposal there.
+the new registry. By default native-registry/prepare.mjs still selects the
+developer service. Only --wallet-review with the exact joint build selects
+the Wallet V4 preflight. Use the same mode for client-record/install.mjs.
+These inputs cannot activate the listener or a transaction permission.
 
 The client still needs its separately admitted application source, independent
 role registrations and leases, a reviewed runtime image selection for V4
 registered finalization or V5 HTTP proof, and client-record verification.
 An installed app, holder, signer, current service or usable session cannot be
 inferred from these checks. The original issuer and release gates stay in force.
+
+## Wallet client return and original Auth readback
+
+Run both checks from this folder with the same verified stage. The tests
+copy public files into disposable directories and do not open a listener.
+
+    YNX_SERVICE6_TEST_STAGE="$SERVICE6" node --no-addons --test candidate.test.mjs service.test.mjs
+
+The only desktop implementation is `../../../src/wallet-client-return.mjs`.
+Main reserves the wallet-auth host with `isWalletClientReturn(raw)` before
+processing inbound authorization. Its private caller uses
+`await consumeWalletClientReturn(raw, pending)`. Until Main holds its own
+outbound request it supplies no pending record. A client return then reports
+WALLET_CLIENT_ORIGINAL_REQUIRED. An inbound DApp review cannot supply it.
+
+The pending record contains exactly six properties. Keep all six in Main.
+
+- `requestOriginal` and `registrationOriginal` are original canonical UTF-8
+  JSON strings. `requestDigest` is the SDK's V4 domain-separated digest.
+- `account` is the selected canonical 0x owner. `networkId` is the independently
+  selected network matching the desktop operator projection.
+- `assertCurrent()` must return undefined synchronously or throw on a change
+  of the original request, device, account, session, revocation or epoch.
+  Recheck ownership after awaiting and before displaying the result.
+
+The client pins the exact proposed registry file and checks the device
+record digest, IDs, revision, application, network, scope, nonce, state and
+time window. A matching rejection reports only what the URL says. A
+reference remains unresolved. Neither clears an outstanding operation,
+makes a grant, enables retry or authorizes a transaction. Keep any retained
+original and UNKNOWN status. V2 returns require V3 approvals and the V2
+outcome mechanism needs its own P-256 completion. They cannot resolve V4.
+
+### Private service consumer
+
+`wallet-current.mjs` belongs in the original Auth service process. It loads
+the sibling packages/wallet-auth sources and the service-only launcher. Its
+startup reference must come from the same instance of
+`scripts/original-device-v4-server-current-launcher.mjs`. The desktop SDK
+does not include that launcher. Never move the launcher, service files or a
+registration into the renderer.
+
+- `readWalletRequestCurrentDATA(reference, expectedRaw, requestOriginal, requestDigest, abortContext)`
+  reads the retained PAIR and COMPLETE through the original provider. It
+  verifies the exact current session, live request digest, device and account,
+  then checks the same lease and original bytes again. Resolve expectedRaw
+  independently from the service's retained operation. No URL fields, claims
+  from a renderer or supplied callbacks select a session. This is a private
+  observation, with no transaction authority or completion receipt.
+- `readWalletCurrentDATA(reference, expectedRaw, issueRaw, abortContext)`
+  also compares independently retained signed history with the live bytes.
+  `inspectWalletIssueHistoryDATA(expectedRaw, issueRaw)` checks historical
+  proof math only and never establishes current status.
+- `expectedRaw` is the canonical JSON for the 17 original
+  PRODUCT_SESSION_DEVICE_V4_EXPECTED_FIELDS. `issueRaw` is canonical JSON for
+  the SDK's six stored issue inputs pairInputOriginal, completeInputOriginal,
+  sessionOriginal, challengeOriginal, pairCommittedAtMs and completeCommittedAtMs.
+  Supply a frozen `{signal}` abort context for a single observation. Use the
+  daemon's original lifecycle for abort, drain and close. Preserve partial
+  ownership and the first failure if cleanup is uncertain.
+
+### Current service limits
+
+The verified service6 startup returns PAIR_V4_SOURCE_NOT_CONFIGURED.
+Its product-pair-session-v4-source.js has no admittedServiceEntries.
+A successor requires independent approval of its protected manifest, exact
+registry, node, rootPlan and storage. Device bindings must match owner,
+device, global device, generation and both public keys. Auth checks Root
+revocations and current account policy during the read. No authenticated
+V4 remote retrieval or management transport was present. The management
+proof for cancellation and revocation is missing. The V5 deployment proof
+is specific to the developer product. Keep Wallet's independent transaction
+permission checks in desktop-wallet-authority.mjs.
+
+The checks exercise the unchanged service startup and the SDK handlers in
+an isolated copy with the proposed registry. They cover failure and
+correlation paths using public syntax data. They establish no positive
+device enrollment, signed approval, current session, OS delivery or installation.
+
+## Local service and application comparison
+
+    node --no-addons installed-status.mjs "$SERVICE6" "$ACCOUNT_QA_APP"
+
+Use an absolute canonical path. This comparison is specific to the reviewed
+unconfigured service6 tree and the account QA application. It calls the
+original issuance, current and V4 startup code from that pinned tree, drains
+the V4 reference, and checks the separate installed SDK, native inventory,
+registry, and image selector before and after. It never executes code from
+the application, changes registrations or creates identities. A zero exit
+indicates that the report was collected. Inspect each reported field.
+
+## Isolated joint service review
+
+To exercise both the new Wallet product and full identity issuance result
+retention in one SDK tree, use the reviewed Node and OpenSSL versions above.
+Keep the output outside application directories under a private 0700 parent.
+Use new paths for each build and test. This is not an activation procedure.
+
+    node --no-addons compose.mjs build "$SERVICE6" "$PRIVATE/joint"
+    node --no-addons compose.mjs verify "$PRIVATE/joint"
+    node --no-addons ../commissioning/assemble.mjs --wallet-review "$PRIVATE/joint" "$PRIVATE/review"
+    node ../retention/check.mjs --wallet-review "$PRIVATE/joint" "$PRIVATE/controls"
+
+The verified joint SDK digest is
+9d50b939c79c448903c2389a700bf16b13020e9ca851d75a2944ca4297dc30a6.
+The co-located current reader has its own pin outside the SDK inventory.
+The cold check uses this same import graph. Neither an old service6
+decision nor a prior issuer-only digest is valid for this build. A separately
+authorized, root-protected selection may be prepared with --wallet-review for
+issuer-request, issuer, current or transition only. The observer deployment
+is a distinct developer/macos service. This command cannot open it for Wallet.
+
+No client request or live signing permission is created here. The bundled
+account QA app still lacks this client identity. Before enabling a new
+installation, the product registry, independent Root plan, Node binding,
+actor, reviewed device list and journal identities must all be commissioned.

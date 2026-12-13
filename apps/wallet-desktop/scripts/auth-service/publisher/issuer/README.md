@@ -139,3 +139,21 @@ leave isolated disposable public-only journal evidence there.
 
 No signer is started. The process-exit control covers SQLite persistence,
 not physical power loss, a live identity or credential issuance.
+
+## Cold history host without a signing key
+
+When the original device log survived but the signer is offline, the protected
+custodian can run servePublisherHistory from device.mjs with the same arguments
+as servePublisherDevice, omitting handle and requiring reopen=true. This is
+the same fixed protected endpoint. Do not replace a live service or remove a
+stale socket manually. The original admin and device pins, exact database
+identity, plan, root and custody process permissions are still mandatory.
+Only lookup-original is accepted. The device journal is opened read-only.
+The original CLI recover-receipt and recover-role paths retain their own
+verified recovered results in the separate operator journal. A null result
+leaves the original claim unresolved. It must not trigger a new signature.
+This mode does not activate any current identity or grant transaction rights.
+
+issuer.test.mjs now also checks cold readback of an isolated Ed25519 denial
+with a fresh ephemeral key. This exercises signature validation and storage
+only. It does not create an admitted publisher or run a privileged host.

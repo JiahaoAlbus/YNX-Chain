@@ -3,7 +3,8 @@
 // loads the selected JS or addon, issues credentials or calls a signer.
 import {dirname,join,resolve} from 'node:path';
 import {lstatSync,realpathSync,existsSync,openSync,constants as F,fsyncSync,closeSync,writeFileSync} from 'node:fs';
-import {verifiedStage,sha,check,file} from '../commissioning/stage.mjs';
+import {execFileSync} from 'node:child_process';
+import {verifiedStage,verifiedWalletReview,walletReviewDigest,sha,check,file} from '../commissioning/stage.mjs';
 
 const loader='src/original-auth-runtime-image-source-v1.js';
 const emptyHash='215bb8b1f3a22e30d80144a6dbd2af6c9c996f6c87c0c19e3fb07c3e39cdff17';
@@ -60,14 +61,46 @@ function uniqueWrite(path,data){
   const dir=openSync(parent,F.O_DIRECTORY|F.O_RDONLY|F.O_NOFOLLOW);
   try{fsyncSync(dir);}finally{closeSync(dir);}
 }
+const ordinaryId='com.ynxweb4.wallet.macos';
+const purpose='product-session-device-registered-finalization-source-v4';
+// Scope checks only. Signature, lease and live revocation checks stay in
+// dispatchOriginalSourceV2. Neither the app nor a CLI flag chooses authority.
+export function checkWalletScope(ctx,row,record){
+  check(ctx.inputs.stamp.digest===walletReviewDigest&&row.policy.applicationId===ordinaryId&&
+    row.policy.productId==='wallet'&&row.policy.signatureContract.purpose===purpose,'CLIENT_WALLET_SCOPE');
+  if(!record)return;
+  const root=JSON.parse(record.rootRaw),env=JSON.parse(record.enrollmentRaw);
+  check(root.networkId==='16366ff25bcc73c6bb95d12733be74d1ac885d3daf518ddd0e4bd4438cff243f'&&
+    root.purpose===purpose&&env.version===2&&env.algorithmVersion==='YNX-BATCH/v0.1'&&
+    typeof env.body==='string'&&env.body.length<=87384,'CLIENT_WALLET_NETWORK');
+  const bytes=Buffer.from(env.body,'base64url');
+  check(bytes.length>0&&bytes.length<=65536&&bytes.toString('base64url')===env.body,'CLIENT_WALLET_BODY');
+  const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  check(data.purpose===purpose&&data.sourceId===row.sourceId&&data.applicationId===ordinaryId&&
+    data.platform==='macos'&&data.productId==='wallet'&&data.registryDigest===ctx.inputs.registryDigest,
+    'CLIENT_WALLET_ENROLLMENT');
+}
+function walletPackage(ctx,app,sdk){
+  const plist=join(app,'Contents/Info.plist'),prior=file(plist);
+  const id=execFileSync('/usr/bin/plutil',['-extract','CFBundleIdentifier','raw','-o','-',plist],
+    {env:{},encoding:'utf8',timeout:3000,maxBuffer:1024});
+  check((id===ordinaryId||id===ordinaryId+'\n')&&prior.equals(file(plist)),'CLIENT_WALLET_APPLICATION');
+  check(sha(file(join(sdk,'product-session-registry.json')))===ctx.inputs.registryFileDigest,'CLIENT_WALLET_REGISTRY');
+  return sha(prior);
+}
 async function run(args){
+  const wallet=args[0]==='--wallet-review';
+  if(wallet)args=args.slice(1);
   check(args.length===2||args.length===5,'CLIENT_USAGE');
   const [stage,app,request,digest,output]=args;
-  const c=await verifiedStage(stage);
+  const c=await (wallet?verifiedWalletReview:verifiedStage)(stage);
   const sdk=join(app,'Contents/Resources/packages/wallet-auth');
   check(resolve(app)===app&&realpathSync(sdk)===sdk,'CLIENT_APP');
   const sourcePath=join(sdk,loader),source=file(sourcePath);
+  const appPin=wallet?walletPackage(c,app,sdk):null;
   const row=parseSelection(source,c);
+  if(wallet)checkWalletScope(c,row);
+  else check(row.policy.productId!=='wallet'&&row.policy.applicationId!==ordinaryId,'CLIENT_REQUIRES_WALLET_REVIEW');
   protectedParents(sourcePath);
   check(process.getuid()!==0,'CLIENT_RUN_AS_USER');
   check(request&&output&&checkedDigest(digest),'CLIENT_APPROVED_REQUEST_REQUIRED');
@@ -103,9 +136,11 @@ async function run(args){
     const record={rootRaw:read(pins.root,16384),enrollmentRaw:read(pins.enrollment,393216),
       profileRaw:read(pins.profile,393216),headRaw:read(pins.head,393216)};
     check(sha(record.rootRaw)===row.policy.rootDigest&&sha(record.enrollmentRaw)===row.policy.enrollmentDigest,'CLIENT_IDENTITY_PIN');
+    if(wallet)checkWalletScope(c,row,record);
     files=new OriginalAuthRuntimeImageFilesV1(image,row.policy.signatureContract.purpose);
     files.open();
     const current=()=>{
+      if(wallet)check(walletPackage(c,app,sdk)===appPin,'CLIENT_WALLET_PACKAGE_CHANGED');
       files.rehash();files.current();
       for(const x of held)x.current();
       check(sha(file(sourcePath))===decision.selectorSHA256,'CLIENT_SELECTOR_CHANGED');
@@ -142,7 +177,7 @@ async function run(args){
 if(import.meta.main){
   try{console.log(JSON.stringify(await run(process.argv.slice(2))));}
   catch(e){
-    const code=/^(?:CLIENT_|AUTH_|SERVICE6_|IMAGE_RELEASE_)[A-Z0-9_]+$/.test(e.code)?e.code:'CLIENT_RECORD_UNAVAILABLE';
+    const code=/^(?:CLIENT_|AUTH_|SERVICE6_|IMAGE_RELEASE_|WALLET_REVIEW_)[A-Z0-9_]+$/.test(e.code)?e.code:'CLIENT_RECORD_UNAVAILABLE';
     console.error(JSON.stringify({code,admitted:false,installed:false}));process.exitCode=1;
   }
 }

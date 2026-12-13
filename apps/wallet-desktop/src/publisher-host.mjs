@@ -3,7 +3,7 @@ import {mkdtempSync,lstatSync,realpathSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {canonicalJSON} from '../../../packages/wallet-auth/src/canonical.js';
-import {selectedOperator,selectedCommand} from './publisher-enrollment.mjs';
+import {selectedOperator,selectedCommand,scheduledSnapshot} from './publisher-enrollment.mjs';
 
 function requireLive(ok){if(!ok)throw Error('PUBLISHER_SESSION_CHANGED');}
 export function exportPublicReview(userData,result){
@@ -116,19 +116,23 @@ async function scheduledStep({keyAccess,vault,userData,dialog,getWindow},selecte
     // expired first operation can only take the original readback path.
     requireLive(!before.readback.rootAnchor&&!before.readback.history.length&&!before.readback.operations.length&&
       host.untilMs>expiresAt&&lease.expiresAtMs>expiresAt&&Date.now()<issuedAt);
+    const indexDigest=scheduledSnapshot(source,before);
     const empty=()=>requireLive(['pending','recorded','receipt','role'].every(name=>exchange.read(name)===null));
     empty();
     const choice=await keyAccess.withOwnedDialog(()=>dialog.showMessageBox(window,{
       type:'question',buttons:['取消','按计划提交登记'],defaultId:0,cancelId:0,
       message:'核对隔离测试网服务登记',
       detail:['仅登记服务公钥，不批准交易。请保持窗口开启。',host.account,
-        '申请 '+operationId,'根标识 '+plan.root.rootId,'申请摘要 '+selection.reviewDigest,
+        '申请 '+operationId,'根标识 '+plan.root.rootId,'申请摘要 '+selection.reviewDigest,'预审清单 '+indexDigest,
         '开始 '+new Date(issuedAt).toISOString(),'结束 '+new Date(expiresAt).toISOString()].join('\n')}));
     if(choice.response!==1)return null;
     lease.assert();
     requireLive(Date.now()<issuedAt);
     await until(expiresAt,lease.assert,at=>at>=issuedAt?true:null);
     empty();
+    const latest=await read();
+    lease.assert();
+    requireLive(scheduledSnapshot(source,latest)===indexDigest&&Date.now()<expiresAt);
     const operatorDigest=selection.operatorDigest;
     const pending=await vault.originalPublisherEnrollment({action:'begin',operatorDigest,snapshotDigest:before.snapshotDigest});
     checkReview(pending.readback);

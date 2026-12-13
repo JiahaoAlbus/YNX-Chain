@@ -39,10 +39,7 @@ async function handleRequest(ctx,db,policy,root,current,handle,input){
     if(row.original)checkOriginal(ctx,op,root,phase,row.original);
     return {operationId,reviewDigest,phase,requestDigest,original:row.original};
   };
-  if(action==='lookup-original'){
-    check(readback===null,'ISSUER_NO_RESUBMISSION');
-    return respond(db.read(operationId));
-  }
+  if(action==='lookup-original')return readDeviceOriginal(ctx,db,policy,root,current,input);
   checkHandle(handle);
   const getMessage=op=>{
     current();
@@ -67,16 +64,48 @@ async function handleRequest(ctx,db,policy,root,current,handle,input){
   return respond(recorded);
 }
 
+// The same lookup is used by the live device and by the cold history
+// host. This path never takes a signing handle or calls claim/record.
+export function readDeviceOriginal(ctx,db,policy,root,current,input){
+  ctx.exact(input,['operationId','reviewDigest','adminDigest','phase','requestDigest','action','readback']);
+  const {operationId,reviewDigest,adminDigest,phase,requestDigest,action,readback}=input;
+  check(action==='lookup-original'&&readback===null,'ISSUER_NO_RESUBMISSION');
+  current();
+  const s=policy.selection;
+  check(adminDigest===sha(ctx.canonical(policy))&&operationId===s.operationId&&reviewDigest===s.reviewDigest&&
+    ['receipt','role'].includes(phase)&&typeof requestDigest==='string'&&/^[a-f0-9]{64}$/.test(requestDigest),
+    'ISSUER_DEVICE_BINDING');
+  const op=db.read(operationId);
+  validatePlan(ctx,policy,root,op.review,policy.ledger);
+  check(!op.withdrawn&&op.adminDigest===adminDigest&&ctx.canonical(s)===ctx.canonical(op.selection)&&
+    op[phase]?.requestDigest===requestDigest&&op.plannedAt<=op.confirmedAt&&op.confirmedAt<op.review.issuedAt,
+    'ISSUER_UNKNOWN');
+  // A role depends on the original verified receipt, never a non-empty flag.
+  if(phase==='role'){
+    check(op.receipt?.original&&op.receipt.recordedAt<op.review.expiresAt,'ISSUER_RECEIPT_REQUIRED');
+    checkOriginal(ctx,op,root,'receipt',op.receipt.original);
+  }
+  const original=op[phase].original;
+  if(original!==null)checkOriginal(ctx,op,root,phase,original);
+  current();
+  check(ctx.canonical(db.read(operationId))===ctx.canonical(op),'ISSUER_DEVICE_CHANGED');
+  current();
+  return {operationId,reviewDigest,phase,requestDigest,original};
+}
+
 // One planned operation per selected host. A restart can only reopen the same
 // device journal. A lost device journal requires operator recovery.
-export async function servePublisherDevice({stage,path,adminPath,adminDigest,devicePath,deviceDigest,
-  rootPath,planPath,planDigest,handle,reopen}){
+export function servePublisherDevice(options){return serve(options,false);}
+export function servePublisherHistory(options){return serve(options,true);}
+async function serve({stage,path,adminPath,adminDigest,devicePath,deviceDigest,
+  rootPath,planPath,planDigest,handle,reopen},history){
   check(process.getuid()===0&&process.umask()===0o117&&typeof reopen==='boolean','ISSUER_CUSTODIAN_PROCESS');
   assertOwner();
   check(!lstatSync(endpoint,{throwIfNoEntry:false}),'ISSUER_DEVICE_IN_USE');
-  checkHandle(handle);
+  if(history)check(reopen&&handle===undefined,'ISSUER_LOOKUP_ONLY');
+  else checkHandle(handle);
   const ctx=await context(stage);
-  const db=ledger(path);
+  const db=ledger(path,history);
   let admin,device,server,closing=false,active=false;
   const cleanup=()=>{try{device?.close();}finally{try{admin?.close();}finally{db.close();}}};
   try{
@@ -90,7 +119,7 @@ export async function servePublisherDevice({stage,path,adminPath,adminDigest,dev
     check(policy.ledger.path!==db.id.path,'ISSUER_SEPARATION');
     const {operationId,rootDigest}=policy.selection;
     const root=ctx.parse(ctx.read(rootPath,rootDigest)),plan=ctx.parse(ctx.read(planPath,planDigest));
-    await matchIssuerKey(handle,root);
+    if(!history)await matchIssuerKey(handle,root);
     let floor=Date.now();
     const current=()=>{
       const now=Date.now();check(!closing&&now>=floor,'ISSUER_DEVICE_INACTIVE');floor=now;
@@ -108,6 +137,7 @@ export async function servePublisherDevice({stage,path,adminPath,adminDigest,dev
       const timer=setTimeout(()=>socket.destroy(),5000);
       readFrame(ctx,socket).then(input=>{
         check(!socket.destroyed,'ISSUER_CLIENT_GONE');
+        if(history)return readDeviceOriginal(ctx,db,policy,root,current,input);
         return handleRequest(ctx,db,policy,root,current,handle,input);
       }).then(result=>{
         current();socket.end(ctx.canonical(result)+'\n');

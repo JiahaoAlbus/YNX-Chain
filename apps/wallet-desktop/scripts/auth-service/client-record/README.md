@@ -47,3 +47,19 @@ The output conveys no authority. The positive live path requires the
 registered service, independent approval and a selected release.
 
     YNX_SERVICE6_TEST_STAGE="$SERVICE6" YNX_TEST_BUILD7_APP="$QA_APP" node --test install.test.mjs
+
+## Ordinary Wallet V4 deployment
+
+Use the same reviewed joint SDK as native-registry and commissioning.
+The CLI only stages an original record after actual current verification.
+
+    node --no-addons install.mjs --wallet-review "$JOINT" "$PROTECTED_APP" "$DECISION" "$SHA256" "$OUTPUT"
+    YNX_WALLET_REVIEW_STAGE="$JOINT" YNX_TEST_ACCOUNT_QA="$QA_APP" node --no-addons --test wallet.test.mjs
+
+The decision must pin the exact joint SDK digest from client-scope/compose.mjs.
+The inventory, actual installed bundle ID and product registry, selected
+application, enrollment, source, YNX network and V4 purpose must agree.
+The same bundle metadata is checked again after the live call. QA apps
+are expected to fail the ordinary Wallet check. No registry file is edited.
+A scope comparison is not identity approval, transaction authority or evidence
+of a valid signature. The service6 entry point cannot select Wallet.

@@ -276,3 +276,8 @@ body[data-wallet-stage='workspace'] #desktop-welcome { display:none; }
 #pair-card { width:100%; box-sizing:border-box; font:14px/1.6 monospace; }
 #pair-dialog button { margin:8px 8px 0 0; }
 #pair-dialog [hidden] { display:none; }
+.desktop-approved .local-origin { row-gap:10px; }
+.desktop-approved .local-origin strong { min-width:0; overflow-wrap:anywhere; }
+.desktop-approved .local-origin p { flex-basis:100%; margin:0; color:var(--ynx-text-secondary); }
+.desktop-approved .local-origin :is(button[hidden],p:empty) { display:none; }
+.desktop-approved .local-origin button { min-height:40px; padding:8px 14px; }

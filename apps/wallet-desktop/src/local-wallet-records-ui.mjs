@@ -55,13 +55,43 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     item.append(summary,facts);
     return item;
   }
-  function permissionRow(row) {
+  function permissionRow(row,live) {
     const item=doc.createElement('div'),origin=make('strong',row.origin);
     item.className='local-origin';origin.dir='ltr';
     const date=new Date(row.approvedAt);
     const time=make('time',t('Approved ','授权时间 ')+date.toLocaleString(doc.documentElement.lang));
     time.dateTime=date.toISOString();
     item.append(origin,time);
+    if(typeof api.removeLocalGrant==='function'&&typeof row.removalId==='string'){
+      const remove=make('button',t('Remove address access','撤销地址访问'));
+      remove.className='local-remove';remove.type='button';
+      const confirm=make('button',t('Confirm removal','确认撤销'));
+      const cancel=make('button',t('Cancel','取消'));
+      confirm.type=cancel.type='button';confirm.className='local-confirm';cancel.className='local-cancel';
+      const note=make('p','');note.setAttribute('role','status');
+      let busy=false;
+      const toggle=review=>{remove.hidden=review;confirm.hidden=cancel.hidden=!review;
+        note.textContent=review?t('Remove access on this device? Remote sessions are separate.','仅撤销本机地址访问。远端会话需另外断开。'):'';};
+      toggle(false);
+      remove.onclick=()=>{if(live()&&!busy)toggle(true);};
+      cancel.onclick=()=>{if(live()&&!busy)toggle(false);};
+      confirm.onclick=async()=>{
+        if(busy||confirm.hidden||!live())return;
+        busy=true;confirm.disabled=cancel.disabled=true;
+        const account=getContext().account;
+        note.textContent=t('Removing…','正在撤销…');
+        try{
+          const reply=await api.removeLocalGrant(row.removalId);
+          if(!live())return;
+          if(reply?.ok!==true||reply.value?.account!==account||reply.value?.removalId!==row.removalId||
+             reply.value?.removedLocally!==true)throw Error();
+          await permissions.refresh();
+        }catch{
+          if(live())note.textContent=t('Removal unconfirmed. Refresh to check saved access.','撤销结果未确认，请刷新核对本机权限。');
+        }
+      };
+      item.append(remove,note,confirm,cancel);
+    }
     return item;
   }
 
@@ -85,7 +115,8 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
       const matches=needle?rows.filter(row=>[row.hash,row.invoiceId,row.intentId,row.operationId].some(id=>id?.includes(needle))):rows;
       if(reset){list.replaceChildren();shown=0;}
       const end=Math.min(matches.length,shown+20);
-      for(;shown<end;shown++)list.append(render(matches[shown]));
+      const ticket=generation;
+      for(;shown<end;shown++)list.append(render(matches[shown],()=>current(ticket)));
       more.hidden=shown>=matches.length;
       status.textContent=!rows.length?empty():!matches.length?t('No matching local record.','未查到匹配的本机记录。'):
         t('Showing '+shown+' of '+matches.length,'已显示 '+shown+' 条，共 '+matches.length+' 条');

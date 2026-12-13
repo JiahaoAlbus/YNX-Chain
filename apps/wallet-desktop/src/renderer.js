@@ -357,6 +357,9 @@ async function act(action) {
 }
 
 function authorizationErrorText(result) {
+  if (result?.code?.startsWith('WALLET_CLIENT_')) return document.documentElement.lang.startsWith('zh')
+    ? '无法核对钱包的原请求，授权状态未知。本次返回没有授予权限。'
+    : 'Could not verify the original Wallet request. Authorization is unknown. This return granted no permissions.';
   if (result?.callbackOutcomeUnknown) return "The original return link may already have been delivered. Its outcome is unknown; it will not be automatically sent or signed again.";
   if((result?.underlyingCode??result?.code)==='SESSION_REFERENCE_RETURN_REQUIRED'&&result?.sessionOriginal?.signed&&result.sessionOriginal.storageConfirmed&&result.sessionOriginal.cleanupComplete)return "Your original signed result is safely retained. The small-reference return service is required before it can be delivered. Unlocking again will not fix that service dependency; no new signature or return was sent.";
   if(result?.sessionOriginal?.signed)return result.sessionOriginal.storageConfirmed&&result.sessionOriginal.cleanupComplete?"The original signed result is retained. Unlock Wallet to revalidate and recover that same result; do not create another signature.":"The original signing result is retained or its storage/cleanup is unresolved. No new signature will be created. Preserve this Wallet for read-only recovery.";

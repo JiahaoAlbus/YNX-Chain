@@ -608,6 +608,12 @@ export class DesktopWalletAuthority {
     catch (error) { if (!existing) await this.#undoGrant(origin,permission); throw error; }
     return Object.freeze({ origin, account: status.account });
   }
+  async localPermissionSelections(account,current){
+    const entries=await this.permissions.selectedGrants(account,current);
+    current();
+    return entries.map(({row,revoke})=>({row,remove:()=>revoke(origin=>this.#clearOriginPending(origin))}));
+  }
+
   async revokeOrigin(originInput) { const origin=exactHttpsOrigin(originInput);let pass;try{pass=this.permissions.revoke(origin);}catch(error){try{this.#clearOriginPending(origin);}catch{}throw error;}let cleanupError,cleanupFailed=false;try{this.#clearOriginPending(origin);}catch(error){cleanupFailed=true;cleanupError=error;}await pass;if(cleanupFailed)throw cleanupError;return Object.freeze({origin,revoked:true}); }
 
   async #requestConnectedPQ(input,connection){

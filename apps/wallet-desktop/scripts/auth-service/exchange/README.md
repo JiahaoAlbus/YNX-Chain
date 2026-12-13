@@ -33,11 +33,13 @@ and mode 0700. The last path component is SHA-256 of UTF-8 operationId.
 
     node --no-addons prepare.mjs "$STAGE" "$INPUT" "$INPUT_SHA" "$EXPORT" "$SELECTION_SHA" "$PRIVATE/$OP_SHA"
 
-Keep REVIEW.json and its five inputs together. Preflight generates one
+Keep REVIEW-INDEX.json and its five inputs together. Preflight generates one
 nonce. Never replace a previous operation or move its deadline. Before
 proceeding, compare both manifest pins, the service host, the original
 Vault identity and the review digest with the independent parties.
-Install first-enrollment.json and exchange.json under Publisher. Provision
+Install first-enrollment.json, exchange.json and REVIEW-INDEX.json under Publisher.
+The operator checks the protected index against the exact Vault snapshot before
+review and before the first write. A read-only lookup does not require an empty Vault. Provision
 /Library/Application Support/YNX Wallet QA/Exchange/<reviewDigest> with
 root-owned protected ancestry. Its two real child directories publisher
 and issuer belong to the two corresponding uids and the dedicated gid,
