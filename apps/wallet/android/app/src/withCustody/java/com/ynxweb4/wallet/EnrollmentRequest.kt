@@ -26,3 +26,34 @@ internal fun supportsRequest(level: Int, api: Int, protectedConfirmation: Boolea
         3 -> api >= 31 && strongBox
         else -> false
     }
+// The issuer's "inspect" command hashes the signed body. Its separate
+// ChallengeHandoff verifier also prints the hash of the attestation challenge.
+// Keep the two distinct when comparing with the operator's public evidence.
+internal fun challengeComparison(ticket: DeviceChallenge): String =
+    "签发输入摘要 / Challenge input\n" + ticket.value.hex() +
+        "\n\n挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value)
+
+// A historical reply returns only display text. No ticket, key-generation
+// handle or mutable state leaves this read-only path, even inside its window.
+internal fun historicalReply(
+    issuer: IssuerChallenge, version: Long, signer: String,
+    request: ByteArray, expectedHash: String, envelope: ByteArray, at: Long
+): String {
+    val original = EnrollmentRequest.read(issuer, version, signer, request)
+    require(!original.current && original.hash == expectedHash)
+    val ticket = issuer.verify(request, envelope)
+    val time = when {
+        at < ticket.issued -> "尚未生效 / Not yet active"
+        !ticket.live(at) -> "已过期 / Expired"
+        else -> "核对时位于原有效期内 / Within the original window when checked"
+    }
+    return "签发方签名与升级前的申请匹配 · Build ${original.version}\n" +
+        "Issuer signature matches the earlier request.\n\n" +
+        "仅供核对，不能用于当前版本登记。请与原签发方核对进度，勿重新申请。\n" +
+        "Read only. No enrollment on this build. Check with the issuer. Do not reapply.\n\n" +
+        "$time\n" + java.time.Instant.ofEpochSecond(ticket.issued) + " – " +
+        java.time.Instant.ofEpochSecond(ticket.expires) + "\n\n" +
+        "原请求摘要 / Original request SHA-256\n${original.hash}\n\n" +
+        "签发公钥摘要 / Issuer SPKI\n${issuer.keyHash}\n\n" +
+        challengeComparison(ticket)
+}

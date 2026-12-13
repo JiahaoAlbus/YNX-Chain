@@ -1,4 +1,4 @@
-import {explainDeviceCheck} from "./src/i18n/approvalReadiness";
+import {explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
 import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -410,7 +410,16 @@ function DeviceApprovalCheck({locale}:{locale:WalletLocale}){
     try{facts=await setup.inspectDevice()}catch{facts=null}
     if(ticket!==revision.current)return;
     setChecking(false);
-    if(AppState.currentState==="active")Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh));
+    if(AppState.currentState!=="active")return;
+    const details=explainInstallation(facts,zh);
+    Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh),
+      details?[
+        {text:zh?"核对安装信息":"Check installation",onPress:()=>{
+          if(ticket===revision.current&&AppState.currentState==="active")
+            Alert.alert(zh?"设备登记前核对":"Before device enrollment",details);
+        }},
+        {text:zh?"关闭":"Close",style:"cancel"}
+      ]:undefined);
   }
   return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={checking} onPress={()=>void inspect()}/>;
 }

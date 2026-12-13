@@ -21,6 +21,8 @@ internal fun approvalReadiness(host: Activity): WritableMap {
             else -> "unknown"
         }
     }.getOrDefault("unknown")
+    val installation = runCatching { EnrollmentStore.installation(host) }.getOrNull()
+    var issuerFingerprint: String? = null
     var minimum: Int? = null
     val pin = runCatching {
         val assets = checkNotNull(host.assets.list(""))
@@ -35,7 +37,9 @@ internal fun approvalReadiness(host: Activity): WritableMap {
                 } else "expired"
             }
             else -> {
-                minimum = host.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }.minimum
+                val issuer = host.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }
+                minimum = issuer.minimum
+                issuerFingerprint = issuer.keyHash
                 "present"
             }
         }
@@ -49,6 +53,11 @@ internal fun approvalReadiness(host: Activity): WritableMap {
         putString("confirmation", probe { api >= 28 && ConfirmationPrompt.isSupported(host) })
         putString("strongBox", probe { api >= 31 && host.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE) })
         putString("issuer", pin)
+        installation?.let {
+            putString("build", it.version.toString())
+            putString("appSigner", it.signer)
+            issuerFingerprint?.let { hash -> putString("issuerFingerprint", hash) }
+        }
         minimum?.let { putInt("minimum", it) }
     }
 }

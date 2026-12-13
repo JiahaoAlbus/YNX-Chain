@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {explainDeviceCheck} from "./approvalReadiness";
+import {explainDeviceCheck,explainInstallation} from "./approvalReadiness";
 const facts={api:36,lock:"yes",strong:"enrolled",strongBox:"yes",confirmation:"yes",issuer:"present"};
 test("Device inspection cannot infer enrollment from a supporting phone",()=>{
   assert.match(explainDeviceCheck(facts,false),/Device proof still required/);
@@ -44,4 +44,18 @@ test("guide qualified users to inspect an enrollment, never promise a new one",(
   for(const value of [{minimum:3},{api:29},{confirmation:"unknown"},{strong:"setup"},{lock:"no"},{issuer:"expired"},{minimum:undefined}]){
     assert.doesNotMatch(explainDeviceCheck({...device,...value},true),/准备设备审批证明/);
   }
+});
+test("pre-enrollment comparison includes only the actual APK fields and configured issuer",()=>{
+  const installed={build:"49",appSigner:"ab".repeat(32),issuerFingerprint:"cd".repeat(32),issuer:"present",other:"hidden"};
+  const chinese=explainInstallation(installed,true)!;
+  assert.match(chinese,/com\.ynxweb4\.wallet · Build 49/);
+  assert.ok(chinese.includes(installed.appSigner)&&chinese.includes(installed.issuerFingerprint));
+  assert.doesNotMatch(chinese,/hidden/);
+  for(const issuer of ["missing","expired","invalid","unsupported","legacy",undefined]){
+    const view=explainInstallation({...installed,issuer},false)!;
+    assert.ok(!view.includes(installed.issuerFingerprint));
+    assert.match(view,/does not prove enrollment/);
+  }
+  for(const row of [{build:"049"},{build:"49\nfoo"},{appSigner:"0".repeat(64)},{appSigner:"wrong"}])
+    assert.equal(explainInstallation({...installed,...row},false),null);
 });

@@ -50,3 +50,23 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
     pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
   ].filter(Boolean).join("\n\n");
 }
+
+// Public comparison fields only. Do not print arbitrary bridge values or infer
+// registration, release qualification, a request or an approval from them.
+export function explainInstallation(value:unknown,zh:boolean):string|null {
+  if(!value||typeof value!=="object")return null;
+  const row=value as Record<string,unknown>;
+  const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)&&!/^0+$/.test(v);
+  if(typeof row.build!=="string"||!/^[1-9][0-9]{0,18}$/.test(row.build)||!hash(row.appSigner))return null;
+  const issuer=row.issuer==="present"&&hash(row.issuerFingerprint)
+    ? (zh?"签发公钥 SHA-256":"Issuer SPKI SHA-256")+"\n"+row.issuerFingerprint
+    : row.issuer==="missing"?(zh?"未配置签发公钥":"No issuer key included")
+    : (zh?"签发公钥未核实":"Issuer key not verified");
+  return [
+    "com.ynxweb4.wallet · Build "+row.build,
+    (zh?"应用签名证书 SHA-256":"App signer certificate SHA-256")+"\n"+row.appSigner,
+    issuer,
+    zh?"请通过独立渠道与发行方核对，切勿提供私钥或恢复材料。这些信息不代表已登记。":
+      "Compare independently with the publisher. Never share private keys or recovery material. This does not prove enrollment."
+  ].join("\n\n");
+}

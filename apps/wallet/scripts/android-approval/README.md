@@ -151,3 +151,21 @@ These JVM controls cover the original v1 parser, a public P-256 known-answer
 vector, exact app and device binding, negative envelopes and the attestation
 challenge field. They do not attest to an installed app, a real signed
 device challenge, hardware, the authenticated issuer or a live transaction.
+
+### Confirm the installed build and recover an earlier request
+
+Use **Check device for transfers → Check installation** to compare the local
+version, APK signer certificate SHA-256, and, where supplied, the V2 issuer
+SPKI SHA-256 with independent release records. This uses the installation
+fields read by the request producer. An absent key cannot start enrollment.
+Do not uninstall the app or clear storage to get a fresh request.
+
+After an update with the same signer and issuer, a pending earlier request
+can be compared with the original issuer's **lookup** output using **Check
+original reply**. Select only the original signed envelope. The app checks
+the signature and local request and shows the original dates. The check
+does not import the challenge, enable enrollment on the newer build, or
+establish current authorization. The V2 **Challenge input** is the SHA-256
+of the signed body, as printed by issuer **inspect**. **Challenge
+fingerprint** is the separate SHA-256 of the attestation challenge printed
+by the handoff verifier. Never substitute either for a registration record.

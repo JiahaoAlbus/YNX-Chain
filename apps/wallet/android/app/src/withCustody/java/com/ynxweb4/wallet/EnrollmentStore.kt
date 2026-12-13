@@ -27,18 +27,33 @@ internal class EnrollmentStore private constructor(
 ) {
     companion object {
         private val guard = Any()
-        @Suppress("DEPRECATION")
-        fun open(ctx: Context): EnrollmentStore {
+        private fun requirePackage(ctx: Context) {
             check(Build.VERSION.SDK_INT >= 28 && BuildConfig.BUILD_TYPE == "release")
             check(ctx.packageName == "com.ynxweb4.wallet")
             check(ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
+        }
+
+        // This is exactly the signer and version used for an installation
+        // request. Displaying them never supplies a missing issuer.
+        data class Installation(val version: Long, val signer: String)
+
+        @Suppress("DEPRECATION")
+        fun installation(ctx: Context): Installation {
+            requirePackage(ctx)
+            val pkg = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signer = checkNotNull(pkg.signingInfo).apkContentsSigners.single().toByteArray()
+            check(pkg.longVersionCode > 0 && signer.isNotEmpty())
+            return Installation(pkg.longVersionCode, fingerprint(signer))
+        }
+
+        fun open(ctx: Context): EnrollmentStore {
+            requirePackage(ctx)
             val assets = checkNotNull(ctx.assets.list(""))
             if (useLegacy(assets)) return EnrollmentStore(ctx,
                 ctx.assets.open(DeviceChallenge.ASSET).use { DeviceChallenge.read(it) }, null, 0L, "")
             val issuer = ctx.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }
-            val pkg = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            val signer = checkNotNull(pkg.signingInfo).apkContentsSigners.single().toByteArray()
-            return EnrollmentStore(ctx, null, issuer, pkg.longVersionCode, fingerprint(signer))
+            val installed = installation(ctx)
+            return EnrollmentStore(ctx, null, issuer, installed.version, installed.signer)
         }
     }
 
@@ -85,6 +100,13 @@ internal class EnrollmentStore private constructor(
         val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
         reserve(request, current.request(version, signer, nonce))
         originalRequest(false)
+    }
+
+    // Re-open the original after the document picker and independently bind
+    // it to this installed signer + issuer. Never reserve, write or generate.
+    fun inspectHistoricalReply(bytes: ByteArray, expected: String): String = synchronized(guard) {
+        check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
+        historicalReply(checkNotNull(issuer), version, signer, originalRequest(true), expected, bytes, now())
     }
 
     fun preview(bytes: ByteArray, expected: String): DeviceChallenge = synchronized(guard) {

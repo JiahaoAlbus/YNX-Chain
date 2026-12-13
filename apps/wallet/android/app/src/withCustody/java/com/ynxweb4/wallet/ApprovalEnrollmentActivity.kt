@@ -63,6 +63,7 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
 private const val SAVE_CHAIN = 401
 private const val SAVE_REQUEST = 402
 private const val IMPORT_CHALLENGE = 403
+private const val CHECK_HISTORY = 404
 
 class ApprovalEnrollmentActivity : Activity() {
     private lateinit var store: EnrollmentStore
@@ -159,6 +160,7 @@ class ApprovalEnrollmentActivity : Activity() {
                 show("本机已有登记请求 · Build ${pending.version}\n原请求摘要 / Original request SHA-256\n" + pending.hash + identity)
                 if (!pending.current) {
                     message.append("\n\n这是升级前的请求。请联系原签发方核对进度，勿重新申请或清除数据。\nEarlier build. Check this request with the original issuer. Do not reset or reapply.")
+                    button(action, "核对原签发回复 / Check original reply") { choose(CHECK_HISTORY, pending.hash) }
                     return@runTask
                 }
             }
@@ -183,7 +185,9 @@ class ApprovalEnrollmentActivity : Activity() {
             "请与签发方核对挑战摘要，再首次创建硬件审批密钥。此操作不会批准付款或完成登记。\nConfirm the challenge fingerprint with your issuer before creating the hardware key. No payment or registration."
         }
         val protection = if (ticket.level == 3) "StrongBox" else "TEE / StrongBox"
-        show("$description\n\n$protection\n挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value) +
+        val comparison = if (store.issuer != null) challengeComparison(ticket)
+            else "挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value)
+        show("$description\n\n$protection\n" + comparison +
             "\n\n有效期至 / Expires\n" + java.time.Instant.ofEpochSecond(ticket.expires))
         if (!existing && !ticket.live(now())) {
             message.append("\n\n请求未生效或已过期 / Request not active or expired")
@@ -205,7 +209,7 @@ class ApprovalEnrollmentActivity : Activity() {
 
     private fun choose(code: Int, expected: String? = null) {
         picker = Picker(code, expected)
-        val importing = code == IMPORT_CHALLENGE
+        val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY
         runCatching {
             startActivityForResult(Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = when (code) {
@@ -224,7 +228,7 @@ class ApprovalEnrollmentActivity : Activity() {
     @Deprecated("Android activity result")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (!::store.isInitialized || code !in SAVE_CHAIN..IMPORT_CHALLENGE) return
+        if (!::store.isInitialized || code !in SAVE_CHAIN..CHECK_HISTORY) return
         revision++
         val selected = picker
         picker = null
@@ -233,6 +237,13 @@ class ApprovalEnrollmentActivity : Activity() {
             it.scheme == "content" && !it.authority.isNullOrBlank() &&
                 it.authority != packageName && !it.authority!!.startsWith("$packageName.")
         } ?: return show("请选择本地文档 / Select a local document")
+        if (code == CHECK_HISTORY) {
+            runTask("无法核实原回复。请联系原签发方查询，勿重新申请。\nCannot verify the original reply. Contact the issuer. Do not reapply.", {
+                val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }
+                store.inspectHistoricalReply(bytes, checkNotNull(selected.expected))
+            }) { show(it) }
+            return
+        }
         if (code == IMPORT_CHALLENGE) {
             runTask("挑战无效。请核对原设备请求、签发方签名和有效期。\nInvalid challenge. Check the original request, issuer signature and deadline.", {
                 val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }

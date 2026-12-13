@@ -23,6 +23,26 @@ fun main() {
     denied { EnrollmentRequest.read(issuer(2), 45, "34".repeat(32), bytes) }
     denied { EnrollmentRequest.read(issuer(3), 45, signer, bytes) }
     denied { EnrollmentRequest.read(issuer(2), 45, signer, bytes.copyOf(bytes.size - 1)) }
+    val source = issuer(2)
+    val issued = 1800000000L
+    val body = source.signingInput(bytes, 2, issued, issued + 60, ByteArray(32) { 3 })
+    // The RFC6979 "sample" signature cannot authenticate this challenge.
+    val otherSignature = "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716" +
+        "022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+    source.verifySignature("sample".toByteArray(), otherSignature.unhex())
+    val unrelated = body + "$otherSignature\n".toByteArray()
+    val kept = bytes.copyOf()
+    for (time in listOf(issued - 1, issued, issued + 60)) {
+        denied { historicalReply(source, 46, signer, bytes, fresh.hash, unrelated, time) }
+        denied { historicalReply(source, 45, signer, bytes, fresh.hash, unrelated, time) }
+        denied { historicalReply(source, 46, signer, replaced, fresh.hash, unrelated, time) }
+        denied { historicalReply(source, 46, signer, bytes, fresh.hash, ByteArray(385), time) }
+    }
+    check(kept.contentEquals(bytes))
+    val values = challengeComparison(DeviceChallenge(digest(body), 2, issued, issued + 60))
+    check(values.contains("Challenge input\n" + fingerprint(body) + "\n"))
+    check(values.endsWith("Challenge fingerprint\n" + fingerprint(digest(body))))
+    println("PASS issuer input vs fingerprint and rejection of unrelated historical replies")
     println("PASS exact request resume, changed installation, read-only upgrade and invalid request")
     for (api in 27..36) for (confirmation in listOf(false,true)) for (box in listOf(false,true)) {
         check(supportsRequest(2, api, confirmation, box) == (api >= 28 && confirmation))
