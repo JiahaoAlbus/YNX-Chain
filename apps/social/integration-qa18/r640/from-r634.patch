@@ -1,0 +1,4616 @@
+diff --git a/cmd/ynx-social-m1qa-release/main.go b/cmd/ynx-social-m1qa-release/main.go
+index 4cef12009..07348ea84 100644
+--- a/cmd/ynx-social-m1qa-release/main.go
++++ b/cmd/ynx-social-m1qa-release/main.go
+@@ -199,6 +199,21 @@ func verify(path, id string, revision int64) (version cb.SocialM1QARegistrationV
+ 	return p.RegistrationVersion(context.Background(), id, revision)
+ }
+ 
++// A repeated selector can silently replace an earlier expected build or
++// registration. Reject it before resolving either candidate or startup data.
++type singleFlag struct {
++	flag.Value
++	seen bool
++}
++
++func (f *singleFlag) Set(s string) error {
++	if f.seen {
++		return errUsage
++	}
++	f.seen = true
++	return f.Value.Set(s)
++}
++
+ func run(args []string, out io.Writer) error {
+ 	fs := flag.NewFlagSet("ynx-social-m1qa-release", flag.ContinueOnError)
+ 	fs.SetOutput(io.Discard)
+@@ -219,12 +234,14 @@ func run(args []string, out io.Writer) error {
+ 			code = 16
+ 		case "17":
+ 			code = 17
++		case "18":
++			code = 18
+ 		default:
+ 			return errUsage
+ 		}
+ 		return nil
+ 	})
+-	// Keep the legacy version-only contract for R3/R4. For R5/R6 require the
++	// Keep the legacy version-only contract for R3/R4. For QA16 and later require the
+ 	// exact artifact digest as an additional check on public inspection. This
+ 	// argument cannot supply a server release pin or change verification.
+ 	var apk string
+@@ -239,14 +256,16 @@ func run(args []string, out io.Writer) error {
+ 	path := fs.String("startup", "", "approved public startup metadata (absolute path)")
+ 	id := fs.String("registration-id", "", "expected registration ID")
+ 	revision := fs.Int64("revision", 0, "expected exact revision")
++	fs.VisitAll(func(f *flag.Flag) { f.Value = &singleFlag{Value: f.Value} })
+ 	if fs.Parse(args) != nil || fs.NArg() != 0 {
+ 		return errUsage
+ 	}
++	provided := func(name string) bool { return fs.Lookup(name).Value.(*singleFlag).seen }
+ 	enc := json.NewEncoder(out)
+ 	switch *mode {
+ 	case "candidate":
+-		if *path != "" || *id != "" || *revision != 0 ||
+-			(apk != "" && !versionSpecified) || ((code == 16 || code == 17) && apk == "") {
++		if provided("startup") || provided("registration-id") || provided("revision") ||
++			(apk != "" && !versionSpecified) || (code >= 16 && apk == "") {
+ 			return errUsage
+ 		}
+ 		a, err := cb.SocialM1QAAndroidCandidateForVersion(code)
+@@ -266,7 +285,7 @@ func run(args []string, out io.Writer) error {
+ 		}
+ 		return enc.Encode(result)
+ 	case "verify":
+-		if versionSpecified || apk != "" || *registry != "" || *id == "" || *revision < 1 || *path == "" {
++		if versionSpecified || apk != "" || provided("registry-digest") || *id == "" || *revision < 1 || *path == "" {
+ 			return errUsage
+ 		}
+ 		version, err := verify(*path, *id, *revision)
+diff --git a/cmd/ynx-social-m1qa-release/qa18_test.go b/cmd/ynx-social-m1qa-release/qa18_test.go
+new file mode 100644
+index 000000000..f579606a2
+--- /dev/null
++++ b/cmd/ynx-social-m1qa-release/qa18_test.go
+@@ -0,0 +1,70 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"testing"
++
++	cb "github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++func TestQA18CLIRejectsCrossVersionAndMissing(t *testing.T) {
++	a, err := cb.SocialM1QAAndroidCandidateForVersion(17)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var out bytes.Buffer
++	for _, args := range [][]string{
++		{"-mode", "candidate", "-version-code", "18"},
++		{"-mode", "candidate", "-version-code", "018", "-apk-sha256", a.TargetArtifactDigest},
++		{"-mode", "candidate", "-version-code", "18", "-version-code", "17", "-apk-sha256", a.TargetArtifactDigest},
++		{"-mode", "candidate", "-version-code", "18", "-apk-sha256", a.TargetArtifactDigest, "-apk-sha256", a.TargetArtifactDigest},
++		{"-mode", "candidate", "-version-code", "17", "-apk-sha256", a.TargetArtifactDigest, "-registry-digest", a.CallbackManifestDigest, "-registry-digest", a.CertificateDigest},
++		{"-mode", "candidate", "-version-code", "17", "-apk-sha256", a.TargetArtifactDigest, "-registration-id", "wrong", "-registration-id", ""},
++		{"-mode", "verify", "-version-code", "18", "-apk-sha256", a.TargetArtifactDigest},
++		{"-mode", "verify", "-mode", "candidate", "-version-code", "17", "-apk-sha256", a.TargetArtifactDigest},
++	} {
++		out.Reset()
++		if err := run(args, &out); !errors.Is(err, errUsage) || out.Len() != 0 {
++			t.Fatal("unexpected candidate/verification selection", args[0:2], err)
++		}
++	}
++}
++
++func TestQA18CLIRequiresExactOriginal(t *testing.T) {
++	var out bytes.Buffer
++	a, err := cb.SocialM1QAAndroidCandidateForVersion(18)
++	for _, code := range []int{16, 17} {
++		b, e := cb.SocialM1QAAndroidCandidateForVersion(code)
++		if e != nil {
++			t.Fatal(e)
++		}
++		e = run([]string{"-mode", "candidate", "-version-code", "18", "-apk-sha256", b.TargetArtifactDigest}, &out)
++		if e == nil || out.Len() != 0 {
++			t.Fatal("prior APK selected as QA18")
++		}
++		if errors.Is(err, cb.ErrSocialM1QAProfileNotConfigured) && !errors.Is(e, err) {
++			t.Fatal("expected explicit missing pair", e)
++		}
++	}
++	if errors.Is(err, cb.ErrSocialM1QAProfileNotConfigured) {
++		t.Log("QA18 CLI returned not configured, no candidate bytes")
++		return
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := run([]string{"-mode", "candidate", "-version-code", "18", "-apk-sha256", a.TargetArtifactDigest}, &out); err != nil {
++		t.Fatal(err)
++	}
++	var v struct {
++		Android  cb.SocialM1QAAndroidCandidate `json:"android"`
++		Verified *bool                         `json:"registrationVerified"`
++	}
++	if json.Unmarshal(out.Bytes(), &v) != nil || v.Verified == nil || *v.Verified || v.Android != a || a.VersionCode != 18 {
++		t.Fatal("inspection must return only the exact unregistered build")
++	}
++}
+diff --git a/cmd/ynx-sociald/login_runtime.go b/cmd/ynx-sociald/login_runtime.go
+index 6b0c59680..54b8e14fd 100644
+--- a/cmd/ynx-sociald/login_runtime.go
++++ b/cmd/ynx-sociald/login_runtime.go
+@@ -29,6 +29,7 @@ type socialRuntimeReleases struct {
+ }
+ 
+ type socialLoginRuntime struct {
++	sgTransport                 string
+ 	m1qaProfile                 *centralbrowserfamily.SocialM1QATrustedProfile
+ 	accountOperation            *kernel.SocialAccountOperationRuntime
+ 	operationOwner              *centralbrowserfamily.SocialM1QAOperationOwner
+diff --git a/cmd/ynx-sociald/login_server.go b/cmd/ynx-sociald/login_server.go
+index 24fc264a4..8d607cdf5 100644
+--- a/cmd/ynx-sociald/login_server.go
++++ b/cmd/ynx-sociald/login_server.go
+@@ -101,6 +101,10 @@ func runSocialHTTPServer(server *http.Server, runtime *socialLoginRuntime, confi
+ 	if server.MaxHeaderBytes == 0 {
+ 		server.MaxHeaderBytes = 16 * 1024
+ 	}
++	sg, selectedErr := selectedSGTransport(server, runtime, config, qa)
++	if selectedErr != nil {
++		return selectedErr
++	}
+ 	var err error
+ 	if config.enabled {
+ 		pair, loadErr := tls.LoadX509KeyPair(config.certificate, config.key)
+@@ -120,6 +124,10 @@ func runSocialHTTPServer(server *http.Server, runtime *socialLoginRuntime, confi
+ 			if err = validateSocialPrivateLoopbackQACertificate(leaf, pair.Certificate, ca, now, server.Addr, config.privateLoopback); err != nil {
+ 				return err
+ 			}
++		} else if sg != nil {
++			if _, _, err = kernel.CheckSocialSGQATLS(pair.Certificate, now); err != nil {
++				return errSocialTLSConfiguration
++			}
+ 		} else if validateSocialServerTLSIdentity(leaf, now, runtime != nil, needsM1QATLS) != nil {
+ 			return errSocialTLSConfiguration
+ 		}
+@@ -132,7 +140,7 @@ func runSocialHTTPServer(server *http.Server, runtime *socialLoginRuntime, confi
+ 			}
+ 		}
+ 		owned.Certificates = []tls.Certificate{pair}
+-		if config.privateLoopback != nil {
++		if config.privateLoopback != nil || sg != nil {
+ 			owned.MinVersion = tls.VersionTLS13
+ 			owned.MaxVersion = tls.VersionTLS13
+ 			owned.NextProtos = []string{"http/1.1"}
+@@ -161,6 +169,9 @@ func runSocialHTTPServer(server *http.Server, runtime *socialLoginRuntime, confi
+ 				return err
+ 			}
+ 		}
++		if sg != nil {
++			return serveRegisteredSG(server, sg)
++		}
+ 		if bindErr := kernel.BindSocialNativeTLSReceiver(server); bindErr != nil {
+ 			return bindErr
+ 		}
+diff --git a/cmd/ynx-sociald/login_tls_sg.go b/cmd/ynx-sociald/login_tls_sg.go
+new file mode 100644
+index 000000000..49a553ebc
+--- /dev/null
++++ b/cmd/ynx-sociald/login_tls_sg.go
+@@ -0,0 +1,69 @@
++package main
++
++import (
++	"crypto/tls"
++	"errors"
++	"github.com/JiahaoAlbus/YNX-Chain/internal/social/kernel"
++	"net"
++	"net/http"
++)
++
++const socialSGTransportVersion = "sg-tls13-v1"
++
++// Selected solely by the independently pinned startup contract. Legacy and
++// production listeners retain their original identity requirements.
++func selectedSGTransport(server *http.Server, ordinary *socialLoginRuntime, config socialServerTLSConfig, qa []*socialLoginRuntime) (*socialLoginRuntime, error) {
++	var selected *socialLoginRuntime
++	n := 0
++	for _, r := range qa {
++		if r == nil {
++			continue
++		}
++		n++
++		if r.sgTransport != "" {
++			selected = r
++		}
++	}
++	if selected == nil {
++		return nil, nil
++	}
++	if n != 1 || selected.sgTransport != socialSGTransportVersion || ordinary != nil || config.privateLoopback != nil || !config.enabled ||
++		server == nil || server.Addr != kernel.SocialSGQAListener || selected.m1qaProfile == nil ||
++		selected.operationOwner == nil || selected.accountOperation == nil || !selected.operationOwnerTransferred ||
++		(selected.nativeSource == nil) != (selected.nativePublisher == nil) {
++		return nil, errSocialTLSConfiguration
++	}
++	return selected, nil
++}
++
++func serveRegisteredSG(server *http.Server, selected *socialLoginRuntime) (result error) {
++	// Pass the identical TLS listener into BaseContext and Serve. ServeTLS
++	// would wrap it again, losing identity. Never listen on the public network.
++	tcp, err := net.Listen("tcp4", kernel.SocialSGQAListener)
++	if err != nil {
++		return err
++	}
++	l := tls.NewListener(tcp, server.TLSConfig)
++	transferred := false
++	defer func() {
++		if !transferred {
++			result = errors.Join(result, l.Close())
++		}
++	}()
++	var static http.Handler
++	if a, ok := server.Handler.(*socialAssetSelection); ok && a.assets != nil {
++		static = a.assets.serveOr(http.NotFoundHandler())
++	}
++	if err = kernel.BindSocialSGQATransport(server, l, static, selected.m1qaProfile, selected.operationOwner, selected.nativeSource); err != nil {
++		return err
++	}
++	if err = kernel.BindSocialNativeTLSReceiver(server); err != nil {
++		return err
++	}
++	transferred = true
++	err = server.Serve(l)
++	if errors.Is(err, http.ErrServerClosed) {
++		return nil
++	}
++	return err
++}
+diff --git a/cmd/ynx-sociald/login_tls_sg_test.go b/cmd/ynx-sociald/login_tls_sg_test.go
+new file mode 100644
+index 000000000..f4dcf35c4
+--- /dev/null
++++ b/cmd/ynx-sociald/login_tls_sg_test.go
+@@ -0,0 +1,87 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"encoding/base64"
++	"encoding/json"
++	"github.com/JiahaoAlbus/YNX-Chain/internal/social/kernel"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestR11ConfigurationPinsTheSGChoiceToOperationGroup(t *testing.T) {
++	// Nonsecret input to the metadata decoder only. Never installed or signed.
++	c := map[string]any{}
++	for _, k := range []string{"rootPath", "profilePath", "loginStateDirectory", "loginSealKeyFile", "loginSignerConfigFile", "operationRootPath", "operationCertificatePath", "operationNodeConfigPath", "operationPrivateKeyFile"} {
++		c[k] = "/data/" + k
++	}
++	for _, k := range []string{"rootDigest", "profileDigest", "expectedRegistryDigest", "expectedTargetArtifactDigest", "expectedCertificateDigest", "expectedCallbackManifestDigest", "expectedAssetLinksDigest", "operationRootDigest", "operationCertificateDigest", "operationNodeConfigDigest"} {
++		c[k] = strings.Repeat("a", 64)
++	}
++	for _, k := range []string{"rootBytes", "profileBytes", "operationRootBytes", "operationCertificateBytes", "operationNodeConfigBytes"} {
++		c[k] = 1024
++	}
++	c["operationKeyId"] = "test"
++	c["operationPublicKey"] = base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("p", 32)))
++	decode := func() (socialM1QAStartupMetadata, error) {
++		b, e := json.Marshal(c)
++		if e != nil {
++			t.Fatal(e)
++		}
++		return decodeSocialM1QAStartupMetadata(b)
++	}
++	if meta, err := decode(); err != nil || meta.sgTransport != "" {
++		t.Fatal("legacy", err)
++	}
++	c["m1qaTransport"] = "sg-tls13-v1"
++	if meta, err := decode(); err != nil || meta.sgTransport != "sg-tls13-v1" || meta.operation == nil {
++		t.Fatal("SG", err)
++	}
++	for _, bad := range []any{"", "other", nil, "sg-tls13-v1 ", 1} {
++		c["m1qaTransport"] = bad
++		if _, err := decode(); err == nil {
++			t.Fatal("bad mode")
++		}
++	}
++	c["m1qaTransport"] = "sg-tls13-v1"
++	for k := range c {
++		if strings.HasPrefix(k, "operation") {
++			delete(c, k)
++		}
++	}
++	if _, err := decode(); err == nil {
++		t.Fatal("profile-only mode")
++	}
++}
++func TestR11SGModeHasNoPublicOrOrdinaryFallback(t *testing.T) {
++	srv := &http.Server{Addr: kernel.SocialSGQAListener}
++	cfg := socialServerTLSConfig{enabled: true}
++	sg := &socialLoginRuntime{sgTransport: socialSGTransportVersion}
++	if selected, err := selectedSGTransport(srv, nil, cfg, []*socialLoginRuntime{{}}); selected != nil || err != nil {
++		t.Fatal("legacy")
++	}
++	for _, addr := range []string{"0.0.0.0:443", "127.0.0.1:18443", kernel.SocialSGQAListener} {
++		srv.Addr = addr
++		if selected, err := selectedSGTransport(srv, nil, cfg, []*socialLoginRuntime{sg}); err == nil || selected != nil {
++			t.Fatal("no approval", addr)
++		}
++	}
++	if _, err := selectedSGTransport(srv, &socialLoginRuntime{}, cfg, []*socialLoginRuntime{sg}); err == nil {
++		t.Fatal("mixed mode")
++	}
++}
++func TestR11StaticOnlyRetainsManifestRoutesWithoutProductFallback(t *testing.T) {
++	a := &socialPublicStaticAssets{files: map[string]socialPublicAsset{"/app.html": {body: []byte("page"), contentType: "text/html; charset=utf-8"}}}
++	handler := a.handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("used product fallback") }))
++	static := handler.(*socialAssetSelection).assets.serveOr(http.NotFoundHandler())
++	for p, code := range map[string]int{"/app.html": 200, "/wallet-auth/callback?state=public": 200, "/v4/login/status": 404, "/not-an-asset": 404} {
++		rec := httptest.NewRecorder()
++		static.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
++		if rec.Code != code {
++			t.Fatal(p, rec.Code)
++		}
++	}
++}
+diff --git a/cmd/ynx-sociald/m1qa_login_construction.go b/cmd/ynx-sociald/m1qa_login_construction.go
+index 26c361afa..9b112cb12 100644
+--- a/cmd/ynx-sociald/m1qa_login_construction.go
++++ b/cmd/ynx-sociald/m1qa_login_construction.go
+@@ -11,6 +11,7 @@ import (
+ // this private startup slot. No ENV, request, flag or public setter selects it.
+ // Nil is deliberate until that actual approved selection is supplied.
+ type socialM1QALoginStartupSelection struct {
++	sgTransport              string
+ 	firstDevice              *firstEnrollmentStartup
+ 	ordinarySourceInputsPath string
+ 	profile                  centralbrowserfamily.SocialM1QATrustedProfileConfig
+@@ -45,6 +46,7 @@ func openSelectedM1QALoginRuntime(ctx context.Context, selection *socialM1QALogi
+ 	}
+ 	// Work with the same genuine owners, without mutating the startup selection.
+ 	// Metadata selects construction, never a pre-authorized operation instance.
++	r.sgTransport = selection.sgTransport
+ 	effective := *selection
+ 	if selection.provisioning != nil {
+ 		effective.operation, err = r.provisionM1QAOperation(ctx, selection.provisioning, selection.runtime)
+diff --git a/cmd/ynx-sociald/m1qa_login_selection_config.go b/cmd/ynx-sociald/m1qa_login_selection_config.go
+index 7336fcf1a..a32d16d4f 100644
+--- a/cmd/ynx-sociald/m1qa_login_selection_config.go
++++ b/cmd/ynx-sociald/m1qa_login_selection_config.go
+@@ -35,6 +35,7 @@ var (
+ // Ordinary public deployment metadata only. Owner objects, approval booleans,
+ // private material, clocks and protocol overrides cannot be decoded from it.
+ type socialM1QAStartupMetadata struct {
++	sgTransport              string
+ 	profile                  centralbrowserfamily.SocialM1QATrustedProfileConfig
+ 	directory                string
+ 	sealKeyFile              string
+@@ -145,7 +146,7 @@ func loadSocialM1QALoginStartupSelection(ctx context.Context, lookup func(string
+ 			return nil, true, errSocialM1QAStartupConfiguration
+ 		}
+ 	}
+-	selection := &socialM1QALoginStartupSelection{profile: m.profile, runtime: runtime, provisioning: m.operation, firstDevice: firstDevice, ordinarySourceInputsPath: m.ordinarySourceInputsPath}
++	selection := &socialM1QALoginStartupSelection{profile: m.profile, runtime: runtime, provisioning: m.operation, firstDevice: firstDevice, ordinarySourceInputsPath: m.ordinarySourceInputsPath, sgTransport: m.sgTransport}
+ 	if m.native != nil {
+ 		selection.nativeHost, selection.firstDevice, err = loadSocialM1QANativeStartupSelection(ctx, m, selection.runtime, append(paths, runtime.PrivateKeyFile))
+ 		if err != nil {
+@@ -230,6 +231,7 @@ func decodeSocialM1QAStartupMetadata(data []byte) (socialM1QAStartupMetadata, er
+ 		"nativeMinimumStatusSequence":       &native.source.MinimumStatusSequence,
+ 	}
+ 	required := len(fields) + len(sizes)
++	fields["m1qaTransport"] = &out.sgTransport
+ 	fields["ordinarySourceInputsPath"] = &out.ordinarySourceInputsPath
+ 	for key, target := range firstDeviceFields {
+ 		fields[key] = target
+@@ -320,6 +322,15 @@ func decodeSocialM1QAStartupMetadata(data []byte) (socialM1QAStartupMetadata, er
+ 			nativeCount++
+ 		}
+ 	}
++	if seen["m1qaTransport"] {
++		required++
++		// No operator/HTTP override. Metadata was independently hash pinned.
++		if operationCount == 0 || out.sgTransport != socialSGTransportVersion ||
++			(nativeCount != 0 && native.source.ExpectedTLSSPKIDigest != kernel.SocialSGQAKeyDigest) ||
++			(nativeCount == 0 && firstDeviceCount != 0) {
++			return out, errSocialM1QAStartupConfiguration
++		}
++	}
+ 	if seen["ordinarySourceInputsPath"] {
+ 		required++
+ 		if nativeCount == 0 || !validOrdinaryFile(out.ordinarySourceInputsPath) {
+diff --git a/cmd/ynx-sociald/public_static.go b/cmd/ynx-sociald/public_static.go
+index cbd65243e..f21dc1839 100644
+--- a/cmd/ynx-sociald/public_static.go
++++ b/cmd/ynx-sociald/public_static.go
+@@ -33,7 +33,7 @@ var socialPublicAssetsAdmittedManifestDigest string
+ var errSocialPublicStaticSelection = errors.New("Social public asset selection invalid or unavailable")
+ 
+ type socialPublicManifest struct {
+-	Version int                     `json:"version"`
++	Version int                      `json:"version"`
+ 	Files   []socialPublicFileRecord `json:"files"`
+ }
+ type socialPublicFileRecord struct {
+@@ -287,7 +287,19 @@ func loadSocialPublicStaticAssets(lookup func(string) (string, bool), admittedDi
+ // The frozen r3 original product/source handlers do not register assetlinks.
+ // If that ownership changes, its path must be removed from this static carrier;
+ // API/SSO/source namespaces are unconditionally delegated below.
++type socialAssetSelection struct {
++	http.Handler
++	assets *socialPublicStaticAssets
++}
++
+ func (a *socialPublicStaticAssets) handler(next http.Handler) http.Handler {
++	if a == nil {
++		return next
++	}
++	return &socialAssetSelection{a.serveOr(next), a}
++}
++
++func (a *socialPublicStaticAssets) serveOr(next http.Handler) http.Handler {
+ 	if a == nil {
+ 		return next
+ 	}
+diff --git a/internal/centralbrowserfamily/qa18/CANDIDATE.json b/internal/centralbrowserfamily/qa18/CANDIDATE.json
+new file mode 100644
+index 000000000..c6e827d80
+--- /dev/null
++++ b/internal/centralbrowserfamily/qa18/CANDIDATE.json
+@@ -0,0 +1,12 @@
++{
++  "packageId": "com.ynx.social.m1qa",
++  "versionCode": 18,
++  "versionName": "1.0.12-INCOMPLETE-QA-P02R25-R6",
++  "targetArtifactDigest": "f2d68c2f412bac5c502b335a504aa497b7bc4412ec46ec0de2b18a924128969d",
++  "certificateDigest": "d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e",
++  "callbackManifestDigest": "c3287ee10ae35e2da2976ad6eceaa22fb7516557cb65366885e577355ba93336",
++  "assetLinksFileSha256": "f8965a46e28dc2ab144cbd4f4f919742af60492988710dc5c8e754b647bcb825",
++  "packagedManifestSha256": "8d525ccd600dbfb4955472df8e00b984342c3f29a0ab48ce224e07a0c224bb1d",
++  "androidDomainVerified": "VERIFY_SEPARATELY_ON_DEVICE",
++  "status": "PUBLIC_CANDIDATE_ONLY_NO_REGISTRATION_OR_GRANT"
++}
+diff --git a/internal/centralbrowserfamily/qa18/QA18_CALLBACK_MANIFEST.json b/internal/centralbrowserfamily/qa18/QA18_CALLBACK_MANIFEST.json
+new file mode 100644
+index 000000000..4879e1717
+--- /dev/null
++++ b/internal/centralbrowserfamily/qa18/QA18_CALLBACK_MANIFEST.json
+@@ -0,0 +1 @@
++{"callback":{"component":"com.ynx.social.matrix.VeilSocialQaLoginCallbackActivity","excludeFromRecents":true,"exported":true,"intentFilters":[{"actions":["android.intent.action.VIEW"],"autoVerify":true,"categories":["android.intent.category.BROWSABLE","android.intent.category.DEFAULT"],"data":[{"host":"social.ynxweb4.com","path":{"match":"exact","value":"/sso/m1qa/callback"},"scheme":"https"}]}],"launchMode":"standard"},"package":"com.ynx.social.m1qa","schema":"ynx.social.qa-apk-callback-manifest.v1","signerSha256":["d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e"],"versionCode":18,"versionName":"1.0.12-INCOMPLETE-QA-P02R25-R6"}
+diff --git a/internal/centralbrowserfamily/social_m1qa_android_versions.go b/internal/centralbrowserfamily/social_m1qa_android_versions.go
+index 709477a18..9ed89fa64 100644
+--- a/internal/centralbrowserfamily/social_m1qa_android_versions.go
++++ b/internal/centralbrowserfamily/social_m1qa_android_versions.go
+@@ -55,6 +55,18 @@ var qa17Callback []byte
+ 
+ const qa17Version = "1.0.12-INCOMPLETE-QA-P02R25-R6"
+ 
++// QA18 keeps QA17's display name. The label alone never creates a build.
++// Only a reviewed source change with both real public originals and their
++// independently fixed digests can add the entry to androidBuilds.
++//
++//go:embed qa18/CANDIDATE.json
++var qa18Candidate []byte
++
++//go:embed qa18/QA18_CALLBACK_MANIFEST.json
++var qa18Callback []byte
++
++const qa18Version = "1.0.12-INCOMPLETE-QA-P02R25-R6"
++
+ func androidBuilds() []androidBuild {
+ 	return []androidBuild{
+ 		qa14Build(),
+@@ -82,6 +94,14 @@ func androidBuilds() []androidBuild {
+ 			callbackSHA:  "10eeadcec3f8762cfddb410841a6107d9f4c5d26815f42add9774c50f0bf9906",
+ 			candidate:    qa17Candidate, callback: qa17Callback,
+ 		},
++		{
++			code: 18, name: qa18Version,
++			apk:          "f2d68c2f412bac5c502b335a504aa497b7bc4412ec46ec0de2b18a924128969d",
++			signer:       qa14Signer,
++			candidateSHA: "95d6637328fd9098936b465de2053398ede95796298f51ef4ab6004c97a1f897",
++			callbackSHA:  "c3287ee10ae35e2da2976ad6eceaa22fb7516557cb65366885e577355ba93336",
++			candidate:    qa18Candidate, callback: qa18Callback,
++		},
+ 	}
+ }
+ 
+@@ -91,7 +111,8 @@ func validAndroidVersion(code int, name string) bool {
+ 	return code == 14 && name == qa14Version ||
+ 		code == 15 && name == qa15Version ||
+ 		code == 16 && name == qa16Version ||
+-		code == 17 && name == qa17Version
++		code == 17 && name == qa17Version ||
++		code == 18 && name == qa18Version
+ }
+ 
+ func (b androidBuild) decode() (SocialM1QAAndroidCandidate, error) {
+@@ -106,6 +127,21 @@ func (b androidBuild) decode() (SocialM1QAAndroidCandidate, error) {
+ 		a.AndroidDomainVerified != "VERIFY_SEPARATELY_ON_DEVICE" {
+ 		return SocialM1QAAndroidCandidate{}, ErrSocialM1QAProfileInvalid
+ 	}
++	if b.code >= 16 {
++		// These generations use the exact Android producer's pretty JSON and
++		// a single LF. Reject duplicate fields or a renamed older pair even
++		// if supplied with freshly computed public input hashes.
++		original, err := json.MarshalIndent(a, "", "  ")
++		if err != nil || !bytes.Equal(append(original, '\n'), b.candidate) ||
++			b.signer != qa14Signer || !bytes.HasSuffix(b.callback, []byte{'\n'}) {
++			return SocialM1QAAndroidCandidate{}, ErrSocialM1QAProfileInvalid
++		}
++		for _, other := range androidBuilds() {
++			if b.code != other.code && (b.apk == other.apk || b.callbackSHA == other.callbackSHA) {
++				return SocialM1QAAndroidCandidate{}, ErrSocialM1QAProfileInvalid
++			}
++		}
++	}
+ 	// One LF belongs to the Android digest, not to the canonical JSON object.
+ 	v, err := m1parse(bytes.TrimSuffix(b.callback, []byte{'\n'}))
+ 	signers, ok := v["signerSha256"].([]any)
+diff --git a/internal/centralbrowserfamily/social_m1qa_qa18_test.go b/internal/centralbrowserfamily/social_m1qa_qa18_test.go
+new file mode 100644
+index 000000000..657359449
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_m1qa_qa18_test.go
+@@ -0,0 +1,146 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"errors"
++	"fmt"
++	"testing"
++)
++
++// The R6 label is shared. The code, original APK and original callback are not.
++func TestQA18R6VersionBoundary(t *testing.T) {
++	const r6 = "1.0.12-INCOMPLETE-QA-P02R25-R6"
++	if !validAndroidVersion(17, r6) || !validAndroidVersion(18, r6) ||
++		validAndroidVersion(16, r6) || validAndroidVersion(18, qa16Version) ||
++		validAndroidVersion(18, r6+" ") || validAndroidVersion(19, r6) {
++		t.Fatal("wrong version contract")
++	}
++	for _, b := range androidBuilds() {
++		if b.code == 17 {
++			b.code = 18
++			if _, err := b.decode(); err == nil {
++				t.Fatal("QA17 bytes became QA18")
++			}
++			return
++		}
++	}
++	t.Fatal("missing original QA17")
++}
++
++func TestQA18PublicPairOrUnconfigured(t *testing.T) {
++	var builds []SocialM1QAAndroidCandidate
++	for _, code := range []int{16, 17, 18} {
++		a, err := SocialM1QAAndroidCandidateForVersion(code)
++		if code == 18 && errors.Is(err, ErrSocialM1QAProfileNotConfigured) {
++			if a != (SocialM1QAAndroidCandidate{}) {
++				t.Fatal("partial candidate")
++			}
++			for _, b := range androidBuilds() {
++				if b.code == 18 {
++					t.Fatal("configured but unavailable")
++				}
++			}
++			if d, err := SocialM1QAReleaseDigestForVersion(18, qa14CandidateSHA); d != "" || !errors.Is(err, ErrSocialM1QAProfileNotConfigured) {
++				t.Fatal("unpublished build returned a digest")
++			}
++			t.Log("QA18 original pair not embedded; refusal checked")
++			continue
++		}
++		if err != nil || a.VersionCode != code || a.CertificateDigest != qa14Signer {
++			t.Fatal(code, err)
++		}
++		builds = append(builds, a)
++	}
++	for _, a := range builds {
++		for _, b := range builds {
++			if a.VersionCode == b.VersionCode {
++				continue
++			}
++			t.Run(fmt.Sprintf("%d_vs_%d", a.VersionCode, b.VersionCode), func(t *testing.T) {
++				if a.TargetArtifactDigest == b.TargetArtifactDigest || a.CallbackManifestDigest == b.CallbackManifestDigest {
++					t.Fatal("aliased originals")
++				}
++				c := inspectionFields(a)
++				c.ExpectedCallbackManifestDigest = b.CallbackManifestDigest
++				if _, err := SocialM1QAAndroidForProfile(c); err == nil {
++					t.Fatal("mixed pair accepted")
++				}
++			})
++		}
++	}
++}
++
++// These comparisons take place only on public metadata. No profile, approval,
++// signer or operation is created by the test.
++func TestQA18RejectRegistrationFromOtherGeneration(t *testing.T) {
++	for _, code := range []int{16, 17, 18} {
++		a, err := SocialM1QAAndroidCandidateForVersion(code)
++		if code == 18 && errors.Is(err, ErrSocialM1QAProfileNotConfigured) {
++			continue
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		otherCode := 16
++		if code == 16 {
++			otherCode = 17
++		}
++		other, err := SocialM1QAAndroidCandidateForVersion(otherCode)
++		if err != nil {
++			t.Fatal(err)
++		}
++		b := SocialM1QAProfileBinding{
++			PackageID: a.PackageID, TargetArtifactDigest: a.TargetArtifactDigest,
++			CallbackManifestDigest: a.CallbackManifestDigest, CertificateDigest: a.CertificateDigest,
++			AssetLinksDigest: a.AssetLinksFileSHA256,
++			IssuedAtMs:       1000,
++			RegistrationID:   fmt.Sprintf("social-qa%d-profile-19700101T000001Z", code),
++		}
++		if !b.matchesAndroidRegistration(a) {
++			t.Fatal("exact public identity did not compare", code)
++		}
++		wrongCode := 18
++		if code == 18 {
++			wrongCode = 17
++		}
++		for _, id := range []string{fmt.Sprintf("social-qa%d-profile-19700101T000001Z", other.VersionCode),
++			fmt.Sprintf("social-qa%d-profile-19700101T000001Z", wrongCode),
++			fmt.Sprintf("social-qa%d-operation-19700101T000001Z", code), fmt.Sprintf("social-qa%d-profile-", code),
++			fmt.Sprintf("social-qa%d-profile-19700101T000002Z", code)} {
++			wrong := b
++			wrong.RegistrationID = id
++			if wrong.matchesAndroidRegistration(a) {
++				t.Fatal("role/generation mismatch", code)
++			}
++		}
++		wrong := b
++		wrong.IssuedAtMs += 1000
++		if wrong.matchesAndroidRegistration(a) {
++			t.Fatal("same version, different issuance batch")
++		}
++		wrong = b
++		wrong.TargetArtifactDigest = other.TargetArtifactDigest
++		if wrong.matchesAndroidRegistration(a) {
++			t.Fatal("crossed APK")
++		}
++		wrong = b
++		wrong.CallbackManifestDigest = other.CallbackManifestDigest
++		if wrong.matchesAndroidRegistration(a) {
++			t.Fatal("crossed callback")
++		}
++	}
++}
++
++func TestQA18RejectEditedCandidateShape(t *testing.T) {
++	for _, b := range androidBuilds() {
++		if b.code < 16 {
++			continue
++		}
++		b.candidate = append([]byte("{\"versionCode\":"+fmt.Sprint(b.code)+","), b.candidate[1:]...)
++		b.candidateSHA = m1sha(b.candidate)
++		if _, err := b.decode(); err == nil {
++			t.Fatal("rehashed duplicate field accepted")
++		}
++	}
++}
+diff --git a/internal/centralbrowserfamily/social_m1qa_registration.go b/internal/centralbrowserfamily/social_m1qa_registration.go
+index d904e093a..7a866ac47 100644
+--- a/internal/centralbrowserfamily/social_m1qa_registration.go
++++ b/internal/centralbrowserfamily/social_m1qa_registration.go
+@@ -5,6 +5,9 @@ package centralbrowserfamily
+ import (
+ 	"context"
+ 	"os"
++	"strconv"
++	"strings"
++	"time"
+ )
+ 
+ func (b SocialM1QAProfileBinding) matchesRegistration(id string, revision int64, registryDigest string) bool {
+@@ -13,7 +16,28 @@ func (b SocialM1QAProfileBinding) matchesRegistration(id string, revision int64,
+ 		m1hash(registryDigest) && b.RegistryDigest == registryDigest
+ }
+ 
+-// Both packaging versions use the original QA14 sidecar contract.
++// Compare the held signed binding with the selected build, not just the
++// registration ID repeated by the caller. A QA batch label can only reject
++// a mismatch; it can never supply a missing signature, pin or current owner.
++func (b SocialM1QAProfileBinding) matchesAndroidRegistration(a SocialM1QAAndroidCandidate) bool {
++	if !validAndroidVersion(a.VersionCode, a.VersionName) ||
++		b.PackageID != a.PackageID || b.TargetArtifactDigest != a.TargetArtifactDigest ||
++		b.CallbackManifestDigest != a.CallbackManifestDigest ||
++		b.CertificateDigest != a.CertificateDigest || b.AssetLinksDigest != a.AssetLinksFileSHA256 {
++		return false
++	}
++	// The two public QA roles use the same UTC batch tag. For a labelled
++	// profile require the exact version, role and original issuance second.
++	if a.VersionCode >= 16 && strings.HasPrefix(b.RegistrationID, "social-qa") {
++		tag := time.UnixMilli(b.IssuedAtMs).UTC().Format("20060102T150405Z")
++		return b.RegistrationID == "social-qa"+strconv.Itoa(a.VersionCode)+"-profile-"+tag
++	}
++	// Opaque original IDs have no version semantics. The full signed tuple,
++	// exact caller ID, revision and registry checks remain mandatory.
++	return true
++}
++
++// All packaging versions use the original QA14 sidecar contract.
+ // Exact public registry digest preimage supplied by the original issuer.
+ // No new key in the signed-off startup config, no path from the request.
+ // This service consumes a digest, not a new registry schema. Do not decode,
+@@ -79,7 +103,7 @@ func (p *SocialM1QATrustedProfile) RegistrationVersion(ctx context.Context, id s
+ 	p.leave()
+ 	selected, err := socialM1QAStartupAndroid(c, socialM1QAReleasePin)
+ 	if err != nil || size < 1 || selected.VersionCode == 0 || selected != a ||
+-		!b.matchesRegistration(id, revision, c.ExpectedRegistryDigest) {
++		!b.matchesRegistration(id, revision, c.ExpectedRegistryDigest) || !b.matchesAndroidRegistration(a) {
+ 		return zero, ErrSocialM1QAProfileInvalid
+ 	}
+ 	if err := p.Current(ctx); err != nil {
+diff --git a/internal/centralbrowserfamily/social_native_public_chain.go b/internal/centralbrowserfamily/social_native_public_chain.go
+new file mode 100644
+index 000000000..e93457ae9
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_public_chain.go
+@@ -0,0 +1,221 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"errors"
++	"time"
++)
++
++// Pins are only extra restrictions on the three already authenticated QA18
++// owners. No trust key, grant, instance ID, binary hash or head comes from a
++// request, a test issuer, or from the bytes supplied for a status refresh.
++const (
++	qa18NativeRootSHA    = "80c58d5796ef99abd3619627b218de28c18983f835b8696bdce907e90bf29de6"
++	qa18LoginRootSHA     = "629467a853d5cc90b4ae993548bf8e63f6d73663bad69c354496afb87789cd55"
++	qa18OperationRootSHA = "bcbec848bc940f41cda9b8d09c46bf3771f173eb306fc277e2c29a91a5a8357a"
++	qa18StatusLimit      = 256 // current plus the existing 255 predecessor slots
++)
++
++var (
++	ErrSocialNativeHeadUnavailable = errors.New("SOCIAL_NATIVE_CURRENT_HEAD_UNAVAILABLE")
++	ErrSocialNativeHeadChanged     = errors.New("SOCIAL_NATIVE_CURRENT_HEAD_CHANGED")
++	ErrSocialNativeHeadConflict    = errors.New("SOCIAL_NATIVE_HEAD_ROLLBACK_OR_FORK")
++	ErrSocialNativeWindowClosed    = errors.New("SOCIAL_NATIVE_SIGNED_WINDOW_CLOSED")
++	ErrSocialNativeChannelBusy     = errors.New("SOCIAL_NATIVE_CHANNEL_BUSY")
++)
++
++type qa18Head struct {
++	seq    int64
++	digest string
++}
++
++// Remember even a newer head observed during a failed/cancelled read. A
++// subsequent lookup cannot regress to the older, still unexpired active file.
++// The publisher separately owns persistent high water across process death.
++type qa18HeadFloor struct {
++	seq      int64
++	verified int64
++	seen     [qa18StatusLimit + 1]string
++	conflict bool
++}
++
++func (f *qa18HeadFloor) observe(h qa18Head) error {
++	if f.conflict {
++		return ErrSocialNativeHeadConflict
++	}
++	if h.seq > qa18StatusLimit {
++		// A real later record cannot be replaced by the last representable one.
++		f.conflict = true
++		return ErrSocialNativeHeadConflict
++	}
++	if h.seq < 1 || !m1hash(h.digest) {
++		if h.seq > f.seq {
++			f.seq = h.seq
++		}
++		return ErrSocialNativeHeadUnavailable
++	}
++	if h.seq < f.seq || (f.seen[h.seq] != "" && f.seen[h.seq] != h.digest) {
++		f.conflict = true
++		return ErrSocialNativeHeadConflict
++	}
++	f.seq, f.seen[h.seq] = h.seq, h.digest
++	return nil
++}
++
++// Remember a fully authenticated same-instance prefix BEFORE checking
++// publisher agreement. A failed handover cannot make a previously observed
++// withdrawal disappear. This is only a veto, never a freshness oracle.
++func (f *qa18HeadFloor) remember(chain []string) error {
++	if f.conflict {
++		return ErrSocialNativeHeadConflict
++	}
++	if len(chain) == 0 || len(chain) > qa18StatusLimit || int64(len(chain)) < f.verified {
++		return ErrSocialNativeHeadChanged
++	}
++	for i, d := range chain {
++		if prev := f.seen[i+1]; prev != "" && prev != d {
++			f.conflict = true
++			return ErrSocialNativeHeadConflict
++		}
++	}
++	for i, d := range chain {
++		f.seen[i+1] = d
++	}
++	f.verified = int64(len(chain))
++	return nil
++}
++
++// This check only narrows the original verifier. It cannot admit a status.
++// It also remembers digests of intermediate heads not yet installed locally.
++func (f *qa18HeadFloor) match(chain []string) error {
++	if f.conflict {
++		return ErrSocialNativeHeadConflict
++	}
++	if f.seq < 1 || f.seq < f.verified || int64(len(chain)) != f.seq || f.seen[f.seq] == "" {
++		return ErrSocialNativeHeadChanged
++	}
++	for i, d := range chain {
++		if pinned := f.seen[i+1]; pinned != "" && pinned != d {
++			f.conflict = true
++			return ErrSocialNativeHeadConflict
++		}
++	}
++	return nil
++}
++
++type qa18Window struct{ issued, effective, expires int64 }
++
++func (w qa18Window) within(parent qa18Window, max int64) bool {
++	return w.issued >= 0 && w.issued >= parent.issued && w.issued <= w.effective &&
++		w.effective < w.expires && w.expires <= parent.expires && w.expires-w.issued <= max
++}
++
++func (w qa18Window) live(at int64) bool {
++	return at >= w.effective && at < w.expires
++}
++
++func qa18Batch(v SocialM1QARegistrationVersion, op SocialM1QAOperationOwnerBinding) bool {
++	// A node registration digest alone is shared across APK generations.
++	tag := time.UnixMilli(v.IssuedAtMs).UTC().Format("20060102T150405Z")
++	return v.Android.VersionCode == 18 && v.Android.VersionName == qa18Version &&
++		v.RegistrationID == "social-qa18-profile-"+tag &&
++		op.RegistrationID == "social-qa18-operation-"+tag &&
++		v.Revision == 1 && op.Revision == 1 &&
++		v.IssuedAtMs == op.IssuedAtMs && v.ExpiresAtMs == op.ExpiresAtMs &&
++		v.IssuedAtMs%1000 == 0 && m1validProfileWindow(v.IssuedAtMs, v.ExpiresAtMs)
++}
++
++type qa18PublicChain struct {
++	registration string
++	history      []string
++	status       string
++	window       qa18Window
++	deadline     time.Time
++	hashes       []string
++}
++
++func (d qa18PublicChain) currentAt(now time.Time) bool {
++	return d.window.live(now.UnixMilli()) && now.Before(d.deadline)
++}
++
++// Recheck the old holder's canonical signed *status* domain for each record,
++// including the current head. Keep the authenticated registration byte-for-
++// byte, never copy the root, the launcher selection, or any account evidence
++// to the output. All historical records must already be effective. Expired
++// predecessors are only links, never a replacement for the last record.
++func qa18VerifyChain(o *SocialNativeInstanceSource, profile qa18Window, now int64) (qa18PublicChain, error) {
++	var zero qa18PublicChain
++	raw := o.registrationRaw
++	if o.config.RootDigest != qa18NativeRootSHA || m1sha([]byte(o.rootRaw)) != qa18NativeRootSHA ||
++		len(raw) == 0 || o.config.RegistrationDigest != m1sha([]byte(raw)) ||
++		len(o.statusHistoryRaw) != len(o.config.StatusHistory) ||
++		len(o.statusHistoryRaw) >= qa18StatusLimit || nativeStatusHistorySelectors(o.config) != nil {
++		return zero, ErrSocialNativeInstanceInvalid
++	}
++	root, err := m1parse([]byte(o.rootRaw))
++	if err != nil {
++		return zero, err
++	}
++	key, err := m1OperationPublic(m1str(root, "publicKey"))
++	if err != nil {
++		return zero, err
++	}
++	// Registration fields and both delegated purposes were verified by Open.
++	// Recheck the immutable original signature here, without a second schema.
++	fields := make([]string, 0, len(o.registration))
++	for k := range o.registration {
++		fields = append(fields, k)
++	}
++	reg, err := nativeSignedBody([]byte(raw), fields, socialNativeRegistrationDomain, key)
++	if err != nil || len(fields) != 26 {
++		return zero, ErrSocialNativeInstanceInvalid
++	}
++	issued := m1int(reg, "issuedAtMs")
++	rw := qa18Window{issued, issued, m1int(reg, "expiresAtMs")}
++	if !rw.within(profile, 86400000) || !rw.live(now) {
++		return zero, ErrSocialNativeWindowClosed
++	}
++	d := qa18PublicChain{registration: raw, history: append([]string(nil), o.statusHistoryRaw...), status: o.statusRaw}
++	var previous string
++	for i := 0; i <= len(d.history); i++ {
++		item, digest := d.status, o.config.StatusDigest
++		if i < len(d.history) {
++			item, digest = d.history[i], o.config.StatusHistory[i].Digest
++		}
++		if m1sha([]byte(item)) != digest {
++			return zero, ErrSocialNativeInstanceInvalid
++		}
++		b, e := nativeOriginalStatusBody([]byte(item), reg, o.config.RegistrationDigest, key)
++		if e != nil {
++			return zero, e
++		}
++		state := m1str(b, "status")
++		w := qa18Window{m1int(b, "issuedAtMs"), m1int(b, "effectiveAtMs"), m1int(b, "expiresAtMs")}
++		if !w.within(rw, 30000) || w.effective > now || m1int(b, "statusSequence") != int64(i+1) ||
++			!qa18Transition(previous, state) || (i > 0 && (m1str(b, "previousStatusDigest") != d.hashes[i-1] ||
++			w.effective < d.window.effective || w.issued < d.window.issued)) {
++			return zero, ErrSocialNativeInstanceInvalid
++		}
++		d.hashes = append(d.hashes, digest)
++		previous, d.window = state, w
++	}
++	if !d.window.live(now) {
++		return zero, ErrSocialNativeWindowClosed
++	}
++	return d, nil
++}
++
++func qa18Transition(prior, next string) bool {
++	switch prior {
++	case "":
++		return next == "active"
++	case "active":
++		return next == "active" || next == "withdrawing" || next == "revoked"
++	case "withdrawing":
++		return next == "withdrawing" || next == "revoked"
++	case "revoked":
++		return next == "revoked"
++	}
++	return false
++}
+diff --git a/internal/centralbrowserfamily/social_native_public_channel.go b/internal/centralbrowserfamily/social_native_public_channel.go
+new file mode 100644
+index 000000000..74f508b8e
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_public_channel.go
+@@ -0,0 +1,430 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"context"
++	"errors"
++	"os"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"time"
++)
++
++// SocialNativeLatestHead is installed once by the independently admitted host.
++// It must read the committed head of THIS registration, including withdrawals,
++// from the original publisher with durable rollback protection. A bounded,
++// local, synchronous lookup only. No request parameters, paths or time inputs.
++// The digest is SHA256 of the exact signed status envelope, not its body.
++// A startup selection, file listing or last successful response is NOT this
++// oracle. Return error on gaps/uncertainty. The lookup can only veto release.
++type SocialNativeLatestHead func() (sequence int64, statusSHA256 string, err error)
++
++// The startup owner retains all three private owners and the control handle.
++// Keep only Reader() in the authenticated service. No HTTP policy is supplied
++// or implied by this internal interface. Copies share the same serial gate.
++type SocialQA18NativeChannel struct{ state *qa18Channel }
++type SocialQA18NativeReader struct {
++	state *qa18Channel
++	view  qa18ReadView
++}
++
++// Exact PUBLIC originals, in two distinct signature domains. Never forward
++// a trust anchor or synthesize a signed wrapper. A non-active head must still
++// reach a verifier, so there is deliberately NO "allowed" or "active" bit.
++// Explicit framing and independent authorization are required outside Go.
++type SocialQA18NativeDocuments struct {
++	RegistrationRaw string
++	StatusRaw       string
++	PriorStatusRaw  []string // oldest first, excludes StatusRaw
++}
++
++func (SocialQA18NativeDocuments) MarshalJSON() ([]byte, error) {
++	return nil, ErrSocialNativeInstanceInvalid
++}
++func (SocialQA18NativeDocuments) String() string { return "social-native-public-originals[opaque]" }
++
++func (d SocialQA18NativeDocuments) GoString() string { return d.String() }
++
++// A private lookup error may include a path. Keep the original cause for
++// internal inspection while exposing only a stable error to ordinary logs.
++type qa18LookupError struct{ cause error }
++
++func (e *qa18LookupError) Error() string    { return ErrSocialNativeHeadUnavailable.Error() }
++func (e *qa18LookupError) Unwrap() []error  { return []error{ErrSocialNativeHeadUnavailable, e.cause} }
++func (e *qa18LookupError) GoString() string { return e.Error() }
++
++type qa18Channel struct {
++	gate      sync.Mutex
++	stopped   atomic.Bool
++	latest    SocialNativeLatestHead
++	profile   *SocialM1QATrustedProfile
++	operation *SocialM1QAOperationOwner
++	source    *SocialNativeInstanceSource
++	chain     qa18PublicChain
++	floor     qa18HeadFloor
++	last      int64
++}
++
++// OpenSocialQA18NativeChannel runs once in private startup, after normal
++// /proc/self/exe observation, profile, operation and Native admission. It
++// neither opens a signer nor delegates signing. Failure transfers no owners.
++func OpenSocialQA18NativeChannel(ctx context.Context, n *SocialNativeInstanceSource, p *SocialM1QATrustedProfile, op *SocialM1QAOperationOwner, latest SocialNativeLatestHead) (*SocialQA18NativeChannel, error) {
++	if ctx == nil || latest == nil || n == nil || p == nil || op == nil ||
++		n.config.RootDigest != qa18NativeRootSHA || p.config.RootDigest != qa18LoginRootSHA ||
++		op.config.RootDigest != qa18OperationRootSHA {
++		return nil, ErrSocialNativeInstanceNotConfigured
++	}
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	// The original startup holds exclusive access until this returns.
++	if err := n.RequireRegisteredProfile(ctx, p); err != nil {
++		return nil, err
++	}
++	v, err := p.RegistrationVersion(ctx, m1str(n.registration, "profileRegistrationId"), m1int(n.registration, "profileRevision"))
++	if err != nil {
++		return nil, err
++	}
++	b, err := op.Binding(ctx)
++	if err != nil {
++		return nil, err
++	}
++	if !qa18Batch(v, b) || !sameNativeProfile(n.registration, v) ||
++		v.Android.CertificateDigest != n.config.ExpectedCertificateDigest ||
++		v.Android.CallbackManifestDigest != n.config.ExpectedCallbackManifestDigest ||
++		b.NodeConfigDigest != n.config.ExpectedOperationRegistrationDigest ||
++		b.ClientID != p.binding.ClientID || b.Origin != p.binding.Origin || b.RedirectURI != p.binding.RedirectURI {
++		return nil, ErrSocialNativeInstanceInvalid
++	}
++	c := &qa18Channel{latest: latest, profile: p, operation: op}
++	if err := c.install(ctx, n); err != nil {
++		return nil, err
++	}
++	return &SocialQA18NativeChannel{state: c}, nil
++}
++
++func (s *SocialQA18NativeChannel) Reader() SocialQA18NativeReader {
++	if s == nil {
++		return SocialQA18NativeReader{}
++	}
++	return SocialQA18NativeReader{state: s.state}
++}
++
++// Stop first disallows new public reads. Busy means a previous call still
++// owns the slot: wait for that call to drain, then check Stop again, before
++// releasing the borrowed original owners. No physical close happens here.
++func (s *SocialQA18NativeChannel) Stop() error {
++	if s == nil || s.state == nil {
++		return nil
++	}
++	c := s.state
++	c.stopped.Store(true)
++	if !c.gate.TryLock() {
++		return ErrSocialNativeChannelBusy
++	}
++	defer c.gate.Unlock()
++	c.chain = qa18PublicChain{}
++	c.profile, c.operation, c.source, c.latest = nil, nil, nil, nil
++	return nil
++}
++
++// Advance accepts ONLY an already opened and authenticated same-instance
++// successor from the private host, never files, selectors or an HTTP body.
++// The host keeps ownership of next even on error. Successful handover here
++// changes only this public read channel; it never changes a business owner.
++func (s *SocialQA18NativeChannel) Advance(ctx context.Context, next *SocialNativeInstanceSource) error {
++	if s == nil || s.state == nil || next == nil {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	c := s.state
++	if err := c.begin(ctx); err != nil {
++		return err
++	}
++	defer c.gate.Unlock()
++	return c.install(ctx, next)
++}
++
++func (c *qa18Channel) begin(ctx context.Context) error {
++	if c == nil || ctx == nil {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if !c.gate.TryLock() {
++		return ErrSocialNativeChannelBusy
++	}
++	if c.stopped.Load() || c.latest == nil || c.source == nil || c.profile == nil || c.operation == nil {
++		c.gate.Unlock()
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	return nil
++}
++
++func (c *qa18Channel) install(ctx context.Context, n *SocialNativeInstanceSource) error {
++	if c.source != nil {
++		if c.source == n || len(n.statusHistoryRaw) < len(c.chain.hashes) || n.rootRaw != c.source.rootRaw || n.registrationRaw != c.chain.registration ||
++			n.config.MinimumRegistrationRevision < c.source.config.MinimumRegistrationRevision ||
++			n.config.MinimumStatusSequence < c.source.config.MinimumStatusSequence ||
++			n.config.ExpectedServiceBinaryDigest != c.source.config.ExpectedServiceBinaryDigest ||
++			n.config.ExpectedTLSSPKIDigest != c.source.config.ExpectedTLSSPKIDigest {
++			return ErrSocialNativeInstanceInvalid
++		}
++	}
++	p := c.profile.binding
++	w := qa18Window{p.IssuedAtMs, p.IssuedAtMs, p.ExpiresAtMs}
++	started := time.Now()
++	d, err := qa18VerifyChain(n, w, started.UnixMilli())
++	if err != nil {
++		return err
++	}
++	// Convert the original signed deadline once. This preserves Go's
++	// monotonic clock component even across a wall-clock correction.
++	d.deadline = started.Add(time.UnixMilli(d.window.expires).Sub(started))
++	if err = c.floor.remember(d.hashes); err != nil {
++		return err
++	}
++	if err = c.lookup(ctx); err != nil {
++		return err
++	}
++	if err = c.floor.match(d.hashes); err != nil {
++		return err
++	}
++	if err = c.final(ctx, n, d); err != nil {
++		return err
++	}
++	// Do not revive a shut down/poisoned channel by replacing its source.
++	// An elapsed head alone is not a close. Never reopen an old deadline.
++	if old := c.source; old != nil {
++		if !old.mu.TryLock() {
++			return ErrSocialNativeChannelBusy
++		}
++		defer old.mu.Unlock()
++		if old.active {
++			return ErrSocialNativeChannelBusy
++		}
++		if old.invalid || old.closed {
++			c.stopped.Store(true)
++			return ErrSocialNativeInstanceInvalid
++		}
++	}
++	if c.stopped.Load() || !d.currentAt(time.Now()) {
++		return ErrSocialNativeWindowClosed
++	}
++	c.source, c.chain = n, d
++	return nil
++}
++
++// Read never accepts a selector, key, ACL, claimed state or local clock.
++// All failures return the zero value. Never serve a previous body on error.
++func (r SocialQA18NativeReader) Read(ctx context.Context) (SocialQA18NativeDocuments, error) {
++	return r.read(ctx, nil)
++}
++
++// Recheck the exact in-process Read result AFTER constructing the outbound
++// frame, immediately before releasing it. Do not populate prior from a request.
++// Originals are equality checks only. Never substitute a new head into an
++// already constructed message or consider a successful check a lease.
++func (r SocialQA18NativeReader) Recheck(ctx context.Context, prior SocialQA18NativeDocuments) error {
++	_, err := r.read(ctx, &prior)
++	return err
++}
++
++func (d qa18PublicChain) sameDocuments(prior SocialQA18NativeDocuments) bool {
++	return d.registration != "" && d.status != "" && prior.RegistrationRaw == d.registration &&
++		prior.StatusRaw == d.status && slices.Equal(prior.PriorStatusRaw, d.history)
++}
++
++func (r SocialQA18NativeReader) read(ctx context.Context, prior *SocialQA18NativeDocuments) (SocialQA18NativeDocuments, error) {
++	var zero SocialQA18NativeDocuments
++	c := r.state
++	if err := c.begin(ctx); err != nil {
++		return zero, err
++	}
++	defer c.gate.Unlock()
++	if err := c.lookup(ctx); err != nil {
++		return zero, err
++	}
++	d := c.chain
++	if err := c.floor.match(d.hashes); err != nil {
++		return zero, err
++	}
++	// The publication's active and notice views use the same verified
++	// immutable source under this gate. Neither accepts an HTTP selector.
++	if err := r.view.check(m1str(c.source.status, "status")); err != nil {
++		return zero, err
++	}
++	if prior != nil {
++		if !d.sameDocuments(*prior) {
++			return zero, ErrSocialNativeHeadChanged
++		}
++		return zero, c.final(ctx, c.source, d)
++	}
++	out := SocialQA18NativeDocuments{RegistrationRaw: d.registration, StatusRaw: d.status, PriorStatusRaw: append([]string{}, d.history...)}
++	if err := c.final(ctx, c.source, d); err != nil {
++		return zero, err
++	}
++	return out, nil
++}
++
++func (c *qa18Channel) lookup(ctx context.Context) error {
++	if c.floor.conflict {
++		return ErrSocialNativeHeadConflict
++	}
++	if c.stopped.Load() {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	// An interrupted supplier call has no usable head. Leave the original
++	// panic/Goexit to the host, but never serve on this channel afterwards.
++	returned := false
++	defer func() {
++		if !returned {
++			c.stopped.Store(true)
++		}
++	}()
++	seq, sha, err := c.latest()
++	returned = true
++	if err != nil {
++		// A partial observation restricts future reads; it can never
++		// make this read succeed, even if the supplied digest is valid.
++		var partial error
++		if seq != 0 || sha != "" {
++			partial = c.floor.observe(qa18Head{seq, sha})
++		}
++		return &qa18LookupError{cause: errors.Join(err, partial)}
++	}
++	if err = c.floor.observe(qa18Head{seq, sha}); err != nil {
++		return err
++	}
++	if c.stopped.Load() {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	return ctx.Err()
++}
++
++// Observe only descriptors the authenticated owners already hold. Unlike
++// the normal owner-exclusive m1read, this path never changes their offsets.
++// Keep the normal identity, mode and digest checks, including ancestors.
++func qa18CheckPublicFile(h *socialM1QAHeldFile) error {
++	if h == nil || h.file == nil || h.info == nil || h.size < -1 || h.size > 16384 || h.size == 0 {
++		return ErrSocialNativeInstanceInvalid
++	}
++	check := func() bool {
++		named, e := os.Lstat(h.path)
++		if e != nil || !os.SameFile(named, h.info) || !m1safeInfo(named, h.size < 0) {
++			return false
++		}
++		held, e := h.file.Stat()
++		if e != nil || !os.SameFile(held, h.info) || !m1safeInfo(held, h.size < 0) {
++			return false
++		}
++		return h.size < 0 || (named.Size() == h.size && held.Size() == h.size &&
++			named.ModTime().Equal(h.info.ModTime()) && held.ModTime().Equal(h.info.ModTime()))
++	}
++	if !check() {
++		return ErrSocialNativeInstanceInvalid
++	}
++	if h.size > 0 {
++		b := make([]byte, h.size)
++		if n, e := h.file.ReadAt(b, 0); e != nil || int64(n) != h.size || m1sha(b) != h.digest || !check() {
++			return ErrSocialNativeInstanceInvalid
++		}
++	}
++	return nil
++}
++
++// Public reads must not call enter() concurrently with a normal sign/IO
++// transaction: those APIs deliberately poison a reentrant owner. Instead take
++// a non-blocking read slot under the actual owner mutexes, only while idle.
++// Original owners may use Seek. This observer uses only ReadAt. No caller
++// code, host callback, custom clock or network write runs under these locks.
++func (c *qa18Channel) held(n *SocialNativeInstanceSource, d qa18PublicChain, at int64) error {
++	p, op := c.profile, c.operation
++	if !n.mu.TryLock() {
++		return ErrSocialNativeChannelBusy
++	}
++	defer n.mu.Unlock()
++	if !p.mu.TryLock() {
++		return ErrSocialNativeChannelBusy
++	}
++	defer p.mu.Unlock()
++	if !op.mu.TryLock() {
++		return ErrSocialNativeChannelBusy
++	}
++	defer op.mu.Unlock()
++	if n.active || p.active || op.active {
++		return ErrSocialNativeChannelBusy
++	}
++	if n.invalid || n.closed || !p.ready || p.invalid || p.closed || !op.ready || op.invalid || op.closed ||
++		n.statusRaw != d.status || n.registrationRaw != d.registration || len(n.files) == 0 || len(p.files) == 0 || len(op.files) == 0 {
++		return ErrSocialNativeInstanceInvalid
++	}
++	for _, group := range [][]*socialM1QAHeldFile{n.files, p.files, op.files} {
++		for _, file := range group {
++			if err := qa18CheckPublicFile(file); err != nil {
++				c.stopped.Store(true)
++				return err
++			}
++		}
++	}
++	instant := time.Now()
++	now := instant.UnixMilli()
++	if now < at || now < n.last || now < p.last || now < op.last || now < c.last {
++		c.stopped.Store(true)
++		return ErrSocialNativeWindowClosed
++	}
++	c.last = now
++	if !d.currentAt(instant) || c.stopped.Load() {
++		return ErrSocialNativeWindowClosed
++	}
++	return nil
++}
++
++func (c *qa18Channel) final(ctx context.Context, n *SocialNativeInstanceSource, d qa18PublicChain) error {
++	if err := c.held(n, d, time.Now().UnixMilli()); err != nil {
++		return err
++	}
++	// The original launcher fixes all three clocks. Also require the real
++	// host wall clock and reject a rollback through an expired generation.
++	for _, clock := range []func() time.Time{c.profile.config.Now, c.operation.config.Now, n.config.Now} {
++		if clock == nil {
++			return ErrSocialNativeInstanceNotConfigured
++		}
++		at := clock().UnixMilli()
++		if at < c.last {
++			c.stopped.Store(true)
++			return ErrSocialNativeWindowClosed
++		}
++		c.last = at
++		if !d.window.live(at) {
++			return ErrSocialNativeWindowClosed
++		}
++	}
++	// Last head observation follows every launcher clock. No injected
++	// function runs after this lookup. Check file identities and the host
++	// wall clock once more in case the publisher advanced during validation.
++	done := ctx.Done()
++	if err := c.lookup(ctx); err != nil {
++		return err
++	}
++	if err := c.floor.match(d.hashes); err != nil {
++		return err
++	}
++	if err := c.held(n, d, c.last); err != nil {
++		return err
++	}
++	select {
++	case <-done:
++		return context.Canceled
++	default:
++	}
++	if c.stopped.Load() {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	return nil
++}
+diff --git a/internal/centralbrowserfamily/social_native_public_channel_test.go b/internal/centralbrowserfamily/social_native_public_channel_test.go
+new file mode 100644
+index 000000000..fa4154d26
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_public_channel_test.go
+@@ -0,0 +1,425 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++// These are chronology, comparison and refusal controls only. No test creates
++// a key, valid envelope, successful public response, admitted source or grant.
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestQA18NativeChannelAbsent(t *testing.T) {
++	ctx := context.Background()
++	if c, e := OpenSocialQA18NativeChannel(ctx, nil, nil, nil, nil); c != nil || !errors.Is(e, ErrSocialNativeInstanceNotConfigured) {
++		t.Fatal("nil owners")
++	}
++	lookup := func() (int64, string, error) {
++		t.Fatal("must not derive a head without original owners")
++		return 0, "", nil
++	}
++	if c, e := OpenSocialQA18NativeChannel(ctx, &SocialNativeInstanceSource{}, &SocialM1QATrustedProfile{}, &SocialM1QAOperationOwner{}, lookup); c != nil || !errors.Is(e, ErrSocialNativeInstanceNotConfigured) {
++		t.Fatal("empty owners")
++	}
++	var c *SocialQA18NativeChannel
++	assertNoDocuments(t, c.Reader(), ctx, ErrSocialNativeInstanceNotConfigured)
++	if !errors.Is(c.Advance(ctx, nil), ErrSocialNativeInstanceNotConfigured) || c.Stop() != nil {
++		t.Fatal("zero control")
++	}
++}
++
++func assertNoDocuments(t *testing.T, r SocialQA18NativeReader, ctx context.Context, want error) {
++	t.Helper()
++	docs, err := r.Read(ctx)
++	if !errors.Is(err, want) || docs.RegistrationRaw != "" || docs.StatusRaw != "" || docs.PriorStatusRaw != nil {
++		t.Fatalf("nonempty response or unexpected error: %v", err)
++	}
++}
++
++func TestQA18NativeNoImplicitSerialization(t *testing.T) {
++	d := SocialQA18NativeDocuments{StatusRaw: "do-not-log"}
++	if _, err := json.Marshal(d); err == nil {
++		t.Fatal("generic JSON must not publish")
++	}
++	for _, format := range []string{"%v", "%+v", "%#v"} {
++		if strings.Contains(fmt.Sprintf(format, d), "do-not-log") {
++			t.Fatal("generic log exposed raw bytes", format)
++		}
++	}
++}
++
++func TestQA18NativeThirtySeconds(t *testing.T) {
++	reg := qa18Window{100, 100, 90100}
++	brief := qa18Window{200, 300, 30200}
++	if !brief.within(reg, 30000) || brief.live(299) || !brief.live(300) || !brief.live(30199) || brief.live(30200) || brief.live(60000) {
++		t.Fatal("effective inclusive, expiry exclusive")
++	}
++	for _, w := range []qa18Window{{200, 300, 30201}, {200, 199, 300}, {200, 300, 300}, {50, 150, 200}, {90100, 90101, 90102}, {60000, 60000, 90100}} {
++		if w.within(reg, 30000) {
++			t.Fatal("extended or malformed status")
++		}
++	}
++	if (qa18Window{100, 100, 86500100}).within(qa18Window{1, 1, 90000000}, 86400000) {
++		t.Fatal("registration >24h")
++	}
++}
++
++func TestQA18NativeRevocationTransitions(t *testing.T) {
++	ok := map[[2]string]bool{
++		{"", "active"}: true, {"active", "active"}: true, {"active", "withdrawing"}: true, {"active", "revoked"}: true,
++		{"withdrawing", "withdrawing"}: true, {"withdrawing", "revoked"}: true, {"revoked", "revoked"}: true,
++	}
++	states := []string{"", "active", "withdrawing", "revoked", "unknown"}
++	for _, a := range states {
++		for _, b := range states {
++			if qa18Transition(a, b) != ok[[2]string{a, b}] {
++				t.Fatal(a, b)
++			}
++		}
++	}
++}
++
++func TestQA18NativeRejectOtherBatch(t *testing.T) {
++	for _, code := range []int{16, 17} {
++		a, e := SocialM1QAAndroidCandidateForVersion(code)
++		if e != nil {
++			t.Fatal(e)
++		}
++		if qa18Batch(SocialM1QARegistrationVersion{Android: a}, SocialM1QAOperationOwnerBinding{}) {
++			t.Fatal("historical batch")
++		}
++	}
++	if qa18Batch(SocialM1QARegistrationVersion{}, SocialM1QAOperationOwnerBinding{}) {
++		t.Fatal("empty batch")
++	}
++}
++
++// Strings below are deliberately not envelopes; exercise only the digest floor.
++func testHead(n int64) qa18Head {
++	return qa18Head{n, m1sha([]byte(fmt.Sprintf("comparison only %d", n)))}
++}
++func TestQA18NativeHeadMonotone(t *testing.T) {
++	f := qa18HeadFloor{}
++	a, b := testHead(1), testHead(2)
++	if f.observe(a) != nil || f.match([]string{a.digest}) != nil || f.observe(a) != nil {
++		t.Fatal("same head")
++	}
++	if f.observe(b) != nil || f.match([]string{a.digest}) != ErrSocialNativeHeadChanged {
++		t.Fatal("old active after notice")
++	}
++	if f.match([]string{a.digest, b.digest}) != nil {
++		t.Fatal("complete prefix")
++	}
++	if f.observe(a) != ErrSocialNativeHeadConflict || f.observe(b) != ErrSocialNativeHeadConflict {
++		t.Fatal("rollback was reversible")
++	}
++}
++func TestQA18NativeHeadFork(t *testing.T) {
++	h := testHead(2)
++	f := qa18HeadFloor{}
++	if f.observe(h) != nil || f.observe(qa18Head{2, testHead(3).digest}) != ErrSocialNativeHeadConflict {
++		t.Fatal("fork")
++	}
++	f = qa18HeadFloor{}
++	if f.observe(h) != nil || f.observe(testHead(4)) != nil {
++		t.Fatal("newer head")
++	}
++	if f.match([]string{testHead(1).digest, testHead(5).digest, testHead(3).digest, testHead(4).digest}) != ErrSocialNativeHeadConflict {
++		t.Fatal("intermediate fork")
++	}
++}
++func TestQA18NativeHeadBudget(t *testing.T) {
++	f := qa18HeadFloor{}
++	if f.observe(testHead(256)) != nil || f.observe(testHead(257)) == nil {
++		t.Fatal("history bound")
++	}
++	if f.observe(testHead(256)) == nil {
++		t.Fatal("fell back to 256 after observing overflow")
++	}
++}
++func TestQA18NativeRejectNonCanonicalHead(t *testing.T) {
++	for _, h := range []qa18Head{{1, ""}, {0, testHead(1).digest}, {2, strings.ToUpper(testHead(2).digest)}} {
++		f := qa18HeadFloor{}
++		if f.observe(h) == nil {
++			t.Fatal("wrong digest or sequence")
++		}
++	}
++}
++
++// Unopened zero owners are used only to show that failures before publication
++// return no data, never to assert that an identity or instance is valid.
++func testEmptyChannel(lookup SocialNativeLatestHead) *SocialQA18NativeChannel {
++	return &SocialQA18NativeChannel{state: &qa18Channel{source: &SocialNativeInstanceSource{}, profile: &SocialM1QATrustedProfile{}, operation: &SocialM1QAOperationOwner{}, latest: lookup}}
++}
++func TestQA18NativeHeadFailureAndCancellation(t *testing.T) {
++	cause := errors.New("original lookup first failure")
++	c := testEmptyChannel(func() (int64, string, error) { return 0, "", cause })
++	assertNoDocuments(t, c.Reader(), context.Background(), cause)
++	ctx, cancel := context.WithCancel(context.Background())
++	c = testEmptyChannel(func() (int64, string, error) { cancel(); return 2, testHead(2).digest, nil })
++	assertNoDocuments(t, c.Reader(), ctx, context.Canceled)
++	if c.state.floor.seq != 2 {
++		t.Fatal("lost observed head on cancellation")
++	}
++	c.state.latest = func() (int64, string, error) { return 1, testHead(1).digest, nil }
++	assertNoDocuments(t, c.Reader(), context.Background(), ErrSocialNativeHeadConflict)
++}
++func TestQA18NativeLateFailurePartialHead(t *testing.T) {
++	cause := errors.New("partial original read failure")
++	c := testEmptyChannel(func() (int64, string, error) { return 2, testHead(2).digest, cause })
++	assertNoDocuments(t, c.Reader(), context.Background(), cause)
++	c.state.latest = func() (int64, string, error) { return 1, testHead(1).digest, nil }
++	assertNoDocuments(t, c.Reader(), context.Background(), ErrSocialNativeHeadConflict)
++}
++func TestQA18NativeStopWhileBlocked(t *testing.T) {
++	entered, release := make(chan struct{}), make(chan struct{})
++	c := testEmptyChannel(func() (int64, string, error) { close(entered); <-release; return 1, testHead(1).digest, nil })
++	ctx := context.Background()
++	result := make(chan error, 1)
++	r := c.Reader()
++	go func() {
++		d, e := r.Read(ctx)
++		if d.StatusRaw != "" || d.RegistrationRaw != "" || d.PriorStatusRaw != nil {
++			e = errors.New("unexpected output")
++		}
++		result <- e
++	}()
++	select {
++	case <-entered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("not admitted to lookup")
++	}
++	assertNoDocuments(t, r, ctx, ErrSocialNativeChannelBusy)
++	if c.Advance(ctx, &SocialNativeInstanceSource{}) != ErrSocialNativeChannelBusy {
++		t.Fatal("parallel advance")
++	}
++	if c.Stop() != ErrSocialNativeChannelBusy {
++		t.Fatal("premature drain")
++	}
++	close(release)
++	select {
++	case e := <-result:
++		if e != ErrSocialNativeInstanceNotConfigured {
++			t.Fatal(e)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("did not drain")
++	}
++	if c.Stop() != nil || c.Stop() != nil {
++		t.Fatal("stop")
++	}
++	assertNoDocuments(t, r, ctx, ErrSocialNativeInstanceNotConfigured)
++}
++func TestQA18NativeBusyDoesNotPoisonOwners(t *testing.T) {
++	c := testEmptyChannel(nil).state
++	for _, slot := range []*bool{&c.source.active, &c.profile.active, &c.operation.active} {
++		*slot = true
++		if c.held(c.source, qa18PublicChain{}, 0) != ErrSocialNativeChannelBusy {
++			t.Fatal("shared original in use")
++		}
++		*slot = false
++		if c.source.invalid || c.profile.invalid || c.operation.invalid {
++			t.Fatal("query poisoned original")
++		}
++	}
++	if c.held(c.source, qa18PublicChain{}, 0) == nil {
++		t.Fatal("empty holders")
++	}
++}
++
++// Exercise an ordinary local non-authorizing PUBLIC file only. It belongs
++// to this test, not to a running holder or an existing registration.
++func TestQA18NativeFileWitness(t *testing.T) {
++	dir := t.TempDir()
++	name := filepath.Join(dir, "PUBLIC")
++	raw := []byte("unused public comparison data")
++	if e := os.WriteFile(name, raw, 0600); e != nil {
++		t.Fatal(e)
++	}
++	f, e := os.Open(name)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer f.Close()
++	info, e := f.Stat()
++	if e != nil {
++		t.Fatal(e)
++	}
++	h := &socialM1QAHeldFile{path: name, file: f, info: info, size: info.Size(), digest: m1sha(raw)}
++	if _, e = f.Seek(3, io.SeekStart); e != nil {
++		t.Fatal(e)
++	}
++	if e = qa18CheckPublicFile(h); e != nil {
++		t.Fatal(e)
++	}
++	if after, e := f.Seek(0, io.SeekCurrent); e != nil || after != 3 {
++		t.Error("original holder offset changed", after, e)
++	}
++	if e := os.Rename(name, name+"-previous"); e != nil {
++		t.Fatal(e)
++	}
++	if e := os.WriteFile(name, raw, 0600); e != nil {
++		t.Fatal(e)
++	}
++	if e = qa18CheckPublicFile(h); e == nil {
++		t.Fatal("accepted equal bytes at another file identity")
++	}
++}
++
++func TestQA18NativeNoDeadlineExtension(t *testing.T) {
++	now := time.Now()
++	d := qa18PublicChain{window: qa18Window{now.UnixMilli(), now.UnixMilli(), now.UnixMilli() + 30000},
++		deadline: now.Add(5 * time.Millisecond)}
++	if !d.currentAt(now) || d.currentAt(d.deadline) || d.currentAt(now.Add(6*time.Millisecond)) {
++		t.Fatal("monotonic deadline not enforced")
++	}
++	d.deadline = now.Add(time.Minute)
++	if d.currentAt(now.Add(30 * time.Second)) {
++		t.Fatal("signature window extended")
++	}
++}
++
++func TestQA18NativePrivateCauseNotPrinted(t *testing.T) {
++	first := errors.New("sensitive internal lookup detail")
++	c := testEmptyChannel(func() (int64, string, error) { return 0, "", first })
++	_, e := c.Reader().Read(context.Background())
++	if !errors.Is(e, first) || !errors.Is(e, ErrSocialNativeHeadUnavailable) || strings.Contains(fmt.Sprint(e), "sensitive") {
++		t.Fatal("lost or disclosed original lookup error")
++	}
++}
++
++func TestQA18NativeAdvanceMustRetainOriginals(t *testing.T) {
++	// A partial holder may be rejected, never used to bypass original Open.
++	c := testEmptyChannel(func() (int64, string, error) { return 2, testHead(2).digest, nil })
++	c.state.chain.hashes = []string{testHead(1).digest}
++	old := c.state.source
++	for _, other := range []*SocialNativeInstanceSource{
++		old, {}, {rootRaw: "different root"}, {registrationRaw: "different registration", statusHistoryRaw: []string{"unverified"}},
++		{statusHistoryRaw: []string{"unverified"}},
++	} {
++		if e := c.Advance(context.Background(), other); e == nil || c.state.source != old {
++			t.Fatal("invalid replacement")
++		}
++	}
++	assertNoDocuments(t, c.Reader(), context.Background(), ErrSocialNativeHeadChanged)
++}
++
++// A successor is a veto even before its publisher's advancing head becomes
++// visible. A failed handover may not revive an older active snapshot.
++func TestQA18NativeVerifiedSuccessorVeto(t *testing.T) {
++	old, newer := testHead(1), testHead(2)
++	f := qa18HeadFloor{}
++	if f.observe(old) != nil {
++		t.Fatal("initial observation")
++	}
++	chain := []string{old.digest, newer.digest}
++	if f.remember(chain) != nil {
++		t.Fatal("successor")
++	}
++	if f.match(chain[:1]) != ErrSocialNativeHeadChanged || f.match(chain) != ErrSocialNativeHeadChanged {
++		t.Fatal("issued successor or old head usable without current publisher agreement")
++	}
++	if f.observe(newer) != nil || f.match(chain) != nil {
++		t.Fatal("matching evidence blocked")
++	}
++	if f.remember([]string{testHead(4).digest, newer.digest}) != ErrSocialNativeHeadConflict {
++		t.Fatal("divergent prefix")
++	}
++}
++
++func TestQA18NativeReadAtDoesNotFollowEdits(t *testing.T) {
++	root := t.TempDir()
++	p := filepath.Join(root, "PUBLIC")
++	if e := os.WriteFile(p, []byte("abc"), 0600); e != nil {
++		t.Fatal(e)
++	}
++	f, e := os.Open(p)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer f.Close()
++	info, e := f.Stat()
++	if e != nil {
++		t.Fatal(e)
++	}
++	h := &socialM1QAHeldFile{path: p, file: f, info: info, size: 3, digest: m1sha([]byte("abc"))}
++	if e = qa18CheckPublicFile(h); e != nil {
++		t.Fatal(e)
++	}
++	if e = os.WriteFile(p, []byte("xyz"), 0600); e != nil {
++		t.Fatal(e)
++	}
++	if e = qa18CheckPublicFile(h); e == nil {
++		t.Fatal("digest not retained")
++	}
++}
++
++func TestQA18NativeLookupAborted(t *testing.T) {
++	cause := errors.New("interrupted")
++	c := testEmptyChannel(func() (int64, string, error) { panic(cause) })
++	func() {
++		defer func() {
++			if recover() != cause {
++				t.Fatal("lost panic")
++			}
++		}()
++		_, _ = c.Reader().Read(context.Background())
++	}()
++	assertNoDocuments(t, c.Reader(), context.Background(), ErrSocialNativeInstanceNotConfigured)
++	if c.Stop() != nil {
++		t.Fatal("gate not drained")
++	}
++}
++
++func TestQA18NativeInconsistentPartial(t *testing.T) {
++	f := qa18HeadFloor{}
++	if f.observe(testHead(1)) != nil {
++		t.Fatal("floor")
++	}
++	if f.observe(qa18Head{2, ""}) == nil {
++		t.Fatal("empty digest")
++	}
++	if f.match([]string{testHead(1).digest}) == nil {
++		t.Fatal("old head after partial")
++	}
++	if f.observe(testHead(1)) != ErrSocialNativeHeadConflict {
++		t.Fatal("regression")
++	}
++}
++
++func TestQA18NativeRecheckNeverSelectsFromResponse(t *testing.T) {
++	d := qa18PublicChain{registration: "comparison-a", status: "comparison-d", history: []string{"b", "c"}}
++	before := SocialQA18NativeDocuments{RegistrationRaw: "comparison-a", StatusRaw: "comparison-d", PriorStatusRaw: []string{"b", "c"}}
++	if !d.sameDocuments(before) {
++		t.Fatal("comparison")
++	}
++	for _, edit := range []func(*SocialQA18NativeDocuments){
++		func(x *SocialQA18NativeDocuments) { x.StatusRaw = "b" },
++		func(x *SocialQA18NativeDocuments) { x.RegistrationRaw = "other" },
++		func(x *SocialQA18NativeDocuments) { x.PriorStatusRaw = []string{"c", "b"} },
++		func(x *SocialQA18NativeDocuments) { x.PriorStatusRaw = nil },
++	} {
++		x := before
++		edit(&x)
++		if d.sameDocuments(x) {
++			t.Fatal("stale or edited response")
++		}
++	}
++	var r SocialQA18NativeReader
++	if !errors.Is(r.Recheck(context.Background(), before), ErrSocialNativeInstanceNotConfigured) {
++		t.Fatal("supplied fields selected a source")
++	}
++	c := testEmptyChannel(func() (int64, string, error) { return 2, testHead(2).digest, nil })
++	c.state.chain.hashes = []string{testHead(1).digest}
++	if c.Reader().Recheck(context.Background(), before) != ErrSocialNativeHeadChanged {
++		t.Fatal("did not check publisher before dispatch")
++	}
++}
+diff --git a/internal/centralbrowserfamily/social_native_publication.go b/internal/centralbrowserfamily/social_native_publication.go
+new file mode 100644
+index 000000000..1320939df
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_publication.go
+@@ -0,0 +1,177 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"context"
++	"errors"
++	"slices"
++	"time"
++)
++
++var ErrSocialNativeHeadInactive = errors.New("SOCIAL_NATIVE_CURRENT_HEAD_INACTIVE")
++
++// The original raw-document channel can carry both active and negative
++// evidence. The publication API splits those views, under the same reader
++// gate; a withdrawal can never become an active response.
++type qa18ReadView uint8
++
++const (
++	qa18Originals qa18ReadView = iota
++	qa18Active
++	qa18Notice
++)
++
++func (view qa18ReadView) check(status string) error {
++	switch view {
++	case qa18Originals:
++		return nil // unchanged raw-document API
++	case qa18Active:
++		if status == "active" {
++			return nil
++		}
++		if status == "withdrawing" || status == "revoked" {
++			return ErrSocialNativeHeadInactive
++		}
++	case qa18Notice:
++		if status == "withdrawing" || status == "revoked" {
++			return nil
++		}
++	}
++	return ErrSocialNativeInstanceInvalid
++}
++
++// SocialQA18StatusPublication mirrors only the original publisher's confirmed
++// signed records, in process. Copies share a single gate and retained prefix.
++// No path, bootstrap, signer, root selector or network-response entry point.
++type SocialQA18StatusPublication struct{ channel *SocialQA18NativeChannel }
++
++// OpenSocialQA18StatusPublication only attaches to an existing, admitted
++// publisher. It cannot create a generation, backfill a missing checkpoint or
++// infer a head from the installation. The host retains all original owners.
++func OpenSocialQA18StatusPublication(ctx context.Context, n *SocialNativeInstanceSource, p *SocialM1QATrustedProfile, op *SocialM1QAOperationOwner, read SocialNativeReadCommit) (*SocialQA18StatusPublication, error) {
++	if ctx == nil || p == nil || op == nil {
++		return nil, ErrSocialNativeInstanceNotConfigured
++	}
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	g, err := qa18BindCommit(n, read)
++	if err != nil {
++		return nil, err
++	}
++	// Includes both signed domains, complete history, active clock windows,
++	// the actual profile and operation, and TWO live reads of the commitment.
++	c, err := OpenSocialQA18NativeChannel(ctx, n, p, op, g.latest)
++	if err != nil {
++		return nil, err
++	}
++	return &SocialQA18StatusPublication{channel: c}, nil
++}
++
++func (p *SocialQA18StatusPublication) view(v qa18ReadView) SocialQA18NativeReader {
++	if p == nil || p.channel == nil {
++		return SocialQA18NativeReader{}
++	}
++	return SocialQA18NativeReader{state: p.channel.state, view: v}
++}
++
++// Reader returns only fully verified active originals. No business grant.
++func (p *SocialQA18StatusPublication) Reader() SocialQA18NativeReader { return p.view(qa18Active) }
++
++// Notices is for an already permitted revocation verifier only. It rejects
++// active originals, and never selects a different head from Reader.
++func (p *SocialQA18StatusPublication) Notices() SocialQA18NativeReader { return p.view(qa18Notice) }
++
++// LatestHead implements SocialNativeLatestHead for a separate same-instance
++// private consumer. Prefer Reader directly. Never wire this method back into
++// its own upstream. No sequence or digest escapes on ANY failure.
++func (p *SocialQA18StatusPublication) LatestHead() (int64, string, error) {
++	r := p.Reader()
++	ctx := context.Background()
++	doc, err := r.Read(ctx)
++	if err != nil {
++		return 0, "", err
++	}
++	digest := m1sha([]byte(doc.StatusRaw))
++	seq := int64(len(doc.PriorStatusRaw)) + 1
++	if err = r.Recheck(ctx, doc); err != nil {
++		return 0, "", err
++	}
++	return seq, digest, nil
++}
++
++var _ SocialNativeLatestHead = (*SocialQA18StatusPublication)(nil).LatestHead
++
++// qa18ComparePrefix rejects replacements, gaps and forks byte-for-byte.
++// Supply history excludes the new tip. Equality is not an append. Missing
++// contributions may be caught up in one call only with the ENTIRE history.
++func qa18ComparePrefix(prior qa18PublicChain, n *SocialNativeInstanceSource) error {
++	if n == nil || prior.registration == "" || prior.status == "" ||
++		prior.registration != n.registrationRaw || len(prior.history)+1 != len(prior.hashes) ||
++		len(n.statusHistoryRaw) >= qa18StatusLimit {
++		return ErrSocialNativeInstanceInvalid
++	}
++	items := n.statusHistoryRaw
++	k := len(prior.history)
++	if len(items) < k {
++		// A shorter record is merely old only if its own head is the
++		// exact signed item at that position in our verified history.
++		if !slices.Equal(prior.history[:len(items)], items) || prior.history[len(items)] != n.statusRaw {
++			return ErrSocialNativeHeadConflict
++		}
++		return ErrSocialNativeHeadChanged
++	}
++	if !slices.Equal(prior.history, items[:k]) {
++		return ErrSocialNativeHeadConflict
++	}
++	if len(items) == k {
++		if prior.status != n.statusRaw {
++			return ErrSocialNativeHeadConflict
++		}
++		return ErrSocialNativeHeadChanged
++	}
++	if items[k] != prior.status {
++		return ErrSocialNativeHeadConflict
++	}
++	return nil
++}
++
++// Append borrows only an already opened original Source. The host never
++// discards the previous owner on error. A withdrawal or revocation may append
++// as evidence, but blocks normal reads even before the caller asks for it.
++func (p *SocialQA18StatusPublication) Append(ctx context.Context, next *SocialNativeInstanceSource) error {
++	if p == nil || p.channel == nil || next == nil {
++		return ErrSocialNativeInstanceNotConfigured
++	}
++	c := p.channel.state
++	if err := c.begin(ctx); err != nil {
++		return err
++	}
++	defer c.gate.Unlock()
++	if c.floor.conflict {
++		return ErrSocialNativeHeadConflict
++	}
++	if err := qa18ComparePrefix(c.chain, next); err != nil {
++		if err == ErrSocialNativeHeadConflict {
++			// A conflict is permanently latched only for an authenticated fork.
++			// Caller-supplied bytes alone must not poison a working source.
++			b := c.profile.binding
++			if _, e := qa18VerifyChain(next, qa18Window{b.IssuedAtMs, b.IssuedAtMs, b.ExpiresAtMs}, time.Now().UnixMilli()); e != nil {
++				return e
++			}
++			c.floor.conflict = true
++		}
++		return err
++	}
++	return c.install(ctx, next)
++}
++
++// Stop permanently refuses new calls. Busy leaves every borrow attached;
++// wait for the original call and then check Stop before releasing owners.
++func (p *SocialQA18StatusPublication) Stop() error {
++	if p == nil {
++		return nil
++	}
++	return p.channel.Stop()
++}
+diff --git a/internal/centralbrowserfamily/social_native_publication_head.go b/internal/centralbrowserfamily/social_native_publication_head.go
+new file mode 100644
+index 000000000..141b851d9
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_publication_head.go
+@@ -0,0 +1,103 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"errors"
++	"strings"
++)
++
++// SocialNativeHeadCommit is a single observation of the ORIGINAL publisher's
++// durable current position. Each hash covers a complete signed envelope.
++// No Root, actor record, locator, status string or caller-selected clock.
++type SocialNativeHeadCommit struct {
++	RegistrationRevision int64
++	RegistrationSHA256   string
++	StatusSequence       int64
++	StatusSHA256         string
++}
++
++func (SocialNativeHeadCommit) MarshalJSON() ([]byte, error) {
++	return nil, ErrSocialNativeInstanceInvalid
++}
++func (SocialNativeHeadCommit) String() string     { return "social-native-commit[opaque]" }
++func (v SocialNativeHeadCommit) GoString() string { return v.String() }
++
++// SocialNativeReadCommit is fixed in private startup, for one original
++// authority slot. Every invocation must be a bounded local, linearizable read
++// of the latest DURABLE registration and head, including withdrawal, revocation
++// and registration replacement. No selectors. No cached success on error.
++// It must be impossible to restore an earlier position by restoring the app,
++// its files or the publisher process. An empty store cannot enroll a slot.
++// Return an observed negative record as its committed position, just like
++// any other status. ErrSocialNativeHeadConflict or ErrSocialNativeHeadInactive
++// signals a terminal loss of the original authority slot even with no tuple.
++// Partial information on error is used only to prohibit rollback.
++// This module implements neither the external store nor its commissioning.
++type SocialNativeReadCommit func() (SocialNativeHeadCommit, error)
++
++// Access only under the enclosing channel gate, including through the method
++// value assigned to SocialNativeLatestHead. This state is shared across every
++// Reader, Append and Recheck. The channel floor remembers the actual chain,
++// including intermediate observed digests, on late errors and cancellation.
++type qa18CommitGuard struct {
++	read         SocialNativeReadCommit
++	revision     int64
++	registration string
++	minimum      int64
++	fatal        error
++}
++
++func qa18PositionHash(s string) bool {
++	return len(s) == 64 && s != strings.Repeat("0", 64) && m1hash(s)
++}
++
++func qa18BindCommit(n *SocialNativeInstanceSource, read SocialNativeReadCommit) (*qa18CommitGuard, error) {
++	if read == nil || n == nil || n.config.RootDigest != qa18NativeRootSHA {
++		return nil, ErrSocialNativeInstanceNotConfigured
++	}
++	revision := m1int(n.registration, "registrationRevision")
++	digest := n.config.RegistrationDigest
++	if revision < 1 || revision > 9007199254740991 || n.config.MinimumRegistrationRevision < 1 ||
++		revision < n.config.MinimumRegistrationRevision || !qa18PositionHash(digest) ||
++		digest != m1sha([]byte(n.registrationRaw)) || n.config.MinimumStatusSequence < 1 ||
++		n.config.MinimumStatusSequence > qa18StatusLimit {
++		return nil, ErrSocialNativeInstanceInvalid
++	}
++	return &qa18CommitGuard{read: read, revision: revision, registration: digest, minimum: n.config.MinimumStatusSequence}, nil
++}
++
++// This method is PRIVATE. A commit alone can never be returned by the public
++// publisher. Channel.install/read must first match it to the authenticated full
++// history and recheck the original held files, clocks and current position.
++func (g *qa18CommitGuard) latest() (int64, string, error) {
++	if g == nil || g.read == nil {
++		return 0, "", ErrSocialNativeHeadUnavailable
++	}
++	if g.fatal != nil {
++		return 0, "", g.fatal
++	}
++	v, err := g.read()
++	// Losing the slot cannot be reported as transient and then forgotten
++	// just because the publisher no longer exposes a digest. Still pass
++	// any well-formed partial tuple to lookup for the high-water check.
++	if errors.Is(err, ErrSocialNativeHeadConflict) || errors.Is(err, ErrSocialNativeHeadInactive) {
++		g.fatal = err
++	}
++	if v == (SocialNativeHeadCommit{}) && err != nil {
++		// No observation. No output or automatic retry. Only a new explicit
++		// check with an authoritative result can establish currentness.
++		return 0, "", err
++	}
++	if v.RegistrationRevision != g.revision || v.RegistrationSHA256 != g.registration ||
++		v.StatusSequence < g.minimum || v.StatusSequence > qa18StatusLimit ||
++		!qa18PositionHash(v.StatusSHA256) {
++		// Never discard partial evidence for a replacement, or interpret an
++		// invalid position as "still the same". Reconciliation is external.
++		g.fatal = errors.Join(ErrSocialNativeHeadConflict, err)
++		return 0, "", g.fatal
++	}
++	// Non-nil err is intentional: channel.lookup sets its veto floor first,
++	// then fails the entire call and retains the original error.
++	return v.StatusSequence, v.StatusSHA256, err
++}
+diff --git a/internal/centralbrowserfamily/social_native_publication_test.go b/internal/centralbrowserfamily/social_native_publication_test.go
+new file mode 100644
+index 000000000..71ea15160
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_native_publication_test.go
+@@ -0,0 +1,370 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++// Comparison-only data and unopened owners. No keys, admission files,
++// valid envelopes, signing, live accounts or successful publication.
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"strings"
++	"testing"
++	"time"
++)
++
++func noPublicationHead(t *testing.T, lookup SocialNativeLatestHead, want error) {
++	t.Helper()
++	if n, h, err := lookup(); n != 0 || h != "" || !errors.Is(err, want) {
++		t.Fatalf("unexpected output or missing refusal: %v", err)
++	}
++}
++
++func TestQA18PublicationNeedsOriginalAdmission(t *testing.T) {
++	ctx := context.Background()
++	unreachable := func() (SocialNativeHeadCommit, error) {
++		t.Fatal("no lookup before original admission")
++		return SocialNativeHeadCommit{}, nil
++	}
++	for _, lookup := range []SocialNativeReadCommit{nil, unreachable} {
++		p, err := OpenSocialQA18StatusPublication(ctx, &SocialNativeInstanceSource{}, &SocialM1QATrustedProfile{}, &SocialM1QAOperationOwner{}, lookup)
++		if p != nil || err == nil {
++			t.Fatal("bootstrapped from empty owners")
++		}
++		noPublicationHead(t, p.LatestHead, ErrSocialNativeInstanceNotConfigured)
++		assertNoDocuments(t, p.Reader(), ctx, ErrSocialNativeInstanceNotConfigured)
++		assertNoDocuments(t, p.Notices(), ctx, ErrSocialNativeInstanceNotConfigured)
++		if p.Append(ctx, &SocialNativeInstanceSource{}) != ErrSocialNativeInstanceNotConfigured || p.Stop() != nil {
++			t.Fatal("unopened control")
++		}
++	}
++	if _, err := qa18BindCommit(&SocialNativeInstanceSource{config: SocialNativeInstanceSourceConfig{RootDigest: qa18NativeRootSHA}}, unreachable); err == nil {
++		t.Fatal("pin alone")
++	}
++}
++
++func TestQA18PublicationDenyByState(t *testing.T) {
++	if qa18Active.check("active") != nil {
++		t.Fatal("active filter")
++	}
++	for _, s := range []string{"withdrawn", "", "ACTIVE", "expired", "unknown", "withdrawing", "revoked"} {
++		if qa18Active.check(s) == nil {
++			t.Fatal("active view", s)
++		}
++		if (qa18Notice.check(s) == nil) != (s == "withdrawing" || s == "revoked") {
++			t.Fatal("negative view", s)
++		}
++	}
++	if qa18Notice.check("active") == nil || qa18ReadView(255).check("active") == nil {
++		t.Fatal("unknown or cross-view")
++	}
++}
++
++func TestQA18PublicationPublicMetadataOpaque(t *testing.T) {
++	v := SocialNativeHeadCommit{RegistrationSHA256: "sensitive", StatusSHA256: "sensitive"}
++	if _, err := json.Marshal(v); err == nil {
++		t.Fatal("serialized")
++	}
++	for _, s := range []string{"%v", "%+v", "%#v", "%q"} {
++		if strings.Contains(fmt.Sprintf(s, v), "sensitive") {
++			t.Fatal("printed", s)
++		}
++	}
++}
++
++// These hashes don't identify a registration or a signed head. Feed the
++// production lookup into an empty channel to exercise only its veto path.
++func comparisonPoint(n int64) SocialNativeHeadCommit {
++	return SocialNativeHeadCommit{RegistrationRevision: 4, RegistrationSHA256: testHead(99).digest, StatusSequence: n, StatusSHA256: testHead(n).digest}
++}
++func emptyPublication(read SocialNativeReadCommit) *SocialQA18StatusPublication {
++	g := &qa18CommitGuard{read: read, revision: 4, registration: testHead(99).digest, minimum: 2}
++	return &SocialQA18StatusPublication{channel: testEmptyChannel(g.latest)}
++}
++
++func TestQA18PublicationNoObservationOrCachedFallback(t *testing.T) {
++	first := errors.New("nonpublic original cause")
++	n := 0
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++		n++
++		return SocialNativeHeadCommit{}, first
++	})
++	noPublicationHead(t, p.LatestHead, first)
++	if n != 1 {
++		t.Fatal("unexpected retry")
++	}
++	_, err := p.Notices().Read(context.Background())
++	if !errors.Is(err, first) || !errors.Is(err, ErrSocialNativeHeadUnavailable) || strings.Contains(fmt.Sprintf("%#v %v", err, err), "nonpublic") {
++		t.Fatal("lost or exposed original error")
++	}
++}
++
++func TestQA18PublicationReplacementFence(t *testing.T) {
++	changes := []func(*SocialNativeHeadCommit){
++		func(v *SocialNativeHeadCommit) { v.RegistrationRevision++ },
++		func(v *SocialNativeHeadCommit) { v.RegistrationRevision-- },
++		func(v *SocialNativeHeadCommit) { v.RegistrationSHA256 = testHead(98).digest },
++		func(v *SocialNativeHeadCommit) { v.RegistrationSHA256 = "" },
++		func(v *SocialNativeHeadCommit) { v.StatusSequence = 1 },
++		func(v *SocialNativeHeadCommit) { v.StatusSequence = 257 },
++		func(v *SocialNativeHeadCommit) { v.StatusSHA256 = "" },
++		func(v *SocialNativeHeadCommit) { v.StatusSHA256 = strings.Repeat("0", 64) },
++		func(v *SocialNativeHeadCommit) { v.StatusSHA256 = strings.ToUpper(v.StatusSHA256) },
++	}
++	for i, change := range changes {
++		for _, partial := range []error{nil, errors.New("late cause")} {
++			v := comparisonPoint(2)
++			change(&v)
++			calls := 0
++			p := emptyPublication(func() (SocialNativeHeadCommit, error) { calls++; return v, partial })
++			_, _, e := p.LatestHead()
++			if !errors.Is(e, ErrSocialNativeHeadConflict) || (partial != nil && !errors.Is(e, partial)) {
++				t.Fatal("first refusal", i)
++			}
++			v = comparisonPoint(2)
++			assertNoDocuments(t, p.Reader(), context.Background(), ErrSocialNativeHeadConflict)
++			if calls != 1 {
++				t.Fatal("forgot terminal observation", i)
++			}
++		}
++	}
++}
++
++func TestQA18PublicationLateCommitAndRegression(t *testing.T) {
++	for _, fork := range []bool{false, true} {
++		first := errors.New("read uncertain")
++		point := comparisonPoint(3)
++		calls := 0
++		p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++			calls++
++			if calls == 1 {
++				return point, first
++			}
++			return point, nil
++		})
++		noPublicationHead(t, p.LatestHead, first)
++		if p.channel.state.floor.seq != 3 {
++			t.Fatal("missing partial newer head")
++		}
++		if fork {
++			point.StatusSHA256 = testHead(4).digest
++		} else {
++			point = comparisonPoint(2)
++		}
++		noPublicationHead(t, p.LatestHead, ErrSocialNativeHeadConflict)
++		point = comparisonPoint(3)
++		assertNoDocuments(t, p.Notices(), context.Background(), ErrSocialNativeHeadConflict)
++		if calls != 2 {
++			t.Fatal("retry after fork")
++		}
++	}
++}
++
++func TestQA18PublicationMissingHistory(t *testing.T) {
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) { return comparisonPoint(2), nil })
++	noPublicationHead(t, p.LatestHead, ErrSocialNativeHeadChanged)
++	assertNoDocuments(t, p.Notices(), context.Background(), ErrSocialNativeHeadChanged)
++	if err := p.Reader().Recheck(context.Background(), SocialQA18NativeDocuments{}); !errors.Is(err, ErrSocialNativeHeadChanged) {
++		t.Fatal("missing history recheck")
++	}
++}
++
++func TestQA18PublicationPrefixRules(t *testing.T) {
++	old := qa18PublicChain{registration: "comparison", history: []string{"a", "b"}, status: "c", hashes: []string{"1", "2", "3"}}
++	for i, tt := range []struct {
++		history []string
++		status  string
++		want    error
++	}{
++		{nil, "a", ErrSocialNativeHeadChanged},
++		{[]string{"a", "b"}, "c", ErrSocialNativeHeadChanged},
++		{[]string{"a", "b"}, "d", ErrSocialNativeHeadConflict},
++		{[]string{"a", "d", "c"}, "e", ErrSocialNativeHeadConflict},
++		{[]string{"a", "b", "d"}, "e", ErrSocialNativeHeadConflict},
++		{[]string{"a", "b", "c"}, "d", nil},
++		{[]string{"a", "b", "c", "d"}, "e", nil},
++		{make([]string, 256), "overflow", ErrSocialNativeInstanceInvalid},
++		{[]string{"a"}, "different-earlier-body", ErrSocialNativeHeadConflict},
++	} {
++		in := &SocialNativeInstanceSource{registrationRaw: "comparison", statusHistoryRaw: tt.history, statusRaw: tt.status}
++		if got := qa18ComparePrefix(old, in); got != tt.want {
++			t.Errorf("prefix %d: got %v want %v", i, got, tt.want)
++		}
++	}
++}
++
++func TestQA18PublicationRawAppendAloneCannotPublish(t *testing.T) {
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++		t.Fatal("unverified append reached query")
++		return SocialNativeHeadCommit{}, nil
++	})
++	c := p.channel.state
++	c.chain = qa18PublicChain{registration: "a", status: "b", hashes: []string{testHead(1).digest}}
++	before := c.source
++	for _, in := range []*SocialNativeInstanceSource{
++		{}, {registrationRaw: "a", statusRaw: "d"}, {registrationRaw: "a", statusRaw: "c", statusHistoryRaw: []string{"b"}},
++	} {
++		if err := p.Append(context.Background(), in); err == nil || c.source != before || c.floor.conflict || c.chain.status != "b" {
++			t.Fatal("changed owner or poisoned by unauthenticated input")
++		}
++	}
++}
++
++func TestQA18PublicationStopDuringRead(t *testing.T) {
++	started, release := make(chan struct{}), make(chan struct{})
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) { close(started); <-release; return comparisonPoint(2), nil })
++	copyOf := *p
++	head := copyOf.LatestHead
++	result := make(chan error, 1)
++	go func() {
++		n, h, e := head()
++		if n != 0 || h != "" {
++			e = errors.New("partial head escaped")
++		}
++		result <- e
++	}()
++	select {
++	case <-started:
++	case <-time.After(2 * time.Second):
++		t.Fatal("lookup")
++	}
++	r := copyOf.Reader()
++	assertNoDocuments(t, r, context.Background(), ErrSocialNativeChannelBusy)
++	if copyOf.Append(context.Background(), &SocialNativeInstanceSource{}) != ErrSocialNativeChannelBusy {
++		t.Fatal("overlapping write")
++	}
++	if p.Stop() != ErrSocialNativeChannelBusy {
++		t.Fatal("premature drain")
++	}
++	close(release)
++	select {
++	case e := <-result:
++		if !errors.Is(e, ErrSocialNativeInstanceNotConfigured) {
++			t.Fatal(e)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("drain")
++	}
++	if copyOf.Stop() != nil || p.Stop() != nil {
++		t.Fatal("stop")
++	}
++	noPublicationHead(t, head, ErrSocialNativeInstanceNotConfigured)
++	assertNoDocuments(t, r, context.Background(), ErrSocialNativeInstanceNotConfigured)
++}
++
++func TestQA18PublicationShortHistoryOverlap(t *testing.T) {
++	d := qa18PublicChain{registration: "comparison", history: []string{"a", "b", "c"}, status: "d", hashes: []string{"1", "2", "3", "4"}}
++	for i := range d.history {
++		s := &SocialNativeInstanceSource{registrationRaw: d.registration, statusRaw: d.history[i], statusHistoryRaw: append([]string{}, d.history[:i]...)}
++		if qa18ComparePrefix(d, s) != ErrSocialNativeHeadChanged {
++			t.Fatal("old unmodified prefix", i)
++		}
++		for j := range s.statusHistoryRaw {
++			s.statusHistoryRaw[j] = "changed"
++			if qa18ComparePrefix(d, s) != ErrSocialNativeHeadConflict {
++				t.Fatal("earlier fork", i, j)
++			}
++			s.statusHistoryRaw[j] = d.history[j]
++		}
++		s.statusRaw = "changed"
++		if qa18ComparePrefix(d, s) != ErrSocialNativeHeadConflict {
++			t.Fatal("older tip fork", i)
++		}
++	}
++}
++
++func TestQA18PublicationEarlyStopAndCancelledCommit(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	calls := 0
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++		calls++
++		cancel()
++		return comparisonPoint(5), nil
++	})
++	assertNoDocuments(t, p.Reader(), ctx, context.Canceled)
++	if p.channel.state.floor.seq != 5 || p.channel.state.floor.seen[5] != testHead(5).digest {
++		t.Fatal("late fact lost")
++	}
++	assertNoDocuments(t, p.Notices(), ctx, context.Canceled)
++	if calls != 1 {
++		t.Fatal("called after cancellation")
++	}
++	if err := p.Stop(); err != nil {
++		t.Fatal(err)
++	}
++	noPublicationHead(t, p.LatestHead, ErrSocialNativeInstanceNotConfigured)
++}
++
++func TestQA18PublicationNoRecursiveRead(t *testing.T) {
++	var p *SocialQA18StatusPublication
++	first := errors.New("unknown publisher position")
++	p = emptyPublication(func() (SocialNativeHeadCommit, error) {
++		noPublicationHead(t, p.LatestHead, ErrSocialNativeChannelBusy)
++		return SocialNativeHeadCommit{}, first
++	})
++	noPublicationHead(t, p.LatestHead, first)
++}
++
++func TestQA18PublicationSupersessionAfterObservation(t *testing.T) {
++	point := comparisonPoint(3)
++	first := errors.New("newer position seen on failing read")
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) { return point, first })
++	noPublicationHead(t, p.LatestHead, first)
++	point.RegistrationRevision++
++	point.StatusSequence = 1
++	published := p.Reader()
++	assertNoDocuments(t, published, context.Background(), ErrSocialNativeHeadConflict)
++	point = comparisonPoint(3)
++	noPublicationHead(t, p.LatestHead, ErrSocialNativeHeadConflict)
++}
++
++func TestQA18PublicationEmptyAnswerIsNotBootstrap(t *testing.T) {
++	attempts := 0
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++		attempts++
++		return SocialNativeHeadCommit{}, nil
++	})
++	noPublicationHead(t, p.LatestHead, ErrSocialNativeHeadConflict)
++	assertNoDocuments(t, p.Reader(), context.Background(), ErrSocialNativeHeadConflict)
++	if attempts != 1 {
++		t.Fatal("attempted to initialize from absence")
++	}
++}
++
++func TestQA18PublicationNoDocumentsThroughEitherView(t *testing.T) {
++	p := emptyPublication(func() (SocialNativeHeadCommit, error) { return comparisonPoint(2), nil })
++	// Neither a matching pair of hashes nor an unauthenticated claim of
++	// revocation can produce any public documents from these empty owners.
++	c := p.channel.state
++	c.chain.hashes = []string{testHead(1).digest, testHead(2).digest}
++	for _, state := range []string{"withdrawing", "revoked"} {
++		c.source.status = map[string]any{"status": state}
++		noPublicationHead(t, p.LatestHead, ErrSocialNativeHeadInactive)
++		assertNoDocuments(t, p.Reader(), context.Background(), ErrSocialNativeHeadInactive)
++		assertNoDocuments(t, p.Notices(), context.Background(), ErrSocialNativeInstanceInvalid)
++		if err := p.Reader().Recheck(context.Background(), SocialQA18NativeDocuments{}); err != ErrSocialNativeHeadInactive {
++			t.Fatal("stale frame escaped")
++		}
++	}
++}
++
++func TestQA18PublicationTerminalSupplierFailure(t *testing.T) {
++	for _, terminal := range []error{ErrSocialNativeHeadConflict, ErrSocialNativeHeadInactive} {
++		first := fmt.Errorf("first rejection: %w", terminal)
++		n := 0
++		p := emptyPublication(func() (SocialNativeHeadCommit, error) {
++			n++
++			if n == 1 {
++				return SocialNativeHeadCommit{}, first
++			}
++			return comparisonPoint(2), nil
++		})
++		noPublicationHead(t, p.LatestHead, first)
++		assertNoDocuments(t, p.Reader(), context.Background(), first)
++		if n != 1 {
++			t.Fatal("retried a terminal authority failure")
++		}
++	}
++}
+diff --git a/internal/social/kernel/first_device_directory_service.go b/internal/social/kernel/first_device_directory_service.go
+index f07338a9f..59515b8ad 100644
+--- a/internal/social/kernel/first_device_directory_service.go
++++ b/internal/social/kernel/first_device_directory_service.go
+@@ -127,6 +127,21 @@ func (s *SocialLoginService) FirstDeviceEnrollmentProductHandler(ctx context.Con
+ // Bind once before the listener starts. This attaches the actual configured
+ // producer to its existing consumer; it creates no source or signing authority.
+ func (s *FirstDeviceEnrollmentService) BindSourceIssuanceProducer(ctx context.Context, p *SourceIssuanceProducer) error {
++	if err := s.bindDirectoryProducer(ctx, p); err != nil {
++		return err
++	}
++	// Before serving, outside p.mu. Only the native Contact build supplies
++	// this method on the same concrete, already bound producer. No alternate
++	// provider, runtime opt-in, request-driven install or login fallback.
++	if linked, ok := any(p).(interface {
++		startRegisteredSocialContacts(context.Context, *FirstDeviceEnrollmentService) error
++	}); ok && s.consumer.httpProfile() == socialLoginM1QA {
++		return linked.startRegisteredSocialContacts(ctx, s)
++	}
++	return nil
++}
++
++func (s *FirstDeviceEnrollmentService) bindDirectoryProducer(ctx context.Context, p *SourceIssuanceProducer) error {
+ 	if ctx == nil {
+ 		return errSourceIssuancePolicyRequired
+ 	}
+diff --git a/internal/social/kernel/social_contact_binding.go b/internal/social/kernel/social_contact_binding.go
+index 82a81c851..0695873a4 100644
+--- a/internal/social/kernel/social_contact_binding.go
++++ b/internal/social/kernel/social_contact_binding.go
+@@ -21,6 +21,14 @@ type socialContactOngoingSource interface {
+ 	contactDrained(context.Context, *SourceAuthorityRuntime, *socialContactJournal) (bool, error)
+ }
+ 
++// The registered producer owns only a dispatch child and the selected
++// journal. Its observations above must never double as acquisition/close.
++type socialContactStartup interface {
++	openContactBinding(context.Context) error
++	abortContactBinding(context.Context) error
++	releaseContactBinding() error
++}
++
+ // Keep the exact unresolved supplier on an ambiguous startup failure. This
+ // is deliberately not an HTTP handler or a second installation path.
+ type socialContactInstallHold struct {
+@@ -78,6 +86,23 @@ func (s *FirstDeviceEnrollmentService) bindNativeSocialContacts(ctx context.Cont
+ 			panic(failure)
+ 		}
+ 	}()
++	if startup, ok := owner.(socialContactStartup); ok {
++		// Reserve the installation slot BEFORE opening the first resource.
++		if err = startup.openContactBinding(ctx); err != nil {
++			return err
++		}
++		// Defer under the outer hold guard. Even a lost abort return
++		// (panic or Goexit) must pin this exact supplier and cause.
++		defer func() {
++			if published || err == nil || errors.Is(err, errSocialContactUnknown) {
++				return
++			}
++			cause := err
++			err = errors.Join(cause, errSocialContactUnknown)
++			cleanup := startup.abortContactBinding(ctx)
++			err = errors.Join(cause, cleanup)
++		}()
++	}
+ 	runtime, j, err = owner.contactBinding(ctx)
+ 	if err != nil {
+ 		if j != nil || runtime != nil {
+@@ -231,5 +256,24 @@ func (h *socialContactHTTP) drain(ctx context.Context, l *socialContactLifetime)
+ 	if err = ctx.Err(); err != nil {
+ 		return false, err
+ 	}
++	if startup, ok := owner.(socialContactStartup); ok {
++		// Preserve both children if this same journal is already uncertain.
++		h.journal.mu.Lock()
++		err = h.journal.ready(ctx)
++		h.journal.mu.Unlock()
++		if err != nil {
++			return false, err
++		}
++		if err = startup.releaseContactBinding(); err != nil {
++			return false, errors.Join(err, errSocialContactUnknown)
++		}
++		// This dispatch is consumed. A late journal failure must never
++		// select another Native observation or close on the old ID.
++		done, err := h.journal.closeFor(l)
++		if !done || err != nil {
++			return false, errors.Join(err, errSocialContactUnknown)
++		}
++		return true, nil
++	}
+ 	return h.journal.closeFor(l)
+ }
+diff --git a/internal/social/kernel/social_contact_comparison.go b/internal/social/kernel/social_contact_comparison.go
+new file mode 100644
+index 000000000..cc148d871
+--- /dev/null
++++ b/internal/social/kernel/social_contact_comparison.go
+@@ -0,0 +1,70 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"encoding/json"
++	"net/http"
++
++	"github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++// Reject mismatches only. Use exclusively after the original owners verified
++// all inputs. This comparison cannot verify a credential or grant access.
++func contactRegistrationsMatch(profile centralbrowserfamily.SocialM1QAProfileBinding,
++	release centralbrowserfamily.SocialM1QARegistrationVersion,
++	op centralbrowserfamily.SocialM1QAOperationOwnerBinding,
++	inst centralbrowserfamily.SocialNativeInstanceBinding) bool {
++	// Compare the same signed registration (its strict schema and signature
++	// were already checked by SocialNativeInstanceSource) with the profile.
++	var registered struct {
++		Body struct {
++			ProfileID   string `json:"profileRegistrationId"`
++			Revision    int64  `json:"profileRevision"`
++			Registry    string `json:"centralRegistryDigest"`
++			Package     string `json:"packageId"`
++			Certificate string `json:"certificateDigest"`
++			Callback    string `json:"callbackManifestDigest"`
++		} `json:"body"`
++	}
++	if profile.RegistrationID == "" || profile.Revision < 1 || release.RegistrationID != profile.RegistrationID ||
++		release.Revision != profile.Revision || release.RegistryDigest != profile.RegistryDigest ||
++		release.RegistryDigest == "" || release.ProfileDigest == "" || profile.PackageID == "" ||
++		profile.CallbackManifestDigest == "" || profile.CertificateDigest == "" || op.NodeConfigDigest == "" ||
++		json.Unmarshal([]byte(inst.RegistrationRaw), &registered) != nil ||
++		registered.Body.ProfileID != profile.RegistrationID || registered.Body.Revision != profile.Revision ||
++		registered.Body.Registry != release.RegistryDigest || registered.Body.Package != profile.PackageID ||
++		registered.Body.Certificate != profile.CertificateDigest || registered.Body.Callback != profile.CallbackManifestDigest ||
++		inst.ProfileDigest != release.ProfileDigest || inst.Status != "active" || inst.StatusRaw == "" ||
++		inst.RegistrationDigest != socialContactDigest([]byte(inst.RegistrationRaw)) ||
++		inst.OperationRegistrationDigest != op.NodeConfigDigest ||
++		op.RegistrationID == "" || op.KeyID == "" || op.Revision <= 0 || op.ClientID != profile.ClientID || op.Origin != profile.Origin || op.RedirectURI != profile.RedirectURI {
++		return false
++	}
++
++	return true
++}
++
++type contactRequestInput struct {
++	method, host, target, origin string
++	body                         []byte
++}
++
++func copyContactInput(r *http.Request, raw []byte) contactRequestInput {
++	return contactRequestInput{method: r.Method, host: r.Host, target: r.RequestURI,
++		origin: r.Header.Get("Origin"), body: bytes.Clone(raw)}
++}
++
++func (e contactRequestInput) matches(r *http.Request, raw []byte) bool {
++	if r == nil || r.URL == nil ||
++		e.method != http.MethodPost || e.method != r.Method || e.host == "" || e.host != r.Host ||
++		e.target != r.RequestURI || e.target != r.URL.RequestURI() || r.URL.EscapedPath() != r.URL.Path ||
++		r.URL.ForceQuery || r.URL.RawQuery != "" || r.URL.Fragment != "" ||
++		len(r.Header.Values("Origin")) != 1 || e.origin == "" || r.Header.Get("Origin") != e.origin ||
++		!bytes.Equal(e.body, raw) || r.URL.User != nil || r.URL.Opaque != "" || r.URL.IsAbs() || r.URL.Host != "" || e.target == "" ||
++		len(raw) == 0 {
++		return false
++	}
++	return true
++}
+diff --git a/internal/social/kernel/social_contact_comparison_test.go b/internal/social/kernel/social_contact_comparison_test.go
+new file mode 100644
+index 000000000..168d0b61d
+--- /dev/null
++++ b/internal/social/kernel/social_contact_comparison_test.go
+@@ -0,0 +1,106 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++// Comparison controls only. No Source, account, TLS grant or I/O.
++func TestContactOriginalRequestEquality(t *testing.T) {
++	request := httptest.NewRequest(http.MethodPost, "/m1qa/v4/contacts/list", nil)
++	request.Host = "example.invalid:1234"
++	request.Header.Set("Origin", "https://client.invalid")
++	raw := []byte("{}")
++	input := copyContactInput(request, raw)
++	if !input.matches(request, raw) {
++		t.Fatal("same bytes no longer compare equal")
++	}
++	raw[0] = ' '
++	if input.matches(request, raw) {
++		t.Fatal("aliased request bytes")
++	}
++	raw[0] = '{'
++	changes := []func(*http.Request){
++		func(r *http.Request) { r.Host = "other.invalid" },
++		func(r *http.Request) { r.Method = http.MethodGet },
++		func(r *http.Request) { r.RequestURI += "/" },
++		func(r *http.Request) { r.URL.Path += "/" },
++		func(r *http.Request) { r.URL.ForceQuery = true },
++		func(r *http.Request) { r.URL.Fragment = "other" },
++		func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") },
++		func(r *http.Request) { r.Header.Add("Origin", r.Header.Get("Origin")) },
++	}
++	for i, change := range changes {
++		changed := request.Clone(request.Context())
++		change(changed)
++		if input.matches(changed, raw) {
++			t.Fatalf("accepted changed component %d", i)
++		}
++	}
++}
++
++// Unsigned comparison data, deliberately not valid registration files. No
++// loader, authority owner, permission or registry is produced by this test.
++func TestContactRegistrationRejectsMixedOriginals(t *testing.T) {
++	profile := centralbrowserfamily.SocialM1QAProfileBinding{
++		PackageID: "package", CertificateDigest: "cert", CallbackManifestDigest: "callback",
++		RegistrationID: "profile", Revision: 7, RegistryDigest: "registry", ClientID: "client",
++		Origin: "https://client.invalid", RedirectURI: "https://client.invalid/return",
++	}
++	release := centralbrowserfamily.SocialM1QARegistrationVersion{
++		RegistrationID: profile.RegistrationID, Revision: profile.Revision, RegistryDigest: "registry", ProfileDigest: "profile-data",
++	}
++	op := centralbrowserfamily.SocialM1QAOperationOwnerBinding{
++		RegistrationID: "operation", KeyID: "public-label", Revision: 2, ClientID: profile.ClientID,
++		Origin: profile.Origin, RedirectURI: profile.RedirectURI, NodeConfigDigest: "operation-data",
++	}
++	const raw = `{"body":{"profileRegistrationId":"profile","profileRevision":7,"centralRegistryDigest":"registry","packageId":"package","certificateDigest":"cert","callbackManifestDigest":"callback"}}`
++	inst := centralbrowserfamily.SocialNativeInstanceBinding{
++		Status: "active", StatusRaw: "data", RegistrationRaw: raw, RegistrationDigest: socialContactDigest([]byte(raw)),
++		OperationRegistrationDigest: op.NodeConfigDigest, ProfileDigest: release.ProfileDigest,
++	}
++	if !contactRegistrationsMatch(profile, release, op, inst) {
++		t.Fatal("aligned labels differ")
++	}
++	for i := 0; i < 13; i++ {
++		p, v, o, n := profile, release, op, inst
++		switch i {
++		case 0:
++			v.Revision++
++		case 1:
++			p.Revision++
++			v.Revision++
++		case 2:
++			p.CallbackManifestDigest += "!"
++		case 3:
++			p.CertificateDigest += "!"
++		case 4:
++			p.PackageID += "!"
++		case 5:
++			v.RegistryDigest += "!"
++			p.RegistryDigest = v.RegistryDigest
++		case 6:
++			n.ProfileDigest += "!"
++		case 7:
++			n.OperationRegistrationDigest += "!"
++		case 8:
++			n.RegistrationRaw += " "
++		case 9:
++			n.Status = "revoked"
++		case 10:
++			n.Status = "withdrawing"
++		case 11:
++			o.Origin += "!"
++		case 12:
++			o.ClientID += "!"
++		}
++		if contactRegistrationsMatch(p, v, o, n) {
++			t.Fatalf("accepted stale/mixed field %d", i)
++		}
++	}
++}
+diff --git a/internal/social/kernel/social_contact_dispatch.go b/internal/social/kernel/social_contact_dispatch.go
+new file mode 100644
+index 000000000..862109180
+--- /dev/null
++++ b/internal/social/kernel/social_contact_dispatch.go
+@@ -0,0 +1,158 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"path/filepath"
++	"sync"
++)
++
++// Preserve the actual foreign failure in the retained cause. A status without
++// the matching positive physical observation never means "closed".
++func contactDispatchStatus(rc int32) error {
++	if rc == 0 {
++		return nil
++	}
++	cause := fmt.Errorf("original contact dispatch returned %d", rc)
++	if rc == 1 {
++		return errors.Join(cause, errSocialContactDenied)
++	}
++	return errors.Join(cause, errSocialContactUnknown)
++}
++
++type contactDispatchOpen struct {
++	id, written uint64
++	file        socialContactFileID
++	path        [4096]byte
++}
++
++func (r *contactDispatchOpen) directory(rc int32) (string, error) {
++	if rc != 0 {
++		err := contactDispatchStatus(rc)
++		if *r != (contactDispatchOpen{}) {
++			err = errors.Join(err, errSocialContactUnknown)
++		}
++		return "", err
++	}
++	if r.id == 0 || r.file.ino == 0 || r.written == 0 || r.written > uint64(len(r.path)) {
++		return "", errSocialContactUnknown
++	}
++	raw := r.path[:r.written]
++	name := string(raw)
++	if bytes.IndexByte(raw, 0) >= 0 || !filepath.IsAbs(name) || filepath.Clean(name) != name || filepath.Dir(name) == name {
++		return "", errSocialContactUnknown
++	}
++	return name, nil
++}
++
++func contactDispatchDrain(rc int32, drained uint32) (bool, error) {
++	if rc != 0 || drained > 1 {
++		return false, errors.Join(contactDispatchStatus(rc), errSocialContactUnknown)
++	}
++	return drained == 1, nil
++}
++
++// Select once before crossing the ABI, including on panic/Goexit/reentry.
++// Never replace the old ID by a returned foreign ID.
++type contactDispatchClose struct {
++	mu         sync.Mutex
++	selected   bool
++	first      error
++	returnedID uint64
++}
++
++func (s *contactDispatchClose) release(id uint64, closeOriginal func(uint64) (int32, uint64)) error {
++	s.mu.Lock()
++	if s.selected {
++		err := s.first
++		s.mu.Unlock()
++		return err
++	}
++	s.selected, s.first = true, errSocialContactUnknown
++	s.mu.Unlock()
++	if id == 0 || closeOriginal == nil {
++		return errSocialContactUnknown
++	}
++	rc, returned := closeOriginal(id)
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.returnedID = returned
++	if rc == 0 && returned == 0 {
++		s.first = nil
++	} else {
++		s.first = errors.Join(contactDispatchStatus(rc), errSocialContactUnknown)
++	}
++	return s.first
++}
++
++// Keep the exact object before dispatch, even if a call never returns.
++// This table records custody only. Empty is NOT evidence of native drain.
++type contactDispatchWork struct {
++	mu    sync.Mutex
++	held  map[*contactDispatchAttempt]struct{}
++	first error
++}
++
++type contactDispatchAttempt struct {
++	child any
++	cause error
++}
++
++func (w *contactDispatchWork) begin(ctx context.Context, child any) (*contactDispatchAttempt, error) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if w.first != nil {
++		return nil, w.first
++	}
++	if ctx == nil || child == nil || len(w.held) >= socialContactNativeHeldLimit {
++		return nil, errSocialContactUnavailable
++	}
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	if w.held == nil {
++		w.held = make(map[*contactDispatchAttempt]struct{})
++	}
++	a := &contactDispatchAttempt{child: child}
++	w.held[a] = struct{}{}
++	return a, nil
++}
++
++func (w *contactDispatchWork) finish(a *contactDispatchAttempt, err error) error {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if _, ok := w.held[a]; !ok || a.cause != nil {
++		err = errors.Join(err, errSocialContactUnknown)
++	}
++	if errors.Is(err, errSocialContactUnknown) {
++		if a != nil && a.cause == nil {
++			a.cause = err
++		}
++		if w.first == nil {
++			w.first = err
++		}
++	} else {
++		delete(w.held, a)
++	}
++	return err
++}
++
++func (w *contactDispatchWork) state() (bool, error) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	return len(w.held) == 0 && w.first == nil, w.first
++}
++
++// The sink's own error is primary. A foreign success without an actual
++// callback or positive drain is never a completed original.
++func contactDispatchV2Result(rc int32, drained uint32, entered bool, sinkErr, late error) error {
++	err := errors.Join(sinkErr, contactDispatchStatus(rc), late)
++	if drained != 1 || rc == 0 && !entered || entered && err != nil {
++		return errors.Join(err, errSocialContactUnknown)
++	}
++	return err
++}
+diff --git a/internal/social/kernel/social_contact_dispatch_test.go b/internal/social/kernel/social_contact_dispatch_test.go
+new file mode 100644
+index 000000000..9eace8a4a
+--- /dev/null
++++ b/internal/social/kernel/social_contact_dispatch_test.go
+@@ -0,0 +1,195 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"syscall"
++	"testing"
++)
++
++// Storage and disposal controls only. No Native table, credential, mock
++// authority, account, signature or successful permission is constructed.
++func TestContactDispatchJournalIdentity(t *testing.T) {
++	j := contactReadJournal(t)
++	st := j.fileInfo.Sys().(*syscall.Stat_t)
++	id := socialContactFileID{uint64(st.Dev), uint64(st.Ino)}
++	path := filepath.Join(j.directory, socialContactFile)
++	before, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = j.Close(); err != nil {
++		t.Fatal(err)
++	}
++	for _, wrong := range []socialContactFileID{{id.dev, 0}, {id.dev, id.ino ^ 1}, {id.dev ^ 1, id.ino}} {
++		if leaked, err := openContactJournalAt(j.directory, &wrong); leaked != nil || !errors.Is(err, errSocialContactCorrupt) {
++			t.Fatalf("foreign journal admitted: %v", err)
++		}
++	}
++	current, err := openContactJournalAt(j.directory, &id)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if alias, err := openContactJournalAt(j.directory, &id); alias != nil || err == nil {
++		t.Fatal("lock split")
++	}
++	if err = current.Close(); err != nil {
++		t.Fatal(err)
++	}
++	after, err := os.ReadFile(path)
++	if err != nil || !bytes.Equal(before, after) {
++		t.Fatalf("read changed file: %v", err)
++	}
++	if err = os.Rename(path, path+".retained"); err != nil {
++		t.Fatal(err)
++	}
++	if got, err := openContactJournalAt(j.directory, &id); got != nil || err == nil {
++		t.Fatal("absent journal admitted")
++	}
++	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
++		t.Fatal("auto-provisioned journal")
++	}
++}
++
++func TestContactDispatchOpenRefusalAndPartial(t *testing.T) {
++	var x contactDispatchOpen
++	if path, err := x.directory(1); path != "" || !errors.Is(err, errSocialContactDenied) || errors.Is(err, errSocialContactUnknown) {
++		t.Fatalf("clean refusal: %v", err)
++	}
++	for _, rc := range []int32{-1, 0, 2, 19} {
++		if path, err := x.directory(rc); path != "" || !errors.Is(err, errSocialContactUnknown) {
++			t.Fatalf("accepted empty/unknown status %d", rc)
++		}
++	}
++	for _, partial := range []contactDispatchOpen{{id: 7}, {written: 1}, {file: socialContactFileID{1, 2}}, {path: [4096]byte{1}}} {
++		if _, err := partial.directory(1); !errors.Is(err, errSocialContactUnknown) || !errors.Is(err, errSocialContactDenied) {
++			t.Fatal("lost partial/first")
++		}
++	}
++	for _, path := range []string{"", ".", "/", "one", "/one/../two", "/one/", "/one\x00two"} {
++		x = contactDispatchOpen{id: 1, file: socialContactFileID{1, 2}}
++		x.written = uint64(copy(x.path[:], path))
++		if _, err := x.directory(0); !errors.Is(err, errSocialContactUnknown) {
++			t.Fatalf("accepted invalid path %q", path)
++		}
++	}
++	x.written = ^uint64(0)
++	if _, err := x.directory(0); !errors.Is(err, errSocialContactUnknown) {
++		t.Fatal("unchecked returned length")
++	}
++}
++
++func TestContactDispatchPhysicalDrain(t *testing.T) {
++	for _, rc := range []int32{-1, 0, 1, 2, 12} {
++		for _, fact := range []uint32{0, 1, 2} {
++			done, err := contactDispatchDrain(rc, fact)
++			if done != (rc == 0 && fact == 1) || (err != nil) != (rc != 0 || fact > 1) {
++				t.Fatalf("drain %d/%d = %v, %v", rc, fact, done, err)
++			}
++		}
++	}
++}
++
++func TestContactDispatchCloseOnce(t *testing.T) {
++	for _, pair := range []struct {
++		rc int32
++		id uint64
++	}{{1, 0}, {2, 7}, {-1, 9}, {0, 7}, {0, 9}, {0, 0}} {
++		var slot contactDispatchClose
++		calls := 0
++		release := func(id uint64) (int32, uint64) {
++			calls++
++			if id != 7 {
++				t.Fatal("replaced ID")
++			}
++			if !errors.Is(slot.release(id, nil), errSocialContactUnknown) {
++				t.Fatal("reentered close")
++			}
++			return pair.rc, pair.id
++		}
++		err := slot.release(7, release)
++		if (err == nil) != (pair.rc == 0 && pair.id == 0) || slot.returnedID != pair.id {
++			t.Fatalf("unconfirmed close: %v", err)
++		}
++		if second := slot.release(7, release); second != err || calls != 1 {
++			t.Fatal("reselected original close")
++		}
++	}
++}
++
++func TestContactDispatchLostCloseReturn(t *testing.T) {
++	var slot contactDispatchClose
++	marker := errors.New("lost return")
++	func() {
++		defer func() {
++			if recover() != marker {
++				t.Fatal("panic not propagated")
++			}
++		}()
++		_ = slot.release(5, func(uint64) (int32, uint64) { panic(marker) })
++	}()
++	if !errors.Is(slot.release(5, func(uint64) (int32, uint64) { t.Fatal("repeated close"); return 0, 0 }), errSocialContactUnknown) {
++		t.Fatal("lost close became known")
++	}
++}
++
++func TestContactDispatchWorkKeepsExactFirst(t *testing.T) {
++	var table contactDispatchWork
++	ctx := context.Background()
++	cancelled, cancel := context.WithCancel(ctx)
++	cancel()
++	original := new(int)
++	if _, err := table.begin(cancelled, original); !errors.Is(err, context.Canceled) {
++		t.Fatal("canceled selection admitted")
++	}
++	a, err := table.begin(ctx, original)
++	if err != nil {
++		t.Fatal(err)
++	}
++	b, err := table.begin(ctx, new(int))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if idle, err := table.state(); idle || err != nil {
++		t.Fatal("outstanding work dropped")
++	}
++	first := errors.Join(errors.New("first"), errSocialContactUnknown)
++	if table.finish(a, first) != first || table.finish(b, nil) != nil {
++		t.Fatal("completion changed first")
++	}
++	if idle, err := table.state(); idle || err != first || a.child != original || a.cause != first || len(table.held) != 1 {
++		t.Fatal("lost exact original")
++	}
++	if _, err = table.begin(ctx, new(int)); err != first {
++		t.Fatal("retained work replaced")
++	}
++}
++
++func TestContactDispatchV2LateFailure(t *testing.T) {
++	first := errors.New("sink refused")
++	for _, caseData := range []struct {
++		rc      int32
++		drained uint32
++		entered bool
++		late    error
++	}{
++		{0, 0, false, nil}, {0, 2, false, nil}, {1, 0, false, nil}, {2, 1, false, nil}, {-2, 1, false, nil}, {1, 1, true, nil}, {0, 1, true, context.Canceled},
++	} {
++		tc := caseData
++		err := contactDispatchV2Result(tc.rc, tc.drained, tc.entered, first, tc.late)
++		if !errors.Is(err, errSocialContactUnknown) || !errors.Is(err, first) {
++			t.Fatalf("lost late result %v: %v", tc, err)
++		}
++	}
++	if err := contactDispatchV2Result(1, 1, false, first, nil); !errors.Is(err, first) || errors.Is(err, errSocialContactUnknown) {
++		t.Fatalf("lost clean refusal: %v", err)
++	}
++	if err := contactDispatchV2Result(0, 1, false, nil, nil); !errors.Is(err, errSocialContactUnknown) {
++		t.Fatal("status without callback accepted")
++	}
++}
+diff --git a/internal/social/kernel/social_contact_exchange.go b/internal/social/kernel/social_contact_exchange.go
+new file mode 100644
+index 000000000..b44e47b67
+--- /dev/null
++++ b/internal/social/kernel/social_contact_exchange.go
+@@ -0,0 +1,110 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"net/http"
++)
++
++// Transport custody only. No new HTTP header, principal or signable frame.
++type contactExchange struct {
++	original *nativeTLSRequest
++	contactRequestInput
++	transport [32]byte
++	v2        bool
++}
++
++func captureContactExchange(ctx context.Context, r *http.Request, raw []byte, exporter *[32]byte) (*contactExchange, error) {
++	if ctx == nil || r == nil || r.URL == nil || len(raw) == 0 || len(raw) > socialContactV2RequestLimit ||
++		(exporter == nil && len(raw) > socialContactHTTPRequestLimit) {
++		return nil, errSocialContactDenied
++	}
++	o, err := originalNativeTLSRequest(r)
++	if err != nil {
++		return nil, err
++	}
++	e := &contactExchange{original: o, contactRequestInput: copyContactInput(r, raw), v2: exporter != nil}
++	if err = e.current(ctx, r, raw); err != nil {
++		e.clear()
++		return nil, err
++	}
++	if e.v2 {
++		intent, err := parseContactV2Packet(raw)
++		if err != nil {
++			e.clear()
++			return nil, err
++		}
++		e.transport, err = o.contactExporter(r, intent.source, intent.reference, intent.nonce)
++		if err != nil || e.transport != *exporter {
++			e.clear()
++			return nil, errNativePhysicalTLS
++		}
++	} else {
++		// The existing V1 JSON carries no identity. Compare the TLS channel
++		// for an independently held original only. Never use the account
++		// exporter's label, or interpret a channel match as a permission.
++		e.transport, err = o.contactChannel(r)
++		if err != nil {
++			e.clear()
++			return nil, err
++		}
++	}
++	if err = e.current(ctx, r, raw); err != nil {
++		e.clear()
++		return nil, err
++	}
++	return e, nil
++}
++
++func (e *contactExchange) current(ctx context.Context, r *http.Request, raw []byte) error {
++	if e == nil || e.original == nil || ctx == nil || !e.matches(r, raw) ||
++		socialLoginM1QA.socialContactPath(r.URL.Path) == "" ||
++		!socialLoginM1QA.acceptsHTTPAuthority(r) || (e.v2 && !nativeContactCommandTransport(r)) {
++		return errSocialContactDenied
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	o, err := originalNativeTLSRequest(r)
++	if err != nil || o != e.original {
++		return errNativePhysicalTLS
++	}
++	return ctx.Err()
++}
++
++func (o *nativeTLSRequest) contactChannel(r *http.Request) ([32]byte, error) {
++	var empty [32]byte
++	if err := o.current(r); err != nil {
++		return empty, err
++	}
++	c := o.connection
++	c.mu.Lock()
++	if c.closed || c.conn == nil || !c.claimed {
++		c.mu.Unlock()
++		return empty, errNativePhysicalTLS
++	}
++	state := c.conn.ConnectionState()
++	c.mu.Unlock()
++	actual, err := state.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)
++	defer clear(actual)
++	if err != nil || len(actual) != 32 {
++		return empty, errNativePhysicalTLS
++	}
++	request, err := r.TLS.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)
++	defer clear(request)
++	if err != nil || !bytes.Equal(request, actual) {
++		return empty, errNativePhysicalTLS
++	}
++	if err = o.current(r); err != nil {
++		return empty, err
++	}
++	return sha256.Sum256(actual), nil
++}
++
++func (e *contactExchange) clear() {
++	clear(e.body)
++	clear(e.transport[:])
++}
+diff --git a/internal/social/kernel/social_contact_journal.go b/internal/social/kernel/social_contact_journal.go
+index 98394a0fc..f97b4ec55 100644
+--- a/internal/social/kernel/social_contact_journal.go
++++ b/internal/social/kernel/social_contact_journal.go
+@@ -215,6 +215,14 @@ func provisionSocialContactJournal(directory string) error {
+ }
+ 
+ func openSocialContactJournal(directory string) (*socialContactJournal, error) {
++	return openContactJournalAt(directory, nil)
++}
++
++// The registered path is selected by the original owner. Compare the open
++// file to its pinned identity before reading even the first record.
++type socialContactFileID struct{ dev, ino uint64 }
++
++func openContactJournalAt(directory string, expected *socialContactFileID) (*socialContactJournal, error) {
+ 	if err := socialContactPrivateDirectory(directory); err != nil {
+ 		return nil, err
+ 	}
+@@ -227,7 +235,15 @@ func openSocialContactJournal(directory string) (*socialContactJournal, error) {
+ 		return nil, errors.Join(errSocialContactUnavailable, err)
+ 	}
+ 	f := os.NewFile(uintptr(fd), socialContactFile)
+-	fail := func(cause error) (*socialContactJournal, error) { return nil, errors.Join(cause, f.Close()) }
++	fail := func(cause error) (*socialContactJournal, error) {
++		closeErr := f.Close()
++		if closeErr != nil && expected != nil {
++			held := &socialContactJournal{file: f, directory: directory, closed: true,
++				closeErr: errors.Join(cause, closeErr, errSocialContactUnknown)}
++			return held, held.closeErr
++		}
++		return nil, errors.Join(cause, closeErr)
++	}
+ 	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+ 		return fail(errors.Join(errSocialContactUnavailable, err))
+ 	}
+@@ -236,7 +252,8 @@ func openSocialContactJournal(directory string) (*socialContactJournal, error) {
+ 		return fail(errSocialContactCorrupt)
+ 	}
+ 	stat, ok := info.Sys().(*syscall.Stat_t)
+-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 ||
++	if !ok || (expected != nil && (expected.ino == 0 || *expected != (socialContactFileID{uint64(stat.Dev), uint64(stat.Ino)}))) ||
++		!info.Mode().IsRegular() || info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 ||
+ 		info.Size() < int64(len(socialContactHeader)) || info.Size() > socialContactMaxBytes {
+ 		return fail(errSocialContactCorrupt)
+ 	}
+diff --git a/internal/social/kernel/social_contact_ongoing_native.go b/internal/social/kernel/social_contact_ongoing_native.go
+new file mode 100644
+index 000000000..e5d46fd71
+--- /dev/null
++++ b/internal/social/kernel/social_contact_ongoing_native.go
+@@ -0,0 +1,270 @@
++//go:build cgo && ynx_source_native_collector && ynx_contact_ongoing && (linux || darwin)
++
++package kernel
++
++/*
++#include "social_contact_ongoing_private.h"
++_Static_assert(sizeof(ynx_contact_match_v1)==272, "contact owner match");
++_Static_assert(sizeof(ynx_contact_exchange_v1)==120, "contact exchange");
++*/
++import "C"
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"runtime"
++	"runtime/cgo"
++	"unsafe"
++)
++
++func contactNativeDigest(dst *[32]C.uint8_t, digest [32]byte) {
++	for i, v := range digest {
++		dst[i] = C.uint8_t(v)
++	}
++}
++
++func contactInput(pins *runtime.Pinner, raw []byte) C.ynx_contact_input_v1 {
++	pins.Pin(&raw[0])
++	return C.ynx_contact_input_v1{data: (*C.uint8_t)(unsafe.Pointer(&raw[0])), len: C.size_t(len(raw))}
++}
++
++func (b *registeredContactSource) openOriginal() int32 {
++	var match C.ynx_contact_match_v1
++	match.version, match.size = 1, C.sizeof_ynx_contact_match_v1
++	contactNativeDigest(&match.registration, b.match.registration)
++	contactNativeDigest(&match.history, b.match.history)
++	contactNativeDigest(&match.instance, b.match.instance)
++	contactNativeDigest(&match.status, b.match.status)
++	contactNativeDigest(&match.operation, b.match.operation)
++	var pins runtime.Pinner
++	defer pins.Unpin()
++	match.registration_raw = contactInput(&pins, b.match.registrationRaw)
++	match.history_raw = contactInput(&pins, b.match.historyRaw)
++	match.instance_raw = contactInput(&pins, b.match.instanceRaw)
++	match.status_raw = contactInput(&pins, b.match.statusRaw)
++	match.operation_id = contactInput(&pins, []byte(b.match.operationID))
++	match.operation_key_id = contactInput(&pins, []byte(b.match.operationKeyID))
++	match.operation_revision = C.uint64_t(b.match.operationRevision)
++	var id, dev, ino C.uint64_t
++	var written C.size_t
++	// Keep the output buffer independent of the Go owner and its pointers.
++	var directory [4096]byte
++	rc := C.ynx_contact_ongoing_open_v1(&match, &id, (*C.uint8_t)(unsafe.Pointer(&directory[0])), C.size_t(len(directory)), &written, &dev, &ino)
++	r := &b.opened
++	r.path = directory
++	// Transfer partial outputs before interpreting the paired status.
++	r.id, r.written = uint64(id), uint64(written)
++	r.file = socialContactFileID{uint64(dev), uint64(ino)}
++	return int32(rc)
++}
++
++func (b *registeredContactSource) nativeCurrent() error {
++	return contactDispatchStatus(int32(C.ynx_contact_ongoing_current_v1(C.uint64_t(b.opened.id))))
++}
++
++func (b *registeredContactSource) nativeDrained() (bool, error) {
++	var drained C.uint32_t
++	rc := C.ynx_contact_ongoing_drained_v1(C.uint64_t(b.opened.id), &drained)
++	return contactDispatchDrain(int32(rc), uint32(drained))
++}
++
++func closeRegisteredContactDispatch(id uint64) (int32, uint64) {
++	out := C.uint64_t(id)
++	rc := C.ynx_contact_ongoing_close_v1(&out)
++	return int32(rc), uint64(out)
++}
++
++// Pointers to pinned, nonempty byte spans live only through one synchronous
++// dispatch. Native never receives a Go request, object pointer or Source.
++func (e *contactExchange) packet(pins *runtime.Pinner) *C.ynx_contact_exchange_v1 {
++	req := &C.ynx_contact_exchange_v1{version: 1, size: C.sizeof_ynx_contact_exchange_v1,
++		method: contactInput(pins, []byte(e.method)), host: contactInput(pins, []byte(e.host)), target: contactInput(pins, []byte(e.target)),
++		origin: contactInput(pins, []byte(e.origin)), body: contactInput(pins, e.body)}
++	contactNativeDigest(&req.transport, e.transport)
++	return req
++}
++
++type registeredContactRequest struct {
++	owner    *registeredContactSource
++	attempt  *contactDispatchAttempt
++	exchange *contactExchange
++	loan     uint64
++	first    error
++	release  contactDispatchClose
++}
++
++func (b *registeredContactSource) acquireContactRequest(ctx context.Context, r *http.Request, raw []byte, transfer func(socialContactNativeRequest) error) error {
++	if transfer == nil || b.opened.id == 0 {
++		return errSocialContactDenied
++	}
++	if err := b.live(ctx); err != nil {
++		return err
++	}
++	e, err := captureContactExchange(ctx, r, raw, nil)
++	if err != nil {
++		return err
++	}
++	q := &registeredContactRequest{owner: b, exchange: e}
++	q.attempt, err = b.children.begin(ctx, q)
++	if err != nil {
++		e.clear()
++		return err
++	}
++	if err = b.nativeCurrent(); err == nil {
++		err = e.current(ctx, r, raw)
++	}
++	if err != nil {
++		e.clear()
++		return b.children.finish(q.attempt, err)
++	}
++	var loan C.uint64_t
++	var pins runtime.Pinner
++	defer pins.Unpin()
++	rc := C.ynx_contact_request_acquire_v1(C.uint64_t(b.opened.id), e.packet(&pins), &loan)
++	q.loan = uint64(loan)
++	q.first = contactDispatchStatus(int32(rc))
++	if q.loan == 0 {
++		if q.first == nil {
++			q.first = errSocialContactUnknown
++		}
++		if !errors.Is(q.first, errSocialContactUnknown) {
++			e.clear()
++		}
++		return b.children.finish(q.attempt, q.first)
++	}
++	// The original actor is responsible for closing even an errored
++	// transfer. Only a rejected transfer is still owned here.
++	if err = transfer(q); err != nil {
++		return errors.Join(q.first, err, q.close())
++	}
++	return q.first
++}
++
++func (q *registeredContactRequest) current(ctx context.Context, r *http.Request, raw []byte) error {
++	b, e := q.owner, q.exchange
++	if q.first != nil {
++		return q.first
++	}
++	if err := b.live(ctx); err != nil {
++		return err
++	}
++	if err := e.current(ctx, r, raw); err != nil {
++		return err
++	}
++	var pins runtime.Pinner
++	defer pins.Unpin()
++	rc := C.ynx_contact_request_current_v1(C.uint64_t(b.opened.id), C.uint64_t(q.loan), e.packet(&pins))
++	err := errors.Join(contactDispatchStatus(int32(rc)), e.current(ctx, r, raw), b.live(ctx))
++	if errors.Is(err, errSocialContactUnknown) {
++		q.first = err
++	}
++	return err
++}
++
++func (q *registeredContactRequest) actor() (string, error) {
++	var actor [256]byte
++	defer clear(actor[:])
++	var n C.size_t
++	rc := C.ynx_contact_request_actor_v1(C.uint64_t(q.owner.opened.id), C.uint64_t(q.loan),
++		(*C.uint8_t)(unsafe.Pointer(&actor[0])), C.size_t(len(actor)), &n)
++	if err := contactDispatchStatus(int32(rc)); err != nil {
++		if errors.Is(err, errSocialContactUnknown) {
++			q.first = err
++		}
++		return "", err
++	}
++	if n == 0 || n > C.size_t(len(actor)) {
++		return "", errSocialContactDenied
++	}
++	value := string(actor[:n])
++	if !socialContactToken(value, len(actor)) {
++		return "", errSocialContactDenied
++	}
++	return value, nil
++}
++
++func (q *registeredContactRequest) close() error {
++	err := q.release.release(q.loan, func(id uint64) (int32, uint64) {
++		out := C.uint64_t(id)
++		rc := C.ynx_contact_request_close_v1(C.uint64_t(q.owner.opened.id), &out)
++		return int32(rc), uint64(out)
++	})
++	if err == nil && q.first == nil {
++		// This lookup is outside the returned loan, never recursive.
++		if late := q.owner.nativeCurrent(); late != nil {
++			err = errors.Join(late, errSocialContactUnknown)
++		}
++	}
++	if errors.Is(q.first, errSocialContactUnknown) {
++		err = errors.Join(q.first, err)
++	}
++	if err == nil {
++		q.exchange.clear()
++	}
++	return q.owner.children.finish(q.attempt, err)
++}
++
++type registeredContactV2Call struct {
++	exchange *contactExchange
++	sink     *sourceContactV2Sink
++	cookie   cgo.Handle
++	status   int32
++	drained  uint32
++}
++
++func (b *registeredContactSource) withCurrentContactV2(ctx context.Context, r *http.Request, raw []byte, exporter [32]byte, run func(socialContactV2Permission) error) error {
++	if run == nil || b.opened.id == 0 {
++		return errSocialContactDenied
++	}
++	if err := b.live(ctx); err != nil {
++		return err
++	}
++	e, err := captureContactExchange(ctx, r, raw, &exporter)
++	if err != nil {
++		return err
++	}
++	call := &registeredContactV2Call{exchange: e}
++	a, err := b.children.begin(ctx, call)
++	if err != nil {
++		e.clear()
++		return err
++	}
++	if err = b.nativeCurrent(); err == nil {
++		err = e.current(ctx, r, raw)
++	}
++	if err == nil {
++		call.sink, call.cookie, err = newSourceContactV2Sink(ctx, func(permission socialContactV2Permission) error {
++			if err := e.current(ctx, r, raw); err != nil {
++				return err
++			}
++			return errors.Join(run(permission), e.current(ctx, r, raw))
++		})
++	}
++	if err != nil {
++		e.clear()
++		return b.children.finish(a, err)
++	}
++	var pins runtime.Pinner
++	defer pins.Unpin()
++	var drained C.uint32_t
++	// The ORIGINAL owning worker enters the existing scoped Rust callback.
++	// Calling ynx_contact_go_enter_scope_v1 directly here would have no loan.
++	rc := C.ynx_contact_ongoing_run_v2(C.uint64_t(b.opened.id), e.packet(&pins), C.uintptr_t(call.cookie), &drained)
++	call.status, call.drained = int32(rc), uint32(drained)
++	call.sink.run = nil // never permit a late callback to reach the journal
++	sinkErr := call.sink.finish(call.status)
++	if call.drained == 1 && (call.status == 0 || call.status == 1) {
++		call.cookie.Delete()
++	}
++	var post error
++	if call.status == 0 && call.drained == 1 && sinkErr == nil {
++		post = b.nativeCurrent()
++	}
++	late := errors.Join(post, e.current(ctx, r, raw), b.live(ctx))
++	err = contactDispatchV2Result(call.status, call.drained, call.sink.entered, sinkErr, late)
++	if !errors.Is(err, errSocialContactUnknown) {
++		e.clear()
++	}
++	return b.children.finish(a, err)
++}
+diff --git a/internal/social/kernel/social_contact_ongoing_private.h b/internal/social/kernel/social_contact_ongoing_private.h
+new file mode 100644
+index 000000000..3d9447efe
+--- /dev/null
++++ b/internal/social/kernel/social_contact_ongoing_private.h
+@@ -0,0 +1,82 @@
++#ifndef YNX_SOCIAL_CONTACT_ONGOING_PRIVATE_H
++#define YNX_SOCIAL_CONTACT_ONGOING_PRIVATE_H
++#include <stdint.h>
++#include <stddef.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* R11 private Main -> original Native dispatch, 64 bit. NEW imports, not the
++ * existing worker entry. No signing API or Source handles. All byte views
++ * are borrowed until the synchronous call returns, even on error. Never
++ * retain a pointer, unwind, retry, or call back after return. Dispatch IDs
++ * are nonzero, process-local, non-reused selectors, not grants or pointers.
++ * The registry pins the ORIGINAL worker, signed release, both independent
++ * custodians, accepted actor/device, current and revocation evidence.
++ * 0 success, 1 confirmed refusal, 2 unconfirmed/partial. Other codes UNKNOWN.
++ * On every failure retain first cause and any partial work on the owner. */
++typedef struct { const uint8_t *data; size_t len; } ynx_contact_input_v1;
++typedef struct {
++    uint32_t version, size;
++    /* SHA256 of R634 canonical sourceRegistration, sourceEnvelope(history),
++     * signed instance registration, signed current status, and operation
++     * registration, in that order. Equality checks ONLY. */
++    uint8_t registration[32], history[32], instance[32], status[32], operation[32];
++    /* size MUST be 272. First four spans are the exact public originals
++     * corresponding to the first four hashes, in order. The fifth hash is
++     * the original operation NodeConfigDigest. Select that exact registered
++     * row too. No trust in a Go assertion: match & independently verify all
++     * against the already-held authority, history/nonce and status floor. */
++    ynx_contact_input_v1 registration_raw, history_raw, instance_raw, status_raw;
++    ynx_contact_input_v1 operation_id, operation_key_id;
++    uint64_t operation_revision;
++} ynx_contact_match_v1;
++
++typedef struct {
++    uint32_t version, size;
++    ynx_contact_input_v1 method, host, target, origin, body;
++    /* V1: SHA256 of TLS 1.3 tls-exporter channel binding (RFC 9266),
++     * local equality only, no new wire credential. V2: R634 contactExporter
++     * bytes for the exact signed packet. No login or actor header. */
++    uint8_t transport[32];
++} ynx_contact_exchange_v1;
++
++/* Only if BOTH ports available on the SAME already registered owner.
++ * Return the canonical existing journal directory (un-terminated bytes),
++ * and st_dev/st_ino of its pinned contacts.journal. A partial registration
++ * is always returned through dispatch. Zero outputs on clean refusal. */
++int32_t ynx_contact_ongoing_open_v1(const ynx_contact_match_v1 *match,
++    uint64_t *dispatch, uint8_t *directory, size_t capacity, size_t *written,
++    uint64_t *dev, uint64_t *ino);
++int32_t ynx_contact_ongoing_current_v1(uint64_t dispatch);
++/* Read-only physical observation even after expiry. 0 + drained==1 required. */
++int32_t ynx_contact_ongoing_drained_v1(uint64_t dispatch, uint32_t *drained);
++/* Release ONLY this dispatch child. 0 AND consumed (*dispatch=0) required. */
++int32_t ynx_contact_ongoing_close_v1(uint64_t *dispatch);
++
++/* V1: only an independently admitted signed original for THIS exchange.
++ * If no such binding exists, refuse. Never infer one from TLS, JSON,
++ * cookies, or IDs. Pin the same live permission through release, return
++ * a nonzero loan even on partial transfer. No implicit release on error.
++ * Current compares all original bytes and both current/revocation proofs. */
++int32_t ynx_contact_request_acquire_v1(uint64_t dispatch,
++    const ynx_contact_exchange_v1 *request, uint64_t *loan);
++int32_t ynx_contact_request_current_v1(uint64_t dispatch, uint64_t loan,
++    const ynx_contact_exchange_v1 *request);
++int32_t ynx_contact_request_actor_v1(uint64_t dispatch, uint64_t loan,
++    uint8_t *actor, size_t capacity, size_t *written);
++int32_t ynx_contact_request_close_v1(uint64_t dispatch, uint64_t *loan);
++
++/* V2: verify packet with the real role pair and exporter on that worker,
++ * enter with_original_contact_v2_c_entry and synchronously call existing
++ * ynx_contact_go_enter_scope_v1(cookie) exactly once INSIDE that scope.
++ * Recheck current/revocation, join final status and physically close all
++ * request children. drained==1 means no partial or outstanding child.
++ * 0 requires successful callback AND final success. Never replay. */
++int32_t ynx_contact_ongoing_run_v2(uint64_t dispatch,
++    const ynx_contact_exchange_v1 *request, uintptr_t cookie, uint32_t *drained);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/internal/social/kernel/social_contact_registered.go b/internal/social/kernel/social_contact_registered.go
+new file mode 100644
+index 000000000..b22acdc67
+--- /dev/null
++++ b/internal/social/kernel/social_contact_registered.go
+@@ -0,0 +1,270 @@
++//go:build cgo && ynx_source_native_collector && ynx_contact_ongoing && (linux || darwin)
++
++package kernel
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"time"
++
++	"github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++// These are comparisons with the already verified startup owners, never a
++// new verifier, signing purpose, or authorization derived from public bytes.
++type contactRegistration struct {
++	registration, history, instance, status, operation  [32]byte
++	registrationRaw, historyRaw, instanceRaw, statusRaw []byte
++	operationID, operationKeyID                         string
++	operationRevision                                   int64
++}
++
++type registeredContactSource struct {
++	consumer       *FirstDeviceAuthenticatedConsumer
++	producer       *SourceIssuanceProducer
++	runtime        *SourceAuthorityRuntime
++	origin         *signedAuthorityOrigin
++	roles          *sourceProtectedRoleInputs
++	account        *SocialAccountOperationRuntime
++	operation      *centralbrowserfamily.SocialM1QAOperationOwner
++	transport      *centralbrowserfamily.SocialOperationTransport
++	publisher      *SocialNativeAccountPublisher
++	instance       *centralbrowserfamily.SocialNativeInstanceSource
++	profile        *socialM1QAProfileOwner
++	match          contactRegistration
++	startMS, endMS int64
++
++	opened   contactDispatchOpen
++	journal  *socialContactJournal
++	children contactDispatchWork
++	close    contactDispatchClose
++}
++
++var _ socialContactOngoingSource = (*registeredContactSource)(nil)
++var _ socialContactStartup = (*registeredContactSource)(nil)
++
++func (p *SourceIssuanceProducer) startRegisteredSocialContacts(ctx context.Context, s *FirstDeviceEnrollmentService) error {
++	if p == nil || s == nil || s.consumer == nil || s.consumer.sourceProducer != p {
++		return errSocialContactUnavailable
++	}
++	return s.bindNativeSocialContacts(ctx, &registeredContactSource{consumer: s.consumer, producer: p})
++}
++
++// Startup only, before serving. Binding/Current on the central owners use
++// exclusive slots: NEVER call those methods concurrently with login or
++// recursively from a permission callback.
++func (b *registeredContactSource) selectOriginals(ctx context.Context) error {
++	c, p := b.consumer, b.producer
++	if ctx == nil || c == nil || p == nil || c.httpProfile() != socialLoginM1QA || c.sourceProducer != p ||
++		c.owner.login.store.m1qa == nil || c.accountRuntime == nil || c.nativePublisher == nil {
++		return errSocialContactUnavailable
++	}
++	b.profile, b.account, b.publisher = c.owner.login.store.m1qa, c.accountRuntime, c.nativePublisher
++	p.mu.Lock()
++	b.runtime = p.protectedAuthority
++	p.mu.Unlock()
++	if b.runtime == nil || b.runtime.origin == nil || b.runtime.protectedRoles == nil || b.profile.source == nil {
++		return errSocialContactUnavailable
++	}
++	b.origin, b.roles = b.runtime.origin, b.runtime.protectedRoles
++	b.account.mu.Lock()
++	b.operation, b.transport = b.account.operationOwner, b.account.transport
++	b.account.mu.Unlock()
++	b.instance = b.transport.NativeInstanceSource()
++	if b.operation == nil || b.instance == nil || b.publisher.source != b.instance {
++		return errSocialContactUnavailable
++	}
++	if err := b.parents(ctx); err != nil {
++		return err
++	}
++	if err := b.roles.current(ctx, b.origin); err != nil {
++		return err
++	}
++	if err := b.profile.current(ctx); err != nil {
++		return err
++	}
++	profile, err := b.profile.source.Binding()
++	if err != nil {
++		return err
++	}
++	release, err := b.profile.source.RegistrationVersion(ctx, profile.RegistrationID, profile.Revision)
++	if err != nil {
++		return err
++	}
++	op, err := b.operation.Binding(ctx)
++	if err != nil {
++		return err
++	}
++	inst, err := b.instance.Binding(ctx)
++	if err != nil {
++		return err
++	}
++	if !sourceDigestOK(op.NodeConfigDigest) || !contactRegistrationsMatch(profile, release, op, inst) {
++		return errSocialContactDenied
++	}
++	b.startMS = max(profile.IssuedAtMs, op.IssuedAtMs, inst.IssuedAtMS)
++	b.endMS = min(profile.ExpiresAtMs, op.ExpiresAtMs, inst.ExpiresAtMS)
++	reg, err := json.Marshal(b.origin.registration)
++	if err != nil {
++		return err
++	}
++	history, err := json.Marshal(b.origin.historyEnvelope)
++	if err != nil {
++		return err
++	}
++	b.match.registrationRaw, b.match.historyRaw = reg, history
++	b.match.instanceRaw, b.match.statusRaw = []byte(inst.RegistrationRaw), []byte(inst.StatusRaw)
++	b.match.operationID, b.match.operationKeyID, b.match.operationRevision = op.RegistrationID, op.KeyID, op.Revision
++	b.match.registration = sha256.Sum256(reg)
++	b.match.history = sha256.Sum256(history)
++	b.match.instance = sha256.Sum256(b.match.instanceRaw)
++	b.match.status = sha256.Sum256(b.match.statusRaw)
++	if _, err = hex.Decode(b.match.operation[:], []byte(op.NodeConfigDigest)); err != nil {
++		return err
++	}
++	return b.live(ctx)
++}
++
++// No signer, file reopen, role selection or Native call under an existing
++// Native permission. The registry must itself hold & revalidate both roles,
++// originals, current status and revocation through each request.
++func (b *registeredContactSource) parents(ctx context.Context) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	c, p, o := b.consumer, b.producer, b.origin
++	if c.sourceProducer != p || c.httpProfile() != socialLoginM1QA || c.owner.login.store.m1qa != b.profile ||
++		c.nativePublisher != b.publisher || c.accountRuntime != b.account || b.publisher.invalid.Load() ||
++		b.publisher.source != b.instance || b.transport.NativeInstanceSource() != b.instance ||
++		b.runtime.origin != o || b.runtime.protectedRoles != b.roles || !o.current() {
++		return errSocialContactDenied
++	}
++	// Do not wait on a parent that may itself be blocked on the owning
++	// worker. No parent lock is held across a Native call.
++	if !b.account.mu.TryLock() {
++		return errSocialContactUnavailable
++	}
++	ok := !b.account.closed && !b.account.closeInFlight && !b.account.closeComplete && b.account.closeErr == nil &&
++		b.account.operationOwner == b.operation && b.account.transport == b.transport && b.account.clientID == socialLoginM1QA.client()
++	b.account.mu.Unlock()
++	if !ok {
++		return errSocialContactUnavailable
++	}
++	if !b.roles.mu.TryLock() {
++		return errSocialContactUnavailable
++	}
++	ok = !b.roles.closed && b.roles.first == nil && b.roles.origin == o
++	b.roles.mu.Unlock()
++	if !ok {
++		return errSocialContactDenied
++	}
++	if !p.mu.TryLock() {
++		return errSocialContactUnavailable
++	}
++	defer p.mu.Unlock()
++	if p.closed || p.closing || p.first != nil || p.protectedAuthority != b.runtime || p.journal == nil ||
++		p.checkpoint == nil || p.checkpoint.owner != c.directory || p.checkpoint.origin != o ||
++		o.issuer.Scope != o.anchor.Scope || o.issuer.Authority == o.anchor.Authority ||
++		o.issuer.Custodian == o.anchor.Custodian || !sourcePublicComponentsDistinct(o.issuer.Public, o.anchor.Public) {
++		return errSocialContactDenied
++	}
++	for i, cred := range [2]sourceCredential{o.issuer, o.anchor} {
++		role := p.policies[i]
++		if role == nil || role.checkpoint != p.checkpoint || role.origin != o || role.scope != cred.Scope ||
++			role.authority != cred.Authority || role.credentialRole != cred.Role || role.epoch != cred.Epoch ||
++			role.custodian != cred.Custodian || role.expected != cred.Public || cred.Issuance == nil || role.policy != *cred.Issuance {
++			return errSocialContactDenied
++		}
++	}
++	return ctx.Err()
++}
++
++func (b *registeredContactSource) live(ctx context.Context) error {
++	if ctx == nil {
++		return errSocialContactUnavailable
++	}
++	if _, err := b.children.state(); err != nil {
++		return err
++	}
++	if err := b.parents(ctx); err != nil {
++		return err
++	}
++	now := time.Now()
++	if !b.origin.currentAt(now) || now.UnixMilli() < b.startMS || now.UnixMilli() >= b.endMS {
++		return errSocialContactDenied
++	}
++	return ctx.Err()
++}
++
++func (b *registeredContactSource) openContactBinding(ctx context.Context) error {
++	if err := b.selectOriginals(ctx); err != nil {
++		return err
++	}
++	rc := b.openOriginal()
++	directory, err := b.opened.directory(rc)
++	if err != nil {
++		return err
++	}
++	if err = b.live(ctx); err == nil {
++		b.journal, err = openContactJournalAt(directory, &b.opened.file)
++	}
++	if err == nil {
++		err = b.nativeCurrent()
++	}
++	if err == nil {
++		err = b.live(ctx)
++	}
++	if err != nil && !errors.Is(err, errSocialContactUnknown) {
++		return errors.Join(err, b.abortContactBinding(ctx))
++	}
++	return err
++}
++
++func (b *registeredContactSource) contactBinding(ctx context.Context) (*SourceAuthorityRuntime, *socialContactJournal, error) {
++	if b == nil || b.opened.id == 0 || b.journal == nil {
++		return nil, nil, errSocialContactUnavailable
++	}
++	if err := b.live(ctx); err != nil {
++		return nil, nil, err
++	}
++	return b.runtime, b.journal, nil
++}
++
++func (b *registeredContactSource) contactDrained(ctx context.Context, r *SourceAuthorityRuntime, j *socialContactJournal) (bool, error) {
++	if b == nil || b.opened.id == 0 || r != b.runtime || j != b.journal || ctx == nil {
++		return false, errSocialContactUnknown
++	}
++	if err := ctx.Err(); err != nil {
++		return false, err
++	}
++	if empty, err := b.children.state(); !empty {
++		return false, errors.Join(err, errSocialContactUnknown)
++	}
++	return b.nativeDrained()
++}
++
++func (b *registeredContactSource) releaseContactBinding() error {
++	return b.close.release(b.opened.id, closeRegisteredContactDispatch)
++}
++
++// No request can observe an unpublished dispatch. A clean startup rejection
++// may relinquish only this unadopted journal and that same confirmed child.
++func (b *registeredContactSource) abortContactBinding(ctx context.Context) error {
++	drained, err := b.contactDrained(ctx, b.runtime, b.journal)
++	if err != nil || !drained {
++		return errors.Join(err, errSocialContactUnknown)
++	}
++	if err = b.releaseContactBinding(); err != nil {
++		return errors.Join(err, errSocialContactUnknown)
++	}
++	if b.journal != nil {
++		done, err := b.journal.closeFor(nil)
++		if !done || err != nil {
++			return errors.Join(err, errSocialContactUnknown)
++		}
++	}
++	return nil
++}
+diff --git a/internal/social/kernel/social_contact_tls.go b/internal/social/kernel/social_contact_tls.go
+index 2e063bc7e..90447ca8a 100644
+--- a/internal/social/kernel/social_contact_tls.go
++++ b/internal/social/kernel/social_contact_tls.go
+@@ -33,6 +33,9 @@ func nativeContactCommandTransport(r *http.Request) bool {
+ 	if len(origins) != 1 || origins[0] != SocialLoginOrigin {
+ 		return false
+ 	}
++	if _, sg := r.Context().Value(socialSGTransportKey{}).(*socialSGTransport); sg {
++		return r.Host == socialSGDeviceAuthority && r.URL.Path == "/m1qa/v4/contacts/command" && socialRegisteredM1QARequest(r)
++	}
+ 	if present, valid := socialPrivateLoopbackQAAuthority(r); present {
+ 		return valid && r.URL.Path == "/m1qa/v4/contacts/command"
+ 	}
+diff --git a/internal/social/kernel/social_initial_prekey_http_authority.go b/internal/social/kernel/social_initial_prekey_http_authority.go
+index 9f7ad5a96..71a899124 100644
+--- a/internal/social/kernel/social_initial_prekey_http_authority.go
++++ b/internal/social/kernel/social_initial_prekey_http_authority.go
+@@ -17,5 +17,5 @@ func socialInitialPrekeyHTTPAuthority(r *http.Request, canonicalPath string) boo
+ 	if r.URL.Path == canonicalPath {
+ 		return r.Host == "social.ynxweb4.com" && socialLoginProduction.acceptsHTTPAuthority(r)
+ 	}
+-	return r.URL.Path == "/m1qa"+canonicalPath && (r.Host == "social-qa.ynxweb4.com:18443" || r.Host == "127.0.0.1:18443") && socialLoginM1QA.acceptsHTTPAuthority(r)
++	return r.URL.Path == "/m1qa"+canonicalPath && (r.Host == "social-qa.ynxweb4.com:18443" || r.Host == "127.0.0.1:18443" || r.Host == socialSGDeviceAuthority) && socialLoginM1QA.acceptsHTTPAuthority(r)
+ }
+diff --git a/internal/social/kernel/social_login_profile.go b/internal/social/kernel/social_login_profile.go
+index a657c4b68..cacb344ee 100644
+--- a/internal/social/kernel/social_login_profile.go
++++ b/internal/social/kernel/social_login_profile.go
+@@ -124,6 +124,9 @@ func (p socialLoginProfile) acceptsHTTPAuthority(r *http.Request) bool {
+ 	if p != socialLoginProduction && p != socialLoginM1QA {
+ 		return false
+ 	}
++	if _, sg := r.Context().Value(socialSGTransportKey{}).(*socialSGTransport); sg {
++		return p == socialLoginM1QA && socialRegisteredM1QARequest(r)
++	}
+ 	if present, valid := socialPrivateLoopbackQAAuthority(r); present {
+ 		return p == socialLoginM1QA && valid
+ 	}
+diff --git a/internal/social/kernel/social_m1qa_sg_transport.go b/internal/social/kernel/social_m1qa_sg_transport.go
+new file mode 100644
+index 000000000..141b3c2c1
+--- /dev/null
++++ b/internal/social/kernel/social_m1qa_sg_transport.go
+@@ -0,0 +1,253 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"crypto/sha256"
++	"crypto/tls"
++	"crypto/x509"
++	"encoding/hex"
++	"net"
++	"net/http"
++	"strings"
++	"time"
++
++	"github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++// The development relay passes TLS bytes to the same loopback-only service
++// for both origins. The signed device target includes the explicit QA port.
++// It never means /v4 (production), the previous IP endpoint or another port.
++const (
++	SocialSGQAListener      = "127.0.0.1:443"
++	SocialSGQAServerName    = "social.ynxweb4.com"
++	SocialSGQAKeyDigest     = "474a074310d4b274f495e5895e989d41c024645300c67559d84a84299bdf8059"
++	socialSGDeviceAuthority = "social.ynxweb4.com:19443"
++)
++
++type socialSGTransportKey struct{}
++type socialSGTransport struct {
++	profile             *centralbrowserfamily.SocialM1QATrustedProfile
++	operation           *centralbrowserfamily.SocialM1QAOperationOwner
++	source              *centralbrowserfamily.SocialNativeInstanceSource
++	listener            net.Listener
++	notBefore, notAfter time.Time
++}
++
++// Check the public chain, actual DNS identity and pinned key together. A valid
++// chain does not authorize use of a login profile or of a native instance.
++func CheckSocialSGQATLS(chain [][]byte, now time.Time) (time.Time, time.Time, error) {
++	return checkSocialSGQATLS(chain, now, nil)
++}
++
++func checkSocialSGQATLS(chain [][]byte, now time.Time, roots *x509.CertPool) (time.Time, time.Time, error) {
++	var zero time.Time
++	if len(chain) < 2 || len(chain) > 8 || now.IsZero() {
++		return zero, zero, errNativePhysicalTLS
++	}
++	leaf, err := x509.ParseCertificate(chain[0])
++	if err != nil || leaf.IsCA || !socialSGLeaf(leaf) {
++		return zero, zero, errNativePhysicalTLS
++	}
++	pool := x509.NewCertPool()
++	for _, der := range chain[1:] {
++		c, e := x509.ParseCertificate(der)
++		if e != nil || !c.IsCA {
++			return zero, zero, errNativePhysicalTLS
++		}
++		pool.AddCert(c)
++	}
++	approved, e := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: pool, DNSName: SocialSGQAServerName, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
++	if e != nil || len(approved) == 0 || len(approved[0]) < 2 {
++		return zero, zero, errNativePhysicalTLS
++	}
++	from, to := leaf.NotBefore, leaf.NotAfter
++	for _, c := range approved[0][1:] {
++		if c.NotBefore.After(from) {
++			from = c.NotBefore
++		}
++		if c.NotAfter.Before(to) {
++			to = c.NotAfter
++		}
++	}
++	if now.Before(from) || !now.Before(to) {
++		return zero, zero, errNativePhysicalTLS
++	}
++	return from, to, nil
++}
++
++func socialSGLeaf(leaf *x509.Certificate) bool {
++	if leaf == nil || leaf.IsCA || leaf.VerifyHostname(SocialSGQAServerName) != nil {
++		return false
++	}
++	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
++	return hex.EncodeToString(sum[:]) == SocialSGQAKeyDigest
++}
++
++func (s *socialSGTransport) current(ctx context.Context, native bool) bool {
++	if s == nil || s.listener == nil || s.listener.Addr() == nil || s.listener.Addr().String() != SocialSGQAListener || s.profile == nil || s.operation == nil || ctx == nil || ctx.Err() != nil {
++		return false
++	}
++	now := time.Now()
++	if now.Before(s.notBefore) || !now.Before(s.notAfter) || s.profile.Current(ctx) != nil {
++		return false
++	}
++	profile, err := s.profile.Binding()
++	if err != nil || profile.PackageID != "com.ynx.social.m1qa" || profile.Origin != SocialLoginOrigin || profile.ClientID != socialM1QAClient || profile.RedirectURI != SocialLoginOrigin+socialM1QACallback || profile.APIMount != "/m1qa" || profile.Audience != SocialLoginAudience {
++		return false
++	}
++	b, err := s.operation.Binding(ctx)
++	if err != nil || b.Origin != profile.Origin || b.ClientID != profile.ClientID || b.RedirectURI != profile.RedirectURI {
++		return false
++	}
++	if native {
++		if s.source == nil || s.source.RequireRegisteredProfile(ctx, s.profile) != nil {
++			return false
++		}
++		scope := socialPrivateLoopbackQAScope{profile: s.profile, source: s.source, spki: SocialSGQAKeyDigest}
++		if scope.admittedCurrent(ctx) != nil {
++			return false
++		}
++	}
++	return s.operation.Current(ctx) == nil && s.profile.Current(ctx) == nil && ctx.Err() == nil && time.Now().Before(s.notAfter)
++}
++
++// Only the daemon's exact independently admitted SG mode installs this wrapper.
++// BindSocialNativeTLSReceiver wraps it next and supplies physical request
++// custody. No user header, callback or URI can create this listener binding.
++func BindSocialSGQATransport(server *http.Server, listener net.Listener, static http.Handler, profile *centralbrowserfamily.SocialM1QATrustedProfile, operation *centralbrowserfamily.SocialM1QAOperationOwner, source *centralbrowserfamily.SocialNativeInstanceSource) error {
++	if server == nil || server.Handler == nil || server.Addr != SocialSGQAListener || listener == nil || listener.Addr() == nil || listener.Addr().String() != server.Addr {
++		return errNativePhysicalTLS
++	}
++	cfg := server.TLSConfig
++	if cfg == nil || cfg.MinVersion != tls.VersionTLS13 || cfg.MaxVersion != tls.VersionTLS13 || len(cfg.NextProtos) != 1 || cfg.NextProtos[0] != "http/1.1" || cfg.GetCertificate != nil || cfg.GetConfigForClient != nil || len(cfg.Certificates) != 1 || len(cfg.NameToCertificate) != 0 {
++		return errNativePhysicalTLS
++	}
++	from, to, err := CheckSocialSGQATLS(cfg.Certificates[0].Certificate, time.Now())
++	if err != nil {
++		return err
++	}
++	s := &socialSGTransport{profile: profile, operation: operation, source: source, listener: listener, notBefore: from, notAfter: to}
++	if !s.current(context.Background(), source != nil) {
++		return errNativePhysicalTLS
++	}
++	prev := server.BaseContext
++	server.BaseContext = func(actual net.Listener) context.Context {
++		ctx := context.Background()
++		if prev != nil {
++			if b := prev(actual); b != nil {
++				ctx = b
++			}
++		}
++		if actual != listener {
++			return ctx
++		}
++		return context.WithValue(ctx, socialSGTransportKey{}, s)
++	}
++	// The signed profile and operation handle reject concurrent entry. Only
++	// serialize requests borrowing those two handles, not the public assets.
++	borrow := make(chan struct{}, 1)
++	next := server.Handler
++	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		bound, _ := r.Context().Value(socialSGTransportKey{}).(*socialSGTransport)
++		if bound != s || !socialSGShape(r) {
++			w.Header().Set("Cache-Control", "no-store")
++			http.Error(w, "QA_TRANSPORT_REQUIRED", http.StatusMisdirectedRequest)
++			return
++		}
++		if _, isProduct := socialM1QARoute(r.URL.Path); isProduct || r.URL.Path == socialQARegistrationPath {
++			if !sgAcquire(r.Context(), borrow) {
++				w.Header().Set("Cache-Control", "no-store")
++				http.Error(w, "QA_BUSY", http.StatusServiceUnavailable)
++				return
++			}
++			defer func() { <-borrow }()
++			if r.URL.Path == socialQARegistrationPath {
++				s.registration(w, r)
++				return
++			}
++			if !socialRegisteredM1QARequest(r) {
++				w.Header().Set("Cache-Control", "no-store")
++				http.Error(w, "QA_REGISTRATION_REQUIRED", http.StatusServiceUnavailable)
++				return
++			}
++		} else {
++			// This handler has no API fallback. Its only inputs are exact bytes
++			// admitted by the public static manifest in the daemon.
++			if static != nil && r.Host == SocialSGQAServerName && (r.Method == "GET" || r.Method == "HEAD") {
++				static.ServeHTTP(w, r)
++				return
++			}
++			w.Header().Set("Cache-Control", "no-store")
++			http.NotFound(w, r)
++			return
++		}
++		next.ServeHTTP(w, r)
++	})
++	return nil
++}
++
++func socialSGShape(r *http.Request) bool {
++	if r == nil || r.URL == nil || r.TLS == nil || !r.TLS.HandshakeComplete || r.TLS.Version != tls.VersionTLS13 || r.TLS.ServerName != SocialSGQAServerName || r.ProtoMajor != 1 || r.URL.Opaque != "" || r.URL.IsAbs() || r.URL.Host != "" || r.URL.User != nil || r.URL.Fragment != "" || r.URL.RawPath != "" || r.URL.Path != r.URL.EscapedPath() || r.RequestURI != r.URL.RequestURI() {
++		return false
++	}
++	callback := r.URL.Path == socialM1QACallback || r.URL.Path == "/wallet-auth/callback" || r.URL.Path == "/matrix/login/callback"
++	if !callback && (r.URL.RawQuery != "" || r.URL.ForceQuery) {
++		return false
++	}
++	if r.Host == SocialSGQAServerName {
++		return !nativePhysicalRequestPath(r.URL.Path)
++	}
++	if len(r.Header.Values("Connection")) != 1 || !strings.EqualFold(r.Header.Get("Connection"), "close") {
++		return false
++	}
++	method, qa := socialM1QARoute(r.URL.Path)
++	return qa && method == r.Method && r.Host == socialSGDeviceAuthority && nativePhysicalRequestPath(r.URL.Path) && r.Close && r.Method == http.MethodPost && len(r.Header.Values("Origin")) == 1 && r.Header.Get("Origin") == SocialLoginOrigin
++}
++
++func socialRegisteredM1QARequest(r *http.Request) bool {
++	if !socialSGShape(r) {
++		return false
++	}
++	if legacy, _ := socialPrivateLoopbackQAAuthority(r); legacy {
++		return false
++	}
++	method, known := socialM1QARoute(r.URL.Path)
++	if !known || method != r.Method {
++		return false
++	}
++	scope, ok := r.Context().Value(socialSGTransportKey{}).(*socialSGTransport)
++	if !ok || scope == nil {
++		return false
++	}
++	native := nativePhysicalRequestPath(r.URL.Path)
++	if native {
++		if _, err := originalNativeTLSRequest(r); err != nil {
++			return false
++		}
++	}
++	return scope.current(r.Context(), native)
++}
++
++// Bound queuing independently of auth deadlines. Do not pass a stale request
++// to the owner once a client has already disconnected.
++func sgAcquire(ctx context.Context, queue chan struct{}) bool {
++	if ctx == nil || ctx.Err() != nil {
++		return false
++	}
++	timer := time.NewTimer(3 * time.Second)
++	defer timer.Stop()
++	select {
++	case queue <- struct{}{}:
++		if ctx.Err() != nil {
++			<-queue
++			return false
++		}
++		return true
++	case <-ctx.Done():
++		return false
++	case <-timer.C:
++		return false
++	}
++}
+diff --git a/internal/social/kernel/social_m1qa_sg_transport_test.go b/internal/social/kernel/social_m1qa_sg_transport_test.go
+new file mode 100644
+index 000000000..6fe786f30
+--- /dev/null
++++ b/internal/social/kernel/social_m1qa_sg_transport_test.go
+@@ -0,0 +1,85 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bufio"
++	"context"
++	"crypto/tls"
++	"fmt"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Exercise the real net/http header parser. These are shape checks only and
++// none of these requests can inherit authority from a TLS header or a fixture.
++func r11Wire(t *testing.T, method, host, path, version string) *http.Request {
++	t.Helper()
++	raw := fmt.Sprintf("%s %s HTTP/%s\r\nHost: %s\r\nConnection: close\r\nOrigin: https://social.ynxweb4.com\r\nContent-Length: 0\r\n\r\n", method, path, version, host)
++	r, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { r.Body.Close() })
++	r.TLS = &tls.ConnectionState{HandshakeComplete: true, Version: tls.VersionTLS13, ServerName: SocialSGQAServerName}
++	return r
++}
++func TestR11SignedDeviceOriginAndPhysicalRequestRemainDistinct(t *testing.T) {
++	for _, path := range []string{"/prekeys/publish", "/prekeys/claim", "/prekeys/authorize", "/prekeys/authorize/query", "/contacts/command", "/contacts/list", "/contacts/history", "/first-device/account-capture", "/first-device/account-join", "/first-device/native-core/operation"} {
++		for _, v := range []string{"1.0", "1.1"} {
++			r := r11Wire(t, "POST", "social.ynxweb4.com:19443", "/m1qa/v4"+path, v)
++			if !socialSGShape(r) {
++				t.Fatal(path, v, "wire rejected")
++			}
++			if socialRegisteredM1QARequest(r) || socialLoginM1QA.acceptsHTTPAuthority(r) || socialInitialPrekeyHTTPAuthority(r, "/v4"+path) || nativeContactCommandTransport(r) {
++				t.Fatal(path, "wire-only authority")
++			}
++			r = r.WithContext(context.WithValue(r.Context(), socialSGTransportKey{}, &socialSGTransport{}))
++			if socialRegisteredM1QARequest(r) || socialLoginM1QA.acceptsHTTPAuthority(r) || socialLoginProduction.acceptsHTTPAuthority(r) {
++				t.Fatal("no holder or registration")
++			}
++			for _, host := range []string{"social.ynxweb4.com", "social.ynxweb4.com:443", "127.0.0.1:18443", "social-qa.ynxweb4.com:18443", "127.0.0.1:19443"} {
++				r.Host = host
++				if socialSGShape(r) {
++					t.Fatal(path, host)
++				}
++			}
++		}
++	}
++}
++func TestR11BoundedQAOriginRejectsChanges(t *testing.T) {
++	path := "/m1qa/v4/prekeys/claim"
++	for i, change := range []func(*http.Request){
++		func(r *http.Request) { r.TLS = nil }, func(r *http.Request) { r.TLS.ServerName = "127.0.0.1" },
++		func(r *http.Request) { r.TLS.Version = tls.VersionTLS12 }, func(r *http.Request) { r.TLS.HandshakeComplete = false },
++		func(r *http.Request) { r.Close = false }, func(r *http.Request) { r.Header.Del("Connection") },
++		func(r *http.Request) { r.Header.Add("Connection", "close") }, func(r *http.Request) { r.Header.Add("Origin", SocialLoginOrigin) },
++		func(r *http.Request) { r.Header.Set("Origin", SocialLoginOrigin+":19443") }, func(r *http.Request) { r.URL.RawPath = path },
++		func(r *http.Request) { r.Method = "GET" }, func(r *http.Request) { r.ProtoMajor = 2 },
++		func(r *http.Request) { r.RequestURI += "?" }, func(r *http.Request) { r.URL.RawQuery = "q"; r.RequestURI += "?q" },
++	} {
++		r := r11Wire(t, "POST", socialSGDeviceAuthority, path, "1.1")
++		change(r)
++		if socialSGShape(r) {
++			t.Fatal("changed", i)
++		}
++	}
++	for _, p := range []string{"/v4/prekeys/claim", path + "/", "/m1qa/v4/login/start", "/m1qa/v4/prekeys/cla%69m", path + "?"} {
++		if socialSGShape(r11Wire(t, "POST", socialSGDeviceAuthority, p, "1.1")) {
++			t.Fatal(p)
++		}
++	}
++	for _, p := range []string{"/m1qa/v4/login/original", "/m1qa/v4/login/status", "/sso/m1qa/callback?state=public-test"} {
++		r := r11Wire(t, "GET", SocialSGQAServerName, p, "1.1")
++		if !socialSGShape(r) || socialRegisteredM1QARequest(r) {
++			t.Fatal("login", p)
++		}
++	}
++	for _, c := range [][][]byte{nil, {{1}}, {{1}, {2}}} {
++		if _, _, err := CheckSocialSGQATLS(c, time.Now()); err == nil {
++			t.Fatal("missing chain")
++		}
++	}
++}
+diff --git a/internal/social/kernel/social_qa_registration_http.go b/internal/social/kernel/social_qa_registration_http.go
+new file mode 100644
+index 000000000..7efc65fb2
+--- /dev/null
++++ b/internal/social/kernel/social_qa_registration_http.go
+@@ -0,0 +1,101 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"encoding/hex"
++	"encoding/json"
++	"net/http"
++	"time"
++
++	cb "github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++// Public information for the installed app BEFORE it selects a login. This
++// route neither opens an operation nor proves account or device authority.
++// No account, original id, cookie, user input or request body is accepted.
++const socialQARegistrationPath = "/m1qa/v4/login/registration"
++
++type socialQAInstalledVersion struct {
++	Version  int    `json:"version"`
++	Code     int    `json:"versionCode"`
++	Artifact string `json:"targetArtifactDigest"`
++	Signer   string `json:"certificateDigest"`
++	Callback string `json:"callbackManifestDigest"`
++	Registry string `json:"registryDigest"`
++	Profile  string `json:"profileDigest"`
++	From     int64  `json:"validFromMs"`
++	Until    int64  `json:"validUntilMs"`
++}
++
++func qaRegistrationRequest(r *http.Request) bool {
++	if !socialSGShape(r) || r.Host != SocialSGQAServerName || r.Method != http.MethodGet || r.URL.Path != socialQARegistrationPath || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || len(r.Trailer) != 0 || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != SocialLoginOrigin {
++		return false
++	}
++	for _, k := range []string{"Cookie", "Authorization", "Proxy-Authorization", "X-YNX-Social-Login-Original", "X-YNX-Social-Login-Progress"} {
++		if len(r.Header.Values(k)) != 0 {
++			return false
++		}
++	}
++	return true
++}
++func qaRegistrationSnapshot(p cb.SocialM1QARegistrationVersion, o cb.SocialM1QAOperationOwnerBinding, from, to, now time.Time) (socialQAInstalledVersion, bool) {
++	var zero socialQAInstalledVersion
++	if p.Schema != "ynx.social.m1qa.registration-version.v1" || p.Android.PackageID != "com.ynx.social.m1qa" || p.Android.VersionCode <= 0 || p.Revision <= 0 || p.RegistrationID == "" || o.Origin != SocialLoginOrigin || o.ClientID != socialM1QAClient || o.RedirectURI != SocialLoginOrigin+socialM1QACallback || o.RegistrationID == "" || o.Revision <= 0 {
++		return zero, false
++	}
++	v := socialQAInstalledVersion{1, p.Android.VersionCode, p.Android.TargetArtifactDigest, p.Android.CertificateDigest, p.Android.CallbackManifestDigest, p.RegistryDigest, p.ProfileDigest, max(from.UnixMilli(), p.IssuedAtMs, o.IssuedAtMs), min(to.UnixMilli(), p.ExpiresAtMs, o.ExpiresAtMs)}
++	for _, digest := range []string{v.Artifact, v.Signer, v.Callback, v.Registry, v.Profile, p.ReleaseDigest, o.NodeConfigDigest} {
++		raw, e := hex.DecodeString(digest)
++		if e != nil || len(raw) != 32 || hex.EncodeToString(raw) != digest {
++			return zero, false
++		}
++	}
++	if v.From <= 0 || v.From > now.UnixMilli() || v.Until <= now.UnixMilli() || v.Until > 9007199254740991 {
++		return zero, false
++	}
++	return v, true
++}
++
++func (s *socialSGTransport) registration(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Cache-Control", "no-store")
++	w.Header().Set("X-Content-Type-Options", "nosniff")
++	if !qaRegistrationRequest(r) {
++		http.Error(w, "BAD_REGISTRATION_QUERY", http.StatusBadRequest)
++		return
++	}
++	reject := func() { http.Error(w, "QA_REGISTRATION_REQUIRED", http.StatusServiceUnavailable) }
++	original, _ := r.Context().Value(socialSGTransportKey{}).(*socialSGTransport)
++	if s == nil || original != s || !s.current(r.Context(), false) {
++		reject()
++		return
++	}
++	p, e := s.profile.Binding()
++	if e != nil {
++		reject()
++		return
++	}
++	selected, e := s.profile.RegistrationVersion(r.Context(), p.RegistrationID, p.Revision)
++	if e != nil {
++		reject()
++		return
++	}
++	o, e := s.operation.Binding(r.Context())
++	if e != nil {
++		reject()
++		return
++	}
++	v, ok := qaRegistrationSnapshot(selected, o, s.notBefore, s.notAfter, time.Now())
++	if !ok {
++		reject()
++		return
++	}
++	body, e := json.Marshal(v)
++	if e != nil || !s.current(r.Context(), false) || !qaRegistrationRequest(r) || time.Now().UnixMilli() >= v.Until {
++		reject()
++		return
++	}
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(http.StatusOK)
++	_, _ = w.Write(body)
++}
+diff --git a/internal/social/kernel/social_qa_registration_http_test.go b/internal/social/kernel/social_qa_registration_http_test.go
+new file mode 100644
+index 000000000..44556bd79
+--- /dev/null
++++ b/internal/social/kernel/social_qa_registration_http_test.go
+@@ -0,0 +1,91 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"encoding/json"
++	cb "github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestR11ClientRegistrationNeedsBothCurrentBindings(t *testing.T) {
++	a, e := cb.SocialM1QAAndroidCandidateForVersion(17)
++	if e != nil {
++		t.Fatal(e)
++	}
++	now := time.Now()
++	start := now.Add(-time.Minute)
++	end := now.Add(time.Minute)
++	profile := cb.SocialM1QARegistrationVersion{Schema: "ynx.social.m1qa.registration-version.v1", Android: a, RegistrationID: "example", Revision: 1, RegistryDigest: strings.Repeat("a", 64), ReleaseDigest: strings.Repeat("b", 64), ProfileDigest: strings.Repeat("c", 64), IssuedAtMs: start.UnixMilli(), ExpiresAtMs: end.UnixMilli()}
++	owner := cb.SocialM1QAOperationOwnerBinding{Origin: SocialLoginOrigin, ClientID: socialM1QAClient, RedirectURI: SocialLoginOrigin + socialM1QACallback, RegistrationID: "operation", Revision: 1, NodeConfigDigest: strings.Repeat("d", 64), IssuedAtMs: start.Add(time.Second).UnixMilli(), ExpiresAtMs: end.Add(-time.Second).UnixMilli()}
++	row, ok := qaRegistrationSnapshot(profile, owner, start, end, now)
++	if !ok || row.From != owner.IssuedAtMs || row.Until != owner.ExpiresAtMs || row.Callback != a.CallbackManifestDigest || row.Signer != a.CertificateDigest || row.Artifact != a.TargetArtifactDigest || row.Code != 17 {
++		t.Fatalf("wrong registration projection: %v", ok)
++	}
++	data, e := json.Marshal(row)
++	if e != nil {
++		t.Fatal(e)
++	}
++	var items map[string]any
++	if json.Unmarshal(data, &items) != nil || len(items) != 9 || strings.Contains(string(data), owner.NodeConfigDigest) || strings.Contains(string(data), "operation") {
++		t.Fatal("non-public output")
++	}
++	if _, ok = qaRegistrationSnapshot(profile, owner, start, end, time.UnixMilli(owner.ExpiresAtMs)); ok {
++		t.Fatal("expiry inclusive")
++	}
++	if _, ok = qaRegistrationSnapshot(profile, owner, start, now, now); ok {
++		t.Fatal("expired TLS")
++	}
++	if _, ok = qaRegistrationSnapshot(profile, owner, start, end, start); ok {
++		t.Fatal("future cert")
++	}
++	owner.NodeConfigDigest = ""
++	if _, ok = qaRegistrationSnapshot(profile, owner, start, end, now); ok {
++		t.Fatal("missing operation")
++	}
++}
++func TestR11AnonymousQueryDoesNotSelectLogin(t *testing.T) {
++	for _, h := range []string{"Authorization", "Cookie", "X-YNX-Social-Login-Original", "X-YNX-Social-Login-Progress"} {
++		r := r11Wire(t, "GET", SocialSGQAServerName, socialQARegistrationPath, "1.1")
++		if !qaRegistrationRequest(r) {
++			t.Fatal("plain query")
++		}
++		w := httptest.NewRecorder()
++		new(socialSGTransport).registration(w, r)
++		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Set-Cookie") != "" {
++			t.Fatal("unbound")
++		}
++		r.Header.Add(h, "private-never-reflect")
++		if qaRegistrationRequest(r) {
++			t.Fatal("accepted", h)
++		}
++		w = httptest.NewRecorder()
++		new(socialSGTransport).registration(w, r)
++		if w.Code != 400 || strings.Contains(w.Body.String(), "private-never-reflect") {
++			t.Fatal("credential query")
++		}
++	}
++}
++func TestR11SingleBorrowHonorsCancellation(t *testing.T) {
++	q := make(chan struct{}, 1)
++	if !sgAcquire(context.Background(), q) {
++		t.Fatal("first")
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan bool, 1)
++	go func() { done <- sgAcquire(ctx, q) }()
++	cancel()
++	if <-done || len(q) != 1 {
++		t.Fatal("cancelled borrow")
++	}
++	<-q
++	if !sgAcquire(context.Background(), q) {
++		t.Fatal("following")
++	}
++	<-q
++}
+diff --git a/internal/social/kernel/social_sg_installed_chain_test.go b/internal/social/kernel/social_sg_installed_chain_test.go
+new file mode 100644
+index 000000000..12f464996
+--- /dev/null
++++ b/internal/social/kernel/social_sg_installed_chain_test.go
+@@ -0,0 +1,37 @@
++//go:build linux && ynx_sg_chain_evidence
++
++package kernel
++
++import (
++	"os"
++	"testing"
++	"time"
++)
++
++func TestR11ActualListenerChain(t *testing.T) {
++	var chain [][]byte
++	for _, p := range []string{"/sg/0.der", "/sg/1.der", "/sg/2.der", "/sg/3.der"} {
++		b, e := os.ReadFile(p)
++		if e != nil {
++			t.Fatal(e)
++		}
++		chain = append(chain, b)
++	}
++	start, end, e := CheckSocialSGQATLS(chain, time.Now())
++	if e != nil {
++		t.Fatal(e)
++	}
++	if _, _, e = CheckSocialSGQATLS(chain, end); e == nil {
++		t.Fatal("expired")
++	}
++	if _, _, e = CheckSocialSGQATLS(chain, start.Add(-time.Second)); e == nil {
++		t.Fatal("not yet valid")
++	}
++	if _, _, e = CheckSocialSGQATLS(chain[:1], time.Now()); e == nil {
++		t.Fatal("missing intermediate")
++	}
++	chain[0][400] ^= 1
++	if _, _, e = CheckSocialSGQATLS(chain, time.Now()); e == nil {
++		t.Fatal("changed")
++	}
++}
