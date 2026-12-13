@@ -43,7 +43,7 @@ jobs:
           printf 'YNX_IOS_QA_DIR=%s\n' "$YNX_IOS_QA_DIR" >> "$GITHUB_ENV"
           node apps/wallet/scripts/ios-simulator-qa.mjs prepare
       - name: Use the release-locked npm
-        run: npm install --global npm@11.5.1
+        run: npm install --global npm@11.19.0
       - run: npm ci
         working-directory: packages/wallet-auth
       - run: npm test

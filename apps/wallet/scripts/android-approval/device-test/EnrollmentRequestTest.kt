@@ -18,6 +18,11 @@ fun main() {
     denied { EnrollmentRequest.read(issuer(2), 45, signer, replaced).requireCurrent(fresh.hash) }
     val upgraded = EnrollmentRequest.read(issuer(2), 46, signer, bytes)
     check(!upgraded.current && upgraded.version == 45L && upgraded.hash == fresh.hash)
+    check(fresh.inquiry() == upgraded.inquiry())
+    check(upgraded.inquiry().contains("Build 45") && upgraded.inquiry().contains(fresh.hash))
+    check(!upgraded.inquiry().contains(signer) && !upgraded.inquiry().contains("01".repeat(32)))
+    check(!upgraded.inquiry().contains("YNX2-REQUEST"))
+    println("PASS original device request hash only, available after upgrade without enrollment data")
     denied { upgraded.requireCurrent(fresh.hash) }
     denied { EnrollmentRequest.read(issuer(2), 44, signer, bytes) }
     denied { EnrollmentRequest.read(issuer(2), 45, "34".repeat(32), bytes) }

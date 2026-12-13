@@ -107,6 +107,37 @@ fun main(args: Array<String>) {
         println("PASS child exits after claim, partial result and full retention. Reopened lookup unchanged")
 
         val kept = binding("retained")
+        partial(directory,"claim-" + ref("unrelated-torn"),byteArrayOf())
+        val originalRequest = "request-retained".toByteArray()
+        val ref = fingerprint(originalRequest)
+        val account = ref("applicant")
+        val queryBytes = "YNX2-STATUS $ref $account\n".toByteArray()
+        val query = StatusQuery(queryBytes)
+        query.match(originalRequest, account)
+        refused { query.match(originalRequest + 0, account) }
+        refused { query.match(originalRequest, ref("other")) }
+        refused { StatusQuery(queryBytes + 10) }
+        refused { StatusQuery("YNX2-STATUS $ref ../invalid\n".toByteArray()) }
+        val files = directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) }
+        val fresh = reopen(directory)
+        check(fresh.claimForRequest(query.request) == kept.operation)
+        check(fresh.original(kept).contentEquals(marker))
+        refused { fresh.claimForRequest(ref("absent")) }
+        refused { fresh.claimForRequest("../escape") }
+        for (id in listOf("claim", "partial")) {
+            check(fresh.claimForRequest(ref("request-$id")) == binding(id).operation)
+            refused { fresh.original(binding(id)) }
+        }
+        val archive = kept.original
+        check(approvalState(archive,archive,20,25,19) == "NOT_STARTED")
+        check(approvalState(archive,archive,20,25,20) == "ENTRY_MATCHED_IN_WINDOW")
+        check(approvalState(archive,archive,20,25,25) == "EXPIRED")
+        check(approvalState(null,archive,20,25,23) == "ENTRY_ABSENT")
+        refused { approvalState(archive+0,archive,20,25,23) }
+        check(files == directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) })
+        partial(directory,"claim-" + ref("duplicate"),archive)
+        refused { fresh.claimForRequest(query.request) }
+        println("PASS read-only installation request to retained operation after child exit, exact account, missing approvals, window and duplicate handling")
         val result = directory.resolve("result-" + kept.operation)
         Files.write(result,"changed".toByteArray())
         refused { one.original(kept) }

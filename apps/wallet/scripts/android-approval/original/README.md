@@ -213,3 +213,56 @@ The tests use isolated scratch files and child JVMs. They do not load
 credentials, create an issuer or sign anything. They exercise file races,
 interrupted writes and read-only reopen, not hardware, physical power loss,
 cross-host exclusion or acceptance of a real signed operation.
+
+## Resolve an original device challenge after a lost operation reference
+
+In the unlocked Wallet, open **Account → Prepare device approval proof →
+Check original request**. The read-only view uses the retained, signer-bound
+request, including after a compatible app upgrade or an interrupted key claim.
+Share just the original build and displayed SHA-256 with the verified issuer.
+Never send recovery material. On an uncommissioned build, **Check device for
+transfers → Check installation** displays the digest of the actual single APK
+when available. A split or changed package has no full digest. The installed
+digest is for comparison with the independently reviewed release only.
+
+The original issuer must authenticate the applicant and retrieve ACCOUNT from
+its own records. Using the same protected service and deployment as issuance,
+provide a single ASCII line on private stdin with a final LF. REQUEST_SHA
+is the unaltered installation request SHA-256 from the device. ACCOUNT is the
+original authorized account binding described above. The two 64-character
+lowercase hashes cannot authorize a request or transaction.
+
+~~~text
+YNX2-STATUS REQUEST_SHA ACCOUNT
+~~~
+
+~~~sh
+java -jar "$PRIVATE/original.jar" status < "$PRIVATE/status.input"
+~~~
+
+This command never uses the token, signs, creates a marker or returns a
+deliverable challenge. It locates the exact claim by the original request
+marker, verifies the reviewer signature, account, reservation, ready record,
+issuer signature and envelope. It reopens the registered deployment and
+checks the original and current approval twice. Treat output as private
+operator data. Compare the returned challenge input hash with the phone.
+
+* ENTRY_MATCHED_IN_WINDOW means the exact reviewed entry was present and in
+  its original time window at inspection. It does not attest live hardware,
+  final authorization, token state, independent revocation or an active user.
+* ENTRY_ABSENT means the retained result remains historical. Check the issuer
+  withdrawal log. Configuration loss and withdrawal cannot be distinguished
+  by absence alone. EXPIRED and NOT_STARTED likewise prevent use.
+* Missing, ambiguous or incomplete claims and conflicting data return
+  UNKNOWN. The reverse search is bounded to 262144 directory entries.
+  With a larger journal, use the existing operation identifier and lookup.
+  Never clear an unresolved claim or retry issuance. Even with a match,
+  returning a reply requires the existing signed release delivery checks.
+
+A first device needs a release containing the reviewed public issuer asset
+before an installation request can exist. That asset binds the approved
+package signer and version, not the new device key. The unsigned review data
+from this command cannot fill the separate transaction registration table.
+After the device proof is verified, the Auth release owner must independently
+commission the approved SPKI, application storage identities, Source originals
+and policy in a subsequent compatible build for that same installation.

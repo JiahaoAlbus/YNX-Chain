@@ -10,3 +10,4 @@ ios/Pods/
 
 # Per-install commissioning input. Never commit a live challenge.
 android/app/src/release/assets/ynx-approval-challenge.v1
+android/app/src/release/assets/ynx-approval-issuer-p256.v2

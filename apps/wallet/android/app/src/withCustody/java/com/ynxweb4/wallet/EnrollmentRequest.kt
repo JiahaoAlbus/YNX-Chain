@@ -5,6 +5,13 @@ package com.ynxweb4.wallet
 internal class EnrollmentRequest private constructor(
     val version: Long, val hash: String, val current: Boolean
 ) {
+    // A locator for the issuer's protected status query. Never show the
+    // nonce or claim that the retained challenge proves a live permission.
+    fun inquiry(): String =
+        "原设备请求 / Original device request · Build $version\n" + hash +
+        "\n请通过受信渠道向原签发方核对批准是否仍有效或已撤销。此摘要不授予权限。\n" +
+        "Ask the original issuer to check approval and revocation. This digest grants no permission."
+
     fun requireCurrent(expected: String) {
         require(current && expected == hash)
     }

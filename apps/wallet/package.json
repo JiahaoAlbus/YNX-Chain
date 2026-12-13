@@ -1,7 +1,7 @@
 {
   "name": "@ynx-chain/wallet-app",
   "version": "1.0.0",
-  "packageManager": "npm@11.5.1",
+  "packageManager": "npm@11.19.0",
   "main": "index.ts",
   "private": true,
   "license": "UNLICENSED",
@@ -23,7 +23,7 @@
     "postinstall": "node scripts/secure-store-native-patch.mjs",
     "native-patch:apply": "node scripts/secure-store-native-patch.mjs",
     "native-patch:check": "node scripts/secure-store-native-patch.mjs --check",
-    "native-patch:test": "node --test scripts/secure-store-native-patch.test.mjs",
+    "native-patch:test": "node --test scripts/secure-store-native-patch.test.mjs scripts/check-custody-runtime-apk.test.mjs",
     "pq-native:check": "node modules/ynx-pq-custody/test/ci.mjs node_modules/react-native"
   },
   "dependencies": {

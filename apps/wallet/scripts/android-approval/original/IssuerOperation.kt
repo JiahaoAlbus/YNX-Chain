@@ -8,6 +8,13 @@ fun main(args: Array<String>) {
     var attempted = false
     try {
         val mode = args.first()
+        if (mode == "status") {
+            require(args.size == 1)
+            val query = StatusQuery(System.`in`.bounded(192))
+            println(requestStatus(query))
+            check(!System.out.checkError())
+            return
+        }
         if (mode == "preflight" || mode == "preflight-cert") {
             require(args.size in 1..2)
             val operation = args.getOrNull(1)?.let(::originalHash)
@@ -45,7 +52,7 @@ fun main(args: Array<String>) {
             }
         }
     } catch (_: Exception) {
-        System.err.println(if (attempted || args.firstOrNull() == "lookup")
+        System.err.println(if (attempted || args.firstOrNull() in setOf("lookup", "status"))
             "UNKNOWN. Preserve originals. Use read-only lookup or contact the original issuer. Do not retry issuance."
             else "Unavailable. Check the approved deployment and original inputs.")
         exitProcess(1)

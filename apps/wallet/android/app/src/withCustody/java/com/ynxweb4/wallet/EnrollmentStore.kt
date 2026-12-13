@@ -46,6 +46,38 @@ internal class EnrollmentStore private constructor(
             return Installation(pkg.longVersionCode, fingerprint(signer))
         }
 
+        // A public comparison with the issuer's attestation snapshot only.
+        // This proves neither the publisher's authorization nor enrollment.
+        fun apkHash(ctx: Context, expected: Installation): String {
+            fun singleApk(): String {
+                check(installation(ctx) == expected)
+                val info = ctx.packageManager.getApplicationInfo(ctx.packageName, 0)
+                check(info.splitSourceDirs.isNullOrEmpty() && ctx.applicationInfo.splitSourceDirs.isNullOrEmpty())
+                return info.sourceDir.also { check(it == ctx.applicationInfo.sourceDir && File(it).isAbsolute) }
+            }
+            val path = singleApk()
+            val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+            try {
+                val before = Os.fstat(fd)
+                check(OsConstants.S_ISREG(before.st_mode) && before.st_size in 1..(256L * 1024 * 1024))
+                fun same(now: android.system.StructStat) = before.st_dev == now.st_dev &&
+                    before.st_ino == now.st_ino && before.st_size == now.st_size &&
+                    before.st_mtime == now.st_mtime && before.st_ctime == now.st_ctime
+                val hash = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(128 * 1024)
+                var remaining = before.st_size
+                while (remaining > 0) {
+                    val n = Os.read(fd, buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    check(n > 0)
+                    hash.update(buffer, 0, n)
+                    remaining -= n
+                }
+                check(Os.read(fd, buffer, 0, 1) == 0 && same(Os.fstat(fd)))
+                check(singleApk() == path && same(Os.lstat(path)))
+                return hash.digest().hex()
+            } finally { Os.close(fd) }
+        }
+
         fun open(ctx: Context): EnrollmentStore {
             requirePackage(ctx)
             val assets = checkNotNull(ctx.assets.list(""))
@@ -90,6 +122,18 @@ internal class EnrollmentStore private constructor(
         val bytes = request.inputStream().use { it.bounded(320) }
         checkNotNull(issuer).checkRequest(bytes, version, signer, original)
         return bytes
+    }
+
+    fun hasRequestRecord(): Boolean = synchronized(guard) { issuer != null && present(request) }
+
+    // Read-only even if key creation previously stopped mid-claim. The
+    // request must still match this signer, issuer and an installed build.
+    // Never return a ticket, key, raw request or enrollment state here.
+    fun originalInquiry(): String = synchronized(guard) {
+        val bytes = originalRequest(true)
+        val query = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes).inquiry()
+        check(originalRequest(true).contentEquals(bytes))
+        query
     }
 
     fun exportRequest(expected: String?): ByteArray = synchronized(guard) {

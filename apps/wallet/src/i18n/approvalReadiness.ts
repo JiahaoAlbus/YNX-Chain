@@ -64,6 +64,8 @@ export function explainInstallation(value:unknown,zh:boolean):string|null {
     : (zh?"签发公钥未核实":"Issuer key not verified");
   return [
     "com.ynxweb4.wallet · Build "+row.build,
+    hash(row.apkSha256) ? (zh?"已安装 APK SHA-256":"Installed APK SHA-256")+"\n"+row.apkSha256
+      : (zh?"未能核对完整安装包":"Full APK digest unavailable"),
     (zh?"应用签名证书 SHA-256":"App signer certificate SHA-256")+"\n"+row.appSigner,
     issuer,
     zh?"请通过独立渠道与发行方核对，切勿提供私钥或恢复材料。这些信息不代表已登记。":

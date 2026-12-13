@@ -69,3 +69,13 @@ test("First launch only offers request export on a compatible installation with 
     assert.equal(canOfferInstallationRequest({...ready,...diff}),false);
   assert.equal(canOfferInstallationRequest(null),false);
 });
+
+test("only report the exact installed APK digest, never use it as issuer authority",()=>{
+  const installed={build:"57", appSigner:"ab".repeat(32), issuer:"missing", apkSha256:"21".repeat(32)};
+  assert.ok(explainInstallation(installed,true)?.includes("已安装 APK SHA-256\n"+installed.apkSha256));
+  assert.ok(explainInstallation(installed,false)?.includes("Installed APK SHA-256\n"+installed.apkSha256));
+  assert.ok(!canOfferInstallationRequest(installed));
+  for (const apkSha256 of [null, "00".repeat(32), "A5".repeat(32), installed.apkSha256+"\n", "invalid"]) {
+    assert.match(explainInstallation({...installed,apkSha256},false)!,/Full APK digest unavailable/);
+  }
+});

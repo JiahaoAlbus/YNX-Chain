@@ -76,7 +76,7 @@ try {
   assert.equal(sbom.metadata?.component?.version, "1.0.0");
 
   const tools = sbom.metadata?.tools?.components ?? [];
-  assert.equal(tools.find(component => component.name === "npm")?.version, "11.5.1", "Generate and verify the SBOM with pinned npm 11.5.1");
+  assert.equal(tools.find(component => component.name === "npm")?.version, "11.19.0", "Generate and verify the SBOM with pinned npm 11.19.0");
   const generator = tools.find(
     (component) =>
       component.group === "@cyclonedx" && component.name === "cyclonedx-npm",

@@ -30,18 +30,41 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
     override fun getName() = "YNXApprovalSetup"
     override fun getConstants(): MutableMap<String, Any> =
         mutableMapOf("available" to runCatching { EnrollmentStore.open(ctx) }.isSuccess)
+    private val inspecting = java.util.concurrent.atomic.AtomicBoolean()
     @ReactMethod fun inspectDevice(promise: Promise) {
         ctx.runOnUiQueueThread {
-            try {
-                val host = checkNotNull(ctx.currentActivity)
-                check(ctx.lifecycleState == LifecycleState.RESUMED && host.hasWindowFocus() && !host.isFinishing)
-                val result = approvalReadiness(host)
-                check(ctx.currentActivity === host && ctx.lifecycleState == LifecycleState.RESUMED &&
-                    host.hasWindowFocus() && !host.isFinishing)
-                promise.resolve(result)
-            } catch (_: Exception) {
+            if (!inspecting.compareAndSet(false, true)) {
+                promise.reject("DEVICE_CHECK_BUSY", "A check is already in progress")
+                return@runOnUiQueueThread
+            }
+            fun failed() {
+                inspecting.set(false)
                 promise.reject("DEVICE_CHECK_UNAVAILABLE", "Bring Wallet to the foreground and check again")
             }
+            try {
+                val host = checkNotNull(ctx.currentActivity)
+                fun active() = ctx.currentActivity === host && ctx.lifecycleState == LifecycleState.RESUMED &&
+                    host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed
+                check(active())
+                val expected = runCatching { EnrollmentStore.installation(host) }.getOrNull()
+                val owner = host.applicationContext
+                // Stream off the UI thread. A split APK, partial read or
+                // replacement must never be shown as the full reviewed APK.
+                Thread {
+                    val hash = expected?.let { runCatching { EnrollmentStore.apkHash(owner, it) }.getOrNull() }
+                    ctx.runOnUiQueueThread {
+                        try {
+                            check(active())
+                            val result = approvalReadiness(host)
+                            if (hash != null && expected == EnrollmentStore.installation(host))
+                                result.putString("apkSha256", hash)
+                            check(active())
+                            inspecting.set(false)
+                            promise.resolve(result)
+                        } catch (_: Exception) { failed() }
+                    }
+                }.start()
+            } catch (_: Exception) { failed() }
         }
     }
 
@@ -80,6 +103,7 @@ class ApprovalEnrollmentActivity : Activity() {
     private lateinit var message: TextView
     private lateinit var action: Button
     private lateinit var alternate: Button
+    private lateinit var inquiry: Button
     private var proof: ByteArray? = null
     // A result delivered to a recreated activity cannot start enrollment.
     private data class Picker(val code: Int, val expected: String?)
@@ -102,15 +126,39 @@ class ApprovalEnrollmentActivity : Activity() {
         page.addView(message)
         page.addView(action)
         page.addView(alternate)
+        // Independent from the preparation buttons. A lost confirmation
+        // feature, an interrupted key claim or an upgrade must not turn a
+        // read-only status inquiry into another key generation attempt.
+        inquiry = Button(this).apply {
+            text = "核对原申请 / Check original request"
+            visibility = android.view.View.GONE
+            filterTouchesWhenObscured = true
+            setOnClickListener {
+                if (!active || !hasWindowFocus() || isFinishing || picker != null) return@setOnClickListener
+                runTask("无法核实原申请。请与原签发方核对，勿重复申请。\nRequest unknown. Check with the issuer. Do not reapply.",
+                    { store.originalInquiry() }) {
+                    show(it)
+                    inquiry.visibility = android.view.View.GONE
+                    if (runCatching { ConfirmationPrompt.isSupported(this@ApprovalEnrollmentActivity) }.getOrDefault(false)) {
+                        button(action, "返回原申请 / Back to request", ::inspect)
+                    }
+                }
+            }
+        }
+        page.addView(inquiry)
         page.addView(Button(this).apply { text = "关闭 / Close"; setOnClickListener { finish() } })
         setContentView(ScrollView(this).apply { addView(page) })
         val source = runCatching { EnrollmentStore.open(this) }.getOrNull()
-        if (source == null || (requestOnly && source.issuer == null) || Build.VERSION.SDK_INT < 28 ||
-            !runCatching { ConfirmationPrompt.isSupported(this) }.getOrDefault(false)) {
+        if (source == null || (requestOnly && source.issuer == null) || Build.VERSION.SDK_INT < 28) {
             show("此设备或版本不支持受保护的交易确认。\nProtected confirmation unavailable.")
             return
         }
         store = source
+        if (!runCatching { ConfirmationPrompt.isSupported(this) }.getOrDefault(false)) {
+            val reason = "受保护的交易确认不可用。\nProtected confirmation unavailable."
+            runTask(reason, { Unit }, { show(reason) })
+            return
+        }
         inspect()
     }
 
@@ -135,11 +183,14 @@ class ApprovalEnrollmentActivity : Activity() {
 
     private fun <T> runTask(reason: String, task: () -> T, done: (T) -> Unit) {
         val current = ++revision
+        inquiry.visibility = android.view.View.GONE
         show("请稍候 / Please wait")
         Thread {
             val result = runCatching(task)
+            val canInquire = !requestOnly && runCatching { store.hasRequestRecord() }.getOrDefault(false)
             runOnUiThread {
                 if (isFinishing || isDestroyed || current != revision) return@runOnUiThread
+                if (canInquire) inquiry.visibility = android.view.View.VISIBLE
                 result.fold(done, { show(reason) })
             }
         }.start()

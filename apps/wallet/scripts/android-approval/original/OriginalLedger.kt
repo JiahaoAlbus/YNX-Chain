@@ -115,6 +115,37 @@ internal class OriginalLedger(private val directory: Path, private val identity:
 
     fun archive(op: String): ByteArray = read("claim-" + originalHash(op), 1536)
 
+    // V2 already retains request -> review digest and claim-OP -> review.
+    // Resolve only an unambiguous original. Never build a second index, walk
+    // subdirectories, follow links or use a filename as proof of approval.
+    // The caller must still verify the review, nonce, request and result.
+    fun claimForRequest(request: String): String {
+        val marker = "request-" + originalHash(request)
+        val expected = read(marker, 32).also { check(it.size == 32) }
+        var found: String? = null
+        val claim = Regex("claim-[0-9a-f]{64}")
+        Files.newDirectoryStream(directory).use { entries ->
+            var count = 0
+            for (entry in entries) {
+                check(++count <= 262144)
+                val name = entry.fileName.toString()
+                if (!claim.matches(name)) continue
+                // An unrelated torn, empty claim cannot match a sealed
+                // review. It stays occupied and is never removed or repaired.
+                val file = directory.resolve(name)
+                check(FileIdentity.checkPath(file, false, mode).uid == identity.uid)
+                if (Files.size(file) == 0L) continue
+                val op = name.substringAfter("claim-")
+                if (!digest(archive(op)).contentEquals(expected)) continue
+                check(found == null)
+                found = op
+            }
+        }
+        val op = checkNotNull(found)
+        check(digest(archive(op)).contentEquals(expected) && read(marker, 32).contentEquals(expected))
+        return op
+    }
+
     fun checkClaim(b: Binding) {
         check(archive(b.operation).contentEquals(b.original))
         check(read(b.requestKey, 32).contentEquals(b.reference))

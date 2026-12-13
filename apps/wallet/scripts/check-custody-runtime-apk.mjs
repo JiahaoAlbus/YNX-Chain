@@ -2,7 +2,7 @@
 // Offline and read only. Does not certify an issuer, registration or payment.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {createHash} from "node:crypto";
+import {createHash, createPublicKey, ECDH} from "node:crypto";
 import {readFileSync, createReadStream, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, join, resolve} from "node:path";
@@ -23,6 +23,46 @@ const sha = async path => {
   return hash.digest("hex");
 };
 const text = (exe,...args) => execFileSync(exe,args,{encoding:"utf8",maxBuffer:16*1024*1024});
+
+const v2 = "ynx-approval-issuer-p256.v2";
+const v1 = "ynx-approval-challenge.v1";
+
+// Compare the one intended release input with the actual archive. This
+// guards the handoff only. Authorization stays with the reviewed issuer.
+export function verifyApprovalAssets(variant, entries, source, packaged) {
+  const names = entries.filter(name => /(^|\/)(ynx-approval-|approval-reviewer\.)/.test(name));
+  const inputs = variant === "release" ? [v1,v2].filter(name=>source.has(name)) : [];
+  assert(inputs.length<=1, "Conflicting approval assets");
+  assert.deepEqual(names,inputs.map(name=>"assets/"+name),"Unexpected or missing approval asset");
+  if(!inputs.length) return {mode:"unconfigured"};
+  const name = inputs[0];
+  const bytes = source.get(name);
+  assert(bytes.length>0 && bytes.length<=256 && bytes.equals(packaged("assets/"+name)),
+    "Approval asset input mismatch");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if(name===v1) return {mode:"legacy",sha256};
+  const record=/^YNX2-ISSUER ([23]) (3059301306072a8648ce3d020106082a8648ce3d03010703420004[0-9a-f]{128})\n$/.exec(bytes.toString("latin1"));
+  assert(record && record[0].length===bytes.length,"Invalid issuer record");
+  const der = Buffer.from(record[2],"hex");
+  const key = createPublicKey({key:der,format:"der",type:"spki"});
+  assert.equal(key.asymmetricKeyDetails?.namedCurve,"prime256v1");
+  assert(der.equals(key.export({format:"der",type:"spki"})));
+  const point = der.subarray(-65);
+  assert(point.equals(ECDH.convertKey(point,"prime256v1")));
+  return {mode:"v2",sha256,minimum:Number(record[1]),spkiSha256:createHash("sha256").update(der).digest("hex")};
+}
+
+function approvalAssets(variant,entries,apk) {
+  const source = new Map();
+  if(variant==="release") for(const name of [v1,v2]){
+    const path = fileURLToPath(new URL("../android/app/src/release/assets/"+name,import.meta.url));
+    const stat = lstatSync(path,{throwIfNoEntry:false});
+    if(!stat) continue;
+    assert(stat.isFile() && stat.size>0 && stat.size<=256 && realpathSync(path)===path);
+    source.set(name,readFileSync(path));
+  }
+  return verifyApprovalAssets(variant,entries,source,name=>execFileSync("unzip",["-p",apk,name],{maxBuffer:256}));
+}
 
 function elf(readelf,path) {
   const headers = text(readelf,"-h","-l","-d","--wide",path);
@@ -96,6 +136,7 @@ async function check(apk,readelf,aapt,variant,work,lab) {
     assert(!entries.some(name=>name.startsWith("assets/isolated-")),"Observer assets");
     assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,custody]);
   }
+  const enrollmentAsset = approvalAssets(variant,entries,apk);
   const consumer = extract(custody);
   const needed = verifyImports(readelf,consumer);
   assert.deepEqual(elf(readelf,consumer).soname,[custody]);
@@ -112,7 +153,7 @@ async function check(apk,readelf,aapt,variant,work,lab) {
   }
   assert.equal(await sha(apk),apkSha256,"APK changed during verification");
   return {apk:basename(apk),apkSha256,variant,versionCode:pkg[2],versionName:pkg[3],abi,
-    runtimeSha256:digest,custodySha256:await sha(consumer),needed,
+    runtimeSha256:digest,custodySha256:await sha(consumer),needed,enrollmentAsset,
     installed:false,deviceApprovalVerified:false};
 }
 
