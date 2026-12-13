@@ -1,5 +1,7 @@
 import type { WalletLocale } from "./i18n";
 const EN = {
+  importWindow: "Finish within 60 seconds. Android may ask for several biometric checks to save and verify this account.",
+  interrupted: "Account setup was interrupted or timed out. Check your accounts first. If missing, import the same backup to verify the original account. Do not create a replacement.",
   previousFailure: "If an earlier save failed, restore with the original offline recovery key. Creating a new Wallet creates a different account. Existing keys are never discovered or recovered automatically.", restorePrevious: "Restore previous Wallet identity",
   protectTitle: "Protect your Wallet", enrollTitle: "Set up strong biometrics first",
   enrollBody: "No biometrics are enrolled. Set up a screen lock and a strong fingerprint or Face ID, then return to Wallet. A passcode alone is not enough.",
@@ -20,6 +22,8 @@ const EN = {
   backupConfirm: "Type BACKED UP to confirm", save: "Confirm backup and save",
 };
 const ZH: typeof EN = {
+  importWindow: "请在 60 秒内完成。Android 可能多次请求生物识别，用于保存和核对账户。",
+  interrupted: "账户设置已中断或超时。请先检查账户列表，若未找到，请重新导入同一份备份核对原账户。不要创建替代账户。",
   previousFailure: "若此前保存失败，请使用原离线恢复密钥恢复。创建新钱包会生成不同账户。钱包不会自动发现或恢复已有密钥。", restorePrevious: "恢复以前的钱包身份",
   protectTitle: "保护你的钱包", enrollTitle: "请先设置强生物识别",
   enrollBody: "尚未录入生物识别。请在系统设置中设置锁屏密码并录入强指纹或面容 ID，再返回钱包。仅有锁屏密码无法保护钱包密钥。",

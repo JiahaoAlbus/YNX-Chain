@@ -10568,7 +10568,7 @@
         },
         {
           "name": "ynx:android-native-patch:manifest-sha256",
-          "value": "594e5f2c6828bac294b638b4fcf981df90c90dd296386b71ea38d8c94bbffddf"
+          "value": "401b4141b3ebeb701c6244149186aec37107e60267b3431b426a1774f27c8aaa"
         },
         {
           "name": "ynx:android-native-patch:upstream-source-sha256",
@@ -10576,7 +10576,7 @@
         },
         {
           "name": "ynx:android-native-patch:compiled-source-sha256",
-          "value": "9d5ba89067e9c72f2c9607c73d5747e1a10a81918ddd04ac4fb2023123955524"
+          "value": "56a95a6663ba65ca259509c0d71142511d1fa17e11bf039d226595a7115e1c98"
         },
         {
           "name": "ynx:android-native-patch:barrier-sha256",

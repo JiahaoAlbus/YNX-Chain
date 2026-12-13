@@ -112,3 +112,23 @@ test("checked-in and generated Android build gates use the same fail-closed sour
   assert.equal((await applyMod(generated.modResults.contents)).modResults.contents, generated.modResults.contents);
   await assert.rejects(applyMod(generated.modResults.contents.replace('"--check"', '"--unchecked"')), /Unrecognized/);
 });
+
+test("the previous Wallet patch upgrades exactly to the same create-only and read-only native code",async t=>{
+  const f=await fixture(t);
+  let prior=f.upstream;
+  for(const {before,after} of spec.edits.slice(0,spec.upgradeFrom.appliedEdits)){
+    assert.equal(prior.split(before).length,2);
+    prior=prior.replace(before,after);
+  }
+  assert.equal(sha256(prior),spec.upgradeFrom.sha256);
+  await writeFile(f.source,prior);
+  await assert.rejects(ensureSecureStorePatch({root:f.dir,check:true}),/patch missing/);
+  await ensureSecureStorePatch({root:f.dir});
+  const updated=await readFile(f.source,"utf8");
+  assert.equal(sha256(updated),spec.patchedSha256);
+  const method=updated.slice(updated.indexOf('AsyncFunction("readInterruptedYNXImportAsync")'),updated.indexOf('Function("setValueWithKeySync")'));
+  assert.match(method,/options.requireAuthentication && options.keychainService/);
+  assert.match(method,/prefs.getString\(slot, null\) == captured/);
+  assert.match(method,/mAESEncryptor.decryptItem/);
+  assert.doesNotMatch(method,/deleteItemImpl|setItemImpl|getOrCreateKeyEntry/);
+});

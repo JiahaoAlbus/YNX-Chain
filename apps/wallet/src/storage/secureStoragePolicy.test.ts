@@ -41,3 +41,26 @@ test("new secret material cannot be written through the unauthenticated metadata
   assert.equal(calls.length,0);
   assert.throws(()=>storage.authenticatedSecrets!.getItem("ynx.wallet.manifest.v2"),/Invalid authenticated/);
 });
+
+test("interrupted Android import cannot fall back to ordinary read, replace or delete on unavailable ciphertext",async()=>{
+  const calls:string[]=[];
+  const unavailable=async():Promise<never>=>{throw Error("unexpected storage fallback")};
+  const key="ynx.wallet.account.auth.v3."+walletIdentity("01".repeat(32)).account;
+  const adapter=createPlatformSecureStorage({WHEN_UNLOCKED_THIS_DEVICE_ONLY:99,getItemAsync:unavailable,
+    setItemAsync:unavailable,deleteItemAsync:unavailable},undefined,{
+    async create(actual,value,options){
+      assert.equal(actual,key);assert.equal(value,"PUBLIC");
+      assert.equal(options.requireAuthentication,true);assert.equal(options.keychainService,AUTHENTICATED_SECRET_SERVICE);
+      calls.push("create");
+    },
+    async read(actual,options){
+      assert.equal(actual,key);
+      assert.equal(options.requireAuthentication,true);assert.equal(options.keychainService,AUTHENTICATED_SECRET_SERVICE);
+      calls.push("read");throw Error("original unreadable");
+    }
+  }).authenticatedSecrets!;
+  await adapter.createImport!(key,"PUBLIC");
+  await assert.rejects(adapter.readInterruptedImport!(key),/original unreadable/);
+  assert.throws(()=>adapter.readInterruptedImport!("ynx.mobile.identity.v1"),/Invalid authenticated/);
+  assert.deepEqual(calls,["create","read"]);
+});

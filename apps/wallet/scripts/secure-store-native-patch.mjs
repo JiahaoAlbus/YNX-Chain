@@ -45,10 +45,11 @@ export async function ensureSecureStorePatch({ check = false, root = walletRoot 
   const sourcePath = path.join(packageRoot, spec.file);
   const bytes = await regularFile(sourcePath);
   const digest = sha256(bytes);
-  assert.ok([spec.upstreamSha256, spec.patchedSha256].includes(digest), "Unreviewed SecureStore Kotlin source; refusing to overwrite it");
+  assert.ok([spec.upstreamSha256, spec.upgradeFrom.sha256, spec.patchedSha256].includes(digest), "Unreviewed SecureStore Kotlin source; refusing to overwrite it");
   let patched = bytes.toString("utf8");
-  if (digest === spec.upstreamSha256) {
-    for (const { before, after } of spec.edits) {
+  if (digest !== spec.patchedSha256) {
+    const offset = digest === spec.upstreamSha256 ? 0 : spec.upgradeFrom.appliedEdits;
+    for (const { before, after } of spec.edits.slice(offset)) {
       assert.equal(patched.split(before).length, 2, "Patch anchor must occur exactly once");
       patched = patched.replace(before, after);
     }

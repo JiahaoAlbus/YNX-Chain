@@ -77,3 +77,44 @@ test("R24 recovery selector reads each protected legacy or phrase backup only on
     const s=new PublicStorage(),repo=new WalletRepository(s);const manifest=mnemonic?await repo.addMnemonicAccount(input(),guard):await repo.addAccount({secretHex:"00".repeat(31)+"01",label:"Legacy",createdAt:now,backupConfirmed:true});let reads=0;s.beforeProtectedGet=()=>{reads++};const result=await repo.accountRecoveryMaterial(manifest.accounts[0]!.account,guard);assert.equal(result.kind,mnemonic?"mnemonic":"private-key");assert.equal(reads,1);
   }
 });
+
+// The first two prompts can succeed but the readback prompt can outlive
+// the setup session. Recover from the exact authenticated bytes after restart.
+async function interruptedCreation(){
+  const storage=new PublicStorage(),original=new WalletRepository(storage);
+  const material=importMobileMnemonic({phrase:PHRASE12}),key='ynx.wallet.account.auth.v3.'+material.account;
+  let live=true;
+  storage.beforeProtectedGet=()=>{live=false};
+  await assert.rejects(original.addMnemonicAccount(input(),()=>{if(!live)throw Error("expired")}),/expired/);
+  assert.ok(!storage.publicValues.has(MANIFEST_KEY));
+  storage.beforeProtectedGet=undefined;
+  const serialized=storage.protectedValues.get(key)!;
+  storage.beforeProtectedSet=()=>{throw Error("must not replace an interrupted import")};
+  const retry={secretHex:material.secretHex,label:"Rechecked",createdAt:now,backupConfirmed:true};
+  return {storage,retry,key,serialized,account:material.account,repo:new WalletRepository(storage)};
+}
+test("resume interrupted setup by rechecking the supplied key and existing authenticated mnemonic without rewriting it",async()=>{
+  const {storage,repo,retry,key,serialized,account}=await interruptedCreation();
+  const unknown="ynx.wallet.native-outbox.v1."+account;
+  storage.publicValues.set(unknown,"PUBLIC UNKNOWN");
+  const saved=await repo.addAccount(retry,guard);
+  assert.equal(saved.selectedAccountId,account);
+  assert.equal(storage.protectedValues.get(key),serialized);
+  assert.equal(storage.publicValues.get(unknown),"PUBLIC UNKNOWN");
+  assert.equal((await new WalletRepository(storage).accountMnemonic(account,guard)).phrase,PHRASE12);
+});
+for(const interruption of ["changed-cipher","expired","changed-inventory","changed-marker"] as const)
+test("interrupted setup does not publish or overwrite after "+interruption,async()=>{
+  const {storage,repo,key,serialized}=await interruptedCreation();
+  const marker=Array.from(storage.publicValues.keys())[0]!;
+  let live=true;
+  storage.beforeProtectedGet=()=>{
+    if(interruption==="changed-cipher")storage.protectedValues.set(key,"{");
+    if(interruption==="expired")live=false;
+    if(interruption==="changed-inventory")storage.publicValues.set(MANIFEST_KEY,"{");
+    if(interruption==="changed-marker")storage.publicValues.delete(marker);
+  };
+  await assert.rejects(repo.addMnemonicAccount(input(),()=>{if(!live)throw Error("expired")}),error=>error instanceof Error&&!error.message.includes("must not replace"));
+  assert.equal(storage.publicValues.get(MANIFEST_KEY),interruption==="changed-inventory"?"{":undefined);
+  assert.equal(storage.protectedValues.get(key),interruption==="changed-cipher"?"{":serialized);
+});

@@ -15,7 +15,11 @@ export type NativeSecureStore = {
 /** Public records remain readable while Wallet is locked. Private account records use
  * Android Keystore cipher-bound biometrics / iOS Keychain biometric-current-set access.
  * The iOS accessibility option is not an Android hardware-backing assertion. */
-export function createPlatformSecureStorage(native:NativeSecureStore, health = new SecureStorageHealth()): SecureStorageAdapter {
+export function createPlatformSecureStorage(native:NativeSecureStore, health = new SecureStorageHealth(),
+  imports?: {
+    read:(key:string,options:NativeOptions)=>Promise<string|null>;
+    create:(key:string,value:string,options:NativeOptions)=>Promise<void>;
+  }): SecureStorageAdapter {
   const invoke = async <T>(action:()=>Promise<T>, mutation=false):Promise<T> => {
     health.assertHealthy();
     try {
@@ -54,6 +58,14 @@ export function createPlatformSecureStorage(native:NativeSecureStore, health = n
     },
     deleteItem:(key)=>invoke(()=>native.deleteItemAsync(key),true),
     authenticatedSecrets:{
+      createImport:imports ? (key,value)=>{
+        assertSecretKey(key);
+        return invoke(()=>imports.create(key,value,secretOptions),true);
+      }:undefined,
+      readInterruptedImport:imports ? key=>{
+        assertSecretKey(key);
+        return invoke(()=>imports.read(key,secretOptions));
+      }:undefined,
       getItem:(key)=>{assertSecretKey(key);return invoke(()=>native.getItemAsync(key,secretOptions))},
       setItem:(key,value)=>{assertSecretKey(key);return invoke(()=>native.setItemAsync(key,value,secretOptions),true)},
       deleteItem:(key)=>{assertSecretKey(key);return invoke(()=>native.deleteItemAsync(key,secretOptions),true)},

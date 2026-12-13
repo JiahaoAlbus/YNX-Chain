@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import ts from "typescript";
 import {SUPPORTED_LOCALES,walletCopy,type WalletLocale} from "./i18n";
 import {recoveryChoices} from "./recoveryChoices";
+import {setupCopy} from "./setupCopy";
 import {ModalActionGate} from "../state/modalActionGate";
 
 // Exercise the actual format and length controls. Stop at the host callback;
@@ -24,7 +25,7 @@ function controls(locale:WalletLocale,mode:"create"|"import"|"recover"){
       if(type==="text")text.push(String(children[0]));
       if(type==="sheet")text.push(props.title);
     }},
-    MODAL_ANIMATION:"none",WalletLocaleContext:{},WalletRecoveryContext:{},walletCopy,recoveryChoices,ModalActionGate,
+    MODAL_ANIMATION:"none",Platform:{OS:"android"},setupCopy,WalletLocaleContext:{},WalletRecoveryContext:{},walletCopy,recoveryChoices,ModalActionGate,
     useContext:()=>locale,useWalletOperations:()=>({}),useOperationScope:()=>({}),
     useMemo:(create:()=>unknown)=>create(),useEffect:()=>{},useRef:(value:unknown)=>({current:value}),
     useState:(value:unknown)=>[typeof value==="function"?value():value,(next:unknown)=>{
@@ -51,7 +52,7 @@ for(const locale of SUPPORTED_LOCALES)test(`account setup choices use ${locale} 
   assert.deepEqual(create.calls,[12,24]);
   for(const mode of ["import","recover"] as const){
     const read=controls(locale,mode);
-    assert.ok(read.text.includes(words.scope));assert.match(words.scope,/YNX/);
+    assert.ok(read.text.includes(setupCopy(locale,"importWindow")));assert.ok(read.text.includes(words.scope));assert.match(words.scope,/YNX/);
     assert.deepEqual(read.buttons.map(button=>button.label),[words.mnemonic,words.legacy]);
     assert.deepEqual(read.calls,[]);
     read.buttons.forEach(b=>b.onPress());read.close();read.buttons.forEach(b=>b.onPress());

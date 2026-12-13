@@ -13,6 +13,9 @@ type PendingDeletion = Readonly<{ account: string; accountPublicKey: string }>;
 type SecretProtection = Readonly<{schemaVersion:1;account:string;accountPublicKey:string;source:"created"|"legacy-v2"|"legacy-v1";state:"pending"|"recovery-pending"|"protected"|"complete"}>;
 
 export type AuthenticatedSecretStorageAdapter = {
+  /** Null only for an absent slot. Never auto-delete unreadable ciphertext. */
+  readInterruptedImport?(key:string):Promise<string|null>;
+  createImport?(key:string,value:string):Promise<void>;
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
   deleteItem(key: string): Promise<void>;
@@ -95,7 +98,44 @@ export class WalletRepository {
       const pending = await this.readDeletionJournal();
       assertCurrent?.();
       if (pending.some((item) => item.account === identity.account)) throw new Error("Complete the pending account removal before importing this account again");
-      await this.writeProtectedSecret(account, input.secretHex, "created", assertCurrent, false, false, mnemonicEntropy);
+      const marker=await this.readProtection(account,assertCurrent);
+      let retained=false;
+      if (marker) {
+        // Manifest publication may have been interrupted after an authenticated
+        // write. Never run migration, cleanup or blind replacement on re-entry.
+        if (!assertCurrent || marker.source!=="created" || !["pending","complete"].includes(marker.state)) {
+          throw new WalletSecretRecoveryRequired();
+        }
+        await this.storage.assertSecretProtectionAvailable?.(assertCurrent);
+        assertCurrent();
+        const secrets=this.secrets(),key=authenticatedSecretKey(account.account);
+        const raw=secrets.readInterruptedImport
+          ? await secrets.readInterruptedImport(key) : await secrets.getItem(key);
+        assertCurrent();
+        const latest=await this.readProtection(account,assertCurrent);
+        const inventory=await this.readManifest();
+        assertCurrent();
+        const removals=await this.readDeletionJournal();
+        assertCurrent();
+        if (latest?.state!==marker.state || latest.source!==marker.source ||
+            JSON.stringify(inventory)!==JSON.stringify(current) || removals.some(item=>item.account===account.account)) {
+          throw new WalletSecretRecoveryRequired();
+        }
+        if (raw!==null) {
+          if (decodeSecret(raw,account,3)!==input.secretHex ||
+              (mnemonicEntropy!==undefined && raw!==encodeMnemonicSecret(account.account,input.secretHex,mnemonicEntropy))) {
+            throw new WalletSecretRecoveryRequired();
+          }
+          assertCurrent();
+          // A private-key import can prove the same identity but must not
+          // downgrade an existing authenticated phrase to a raw key.
+          if (marker.state==="pending") await this.saveProtection({...marker,state:"complete"},assertCurrent);
+          retained=true;
+        } else if (!secrets.readInterruptedImport || marker.state!=="pending") {
+          throw new WalletSecretRecoveryRequired();
+        }
+      }
+      if (!retained) await this.writeProtectedSecret(account, input.secretHex, "created", assertCurrent, false, false, mnemonicEntropy);
       assertCurrent?.();
       const manifest = freezeManifest({
         schemaVersion: 2,
@@ -415,9 +455,12 @@ export class WalletRepository {
     assertCurrent?.();
     await this.saveProtection(protection,assertCurrent);
     if (requireStored) await this.assertStoredAccount(expected,assertCurrent);
-    await this.secrets().setItem(authenticatedSecretKey(expected.account),encoded);
+    const secrets=this.secrets(),key=authenticatedSecretKey(expected.account);
+    if(source==="created" && secrets.createImport)await secrets.createImport(key,encoded);
+    else await secrets.setItem(key,encoded);
     assertCurrent?.();
-    const readback = await this.secrets().getItem(authenticatedSecretKey(expected.account));
+    const readback = source==="created" && secrets.readInterruptedImport
+      ? await secrets.readInterruptedImport(key) : await secrets.getItem(key);
     assertCurrent?.();
     if (readback === null) throw new WalletSecretRecoveryRequired();
     if (decodeSecret(readback,expected,3) !== secret || mnemonicEntropy!==undefined&&readback !== encoded) throw new Error("Protected Wallet key readback did not match the reviewed account");

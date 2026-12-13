@@ -135,6 +135,7 @@ function WalletRoot({payIntegration}:{payIntegration:WalletSignedPayIntegration|
 }
 
 const accountSavedNotice=Symbol("account-saved");
+const setupInterrupted=Symbol("setup-interrupted");
 const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
 // Custody commissioning must never fall back to the legacy sending or
 // approval routes. The actual enrollment and local original picker stay live.
@@ -159,7 +160,8 @@ function WalletApp(){
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState<string|null>(null);
   const [storageRestartRequired,setStorageRestartRequired]=useState(()=>platformStorageHealth.requiresRestart);
-  const [notice,setNotice]=useState<string|typeof accountSavedNotice|null>(null);
+  const setupOpen=useRef(false);
+  const [notice,setNotice]=useState<string|typeof accountSavedNotice|typeof setupInterrupted|null>(null);
   const [lockState,dispatchLock]=useReducer(reduceLockState,undefined,initialLockState);
   const [setup,setSetup]=useState<"closed"|"create"|"import"|"recover">("closed");
   const [pendingRecovery,setPendingRecovery]=useState<PendingAccountBackup|null>(null);
@@ -187,6 +189,7 @@ function WalletApp(){
   useEffect(()=>operations.subscribe(()=>rootScope.cancel()),[operations,rootScope]);
   useEffect(()=>operations.subscribe(()=>{setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false)}),[operations]);
   useEffect(()=>{const unsubscribe=operations.subscribe(()=>corruptReset.cancel());return()=>{unsubscribe();corruptReset.cancel()}},[operations,corruptReset]);
+  setupOpen.current=setup!=="closed"&&Boolean(setupBinding||pendingRecovery);
   const readyRef=useRef(false);readyRef.current=!loading&&manifest!==null&&!storageRestartRequired&&!platformStorageHealth.requiresRestart&&AppState.currentState==="active";
   const queuedLink=useRef<string|null>(null),initialLinkRead=useRef(false);
   const linkIntake=useRef(false),linkRevision=useRef(0);
@@ -256,6 +259,7 @@ function WalletApp(){
     const sub=AppState.addEventListener("change",(next)=>{
       operations.setAppState(next);
       if(next==="background"){
+        if(setupOpen.current)setNotice(setupInterrupted);
         if(selectedRef.current)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selectedRef.current.account));
         reloadOnActive=true;rootScope.cancel();dispatchLock({type:"lock",reason:"background"});cancelAuthorization();
         setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);
@@ -281,7 +285,7 @@ function WalletApp(){
     });
     return()=>{current=false};
   },[protectionIntent,loading,manifest,storageRestartRequired]);
-  useEffect(()=>{if(!pendingRecovery)return;const ticket=setupAttempt.current;const timer=setTimeout(()=>{if(ticket!==setupAttempt.current)return;rootScope.cancel();operations.invalidate();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);setNotice("Recovery display expired. Generate a new account if it was not saved.")},RECOVERY_DISPLAY_MS);return()=>clearTimeout(timer)},[pendingRecovery,operations,rootScope]);
+  useEffect(()=>{if(!pendingRecovery)return;const ticket=setupAttempt.current;const timer=setTimeout(()=>{if(ticket!==setupAttempt.current)return;rootScope.cancel();operations.invalidate();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);setNotice(setupInterrupted)},RECOVERY_DISPLAY_MS);return()=>clearTimeout(timer)},[pendingRecovery,operations,rootScope]);
   useEffect(()=>{void AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);void AccessibilityInfo.isHighTextContrastEnabled().then(setHighContrast);const sub=AccessibilityInfo.addEventListener("reduceMotionChanged",setReducedMotion);return()=>sub.remove()},[]);
   useEffect(()=>{let active=true;setPrivacyState({ready:false,error:null});void preventScreenCaptureAsync("wallet-runtime").then(()=>{if(active)setPrivacyState({ready:true,error:null})}).catch((caught)=>{if(active){operations.lock();dispatchLock({type:"lock",reason:"user"});setPrivacyState({ready:false,error:`Wallet privacy protection failed: ${message(caught)}`})}});return()=>{active=false;void allowScreenCaptureAsync("wallet-runtime")}},[privacyAttempt,operations]);
 
@@ -292,6 +296,7 @@ function WalletApp(){
   };
   const beginSetup=async(mode:"create"|"import"|"recover",wordCount?:MnemonicWordCount)=>{
     if(busy||setupStarting.current||AppState.currentState!=="active")return;
+    setNotice(previous=>previous===setupInterrupted?null:previous);
     if(mode==="create"&&!wordCount){setupAttempt.current++;setPendingRecovery(null);setSetupBinding(null);setSetup("create");return;}
     const ticket=++setupAttempt.current;setupStarting.current=true;
     let lease:WalletOperationLease|undefined;setBusy(true);setError(null);
@@ -374,7 +379,7 @@ function WalletApp(){
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
     {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyLab?(locale.startsWith("zh")?"隔离测试链 · 余额与原交易查询，不发送资金":"Isolated ledger · Balance and original lookup only"):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
-    {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
+    {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice===setupInterrupted?setupCopy(locale,"interrupted"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
     <RecoveryRequiredNotice error={authorizationError}/>
     {!manifest?.accounts.length?<EmptyWallet locale={locale} create={()=>void create()} importAccount={()=>void beginSetup("import")} recover={()=>void beginSetup("recover")} restoreLegacy={()=>void restoreLegacy()} busy={busy}/>:lockState.locked?<Locked locale={locale} account={selected!} busy={busy} unlock={()=>void unlock()} recovery={()=>void beginSetup("recover")}/>:<Dashboard localCode={code} pickCode={()=>void pickCode()} clearCode={clearCode} openSettings={()=>setSettings(true)} key={selected!.account} locale={locale} manifest={manifest} selected={selected!} select={(account)=>void select(account)} add={()=>void beginSetup("import")} create={()=>void create()} lock={lock} onManifest={updateManifest} onMutationError={(text)=>void recoverAfterMutation(text)}/>}
@@ -386,7 +391,7 @@ function WalletApp(){
       <Button label={setupCopy(locale,"continue")} disabled={busy||protectionIntent?.reason==="checking"} onPress={()=>{if(protectionIntent)void beginSetup(protectionIntent.mode,protectionIntent.wordCount)}}/>
       <SecondaryButton label={translate(locale,"close")} disabled={busy} onPress={()=>{rootScope.cancel();setProtectionIntent(null)}}/>
     </Sheet></Modal>
-    <SetupModal mode={setup} setupRevision={setupAttempt.current} isSetupCurrent={revision=>revision===setupAttempt.current} binding={setupBinding} createMnemonic={count=>void beginSetup("create",count)} accounts={manifest?.accounts??EMPTY_WALLET_ACCOUNTS} pending={pendingRecovery} close={()=>{setSetup("closed");setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setBusy(false)}} saved={saved} busy={busy} setBusy={setBusy} setError={(value)=>{if(value)void recoverAfterMutation(value)}}/>
+    <SetupModal mode={setup} setupRevision={setupAttempt.current} isSetupCurrent={revision=>revision===setupAttempt.current} binding={setupBinding} createMnemonic={count=>void beginSetup("create",count)} accounts={manifest?.accounts??EMPTY_WALLET_ACCOUNTS} pending={pendingRecovery} onExpired={()=>setNotice(setupInterrupted)} close={()=>{setSetup("closed");setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setBusy(false)}} saved={saved} busy={busy} setBusy={setBusy} setError={(value)=>{if(value)void recoverAfterMutation(value)}}/>
     {authorization&&manifest&&selected?<AuthorizationModal locale={locale} key={authorization.id} review={authorization} controller={productSessions} close={cancelAuthorization} onReturned={()=>setAuthorization(null)}/>:null}
     {applicationAction&&manifest&&selected?<ApplicationActionModal locale={locale} key={applicationAction.id} review={applicationAction} controller={applicationActions} close={cancelAuthorization} onReturned={()=>setApplicationAction(null)}/>:null}
     {cardApproval&&manifest&&selected?<CardApprovalModal locale={locale} key={cardApproval.id} review={cardApproval} controller={cardApprovals} close={cancelAuthorization} onReturned={()=>setCardApproval(null)}/>:null}
@@ -594,7 +599,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
   </View>
 }
 
-function SetupModal({mode,setupRevision,isSetupCurrent,binding,createMnemonic,accounts,pending,close,saved,busy,setBusy,setError}:{mode:"closed"|"create"|"import"|"recover";setupRevision:number;isSetupCurrent:(revision:number)=>boolean;binding:SetupBinding|null;createMnemonic:(count:MnemonicWordCount)=>void;accounts:readonly WalletAccount[];pending:PendingAccountBackup|null;close:()=>void;saved:(v:WalletManifest)=>void;busy:boolean;setBusy:(v:boolean)=>void;setError:(v:string|null)=>void}){
+function SetupModal({mode,onExpired,setupRevision,isSetupCurrent,binding,createMnemonic,accounts,pending,close,saved,busy,setBusy,setError}:{mode:"closed"|"create"|"import"|"recover";onExpired:()=>void;setupRevision:number;isSetupCurrent:(revision:number)=>boolean;binding:SetupBinding|null;createMnemonic:(count:MnemonicWordCount)=>void;accounts:readonly WalletAccount[];pending:PendingAccountBackup|null;close:()=>void;saved:(v:WalletManifest)=>void;busy:boolean;setBusy:(v:boolean)=>void;setError:(v:string|null)=>void}){
   const locale=useContext(WalletLocaleContext),requestRecovery=useContext(WalletRecoveryContext),operations=useWalletOperations(),scope=useOperationScope(mode!=="closed");
   const choice=recoveryChoices(locale);
   // Root's existing synchronous setupAttempt retires old callbacks even before
@@ -628,7 +633,10 @@ function SetupModal({mode,setupRevision,isSetupCurrent,binding,createMnemonic,ac
     if(mode==="closed"||!captured)return;
     // Keep the original preflight deadline through entry and review. Opening a
     // new view or an async biometric completion never starts another window.
-    const timer=setTimeout(dismiss,Math.max(0,captured.deadline-operations.time()));
+    const timer=setTimeout(()=>{
+      if(!ownsSession())return;
+      dismiss();onExpired();
+    },Math.max(0,captured.deadline-operations.time()));
     return()=>clearTimeout(timer);
   },[mode,binding,pending,operations,scope]);
   const persistMnemonic=async(material:MnemonicAccountMaterial,formCurrent:()=>void=()=>{})=>{
@@ -652,6 +660,7 @@ function SetupModal({mode,setupRevision,isSetupCurrent,binding,createMnemonic,ac
     mode==="create"&&pending?.kind==="private-key"?<RecoverySheet error={hasMaterial?setupError:null} pending={pending} confirmation={hasMaterial?confirmation:""} setConfirmation={value=>{if(ownsSession()&&!session.busy)setConfirmation(value)}} busy={busy} save={()=>void persistCreate()} close={dismiss}/>:
     <Sheet title={walletCopy(locale,mode==="recover"?"Recover Wallet":"Import account")} close={dismiss}>
       <Text style={styles.sheetText}>{choice.scope}</Text>
+      {Platform.OS==="android"&&effectiveInputKind==="choose"?<Text style={styles.sheetText}>{setupCopy(locale,"importWindow")}</Text>:null}
       {effectiveInputKind==="choose"?<><Button label={choice.mnemonic} disabled={busy} onPress={()=>chooseFormat("mnemonic")}/><SecondaryButton label={choice.legacy} disabled={busy} onPress={()=>chooseFormat("private-key")}/></>:
       <>{existing?<><ReviewRow label={translate(locale,"account")} value={`${existing.label}\n${existing.account}`}/><InfoCard title={walletCopy(locale,"This account is already stored in Wallet")} body={walletCopy(locale,mode==="recover"?"Confirm below to restore key protection for this exact existing account. Its label, account list and app sessions will not be replaced.":"Ordinary import cannot replace this account's protected key. Open account recovery and enter the offline key again to review an explicit restoration.")}/></>:<Field label={walletCopy(locale,"Account label")} value={label} onChangeText={value=>{if(ownsSession()&&!session.busy)setLabel(value)}}/>}
       {effectiveInputKind==="private-key"?<Field label={walletCopy(locale,"Recovery key")} value={hasMaterial?secret:""} onChangeText={changeSecret} secure multiline/>:hasMaterial&&reviewed?<ReviewRow label={choice.reviewed} value={reviewed.account}/>:null}

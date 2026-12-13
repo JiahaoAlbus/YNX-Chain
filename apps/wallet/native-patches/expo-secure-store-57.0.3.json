@@ -4,7 +4,7 @@
   "version": "57.0.3",
   "file": "android/src/main/java/expo/modules/securestore/SecureStoreModule.kt",
   "upstreamSha256": "72c670b538732977ef132759ce810c5719943ce6082195a58ad5a432d4ac1075",
-  "patchedSha256": "9d5ba89067e9c72f2c9607c73d5747e1a10a81918ddd04ac4fb2023123955524",
+  "patchedSha256": "56a95a6663ba65ca259509c0d71142511d1fa17e11bf039d226595a7115e1c98",
   "helper": {
     "source": "YNXSecureStoreWriteBarrier.kt",
     "destination": "android/src/main/java/expo/modules/securestore/YNXSecureStoreWriteBarrier.kt",
@@ -54,7 +54,39 @@
     {
       "before": "  val removedFromPrefs = prefs.edit().remove(keychainAwareKey).remove(key).commit()\n  val removedFromLegacyPrefs = legacyPrefs.edit().remove(key).commit()\n",
       "after": "  val removedFromPrefs = YNXSecureStoreWriteBarrier.commit { prefs.edit().remove(keychainAwareKey).remove(key).commit() }\n  // A failed first write quarantines the cache; do not issue a second write.\n  if (!removedFromPrefs) return false\n  val removedFromLegacyPrefs = YNXSecureStoreWriteBarrier.commit { legacyPrefs.edit().remove(key).commit() }\n"
+    },
+    {
+      "before": "    Function(\"setValueWithKeySync\")",
+      "after": "    // A prior import may have written the secret before its readback prompt\n    // expired. No implicit cleanup or legacy fallback on this read-only path.\n    AsyncFunction(\"readInterruptedYNXImportAsync\") Coroutine { key: String, options: SecureStoreOptions ->\n      require(options.requireAuthentication && options.keychainService == \"com.ynxweb4.wallet.account-secrets.v3\")\n      require(key.matches(Regex(\"ynx[.]wallet[.]account[.]auth[.]v3[.]ynx1[023456789acdefghjklmnpqrstuvwxyz]{38}\")))\n      val prefs = getSharedPreferences()\n      val slot = createKeychainAwareKey(key, options.keychainService)\n      val captured = YNXSecureStoreWriteBarrier.read {\n        check(!prefs.contains(key))\n        prefs.getString(slot, null)\n      } ?: return@Coroutine null\n      val encrypted = JSONObject(captured)\n      check(encrypted.getString(SCHEME_PROPERTY) == AESEncryptor.NAME)\n      check(encrypted.getBoolean(AuthenticationHelper.REQUIRE_AUTHENTICATION_PROPERTY))\n      check(encrypted.getBoolean(USES_KEYSTORE_SUFFIX_PROPERTY))\n      val entry = getKeyEntryCompat(SecretKeyEntry::class.java, mAESEncryptor, options, true, true)\n        ?: throw DecryptException(\"Original protected key unavailable\", key, options.keychainService)\n      val value = mAESEncryptor.decryptItem(key, encrypted, entry, options, authenticationHelper)\n      YNXSecureStoreWriteBarrier.read {\n        check(!prefs.contains(key) && prefs.getString(slot, null) == captured)\n      }\n      return@Coroutine value\n    }\n\n    Function(\"setValueWithKeySync\")"
+    },
+    {
+      "before": "      if (!keyIsInvalidated) {",
+      "after": "      // This alias can also protect other accounts. Never replace it or\n      // delete their ciphertext to retry an interrupted Wallet import.\n      if (options.keychainService == \"com.ynxweb4.wallet.account-secrets.v3\") throw e\n      if (!keyIsInvalidated) {"
+    },
+    {
+      "before": "    // A prior import may have written the secret before its readback prompt",
+      "after": "    AsyncFunction(\"createYNXImportAsync\") Coroutine { value: String, key: String, options: SecureStoreOptions ->\n      require(options.requireAuthentication && options.keychainService == \"com.ynxweb4.wallet.account-secrets.v3\")\n      require(key.matches(Regex(\"ynx[.]wallet[.]account[.]auth[.]v3[.]ynx1[023456789acdefghjklmnpqrstuvwxyz]{38}\")))\n      return@Coroutine setItemImpl(key, value, options, false, createOnly = true)\n    }\n\n    // A prior import may have written the secret before its readback prompt"
+    },
+    {
+      "before": "options: SecureStoreOptions, keyIsInvalidated: Boolean) {",
+      "after": "options: SecureStoreOptions, keyIsInvalidated: Boolean, createOnly: Boolean = false) {"
+    },
+    {
+      "before": "      val success = saveEncryptedItem(encryptedItem, prefs, keychainAwareKey, options.requireAuthentication, options.keychainService)",
+      "after": "      if (createOnly) {\n        // Only this process's existing SecureStore writer monitor. No monitor\n        // across biometric UI and no stale plaintext-slot cleanup on conflict.\n        YNXSecureStoreWriteBarrier.read {\n          check(!prefs.contains(key) && !prefs.contains(keychainAwareKey))\n          if (!saveEncryptedItem(encryptedItem, prefs, keychainAwareKey, options.requireAuthentication, options.keychainService)) {\n            throw WriteException(\"Could not commit original import\", key, options.keychainService)\n          }\n        }\n        return\n      }\n      val success = saveEncryptedItem(encryptedItem, prefs, keychainAwareKey, options.requireAuthentication, options.keychainService)"
+    },
+    {
+      "before": "            Log.w(\n              TAG,\n              \"An entry was found",
+      "after": "            if (options.keychainService == \"com.ynxweb4.wallet.account-secrets.v3\") return null\n            Log.w(\n              TAG,\n              \"An entry was found"
+    },
+    {
+      "before": "    } catch (e: BadPaddingException) {",
+      "after": "    } catch (e: BadPaddingException) {\n      if (options.keychainService == \"com.ynxweb4.wallet.account-secrets.v3\") return null"
     }
   ],
-  "integrity": "sha512-w7XkSQeUiYXPoKXo1jSrQqql7pyCSyIzOp2k0apsZZBE+RkoLTQIMjcbqc181y6KgupfNnYxkaKe+4MEg94+SA=="
+  "integrity": "sha512-w7XkSQeUiYXPoKXo1jSrQqql7pyCSyIzOp2k0apsZZBE+RkoLTQIMjcbqc181y6KgupfNnYxkaKe+4MEg94+SA==",
+  "upgradeFrom": {
+    "sha256": "9d5ba89067e9c72f2c9607c73d5747e1a10a81918ddd04ac4fb2023123955524",
+    "appliedEdits": 11
+  }
 }
