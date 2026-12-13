@@ -1,4 +1,4 @@
-import { WalletConnectRequestReplayStore, type WalletConnectSessionApproval } from "@ynx-chain/wallet-auth";
+import { digestHex, WALLETCONNECT_CHAIN, WALLETCONNECT_SESSION_METHODS, WalletConnectRequestReplayStore, type WalletConnectSessionApproval } from "@ynx-chain/wallet-auth";
 import type { SessionTypes } from "@walletconnect/types";
 import type { SecureStorageAdapter } from "../storage/walletRepository";
 
@@ -6,7 +6,60 @@ const KEY="ynx.wallet.walletconnect.security.v1";
 type State=Readonly<{version:1;sessions:readonly WalletConnectSessionApproval[];replay:ReturnType<WalletConnectRequestReplayStore["snapshot"]>}>;
 type ActiveSession=Pick<SessionTypes.Struct,"topic"|"namespaces">;
 export type WalletConnectSessionReconciliation=Readonly<{disconnectTopics:readonly string[];prunedTopics:readonly string[]}>;
+// Display-only records. No session object, peer key or topic crosses into UI.
+// A binding digest checks local integrity and never grants a session.
+export type LocalGrant=Readonly<{
+  origin:string;methods:readonly string[];approvedAt:string;expiresAt:string;shortId:string;
+}>;
+const lowerAddress=(address:string)=>{
+  if(typeof address!=="string"||!/^0x[0-9a-fA-F]{40}$/.test(address))throw Error("WALLETCONNECT_INVALID_LOCAL_ACCOUNT");
+  return address.toLowerCase();
+};
+function grantView(record:WalletConnectSessionApproval):LocalGrant{
+  const {sessionBinding,...original}=record,ns=record.namespaces.eip155;
+  const url=new URL(record.peer.metadata.url);
+  if(record.kind!=="walletconnect_session_approval"||record.protocolVersion!==2||
+     !/^[a-f0-9]{64}$/.test(record.topic)||sessionBinding!==digestHex("YNX_WALLETCONNECT_SESSION_APPROVAL_V1",original)||
+     Object.keys(record.namespaces).length!==1||ns.chains.length!==1||ns.chains[0]!==WALLETCONNECT_CHAIN||
+     ns.accounts.length!==1||ns.accounts[0]!==WALLETCONNECT_CHAIN+":"+record.account||
+     !Array.isArray(ns.methods)||ns.methods.some(method=>!(WALLETCONNECT_SESSION_METHODS as readonly string[]).includes(method))||
+     url.protocol!=="https:"||!url.hostname||url.username||url.password||
+     new Date(record.approvedAt).toISOString()!==record.approvedAt||
+     new Date(record.expiresAt).toISOString()!==record.expiresAt||
+     !(Date.parse(record.expiresAt)>Date.parse(record.approvedAt)))throw Error("WALLETCONNECT_LOCAL_GRANT_INVALID");
+  return Object.freeze({origin:url.origin,methods:Object.freeze([...ns.methods]),approvedAt:record.approvedAt,
+    expiresAt:record.expiresAt,shortId:sessionBinding.slice(0,12)});
+}
 export class WalletConnectSecurityStore{
+  #displayed=new WeakMap<LocalGrant,{approval:WalletConnectSessionApproval;account:string}>();
+  async localGrants(address:string,assertCurrent:()=>void):Promise<readonly LocalGrant[]>{
+    const account=lowerAddress(address);
+    return this.#serialize(async()=>{
+      assertCurrent();const {sessions}=await this.#read();assertCurrent();
+      if(new Set(sessions.map(item=>item.topic)).size!==sessions.length)throw Error("WALLETCONNECT_LOCAL_TOPIC_CONFLICT");
+      return Object.freeze(sessions.filter(item=>lowerAddress(item.account)===account).map(approval=>{
+        const row=grantView(approval);
+        this.#displayed.set(row,{approval,account});
+        return row;
+      }));
+    });
+  }
+  // Use the same serial writer as live permissions and replay reservations.
+  // Re-read inside the queue. Never remove a replacement by its topic alone.
+  async revokeLocalGrant(row:LocalGrant,address:string,assertCurrent:()=>void):Promise<void>{
+    const held=this.#displayed.get(row);
+    if(!held||lowerAddress(address)!==held.account)throw Error("WALLETCONNECT_LOCAL_GRANT_CHANGED");
+    this.#displayed.delete(row);
+    return this.#serialize(async()=>{
+      assertCurrent();const state=await this.#read();assertCurrent();
+      const matching=state.sessions.filter(item=>item.topic===held.approval.topic);
+      if(matching.length!==1||JSON.stringify(matching[0])!==JSON.stringify(held.approval))
+        throw Error("WALLETCONNECT_LOCAL_GRANT_CHANGED");
+      assertCurrent();
+      await this.#write({version:1,sessions:state.sessions.filter(item=>item!==matching[0]),replay:state.replay});
+      assertCurrent();
+    });
+  }
   constructor(private readonly storage:SecureStorageAdapter){}
   #pending:Promise<void>=Promise.resolve();
   #serialize<T>(operation:()=>Promise<T>):Promise<T>{const result=this.#pending.then(operation);this.#pending=result.then(()=>{},()=>{});return result}

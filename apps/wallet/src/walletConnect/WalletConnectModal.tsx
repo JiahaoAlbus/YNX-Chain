@@ -27,6 +27,11 @@ try { config = walletConnectRuntimeConfig(); } catch (error) { configError = err
 export const walletConnectRuntime = new WalletConnectRuntime(config, undefined, undefined, new WalletConnectPairingJournal(platformSecureStorage),new PendingReviewRecovery(platformSecureStorage));
 const reviewRecovery=new WalletConnectReviewRecovery();
 const securityStore=new WalletConnectSecurityStore(platformSecureStorage),broadcastJournal=new WalletConnectBroadcastJournal(platformSecureStorage);
+// Reuse the same writer for local-only revocation without starting WalletKit.
+export const localWalletConnectPermissions=Object.freeze({
+  read:securityStore.localGrants.bind(securityStore),
+  revoke:securityStore.revokeLocalGrant.bind(securityStore)
+});
 const walletConnectNativeOutbox=new NativeTransferOutbox(platformSecureStorage);
 type SecretAccess=<T>(account:string,assertCurrent:()=>void,use:(secret:string,assertKeyCurrent:()=>void)=>T|Promise<T>)=>Promise<T>;
 

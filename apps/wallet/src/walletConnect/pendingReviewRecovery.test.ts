@@ -227,3 +227,46 @@ test("a failed durable rejection cannot prevent SDK disconnects or report local 
  assert.equal(disconnects,2);assert.equal(runtime.snapshot().request,null);
  assert.equal(sdk.approves,0);assert.equal(sdk.responses.length,1);
 });
+
+function retainedLocalGrant(address:string,id:string,now:number){
+ const f=fixture(),review=reviewWalletConnectSessionProposal(f.proposal,{account:address,now:new Date(now)});
+ return createWalletConnectSessionApproval(review,{approved:true,topic:id},new Date(now));
+}
+test("offline local revocation accepts the original SDK approval, preserves another account and its replay ledger",async()=>{
+ const s=storage(),f=fixture(),store=new WalletConnectSecurityStore(s as any);
+ const old=retainedLocalGrant(account,topic,f.now),second=retainedLocalGrant("0x"+"2".repeat(40),"7".repeat(64),f.now);
+ await store.saveSession(old);await store.saveSession(second);
+ const replay=new WalletConnectRequestReplayStore();
+ new WalletConnectReviewRecovery().review(f.event as any,old,replay,new Date(f.now));
+ await store.saveReplay(replay);
+ const rows=await store.localGrants(account,()=>{});
+ assert.equal(rows.length,1);assert.equal(rows[0]!.origin,"https://example.com");
+ assert.deepEqual(rows[0]!.methods,["eth_accounts"]);assert(!JSON.stringify(rows).includes(topic));
+ await assert.rejects(store.revokeLocalGrant({...rows[0]!},account,()=>{}),/GRANT_CHANGED/);
+ await assert.rejects(store.revokeLocalGrant(rows[0]!,second.account,()=>{}),/GRANT_CHANGED/);
+ await store.revokeLocalGrant(rows[0]!,account,()=>{});
+ await assert.rejects(store.revokeLocalGrant(rows[0]!,account,()=>{}),/GRANT_CHANGED/);
+ const cold=new WalletConnectSecurityStore(s as any);
+ assert.equal(await cold.session(topic),null);assert.deepEqual(await cold.session(second.topic),second);
+ assert.equal((await cold.localGrants(account,()=>{})).length,0);
+ assert.deepEqual((await cold.load()).replayStore.snapshot(),replay.snapshot());
+});
+test("local revocation refuses rebound approvals, stale accounts, corrupt rows and unacknowledged storage",async()=>{
+ for(const fault of ["rebound","locked","corrupt","duplicate","lost-write"]){
+  const s=storage(),store=new WalletConnectSecurityStore(s as any);
+  const now=Date.now(),original=retainedLocalGrant(account,topic,now);
+  await store.saveSession(original);
+  const [row]=await store.localGrants(account,()=>{});
+  if(fault==="rebound")await store.saveSession(retainedLocalGrant(account,topic,now+1000));
+  if(fault==="corrupt"||fault==="duplicate"){
+   const [key,raw]=[...s.values][0]!,state=JSON.parse(raw);
+   if(fault==="corrupt")state.sessions[0].peer.metadata.url="https://changed.invalid";
+   else state.sessions.push(state.sessions[0]);
+   s.values.set(key,JSON.stringify(state));await assert.rejects(store.localGrants(account,()=>{}));
+  }
+  if(fault==="lost-write")s.setItem=async()=>{};
+  const prior=[...s.values];
+  await assert.rejects(store.revokeLocalGrant(row!,account,()=>{if(fault==="locked")throw Error("stale")}));
+  assert.deepEqual([...s.values],prior);
+ }
+});
