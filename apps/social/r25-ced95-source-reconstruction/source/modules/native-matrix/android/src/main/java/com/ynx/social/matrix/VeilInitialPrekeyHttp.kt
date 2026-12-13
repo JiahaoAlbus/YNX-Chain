@@ -36,6 +36,7 @@ internal class VeilInitialPrekeyHttp private constructor(
     internal enum class Profile(val authority: String, val mount: String,
         val loginProfile: VeilSocialLoginProfile) {
         QA("127.0.0.1:18443", "/m1qa/v4/prekeys/", VeilSocialLoginProfile.M1_QA),
+        SG_QA(VeilSocialQaDeviceTransport.AUTHORITY, "/m1qa/v4/prekeys/", VeilSocialLoginProfile.M1_QA),
         PRODUCTION("social.ynxweb4.com", "/v4/prekeys/", VeilSocialLoginProfile.PRODUCTION)
     }
     private val worker = Thread.currentThread()
@@ -164,6 +165,9 @@ internal class VeilInitialPrekeyHttp private constructor(
     private fun reconcileOriginalAuthorization(row:JSONObject,budgetMs:Long):AuthorizationObservationData?{
         checked();validateRow(row,row.getString("key"));require(budgetMs in 1L..30000L)
         if(!authorizationReadEligibleData(row.getString("phase"))||row.has("authorizationRead"))return null
+        // Signed requests retained across an upgrade keep their original service.
+        // A deployment change never implicitly authorizes an observation there.
+        requireOriginalTransport(profile, row.getString("operation"), publicBytes(row.get("effectTransport"),8192))
         val originalRow=if(row.has("nativeAuthorize"))row else restoreRetainedNativeAuthorization(row)?:return null
         check(!active&&authorizationReads.size<32){"VEIL_PREKEY_READ_BUSY_OR_CAPACITY"}
         val original=sha(publicBytes(originalRow.get("nativeAuthorize"),655360));check(!authorizationReads.containsKey(original)){"VEIL_PREKEY_READ_ORIGINAL_READBACK_ONLY"}
@@ -509,7 +513,7 @@ internal class VeilInitialPrekeyHttp private constructor(
         val claim = confirmedClaimData(row, account, peer, peerDevice, route, logical)
         val body = publicBytes(row.get("effectBody"), 16384)
         val originalTransport = publicBytes(row.get("effectTransport"), 8192)
-        require(originalTransport.contentEquals(transport("claim")))
+        requireOriginalTransport(profile, "claim", originalTransport)
         val native = arrayOf(publicBytes(row.get("nativeAuthorize"), 655360),
             publicBytes(row.get("nativeFrame"), 16384), publicBytes(row.get("nativeNonce"), 32))
         val (frame, request) = authorizationOriginalData(native, body, originalTransport, logical, "claim")
@@ -701,9 +705,19 @@ internal class VeilInitialPrekeyHttp private constructor(
             // Preserve exact raw bytes. No parse/remarshal and no double base64.
             return b64(raw)
         }
+        internal fun requireOriginalTransport(profile: Profile, operation: String, raw: ByteArray) {
+            require(operation == "claim" || operation == "publish")
+            check(raw.contentEquals(transportData(profile, operation))) {
+                "VEIL_PREKEY_HTTP_ORIGINAL_TRANSPORT_REQUIRED"
+            }
+        }
         internal fun targetData(profile: Profile, operation: String): HttpUrl {
             require(operation in setOf("publish", "claim", "authorize", "authorize/query"))
-            check("https://${profile.authority}" == profile.loginProfile.apiOrigin)
+            val origin = if (profile == Profile.SG_QA) {
+                check(profile.loginProfile == VeilSocialLoginProfile.M1_QA)
+                VeilSocialQaLoginTransport.ORIGIN + ":" + VeilSocialQaLoginTransport.RELAY_PORT
+            } else profile.loginProfile.apiOrigin
+            check("https://${profile.authority}" == origin)
             return ("https://" + profile.authority + profile.mount + operation).toHttpUrl().also {
                 check(it.encodedPath == profile.mount + operation && it.encodedQuery == null &&
                     it.encodedFragment == null && it.username.isEmpty() && it.password.isEmpty())
@@ -736,17 +750,26 @@ internal class VeilInitialPrekeyHttp private constructor(
                 .addInterceptor { chain ->
                     val request = chain.request()
                     check(request.url in allowed && request.method == "POST" &&
-                        request.header("Origin") == "https://social.ynxweb4.com" &&
+                        request.headers.values("Host").isEmpty() &&
+                        request.headers.values("Origin") == listOf("https://social.ynxweb4.com") &&
                         request.headers.values("Connection") == listOf("close")) {
                         "VEIL_PREKEY_TRANSPORT_PROFILE_MISMATCH"
                     }
                     chain.proceed(request)
                 }
             builder.protocols(listOf(Protocol.HTTP_1_1))
-            return VeilSocialQaLoopbackTls.configure(builder, profile.loginProfile).build()
+            return when (profile) {
+                Profile.SG_QA -> VeilSocialQaDeviceTransport.configure(builder).build()
+                else -> VeilSocialQaLoopbackTls.configure(builder, profile.loginProfile).build()
+            }
+        }
+        internal fun profileForPackage(packageName: String) = when(packageName) {
+            "com.ynx.social.m1qa" -> Profile.SG_QA
+            "com.ynx.social" -> Profile.PRODUCTION
+            else -> error("VEIL_PREKEY_HTTP_PROFILE_NOT_CONFIGURED")
         }
         fun create(source:VeilNativeMatrixSource,packageName:String,ownerFence:()->Unit):VeilInitialPrekeyHttp {
-            val profile=when(packageName){"com.ynx.social.m1qa"->Profile.QA;"com.ynx.social"->Profile.PRODUCTION;else->error("VEIL_PREKEY_HTTP_PROFILE_NOT_CONFIGURED")}
+            val profile = profileForPackage(packageName)
             return VeilInitialPrekeyHttp(source,profile,configuredClient(profile),ownerFence)
         }
     }

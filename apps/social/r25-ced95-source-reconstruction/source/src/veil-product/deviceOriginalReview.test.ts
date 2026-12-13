@@ -308,3 +308,422 @@ test('no review is started on failure or by revisiting the retained request',asy
   assert.equal(ui.reads(),before+1);
   assert.equal(button(ui,noAccess),0);
 });
+
+// Controlled bridge replies only. The Kotlin controls exercise the native
+// selection and actual dialog coordinator independently of this UI driver.
+const inspectTitle = 'Check device removal availability';
+const launchTitle = 'Review device removal';
+const inspection = {type:'inspectDeviceReview',deviceId:original.id,viewRevision:'public-view'} as const;
+const checked = {kind:'deviceReviewCheck',id:original.id,reference} as const;
+const queued = {kind:'pending',originalOperationRef:reference,disposition:'queued',nextStep:'review-only'} as const;
+async function inspectPage() {
+  const ui = await openPage('missing');
+  await ui.open('View device: Test tablet');
+  assert.equal(button(ui,launchTitle),0);
+  assert.equal(ui.controller.canExecute('reviewDevice'),false);
+  assert.deepEqual(ui.commands,[]);
+  await ui.open(inspectTitle);
+  assert.deepEqual(ui.commands,[inspection]);
+  assert.equal(button(ui,launchTitle),0);
+  return ui;
+}
+async function checkedPage() {
+  const ui = await inspectPage();
+  ui.finish(checked);
+  await ui.tick();
+  assert.equal(button(ui,launchTitle),1);
+  assert.equal(ui.controller.canExecute('reviewDevice'),true);
+  const selection = ui.controller.getSnapshot().deviceCheck;
+  assert.ok(selection);
+  assert.equal(ui.controller.getSnapshot().pending.length,0);
+  return {ui, launch:{type:'reviewDevice',viewRevision:'public-view',deviceId:original.id,
+    inspectionId:selection.inspectionId,reviewReference:reference} as const};
+}
+for (const [resolution,nextStep,summary] of [
+  ['confirmed','none',/recorded in the device directory/i],
+  ['aborted','new-draft',/stopped before submission/i],
+  ['unresolved','review-only',/still unconfirmed/i],
+] as const) {
+  test('device inspection: explicit launch and original read '+resolution,async()=>{
+    const {ui,launch}=await checkedPage();
+    const invoke=ui.control(launchTitle).props.onPress;
+    invoke();invoke();await ui.tick();
+    assert.deepEqual(ui.commands,[inspection,launch]);
+    ui.finish(queued);await ui.tick();
+    assert.equal(button(ui,launchTitle)+button(ui,inspectTitle),0);
+    await ui.open(check);
+    await ui.open(check);
+    assert.deepEqual(ui.commands,[inspection,launch,originalReview]);
+    ui.finish({kind:'originalReview',originalOperationRef:reference,resolution,nextStep});
+    await ui.tick();await ui.tick();
+    assert.match(rendered(ui),summary);
+    assert.doesNotMatch(rendered(ui),/f06\./);
+    assert.equal(ui.controller.getSnapshot().pending[0]?.resolution,resolution);
+    ui.back();await ui.tick();await ui.tick();
+    invoke();await ui.tick();
+    assert.deepEqual(ui.commands,[inspection,launch,originalReview]);
+    if (resolution !== 'unresolved') assert.match(rendered(ui),summary);
+    if (resolution === 'confirmed') assert.equal(button(ui,inspectTitle),0);
+  });
+}
+for(const mode of ['account','epoch','revoked','relabel','refresh','back','background','closing','during-admission']) {
+  test('device inspection: stale launch blocked after '+mode,async()=>{
+    const {ui}=await checkedPage();
+    const old=ui.control(launchTitle).props.onPress;
+    const current={...ui.snapshot(),actions:['reviewDevice'],devices:[original]};
+    if(mode==='account'||mode==='epoch')ui.publishSnapshot(ui.snapshot('public-B'));
+    if(mode==='epoch'||mode==='refresh')ui.publishSnapshot(current);
+    if(mode==='revoked')ui.publishSnapshot({...current,devices:[{...original,state:'revoked'}]});
+    if(mode==='relabel')ui.publishSnapshot({...current,devices:[{...original,label:'Replacement'}]});
+    if(mode==='back'){ui.back();await ui.tick();await ui.open('View device: Test tablet');}
+    if(mode==='background')ui.background();
+    if(mode==='closing')ui.closeOwner();
+    if(mode==='during-admission'){
+      ui.enableDeactivation();
+      const stop=ui.controller.subscribe(()=>{if(ui.controller.getSnapshot().busy){stop();ui.controller.deactivate();}});
+    }
+    old();await ui.tick();
+    assert.deepEqual(ui.commands,[inspection]);
+    assert.equal(ui.controller.getSnapshot().busy,false);
+    if(mode==='revoked')assert.match(rendered(ui),/This device is revoked/);
+    if(mode==='back'||mode==='epoch'||mode==='refresh')assert.equal(button(ui,launchTitle),0);
+  });
+}
+test('device inspection: late reply after back cannot follow a reopened detail',async()=>{
+  const ui=await inspectPage();
+  ui.back();await ui.tick();
+  await ui.open('View device: Test tablet');
+  ui.finish(checked);await ui.tick();
+  assert.equal(button(ui,launchTitle),0);
+  assert.deepEqual(ui.commands,[inspection]);
+});
+test('device inspection: no owner, unknown or malformed data never enables removal',async()=>{
+  for(const result of [{kind:'error',code:'UNAVAILABLE'},{kind:'error',code:'OUTCOME_UNKNOWN'},
+    {...checked,id:'other'},{...checked,reference:'ordinary'},{...checked,extra:true},queued]){
+    const ui=await inspectPage();
+    ui.finish(result);await ui.tick();
+    assert.equal(button(ui,launchTitle),0);
+    assert.deepEqual(ui.commands,[inspection]);
+    assert.equal(ui.controller.getSnapshot().pending.length,0);
+  }
+});
+test('device inspection: a checked launch cannot attach the result of a different request',async()=>{
+  const {ui,launch}=await checkedPage();
+  assert.equal(ui.controller.beginExecute({...launch,reviewReference:reference.slice(0,-1)+'2'}),null);
+  assert.equal(ui.controller.beginExecute({...launch,inspectionId:'987'}),null);
+  await ui.open(launchTitle);
+  ui.finish({...queued,originalOperationRef:reference.slice(0,-1)+'2'});await ui.tick();
+  const pending=ui.controller.getSnapshot().pending[0];
+  assert.equal(pending?.disposition,'unknown');
+  assert.equal(pending?.originalOperationRef,null);
+  assert.deepEqual(ui.commands,[inspection,launch]);
+});
+test('device inspection: unscoped historical DTO never leaves normal product ports',async()=>{
+  const {NormalProductCalls}=await import('./nativeProductPorts');
+  let calls=0;
+  const port=new NormalProductCalls(async()=>({
+    readNativeProductState:async()=>null,subscribeNativeProductInvalidation:async()=>null,
+    unsubscribeNativeProductInvalidation:async()=>null, readNativeProductSnapshot:async()=>null,
+    executeNativeProductCommand:async()=>{calls++;throw new Error('unexpected dispatch');},
+  }));
+  const context={action:'reviewDevice',callId:2,epoch:1,accountViewRef:'test-a',viewRevision:'view'} as const;
+  const reply=await port.execute({type:'reviewDevice',viewRevision:'view',deviceId:'tablet'},context);
+  assert.deepEqual(reply.result,{kind:'error',code:'UNAVAILABLE'});
+  assert.equal(calls,0);
+});
+
+const savedTitle = 'Check saved device request';
+const savedRead = {type:'readRetainedDeviceReview',viewRevision:'public-view'};
+const savedStatus = {kind:'retainedDeviceStatus',originalOperationRef:reference,id:original.id,resolution:'confirmed'};
+test('device status: an unrelated receipt cannot release a lost launch',async()=>{
+  const {ui,launch}=await checkedPage();
+  await ui.open(launchTitle);
+  ui.finish({kind:'error',code:'OUTCOME_UNKNOWN'});await ui.tick();
+  const pending=ui.controller.getSnapshot().pending[0];
+  assert.equal(pending?.disposition,'unknown');
+  assert.equal(pending?.originalOperationRef,null);
+  ui.back();await ui.tick();
+  ui.publishSnapshot({...ui.snapshot(),devices:[],actions:[]});await ui.tick();
+  await ui.open(savedTitle);
+  ui.finish({...savedStatus,originalOperationRef:reference.slice(0,-1)+'2'});await ui.tick();
+  assert.doesNotMatch(rendered(ui),/recorded in the device directory/);
+  assert.equal(ui.controller.getSnapshot().pending[0],pending);
+  await ui.open(savedTitle);
+  ui.finish(savedStatus);await ui.tick();
+  assert.match(rendered(ui),/recorded in the device directory/);
+  assert.equal(ui.controller.getSnapshot().pending[0],pending);
+  assert.equal(ui.controller.getSnapshot().pending[0]?.resolution,'unresolved');
+  assert.deepEqual(ui.commands,[inspection,launch,savedRead,savedRead]);
+});
+async function emptyList() {
+  const ui=screen(390,view=>({...view,devices:[],actions:[]}));
+  ui.enableDeactivation();
+  await ui.open('Profile'); await ui.open('Personal devices');
+  assert.deepEqual(ui.commands,[]);
+  assert.equal(button(ui,launchTitle),0);
+  return ui;
+}
+for(const [resolution,summary] of [
+  ['confirmed',/recorded in the device directory/i],
+  ['aborted',/stopped before submission/i],
+  ['unresolved',/still unconfirmed/i],
+] as const) {
+  test('device status: empty list reads exact original only '+resolution,async()=>{
+    const ui=await emptyList();
+    const press=ui.control(savedTitle).props.onPress;
+    press(); press(); await ui.tick();
+    assert.deepEqual(ui.commands,[savedRead]);
+    ui.finish({...savedStatus,resolution});await ui.tick();
+    assert.match(rendered(ui),summary);
+    assert.match(rendered(ui),/public-device-a/);
+    assert.doesNotMatch(rendered(ui),/f06\./);
+    assert.equal(button(ui,launchTitle)+button(ui,inspectTitle),0);
+    assert.equal(ui.controller.getSnapshot().pending.length,0);
+    assert.equal(ui.controller.getSnapshot().needsRead,false);
+    ui.publishSnapshot(ui.snapshot('public-B'));await ui.tick();
+    assert.doesNotMatch(rendered(ui),summary);
+    assert.doesNotMatch(rendered(ui),/public-device-a/);
+    press();await ui.tick();
+    assert.deepEqual(ui.commands,[savedRead]);
+  });
+}
+for(const mode of ['back','background','owner','unavailable','unknown','wrong-kind','bad-ref','extra']) {
+  test('device status: stays read-only after '+mode,async()=>{
+    const ui=await emptyList();
+    await ui.open(savedTitle);
+    if(mode==='back')ui.back();
+    if(mode==='owner')ui.closeOwner();
+    if(mode==='background')ui.background();
+    ui.finish(mode==='unavailable'?{kind:'error',code:'UNAVAILABLE'}:
+      mode==='unknown'?{kind:'error',code:'OUTCOME_UNKNOWN'}:
+      mode==='wrong-kind'?checked:mode==='bad-ref'?{...savedStatus,originalOperationRef:'other'}:
+      mode==='extra'?{...savedStatus,grant:true}:savedStatus);
+    await ui.tick();await ui.tick();
+    assert.deepEqual(ui.commands,[savedRead]);
+    assert.doesNotMatch(rendered(ui),/f06\.|public-device-a|recorded in the device directory/);
+    if(mode==='unavailable'||mode==='unknown')assert.match(rendered(ui),/could not be verified/);
+    assert.equal(ui.controller.getSnapshot().pending.length,0);
+    assert.equal(button(ui,launchTitle),0);
+  });
+}
+
+for (const exit of ['account','background','owner','back'] as const) {
+  test('scoped directory panel: Profile to Personal devices without management actions, then '+exit, async()=>{
+    const ui=await emptyList();
+    const panels=ui.all(node=>node.type==='OwnDirectoryPanel');
+    assert.equal(panels.length,1);
+    const panel=panels[0].props;
+    assert.equal(panel.account,'public-account');
+    assert.equal(panel.scope,'public-account:'+ui.controller.getSnapshot().epoch);
+    assert.equal(panel.isCurrent(),true);
+    assert.equal(button(ui,noAccess),0);
+    if(exit==='account')ui.publishSnapshot(ui.snapshot('public-other'));
+    if(exit==='background')ui.background();
+    if(exit==='owner')ui.closeOwner();
+    if(exit==='back')assert.equal(ui.back(),true);
+    await ui.tick();
+    assert.equal(panel.isCurrent(),false);
+    assert.deepEqual(ui.commands,[]);
+  });
+}
+
+const receiptTitle='Check this removal request';
+const lostRead={type:'readRetainedDeviceReview',viewRevision:savedRead.viewRevision,
+  deviceId:original.id,reviewReference:reference} as const;
+const recorded={id:original.id,directoryEpoch:'7',progress:'DIRECTORY_RECORDED',recordedDirectoryEpoch:'8'} as const;
+async function lostLaunch(){
+  const {ui,launch}=await checkedPage();
+  await ui.open(launchTitle);
+  ui.finish({kind:'error',code:'OUTCOME_UNKNOWN'});await ui.tick();
+  const pending=ui.controller.getSnapshot().pending[0];
+  assert.equal(pending?.originalOperationRef,null);
+  assert.equal(pending?.disposition,'unknown');
+  return {ui,launch,pending};
+}
+test('removal receipt: lost reply while the device is still visible reads only the original',async()=>{
+  const {ui,launch,pending}=await lostLaunch();
+  const read=ui.control(receiptTitle).props.onPress;
+  read();read();await ui.tick();
+  assert.deepEqual(ui.commands,[inspection,launch,lostRead]);
+  ui.finish({...savedStatus,deviceReceipt:recorded});await ui.tick();
+  assert.match(rendered(ui),/Original directory epoch 7/);
+  assert.match(rendered(ui),/Recorded directory epoch 8/);
+  assert.match(rendered(ui),/recorded in the device directory/);
+  assert.doesNotMatch(rendered(ui),/f06\./);
+  assert.equal(ui.controller.getSnapshot().pending[0],pending);
+  assert.equal(pending?.resolution,'unresolved');
+  assert.equal(button(ui,launchTitle)+button(ui,inspectTitle),0);
+});
+
+test('removal receipt: the read is narrowed by the launch and never selected by the list',async()=>{
+  const {ui,launch,pending}=await lostLaunch();
+  for(const bad of [
+    {type:'readRetainedDeviceReview',viewRevision:'public-view'},
+    {...lostRead,deviceId:'other'},
+    {...lostRead,reviewReference:reference.slice(0,-1)+'2'},
+    {...lostRead,reviewReference:undefined},
+    {...lostRead,deviceId:undefined},
+  ] as const) assert.equal(ui.controller.beginExecute(bad),null);
+  await ui.tick();
+  assert.deepEqual(ui.commands,[inspection,launch]);
+  assert.equal(ui.controller.getSnapshot().pending[0],pending);
+  assert.equal(ui.controller.getSnapshot().busy,false);
+});
+
+for(const mode of ['account','return','revision','revoked','relabel','back','background','closing','during-admission']){
+  test('removal receipt: old status callback after '+mode, async()=>{
+    const {ui,launch,pending}=await lostLaunch();
+    const old=ui.control(receiptTitle).props.onPress;
+    const current={...ui.snapshot(),devices:[original]};
+    if(mode==='account'||mode==='return')ui.publishSnapshot(ui.snapshot('public-B'));
+    if(mode==='return')ui.publishSnapshot(current);
+    if(mode==='revision')ui.publishSnapshot({...current,viewRevision:'new-view'});
+    if(mode==='revoked')ui.publishSnapshot({...current,devices:[{...original,state:'revoked'}]});
+    if(mode==='relabel')ui.publishSnapshot({...current,devices:[{...original,label:'Replacement'}]});
+    if(mode==='back')ui.back();
+    if(mode==='background')ui.background();
+    if(mode==='closing')ui.closeOwner();
+    if(mode==='during-admission'){
+      ui.enableDeactivation();
+      const stop=ui.controller.subscribe(()=>{if(ui.controller.getSnapshot().busy){stop();ui.controller.deactivate();}});
+    }
+    old();await ui.tick();
+    assert.deepEqual(ui.commands,[inspection,launch]);
+    assert.equal(ui.controller.getSnapshot().pending[0],pending);
+    assert.equal(ui.controller.getSnapshot().busy,false);
+    if(['account','return','revision','revoked','relabel'].includes(mode))assert.equal(ui.controller.lostDeviceRead(),null);
+  });
+}
+for(const mode of ['back','background','close','mismatch','unavailable','missing-receipt']){
+  test('removal receipt: stale or invalid original response after '+mode,async()=>{
+    const {ui,launch,pending}=await lostLaunch();
+    await ui.open(receiptTitle);
+    if(mode==='back'){ui.back();await ui.tick();await ui.open('View device: Test tablet');}
+    if(mode==='background')ui.background();
+    if(mode==='close')ui.closeOwner();
+    ui.finish(mode==='missing-receipt'?savedStatus:mode==='unavailable'?{kind:'error',code:'UNAVAILABLE'}:
+      {...savedStatus,deviceReceipt:mode==='mismatch'?{...recorded,id:'other'}:recorded});
+    await ui.tick();await ui.tick();
+    assert.deepEqual(ui.commands,[inspection,launch,lostRead]);
+    assert.doesNotMatch(rendered(ui),/f06\.|Recorded directory epoch|recorded in the device directory/);
+    assert.equal(ui.controller.getSnapshot().pending[0],pending);
+    if(mode==='unavailable')assert.match(rendered(ui),/could not be verified/);
+  });
+}
+
+for(const [progress,summary] of [
+  ['AWAITING_CONFIRMATION',/Waiting for confirmation in Android/],
+  ['STOP_UNCONFIRMED',/A stop was requested/],
+  ['SUBMISSION_UNCONFIRMED',/Submission has not been verified/],
+  ['UNKNOWN',/still unconfirmed/],
+  ['STOPPED_BEFORE_SUBMISSION',/stopped before submission/],
+] as const){
+  test('removal receipt: reads '+progress+' without granting a new request',async()=>{
+    const {ui,launch,pending}=await lostLaunch();
+    await ui.open(receiptTitle);
+    ui.finish({...savedStatus,resolution:progress==='STOPPED_BEFORE_SUBMISSION'?'aborted':'unresolved',
+      deviceReceipt:{id:original.id,directoryEpoch:'7',progress}});
+    await ui.tick();
+    assert.match(rendered(ui),summary);
+    assert.doesNotMatch(rendered(ui),/f06\.|Recorded directory epoch|recorded in the device directory/);
+    assert.equal(ui.controller.getSnapshot().pending[0],pending);
+    assert.equal(button(ui,launchTitle)+button(ui,inspectTitle),0);
+    assert.deepEqual(ui.commands,[inspection,launch,lostRead]);
+  });
+}
+for(const mismatch of [false,true]){
+  test('removal receipt: normal review checks target before settlement, mismatch='+mismatch,async()=>{
+    const {ui,launch}=await checkedPage();
+    await ui.open(launchTitle);
+    ui.finish(queued);await ui.tick();
+    await ui.open(check);await ui.open(check);
+    ui.finish({kind:'originalReview',originalOperationRef:reference,resolution:'confirmed',nextStep:'none',
+      deviceReceipt:mismatch?{...recorded,id:'other'}:recorded});
+    await ui.tick();await ui.tick();
+    const state=ui.controller.getSnapshot();
+    assert.equal(state.pending[0]?.resolution,mismatch?'unresolved':'confirmed');
+    if(mismatch){
+      assert.equal(state.error,'REVIEW_REQUIRED');
+      assert.doesNotMatch(rendered(ui),/Recorded directory epoch|recorded in the device directory/);
+    }else{
+      assert.match(rendered(ui),/Original directory epoch 7/);
+      assert.match(rendered(ui),/Recorded directory epoch 8/);
+      assert.match(rendered(ui),/recorded in the device directory/);
+    }
+    assert.doesNotMatch(rendered(ui),/f06\./);
+    assert.deepEqual(ui.commands,[inspection,launch,originalReview]);
+  });
+}
+test('removal receipt: closed schema, exact target, bounded decimal epochs and consistent terminal evidence',()=>{
+  const context={callId:9,epoch:1,accountViewRef:'A',viewRevision:'public-view',action:'readRetainedDeviceReview'} as const;
+  const command={...lostRead,type:context.action};
+  const read=(result:unknown)=>decodeExecuteReply({context,result},context,command);
+  const valid={...savedStatus,deviceReceipt:recorded};
+  const large={...recorded,directoryEpoch:'18446744073709551614',recordedDirectoryEpoch:'18446744073709551615'};
+  assert.deepEqual(read({...valid,deviceReceipt:large}),{...valid,deviceReceipt:large});
+  for(const bad of [savedStatus,{...valid,originalOperationRef:reference.slice(0,-1)+'2'},
+    {...valid,id:'other'},{...valid,resolution:'aborted'},{...valid,resolution:'unresolved'},
+    ...[{...recorded,id:'other'},{...recorded,directoryEpoch:7},{...recorded,directoryEpoch:'07'},
+      {...recorded,directoryEpoch:'0'},{...recorded,recordedDirectoryEpoch:'7'},
+      {...large,recordedDirectoryEpoch:'18446744073709551616'},
+      {...recorded,progress:'UNKNOWN'},{...recorded,grant:true}].map(deviceReceipt=>({...valid,deviceReceipt})),
+  ])assert.throws(()=>read(bad));
+  const normal={...context,action:'reviewRecovery'} as const;
+  const ordinary={type:normal.action,originalOperationRef:'other-operation'};
+  assert.throws(()=>decodeExecuteReply({context:normal,result:{kind:'originalReview',originalOperationRef:ordinary.originalOperationRef,
+    resolution:'confirmed',nextStep:'none',deviceReceipt:recorded}},normal,ordinary));
+});
+
+for(const mode of ['back','late','owner'] as const) {
+  test('review lifetime: leaving the detail discards the original selection '+mode, async()=>{
+    const ui=await inspectPage();
+    if(mode!=='late'){
+      ui.finish(checked);await ui.tick();
+      assert.equal(ui.controller.canExecute('reviewDevice'),true);
+    }
+    if(mode==='owner')ui.closeOwner();
+    else{
+      assert.equal(ui.back(),true);await ui.tick();
+      await ui.open('View device: Test tablet');
+    }
+    if(mode==='late'){ui.finish(checked);await ui.tick();}
+    assert.equal(ui.controller.getSnapshot().deviceCheck,undefined);
+    assert.equal(ui.controller.canExecute('reviewDevice'),false);
+    assert.equal(button(ui,launchTitle),0);
+    assert.deepEqual(ui.commands,[inspection]);
+    assert.equal(ui.controller.getSnapshot().pending.length,0);
+  });
+}
+
+for(const mode of ['none','denied','account','epoch','target','view','check','reference','interrupted','reused','exact'] as const){
+  test('review lifetime: normal bridge binds the last completed inspection '+mode,async()=>{
+    const {NormalProductCalls}=await import('./nativeProductPorts');
+    const calls:unknown[]=[];
+    const unavailable={kind:'error',code:'UNAVAILABLE'};
+    const ports=new NormalProductCalls(async()=>({
+      readNativeProductState:async()=>null,subscribeNativeProductInvalidation:async()=>null,
+      unsubscribeNativeProductInvalidation:async()=>null,readNativeProductSnapshot:async()=>null,
+      executeNativeProductCommand:async(input,context)=>{
+        const request=JSON.parse(input);
+        calls.push(request);
+        // No device authority or accepted submission in this test.
+        return {context:JSON.parse(context),result:request.type==='inspectDeviceReview'&&mode!=='denied'?checked:unavailable};
+      },
+    }));
+    const base={accountViewRef:'A',epoch:1,viewRevision:inspection.viewRevision};
+    if(mode!=='none')await ports.execute(inspection,{...base,callId:2,action:inspection.type});
+    if(mode==='interrupted')await ports.execute(originalReview,{...base,callId:3,action:originalReview.type});
+    const context={...base,callId:4,action:'reviewDevice' as const,accountViewRef:mode==='account'?'B':'A',
+      epoch:mode==='epoch'?2:1,viewRevision:mode==='view'?'other-view':base.viewRevision};
+    const launch={type:context.action,viewRevision:context.viewRevision,deviceId:mode==='target'?'other':original.id,
+      inspectionId:mode==='check'?'1':'2',reviewReference:mode==='reference'?reference.slice(0,-1)+'2':reference};
+    const sent=ports.execute(launch,context);
+    assert.equal(sent,ports.execute(launch,context));
+    assert.deepEqual((await sent).result,unavailable);
+    if(mode==='reused')await ports.execute(launch,{...context,callId:5});
+    const expected:unknown[]=mode==='none'?[]:[inspection];
+    if(mode==='interrupted')expected.push(originalReview);
+    if(mode==='exact'||mode==='reused')expected.push(launch);
+    assert.deepEqual(calls,expected);
+  });
+}

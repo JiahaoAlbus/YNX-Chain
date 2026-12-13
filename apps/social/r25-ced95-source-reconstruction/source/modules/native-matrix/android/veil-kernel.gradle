@@ -132,7 +132,7 @@ def resolveVeilDerivedNativeCarrier = { rootValue, manifestValue, manifestShaVal
     }
     references.add([file:input, bytes:reference.bytes, sha256:reference.sha256].asImmutable())
   }
-  requireReference(metadata.sourceManifest, 1984910L, '35836f22d6922f8c58532fa5e7537bb497d54641ab3567c43948905181e9d750')
+  requireReference(metadata.sourceManifest, 1994976L, '8d1ba1289912d0602a242ef4337d6e68a99eb6a6a14191a9189e17d504cbfa38')
   requireReference(metadata.expectedDynamicJNI, 12208L, '29c1f7dcc03c99f1560d74e42e578f9cda7d2eb459d9084d0ad0e92e61f6b7f1')
   requireReference(metadata.coreTargetPlan, 5814L, '2eecebfe2ca42a26507cc10fded115d7423c063a96c2365f78940a569514226e')
   // The original A pins the manifest digest after validating the actual compiler outputs.

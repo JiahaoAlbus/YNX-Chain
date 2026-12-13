@@ -1,8 +1,12 @@
 import {Platform} from 'react-native';
 import {requireOptionalNativeModule} from 'expo-modules-core';
-import type {OwnDirectoryModule} from './ownDirectory';
+import type {OwnDirectoryAction,OwnDirectoryModule} from './ownDirectory';
+type ScopedDirectory = {
+ observeOwnDeviceDirectoryForAccount(action:OwnDirectoryAction,account:string):Promise<unknown>;
+};
 export function loadOwnDirectoryModule():OwnDirectoryModule|null{
  if(Platform.OS!=='android')return null;
- const module=requireOptionalNativeModule<OwnDirectoryModule>('YNXSocialCryptoEngine');
- return module&&typeof module.observeOwnDeviceDirectory==='function'?{observeOwnDeviceDirectory:action=>module.observeOwnDeviceDirectory(action)}:null;
+ const module=requireOptionalNativeModule<ScopedDirectory>('YNXSocialCryptoEngine');
+ if(!module||typeof module.observeOwnDeviceDirectoryForAccount!=='function')return null;
+ return {observeOwnDeviceDirectory:(action,account)=>module.observeOwnDeviceDirectoryForAccount(action,account)};
 }

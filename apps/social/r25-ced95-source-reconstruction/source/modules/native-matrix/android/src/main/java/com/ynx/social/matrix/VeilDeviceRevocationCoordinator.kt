@@ -18,6 +18,7 @@ internal class VeilRevocationTarget(
     val account: Any, val actor: Any, val registration: Any,
     val display: Binding, val original: Original,
 ) {
+    val presentation = VeilDeviceReviewTarget.from(original)
     init {
         val current = display.original
         require(current.operation == original.operation && current.targetDevice == original.device &&
@@ -74,6 +75,7 @@ internal abstract class VeilRevocationOriginal(val target: VeilRevocationTarget)
 internal class VeilDeviceRevocationCoordinator(
     private val owner: VeilRevocationOriginal,
     private val window: VeilDeviceReviewWindow? = null,
+    private val requireEligible: (() -> Unit)? = null,
     private val requireAssociation: (() -> Unit)? = null,
 ) {
     private enum class Phase { NEW, OPENING, DISPLAY, ENTERED, STOP_SELECTED, FINISHED }
@@ -92,6 +94,17 @@ internal class VeilDeviceRevocationCoordinator(
         private set
 
     init { owner.selectOnce() }
+
+    val displayTarget get() = target.presentation
+
+    fun recordedEpoch(expected: VeilDeviceReviewTarget): String = serial {
+        checkOwner()
+        check(expected === displayTarget && phase == Phase.ENTERED && receipt != null)
+        val result = latestResult as VeilDeviceRevocationResult.Result.Recorded
+        check(result.original === target.original)
+        checkOwner()
+        result.directoryEpoch
+    }
 
     // This is only a one-way local fence. It never closes an original from UI.
     fun invalidateWindow() { invalidated = true }
@@ -116,6 +129,11 @@ internal class VeilDeviceRevocationCoordinator(
     private fun checkOwner() {
         requireAssociation?.invoke()
         target.requireSame(owner.requireCurrentOriginal())
+        // Selection can expire while the Android dialog is visible. Check
+        // before and after each native display/current call, including the
+        // last positive-click gate. Never make an entered receipt or stop
+        // read depend on still being eligible to open a fresh review.
+        if (phase == Phase.OPENING || phase == Phase.DISPLAY) requireEligible?.invoke()
     }
 
     fun open(actual: AlertDialog): HeldReview = serial {

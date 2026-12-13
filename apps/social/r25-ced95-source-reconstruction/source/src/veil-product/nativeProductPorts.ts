@@ -18,12 +18,18 @@ export class NormalProductCalls {
   private highWater = 0;
   private flight: Promise<unknown> | null = null;
   private last: Readonly<{ key: string; promise: Promise<unknown> }> | null = null;
+  // Local sequencing only. Android still needs the same live Source, original
+  // request and foreground window before opening any confirmation.
+  private inspection: Readonly<{context: VeilCallContext; id: string; reference: string}> | null = null;
   constructor(private readonly load: () => Promise<ProductPortModule | null>) {}
   private invoke<T>(context: VeilCallContext, command: VeilProductCommand | null,
     call: (module: ProductPortModule | null, loadRejected: boolean) => Promise<T>): Promise<T> {
     const key = JSON.stringify([context, command]);
     if (this.last?.key === key) return this.last.promise as Promise<T>;
     if (this.flight || context.callId <= this.highWater) return Promise.reject(new Error('VEIL_PRODUCT_ORIGINAL_RETAINED'));
+    // Only a newly admitted call consumes the previous selection. An exact
+    // re-observation above keeps its original promise, even after rejection.
+    this.inspection = null;
     this.highWater = context.callId;
     const original = Promise.resolve().then(() => {
       if (this.module === null) {
@@ -62,13 +68,24 @@ export class NormalProductCalls {
     if (context.action !== command.type || context.accountViewRef === null ||
       context.viewRevision === null || (command.type !== 'reviewRecovery' && command.viewRevision !== context.viewRevision))
       throw new Error('VEIL_PRODUCT_CONTEXT_INVALID');
+    const inspected = command.type === 'reviewDevice' ? this.inspection : null;
     return this.invoke(context, command, async module => {
+      // Historical unscoped records are queryable. They must never be submitted
+      // as new device operations, even when a stale caller still has the DTO.
+      if (command.type === 'reviewDevice' && (!inspected || command.inspectionId !== String(inspected.context.callId) ||
+          command.deviceId !== inspected.id || command.reviewReference !== inspected.reference ||
+          context.accountViewRef !== inspected.context.accountViewRef || context.epoch !== inspected.context.epoch ||
+          context.viewRevision !== inspected.context.viewRevision))
+        return Object.freeze({ context, result: Object.freeze({ kind: 'error' as const, code: 'UNAVAILABLE' as const }) });
       if (!module?.readNativeProductSnapshot || !module.executeNativeProductCommand)
         return Object.freeze({ context, result: Object.freeze({ kind: 'error' as const, code: 'UNAVAILABLE' as const }) });
       // Post-dispatch rejection reaches the controller's UNKNOWN path. It is
       // never rewritten as definite-not-applied UNAVAILABLE or a retry permit.
       const raw = await module.executeNativeProductCommand(JSON.stringify(command), JSON.stringify(context));
-      return Object.freeze({ context, result: decodeExecuteReply(raw, context, command) });
+      const result = decodeExecuteReply(raw, context, command);
+      if (command.type === 'inspectDeviceReview' && result.kind === 'deviceReviewCheck')
+        this.inspection = Object.freeze({context, id:result.id, reference:result.reference});
+      return Object.freeze({context, result});
     });
   }
 }

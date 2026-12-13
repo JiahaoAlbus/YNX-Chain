@@ -1,5 +1,5 @@
 import { decodeLocalOwnerProjection } from './localOwner';
-import { deviceReviewReference } from './productModel';
+import { deviceReviewReference, type VeilDeviceReviewReceipt } from './productModel';
 import { decodeAcceptedDeviceObservation, decodeProtectedMessageSession } from './nativeProductPorts';
 import { productLimits, validateProductCommand, validProductSearchQuery, type VeilAuthorizedSnapshot, type VeilProductCommand, type VeilProductResult, type VeilProductSnapshot } from './productModel';
 
@@ -76,7 +76,7 @@ function array<T>(raw: unknown, max: number, decode: (row: unknown) => T): reado
 function unique<T>(rows: readonly T[], key: (row: T) => string): readonly T[] { if (new Set(rows.map(key)).size !== rows.length) return fail(); return rows; }
 function context(raw: unknown, expected: VeilCallContext, budget: Budget): VeilCallContext {
   const r = record(raw, ['callId', 'epoch', 'action', 'accountViewRef', 'viewRevision']);
-  const owned = Object.freeze({ callId: integer(r.callId, 1), epoch: integer(r.epoch, 1), action: choice(r.action, ['readSnapshot', ...actions]), accountViewRef: r.accountViewRef === null ? null : budget.ref(r.accountViewRef), viewRevision: r.viewRevision === null ? null : budget.ref(r.viewRevision) });
+  const owned = Object.freeze({ callId: integer(r.callId, 1), epoch: integer(r.epoch, 1), action: choice(r.action, ['readSnapshot', 'inspectDeviceReview', 'readRetainedDeviceReview', ...actions]), accountViewRef: r.accountViewRef === null ? null : budget.ref(r.accountViewRef), viewRevision: r.viewRevision === null ? null : budget.ref(r.viewRevision) });
   for (const key of ['callId', 'epoch', 'action', 'accountViewRef', 'viewRevision'] as const) if (owned[key] !== expected[key]) return fail();
   return owned;
 }
@@ -182,7 +182,7 @@ export function decodeSnapshotReply(raw: unknown, expected: VeilCallContext): Ve
   return snapshot(r.snapshot, budget);
 }
 export function isProductMutation(command: VeilProductCommand): boolean {
-  return !['openConversation', 'searchLocalMessages', 'viewStoredMessage', 'markConversationRead', 'loadDraft', 'saveDraft', 'openAttachment', 'selectAttachment', 'reviewRecovery'].includes(command.type);
+  return !['openConversation', 'searchLocalMessages', 'viewStoredMessage', 'markConversationRead', 'loadDraft', 'saveDraft', 'openAttachment', 'selectAttachment', 'inspectDeviceReview', 'readRetainedDeviceReview', 'reviewRecovery'].includes(command.type);
 }
 /** Own public draft fields without evaluating property accessors. Semantic
  * input errors are returned by the product consumer before native dispatch. */
@@ -190,7 +190,7 @@ export function ownProductCommandDraft(command: VeilProductCommand): VeilProduct
   const owned = record(command, ['type'], [
     'viewRevision', 'query', 'beforeMessageId', 'conversationId', 'throughMessageId', 'draftRevision', 'body', 'replyToMessageId', 'selectionReference', 'attachmentSelectionReference', 'cancelAttachmentReference',
     'caption', 'messageId', 'attachmentReference', 'identifier', 'requestId', 'peerAccountId',
-    'audienceId', 'deviceId', 'preference', 'originalOperationRef',
+    'audienceId', 'deviceId', 'inspectionId', 'reviewReference', 'preference', 'originalOperationRef',
   ]);
   return Object.freeze({ ...owned }) as VeilProductCommand;
 }
@@ -199,6 +199,26 @@ export function ownProductCommand(command: VeilProductCommand): VeilProductComma
   if (validateProductCommand(owned)) return fail();
   return owned;
 }
+// Native epochs are canonical unsigned decimal strings. Avoid rounding above 2^53.
+function laterEpoch(next: string, prior: string) {
+  return next.length === prior.length ? next > prior : next.length > prior.length;
+}
+function decodeDeviceReceipt(raw: unknown, budget: Budget, resolution: 'confirmed'|'aborted'|'unresolved'): VeilDeviceReviewReceipt {
+  const confirmed = resolution === 'confirmed';
+  const r = record(raw, confirmed ? ['id','directoryEpoch','progress','recordedDirectoryEpoch'] : ['id','directoryEpoch','progress']);
+  const id = budget.ref(r.id), directoryEpoch = budget.text(r.directoryEpoch, 20);
+  const max = '18446744073709551615';
+  if (!/^[!-~]{1,128}$/.test(id) || !/^[1-9][0-9]{0,19}$/.test(directoryEpoch) || !laterEpoch(max, directoryEpoch)) return fail();
+  if (confirmed) {
+    const recordedDirectoryEpoch = budget.text(r.recordedDirectoryEpoch, 20);
+    if (r.progress !== 'DIRECTORY_RECORDED' || !/^[1-9][0-9]{0,19}$/.test(recordedDirectoryEpoch) ||
+        !laterEpoch(recordedDirectoryEpoch, directoryEpoch) || laterEpoch(recordedDirectoryEpoch, max)) return fail();
+    return Object.freeze({id, directoryEpoch, progress:'DIRECTORY_RECORDED', recordedDirectoryEpoch});
+  }
+  const progress = resolution === 'aborted' ? choice(r.progress, ['STOPPED_BEFORE_SUBMISSION'] as const)
+    : choice(r.progress, ['AWAITING_CONFIRMATION','SUBMISSION_UNCONFIRMED','STOP_UNCONFIRMED','UNKNOWN'] as const);
+  return Object.freeze({id, directoryEpoch, progress});
+}
 export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, command: VeilProductCommand): VeilProductResult {
   if (expected.action !== command.type || expected.accountViewRef === null || (command.type !== 'reviewRecovery' && command.viewRevision !== expected.viewRevision)) return fail();
   const budget = new Budget(); const envelope = record(raw, ['context', 'result']); context(envelope.context, expected, budget);
@@ -206,7 +226,31 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
   const kind = Object.getOwnPropertyDescriptor(envelope.result, 'kind'); if (!kind || !Object.hasOwn(kind, 'value')) return fail();
   const deviceRead = command.type === 'reviewRecovery' && deviceReviewReference(command.originalOperationRef);
   if (deviceRead && kind.value !== 'error' && kind.value !== 'originalReview') return fail();
+  if (command.type === 'inspectDeviceReview' && kind.value !== 'error' && kind.value !== 'deviceReviewCheck') return fail();
+  if (command.type === 'readRetainedDeviceReview' && kind.value !== 'error' && kind.value !== 'retainedDeviceStatus') return fail();
+  if (command.type === 'reviewDevice' && command.inspectionId !== undefined &&
+      (Number(command.inspectionId) >= expected.callId || (kind.value !== 'error' && kind.value !== 'pending'))) return fail();
   switch (kind.value) {
+    case 'retainedDeviceStatus': {
+      if (command.type !== 'readRetainedDeviceReview') return fail();
+      const scoped = command.reviewReference !== undefined;
+      const r = record(envelope.result, ['kind','id','originalOperationRef','resolution', ...(scoped ? ['deviceReceipt'] : [])]);
+      const id = budget.ref(r.id), originalOperationRef = budget.ref(r.originalOperationRef);
+      if (!deviceReviewReference(originalOperationRef) || !/^[!-~]{1,128}$/.test(id)) return fail();
+      const resolution = choice(r.resolution,['confirmed','aborted','unresolved'] as const);
+      const deviceReceipt = scoped ? decodeDeviceReceipt(r.deviceReceipt, budget, resolution) : undefined;
+      if (scoped !== (command.deviceId !== undefined) || (scoped && (command.deviceId !== id ||
+          command.reviewReference !== originalOperationRef || deviceReceipt?.id !== id))) return fail();
+      return Object.freeze({kind:'retainedDeviceStatus',id,originalOperationRef,resolution,
+        ...(deviceReceipt && {deviceReceipt})});
+    }
+    case 'deviceReviewCheck': {
+      if (command.type !== 'inspectDeviceReview') return fail();
+      const r = record(envelope.result, ['kind', 'id', 'reference']);
+      const id = budget.ref(r.id), reference = budget.ref(r.reference);
+      if (id !== command.deviceId || !/^[!-~]{1,128}$/.test(id) || !deviceReviewReference(reference)) return fail();
+      return Object.freeze({kind: 'deviceReviewCheck', id, reference});
+    }
     case 'error': {
       const r = record(envelope.result, ['kind', 'code'], ['field']);
       return Object.freeze({ kind: 'error', code: choice(r.code, errorCodes), ...(r.field === undefined ? {} : { field: choice(r.field, inputFields) }) });
@@ -216,6 +260,8 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
       const r = record(envelope.result, ['kind', 'disposition', 'originalOperationRef'], ['nextStep']);
       const originalOperationRef = budget.ref(r.originalOperationRef);
       const scoped = Object.hasOwn(r, 'nextStep');
+      if (command.type === 'reviewDevice' && command.reviewReference !== undefined &&
+          command.reviewReference !== originalOperationRef) return fail();
       if (scoped && (command.type !== 'reviewDevice' || !deviceReviewReference(originalOperationRef) ||
         r.nextStep !== 'review-only')) return fail();
       return Object.freeze({ kind: 'pending', disposition: choice(r.disposition, ['queued', 'unknown']), originalOperationRef,
@@ -254,7 +300,8 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
     }
     case 'originalReview': {
       if (command.type !== 'reviewRecovery') return fail();
-      const r = record(envelope.result, ['kind', 'originalOperationRef', 'resolution', 'nextStep'], ['eventObservation']);
+      const r = record(envelope.result, ['kind', 'originalOperationRef', 'resolution', 'nextStep'],
+        deviceRead ? ['deviceReceipt'] : ['eventObservation']);
       const originalOperationRef = budget.ref(r.originalOperationRef);
       if (originalOperationRef !== command.originalOperationRef) return fail();
       const resolution = choice(r.resolution, ['unresolved', 'confirmed', 'aborted']); const nextStep = choice(r.nextStep, ['review-only', 'none', 'new-draft']);
@@ -263,6 +310,7 @@ export function decodeExecuteReply(raw: unknown, expected: VeilCallContext, comm
       if (deviceRead && (hasObservation || (resolution === 'aborted' && nextStep !== 'new-draft'))) return fail();
       if (hasObservation && (r.eventObservation !== 'present' || resolution !== 'unresolved' || nextStep !== 'review-only')) return fail();
       return Object.freeze({ kind: 'originalReview', originalOperationRef, resolution, nextStep,
+        ...(Object.hasOwn(r, 'deviceReceipt') && {deviceReceipt:decodeDeviceReceipt(r.deviceReceipt, budget, resolution)}),
         ...(hasObservation ? { eventObservation: 'present' as const } : {}) });
     }
     case 'recovery': {

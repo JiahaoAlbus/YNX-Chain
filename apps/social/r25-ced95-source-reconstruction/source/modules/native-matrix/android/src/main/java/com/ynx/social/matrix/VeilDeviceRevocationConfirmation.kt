@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
+import com.ynx.social.matrix.VeilDeviceReviewReceipt.Progress
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
@@ -74,6 +75,20 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
             if (phase == Phase.TERMINAL) receipt != null else null
         }
 
+        // Only describe the retained request. No receipt object crosses this
+        // boundary and no branch below infers success from the click itself.
+        internal fun pendingProgress(): Progress = synchronized(gate) {
+            when {
+                receipt != null -> Progress.SUBMISSION_UNCONFIRMED
+                phase in setOf(Phase.STOPPING, Phase.RETAINED, Phase.TERMINAL) -> Progress.STOP_UNCONFIRMED
+                phase == Phase.SHOWN && !invalidated && window?.live() != false -> Progress.AWAITING_CONFIRMATION
+                else -> Progress.UNKNOWN
+            }
+        }
+
+        internal val displayTarget get() = coordinator.displayTarget
+        internal fun recordedEpoch(expected: VeilDeviceReviewTarget) = coordinator.recordedEpoch(expected)
+
         private fun onWorker(onUnavailable: () -> Unit = {}, action: () -> Unit) {
             try {
                 cryptoWorker.execute {
@@ -133,7 +148,9 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
                             val queued = ui.post display@{
                               try {
                                 if (!alive(Phase.DISPLAYING)) { stop(Outcome.INVALIDATED); return@display }
-                                actual.setMessage("Confirm revocation for device ${captured.original.targetDevice}.")
+                                val target = displayTarget
+                                check(target.id == captured.original.targetDevice)
+                                actual.setMessage(target.confirmationText())
                                 actual.show()
                                 actual.window?.decorView?.filterTouchesWhenObscured = true
                                 actual.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
@@ -278,9 +295,10 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
     private var active: Request? = null
     private var closed = false
     fun request(activity: Activity, original: VeilRevocationOriginal, window: VeilDeviceReviewWindow? = null,
+                requireEligible: (() -> Unit)? = null,
                 requireAssociation: (() -> Unit)? = null): Request = synchronized(gate) {
         check(!closed && active == null) { "VEIL_REVOCATION_ORIGINAL_REVIEW_RETAINED" }
-        Request(activity, VeilDeviceRevocationCoordinator(original, window, requireAssociation), window).also {
+        Request(activity, VeilDeviceRevocationCoordinator(original, window, requireEligible, requireAssociation), window).also {
             active = it
             window?.attach(it)
             if (active === it) it.start()

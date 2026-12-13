@@ -195,7 +195,7 @@ android {
         applicationId 'com.ynx.social'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 17
+        versionCode 18
         versionName "1.0.12"
         buildConfigField "boolean", "YNX_VEIL_NORMAL_PRODUCT_QA", normalProductQa.toString()
 

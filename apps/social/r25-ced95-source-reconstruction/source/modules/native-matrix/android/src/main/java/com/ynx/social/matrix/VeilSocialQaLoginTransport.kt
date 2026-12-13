@@ -51,7 +51,7 @@ internal object VeilSocialQaLoginTransport {
         override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int): Socket = unsupported()
         override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket = unsupported()
     }
-    private val reads = setOf("/m1qa/v4/login/status", "/m1qa/v4/login/original")
+    private val reads = setOf(VeilQaLoginRegistration.PATH, "/m1qa/v4/login/status", "/m1qa/v4/login/original")
     private val writes = setOf(
         "login/start", "login/resume", "login/account", "login/redeem", "login/cancel",
         "first-device/challenge", "first-device/challenge/cancel", "first-device/prepare",
@@ -63,6 +63,11 @@ internal object VeilSocialQaLoginTransport {
         check(u.scheme == "https" && u.host == HOST && u.port == 443 &&
             u.username.isEmpty() && u.password.isEmpty() && u.fragment == null &&
             r.headers.values("Host").isEmpty() && r.headers.values("Origin") == listOf(ORIGIN))
+        if (u.encodedPath == VeilQaLoginRegistration.PATH) {
+            check(r.body == null && r.headers.names().all {
+                it.lowercase(java.util.Locale.ROOT) in setOf("origin", "accept", "accept-encoding", "cache-control")
+            } && r.cacheControl.noStore)
+        }
         check(when (u.encodedPath) {
             "/sso/m1qa/callback" -> r.method == "GET" && !u.encodedQuery.isNullOrEmpty()
             in reads -> r.method == "GET" && u.encodedQuery == null

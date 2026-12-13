@@ -1058,7 +1058,7 @@ internal class VeilMatrixCiphertextHttpTransport private constructor(
         }
         private fun exactContent(raw: JSONObject, expected: Content) = parseContent(raw) == expected
         fun create(baseUrl: String, accessToken: CharArray): VeilMatrixCiphertextHttpTransport =
-            construct(baseUrl, accessToken, OkHttpClient.Builder().followRedirects(false)
+            construct(baseUrl, accessToken, VeilSocialQaCourierTransport.select(baseUrl).followRedirects(false)
                 .followSslRedirects(false).retryOnConnectionFailure(false)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
                 .connectTimeout(15, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)

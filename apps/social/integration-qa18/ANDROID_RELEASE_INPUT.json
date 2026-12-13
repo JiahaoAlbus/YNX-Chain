@@ -1,0 +1,110 @@
+{
+  "schema": "social-qa-android-candidate-public-v1",
+  "candidate": {
+    "packageId": "com.ynx.social.m1qa",
+    "versionCode": 18,
+    "versionName": "1.0.12-INCOMPLETE-QA-P02R25-R6",
+    "targetArtifactDigest": "f2d68c2f412bac5c502b335a504aa497b7bc4412ec46ec0de2b18a924128969d",
+    "certificateDigest": "d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e",
+    "callbackManifestDigest": "c3287ee10ae35e2da2976ad6eceaa22fb7516557cb65366885e577355ba93336",
+    "assetLinksFileSha256": "f8965a46e28dc2ab144cbd4f4f919742af60492988710dc5c8e754b647bcb825",
+    "packagedManifestSha256": "8d525ccd600dbfb4955472df8e00b984342c3f29a0ab48ce224e07a0c224bb1d",
+    "androidDomainVerified": "VERIFY_SEPARATELY_ON_DEVICE",
+    "status": "PUBLIC_CANDIDATE_ONLY_NO_REGISTRATION_OR_GRANT"
+  },
+  "registration": false,
+  "rootDecision": null,
+  "serviceActivated": false,
+  "distribution": "internal-development-only",
+  "sourceArchiveSHA256": "b5925af1c310c6216a5195f21dce837f7be1bb170e479cf5122ba07458f0e2dd",
+  "sourceDeltaSHA256": "d95e47725de1c5ba412ad4de693ebf46b639534689130c8191aa5c6d9dedf41f",
+  "sourceArchiveAdditionalFilesNotCheckedIntoGit": [
+    "android/gradle/wrapper/gradle-wrapper.jar",
+    "vendor/expo-secure-store/build/ExpoSecureStore.d.ts.map",
+    "vendor/expo-secure-store/build/ExpoSecureStore.js.map",
+    "vendor/expo-secure-store/build/ExpoSecureStore.web.d.ts.map",
+    "vendor/expo-secure-store/build/ExpoSecureStore.web.js.map",
+    "vendor/expo-secure-store/build/SecureStore.d.ts.map",
+    "vendor/expo-secure-store/build/SecureStore.js.map",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.md5",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha1",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha256",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1-sources.jar.sha512",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.md5",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha1",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha256",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.aar.sha512",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.md5",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha1",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha256",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.module.sha512",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.md5",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha1",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha256",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/57.0.1/expo.modules.securestore-57.0.1.pom.sha512",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.md5",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha1",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha256",
+    "vendor/expo-secure-store/local-maven-repo/host/exp/exponent/expo.modules.securestore/maven-metadata.xml.sha512"
+  ],
+  "sourceFileCount": 686,
+  "sourceParent": "e738b17a725722aa2dadbd3c9f44592dd07072bf",
+  "dependencies": {
+    "expo": "57.0.8",
+    "react-native": "0.86.0",
+    "react": "19.2.3",
+    "expo-secure-store": "57.0.1",
+    "@react-native/gradle-plugin": "0.86.0",
+    "metro": "0.84.4",
+    "typescript": "6.0.3"
+  },
+  "abi": "arm64-v8a",
+  "toolchain": {
+    "java": "17",
+    "gradle": "9.3.1",
+    "ndk": "27.1.12297006",
+    "cmake": "3.22.1",
+    "kotlin": "2.1.20",
+    "androidBuildTools": "36.0.0",
+    "androidCompileSdk": 36,
+    "androidMinSdk": 24
+  },
+  "gradleTask": ":app:assembleM1Qa",
+  "buildInputSHA256": "c5dc3e52211407046278fe8e1cdfce2da890cc76088e777d19dfd62614fbe43b",
+  "sourceSelectionSHA256": "f7dc9af39552fce5702b74311b826005d2a5dcfd3306c2fdecbf69713230d2c3",
+  "dependencySelectionSHA256": "584b3a964aba1f99e672a02f45a869682edb626316c18cc0d9ffc18b8083db29",
+  "nativeManifestSHA256": "2c7df81b86fb9b7821b79d7e557ea3be7c9e5051c534c73eb81b827f09d2a1e8",
+  "carrierSHA256": "8bcaf3107ac84bf7daa0b2c7aaf102b623e9c8a67e102bf17929f3e751a4db38",
+  "frontendPinsSHA256": "ad2c47799ec5c939b75d6d902eb5a1946f6da8b3cd6b7a13257b01dca378c46c",
+  "frontendGraphSHA256": "521f50df20f7e691a6b2c00a20b5bb682801e07a419f2eed463ed71a4fc82e26",
+  "libraries": [
+    {
+      "name": "libynx_native_operation.so",
+      "sourceSha256": "7d002bbe9ebb9b43646d50e9738b1332e45cdc72f04b8c43fd50b507e7214041",
+      "apkSha256": "ba9510fe44e9025d49b0c3ee14e2f60565f54fe335aedc4bda9358f2681bc33f"
+    },
+    {
+      "name": "libynx_artifact_release.so",
+      "sourceSha256": "3836e92bcd501b6c453181e26d39fe4eebc58d01a68950d51bce4c8104b95a56",
+      "apkSha256": "3836e92bcd501b6c453181e26d39fe4eebc58d01a68950d51bce4c8104b95a56"
+    },
+    {
+      "name": "libynx_veil.so",
+      "sourceSha256": "af6a0f740c9cce1a6c510d84f591c0dbe8dad7754a9ec7d0db654178a7f0ffb5",
+      "apkSha256": "313c4e33e5346e30df4f8803ee9356902feef8d6c49f8415e12e2b7e0b1c992a"
+    }
+  ],
+  "jniSymbolCount": 157,
+  "notEvidenceOf": [
+    "app registration",
+    "account completion",
+    "device authorization or revocation",
+    "two-account chat",
+    "post-quantum session state"
+  ]
+}

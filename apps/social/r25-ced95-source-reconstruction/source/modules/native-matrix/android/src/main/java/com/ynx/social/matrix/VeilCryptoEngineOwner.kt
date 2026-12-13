@@ -844,11 +844,21 @@ internal fun establishInitialConversation(command: Map<String, Any?>, context: M
 }
 
 /** Normal product calls share the actual worker queue and close fence. */
-fun observeOwnDirectoryForUi(action: String): Map<String, Any?> {
+fun observeOwnDirectoryForUi(action: String, expectedAccount: String? = null): Map<String, Any?> {
     checked()
     synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
     // Existing accepted Source only. Opening a page cannot create a Source.
-    return owner.nativeMatrixSource?.observeOwnDirectoryForUi(action) ?: VeilOwnDirectoryUi.unavailable()
+    val matrix = owner.nativeMatrixSource ?: return VeilOwnDirectoryUi.unavailable()
+    if (expectedAccount != null && action != "close") {
+        val binding = owner.nativeMatrixBinding ?: return VeilOwnDirectoryUi.unavailable()
+        val business = owner.nativeMessageBusiness ?: return VeilOwnDirectoryUi.unavailable()
+        if (!owner.nativeMessageAttached || owner.nativeMessageAttachFailure != null ||
+            owner.nativeMessageBindingAttempt !== binding || !binding.usesSourceForOwnerClose(matrix) ||
+            !business.uses(binding)) return VeilOwnDirectoryUi.unavailable()
+    }
+    val observed = matrix.observeOwnDirectoryForUi(action, expectedAccount)
+    synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending && owner.nativeMatrixSource === matrix) }
+    return observed
 }
 
 /** Only the actual accepted Source attached to this exact product may supply
@@ -901,7 +911,7 @@ fun processProductRequest(request: VeilSocialMessagingCoordinator.Request,
         // A normal inbox read (null command) can process incoming work, so it keeps
         // the existing publication policy, as do send/contact/session commands.
         val prekeyIndependent = when (request.command?.get("type")) {
-            "reviewRecovery", "openConversation", "viewStoredMessage",
+            "reviewRecovery", "readRetainedDeviceReview", "openConversation", "viewStoredMessage",
             "searchLocalMessages", "markConversationRead", "loadDraft", "saveDraft" -> true
             else -> false
         }
@@ -984,7 +994,7 @@ fun startOriginalAcceptedProduct(courierRecord: ByteArray?): ProductStartObserva
             val ports = checkNotNull(owner.productPorts)
             val retained = owner.nativeMatrixSource
             if (retained == null && !VeilNativeMatrixSource.available()) return ProductStartObservation.NATIVE_SOURCE_REQUIRED
-            val source = retained?.also { it.initialize(courierRecord) } ?: VeilNativeMatrixSource.capture(ports, courierRecord) {
+            val source = retained?.also { it.initialize(courierRecord) } ?: VeilNativeMatrixSource.captureInstalled(ports, courierRecord, owner.context) {
                 owner.nativeMatrixSource = it // retained before JNI acquisition/metadata callbacks
             }
             attachNativeMatrixProduct(source)

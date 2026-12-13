@@ -43,58 +43,80 @@ class VeilCryptoEngineModule : Module() {
     private var selectedClose: CompletableFuture<VeilCryptoEngineOwner.Receipt<VeilCryptoEngineOwner.CloseDisposition>>? = null
     private var attachmentCleanupFailure: Throwable? = null
     private var owner: VeilCryptoEngineOwner? = null
-    private class DirectoryInvocation(val owner: VeilCryptoEngineOwner, val action: String) {
+    private class DirectoryInvocation(val owner: VeilCryptoEngineOwner, val action: String, val account: String?) {
         val result = CompletableFuture<Map<String, Any?>>()
         lateinit var receipt: VeilCryptoEngineOwner.Receipt<Unit>
         var publicationReceipt: VeilCryptoEngineOwner.Receipt<Unit>? = null
         val published = CompletableFuture<Map<String, Any?>>()
     }
-    private var directoryInvocation: DirectoryInvocation? = null
-    private var directoryFirstFailedInvocation: DirectoryInvocation? = null
-    private fun observeOwnDeviceDirectory(action: String): Map<String, Any?> {
-        require(action in setOf("read", "observe", "close"))
+    private class DirectorySlot {
+        var pending: DirectoryInvocation? = null
+        var firstFailure: DirectoryInvocation? = null
+    }
+    // A timed-out local check must never take over the directory child or
+    // prevent observing / closing it. Both slots use the same serial worker.
+    private val directorySlot = DirectorySlot()
+    private val localDeviceSlot = DirectorySlot()
+    private fun observeOwnDeviceDirectory(action: String, account: String? = null): Map<String, Any?> {
+        if (account != null) require(account.length in 1..512)
+        require(action in setOf("read", "observe", "close") || action == "current" && account != null)
+        val slot = if (action == "current") localDeviceSlot else directorySlot
         val selected = synchronized(gate) {
             if (destroyed || !lifecycle.isOpen()) return VeilOwnDirectoryUi.unavailable()
             val current = owner ?: return VeilOwnDirectoryUi.unavailable()
-            directoryInvocation?.let {
-                check(it.owner === current && (it.action == action || action == "observe")) { "VEIL_DIRECTORY_ORIGINAL_PENDING" }
+            slot.pending?.let {
+                check(it.owner === current && it.account == account &&
+                    (it.action == action || action == "observe" && it.action != "current")) { "VEIL_DIRECTORY_ORIGINAL_PENDING" }
                 return@synchronized it
             }
-            DirectoryInvocation(current, action).also { call ->
+            DirectoryInvocation(current, action, account).also { call ->
                 // dispatch returns a receipt only after accepting work. A refused
                 // enqueue owns no native operation and must not wedge observation.
                 call.receipt = current.dispatch { scope ->
-                    try { call.result.complete(scope.observeOwnDirectoryForUi(action)) }
+                    try { call.result.complete(scope.observeOwnDirectoryForUi(action, account)) }
                     catch (t: Throwable) { call.result.completeExceptionally(t); throw t }
                 }
-                directoryInvocation = call
+                slot.pending = call
             }
         }
         // Timeout retains this receipt; another observer never dispatches again.
         val result = try {
             selected.receipt.await(30_000)
-            selected.result.get() // retain original, including its first failure
-            val publication = synchronized(gate) {
-                check(!destroyed && lifecycle.isOpen() && owner === selected.owner && directoryInvocation === selected)
-                selected.publicationReceipt ?: selected.owner.dispatch { scope ->
-                    try { selected.published.complete(scope.observeOwnDirectoryForUi("observe")) }
-                    catch (t: Throwable) { selected.published.completeExceptionally(t); throw t }
-                }.also { selected.publicationReceipt = it }
+            val original = selected.result.get()
+            // Do not replace an unavailable or mismatched first response with
+            // a later "not requested" or a successful check of a different actor.
+            if (original["state"] == "UNAVAILABLE" || original["state"] == "UNCONFIRMED") original
+            else {
+                var oldPublication = false
+                val publication = synchronized(gate) {
+                    check(!destroyed && lifecycle.isOpen() && owner === selected.owner && slot.pending === selected)
+                    val checkAction = if (selected.action == "current") "current" else "observe"
+                    selected.publicationReceipt?.also { oldPublication = true } ?: selected.owner.dispatch { scope ->
+                        try { selected.published.complete(scope.observeOwnDirectoryForUi(checkAction, selected.account)) }
+                        catch (t: Throwable) { selected.published.completeExceptionally(t); throw t }
+                    }.also { selected.publicationReceipt = it }
+                }
+                publication.await(30_000)
+                val checked = selected.published.get()
+                // A late second receipt settles that wait only. A new screen
+                // cannot treat cached bytes or a prior current check as fresh.
+                check(!oldPublication || checked["state"] !in setOf("OBSERVED", "CURRENT_AT_CHECK")) {
+                    "VEIL_DIRECTORY_RECHECK_REQUIRED"
+                }
+                checked
             }
-            publication.await(30_000)
-            selected.published.get()
         } catch (t: Throwable) {
             synchronized(gate) {
-                if (selected.receipt.done() && (selected.publicationReceipt?.done() != false) && directoryInvocation === selected) {
-                    if (directoryFirstFailedInvocation == null) directoryFirstFailedInvocation = selected
-                    directoryInvocation = null // worker finished; next explicit close uses SAME Source
+                if (selected.receipt.done() && (selected.publicationReceipt?.done() != false) && slot.pending === selected) {
+                    if (slot.firstFailure == null) slot.firstFailure = selected
+                    slot.pending = null // worker finished; next explicit close uses SAME Source
                 }
             }
             throw t
         }
         return synchronized(gate) {
-            check(!destroyed && lifecycle.isOpen() && owner === selected.owner && directoryInvocation === selected)
-            directoryInvocation = null
+            check(!destroyed && lifecycle.isOpen() && owner === selected.owner && slot.pending === selected)
+            slot.pending = null
             result
         }
     }
@@ -161,6 +183,10 @@ private fun readProductInventory(watch: Boolean = false): Map<String, Any> {
 /** Repeated calls observe one original queue receipt, never a replacement. */
 private fun normalProductCall(context: String, command: String? = null): Map<String, Any?> {
     val request = VeilSocialMessagingCoordinator.Request.decode(context, command)
+    // Reject legacy unscoped launches at the real bridge. Their retained
+    // reviewRecovery references remain independently readable.
+    if (request.command?.get("type") == "reviewDevice" && !request.command.containsKey("inspectionId"))
+        return mapOf("context" to request.context, "result" to VeilDeviceRevocationEntry.refused(request))
     // Capture the actual foreground incarnation before queuing the original.
     // A pause/resume of the same Activity cannot revive a queued review.
     val window = if (VeilDeviceRevocationEntry.routes(request)) synchronized(gate) {
@@ -705,6 +731,9 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
     override fun definition() = ModuleDefinition {
         Name("YNXSocialCryptoEngine")
         AsyncFunction("observeOwnDeviceDirectory") { action: String -> observeOwnDeviceDirectory(action) }
+        AsyncFunction("observeOwnDeviceDirectoryForAccount") { action: String, account: String ->
+            observeOwnDeviceDirectory(action, account)
+        }
         AsyncFunction("observeLocalOwnerLifecycle") { observeRetainedOwnerLifecycle() }
         AsyncFunction("readNativeProductState") { readProductInventory() }
         AsyncFunction("readNativeProductSnapshot") { context: String -> normalProductCall(context) }

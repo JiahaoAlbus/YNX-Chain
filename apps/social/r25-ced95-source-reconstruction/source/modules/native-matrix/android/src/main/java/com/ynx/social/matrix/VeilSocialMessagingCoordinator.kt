@@ -25,6 +25,18 @@ internal class VeilSocialMessagingCoordinator {
         val callId: Long get() = (context.getValue("callId") as Number).toLong()
         val isRead: Boolean get() = command == null
         fun same(other: Request) = context == other.context && command == other.command
+        // Reject a misrouted launch before consulting the Source. Matching
+        // bridge values alone never select a holder or permit a submission.
+        fun followsDeviceInspection(prior: Request, reference: String?): Boolean {
+            val launch = command ?: return false
+            val inspected = prior.command ?: return false
+            return launch["type"] == "reviewDevice" && inspected["type"] == "inspectDeviceReview" &&
+                prior.callId.toString() == launch["inspectionId"] && prior.callId < callId &&
+                reference != null && launch["reviewReference"] == reference &&
+                launch["deviceId"] == inspected["deviceId"] &&
+                context["accountViewRef"] == prior.context["accountViewRef"] &&
+                context["epoch"] == prior.context["epoch"] && context["viewRevision"] == prior.context["viewRevision"]
+        }
         companion object {
             fun decode(contextJson: String, commandJson: String? = null): Request {
                 val context = originalContext(contextJson)
@@ -33,7 +45,9 @@ internal class VeilSocialMessagingCoordinator {
                 else {
                     val action = command["type"] as? String ?: error("VEIL_PRODUCT_COMMAND_INVALID")
                     val fields = commandFields[action] ?: error("VEIL_PRODUCT_COMMAND_INVALID")
-                    val accepted = command.keys == fields || (action == "saveDraft" &&
+                    val accepted = command.keys == fields || (action == "readRetainedDeviceReview" &&
+                        command.keys == fields + "deviceId" + "reviewReference") || (action == "reviewDevice" &&
+                        command.keys == fields + "inspectionId" + "reviewReference") || (action == "saveDraft" &&
                         (command.keys == fields + "attachmentSelectionReference" || command.keys == fields + "cancelAttachmentReference"))
                     require(accepted && context["action"] == action)
                     reference(context["accountViewRef"]); reference(context["viewRevision"])
@@ -43,6 +57,12 @@ internal class VeilSocialMessagingCoordinator {
                     }
                     for ((key, value) in command) when (key) {
                         "type", "viewRevision" -> Unit
+                        "inspectionId" -> require(value is String && value.matches(Regex("[1-9][0-9]{0,15}")) &&
+                            value.toLong() < (context.getValue("callId") as Number).toLong())
+                        "reviewReference" -> require(value is String && VeilDeviceRevocationEntry.deviceReference.matches(value))
+                        "deviceId" -> if (action == "readRetainedDeviceReview")
+                            require(value is String && value.length in 1..128 && value.all { it.code in 33..126 })
+                            else reference(value)
                         "body" -> bounded(value, if (action == "publishMoment") 5000 else 16000, empty = action == "saveDraft")
                         "query" -> { bounded(value, 256); require(value == (value as String).trim() && value.none { Character.isISOControl(it) }) }
                         "beforeMessageId" -> if (value != null) reference(value)
@@ -144,6 +164,8 @@ internal class VeilSocialMessagingCoordinator {
                 "blockContact" to setOf("type", "viewRevision", "peerAccountId"),
                 "unblockContact" to setOf("type", "viewRevision", "peerAccountId"),
                 "publishMoment" to setOf("type", "viewRevision", "body", "audienceId"),
+                "inspectDeviceReview" to setOf("type", "viewRevision", "deviceId"),
+                "readRetainedDeviceReview" to setOf("type", "viewRevision"),
                 "reviewDevice" to setOf("type", "viewRevision", "deviceId"),
                 "setLocalAi" to setOf("type", "viewRevision", "preference"),
                 "reviewRecovery" to setOf("type", "originalOperationRef")
@@ -177,7 +199,7 @@ internal class VeilSocialMessagingCoordinator {
                 expiredPublication?.let { expired -> throw expired }
                 try {
                     val cached = checkNotNull(reply)
-                    val reference = (cached["result"] as? Map<*, *>)?.get("originalOperationRef")
+                    val reference = publicationReference(cached["result"] as? Map<*, *>)
                     if (VeilDeviceRevocationEntry.routes(it) && reference is String) {
                         if (reviewWindow !== window) throw VeilDeviceReviewWindow.Ended()
                         check(reviewEntry === entry)
@@ -198,6 +220,12 @@ internal class VeilSocialMessagingCoordinator {
             }
             require(request.callId > it.callId) { "VEIL_PRODUCT_ORIGINAL_RETAINED" }
         }
+        val checkedRequest = request.command?.get("inspectionId")?.let {
+            val prior = original
+            prior != null && entry != null && reviewEntry === entry && window != null && reviewWindow === window &&
+                expiredPublication == null && request.followsDeviceInspection(prior,
+                    publicationReference(reply?.get("result") as? Map<*, *>) as? String)
+        }
         original = request
         reply = null
         reviewEntry = null
@@ -210,9 +238,9 @@ internal class VeilSocialMessagingCoordinator {
             val blocked = if (device) null else preflight()
             val selected = business
             val value = if (device) {
-                val record = entry?.process(selected, request, window, preflight)
+                val record = entry?.takeUnless { checkedRequest == false }?.process(selected, request, window, preflight)
                     ?: VeilDeviceRevocationEntry.refused(request)
-                val reference = record["originalOperationRef"]
+                val reference = publicationReference(record)
                 if (reference is String) {
                     checkNotNull(entry).requirePublication(selected, request, window, reference)
                     reviewEntry = entry
@@ -226,7 +254,7 @@ internal class VeilSocialMessagingCoordinator {
                 (if (blocked == null) selected?.execute(checkNotNull(request.command), request.context) else null)
                     ?: mapOf("kind" to "error", "code" to (blocked ?: "UNAVAILABLE"))
             }
-            val owned = publicRecord(value)
+            val owned = publicRecord(value, device)
             return Collections.unmodifiableMap(linkedMapOf<String, Any?>(
                 "context" to request.context,
                 (if (request.isRead) "snapshot" else "result") to owned
@@ -239,6 +267,9 @@ internal class VeilSocialMessagingCoordinator {
             throw failure
         }
     }
+    private fun publicationReference(result: Map<*, *>?): Any? =
+        if (result?.get("kind") == "deviceReviewCheck") result["reference"] else result?.get("originalOperationRef")
+
     internal fun usesBusinessForOwnerClose(expected: Business): Boolean { checked(); return business === expected }
     internal fun hasAttachedBusinessForOwnerClose(): Boolean { checked(); return business != null }
     internal fun hasWorkBlockingOwnerClose(): Boolean {
@@ -298,7 +329,7 @@ internal class VeilSocialMessagingCoordinator {
             "query", "matches", "messageId", "excerpt", "nextBeforeMessageId",
             "messageWindow", "mode", "anchorMessageId", "hasEarlier", "lastSyncObservation", "lastHistoryObservation"
         )
-        private fun publicRecord(raw: Map<String, Any?>): Map<String, Any?> {
+        private fun publicRecord(raw: Map<String, Any?>, deviceRoute: Boolean): Map<String, Any?> {
             if (raw.containsKey("eventObservation")) require(raw["kind"] == "originalReview" &&
                 raw["eventObservation"] == "present" && raw["resolution"] == "unresolved" &&
                 raw["nextStep"] == "review-only") { "VEIL_PRODUCT_EVENT_OBSERVATION_NOT_AUTHORITY" }
@@ -319,13 +350,31 @@ internal class VeilSocialMessagingCoordinator {
                         Collections.unmodifiableList(value.map { copy(it, depth + 1) })
                     }
                     is Map<*, *> -> {
-                        require(value.size <= 32 && value.keys.all { it is String && it in publicKeys })
+                        // The extra receipt fields are legal only in the typed
+                        // top-level F06 response, never a generic snapshot row.
+                        val deviceReceipt = if (depth == 0 && value.containsKey("deviceReceipt")) {
+                            require(deviceRoute && value["kind"] in setOf("originalReview", "retainedDeviceStatus") &&
+                                (value["originalOperationRef"] as? String)?.matches(VeilDeviceRevocationEntry.deviceReference) == true)
+                            val receipt = value["deviceReceipt"] as VeilDeviceReviewReceipt
+                            require(value["resolution"] == receipt.resolution)
+                            val details = receipt.presentation()
+                            if (value["kind"] == "retainedDeviceStatus") require(value["id"] == details["id"])
+                            else require(value["nextStep"] == receipt.nextStep)
+                            details
+                        } else null
+                        require(value.size <= 32 && value.keys.all {
+                            it is String && (it in publicKeys || (it == "deviceReceipt" && deviceReceipt != null))
+                        })
                         if (value.containsKey("lastSyncObservation")) require(value["kind"] == "AUTHORIZED" &&
                             value["lastSyncObservation"] in setOf("UNKNOWN", "NOT_OBSERVED", "TEMPORARY_FAILURE", "RATE_WAITING", "RATE_READY", "PARTIAL", "COMPLETED"))
                         if (value.containsKey("lastHistoryObservation")) require(value["kind"] == "AUTHORIZED" &&
                             value["lastHistoryObservation"] in setOf("UNKNOWN", "NOT_OBSERVED", "TEMPORARY_FAILURE", "RATE_WAITING", "RATE_READY", "RESPONSE_RECEIVED"))
                         val out = linkedMapOf<String, Any?>()
-                        value.forEach { (key, item) -> out[key as String] = copy(item, depth + 1) }
+                        value.forEach { (key, item) ->
+                            out[key as String] = if (key == "deviceReceipt" && deviceReceipt != null) {
+                                Collections.unmodifiableMap(deviceReceipt.mapValues { copy(it.value, depth + 2) })
+                            } else copy(item, depth + 1)
+                        }
                         Collections.unmodifiableMap(out)
                     }
                     else -> error("VEIL_PRODUCT_NON_PUBLIC_OUTPUT")

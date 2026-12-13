@@ -2,8 +2,10 @@ import {decodeLoginFailureDiagnostic, type LoginFailureDiagnostic} from './login
 import type {AccountEntryCase} from './accountEntry';
 import {decodeReturnLinkDiagnostic, type ReturnLinkDiagnostic} from './returnLinkDiagnostic';
 
-export const accountLoginStatuses = ['UNAVAILABLE', 'VERIFIED_CALLBACK_REQUIRED', 'AUTHORIZATION_OPENED', 'AWAIT_CALLBACK', 'REVIEW_REQUIRED', 'ACCOUNT_OBSERVED', 'CANCELLED', 'REFUSED', 'BUSY', 'OBSERVATION_PENDING', 'CLOSED'] as const;
+export const accountLoginStatuses = ['UNAVAILABLE', 'INSTALLATION_NOT_REGISTERED', 'SIGN_IN_SERVICE_EXPIRED', 'SIGN_IN_CHECK_UNAVAILABLE', 'VERIFIED_CALLBACK_REQUIRED', 'AUTHORIZATION_OPENED', 'AWAIT_CALLBACK', 'REVIEW_REQUIRED', 'ACCOUNT_OBSERVED', 'CANCELLED', 'REFUSED', 'BUSY', 'OBSERVATION_PENDING', 'CLOSED'] as const;
 export type AccountLoginStatus = typeof accountLoginStatuses[number];
+export const signInCheckPending = (status: AccountLoginStatus | null) =>
+  status === 'INSTALLATION_NOT_REGISTERED' || status === 'SIGN_IN_SERVICE_EXPIRED' || status === 'SIGN_IN_CHECK_UNAVAILABLE';
 export type AccountLoginResult = Readonly<{status: AccountLoginStatus; deviceAuthorization: 'REQUIRED'}>;
 export type AccountLoginOriginal = Readonly<{status: AccountLoginStatus; deviceAuthorization: 'REQUIRED'; scope: 'PROCESS' | 'NATIVE_STORAGE'; originalState: 'ABSENT' | 'RETAINED' | 'UNAVAILABLE'; intent: AccountEntryCase | null}>;
 /** UI ownership only; never appended to the native two-field projection. */
@@ -167,11 +169,11 @@ export class AccountLoginGate {
   }
 
   /** Explicit user continuation of the SAME native-stored request, never a new intent. */
-  async resumeOriginal(timeoutMs = 31_000): Promise<AccountLoginResult> {
-    return this.originalIntent === null ? result('REVIEW_REQUIRED') : this.execute('resume', this.originalIntent, timeoutMs);
+  async resumeOriginal(timeoutMs = 31_000, visible: () => boolean = () => true): Promise<AccountLoginResult> {
+    return this.originalIntent === null ? result('REVIEW_REQUIRED') : this.execute('resume', this.originalIntent, timeoutMs, visible);
   }
 
-  async execute(operation: 'begin' | 'observe' | 'cancel' | 'resume', intent: AccountEntryCase, timeoutMs = 31_000): Promise<AccountLoginResult> {
+  async execute(operation: 'begin' | 'observe' | 'cancel' | 'resume', intent: AccountEntryCase, timeoutMs = 31_000, visible: () => boolean = () => true): Promise<AccountLoginResult> {
     if (!Object.hasOwn(intents, intent) || !['begin', 'observe', 'cancel', 'resume'].includes(operation) || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw Error('INVALID_ACCOUNT_LOGIN_OBSERVATION');
     if (this.activeKey === 'recover') return result('BUSY');
     if (operation === 'begin' && this.originalIntent === null) {
@@ -194,12 +196,16 @@ export class AccountLoginGate {
     if (this.active && this.activeKey !== key) return result('BUSY');
     if (!this.active) {
       if (key === 'begin') this.beginSelected = true;
+      const before = this.status;
       const call = this.loadModule().then(async module => {
         if (!module) return result('UNAVAILABLE');
         if (key === 'resume') {
           if (!module.readAccountLoginOriginal) return result('REVIEW_REQUIRED');
           const original = decodeAccountLoginOriginal(await module.readAccountLoginOriginal());
           if (original.scope !== 'NATIVE_STORAGE' || original.originalState !== 'RETAINED' || original.intent !== intent || original.status === 'CANCELLED' || original.status === 'CLOSED') return result('REVIEW_REQUIRED');
+          // Never let an older pre-check action continue a now-active login.
+          if (!visible() || ((signInCheckPending(before) || signInCheckPending(original.status)) &&
+              before !== original.status)) return result(original.status);
         }
         const raw = await (key === 'begin' || key === 'resume' ? module.beginAccountLogin(intents[intent]) : key === 'observe' ? module.observeAccountLogin() : module.cancelAccountLogin());
         this.readDiagnostics(module);

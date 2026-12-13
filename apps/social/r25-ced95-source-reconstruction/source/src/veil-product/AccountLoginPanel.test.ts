@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
-import {AccountLoginGate} from './accountLogin';
+import {AccountLoginGate, signInCheckPending} from './accountLogin';
 import type {AccountEntryCase} from './accountEntry';
 
 // Real panel handlers and real retained-attempt gate. Only rendering and native
@@ -41,7 +41,7 @@ function panel(options: {original?: unknown; holdRead?: boolean; initialStatus?:
   const imports = (id: string): any => {
     if (id === 'react') return react;
     if (id === 'react-native') return {AppState: appState, Pressable: 'Pressable', Text: 'Text', View: 'View'};
-    if (id === './accountLogin') return {accountLoginGate: gate};
+    if (id === './accountLogin') return {accountLoginGate: gate, signInCheckPending};
     if (id === './useProductTheme') return {useProductTheme: () => ({styles: {}, colors: {}})};
     return require(id);
   };
@@ -311,4 +311,41 @@ test('restoring a retained case reads only its in-process failure and keeps the 
   assert.equal(ui.gate.getSnapshot().failureDiagnostic?.businessError, 'LOGIN_ATTEMPT_REQUIRES_RESOLUTION');
   assert.equal(ui.reads(), 1);
   assert.deepEqual(ui.calls, []);
+});
+
+test('check installation and continue stays explicit, localized and distinct from a submitted sign-in', async () => {
+  for (const status of ['INSTALLATION_NOT_REGISTERED','SIGN_IN_SERVICE_EXPIRED','SIGN_IN_CHECK_UNAVAILABLE']) {
+    const ui = panel({original: retainedProgress(status), initialStatus: 'OBSERVATION_PENDING'});
+    await ui.tick();
+    assert.deepEqual(ui.calls, []);
+    const labels = () => ui.all().map(n => n.props.accessibilityLabel);
+    assert(!labels().includes('Check sign-in') && !labels().includes('Cancel sign-in') && !labels().includes('Continue sign-in'));
+    assert.equal(ui.control('Check again and continue').props.disabled,false);
+    ui.render({locale: 'zh-Hant'});
+    assert.ok(ui.control('再次檢查並繼續'));
+    ui.render({locale: 'zh'});
+    const check = ui.control('再次检查并继续');
+    assert.ok(ui.all().some(n => n.type === 'Text' && n.props.children.join('').includes('尚未提交登录请求')));
+    check.props.onPress(); check.props.onPress(); await ui.tick();
+    assert.deepEqual(ui.calls,['begin:A']);
+    check.props.onPress(); await ui.tick();
+    assert.deepEqual(ui.calls,['begin:A']);
+    ui.unmount();
+  }
+});
+
+test('a held installation check cannot begin after leaving or continue an intervening operation', async () => {
+  for (const action of ['leave','change','unmount','hide']) {
+    const ui = panel({holdProgress:true, original:retainedProgress('INSTALLATION_NOT_REGISTERED')});
+    await ui.tick();
+    ui.control('Check again and continue').props.onPress();
+    await ui.tick();
+    if (action === 'leave') ui.background();
+    if (action === 'unmount') ui.unmount();
+    if (action === 'hide') ui.render({controlsVisible:false});
+    ui.finishRead(retainedProgress(action === 'change' ? 'REVIEW_REQUIRED' : 'INSTALLATION_NOT_REGISTERED'));
+    await ui.tick();
+    assert.deepEqual(ui.calls,[]);
+    ui.unmount();
+  }
 });

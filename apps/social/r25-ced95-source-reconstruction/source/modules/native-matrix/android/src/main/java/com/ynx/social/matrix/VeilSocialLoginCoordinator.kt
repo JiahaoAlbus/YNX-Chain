@@ -15,10 +15,13 @@ import java.util.concurrent.TimeUnit
  */
 class VeilSocialLoginCoordinator private constructor(
     private val client: VeilSocialLoginClient,
-    private val browser: VeilLoginBrowserAccess
+    private val browser: VeilLoginBrowserAccess,
+    private val registration: VeilQaLoginRegistration? = null
 ) : AutoCloseable {
     constructor(browserPort: VeilSocialLoginBrowserPort, context: android.content.Context) :
-        this(VeilSocialLoginClient(context, browserPort.loginProfile), browserPort)
+        this(VeilSocialLoginClient(context, browserPort.loginProfile), browserPort,
+            if (browserPort.loginProfile == VeilSocialLoginProfile.M1_QA)
+                VeilQaLoginRegistration.forApplication(context) else null)
     private val gate = Any()
     internal fun returnLinkDiagnostic(): Map<String, Any> = browser.diagnostic()
     private val failures = VeilLoginFailureDiagnostic()
@@ -27,6 +30,9 @@ class VeilSocialLoginCoordinator private constructor(
         { task -> Thread(task, "YNX-login-owned-io").apply { isDaemon = true } }).apply { allowCoreThreadTimeOut(true) }
     private var selected: VeilSocialLoginClient.Intent? = client.retainedIntent()
     private var needsOriginalRecovery = selected != null && client.hasOriginalKey()
+    // Owned by gate. Only the non-mutating public check can re-arm this.
+    // A launch, unknown outcome, journal selection or callback never can.
+    private var compatibilityHold = false
     private var browserReserved = false
     private var status = if (selected == null) "UNAVAILABLE" else "REVIEW_REQUIRED"
     private var closed = false
@@ -494,6 +500,11 @@ class VeilSocialLoginCoordinator private constructor(
         if (selected != null) {
             if (selected != wanted) return@synchronized safe("REFUSED")
             if (cancelled) return@synchronized safe("CANCELLED")
+            if (!running && compatibilityHold && registration != null && !browserReserved &&
+                !client.hasOriginalKey() && client.retainedIntent() == null) {
+                startNewLoginLocked(wanted, activity)
+                return@synchronized snapshot()
+            }
             if (!running && client.hasOriginalKey()) launchLocked {
                 if (!browserReserved) {
                     if (!browser.reserve(activity, ::acceptCallback)) return@launchLocked "VERIFIED_CALLBACK_REQUIRED"
@@ -521,7 +532,23 @@ class VeilSocialLoginCoordinator private constructor(
             return@synchronized snapshot()
         }
         selected = wanted
+        startNewLoginLocked(wanted, activity)
+        snapshot()
+    }
+
+    private fun startNewLoginLocked(wanted: VeilSocialLoginClient.Intent, activity: Activity?) {
+        compatibilityHold = false
         launchLocked {
+            if (!allowed()) return@launchLocked "CANCELLED"
+            val check = registration?.checkBeforeStart()
+            if (check != null && check != VeilQaLoginRegistration.Decision.MATCH) {
+                synchronized(gate) {
+                    compatibilityHold = !closed && !cancelled && selected == wanted && !browserReserved &&
+                        !client.hasOriginalKey() && client.retainedIntent() == null
+                }
+                return@launchLocked check.name
+            }
+            if (!allowed()) return@launchLocked "CANCELLED"
             if (!browser.reserve(activity, ::acceptCallback)) return@launchLocked "VERIFIED_CALLBACK_REQUIRED"
             browserReserved = true
             if (!allowed()) { browser.retire(); return@launchLocked "CANCELLED" }
@@ -534,7 +561,6 @@ class VeilSocialLoginCoordinator private constructor(
                 }
             }
         }
-        snapshot()
     }
 
     /** Local fence first. Remote cancellation is attempted only when physical IO
@@ -754,6 +780,8 @@ class VeilSocialLoginCoordinator private constructor(
         }
         private fun safe(status: String): CompletableFuture<Map<String, String>> =
             CompletableFuture.completedFuture(Collections.unmodifiableMap(linkedMapOf("status" to status, "deviceAuthorization" to "REQUIRED")))
+        internal fun registrationFixture(client: VeilSocialLoginClient, browser: VeilLoginBrowserAccess,
+            check: VeilQaLoginRegistration) = VeilSocialLoginCoordinator(client, browser, check)
         internal fun publicFixture(client: VeilSocialLoginClient, browser: VeilLoginBrowserAccess) = VeilSocialLoginCoordinator(client, browser)
     }
     internal fun beginPublicControl(selected: String): CompletableFuture<Map<String, String>> = beginOwned(selected, null)

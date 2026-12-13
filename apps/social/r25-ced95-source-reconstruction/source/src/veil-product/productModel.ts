@@ -75,20 +75,31 @@ export type VeilProductCommand =
   | (ViewCommand & Readonly<{ type: 'blockContact'; peerAccountId: string }>)
   | (ViewCommand & Readonly<{ type: 'unblockContact'; peerAccountId: string }>)
   | (ViewCommand & Readonly<{ type: 'publishMoment'; body: string; audienceId: string }>)
-  | (ViewCommand & Readonly<{ type: 'reviewDevice'; deviceId: string }>)
+  | (ViewCommand & Readonly<{ type: 'inspectDeviceReview'; deviceId: string }>)
+  | (ViewCommand & Readonly<{ type: 'readRetainedDeviceReview'; deviceId?: string; reviewReference?: string }>)
+  // Old retained commands have no inspection. They can still identify an
+  // existing pending operation, never a new submission from device details.
+  | (ViewCommand & Readonly<{ type: 'reviewDevice'; deviceId: string; inspectionId?: string; reviewReference?: string }>)
   | (ViewCommand & Readonly<{ type: 'setLocalAi'; preference: 'off' | 'on' }>)
   | Readonly<{ type: 'reviewRecovery'; originalOperationRef: string }>;
 
 export type VeilProductErrorCode = 'UNAVAILABLE' | 'INPUT_INVALID' | 'LOCKED' | 'STALE_VIEW' | 'REVIEW_REQUIRED' | 'OUTCOME_UNKNOWN' | 'BOUNDARY_INVALID';
 export type VeilProductError = Readonly<{ kind: 'error'; code: VeilProductErrorCode; field?: string }>;
+export type VeilDeviceReviewReceipt = Readonly<{ id: string; directoryEpoch: string } & (
+  | {progress: 'DIRECTORY_RECORDED'; recordedDirectoryEpoch: string}
+  | {progress: 'AWAITING_CONFIRMATION' | 'SUBMISSION_UNCONFIRMED' | 'STOP_UNCONFIRMED' |
+      'UNKNOWN' | 'STOPPED_BEFORE_SUBMISSION'}
+)>;
 export type VeilProductResult =
   | VeilProductError
   | VeilMessageSearch
+  | Readonly<{ kind: 'deviceReviewCheck'; id: string; reference: string }>
+  | Readonly<{ kind: 'retainedDeviceStatus'; id: string; originalOperationRef: string; resolution: 'confirmed'|'aborted'|'unresolved'; deviceReceipt?: VeilDeviceReviewReceipt }>
   | Readonly<{ kind: 'draft'; conversationId: string; draftRevision: string; body: string; replyToMessageId: string | null; completion: 'read' | 'stored'; originalOperationRef: null }>
   | Readonly<{ kind: 'snapshot'; snapshot: VeilAuthorizedSnapshot; completion: 'read' | 'confirmed'; originalOperationRef: string | null }>
   | Readonly<{ kind: 'pending'; disposition: 'queued' | 'unknown'; originalOperationRef: string; nextStep?: 'review-only' }>
   | Readonly<{ kind: 'attachmentSelection'; selectionReference: string; displayName: string }>
-  | Readonly<{ kind: 'originalReview'; originalOperationRef: string; resolution: 'unresolved' | 'confirmed' | 'aborted'; nextStep: 'review-only' | 'none' | 'new-draft'; eventObservation?: 'present' }>
+  | Readonly<{ kind: 'originalReview'; originalOperationRef: string; resolution: 'unresolved' | 'confirmed' | 'aborted'; nextStep: 'review-only' | 'none' | 'new-draft'; eventObservation?: 'present'; deviceReceipt?: VeilDeviceReviewReceipt }>
   | Readonly<{ kind: 'recovery'; state: Extract<VeilProductSnapshot, { kind: 'RECOVERY_REQUIRED' }> }>;
 
 const bounded = (value: unknown, limit: number, empty = false): value is string =>
@@ -124,6 +135,8 @@ export function validateProductCommand(command: VeilProductCommand): VeilProduct
     blockContact: ['type', 'viewRevision', 'peerAccountId'],
     unblockContact: ['type', 'viewRevision', 'peerAccountId'],
     publishMoment: ['type', 'viewRevision', 'body', 'audienceId'],
+    inspectDeviceReview: ['type', 'viewRevision', 'deviceId'],
+    readRetainedDeviceReview: ['type', 'viewRevision'],
     reviewDevice: ['type', 'viewRevision', 'deviceId'],
     setLocalAi: ['type', 'viewRevision', 'preference'],
     reviewRecovery: ['type', 'originalOperationRef'],
@@ -131,7 +144,11 @@ export function validateProductCommand(command: VeilProductCommand): VeilProduct
   if (!Object.hasOwn(fields, command.type)) return invalid('type');
   const expected = command.type === 'saveDraft' ? [...fields.saveDraft,
     ...(Object.hasOwn(command, 'attachmentSelectionReference') ? ['attachmentSelectionReference'] : []),
-    ...(Object.hasOwn(command, 'cancelAttachmentReference') ? ['cancelAttachmentReference'] : [])] : fields[command.type];
+    ...(Object.hasOwn(command, 'cancelAttachmentReference') ? ['cancelAttachmentReference'] : [])] :
+    command.type === 'readRetainedDeviceReview' && (Object.hasOwn(command, 'deviceId') || Object.hasOwn(command, 'reviewReference'))
+      ? [...fields.readRetainedDeviceReview, 'deviceId', 'reviewReference'] :
+    command.type === 'reviewDevice' && (Object.hasOwn(command, 'inspectionId') || Object.hasOwn(command, 'reviewReference'))
+      ? [...fields.reviewDevice, 'inspectionId', 'reviewReference'] : fields[command.type];
   const actual = Object.keys(command);
   if (actual.length !== expected.length || actual.some(key => !expected.includes(key))) return invalid('command');
   if (command.type === 'reviewRecovery') return reference(command.originalOperationRef) ? null : invalid('originalOperationRef');
@@ -174,7 +191,16 @@ export function validateProductCommand(command: VeilProductCommand): VeilProduct
     case 'publishMoment':
       if (!bounded(command.body, productLimits.moment)) return invalid('body');
       return reference(command.audienceId) ? null : invalid('audienceId');
-    case 'reviewDevice': return reference(command.deviceId) ? null : invalid('deviceId');
+    case 'inspectDeviceReview': return reference(command.deviceId) ? null : invalid('deviceId');
+    case 'readRetainedDeviceReview':
+      if (!Object.hasOwn(command, 'deviceId')) return null;
+      return typeof command.deviceId === 'string' && /^[!-~]{1,128}$/.test(command.deviceId) &&
+        deviceReviewReference(command.reviewReference) ? null : invalid('deviceId');
+    case 'reviewDevice':
+      if (Object.hasOwn(command, 'inspectionId') && (typeof command.inspectionId !== 'string' ||
+        !/^[1-9][0-9]{0,15}$/.test(command.inspectionId) || !Number.isSafeInteger(Number(command.inspectionId)) ||
+        !deviceReviewReference(command.reviewReference))) return invalid('deviceId');
+      return reference(command.deviceId) ? null : invalid('deviceId');
     case 'setLocalAi': return command.preference === 'off' || command.preference === 'on' ? null : invalid('preference');
     default: return invalid('type');
   }

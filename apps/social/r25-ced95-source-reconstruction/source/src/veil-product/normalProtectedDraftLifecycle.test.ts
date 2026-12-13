@@ -73,6 +73,7 @@ function screen(width = 1000, customize: (view: any) => any = value => value, lo
   let sendReply: ((reply: unknown) => void) | null = null;
   let holdOpen = false;
   const commands: any[] = [];
+  const commandContexts: Array<{callId:number; epoch:number; accountViewRef:string; viewRevision:string}> = [];
   const consumer = {
     readAccountEntryCapabilities: () => accountEntryCapabilities, readAccountBindingInput: () => ({status: 'UNAVAILABLE_AUTH_PRODUCER'}),
     advanceAccountBindingContext: async () => {}, subscribeInvalidation: () => () => {},
@@ -84,6 +85,7 @@ function screen(width = 1000, customize: (view: any) => any = value => value, lo
     },
     execute: async (command: any, context: any) => {
       commands.push(command);
+      commandContexts.push(context);
       if (command.type === 'markConversationRead') {
         actualView = {...actualView, viewRevision: `public-read-${commands.length}`,
           conversations: actualView.conversations.map((row: any) => row.id === command.conversationId ? {...row, unreadCount: 0} : row)};
@@ -160,7 +162,7 @@ function screen(width = 1000, customize: (view: any) => any = value => value, lo
   const control = (label: string) => {const value = all(node => node.props?.accessibilityLabel === label)[0]; assert.ok(value, label); return value;};
   const tick = async () => {for (let i = 0; i < 8; i++) await Promise.resolve(); render();};
   render();
-  return {render, publish, publishSnapshot, all, control, tick, controller, snapshot, commands,
+  return {render, publish, publishSnapshot, all, control, tick, controller, snapshot, commands, commandContexts,
     focusReadQuery() {focused = false; control('Local message query').props.ref.current = {isFocused: () => true};},
     focusComposer(value = true) {focused = value; const input = all(node => node.type === 'TextInput' && node.props.multiline)[0]; assert.ok(input?.props.ref); input.props.ref.current = {isFocused: () => focused};},
     attachSearchFocus() {control('Search conversations and messages').props.ref.current = {focus: () => {searchFocusCount++;}};},
@@ -373,13 +375,56 @@ test('unblock confirmation does not optimistically restore friendship or remove 
   if (snapshot?.kind === 'AUTHORIZED') {assert.equal(snapshot.contacts.length, 0); assert.equal(snapshot.blockedContacts.length, 1);}
 });
 
+const inspectRemoval = 'Check device removal availability';
+const reviewRemoval = 'Review device removal';
+const inspectCommand = {type:'inspectDeviceReview', viewRevision:'public-view', deviceId:'public-device-a'} as const;
+// Synthetic inspection metadata for the root driver only. No approval, click
+// receipt, successful submission or Native authority is supplied here.
+const selectionReply = {kind:'deviceReviewCheck', id:inspectCommand.deviceId,
+  reference:'f06.00000000-0000-4000-8000-000000000001'} as const;
+function deviceButtons(ui: ReturnType<typeof screen>, label: string) {
+  return ui.all(node => node.type === 'Pressable' && node.props.accessibilityLabel === label).length;
+}
+async function inspectOriginalDisplay(ui: ReturnType<typeof screen>) {
+  assert.equal(deviceButtons(ui, 'Devices & recovery'), 0);
+  assert.equal(deviceButtons(ui, reviewRemoval), 0);
+  assert.equal(ui.controller.canExecute('reviewDevice'), false);
+  await ui.open(inspectRemoval);
+  assert.deepEqual(ui.commands, [inspectCommand]);
+  assert.equal(deviceButtons(ui, reviewRemoval), 0);
+  const context = ui.commandContexts[0]!;
+  assert.equal(context.accountViewRef, 'public-account');
+  assert.equal(context.viewRevision, inspectCommand.viewRevision);
+  ui.finish(selectionReply);
+  await ui.tick();
+  assert.equal(deviceButtons(ui, reviewRemoval), 1);
+  assert.equal(ui.controller.getSnapshot().deviceCheck?.inspectionId, String(context.callId));
+  return {type:'reviewDevice', viewRevision:context.viewRevision, deviceId:selectionReply.id,
+    inspectionId:String(context.callId), reviewReference:selectionReply.reference} as const;
+}
+
 test('device settings render native elements without raw expression text and preserve exact device action', async () => {
   const ui = screen(390, value => ({...value, devices: [{id: 'public-device-a', label: 'Public device', state: 'approved'}], actions: [...value.actions, 'reviewDevice']}));
   await ui.open('Profile'); await ui.open('Personal devices'); await ui.open('View device: Public device');
   assert.equal(ui.commands.length, 0);
   const raw = ui.all(node => node.type !== 'Text' && Array.isArray(node.props?.children) && node.props.children.some((child: unknown) => typeof child === 'string' && child.trim().length));
   assert.equal(raw.length, 0, 'native layout must not contain bare expression text outside Text');
-  await ui.open('Devices & recovery'); assert.equal(ui.commands[0]?.type, 'reviewDevice'); assert.equal(ui.commands[0]?.deviceId, 'public-device-a');
+  const launch = await inspectOriginalDisplay(ui);
+  const press = ui.control(reviewRemoval).props.onPress;
+  press(); press(); await ui.tick();
+  assert.deepEqual(ui.commands, [inspectCommand, launch]);
+  assert.equal(ui.commands[1]?.type, 'reviewDevice'); assert.equal(ui.commands[1]?.deviceId, 'public-device-a');
+  assert.equal(ui.commandContexts[1]?.accountViewRef, ui.commandContexts[0]?.accountViewRef);
+  assert.equal(ui.commandContexts[1]?.epoch, ui.commandContexts[0]?.epoch);
+  assert.ok(ui.commandContexts[1]!.callId > ui.commandContexts[0]!.callId);
+  ui.finish({kind:'error', code:'OUTCOME_UNKNOWN'}); await ui.tick();
+  press(); await ui.tick();
+  assert.deepEqual(ui.commands, [inspectCommand, launch]);
+  const pending = ui.controller.getSnapshot().pending;
+  assert.equal(pending.length,1);
+  assert.deepEqual(pending[0]?.command,launch);
+  assert.equal(pending[0]?.resolution,'unresolved');
+  assert.equal(pending[0]?.disposition,'unknown');
 });
 
 test('access page navigation keeps a single observer and never starts login or device setup', async () => {
@@ -417,12 +462,68 @@ test('browser access progress remains associated with the same retained original
 
 test('device detail back returns to devices and cannot dispatch a late previous-account review', async () => {
   const ui = screen(390, value => ({...value, devices: [{id: 'public-device-a', label: 'Scoped public device', state: 'pending'}], actions: [...value.actions, 'reviewDevice']}));
-  await ui.open('Profile'); await ui.open('Personal devices'); await ui.open('View device: Scoped public device');
-  const oldReview = ui.control('Devices & recovery').props.onPress; assert.equal(ui.commands.length, 0);
+  await ui.open('Profile'); await ui.open('Personal devices');
+  const oldDetail = ui.control('View device: Scoped public device').props.onPress;
+  await ui.open('View device: Scoped public device');
+  assert.equal(ui.commands.length, 0);
+  assert.equal(deviceButtons(ui, 'Devices & recovery') + deviceButtons(ui, inspectRemoval) + deviceButtons(ui, reviewRemoval), 0);
+  assert.equal(ui.controller.beginExecute(inspectCommand), null);
+  assert.equal(ui.controller.canExecute('reviewDevice'), false);
+  assert.ok(ui.all(node => node.type === 'Text' && node.props?.children?.includes('Awaiting approval')).length);
   assert.equal(ui.back(), true); assert.ok(ui.control('View device: Scoped public device'));
-  await ui.open('View device: Scoped public device'); ui.publishSnapshot({...ui.snapshot('public-account-b'), devices: []}); await ui.tick(); oldReview(); await ui.tick();
+  await ui.open('View device: Scoped public device'); ui.publishSnapshot({...ui.snapshot('public-account-b'), devices: []}); await ui.tick(); oldDetail(); await ui.tick();
   assert.equal(ui.commands.length, 0); assert.equal(ui.all(node => node.type === 'Text' && node.props?.children?.includes('Scoped public device')).length, 0);
 });
+test('device detail back discards a real second-stage callback before re-entry and account change',async()=>{
+  const ui = screen(390, value => ({...value, devices: [{id:'public-device-a',label:'Scoped public device',state:'approved'}], actions:[...value.actions,'reviewDevice']}));
+  await ui.open('Profile'); await ui.open('Personal devices'); await ui.open('View device: Scoped public device');
+  assert.equal(ui.commands.length, 0);
+  const launch = await inspectOriginalDisplay(ui);
+  const oldReview = ui.control(reviewRemoval).props.onPress;
+  assert.equal(ui.commands.filter(command=>command.type==='reviewDevice').length, 0);
+  assert.equal(ui.back(), true); assert.ok(ui.control('View device: Scoped public device'));
+  await ui.open('View device: Scoped public device');
+  oldReview(); await ui.tick();
+  assert.equal(ui.controller.beginExecute(launch),null);
+  assert.deepEqual([...ui.commands],[inspectCommand]);
+  ui.publishSnapshot({...ui.snapshot('public-account-b'), devices: []}); await ui.tick(); oldReview(); await ui.tick();
+  assert.deepEqual([...ui.commands],[inspectCommand]);
+  assert.equal(ui.commands.filter(command=>command.type==='reviewDevice').length, 0);
+  assert.equal(ui.all(node => node.type === 'Text' && node.props?.children?.includes('Scoped public device')).length, 0);
+  assert.equal(ui.controller.getSnapshot().pending.length,0);
+});
+for(const mode of ['public-only','no-holder','expired','wrong-id','revoked','pending'] as const) {
+  test('device settings render no review from a hint or invalid check '+mode, async()=>{
+    const ui = screen(390, value => ({...value,devices:[{id:'public-device-a',label:'Public device',state:'approved'}],actions:[...value.actions,'reviewDevice']}));
+    await ui.open('Profile'); await ui.open('Personal devices'); await ui.open('View device: Public device');
+    assert.equal(ui.commands.length,0);
+    assert.equal(deviceButtons(ui, 'Devices & recovery') + deviceButtons(ui, reviewRemoval),0);
+    assert.equal(ui.controller.canExecute('reviewDevice'),false);
+    const unselected = {type:'reviewDevice',deviceId:inspectCommand.deviceId,viewRevision:inspectCommand.viewRevision,
+      inspectionId:'1',reviewReference:selectionReply.reference} as const;
+    assert.equal(ui.controller.beginExecute(unselected), null);
+    if(mode==='public-only'){
+      assert.deepEqual(ui.commands,[]);
+      return;
+    }
+    if(mode==='revoked'||mode==='pending'){
+      await inspectOriginalDisplay(ui);
+      const oldReview=ui.control(reviewRemoval).props.onPress;
+      ui.publishSnapshot({...ui.snapshot(),devices:[{id:'public-device-a',label:'Public device',state:mode}]});
+      await ui.tick(); oldReview(); await ui.tick();
+      assert.equal(ui.controller.beginExecute(inspectCommand),null);
+    }else{
+      await ui.open(inspectRemoval);
+      ui.finish(mode==='wrong-id'?{...selectionReply,id:'other'}:
+        {kind:'error',code:mode==='expired'?'STALE_VIEW':'UNAVAILABLE'});
+      await ui.tick();
+    }
+    assert.deepEqual(ui.commands,[inspectCommand]);
+    assert.equal(deviceButtons(ui,reviewRemoval),0);
+    assert.equal(ui.controller.canExecute('reviewDevice'),false);
+    assert.equal(ui.controller.getSnapshot().pending.length,0);
+  });
+}
 const withPublicRecovery = (value: any) => ({...value, recoveries: [{originalOperationRef: 'public-original-a', label: 'Public retained operation', state: 'unknown'}]});
 test('original operation details open read-only and query the exact native original without resending', async () => {
   const ui = screen(390, withPublicRecovery); await ui.open('Profile'); await ui.open('Account & device recovery'); await ui.open('View operation: Public retained operation');

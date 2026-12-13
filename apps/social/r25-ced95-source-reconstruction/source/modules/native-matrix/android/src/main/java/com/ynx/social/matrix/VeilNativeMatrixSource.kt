@@ -11,7 +11,8 @@ import org.json.JSONTokener
  * bridge to the already accepted native owner, not a map, SSO result, grant
  * verifier, test provider, or a newly constructed storage authority. */
 internal class VeilNativeMatrixSource private constructor(
-    private val ports: VeilNativeProductPorts
+    private val ports: VeilNativeProductPorts,
+    private val installedPackage: String?
 ) : VeilMatrixProductBinding.NativeSource {
     internal class Refused(val status: Long) : IllegalStateException("VEIL_MATRIX_SOURCE_REFUSAL_$status")
     private val worker = Thread.currentThread()
@@ -28,21 +29,28 @@ internal class VeilNativeMatrixSource private constructor(
     private var directoryOpenSelected = false
     private var directoryFailure: Throwable? = null
     private var directoryUi: VeilOwnDirectoryUi? = null
-    internal fun observeOwnDirectoryForUi(action: String): Map<String, Any?> {
+    internal fun observeOwnDirectoryForUi(action: String, expectedAccount: String? = null): Map<String, Any?> {
         worker()
+        // Never enter transaction recovery from this independent device screen.
+        if (action != "close" && transaction != null) return VeilOwnDirectoryUi.unavailable()
         val ui = directoryUi ?: VeilOwnDirectoryUi(object : VeilOwnDirectoryUi.Original {
-            override fun account() = identity().accountViewRef
+            override fun account(): String {
+                // identity() brackets the binding with current(selector) AND the
+                // original accepted DEVICE (warm or cold) on this exact worker.
+                check(transaction == null && initialized && originalIdentity != null)
+                return identity().accountViewRef
+            }
             override fun open() = openOwnDirectoryReadForOwner()
             override fun read() = readOwnDirectoryDataForOwner()
-            override fun revalidateData() {
+            override fun revalidateData(): ByteArray {
                 // Frozen Native contract: subsequent read checks SAME captured
                 // DATA/Auth current and never dispatches another request/nonce.
-                readOwnDirectoryDataForOwner()
+                return readOwnDirectoryDataForOwner()
             }
             override fun inventory() = ownDirectoryCleanupInventoryForOwner()
             override fun close() { drainOwnDirectoryBeforeSourceClose() }
         }).also { directoryUi = it }
-        return ui.observe(action)
+        return ui.observe(action, expectedAccount)
     }
     private fun rememberDirectory(failure: Throwable) {
         if (directoryFailure == null) directoryFailure = failure
@@ -291,6 +299,7 @@ internal class VeilNativeMatrixSource private constructor(
                 require(address.size == 2)
                 bounded(address[0], 2048); reference(address[1]); require(address[1].startsWith("@"))
                 checkCurrent()
+                installedPackage?.let { VeilSocialQaCourierTransport.requireEnrolledAddress(it, address[0], address[1]) }
                 val token = VeilNativeMatrixSourceJni.courierToken(selector)
                 try {
                     require(token.size in 1..4096 && token.all { it.code in 33..126 })
@@ -1006,10 +1015,16 @@ internal class VeilNativeMatrixSource private constructor(
         fun capture(ports: VeilNativeProductPorts, retain: (VeilNativeMatrixSource) -> Unit): VeilNativeMatrixSource =
             capture(ports, null, retain)
         fun capture(ports: VeilNativeProductPorts, courierRecord: ByteArray?,
-                    retain: (VeilNativeMatrixSource) -> Unit): VeilNativeMatrixSource {
+                    retain: (VeilNativeMatrixSource) -> Unit): VeilNativeMatrixSource =
+            captureOwned(ports, courierRecord, null, retain)
+        fun captureInstalled(ports: VeilNativeProductPorts, courierRecord: ByteArray?, context: android.content.Context,
+                             retain: (VeilNativeMatrixSource) -> Unit): VeilNativeMatrixSource =
+            captureOwned(ports, courierRecord, context.applicationContext.packageName, retain)
+        private fun captureOwned(ports: VeilNativeProductPorts, courierRecord: ByteArray?, installedPackage: String?,
+                                 retain: (VeilNativeMatrixSource) -> Unit): VeilNativeMatrixSource {
             check(available()) { "VEIL_MATRIX_SOURCE_ABI_REQUIRED" }
             ports.requireAcceptedDeviceCurrent()
-            val original = VeilNativeMatrixSource(ports)
+            val original = VeilNativeMatrixSource(ports, installedPackage)
             retain(original)
             original.initialize(courierRecord)
             return original

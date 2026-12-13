@@ -52,8 +52,8 @@ class VeilInitialPrekeyProfileTest {
                 assertThrows(IllegalArgumentException::class.java) { VeilInitialPrekeyHttp.targetData(p, operation) }
     }
     @Test fun qaUsesExistingExactTls13PinAndNormalHostnameVerifier() {
-        val actual = VeilInitialPrekeyHttp.configuredClient(VeilInitialPrekeyHttp.Profile.QA)
-        val expected = VeilSocialQaLoopbackTls.configure(OkHttpClient.Builder(), VeilSocialLoginProfile.M1_QA).build()
+        val actual = VeilInitialPrekeyHttp.configuredClient(VeilInitialPrekeyHttp.Profile.SG_QA)
+        val expected = VeilSocialQaLoginTransport.configure(VeilSocialLoginProfile.M1_QA).build()
         assertSame(OkHttpClient().hostnameVerifier, actual.hostnameVerifier)
         assertEquals(expected.certificatePinner, actual.certificatePinner)
         assertEquals(listOf(TlsVersion.TLS_1_3), actual.connectionSpecs.single().tlsVersions)
@@ -79,7 +79,7 @@ class VeilInitialPrekeyProfileTest {
         assertEquals(baseline.x509TrustManager!!.acceptedIssuers.toList(), actual.x509TrustManager!!.acceptedIssuers.toList())
     }
     @Test fun qaRejectsMissingOrAmbiguousConnectionCloseBeforeIo() {
-        val profile = VeilInitialPrekeyHttp.Profile.QA
+        val profile = VeilInitialPrekeyHttp.Profile.SG_QA
         val client = VeilInitialPrekeyHttp.configuredClient(profile)
         val original = VeilInitialPrekeyHttp.requestBuilder(profile, "claim", byteArrayOf(1).toRequestBody())
         for (invalid in listOf(original.build().newBuilder().removeHeader("Connection"),
@@ -91,7 +91,7 @@ class VeilInitialPrekeyProfileTest {
         }
     }
     @Test fun wrongAuthoritySchemePortPathAndOriginAreRefusedBeforeIo() {
-        val actual = VeilInitialPrekeyHttp.configuredClient(VeilInitialPrekeyHttp.Profile.QA)
+        val actual = VeilInitialPrekeyHttp.configuredClient(VeilInitialPrekeyHttp.Profile.SG_QA)
         for (url in listOf("https://social-qa.ynxweb4.com:18443/m1qa/v4/prekeys/claim",
             "https://localhost:18443/m1qa/v4/prekeys/claim", "http://127.0.0.1:18443/m1qa/v4/prekeys/claim",
             "https://127.0.0.1:443/m1qa/v4/prekeys/claim", "https://127.0.0.1:18443/v4/prekeys/claim",
@@ -104,9 +104,52 @@ class VeilInitialPrekeyProfileTest {
         }
         for (origin in listOf("https://other.invalid", "https://127.0.0.1:18443")) {
             assertThrows(IllegalStateException::class.java) {
-                actual.newCall(Request.Builder().url(VeilInitialPrekeyHttp.targetData(VeilInitialPrekeyHttp.Profile.QA, "claim"))
+                actual.newCall(Request.Builder().url(VeilInitialPrekeyHttp.targetData(VeilInitialPrekeyHttp.Profile.SG_QA, "claim"))
                     .header("Origin", origin).post(byteArrayOf(1).toRequestBody()).build()).execute().close()
             }
+        }
+    }
+    @Test fun signedDeviceAuthorityAndActualHttpTargetMoveTogetherOnlyForNewQaOperations() {
+        val qa = VeilInitialPrekeyHttp.profileForPackage("com.ynx.social.m1qa")
+        assertEquals(VeilInitialPrekeyHttp.Profile.SG_QA, qa)
+        assertEquals(VeilInitialPrekeyHttp.Profile.PRODUCTION,
+            VeilInitialPrekeyHttp.profileForPackage("com.ynx.social"))
+        assertThrows(IllegalStateException::class.java) { VeilInitialPrekeyHttp.profileForPackage("unknown") }
+        for (op in listOf("publish", "claim", "authorize", "authorize/query")) {
+            val raw = VeilInitialPrekeyHttp.transportData(qa, op)
+            val target = VeilInitialPrekeyHttp.requestBuilder(qa, op, byteArrayOf(1).toRequestBody()).build()
+            val signed = JSONObject(String(raw, Charsets.UTF_8))
+            assertEquals("social.ynxweb4.com:19443", signed.getString("authority"))
+            assertEquals("https://social.ynxweb4.com:19443/m1qa/v4/prekeys/$op", target.url.toString())
+            assertEquals(target.url.encodedPath, signed.getString("path"))
+            assertEquals(target.header("Origin"), signed.getString("origin"))
+            assertEquals(target.method, signed.getString("method"))
+            if (op == "publish" || op == "claim") {
+                VeilInitialPrekeyHttp.requireOriginalTransport(qa, op, raw)
+                val legacy = VeilInitialPrekeyHttp.transportData(VeilInitialPrekeyHttp.Profile.QA, op)
+                val copy = legacy.copyOf()
+                assertThrows(IllegalStateException::class.java) {
+                    VeilInitialPrekeyHttp.requireOriginalTransport(qa, op, legacy)
+                }
+                assertArrayEquals(copy, legacy)
+            }
+        }
+    }
+    @Test fun onlyThePrivateRelayAndUnambiguousHeadersAreAllowed() {
+        val qa = VeilInitialPrekeyHttp.Profile.SG_QA
+        val client = VeilInitialPrekeyHttp.configuredClient(qa)
+        assertEquals("127.0.0.1", client.dns.lookup("social.ynxweb4.com").single().hostAddress)
+        assertThrows(java.net.UnknownHostException::class.java) { client.dns.lookup("other.invalid") }
+        val req = VeilInitialPrekeyHttp.requestBuilder(qa, "publish", byteArrayOf(1).toRequestBody()).build()
+        for (bad in listOf(req.newBuilder().addHeader("Host", "other.invalid"),
+            req.newBuilder().addHeader("Origin", VeilSocialQaLoginTransport.ORIGIN),
+            req.newBuilder().url("https://social.ynxweb4.com/m1qa/v4/prekeys/publish"),
+            req.newBuilder().url("https://127.0.0.1:18443/m1qa/v4/prekeys/publish"),
+            req.newBuilder().url("https://social.ynxweb4.com:19443/m1qa/v4/prekeys/publish?x=1"))) {
+            val error = assertThrows(IllegalStateException::class.java) {
+                client.newCall(bad.build()).execute().close()
+            }
+            assertEquals("VEIL_PREKEY_TRANSPORT_PROFILE_MISMATCH", error.message)
         }
     }
 }

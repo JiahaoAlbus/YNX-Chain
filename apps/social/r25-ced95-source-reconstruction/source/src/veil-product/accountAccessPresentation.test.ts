@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import {AccountLoginGate} from './accountLogin';
+import {AccountLoginGate, signInCheckPending} from './accountLogin';
 import type {AccountEntryCase} from './accountEntry';
 
 // Real production panel and gate. PUBLIC native replies and hook events only;
@@ -37,7 +37,7 @@ function panel(original: unknown = {version: 1, scope: 'PROCESS', originalState:
   const imports = (name: string) => {
     if (name === 'react') return react;
     if (name === 'react-native') return {AppState: appState, Pressable: 'Pressable', Text: 'Text', View: 'View'};
-    if (name === './accountLogin') return {accountLoginGate: gate};
+    if (name === './accountLogin') return {accountLoginGate: gate, signInCheckPending};
     if (name === './copy') return {productCopy: (_locale: string, key: string) => key};
     if (name === './useProductTheme') return {useProductTheme: () => ({styles: {}, colors: {}})};
     throw new Error(`unexpected import ${name}`);
