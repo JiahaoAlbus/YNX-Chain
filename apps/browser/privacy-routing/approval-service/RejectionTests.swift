@@ -22,6 +22,24 @@ import Foundation
                     challenge:UUID().uuidString, previousGrant:previous)
             }
             let q = question(1)
+            // No key or XPC. Only a denial is representable, for either route.
+            var observations = 0
+            let missing = ApprovalSession.enrollmentDenial(for: q, live: { true }) { observations += 1 }
+            precondition(missing == .evidence && observations == 1)
+            precondition(ApprovalSession.enrollmentDenial(for: q, live: { true }) {
+                throw ApprovalFailure.rejected
+            } == .protection)
+            var alive = true
+            let lost = ApprovalSession.enrollmentDenial(for: q, live: { alive }) { alive = false }
+            precondition(lost == .protection)
+            precondition(ApprovalSession.enrollmentDenial(for: q, live: { false }) {
+                fatalError("stopped observer called")
+            } == .protection)
+            for renewal in [question(2), question(1, previous: UUID().uuidString)] {
+                precondition(ApprovalSession.enrollmentDenial(for: renewal, live: { true }) {
+                    fatalError("renewal must revoke immediately")
+                } == .evidence)
+            }
             let bytes = try Wire.encode(q)
             let decoded = try ReviewQuestion.parse(bytes)
             try session.validateSequence(decoded, now:.now)

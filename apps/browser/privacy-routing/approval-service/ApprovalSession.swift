@@ -84,6 +84,17 @@ struct ApprovalSession {
         } else if q.previousGrant != nil || q.sequence != 1 { throw ApprovalFailure.rejected }
     }
 
+    // Enrollment must be diagnosable before the first evidence envelope exists.
+    // This one-shot observation can only select a denial. Never call the signer,
+    // allocate a grant or wait for the filter during a failed renewal.
+    static func enrollmentDenial(for q: ReviewQuestion, live: () -> Bool,
+                                  observe: () throws -> Void) -> ApprovalDenial {
+        guard q.sequence == 1, q.previousGrant == nil else { return .evidence }
+        guard live() else { return .protection }
+        do { try observe() } catch { return .protection }
+        return live() ? .evidence : .protection
+    }
+
     mutating func sign(_ bytes: Data, question q: ReviewQuestion, peer: RoutePeer, source: ApprovalSource,
                        observer: ApprovalObservation, live: () -> Bool) throws -> Data {
         let start = ContinuousClock.now
@@ -99,7 +110,12 @@ struct ApprovalSession {
             evidence = try source.current(mode: q.binding.mode)
             try evidence.match(bindingJSON: binding, deviceBinding: source.device)
             guard evidenceDigest == nil || evidenceDigest == evidence.evidenceDigest else { throw ApprovalDenial.evidence }
-        } catch { throw ApprovalDenial.evidence }
+        } catch {
+            throw Self.enrollmentDenial(for: q, live: live) {
+                try observer.confirm(bytes, provider: q.binding.providerSHA256)
+                try peer.validate()
+            }
+        }
         do { try observer.confirm(bytes, provider: q.binding.providerSHA256) }
         catch { throw ApprovalDenial.protection }
         try peer.validate()

@@ -792,6 +792,13 @@ import CryptoKit
         if observeSearch, web.url == url, isSearchWebsite(url) { observeSearchWebsite(url) }
     }
     private func isSearchWebsite(_ url: URL) -> Bool {
+        // Bare v3 onion input becomes HTTP. Recognize only this exact Tor search
+        // service for observation; request authorization and result gates are separate.
+        if mode == .tor, url.scheme?.lowercased() == "http",
+           url.user == nil, url.password == nil, url.port == nil || url.port == 80,
+           url.host?.lowercased() == BrowserSearchProvider.duckOnionHost,
+           URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedHost?.lowercased()
+                == BrowserSearchProvider.duckOnionHost { return true }
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
         return host == "duckduckgo.com" || host.hasSuffix(".duckduckgo.com") ||

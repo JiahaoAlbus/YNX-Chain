@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--legacy-counterexample', action='store_true')
     parser.add_argument('--post-context-counterexample', action='store_true')
     parser.add_argument('--post-context-delta', action='store_true')
+    parser.add_argument('--onion-http-delta', action='store_true')
     args = parser.parse_args(); output = args.output.resolve(); output.mkdir(parents=True, mode=0o700, exist_ok=False)
     browser = Path(__file__).resolve().parents[3]
     page = browser / 'native/Sources/YNXBrowserNative/RoutedBrowserPage.swift'
@@ -86,7 +87,7 @@ import CoreFoundation
        else '    func recheckFixture() {}\n') + '\n'.join(declarations) + '\n}\n')
     (output / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
     events, failure = [], None
-    commands = [('compile', ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-target', platform.machine()+'-apple-macosx14.0', '-j', '1', '-module-cache-path', str(output/'module-cache'), '-parse-as-library', str(actual), str(output/probe.name), str(output/omnibox.name), '-o', str(output/'search-delta')], 90), ('new-delta', [str(output/'search-delta')] + (['--legacy-counterexample'] if args.legacy_counterexample else []) + (['--post-context-counterexample'] if args.post_context_counterexample else []) + (['--post-context-delta'] if args.post_context_delta else []), 12)]
+    commands = [('compile', ['/usr/bin/xcrun', 'swiftc', '-swift-version', '6', '-target', platform.machine()+'-apple-macosx14.0', '-j', '1', '-module-cache-path', str(output/'module-cache'), '-parse-as-library', str(actual), str(output/probe.name), str(output/omnibox.name), '-o', str(output/'search-delta')], 90), ('new-delta', [str(output/'search-delta')] + (['--legacy-counterexample'] if args.legacy_counterexample else []) + (['--post-context-counterexample'] if args.post_context_counterexample else []) + (['--post-context-delta'] if args.post_context_delta else []) + (['--onion-http-delta'] if args.onion_http_delta else []), 12)]
     for name, command, budget in commands:
         start = time.monotonic(); p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE); timeout = False
         try: stdout, stderr = p.communicate(timeout=budget)

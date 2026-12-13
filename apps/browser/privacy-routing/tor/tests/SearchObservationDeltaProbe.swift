@@ -53,6 +53,98 @@ enum FixtureMode { case tor, nym }
             let url = URL(string: "https://duckduckgo.com/?q=PUBLIC-offline-fixture")!
             let navigation = WKNavigation()
             let legacy = CommandLine.arguments.contains("--legacy-counterexample")
+            if CommandLine.arguments.contains("--onion-http-delta") {
+                let host = BrowserSearchProvider.duckOnionHost
+                let bare = try BrowserOmnibox.resolveOmnibox(host, allowTorOnion: true)
+                try check(bare.scheme == "http" && bare.host == host, "actual-bare-onion-resolver-produces-http")
+                for origin in ["http://\(host)", "http://\(host.uppercased()):80",
+                               "https://\(host)", "https://\(host):443",
+                               "https://duckduckgo.com", "https://html.duckduckgo.com"] {
+                    let target = URL(string: origin + "/?q=PUBLIC-offline-fixture")!
+                    let page = ActualSearchObservation(url: target)
+                    page.observeFixture(target)
+                    try check(page.checks.last?.state == .checking && !page.checks.contains { $0.state == .ready },
+                              "recognized-origin-enters-observation-not-success")
+                    try await Task.sleep(for: .milliseconds(25))
+                    try check(!page.web!.callbacks.isEmpty, "actual-observer-inspects-recognized-document")
+                    page.web!.callbacks.removeFirst()(["challenge": false, "results": 0], nil)
+                    try check(!page.checks.contains { $0.state == .ready }, "http200-without-visible-results-not-success")
+                    page.block("fixture cleanup")
+                }
+                let rejected: [(FixtureMode, String)] = [
+                    (.nym, "http://\(host)"), (.nym, "https://\(host)"),
+                    (.tor, "http://duckduckgo.com"), (.tor, "http://html.duckduckgo.com"),
+                    (.tor, "http://example.invalid"), (.tor, "http://sub.\(host)"),
+                    (.tor, "http://\(host).example.invalid"), (.tor, "http://\(host)."),
+                    (.tor, "http://%64" + host.dropFirst()),
+                    (.tor, "http://user@\(host)"), (.tor, "http://user:pass@\(host)"),
+                    (.tor, "http://\(host):443"), (.tor, "http://\(host):8080"),
+                    (.tor, "http://\(host):0"), (.tor, "https://\(host):80"),
+                    (.tor, "ws://\(host)"), (.tor, "ftp://\(host)")]
+                for (mode, origin) in rejected {
+                    let target = URL(string: origin + "/?q=PUBLIC-offline-fixture")!
+                    let page = ActualSearchObservation(url: target); page.mode = mode
+                    page.observeFixture(target)
+                    try check(page.checks.isEmpty && page.web!.callbacks.isEmpty && page.authorizations == 0,
+                              "untrusted-mode-authority-port-or-scheme-not-observed")
+                }
+                let http = URL(string: "http://\(host)/?q=PUBLIC-offline-fixture")!
+                for code: Int? in [nil, 204, 403, 429] {
+                    let page = ActualSearchObservation(url: http)
+                    page.siteResponseStatus = code
+                    page.web!.automatic = ["challenge": false, "results": 2]
+                    page.observeFixture(http)
+                    try await Task.sleep(for: .milliseconds(25))
+                    try check(page.checks.last?.state == (code == nil ? .notRun : .failed) && !page.blocked,
+                              "http-response-gate-still-prevents-ready")
+                    page.block("fixture cleanup")
+                }
+                let home = ActualSearchObservation(url: bare)
+                home.web!.automatic = ["challenge": false, "results": 2]
+                home.observeFixture(bare)
+                try await Task.sleep(for: .milliseconds(25))
+                try check(home.checks.last?.state == .notRun, "bare-home-with-links-is-not-a-search-result")
+                home.block("fixture cleanup")
+
+                let challenge = ActualSearchObservation(url: http)
+                challenge.web!.automatic = ["challenge": true, "results": 2]
+                challenge.observeFixture(http)
+                try await Task.sleep(for: .milliseconds(25))
+                try check(challenge.checks.last?.state == .blocked && !challenge.blocked,
+                          "http-manual-challenge-is-not-search-or-route-success")
+                challenge.block("fixture cleanup")
+
+                let stale = ActualSearchObservation(url: http)
+                stale.inspectFixture(http)
+                let oldCallback = stale.web!.callbacks.removeFirst()
+                stale.web!.url = URL(string: "http://\(host)/?q=PUBLIC-new-document")!
+                oldCallback(["challenge": false, "results": 2], nil)
+                try check(stale.checks.isEmpty, "http-old-document-cannot-publish-results")
+
+                let lost = ActualSearchObservation(url: http)
+                lost.inspectFixture(http)
+                lost.allowed = false
+                lost.web!.callbacks.removeFirst()(["challenge": false, "results": 2], nil)
+                try check(lost.blocked && lost.checks.isEmpty, "http-dom-callback-still-requires-live-route")
+
+                let postURL = URL(string: "http://\(host)/html/")!
+                let post = ActualSearchObservation(url: bare)
+                var request = URLRequest(url: postURL); request.httpMethod = "POST"
+                let action = WKNavigationAction(request: request,
+                    sourceFrame: .init(isMainFrame: true, request: URLRequest(url: bare)),
+                    targetFrame: .init(isMainFrame: true, request: request), navigationType: .formSubmitted)
+                var decision: WKNavigationActionPolicy?
+                post.webView(post.web!, decidePolicyFor: action) { decision = $0 }
+                try check(decision == .allow && post.searchRequestContext, "http-official-form-establishes-existing-search-context")
+                post.web!.url = postURL; post.webView(post.web!, didStartProvisionalNavigation: WKNavigation())
+                post.siteResponseStatus = 200
+                post.inspectFixture(postURL)
+                post.web!.callbacks.removeFirst()(["challenge": false, "results": 1], nil)
+                try check(post.checks.last?.state == .ready,
+                          "http-post-results-require-actual-existing-dom-callback-gates")
+                print("SEARCH_ONION_HTTP_DELTA \(checks) checks PASS; production observation callbacks, PUBLIC input doubles; no real WK, service, route or network claim")
+                return
+            }
             if CommandLine.arguments.contains("--post-context-counterexample") {
                 let post = ActualSearchObservation(url: URL(string: "https://html.duckduckgo.com/html/")!)
                 post.searchRequestContext = true
