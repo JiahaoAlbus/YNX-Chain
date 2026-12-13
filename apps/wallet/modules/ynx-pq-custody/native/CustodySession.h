@@ -2,6 +2,7 @@
 #include "ProtectedMobilePQ.h"
 #if defined(__ANDROID__)
 #include "AndroidTransferIntent.h"
+#include "AndroidGateway.h"
 #endif
 #include <cstdint>
 #include <thread>
@@ -33,6 +34,7 @@ class CustodySession final {
   bool prepare(const std::string& reference);
 #if defined(__ANDROID__)
   bool prepareSelectedOriginalQuery();
+  bool checkSubmittedNetwork();
   bool prepareSelectedTransfer(const android_selection::TransferIntent&);
 #endif
   bool signOnce();
@@ -70,6 +72,10 @@ class CustodySession final {
   std::atomic<YNXMobilePQCapture*> cancellationCapture_{nullptr};
   std::atomic<bool> cancelRequested_{false},retireRequested_{false};
   std::shared_ptr<std::atomic<bool>> runtimeLive_;
+#if defined(__ANDROID__)
+  gateway::Destination readback_;
+  bool selectedRead_=false,lookupAttempted_=false;
+#endif
   YNXMobilePQInputs inputs_{}; Outcome outcome_;
 };
 }

@@ -94,7 +94,7 @@
 - int32_t transition(uint32_t before,uint32_t next,const Bytes&member)override{if(!journal_)return notSupplied;if(next==1||next==7||next==8){if(auto e=current(next==1?2:next==7?3:4))return e;}if(next==8)restoreSelected_=true;if(next==1)signSelected_=true;if(next==7)submitSelected_=true;return journal_->transition(before,next,member);}
 + int32_t transition(uint32_t before,uint32_t next,const Bytes&member)override{if(!journal_)return notSupplied;if(next==1||next==7||next==8){if(auto e=current(next==1?2:next==7?3:4))return e;}if(next==8)restoreSelected_=true;if(next==1)signSelected_=true;if(next==7)submitSelected_=true;if(auto e=journal_->transition(before,next,member))return e;return next==3?retainHash(member):0;}
   int32_t retainSignFailure(int32_t s,uint32_t c,uint32_t selected,uint32_t witness)override{return journal_?journal_->retainSignFailure(s,c,selected,witness):notSupplied;}
-@@ -114,3 +139,65 @@
+@@ -114,3 +139,71 @@
   std::shared_ptr<OriginalJournal>originalOSJournal()const noexcept override{return journal_;}
 - int32_t dispatch(Bytes&,bool&selected)override{selected=false;return notSupplied;} // Exact authenticated mobile original transport producer not supplied; no retry/fetch fallback.
 + int32_t transactionContext(uint32_t mode,uint32_t flags,ynx::mobilepq::original::Context& out)override{try{
@@ -120,6 +120,12 @@
 +  out.chain=originals_.chainID;
 +  out.network=data::unhex(ctx.at("networkId").text(),32);
 +  out.owner=asBytes(ctx.at("account").text());
++  // Only the independently reviewed cold-query row may name this endpoint.
++  // Missing transport never prevents the existing local-only read.
++  const auto& d=row_->transactionGateway;
++  if(mode==3&&flags==7&&out.chain==6423&&d.spkiSHA256!=row_->policy.spki&&
++     ynx::mobilepq::gateway::eligible(d,ctx.at("networkId").text(),"6423")&&
++     ctx.at("nativeChainID").text()=="6423")out.readback=d;
 +  out.pkA=data::unhex(record.at("pkA").text(),2592);
 +  out.pkB=data::unhex(record.at("pkB").text(),64);
 +  auto borrow=[](const Bytes& b)->YNXMobilePQSpan{return {b.data(),b.size()};};
@@ -161,7 +167,7 @@
 +  return ynx::mobilepq::gateway::send(parent,row_->transactionGateway,reviewedSubmitMember_,response,selected);
 + }
   int32_t query(Bytes&response,bool&selected)override{selected=false;if(auto e=current(5))return e;auto rc=journal_->readOriginalResponse(response,selected);if(rc)return rc;if(!selected)return notSupplied;return current(5);} // Same original retained ACK only; no transport/replay fallback.
-@@ -132,3 +219,11 @@
+@@ -132,3 +225,11 @@
  };
 -Acquisition acquire(uint32_t mode,const std::string*reference,bool registrationOnly=false){Acquisition out;try{auto owner=std::make_shared<Original>(mode);out.owner=owner;if(mode<1||mode>3){out.error=invalid;return out;}const auto&rows=reviewedMobileReleases();if(rows.empty()){out.error=notSupplied;return out;}int rc=registrationOnly?ynx_mobile_pq_registered_account_acquire_v1(owner->selectionSlot()):ynx_mobile_pq_selected_original_acquire_v1(mode,owner->selectionSlot());auto selected=owner->selection();if(rc||!selected){out.error=rc?rc:notSupplied;return out;}YNXMobilePQSelectedOriginalDATA view{};view.version=1;view.size=sizeof(view);rc=ynx_mobile_pq_selected_original_read_v1(selected,&view);if(rc){out.error=rc;return out;}std::string ref;try{ref=text(view.reference);}catch(...){out.error=binding;return out;}if(reference&&ref!=*reference){out.error=binding;return out;}const ReviewedMobileRelease*row=nullptr;for(const auto&r:rows)if(r.reference==ref&&r.mode==mode){if(row){out.error=duplicate;return out;}row=&r;}out.error=row?owner->initialize(*row,selected,registrationOnly):notSupplied;return out;}catch(...){out.error=unknown;return out;}}
 +Acquisition acquire(uint32_t mode,const std::string*reference,bool registrationOnly=false,
@@ -174,7 +180,7 @@
 +   ynx_mobile_pq_selected_original_acquire_v1(mode,owner->selectionSlot());
 + auto selected=owner->selection();if(rc||!selected){out.error=rc?rc:notSupplied;return out;}YNXMobilePQSelectedOriginalDATA view{};view.version=1;view.size=sizeof(view);rc=ynx_mobile_pq_selected_original_read_v1(selected,&view);if(rc){out.error=rc;return out;}std::string ref;try{ref=text(view.reference);}catch(...){out.error=binding;return out;}if(reference&&ref!=*reference){out.error=binding;return out;}const ReviewedMobileRelease*row=nullptr;for(const auto&r:rows)if(r.reference==ref&&r.mode==mode){if(row){out.error=duplicate;return out;}row=&r;}out.error=row?owner->initialize(*row,selected,registrationOnly):notSupplied;return out;}catch(...){out.error=unknown;return out;}}
  }
-@@ -138,2 +233,5 @@
+@@ -138,2 +239,5 @@
  Acquisition acquireSelectedCompiledOriginal(uint32_t mode){return qualified::acquire(mode,nullptr);}
 +Acquisition acquireSelectedTransfer(const ynx::mobilepq::android_selection::TransferIntent& intent){
 + return qualified::acquire(YNX_MOBILE_PQ_TRANSACTION,nullptr,false,&intent);

@@ -783,17 +783,23 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
   const [state,setState]=useState<"idle"|"reading"|"unknown"|OriginalObservation>("idle");
   const pending=useRef(false);
   const c=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
-  useEffect(()=>operations.subscribe(()=>{setState("idle")}),[operations]);
-  const lookup=async()=>{
+  const readback=useRef<AbortController|null>(null);
+  useEffect(()=>{
+    const unsubscribe=operations.subscribe(()=>{readback.current?.abort();setState("idle")});
+    return ()=>{unsubscribe();readback.current?.abort()};
+  },[operations,account]);
+  const lookup=async(prior?:OriginalObservation)=>{
     if(pending.current||AppState.currentState!=="active"||!operations.isUnlocked())return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
     pending.current=true;setState("reading");
     try{
-      const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),lease.assert);
+      const abort=prior?new AbortController():null;readback.current=abort;
+      const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),lease.assert,
+        prior&&abort?{prior,signal:abort.signal}:undefined);
       if(lease.isCurrent())setState(result);
-    }catch{if(lease.isCurrent())setState("unknown")}
-    finally{pending.current=false;if(lease.ownsScope()&&!lease.isCurrent())setState("unknown");lease.finish()}
+    }catch{if(lease.isCurrent())setState(prior?{...prior,gateway:"unknown"}:"unknown")}
+    finally{readback.current=null;pending.current=false;if(lease.ownsScope()&&!lease.isCurrent())setState("unknown");lease.finish()}
   };
   return <View style={styles.auditRow}>
     <Text style={styles.infoTitle}>{c("Original transfer","原交易查询")}</Text>
@@ -808,6 +814,16 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
       <ReviewRow label={c("Request digest","原请求摘要")} value={state.requestDigest}/>
       {state.transactionHash?<ReviewRow label={c("Transaction hash","交易哈希")} value={state.transactionHash}/>:null}
       {state.submissionEntered&&!state.localResponse?<Text style={styles.footnote}>{c("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
+      {state.submissionEntered&&state.retainedSignature&&state.transactionHash?<>
+        <Text style={styles.footnote}>{c("Reselect the same transfer. Only its hash goes to the original network gateway.",
+          "请再次选择同一笔交易。仅向原网络网关发送交易哈希。")}</Text>
+        <SecondaryButton label={c("Check hash on original network","用原哈希核对网络")} onPress={()=>void lookup(state)}/>
+        {state.gateway?<Text accessibilityRole="alert" style={styles.footnote}>{state.gateway==="matched"?
+          c("The gateway reports this exact transfer as committed. Independent confirmation is pending. Do not pay again.",
+            "网关已记录这笔原交易，仍待独立确认。请勿再次付款。"):
+          c("Could not verify the same transfer. Keep the original hash and do not pay again.",
+            "暂时无法核对同一笔交易。请保留原哈希，不要再次付款。")}</Text>:null}
+      </>:null}
       {state.localResponse?<Text style={styles.footnote}>{c("Local response found. Check the chain for confirmation.","已找到本地回执，仍须核对链上确认。")}</Text>:null}
     </>:null}
   </View>

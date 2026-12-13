@@ -22,6 +22,8 @@ export interface PQHeldOperation {
  submitSignedOnce():Promise<PQPublicOutcome>;
  /** Same owner and original operation only; never signing or sending. */
  queryOriginal():Promise<PQPublicOutcome>;
+ /** Android picker only. Explicit GET for an already submitted V2 original. */
+ checkSubmittedNetwork?():Promise<boolean>;
  restoreRegisteredEmptyOnce():Promise<PQPublicOutcome>;
  cancel():Promise<PQPublicOutcome>;
  copyOriginalPublicOutcome():Promise<PQPublicOutcome>;

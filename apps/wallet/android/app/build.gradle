@@ -207,8 +207,8 @@ android {
     applicationVariants.configureEach { variant ->
         if (variant.buildType.name == "release" && project.findProperty("ynxAuthMobileCoreRuntime")) {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 49
-                output.versionNameOverride = "1.0.43-testnet-preview-custody"
+                output.versionCodeOverride = 50
+                output.versionNameOverride = "1.0.44-testnet-preview-custody"
             }
         }
         if (variant.buildType.name == "custodyLab") {

@@ -86,6 +86,16 @@ class Held final:public jsi::HostObject {
   runtime_(std::move(rt)),session_(std::move(s)),queryOnly_(queryOnly){}
  jsi::Value get(jsi::Runtime& rt,const jsi::PropNameID& prop)override{
   auto name=prop.utf8(rt);
+#if defined(__ANDROID__)
+  if(queryOnly_&&name=="checkSubmittedNetwork")
+   return jsi::Function::createFromHostFunction(rt,prop,0,[runtime=runtime_,session=session_](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t n)->jsi::Value{
+    if(n)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+    return promise(rt,runtime,[session]{
+     const bool observed=session->checkSubmittedNetwork();
+     return [observed](jsi::Runtime&)->jsi::Value{return jsi::Value(observed);};
+    });
+   });
+#endif
   const bool readOrClose=name=="queryOriginal"||name=="copyOriginalPublicOutcome"||name=="captureOriginalReview"||
                          name=="cancel"||name=="retire"||name=="join"||name=="close";
   if(!readOrClose&&(queryOnly_||(name!="signOnce"&&name!="submitSignedOnce"&&name!="restoreRegisteredEmptyOnce"&&name!="saveOriginal")))

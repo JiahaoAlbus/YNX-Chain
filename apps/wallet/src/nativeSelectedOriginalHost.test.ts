@@ -263,3 +263,40 @@ test('lock, expiry or user closing the signed view drains the same child; late g
     assert.equal(calls.filter(c=>c==='close').length,1);
   }
 });
+
+test('explicit original network check uses one exact retained selection without passing a hash, URL or authorization',async()=>{
+  const hash='0x'+'78'.repeat(32);
+  const first={...selected,state:'submission-unknown',submitEntered:true,transactionHash:hash,queryEntered:false};
+  const retained={...first,queryEntered:true,queryObserved:false};
+  const prior=await localRead(first,retained).host.querySelectedOriginal(user,()=>{});
+  assert.equal(prior.gateway,undefined);
+  for(const variant of ['match','miss','legacy','hash','account','network','request','unsigned','cancel','late','closing']){
+    const abort=new AbortController();
+    let reads=0,copies=0;
+    const before={...first,...(variant==='hash'?{transactionHash:'0x'+'91'.repeat(32)}:
+      variant==='account'?{account:'0x'+'45'.repeat(20)}:
+      variant==='network'?{networkId:'0x'+'56'.repeat(32)}:
+      variant==='request'?{requestDigest:'0x'+'67'.repeat(32)}:{})};
+    const child=operation({
+      copyOriginalPublicOutcome:()=>copies++===0?before:variant==='late'?{...retained,transactionHash:null}:retained,
+      queryOriginal:()=>({...retained,memberRetained:variant!=='unsigned'}),
+      close:()=>({...retained,closed:true})});
+    const f=fixture({prepareSelectedOriginalQuery(){return child.value}});
+    f.host.initializePQNativeHost();
+    if(variant!=='legacy')child.value.checkSubmittedNetwork=async(...args:unknown[])=>{
+      assert.deepEqual(args,[]);reads++;
+      if(variant==='cancel')abort.abort();
+      if(variant==='closing')void f.host.retirePQNativeHostForAppShutdown();
+      return variant!=='miss';
+    };
+    const pending=f.host.querySelectedOriginal(user,()=>{},{prior,signal:abort.signal});
+    if(variant==='match'||variant==='miss'){
+      const result=await pending;
+      assert.deepEqual({...result},{...prior,gateway:variant==='match'?'matched':'unknown'});
+    }else await assert.rejects(pending);
+    if(variant==='closing')await f.host.retirePQNativeHostForAppShutdown();
+    assert.equal(reads,['match','miss','late','cancel','closing'].includes(variant)?1:0);
+    assert.equal(child.calls.filter(action=>action==='close').length,1);
+    assert.equal(child.calls.some(action=>/signOnce|submitSignedOnce|saveOriginal/.test(action)),false);
+  }
+});

@@ -27,7 +27,10 @@ struct Input {
  void check(bool recover=false,bool legacy=false){
   bool retained=!legacy;
   Buffer data;
-  auto status=readOriginalV2(nullptr,data,retained);
+  ynx::mobilepq::gateway::Destination gateway;
+  gateway.host="stale.invalid";
+  auto status=readOriginalV2(nullptr,data,retained,gateway);
+  assert(gateway.host==(recover?ctx.readback.host:""));
   assert(status==(recover?0:secondError?secondError:11));
   assert(data==(recover?Buffer{45,46}:Buffer{}));
   assert(retained==legacy&&reads==1&&captures==2);
@@ -53,7 +56,11 @@ extern "C" int32_t YNXTransactionBatchReadOriginalV2(YNXTransactionOriginalReque
 int main(){
  auto& f=input;
  f.reset();f.check(true);
- f.reset();f.ctx.outerMember={45,46};f.check(true);
+ f.reset();f.ctx.outerMember={45,46};f.ctx.readback.host="test.invalid";f.check(true);
+ using D=ynx::mobilepq::gateway::Destination;
+ for(auto field:{&D::host,&D::networkID,&D::nativeChainID,&D::spkiSHA256}){
+  f.reset();f.ctx.outerMember={45,46};f.change=[&]{(f.ctx.readback.*field)="changed";};f.check();
+ }
  f.reset();f.ctx.outerMember={45,47};f.check();
  f.reset();f.secondError=91;f.check();
  for(auto field:{&Input::op,&Input::review,&Input::message,&Input::policy,&Input::version,&Input::height}){
@@ -76,6 +83,7 @@ int main(){
  f.reset();f.miss();f.ctx.outerMember={45,46};f.rc=12;f.check();
  f.reset();f.ctx.review.length=8388609;
  Buffer result;bool retained=true;
- assert(readOriginalV2(nullptr,result,retained)==11&&result.empty()&&!retained&&!f.reads);
+ ynx::mobilepq::gateway::Destination gateway;
+ assert(readOriginalV2(nullptr,result,retained,gateway)==11&&result.empty()&&!retained&&!f.reads);
  std::cout<<"PASS V2 read snapshots all borrowed bytes and fences changed originals, revocation and retained ACK lookup\n";
 }

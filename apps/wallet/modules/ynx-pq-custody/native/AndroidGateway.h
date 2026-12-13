@@ -1,6 +1,7 @@
 #pragma once
 #include "ProtectedMobilePQ.h"
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace ynx::mobilepq::gateway {
@@ -32,6 +33,9 @@ inline bool eligible(const Destination& d,const std::string& network,const std::
  return true;
 }
 using Bytes=std::vector<uint8_t>;
+// Synchronous read on the original actor. Receives no endpoint from JS.
+__attribute__((visibility("hidden"))) bool lookup(const Destination&,const Bytes&,
+ const std::function<bool()>& current)noexcept;
 constexpr size_t MaxMember=65536;
 __attribute__((visibility("hidden"))) bool available()noexcept;
 __attribute__((visibility("hidden"))) int32_t send(YNXMobilePQCapture*,const Destination&,

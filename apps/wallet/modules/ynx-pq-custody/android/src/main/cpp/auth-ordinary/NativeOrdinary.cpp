@@ -92,6 +92,8 @@ struct ReadInputs {
  }
  bool unchanged(const Context& first,const Context& last)const{
   return first.fd==last.fd&&first.device==last.device&&first.inode==last.inode&&
+   first.readback.host==last.readback.host&&first.readback.spkiSHA256==last.readback.spkiSHA256&&
+   first.readback.networkID==last.readback.networkID&&first.readback.nativeChainID==last.readback.nativeChainID&&
    first.chain==last.chain&&first.network==last.network&&first.owner==last.owner&&
    first.pkA==last.pkA&&first.pkB==last.pkB&&first.outerMember==last.outerMember&&
    same(operation,last.operation)&&same(review,last.review)&&same(message,last.message)&&
@@ -99,7 +101,8 @@ struct ReadInputs {
  }
 };
 }
-int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRetainedSubmission){
+int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRetainedSubmission,gateway::Destination& readback){
+ readback={};
  allowRetainedSubmission=false;
  return boundary([&]()->int32_t{
  if(!member.empty())return 1;
@@ -123,6 +126,7 @@ int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRet
    result.original_cleanup==YNX_TRANSACTION_CLEANUP_NOT_REQUIRED_V1&&!held.outerMember.empty();
   return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
  }
+ readback=std::move(held.readback);
  member=std::move(data);
  return 0;
 });}

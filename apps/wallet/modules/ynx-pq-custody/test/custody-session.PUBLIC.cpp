@@ -24,6 +24,9 @@ struct Config {
  bool selected=true,occupied=false,retainPartial=false,submitPreviouslyEntered=true,closeCompleted=true;
  int bindingFailure=0,liveCaptures=0,liveLoans=0,signBegin=0,signBegins=0;
  int cancelRequests=0,osCopies=0;
+ int reads=0;
+ bool readMember=false,mismatchNetwork=false;
+ std::function<void()> duringRead;
  bool durableSignEntered=false;uint32_t coldFlags=7;
  bool osAvailable=false;uint32_t osPhase=2;
  uint32_t cleanup=2;size_t memberLength=60000;
@@ -58,7 +61,12 @@ int32_t ynx_auth_mobile_pq_cancel_v1(YNXMobilePQCapture*){return 0;}
 int32_t ynx_auth_mobile_pq_request_cancel_v1(YNXMobilePQCapture*c){f.cancelRequests++;c->revoked.store(true);return 0;}
 int32_t ynx_auth_mobile_pq_restore_registered_empty_once_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.restores++;return f.occupied?92:f.restore;}
 int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*,uint32_t kind,uint8_t*b,size_t cap,size_t*n,uint32_t*selected){assert(cap>=2);b[0]=uint8_t(kind);b[1]=255;*n=2;*selected=1;return 0;}
-int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*,YNXMobilePQProjection*p){memset(p->account,1,20);memset(p->network_id,2,32);memset(p->request_digest,3,32);p->transaction_hash_present=f.saves?1:0;if(p->transaction_hash_present)memset(p->transaction_hash,4,32);return 0;}
+int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*,YNXMobilePQProjection*p){memset(p->account,1,20);memset(p->network_id,2,32);memset(p->request_digest,3,32);p->transaction_hash_present=f.saves?1:0;if(p->transaction_hash_present)memset(p->transaction_hash,4,32);
+ if(f.readMember){
+  const uint8_t hash[]={120,113,136,255,165,204,164,130,18,237,41,30,98,203,3,225,28,31,130,121,223,7,254,177,210,176,224,46,14,74,169,228};
+  memcpy(p->transaction_hash,hash,32);
+ }
+ return 0;}
 int32_t ynx_auth_mobile_pq_retire_v1(YNXMobilePQCapture*){return 0;}
 int32_t ynx_auth_mobile_pq_close_v1(YNXMobilePQCapture*c){if(f.closeCompleted)c->closed=true;return f.close;}
 int32_t ynx_auth_mobile_pq_release_closed_v1(YNXMobilePQCapture*c){if(!c->closed)return 93;delete c;f.liveCaptures--;return 0;}
@@ -82,10 +90,19 @@ int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){st
 // PUBLIC already-retained bytes only. No signing implementation.
 static size_t recoveredLength=0;
 static bool stableRetainedSubmission=false;
-int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained){
+int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained,gateway::Destination& d){
+ if(f.readMember){
+  std::string net;for(int n=0;n<32;n++)net+=f.mismatchNetwork?"03":"02";
+  d={"test.invalid",std::string(64,'e'),net,"6423"};
+ }
  allowRetained=stableRetainedSubmission;
  if(!recoveredLength)return 11;
  bytes.assign(recoveredLength,42);return 0;
+}
+bool ynx::mobilepq::gateway::lookup(const Destination& d,const Bytes& member,const std::function<bool()>& current)noexcept{
+ assert(d.host=="test.invalid"&&member==Bytes(5,42)&&current());
+ ++f.reads;if(f.duringRead)f.duringRead();
+ return true;
 }
 extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t mode,YNXMobilePQCapture**out){
  assert(mode==YNX_MOBILE_PQ_ORIGINAL_QUERY&&out&&!*out);++f.picks;
@@ -146,6 +163,20 @@ int main(){
   auto out=x.copyProjection();assert(out.state=="submission-unknown"&&!out.memberRetained);
   assert(out.firstCause.present&&out.firstCause.code==11);
   assert(!x.queryOriginal()&&!f.queries&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+ });
+ for(int option=0;option<6;option++)control("submitted V2 lookup fences picker, chain, cancellation and revocation without replay",[&]{
+  f.retainPartial=true;f.coldFlags=7;f.saves=1;f.readMember=true;f.mismatchNetwork=option==1;
+  recoveredLength=5;
+  CustodySession x(3);
+  assert(option==2?x.prepare("PUBLIC"):x.prepareSelectedOriginalQuery());
+  assert(!x.checkSubmittedNetwork()&&x.queryOriginal()&&!f.reads);
+  if(option==3)x.requestCancel();
+  if(option==4)f.duringRead=[&]{x.requestCancel();};
+  if(option==5)f.duringRead=[] {f.failPhase=YNX_MOBILE_PQ_CURRENT_QUERY;};
+  assert(x.checkSubmittedNetwork()==(option==0));
+  assert(!x.checkSubmittedNetwork()&&f.reads==(option==0||option>=4?1:0));
+  assert(!f.signs&&!f.dispatches&&!f.borrows&&x.copyProjection().state=="submission-unknown");
+  f.failPhase=0;recoveredLength=0;assert(x.close());
  });
  control("stable submitted legacy original still allows one retained reply read",[]{
   f.retainPartial=true;f.coldFlags=7;f.saves=1;stableRetainedSubmission=true;

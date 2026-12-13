@@ -92,7 +92,8 @@ bool CustodySession::prepareSelectedOriginalQuery(){
  if(!beginPrepare())return false;
  Busy busy(busy_);
  if(mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY)return fail(Mode);
- return finishPrepare(ynx_auth_mobile_pq_capture_selected_v1(YNX_MOBILE_PQ_ORIGINAL_QUERY,&capture_));
+ selectedRead_=finishPrepare(ynx_auth_mobile_pq_capture_selected_v1(YNX_MOBILE_PQ_ORIGINAL_QUERY,&capture_));
+ return selectedRead_;
 }
 #endif
 bool CustodySession::prepare(const std::string& reference){
@@ -218,6 +219,31 @@ bool CustodySession::submitSignedOnce(){
  if(code)fail(code);if(!copied||code)return false;
  return current(YNX_MOBILE_PQ_CURRENT_BROADCAST)&&!outcome_.firstCause.present;
 }
+#if defined(__ANDROID__)
+bool CustodySession::checkSubmittedNetwork(){
+ if(!thread()||busy_||!selectedRead_||lookupAttempted_||mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY||
+    !outcome_.queryEntered||!outcome_.submitEntered||!outcome_.signEntered||
+    !outcome_.memberRetained||!outcome_.storageConfirmed||!outcome_.projectionAvailable||
+    !outcome_.projection.transaction_hash_present||outcome_.firstCause.present||
+    outcome_.cleanupCause.present||outcome_.state!="submission-unknown")return false;
+ Busy busy(busy_);
+ auto bound=outcome_.projection;
+ if(!original::matchOrFillHash(bound,outcome_.member))return false;
+ constexpr char digits[]="0123456789abcdef";
+ std::string network;
+ for(auto byte:bound.network_id){network.push_back(digits[byte>>4]);network.push_back(digits[byte&15]);}
+ if(!gateway::eligible(readback_,network,"6423"))return false;
+ // Local recovery can be read after cancellation. An outbound GET cannot.
+ const auto live=[this]{
+  return !cancelRequested_.load()&&!outcome_.cancelled&&current(YNX_MOBILE_PQ_CURRENT_QUERY)&&
+    !cancelRequested_.load()&&!outcome_.firstCause.present&&!outcome_.cleanupCause.present;
+ };
+ lookupAttempted_=true;
+ if(!live())return false;
+ const bool observed=gateway::lookup(readback_,outcome_.member,live);
+ return live()&&observed;
+}
+#endif
 bool CustodySession::queryOriginal(){
  if(!thread())return fail(WrongThread);
  if(busy_)return fail(Invalid);Busy busy(busy_);
@@ -241,7 +267,7 @@ bool CustodySession::queryOriginal(){
   // when this operation predates Core V2.
   std::vector<uint8_t> member;
   bool allowRetainedSubmission=false;
-  auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission);
+  auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission,readback_);
   if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
   if(!result&&!member.empty()){
    // A V2 signer can have durably retained the result even if the outer
