@@ -51,6 +51,59 @@ original cannot be verified, keep UNKNOWN and all files. Do not retry
 issuance, change OP or delete markers. Consult the existing issuer's
 operation ledger and hardware audit record.
 
+## Before commissioning or issuing
+
+Run the checks on the independent issuer host, as the approved service
+user with its normal protected launcher. The checks do not open the token
+KeyStore, resolve a PKCS#11 signing service, log in, generate keys, write a
+journal, create a role or issue a signature. Use only public material.
+The original JDK configuration must put SUN and SunEC ahead of hardware
+providers for all public verification.
+
+~~~sh
+java -jar "$PRIVATE/original.jar" preflight
+java -jar "$PRIVATE/original.jar" preflight "$OP"
+java -jar "$PRIVATE/original.jar" preflight-cert "$OP" < "$PUBLIC_CERT_DER"
+~~~
+
+The first command checks deployment metadata without an applicant. The
+second also authenticates the original approved request and checks its
+window and existing claims. The optional third form takes only a single
+public end-entity X.509 DER signing certificate on stdin (maximum 16384
+bytes). It checks canonical bytes, expiry, signing usage, non-CA status,
+the exact endorsed certificate hash and the reviewed APK public key hash.
+It can also run without OP. Never provide a private key, PIN or token dump.
+
+* Exit 2 identifies a blocked prerequisite. REGISTRY_PATH includes missing
+  directories and incorrect ownership or permissions. Resolve the specified
+  stage with the existing authority. If an operation, installation request
+  or reservation is occupied or unclear, stop and consult the original
+  issuer ledger. Only look up the original operation, never change its ID
+  or reset markers.
+* JDK_CRYPTOKI indicates the presence of a JVM module. A TEMPLATE_ONLY
+  SunPKCS11 declaration lacks a provider configuration argument. Even a
+  CONFIG_ARGUMENT does not prove a matching name, valid library, live slot,
+  correct certificate or available signing key. Dynamically registered
+  providers are outside this static declaration check.
+* Exit 0 covers only the requested offline checks. TOKEN=NOT_PROBED
+  and ISSUANCE=NOT_AUTHORIZED always apply. Unchecked certificate and
+  operation inputs are identified explicitly. Exit 1 indicates invalid
+  arguments or an unavailable command. Do not trigger issuance from the
+  exit code or use issuance as a diagnostic.
+* A check is a point-in-time observation. Issuance separately refuses
+  known claim conflicts before opening the token and retains exclusive
+  creation for races. No claim publication, successful disk flush, power
+  loss recovery, certificate possession or hardware capability is proved
+  by a preflight.
+
+The independent commissioning owner must decide which approved human or
+service controls the reviewer and which distinct protected token controls
+the signing key. They must authorize the release identity and issuer asset,
+the actual JDK provider and slot, hardware qualification, service UID and
+single authoritative journal. The external reviewer must then endorse the
+exact deployment and separately approve each original request. This tool
+cannot make those decisions, initialize blank state or authorize a device.
+
 ## Required original issuer inputs
 
 All inputs and file names below are an interface for the existing approved

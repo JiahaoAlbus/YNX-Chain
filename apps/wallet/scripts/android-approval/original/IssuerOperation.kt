@@ -8,6 +8,12 @@ fun main(args: Array<String>) {
     var attempted = false
     try {
         val mode = args.first()
+        if (mode == "preflight" || mode == "preflight-cert") {
+            require(args.size in 1..2)
+            val operation = args.getOrNull(1)?.let(::originalHash)
+            if (!IssuerPreflight().run(operation, mode == "preflight-cert")) exitProcess(2)
+            return
+        }
         require((mode == "issue" && args.size == 3) || (mode in setOf("inspect", "lookup") && args.size == 2))
         val op = originalHash(args[1])
         val deployment = ReviewedIssuer.open()

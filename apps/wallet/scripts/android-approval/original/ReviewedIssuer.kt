@@ -73,6 +73,8 @@ internal class ReviewedIssuer private constructor(
     private val providerName: String, private val alias: String, private val certificate: String,
     val validFrom: Long, val validTo: Long, val ledger: OriginalLedger
 ) {
+    internal class Progress(var stage: String = "JDK_MODULE")
+
     companion object {
         private val home = Path.of("/opt/ynx/android-approval/v2")
 
@@ -85,20 +87,29 @@ internal class ReviewedIssuer private constructor(
             }
         }
 
-        fun open(): ReviewedIssuer {
+        fun open(): ReviewedIssuer = open(null)
+
+        fun open(probe: Progress?): ReviewedIssuer {
+            probe?.stage = "REGISTRY_PATH"
             registry()
             // Keep lookup and all public verification on the JDK software
             // providers. Only the explicit issue path selects the token.
+            probe?.stage = "PUBLIC_CRYPTO_PROVIDERS"
             for (p in listOf(java.security.KeyFactory.getInstance("EC").provider,
                 Signature.getInstance("SHA256withECDSA").provider)) {
                 require(p.name == "SunEC" && p.javaClass.module.name == "jdk.crypto.ec")
             }
             require(java.security.MessageDigest.getInstance("SHA-256").provider.name == "SUN")
+            probe?.stage = "APK_ISSUER_ASSET"
             val public = originalFile(home.resolve(IssuerChallenge.ASSET), 0, "r--r-----", 256)
+            probe?.stage = "APPROVER_ASSET"
             val reviewer = originalFile(home.resolve("approval-reviewer.v2"), 0, "r--r-----", 256)
+            probe?.stage = "APK_ISSUER_KEY"
             val issuer = IssuerChallenge.read(public.inputStream())
+            probe?.stage = "APPROVER_KEY"
             val reviewKey = IssuerChallenge.read(reviewer.inputStream())
             check(issuer.keyHash != reviewKey.keyHash)
+            probe?.stage = "HARDWARE_ENDORSEMENT"
             val row = originalFile(home.resolve("approved-hardware.v2"), 0, "r--r-----", 1536)
             val (statement, signature) = asciiLines(row, 2)
             reviewKey.verifySignature((statement + "\n").toByteArray(Charsets.US_ASCII), signature.unhex())
@@ -108,13 +119,18 @@ internal class ReviewedIssuer private constructor(
             require(f[3].matches(Regex("SunPKCS11-[A-Za-z0-9_.-]{1,80}")))
             require(f[4].matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")))
             val cert = originalHash(f[5])
+            probe?.stage = "HARDWARE_EVIDENCE"
             val evidence = originalFile(home.resolve("hardware-review"), 0, "r--r-----", 1048576)
             require(f[6] == fingerprint(evidence))
+            probe?.stage = "RELEASE_IDENTITY"
             val version = decimal(f[7])
             val signer = originalHash(f[8])
             val uid = decimal(f[9])
+            probe?.stage = "SERVICE_UID"
             require(com.sun.security.auth.module.UnixSystem().uid == uid)
+            probe?.stage = "JOURNAL_IDENTITY"
             val id = FileIdentity(decimal(f[10]), decimal(f[11]), uid)
+            probe?.stage = "DEPLOYMENT_SCOPE"
             val start = decimal(f[12])
             val end = decimal(f[13])
             require(start < end && end <= 9999999999L)
@@ -124,9 +140,15 @@ internal class ReviewedIssuer private constructor(
         }
     }
 
-    fun approved(op: String): OriginalReview {
+    fun approvalDirectory(): Path {
         val approvals = home.resolve("approved")
         require(FileIdentity.checkPath(approvals, true, "rwxr-x---").uid == 0L)
+        require(java.nio.file.Files.isReadable(approvals) && java.nio.file.Files.isExecutable(approvals))
+        return approvals
+    }
+
+    fun approved(op: String): OriginalReview {
+        val approvals = approvalDirectory()
         val archive = originalFile(approvals.resolve(originalHash(op)), 0, "r--r-----", 1536)
         return OriginalReview.verified(op, archive, this)
     }
@@ -139,10 +161,16 @@ internal class ReviewedIssuer private constructor(
         window.checkLive()
     }
 
+    fun matchCertificate(cert: X509Certificate) {
+        cert.checkValidity()
+        require(fingerprint(cert.encoded) == certificate && fingerprint(cert.publicKey.encoded) == issuer.keyHash)
+        require(cert.keyUsage?.firstOrNull() == true && cert.basicConstraints < 0)
+    }
+
     fun issue(review: OriginalReview, expectedReview: String) {
         val binding = review.ledgerKey
         require(binding.reference.hex() == originalHash(expectedReview))
-        check(ledger.untouched(binding.operation))
+        check(ledger.conflict(binding) == null)
         val window = IssueWindow(review.start, review.end)
         current(review, window)
 
@@ -155,9 +183,7 @@ internal class ReviewedIssuer private constructor(
         token.load(null, null)
         require(token.isKeyEntry(alias))
         val cert = token.getCertificate(alias) as X509Certificate
-        cert.checkValidity()
-        require(fingerprint(cert.encoded) == certificate && fingerprint(cert.publicKey.encoded) == issuer.keyHash)
-        require(cert.keyUsage?.firstOrNull() == true && cert.basicConstraints < 0)
+        matchCertificate(cert)
         val key = token.getKey(alias, null) as PrivateKey
         // An opaque key alone cannot prove hardware protection. Its exact
         // provider/alias/certificate also need the qualified independent row.

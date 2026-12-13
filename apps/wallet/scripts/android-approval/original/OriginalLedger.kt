@@ -43,6 +43,13 @@ internal class OriginalLedger(private val directory: Path, private val identity:
         check(identity == FileIdentity.checkPath(directory, true, "rwx------"))
     }
 
+    fun checkDeployment() {
+        current()
+        check(Files.isReadable(directory) && Files.isExecutable(directory) && Files.isWritable(directory))
+        check(!Files.getFileStore(directory).isReadOnly)
+        current()
+    }
+
     private fun read(name: String, limit: Int): ByteArray {
         current()
         val bytes = originalFile(directory.resolve(name), identity.uid, mode, limit)
@@ -79,9 +86,25 @@ internal class OriginalLedger(private val directory: Path, private val identity:
         }
     }
 
+    // Advisory before accessing the token. Exclusive creation in claim()
+    // remains mandatory because another process can win after this check.
+    enum class Conflict { OPERATION, REQUEST, RESERVATION }
+
+    fun conflict(b: Binding): Conflict? {
+        checkDeployment()
+        val result = when {
+            !untouched(b.operation) -> Conflict.OPERATION
+            !Files.notExists(directory.resolve(b.requestKey), NOFOLLOW_LINKS) -> Conflict.REQUEST
+            !Files.notExists(directory.resolve(b.nonceKey), NOFOLLOW_LINKS) -> Conflict.RESERVATION
+            else -> null
+        }
+        current()
+        return result
+    }
+
     // The operation wins first. Even another approved operation cannot reuse
     // its installation request or reserved nonce. Losing a race burns the
-    // partial claim. No token call can precede all three durable markers.
+    // partial claim. Signing cannot precede all three durable markers.
     fun claim(b: Binding) {
         require(untouched(b.operation))
         writeOnce("claim-" + b.operation, b.original)

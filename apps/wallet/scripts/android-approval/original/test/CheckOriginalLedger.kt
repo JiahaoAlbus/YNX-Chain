@@ -65,10 +65,27 @@ fun main(args: Array<String>) {
         refused { decimal("01") }
         println("PASS approval time boundaries, IDs and canonical records")
 
+        fun config(vararg entries: String) = IssuerPreflight.declaration(entries.asSequence())
+        check(config("SUN", "SunEC", "wrong-SunPKCS11") == IssuerPreflight.Declaration.MISSING)
+        check(config("SUN", "SunPKCS11   ") == IssuerPreflight.Declaration.TEMPLATE_ONLY)
+        check(config("SunPKCS11", "sun.security.pkcs11.SunPKCS11 /public/test.cfg") ==
+            IssuerPreflight.Declaration.CONFIG_ARGUMENT)
+        refused { IssuerPreflight.publicLeaf(byteArrayOf(1,2,3)) }
+        refused { IssuerPreflight.publicLeaf(ByteArray(16385)) }
+        println("PASS static provider template, configured argument and malformed public DER checks")
+
         val processes = List(2) { child(directory,"race") }
         check(processes.map { it.done() }.sorted() == listOf(71,72))
         val one = reopen(directory)
         one.checkClaim(binding("race"))
+        val before = directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) }
+        check(one.conflict(binding("unused")) == null)
+        check(one.conflict(binding("race","changed","changed")) == OriginalLedger.Conflict.OPERATION)
+        check(one.conflict(binding("other",request="race")) == OriginalLedger.Conflict.REQUEST)
+        check(one.conflict(binding("third",nonce="race")) == OriginalLedger.Conflict.RESERVATION)
+        refused { OriginalLedger(directory,testId(directory).copy(inode=0)).checkDeployment() }
+        check(before == directory.toFile().listFiles()!!.associate { it.name to fingerprint(it.readBytes()) })
+        println("PASS pre-token read-only operation, request, nonce and journal identity checks")
         refused { one.claim(binding("race","changed","changed")) }
         refused { one.claim(binding("other",request="race")) }
         refused { one.claim(binding("third",nonce="race")) }
@@ -101,6 +118,7 @@ fun main(args: Array<String>) {
         refused { one.claim(torn) }
         val link = binding("link")
         Files.createSymbolicLink(directory.resolve("claim-" + link.operation),result)
+        check(one.conflict(link) == OriginalLedger.Conflict.OPERATION)
         refused { one.archive(link.operation) }
         refused { one.claim(link) }
         val alias = binding("alias")
