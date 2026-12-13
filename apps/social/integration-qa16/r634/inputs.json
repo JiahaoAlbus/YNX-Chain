@@ -1,0 +1,73 @@
+{
+  "files": {
+    "cmd/ynx-social-m1qa-release/qa17_test.go": {
+      "before": null,
+      "after": "f17feee49384dc089f15dafa53b933dc9405abcca2ecf5929619c7bea5cb9986"
+    },
+    "cmd/ynx-social-m1qa-release/main.go": {
+      "before": "4f573f41ae9daba8b41b6242abe389604c3f965583bfa820474c8dbd06e4ac7e",
+      "after": "12f3ffa2ae0b8f8b12ce63ef913bcdfc78521eed624747b49c5fd720f6d187fd"
+    },
+    "internal/centralbrowserfamily/social_m1qa_r6_test.go": {
+      "before": null,
+      "after": "a0f2de6033090780a6a0641e87ce7898ace8861c05776eef4f9142fa4be92caf"
+    },
+    "internal/centralbrowserfamily/social_m1qa_android_versions.go": {
+      "before": "950bdcc330ab595bd4d68f35d082509617804c8e32438cd1ab42775c26d183ad",
+      "after": "e0f0621db7787f916f8002e4936f0b04b0bcfbb93c4e0d8069f540fe24411f84"
+    },
+    "internal/centralbrowserfamily/qa17/CANDIDATE.json": {
+      "before": null,
+      "after": "fff42f35145f319d16a5a6c74da294035c03140426b62353618c4c06d105b72f"
+    },
+    "internal/centralbrowserfamily/qa17/QA17_CALLBACK_MANIFEST.json": {
+      "before": null,
+      "after": "10eeadcec3f8762cfddb410841a6107d9f4c5d26815f42add9774c50f0bf9906"
+    },
+    "internal/social/kernel/social_contact_http.go": {
+      "before": "9fd7ba27659f7d9b5d20748b96c1db93a389b1a53704ce6c0740515bcad14bce",
+      "after": "13399aa3dabdd992cef2a2c20ca4a933836c86e0bbd01ca391737b8554abdb3e"
+    },
+    "internal/social/kernel/social_contact_binding.go": {
+      "before": null,
+      "after": "322f91c30bbc7fd795aa5bbf251038bcbedb3b32f642c66b51cbf34f5839a779"
+    },
+    "internal/social/kernel/first_device_directory_service.go": {
+      "before": "8513b7d324d5c640cc5f1bad23966d1223af1f73f55449c291c96758e6b3499e",
+      "after": "6378e33b1c190eab692b816c95d789b77834da09bba318688bffb6ecaba307c8"
+    },
+    "internal/social/kernel/social_contact_v2_http.go": {
+      "before": "aaade211e12258bab3b7b7e2a662c9f4e7361df27febd6439acf781e37027e13",
+      "after": "16c1d0cd8d1305a654a6ec033bfe25c2296f2d643de2e2de0e83bd05f80a7762"
+    },
+    "internal/social/kernel/social_contact_lifetime_test.go": {
+      "before": null,
+      "after": "70b04c5be36bf9bf5a1ae96ea05eccf480b519a990172bbb6de9335d7967cc29"
+    },
+    "internal/social/kernel/first_device_authenticated_consumer.go": {
+      "before": "0b7e31b7ab4e5e7042eacfd077577caf9660eefb79a12c8333edd31f6602d840",
+      "after": "42b6b9548cbb8eaedf099daa1eed872911047016b4a2acafe59ee466bde68e8a"
+    },
+    "internal/social/kernel/social_contact_binding_test.go": {
+      "before": null,
+      "after": "1bdbb919f2c97fab3778a8e40b5ed777d45e8a134173e630b49887348bd1b5bc"
+    },
+    "internal/social/kernel/social_contact_lifetime.go": {
+      "before": null,
+      "after": "2a1c85ca6cb7d495fcdf5ebc57773f5389decb8f11019a14e287abae4b172ca6"
+    },
+    "internal/social/kernel/social_contact_journal.go": {
+      "before": "9f0abc6dba2aed909bea01213553c9d320799d7db8d29b9e26caf9de3beffff3",
+      "after": "92bb85633ba435e550188a5160663fbf81de8a51006698559f292a4ed7ed34a0"
+    },
+    "internal/social/kernel/first_device_initial_public_http.go": {
+      "before": "04c1f26247a285d1f25612e81cd5b9bbbb8c850af362f0e14a218a1c2c5d1379",
+      "after": "d5c9fa08a3ebaa2e2b9ef4f33599ce211ae33f5c8229199c2dbaa0add29c1070"
+    }
+  },
+  "patchSHA256": "151e16137ba60e996483bb8795939d3076b891822ba0a34bfc1c03fb6f041165",
+  "artifacts": {
+    "ynx-social-m1qa-release": "5a09ebc2d1415dac53d0818ae9826033b5ad9609ceff20b390bbe4021735dbbc",
+    "ynx-sociald-r6.3.4-unregistered": "92da9e74c655a399d3253eb9b55b09a970731a83aca9e3c9d293c9c154f8b50f"
+  }
+}

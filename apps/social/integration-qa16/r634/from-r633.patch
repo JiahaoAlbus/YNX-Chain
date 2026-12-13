@@ -1,0 +1,1253 @@
+diff --git a/cmd/ynx-social-m1qa-release/main.go b/cmd/ynx-social-m1qa-release/main.go
+index 1bd5a9a67..4cef12009 100644
+--- a/cmd/ynx-social-m1qa-release/main.go
++++ b/cmd/ynx-social-m1qa-release/main.go
+@@ -217,12 +217,14 @@ func run(args []string, out io.Writer) error {
+ 			code = 15
+ 		case "16":
+ 			code = 16
++		case "17":
++			code = 17
+ 		default:
+ 			return errUsage
+ 		}
+ 		return nil
+ 	})
+-	// Keep the legacy version-only contract for R3/R4. For R5 require the
++	// Keep the legacy version-only contract for R3/R4. For R5/R6 require the
+ 	// exact artifact digest as an additional check on public inspection. This
+ 	// argument cannot supply a server release pin or change verification.
+ 	var apk string
+@@ -244,7 +246,7 @@ func run(args []string, out io.Writer) error {
+ 	switch *mode {
+ 	case "candidate":
+ 		if *path != "" || *id != "" || *revision != 0 ||
+-			(apk != "" && !versionSpecified) || (code == 16 && apk == "") {
++			(apk != "" && !versionSpecified) || ((code == 16 || code == 17) && apk == "") {
+ 			return errUsage
+ 		}
+ 		a, err := cb.SocialM1QAAndroidCandidateForVersion(code)
+diff --git a/cmd/ynx-social-m1qa-release/qa17_test.go b/cmd/ynx-social-m1qa-release/qa17_test.go
+new file mode 100644
+index 000000000..b571c92a2
+--- /dev/null
++++ b/cmd/ynx-social-m1qa-release/qa17_test.go
+@@ -0,0 +1,44 @@
++//go:build linux || darwin
++
++package main
++
++import (
++	"bytes"
++	"encoding/json"
++	"testing"
++
++	cb "github.com/JiahaoAlbus/YNX-Chain/internal/centralbrowserfamily"
++)
++
++func TestQA17InspectByExactArtifact(t *testing.T) {
++	const apk = "e82ddd5121b4e16afe36a8ac044bca7df62f032b661e66c7acc854f3afbeb9cf"
++	var out bytes.Buffer
++	if err := run([]string{"-mode", "candidate", "-version-code", "17", "-apk-sha256", apk}, &out); err != nil {
++		t.Fatal(err)
++	}
++	var result struct {
++		Android  cb.SocialM1QAAndroidCandidate `json:"android"`
++		Verified *bool                         `json:"registrationVerified"`
++	}
++	if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Verified == nil || *result.Verified ||
++		result.Android.VersionCode != 17 || result.Android.TargetArtifactDigest != apk {
++		t.Fatal("wrong public inspection result", err)
++	}
++	old, err := cb.SocialM1QAAndroidCandidateForVersion(16)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, args := range [][]string{
++		{"-mode", "candidate", "-version-code", "17"},
++		{"-mode", "candidate", "-version-code", "17", "-apk-sha256", old.TargetArtifactDigest},
++		{"-mode", "candidate", "-version-code", "16", "-apk-sha256", apk},
++		{"-mode", "candidate", "-version-code", "17", "-apk-sha256", apk, "-apk-sha256", apk},
++		{"-mode", "candidate", "-apk-sha256", apk},
++		{"-mode", "verify", "-apk-sha256", apk, "-startup", "/nonexistent", "-registration-id", "negative", "-revision", "1"},
++	} {
++		out.Reset()
++		if e := run(args, &out); e != errUsage || out.Len() != 0 {
++			t.Fatal("unexpected selector or runtime override", e)
++		}
++	}
++}
+diff --git a/internal/centralbrowserfamily/qa17/CANDIDATE.json b/internal/centralbrowserfamily/qa17/CANDIDATE.json
+new file mode 100644
+index 000000000..135817e3b
+--- /dev/null
++++ b/internal/centralbrowserfamily/qa17/CANDIDATE.json
+@@ -0,0 +1,12 @@
++{
++  "packageId": "com.ynx.social.m1qa",
++  "versionCode": 17,
++  "versionName": "1.0.12-INCOMPLETE-QA-P02R25-R6",
++  "targetArtifactDigest": "e82ddd5121b4e16afe36a8ac044bca7df62f032b661e66c7acc854f3afbeb9cf",
++  "certificateDigest": "d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e",
++  "callbackManifestDigest": "10eeadcec3f8762cfddb410841a6107d9f4c5d26815f42add9774c50f0bf9906",
++  "assetLinksFileSha256": "f8965a46e28dc2ab144cbd4f4f919742af60492988710dc5c8e754b647bcb825",
++  "packagedManifestSha256": "8b3b3245983d92a1a03713704fbeaef52b0c428a683bd261c4e2c993b5047809",
++  "androidDomainVerified": "VERIFY_SEPARATELY_ON_DEVICE",
++  "status": "PUBLIC_CANDIDATE_ONLY_NO_REGISTRATION_OR_GRANT"
++}
+diff --git a/internal/centralbrowserfamily/qa17/QA17_CALLBACK_MANIFEST.json b/internal/centralbrowserfamily/qa17/QA17_CALLBACK_MANIFEST.json
+new file mode 100644
+index 000000000..349bd0a52
+--- /dev/null
++++ b/internal/centralbrowserfamily/qa17/QA17_CALLBACK_MANIFEST.json
+@@ -0,0 +1 @@
++{"callback":{"component":"com.ynx.social.matrix.VeilSocialQaLoginCallbackActivity","excludeFromRecents":true,"exported":true,"intentFilters":[{"actions":["android.intent.action.VIEW"],"autoVerify":true,"categories":["android.intent.category.BROWSABLE","android.intent.category.DEFAULT"],"data":[{"host":"social.ynxweb4.com","path":{"match":"exact","value":"/sso/m1qa/callback"},"scheme":"https"}]}],"launchMode":"standard"},"package":"com.ynx.social.m1qa","schema":"ynx.social.qa-apk-callback-manifest.v1","signerSha256":["d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e"],"versionCode":17,"versionName":"1.0.12-INCOMPLETE-QA-P02R25-R6"}
+diff --git a/internal/centralbrowserfamily/social_m1qa_android_versions.go b/internal/centralbrowserfamily/social_m1qa_android_versions.go
+index a731a144d..709477a18 100644
+--- a/internal/centralbrowserfamily/social_m1qa_android_versions.go
++++ b/internal/centralbrowserfamily/social_m1qa_android_versions.go
+@@ -45,6 +45,16 @@ var qa16Callback []byte
+ 
+ const qa16Version = "1.0.12-INCOMPLETE-QA-P02R25-R5"
+ 
++// QA17-1 public originals. No registry or trust input is embedded here.
++//
++//go:embed qa17/CANDIDATE.json
++var qa17Candidate []byte
++
++//go:embed qa17/QA17_CALLBACK_MANIFEST.json
++var qa17Callback []byte
++
++const qa17Version = "1.0.12-INCOMPLETE-QA-P02R25-R6"
++
+ func androidBuilds() []androidBuild {
+ 	return []androidBuild{
+ 		qa14Build(),
+@@ -64,6 +74,14 @@ func androidBuilds() []androidBuild {
+ 			callbackSHA:  "ebe4b0caff71e525897b2cd44bfab390a50eb5e7f37dba3bfa58ac2724bd9a91",
+ 			candidate:    qa16Candidate, callback: qa16Callback,
+ 		},
++		{
++			code: 17, name: qa17Version,
++			apk:          "e82ddd5121b4e16afe36a8ac044bca7df62f032b661e66c7acc854f3afbeb9cf",
++			signer:       qa14Signer,
++			candidateSHA: "fff42f35145f319d16a5a6c74da294035c03140426b62353618c4c06d105b72f",
++			callbackSHA:  "10eeadcec3f8762cfddb410841a6107d9f4c5d26815f42add9774c50f0bf9906",
++			candidate:    qa17Candidate, callback: qa17Callback,
++		},
+ 	}
+ }
+ 
+@@ -72,7 +90,8 @@ func androidBuilds() []androidBuild {
+ func validAndroidVersion(code int, name string) bool {
+ 	return code == 14 && name == qa14Version ||
+ 		code == 15 && name == qa15Version ||
+-		code == 16 && name == qa16Version
++		code == 16 && name == qa16Version ||
++		code == 17 && name == qa17Version
+ }
+ 
+ func (b androidBuild) decode() (SocialM1QAAndroidCandidate, error) {
+diff --git a/internal/centralbrowserfamily/social_m1qa_r6_test.go b/internal/centralbrowserfamily/social_m1qa_r6_test.go
+new file mode 100644
+index 000000000..2749b72e6
+--- /dev/null
++++ b/internal/centralbrowserfamily/social_m1qa_r6_test.go
+@@ -0,0 +1,93 @@
++//go:build linux || darwin
++
++package centralbrowserfamily
++
++import (
++	"fmt"
++	"testing"
++)
++
++func TestQA17R6PublicBinding(t *testing.T) {
++	a, err := SocialM1QAAndroidCandidateForVersion(17)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if a.PackageID != "com.ynx.social.m1qa" || a.VersionCode != 17 || a.VersionName != "1.0.12-INCOMPLETE-QA-P02R25-R6" ||
++		a.TargetArtifactDigest != "e82ddd5121b4e16afe36a8ac044bca7df62f032b661e66c7acc854f3afbeb9cf" ||
++		a.CallbackManifestDigest != "10eeadcec3f8762cfddb410841a6107d9f4c5d26815f42add9774c50f0bf9906" ||
++		a.PackagedManifestSHA256 != "8b3b3245983d92a1a03713704fbeaef52b0c428a683bd261c4e2c993b5047809" ||
++		a.CertificateDigest != qa14Signer || a.AssetLinksFileSHA256 != "f8965a46e28dc2ab144cbd4f4f919742af60492988710dc5c8e754b647bcb825" {
++		t.Fatal("QA17-1 public tuple mismatch")
++	}
++	// Existing malformed public files must not even be acquired by an
++	// unconfigured build. No real profile or registry is used here.
++	c := qa14NegativeInputs(t)
++	c.ExpectedTargetArtifactDigest = a.TargetArtifactDigest
++	c.ExpectedCallbackManifestDigest = a.CallbackManifestDigest
++	if p, e := OpenSocialM1QATrustedProfile(c); e == nil || p != nil {
++		t.Fatal("missing linked selection did not refuse R6")
++	}
++}
++
++func TestQA17RejectCrossVersionPairings(t *testing.T) {
++	for _, left := range []int{14, 15, 16, 17} {
++		for _, right := range []int{14, 15, 16, 17} {
++			if left == right {
++				continue
++			}
++			t.Run(fmt.Sprintf("apk%d_callback%d", left, right), func(t *testing.T) {
++				a, err := SocialM1QAAndroidCandidateForVersion(left)
++				if err != nil {
++					t.Fatal(err)
++				}
++				b, err := SocialM1QAAndroidCandidateForVersion(right)
++				if err != nil {
++					t.Fatal(err)
++				}
++				c := inspectionFields(a)
++				// Compare public encodings only. No digest is linked or treated as approval.
++				other, err := SocialM1QAReleaseDigestForVersion(right, c.ExpectedRegistryDigest)
++				if err != nil {
++					t.Fatal(err)
++				}
++				if _, err := socialM1QAStartupAndroid(c, other); err == nil {
++					t.Fatal("foreign release selector accepted")
++				}
++				c.ExpectedCallbackManifestDigest = b.CallbackManifestDigest
++				mixed, err := socialM1QAReleaseDigest(c)
++				if err != nil {
++					t.Fatal(err)
++				}
++				if _, err := SocialM1QAAndroidForProfile(c); err == nil {
++					t.Fatal("cross-version metadata accepted")
++				}
++				if _, err := socialM1QAStartupAndroid(c, mixed); err == nil {
++					t.Fatal("rehashed mixture accepted")
++				}
++			})
++		}
++	}
++}
++
++func TestQA17NoCrossCodeOrModifiedPublicRecord(t *testing.T) {
++	for _, b := range androidBuilds() {
++		if b.code != 17 {
++			continue
++		}
++		if validAndroidVersion(16, b.name) || validAndroidVersion(17, qa16Version) {
++			t.Fatal("foreign version")
++		}
++		dirty := b
++		dirty.candidate = append(append([]byte{}, b.candidate...), ' ')
++		if _, err := dirty.decode(); err == nil {
++			t.Fatal("modified candidate")
++		}
++		dirty = b
++		dirty.callback = append(append([]byte{}, b.callback...), ' ')
++		if _, err := dirty.decode(); err == nil {
++			t.Fatal("modified callback")
++		}
++		return
++	}
++	t.Fatal("missing QA17")
++}
+diff --git a/internal/social/kernel/first_device_authenticated_consumer.go b/internal/social/kernel/first_device_authenticated_consumer.go
+index efb4e17eb..8745a8868 100644
+--- a/internal/social/kernel/first_device_authenticated_consumer.go
++++ b/internal/social/kernel/first_device_authenticated_consumer.go
+@@ -28,43 +28,12 @@ type FirstDeviceAuthenticatedConsumer struct {
+ 	directory       *firstEnrollmentAuthority
+ 	owner           *FirstDeviceAuthorizationOwner
+ 	enrollment      *FirstDeviceEnrollmentStore
++	contactLife     socialContactLifetime
++	contactHold     *socialContactInstallHold
+ 	contacts        *socialContactHTTP
+ 	directoryReader *directoryRegisteredReceiver
+ }
+ 
+-// Internal normal startup handoff, never an HTTP supplier installer. This
+-// consumer remains unavailable until the genuine ongoing Native actor exists.
+-// Registration administration, first-device cookies and TLS are not substitutes.
+-func (c *FirstDeviceAuthenticatedConsumer) installNativeSocialContacts(source *socialContactNativeActor, journal *socialContactJournal) error {
+-	if c == nil || source == nil || source.producer == nil || journal == nil {
+-		return errSocialContactUnavailable
+-	}
+-	if c.contacts == nil {
+-		c.contacts = &socialContactHTTP{journal: journal}
+-	}
+-	if c.contacts.source != nil || c.contacts.journal != journal {
+-		return errSocialContactUnavailable
+-	}
+-	c.contacts.source = source
+-	return nil
+-}
+-
+-// Startup alone wires the same runtime journal and the original v2 custody
+-// bridge. A caller-provided version, cookie or TLS request cannot install it.
+-func (c *FirstDeviceAuthenticatedConsumer) installNativeSocialContactsV2(source socialContactV2Source, journal *socialContactJournal) error {
+-	if c == nil || source == nil || journal == nil {
+-		return errSocialContactUnavailable
+-	}
+-	if c.contacts == nil {
+-		c.contacts = &socialContactHTTP{journal: journal}
+-	}
+-	if c.contacts.v2 != nil || c.contacts.journal != journal {
+-		return errSocialContactUnavailable
+-	}
+-	c.contacts.v2 = source
+-	return nil
+-}
+-
+ // Normal private startup only; the concrete publisher retains its independent source.
+ func (c *FirstDeviceAuthenticatedConsumer) WithSocialNativeAccountPublisher(p *SocialNativeAccountPublisher) error {
+ 	if c == nil || p == nil || c.nativePublisher != nil || c.accountRuntime == nil || c.accountRuntime.transport == nil || c.accountRuntime.transport.NativeInstanceSource() != p.source {
+diff --git a/internal/social/kernel/first_device_directory_service.go b/internal/social/kernel/first_device_directory_service.go
+index f22958879..f07338a9f 100644
+--- a/internal/social/kernel/first_device_directory_service.go
++++ b/internal/social/kernel/first_device_directory_service.go
+@@ -39,6 +39,9 @@ func (s *FirstDeviceEnrollmentService) CloseContextStatus(ctx context.Context) (
+ 	if s == nil {
+ 		return true, nil
+ 	}
++	if done, err := s.consumer.closeContacts(ctx); !done || err != nil {
++		return false, err
++	}
+ 	s.closeMu.Lock()
+ 	defer s.closeMu.Unlock()
+ 	var first error
+@@ -157,7 +160,13 @@ func (s *FirstDeviceEnrollmentService) CloseDirectoryReadContext(ctx context.Con
+ }
+ 
+ func (s *FirstDeviceEnrollmentService) CloseDirectoryReadStatus(ctx context.Context) (bool, error) {
+-	if s == nil || s.consumer == nil || s.consumer.directoryReader == nil {
++	if s == nil || s.consumer == nil {
++		return true, nil
++	}
++	if done, err := s.consumer.closeContacts(ctx); !done || err != nil {
++		return false, err
++	}
++	if s.consumer.directoryReader == nil {
+ 		return true, nil
+ 	}
+ 	return s.consumer.directoryReader.closeStatus(ctx)
+diff --git a/internal/social/kernel/first_device_initial_public_http.go b/internal/social/kernel/first_device_initial_public_http.go
+index cabc90772..a6ba612f1 100644
+--- a/internal/social/kernel/first_device_initial_public_http.go
++++ b/internal/social/kernel/first_device_initial_public_http.go
+@@ -127,9 +127,20 @@ func (c *FirstDeviceAuthenticatedConsumer) serveInitialPublicPrekeys(w http.Resp
+ 		fail(503, "INITIAL_PREKEY_SOURCE_REQUIRED")
+ 		return
+ 	}
+-	if path == initialPrekeyClaimPath && (c.contacts == nil || c.contacts.journal == nil) {
+-		fail(503, "ACCEPTED_CONTACT_SOURCE_REQUIRED")
+-		return
++	var contacts *socialContactHTTP
++	var use *socialContactUse
++	if path == initialPrekeyClaimPath {
++		contacts, use = c.borrowContacts()
++		defer use.release()
++		if bindingErr := contacts.currentBinding(r.Context()); bindingErr != nil {
++			use.result(bindingErr, false)
++			if errors.Is(bindingErr, errSocialContactUnknown) {
++				fail(503, "OUTCOME_UNKNOWN_RETAIN_ORIGINAL")
++				return
++			}
++			fail(503, "ACCEPTED_CONTACT_SOURCE_REQUIRED")
++			return
++		}
+ 	}
+ 	called, reentered, attempted, observed := false, false, false, false
+ 	var callbackErr error
+@@ -170,7 +181,7 @@ func (c *FirstDeviceAuthenticatedConsumer) serveInitialPublicPrekeys(w http.Resp
+ 			var raw []byte
+ 			var digest [32]byte
+ 			err := func() error {
+-				journal := c.contacts.journal
++				journal := contacts.journal
+ 				journal.mu.Lock()
+ 				defer journal.mu.Unlock()
+ 				relation, checkpoint, e := journal.relationLocked(r.Context(), b.Identity, b.PeerIdentity, time.Now().UnixMilli())
+@@ -212,10 +223,17 @@ func (c *FirstDeviceAuthenticatedConsumer) serveInitialPublicPrekeys(w http.Resp
+ 	if !called && err == nil {
+ 		err = errFirstInitialPublicDenied
+ 	}
++	if use != nil {
++		if err == nil {
++			err = contacts.currentBinding(r.Context())
++		}
++		use.result(err, errors.Is(err, errInitialPrekeyRequestUnknown) || errors.Is(err, errFirstDirectoryUnknown) ||
++			err != nil && (observed || attempted && r.Context().Err() != nil))
++	}
+ 	if err != nil {
+ 		status, state := 503, "INITIAL_PREKEY_SERVICE_UNAVAILABLE"
+ 		switch {
+-		case errors.Is(err, errInitialPrekeyRequestUnknown), errors.Is(err, errFirstDirectoryUnknown):
++		case errors.Is(err, errInitialPrekeyRequestUnknown), errors.Is(err, errFirstDirectoryUnknown), errors.Is(err, errSocialContactUnknown):
+ 			state = "OUTCOME_UNKNOWN_RETAIN_ORIGINAL"
+ 		case errors.Is(err, errFirstInitialPublicDenied), errors.Is(err, errSocialContactDenied):
+ 			status, state = 403, "INITIAL_PREKEY_NOT_ALLOWED"
+diff --git a/internal/social/kernel/social_contact_binding.go b/internal/social/kernel/social_contact_binding.go
+new file mode 100644
+index 000000000..82a81c851
+--- /dev/null
++++ b/internal/social/kernel/social_contact_binding.go
+@@ -0,0 +1,235 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"errors"
++	"reflect"
++)
++
++// Only a single ongoing Native owner may supply BOTH ports. These additional
++// observations must be read-only. contactBinding must be safe inside the
++// original loan, without reentering Native or opening another journal. It
++// returns the current registered runtime and exclusive journal. contactDrained must
++// positively account for every child (including partial V2 transfers) before
++// returning true. Neither observation is a permission or a request factory.
++type socialContactOngoingSource interface {
++	socialContactNativeRequestProducer
++	socialContactV2Source
++	contactBinding(context.Context) (*SourceAuthorityRuntime, *socialContactJournal, error)
++	contactDrained(context.Context, *SourceAuthorityRuntime, *socialContactJournal) (bool, error)
++}
++
++// Keep the exact unresolved supplier on an ambiguous startup failure. This
++// is deliberately not an HTTP handler or a second installation path.
++type socialContactInstallHold struct {
++	owner   socialContactOngoingSource
++	runtime *SourceAuthorityRuntime
++	journal *socialContactJournal
++}
++
++func ongoingContactOwner(p any) (socialContactOngoingSource, bool) {
++	o, ok := p.(socialContactOngoingSource)
++	if !ok || reflect.ValueOf(o).Kind() != reflect.Pointer || reflect.ValueOf(o).IsNil() {
++		return nil, false
++	}
++	return o, true
++}
++
++// Startup only. Do not accept two independently selected providers, an
++// environment path, or an unqualified journal. On ANY failure the supplier
++// retains the originals. Only the final publication transfers journal close.
++func (s *FirstDeviceEnrollmentService) bindNativeSocialContacts(ctx context.Context, producer socialContactNativeRequestProducer) (err error) {
++	owner, ok := ongoingContactOwner(producer)
++	if !ok || s == nil || s.consumer == nil || s.directory == nil || s.consumer.directory != s.directory || ctx == nil {
++		return errSocialContactUnavailable
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	c := s.consumer
++	l := &c.contactLife
++	l.mu.Lock()
++	if l.installing || l.retired || c.contacts != nil || c.contactHold != nil || l.first != nil {
++		l.mu.Unlock()
++		return errSocialContactUnavailable
++	}
++	l.installing = true
++	l.mu.Unlock()
++	var runtime *SourceAuthorityRuntime
++	var j *socialContactJournal
++	published := false
++	defer func() {
++		failure := recover()
++		if failure != nil || err == nil && !published {
++			cause, _ := failure.(error)
++			err = errors.Join(err, cause, errSocialContactUnknown)
++		}
++		uncertain := errors.Is(err, errSocialContactUnknown)
++		l.mu.Lock()
++		if uncertain {
++			c.contactHold = &socialContactInstallHold{owner: owner, runtime: runtime, journal: j}
++			l.first = err
++		}
++		l.installing = false
++		l.mu.Unlock()
++		if failure != nil {
++			panic(failure)
++		}
++	}()
++	runtime, j, err = owner.contactBinding(ctx)
++	if err != nil {
++		if j != nil || runtime != nil {
++			return errors.Join(err, errSocialContactUnknown)
++		}
++		return err
++	}
++	if runtime == nil || runtime.origin == nil || j == nil {
++		if j != nil || runtime != nil {
++			return errors.Join(errSocialContactUnavailable, errSocialContactUnknown)
++		}
++		return errSocialContactUnavailable
++	}
++	actor, err := newSocialContactNativeActor(owner)
++	if err != nil {
++		return err
++	}
++	h := &socialContactHTTP{source: actor, v2: owner, journal: j, runtime: runtime, origin: runtime.origin}
++
++	// Same order as a relation lookup followed by directory use. No external
++	// calls or fallible work between journal adoption and publication.
++	j.mu.Lock()
++	defer j.mu.Unlock()
++	d := s.directory
++	d.mu.Lock()
++	defer d.mu.Unlock()
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if d.unknown != nil || d.constructionErr != nil {
++		return errors.Join(d.constructionErr, d.unknown, errSocialContactUnavailable)
++	}
++	if l.retired || c.contacts != nil || d.closed ||
++		d.policy == nil || d.policy.source == nil || d.policy.source.runtime != runtime ||
++		d.policy.source.origin != h.origin || !h.bound() {
++		return errSocialContactUnavailable
++	}
++	if err := j.adoptLocked(ctx, l); err != nil {
++		return err
++	}
++	c.contacts = h
++	published = true
++	l.installing = false
++	return nil
++}
++
++// Requiring the same pointer is a wiring invariant. The original V1 and V2
++// current, revocation, request and transport checks remain mandatory.
++func (h *socialContactHTTP) bound() bool {
++	if h == nil || h.runtime == nil || h.origin == nil || h.runtime.origin != h.origin || !h.origin.current() || h.journal == nil {
++		return false
++	}
++	a, ok := h.source.(*socialContactNativeActor)
++	if !ok || a == nil {
++		return false
++	}
++	o, ok := ongoingContactOwner(a.producer)
++	return ok && h.v2 == o
++}
++
++// Revalidate the same two registered objects. A changed binding never
++// selects replacement data, including after the request's original cleanup.
++func (h *socialContactHTTP) currentBinding(ctx context.Context) error {
++	if !h.bound() {
++		return errSocialContactDenied
++	}
++	owner := h.v2.(socialContactOngoingSource)
++	runtime, journal, err := owner.contactBinding(ctx)
++	if err != nil {
++		return err
++	}
++	if runtime != h.runtime || journal != h.journal || !h.bound() {
++		return errSocialContactDenied
++	}
++	return ctx.Err()
++}
++
++func (c *FirstDeviceAuthenticatedConsumer) borrowContacts() (*socialContactHTTP, *socialContactUse) {
++	if c == nil {
++		return nil, nil
++	}
++	l := &c.contactLife
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if c.contacts == nil {
++		return nil, nil
++	}
++	use := l.admitLocked()
++	if use == nil {
++		return nil, nil
++	}
++	return c.contacts, use
++}
++
++// This runs at both existing kernel drain points, including the early one
++// before the daemon releases account/native parents. It never closes the
++// shared Source. Leave the installed pointer intact for retained work.
++func (c *FirstDeviceAuthenticatedConsumer) closeContacts(ctx context.Context) (done bool, err error) {
++	if c == nil {
++		return true, nil
++	}
++	l := &c.contactLife
++	l.mu.Lock()
++	if c.contacts == nil && !l.installing && l.first == nil {
++		l.retired, l.drained = true, true
++		l.mu.Unlock()
++		return true, nil
++	}
++	l.mu.Unlock()
++	selected, done, err := l.stop(ctx)
++	if !selected {
++		return done, err
++	}
++	returned := false
++	defer func() {
++		if !returned {
++			cause, _ := recover().(error)
++			done, err = false, errors.Join(cause, errSocialContactUnknown)
++		}
++		l.checked(done, err)
++	}()
++	if c.contacts == nil {
++		returned = true
++		return true, nil
++	}
++	done, err = c.contacts.drain(ctx, l)
++	returned = true
++	return done, err
++}
++
++func (h *socialContactHTTP) drain(ctx context.Context, l *socialContactLifetime) (bool, error) {
++	actor, ok := h.source.(*socialContactNativeActor)
++	if !ok || actor == nil || h.journal == nil {
++		return false, errSocialContactUnknown
++	}
++	owner, ok := ongoingContactOwner(actor.producer)
++	if !ok || owner != h.v2 || h.runtime == nil || h.origin == nil || h.runtime.origin != h.origin || actor.hasRetainedWork() {
++		return false, errSocialContactUnknown
++	}
++	// Expired authority must never authorize new work, but does not itself
++	// prove physical close. Only the retained original may observe drainage.
++	drained, err := owner.contactDrained(ctx, h.runtime, h.journal)
++	if err != nil {
++		if ctx.Err() != nil && err == ctx.Err() {
++			return false, err
++		}
++		return false, errors.Join(err, errSocialContactUnknown)
++	}
++	if !drained {
++		return false, errSocialContactUnavailable
++	}
++	if err = ctx.Err(); err != nil {
++		return false, err
++	}
++	return h.journal.closeFor(l)
++}
+diff --git a/internal/social/kernel/social_contact_binding_test.go b/internal/social/kernel/social_contact_binding_test.go
+new file mode 100644
+index 000000000..55a9b8348
+--- /dev/null
++++ b/internal/social/kernel/social_contact_binding_test.go
+@@ -0,0 +1,62 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"errors"
++	"testing"
++)
++
++func TestContactBindRequiresOneOngoingOwner(t *testing.T) {
++	// The old V2-only setter accepted this non-nil interface with a nil pointer.
++	// It is never called. No Source or permission is constructed here.
++	var absent *denyingContactV2Source
++	var v2 socialContactV2Source = absent
++	if v2 == nil {
++		t.Fatal("typed nil control is ineffective")
++	}
++	if owner, ok := ongoingContactOwner(v2); ok || owner != nil {
++		t.Fatal("V2-only input admitted")
++	}
++	c := new(FirstDeviceAuthenticatedConsumer)
++	s := &FirstDeviceEnrollmentService{consumer: c}
++	if err := s.bindNativeSocialContacts(context.Background(), nil); !errors.Is(err, errSocialContactUnavailable) || c.contacts != nil || c.contactLife.installing {
++		t.Fatalf("missing producer changed slot: %v", err)
++	}
++	if h, use := c.borrowContacts(); h != nil || use != nil {
++		t.Fatal("unbound consumer handed out work")
++	}
++	if done, err := c.closeContacts(context.Background()); !done || err != nil {
++		t.Fatalf("empty consumer: %v %v", done, err)
++	}
++}
++
++func TestContactCloseDuringInstallRetiresSlot(t *testing.T) {
++	c := new(FirstDeviceAuthenticatedConsumer)
++	l := &c.contactLife
++	l.installing = true
++	if done, err := c.closeContacts(context.Background()); done || err == nil || !l.retired || !l.installing {
++		t.Fatal("in-flight selection lost")
++	}
++	l.installing = false
++	if done, err := c.closeContacts(context.Background()); !done || err != nil || c.contacts != nil {
++		t.Fatal("retirement published an unfinished binding")
++	}
++}
++
++func TestContactCloseRetainsOriginalFirst(t *testing.T) {
++	c := new(FirstDeviceAuthenticatedConsumer)
++	l := &c.contactLife
++	l.mu.Lock()
++	u := l.admitLocked()
++	l.mu.Unlock()
++	first := errors.Join(errors.New("PUBLIC incomplete"), errSocialContactUnknown)
++	u.result(first, false)
++	u.release()
++	for i := 0; i < 2; i++ {
++		if done, err := c.closeContacts(context.Background()); done || err != first || !l.retired || l.drained {
++			t.Fatalf("lost original: %v %v", done, err)
++		}
++	}
++}
+diff --git a/internal/social/kernel/social_contact_http.go b/internal/social/kernel/social_contact_http.go
+index 774b0f537..285890ec7 100644
+--- a/internal/social/kernel/social_contact_http.go
++++ b/internal/social/kernel/social_contact_http.go
+@@ -55,6 +55,8 @@ type socialContactHTTP struct {
+ 	source  socialContactActorSource
+ 	v2      socialContactV2Source
+ 	journal *socialContactJournal
++	runtime *SourceAuthorityRuntime
++	origin  *signedAuthorityOrigin
+ }
+ 
+ func socialContactHTTPPath(path string) bool {
+@@ -115,11 +117,10 @@ func (c *FirstDeviceAuthenticatedConsumer) serveSocialContacts(w http.ResponseWr
+ 		// A product handler may intentionally have no enrollment consumer or
+ 		// Contact provider. Preserve v2 parsing and fail closed instead of
+ 		// dereferencing a nil consumer before runContactV2 can reject it.
+-		var contact *socialContactHTTP
+-		if c != nil {
+-			contact = c.contacts
+-		}
++		contact, use := c.borrowContacts()
++		defer use.release()
+ 		response, committed, err := contact.runContactV2(r, original)
++		use.result(err, committed && err != nil)
+ 		defer clear(response)
+ 		if err != nil {
+ 			status, state := socialContactHTTPFailure(err, committed)
+@@ -165,11 +166,13 @@ func (c *FirstDeviceAuthenticatedConsumer) serveSocialContacts(w http.ResponseWr
+ 		fail(http.StatusBadRequest, "REQUEST_REJECTED")
+ 		return
+ 	}
+-	if c == nil || c.contacts == nil || c.contacts.source == nil || c.contacts.journal == nil {
++	h, use := c.borrowContacts()
++	defer use.release()
++	if h == nil || h.source == nil || h.journal == nil {
++		use.result(errSocialContactUnavailable, false)
+ 		fail(http.StatusServiceUnavailable, "ONGOING_DEVICE_SOURCE_REQUIRED")
+ 		return
+ 	}
+-	h := c.contacts
+ 	called, entered, reentered := false, false, false
+ 	committed := false
+ 	var originalCallbackErr error
+@@ -188,6 +191,9 @@ func (c *FirstDeviceAuthenticatedConsumer) serveSocialContacts(w http.ResponseWr
+ 			return errSocialContactUnknown
+ 		}
+ 		called = true
++		if err := h.currentBinding(r.Context()); err != nil {
++			return err
++		}
+ 		if !socialContactToken(actor, 256) {
+ 			return errSocialContactDenied
+ 		}
+@@ -249,11 +255,15 @@ func (c *FirstDeviceAuthenticatedConsumer) serveSocialContacts(w http.ResponseWr
+ 	if err == nil {
+ 		err = r.Context().Err()
+ 	}
++	if err == nil {
++		err = h.currentBinding(r.Context())
++	}
+ 	// The original Source has returned from its final current/cleanup checks.
+ 	// Revalidate only buffered reads. A command receipt describes its own effect.
+ 	if err == nil && (path == socialContactListPath || path == socialContactHistoryPath) {
+ 		err = read.current(r.Context(), h.journal)
+ 	}
++	use.result(err, err != nil && (committed || entered && len(response) > 0))
+ 	if err != nil {
+ 		// Even an auth/cleanup failure after a successful write cannot be presented
+ 		// as a definitive non-effect. The journal keeps the original operation ID.
+diff --git a/internal/social/kernel/social_contact_journal.go b/internal/social/kernel/social_contact_journal.go
+index a9eb95f51..98394a0fc 100644
+--- a/internal/social/kernel/social_contact_journal.go
++++ b/internal/social/kernel/social_contact_journal.go
+@@ -102,7 +102,8 @@ type socialContactJournal struct {
+ 	head                    string
+ 	atMS                    int64
+ 	size                    int64
+-	closed                  bool
++	contactOwner            *socialContactLifetime
++	closed, closeDone       bool
+ 	primary, closeErr       error
+ 	appendBytes             func([]byte) (int, error)
+ 	syncFile                func() error
+@@ -526,15 +527,6 @@ func (s *socialContactJournal) relationLocked(ctx context.Context, actor, peer s
+ 	return raw, checkpoint, err
+ }
+ func (s *socialContactJournal) Close() error {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	if s.closed {
+-		return s.closeErr
+-	}
+-	s.closed = true
+-	s.closeErr = s.primary
+-	if err := s.closeFile(); err != nil {
+-		s.closeErr = s.latch(err)
+-	}
+-	return s.closeErr
++	_, err := s.closeFor(nil)
++	return err
+ }
+diff --git a/internal/social/kernel/social_contact_lifetime.go b/internal/social/kernel/social_contact_lifetime.go
+new file mode 100644
+index 000000000..45126b5ad
+--- /dev/null
++++ b/internal/social/kernel/social_contact_lifetime.go
+@@ -0,0 +1,191 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"errors"
++	"sync"
++)
++
++// One slot per consumer. Publication is write-once. Retirement and admission
++// use the same mutex. Never hold it across producer calls or network I/O.
++type socialContactLifetime struct {
++	mu                            sync.Mutex
++	installing, retired, checking bool
++	active                        int
++	idle                          chan struct{}
++	first                         error
++	drained                       bool
++}
++
++type socialContactUse struct {
++	life      *socialContactLifetime
++	returned  bool
++	uncertain error
++}
++
++// Called with l.mu held, only for an already selected consumer.
++func (l *socialContactLifetime) admitLocked() *socialContactUse {
++	// Retained requests pin shutdown. The original per-operation Source
++	// and journal still decide unrelated admissions until retirement.
++	if l.retired || l.installing {
++		return nil
++	}
++	if l.active == 0 {
++		l.idle = make(chan struct{})
++	}
++	l.active++
++	return &socialContactUse{life: l}
++}
++
++func (u *socialContactUse) result(err error, uncertain bool) {
++	if u == nil {
++		return
++	}
++	if errors.Is(err, errSocialContactUnknown) {
++		u.uncertain = err
++	} else if uncertain {
++		u.uncertain = errors.Join(err, errSocialContactUnknown)
++	}
++	u.returned = true
++}
++
++// Defer immediately after admission. Panic or Goexit cannot silently release
++// a possibly transferred request. Native retains its own borrowed originals.
++func (u *socialContactUse) release() {
++	if u == nil {
++		return
++	}
++	var failure any
++	if !u.returned {
++		failure = recover()
++		cause, _ := failure.(error)
++		u.uncertain = errors.Join(cause, errSocialContactUnknown)
++	}
++	l := u.life
++	l.mu.Lock()
++	if l.first == nil && u.uncertain != nil {
++		l.first = u.uncertain
++	}
++	l.active--
++	if l.active == 0 {
++		close(l.idle)
++	}
++	l.mu.Unlock()
++	if failure != nil {
++		panic(failure)
++	}
++}
++
++// Stop new work before checking any producers. An interrupted wait leaves
++// this same slot retired. The caller must keep all parents while done=false.
++func (l *socialContactLifetime) stop(ctx context.Context) (selected, done bool, err error) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	l.retired = true
++	if l.drained || l.first != nil {
++		return false, l.drained, l.first
++	}
++	if l.installing || l.checking || ctx == nil {
++		return false, false, errSocialContactUnavailable
++	}
++	if err = ctx.Err(); err != nil {
++		return false, false, err
++	}
++	if l.active != 0 {
++		idle := l.idle
++		l.mu.Unlock()
++		select {
++		case <-idle:
++		case <-ctx.Done():
++		}
++		l.mu.Lock()
++		if l.drained || l.first != nil {
++			return false, l.drained, l.first
++		}
++		if err = ctx.Err(); err != nil {
++			return false, false, err
++		}
++		if l.checking || l.active != 0 {
++			return false, false, errSocialContactUnavailable
++		}
++	}
++	l.checking = true
++	return true, false, nil
++}
++
++func (l *socialContactLifetime) checked(done bool, err error) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	l.checking = false
++	l.drained = done
++	if l.first == nil && (done || errors.Is(err, errSocialContactUnknown)) {
++		l.first = err
++	}
++}
++
++// The lifetime is installed while both the consumer and journal locks are
++// held. Until this succeeds the caller owns the journal, including on failure.
++func (s *socialContactJournal) adoptLocked(ctx context.Context, l *socialContactLifetime) error {
++	if l == nil || l.retired || l.first != nil || s.contactOwner != nil || s.closeFile == nil {
++		return errSocialContactUnavailable
++	}
++	if err := s.ready(ctx); err != nil {
++		return err
++	}
++	s.contactOwner = l
++	return nil
++}
++
++// Physical drainage is separate from the journal's first error. Never let an
++// alias close an adopted journal or select a second close after a failed one.
++func (s *socialContactJournal) closeFor(owner *socialContactLifetime) (done bool, err error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.contactOwner != owner {
++		return false, errSocialContactUnavailable
++	}
++	if s.closed {
++		return s.closeDone, s.closeErr
++	}
++	if owner != nil {
++		owner.mu.Lock()
++		allowed := owner.retired && owner.checking && !owner.installing && owner.active == 0 && owner.first == nil
++		owner.mu.Unlock()
++		if !allowed {
++			return false, errSocialContactUnavailable
++		}
++		if s.primary != nil {
++			return false, s.primary
++		}
++		if e := s.checkPhysicalJournalLocked(); e != nil {
++			return false, s.latch(e)
++		}
++	}
++	s.closed = true
++	s.closeErr = errors.Join(s.primary, errSocialContactUnknown)
++	// Select before leaving the lock. Reentry observes uncertainty and
++	// cannot issue another physical close. Keep even a lost return sticky.
++	closeFile := s.closeFile
++	s.mu.Unlock()
++	var failure any
++	var closeErr error
++	func() {
++		defer s.mu.Lock()
++		defer func() { failure = recover() }()
++		closeErr = closeFile()
++	}()
++	if failure != nil {
++		cause, _ := failure.(error)
++		s.closeErr = s.latch(cause)
++		return false, s.closeErr
++	}
++	if closeErr != nil {
++		s.closeErr = s.latch(closeErr)
++		return false, s.closeErr
++	}
++	s.closeDone = true
++	s.closeErr = s.primary
++	return true, s.closeErr
++}
+diff --git a/internal/social/kernel/social_contact_lifetime_test.go b/internal/social/kernel/social_contact_lifetime_test.go
+new file mode 100644
+index 000000000..41efafb78
+--- /dev/null
++++ b/internal/social/kernel/social_contact_lifetime_test.go
+@@ -0,0 +1,231 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"context"
++	"errors"
++	"runtime"
++	"testing"
++	"time"
++)
++
++// Journal ownership and draining only. Never create a producer or a grant.
++func TestContactJournalOwnership(t *testing.T) {
++	j := contactReadJournal(t)
++	l := new(socialContactLifetime)
++	adopt := func(ctx context.Context, owner *socialContactLifetime) error {
++		j.mu.Lock()
++		defer j.mu.Unlock()
++		owner.mu.Lock()
++		defer owner.mu.Unlock()
++		return j.adoptLocked(ctx, owner)
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if err := adopt(ctx, l); !errors.Is(err, context.Canceled) || j.contactOwner != nil || j.closed {
++		t.Fatalf("canceled adoption transferred ownership: %v", err)
++	}
++	if err := adopt(context.Background(), l); err != nil {
++		t.Fatal(err)
++	}
++	if err := adopt(context.Background(), new(socialContactLifetime)); err == nil || j.contactOwner != l {
++		t.Fatal("adopted twice")
++	}
++	if err := j.Close(); !errors.Is(err, errSocialContactUnavailable) || j.closed {
++		t.Fatalf("alias closed journal: %v", err)
++	}
++	if other, err := openSocialContactJournal(j.directory); other != nil || err == nil {
++		t.Fatal("lost file ownership")
++	}
++	if done, err := j.closeFor(l); done || !errors.Is(err, errSocialContactUnavailable) || j.closed {
++		t.Fatal("close before retirement")
++	}
++	if selected, done, err := l.stop(context.Background()); !selected || done || err != nil {
++		t.Fatal("drain not selected")
++	}
++	done, err := j.closeFor(l)
++	l.checked(done, err)
++	if !done || err != nil {
++		t.Fatalf("close %v %v", done, err)
++	}
++	other, err := openSocialContactJournal(j.directory)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := other.Close(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestContactJournalCloseSelectedOnce(t *testing.T) {
++	for _, kind := range []string{"success", "late-error", "panic", "exit"} {
++		t.Run(kind, func(t *testing.T) {
++			j := contactReadJournal(t)
++			physical := j.closeFile
++			calls := 0
++			fault := errors.New("PUBLIC after physical close")
++			j.closeFile = func() error {
++				calls++
++				if calls != 1 {
++					t.Error("second close")
++					return fault
++				}
++				if err := j.Close(); !errors.Is(err, errSocialContactUnknown) {
++					t.Errorf("reentrant result: %v", err)
++				}
++				if err := physical(); err != nil {
++					t.Error(err)
++				}
++				switch kind {
++				case "late-error":
++					return fault
++				case "panic":
++					panic(fault)
++				case "exit":
++					runtime.Goexit()
++				}
++				return nil
++			}
++			finished := make(chan struct{})
++			go func() { defer close(finished); _ = j.Close() }()
++			select {
++			case <-finished:
++			case <-time.After(3 * time.Second):
++				t.Fatal("reentrant close blocked")
++			}
++			done, err := j.closeFor(nil)
++			if done != (kind == "success") || calls != 1 || !j.closed {
++				t.Fatalf("done=%v calls=%d", done, calls)
++			}
++			if done && err != nil || !done && !errors.Is(err, errSocialContactUnknown) {
++				t.Fatalf("wrong result %v", err)
++			}
++			if (kind == "late-error" || kind == "panic") && !errors.Is(err, fault) {
++				t.Fatalf("lost cause: %v", err)
++			}
++			if again := j.Close(); again != err || calls != 1 {
++				t.Fatal("late result changed")
++			}
++		})
++	}
++}
++
++func TestContactDrainWaitsForOriginalUses(t *testing.T) {
++	l := new(socialContactLifetime)
++	l.mu.Lock()
++	a, b := l.admitLocked(), l.admitLocked()
++	l.mu.Unlock()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		selected, closed, err := l.stop(context.Background())
++		if !selected || closed || err != nil {
++			t.Errorf("selection: %v %v %v", selected, closed, err)
++			return
++		}
++		l.checked(true, nil)
++	}()
++	deadline := time.Now().Add(3 * time.Second)
++	for {
++		l.mu.Lock()
++		retired := l.retired
++		if retired && l.admitLocked() != nil {
++			l.mu.Unlock()
++			t.Fatal("admitted during shutdown")
++		}
++		l.mu.Unlock()
++		if retired {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("retirement not observed")
++		}
++		runtime.Gosched()
++	}
++	a.result(nil, false)
++	a.release()
++	select {
++	case <-done:
++		t.Fatal("second request lost")
++	default:
++	}
++	b.result(errSocialContactDenied, false)
++	b.release()
++	select {
++	case <-done:
++	case <-time.After(3 * time.Second):
++		t.Fatal("not drained")
++	}
++	if selected, closed, err := l.stop(context.Background()); selected || !closed || err != nil {
++		t.Fatal("selected a second drain")
++	}
++}
++
++func TestContactUncertainUseHoldsParents(t *testing.T) {
++	for _, kind := range []string{"unknown", "late", "panic", "exit"} {
++		t.Run(kind, func(t *testing.T) {
++			l := new(socialContactLifetime)
++			l.mu.Lock()
++			u := l.admitLocked()
++			l.mu.Unlock()
++			cause := errors.New("PUBLIC first")
++			finished := make(chan struct{})
++			go func() {
++				defer close(finished)
++				defer func() {
++					if v := recover(); kind == "panic" && v != cause || kind != "panic" && v != nil {
++						t.Error("changed panic")
++					}
++				}()
++				defer u.release()
++				switch kind {
++				case "unknown":
++					u.result(errors.Join(cause, errSocialContactUnknown), false)
++				case "late":
++					u.result(cause, true)
++				case "panic":
++					panic(cause)
++				case "exit":
++					runtime.Goexit()
++				}
++			}()
++			<-finished
++			selected, done, err := l.stop(context.Background())
++			if selected || done || !errors.Is(err, errSocialContactUnknown) || kind != "exit" && !errors.Is(err, cause) {
++				t.Fatalf("dropped unresolved use: %v", err)
++			}
++			if _, _, again := l.stop(context.Background()); again != err {
++				t.Fatal("lost first")
++			}
++		})
++	}
++}
++
++func TestContactInterruptedDrain(t *testing.T) {
++	l := new(socialContactLifetime)
++	l.mu.Lock()
++	u := l.admitLocked()
++	l.mu.Unlock()
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	if selected, done, err := l.stop(ctx); selected || done || !errors.Is(err, context.Canceled) {
++		t.Fatal("retired as drained")
++	}
++	u.result(nil, false)
++	u.release()
++	if selected, done, err := l.stop(context.Background()); !selected || done || err != nil {
++		t.Fatalf("same holder cannot resume: %v", err)
++	}
++	if selected, done, err := l.stop(context.Background()); selected || done || err == nil {
++		t.Fatal("concurrent second selection")
++	}
++	l.checked(false, errSocialContactUnavailable)
++	if selected, done, err := l.stop(context.Background()); !selected || done || err != nil {
++		t.Fatal("lost original pending owner")
++	}
++	l.checked(false, errSocialContactUnknown)
++	if selected, done, err := l.stop(context.Background()); selected || done || !errors.Is(err, errSocialContactUnknown) {
++		t.Fatal("unknown was cleared")
++	}
++}
+diff --git a/internal/social/kernel/social_contact_v2_http.go b/internal/social/kernel/social_contact_v2_http.go
+index 5502bebbc..21ed63ec0 100644
+--- a/internal/social/kernel/social_contact_v2_http.go
++++ b/internal/social/kernel/social_contact_v2_http.go
+@@ -259,6 +259,9 @@ func (h *socialContactHTTP) runContactV2(r *http.Request, raw []byte) (response
+ 			return errSocialContactUnknown
+ 		}
+ 		called = true
++		if err = h.currentBinding(r.Context()); err != nil {
++			return err
++		}
+ 		if p.reference != intent.referenceText || !socialContactToken(p.actor, 256) {
+ 			return errSocialContactDenied
+ 		}
+@@ -297,6 +300,9 @@ func (h *socialContactHTTP) runContactV2(r *http.Request, raw []byte) (response
+ 	if result == nil && (!called || len(response) == 0) {
+ 		result = errSocialContactDenied
+ 	}
++	if result == nil {
++		result = h.currentBinding(r.Context())
++	}
+ 	if result != nil {
+ 		clear(response)
+ 		return nil, committed, result
