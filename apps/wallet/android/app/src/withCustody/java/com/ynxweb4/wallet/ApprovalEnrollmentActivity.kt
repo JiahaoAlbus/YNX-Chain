@@ -70,6 +70,9 @@ class ApprovalEnrollmentActivity : Activity() {
     private lateinit var action: Button
     private lateinit var alternate: Button
     private var proof: ByteArray? = null
+    // A result delivered to a recreated activity cannot start enrollment.
+    private data class Picker(val code: Int, val expected: String?)
+    private var picker: Picker? = null
     private var revision = 0L
     @Volatile private var epoch = 0L
     @Volatile private var active = false
@@ -133,13 +136,42 @@ class ApprovalEnrollmentActivity : Activity() {
 
     private val conflict = "无法核对原请求、密钥或证明。请联系原签发方，切勿删除、重置密钥或重复登记。\nOriginal request, key or proof unavailable. Contact the issuer. Do not reset keys or enroll again."
 
+    private fun supported(level: Int) = runCatching {
+        supportsRequest(level, Build.VERSION.SDK_INT, ConfirmationPrompt.isSupported(this),
+            level == 3 && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_STRONGBOX_KEYSTORE))
+    }.getOrDefault(false)
+
     private fun inspect() {
-        runTask(conflict, { store.selection() }) { original ->
-            if (original != null) review(original.ticket, null, original.existing)
-            else {
-                show("设备登记 · 第一步\n将本机请求交给独立签发方，取得签名挑战后在此导入。请求包含随机安装标识和版本信息，不含账户或私钥。仅交给已核实的签发方。\nSave this installation request for your issuer, then import their signed challenge. Share only with your issuer.\n\n签发公钥摘要 / Issuer fingerprint\n" + checkNotNull(store.issuer).keyHash)
+        runTask(conflict, { store.inspect() }) { state ->
+            val original = state.selection
+            if (original != null) {
+                review(original.ticket, null, original.existing)
+                return@runTask
+            }
+            val issuer = checkNotNull(store.issuer)
+            val pending = state.pending
+            val requirement = if (issuer.minimum == 3) "3 · StrongBox" else "2 · TEE / StrongBox"
+            val identity = "\n\n签发方最低要求 / Issuer minimum\n$requirement" +
+                "\n\n签发公钥摘要 / Issuer fingerprint\n" + issuer.keyHash
+            if (pending == null) {
+                show("设备登记 · 第一步\n先保存本机请求，仅交已核实的签发方。请求含随机安装标识和版本，不含账户或私钥。\nSave the installation request. Share only with your verified issuer." + identity)
+            } else {
+                show("本机已有登记请求 · Build ${pending.version}\n原请求摘要 / Original request SHA-256\n" + pending.hash + identity)
+                if (!pending.current) {
+                    message.append("\n\n这是升级前的请求。请联系原签发方核对进度，勿重新申请或清除数据。\nEarlier build. Check this request with the original issuer. Do not reset or reapply.")
+                    return@runTask
+                }
+            }
+            if (!supported(issuer.minimum)) {
+                message.append("\n\n设备不满足上述硬件要求。\nRequired hardware unavailable.")
+                return@runTask
+            }
+            if (pending == null) {
                 button(action, "保存设备请求 / Save request") { choose(SAVE_REQUEST) }
-                button(alternate, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE) }
+            } else {
+                message.append("\n\n请与签发方核对原请求，再导入对应挑战。保存副本不会生成新请求。\nCheck the request with your issuer. A copy keeps the same request.")
+                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, pending.hash) }
+                button(alternate, "另存原请求 / Save a copy") { choose(SAVE_REQUEST, pending.hash) }
             }
         }
     }
@@ -157,6 +189,10 @@ class ApprovalEnrollmentActivity : Activity() {
             message.append("\n\n请求未生效或已过期 / Request not active or expired")
             return
         }
+        if (!existing && !supported(ticket.level)) {
+            message.append("\n\n本机不支持挑战所需的保护条件。请联系原签发方。\nChallenge protection unavailable. Contact the issuer.")
+            return
+        }
         button(action, if (existing) "查看原证明 / Read proof" else "准备设备证明 / Prepare proof") {
             val startEpoch = epoch
             runTask(conflict, { prepare(ticket, envelope, existing) { active && epoch == startEpoch } }) { result ->
@@ -167,7 +203,8 @@ class ApprovalEnrollmentActivity : Activity() {
         }
     }
 
-    private fun choose(code: Int) {
+    private fun choose(code: Int, expected: String? = null) {
+        picker = Picker(code, expected)
         val importing = code == IMPORT_CHALLENGE
         runCatching {
             startActivityForResult(Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -181,7 +218,7 @@ class ApprovalEnrollmentActivity : Activity() {
                 if (!importing) putExtra(Intent.EXTRA_TITLE,
                     if (code == SAVE_CHAIN) "YNX-device-attestation.pem" else "YNX-device-request.txt")
             }, code)
-        }.onFailure { show("无法打开文件选择器 / File picker unavailable") }
+        }.onFailure { picker = null; show("无法打开文件选择器 / File picker unavailable") }
     }
 
     @Deprecated("Android activity result")
@@ -189,7 +226,9 @@ class ApprovalEnrollmentActivity : Activity() {
         super.onActivityResult(code, result, data)
         if (!::store.isInitialized || code !in SAVE_CHAIN..IMPORT_CHALLENGE) return
         revision++
-        if (result != RESULT_OK) { inspect(); return }
+        val selected = picker
+        picker = null
+        if (result != RESULT_OK || selected == null || selected.code != code) { inspect(); return }
         val target = data?.data?.takeIf {
             it.scheme == "content" && !it.authority.isNullOrBlank() &&
                 it.authority != packageName && !it.authority!!.startsWith("$packageName.")
@@ -197,12 +236,15 @@ class ApprovalEnrollmentActivity : Activity() {
         if (code == IMPORT_CHALLENGE) {
             runTask("挑战无效。请核对原设备请求、签发方签名和有效期。\nInvalid challenge. Check the original request, issuer signature and deadline.", {
                 val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }
-                store.preview(bytes) to bytes
+                store.preview(bytes, checkNotNull(selected.expected)) to bytes
             }) { review(it.first, it.second, false) }
             return
         }
         runTask("未能核实文件，请检查保存位置 / Could not verify file", {
-            val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else store.exportRequest()
+            val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else {
+                check(supported(checkNotNull(store.issuer).minimum))
+                store.exportRequest(selected.expected)
+            }
             checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(bytes) }
             checkNotNull(contentResolver.openInputStream(target)).use {
                 check(bytes.contentEquals(it.bounded(bytes.size)))
@@ -212,7 +254,7 @@ class ApprovalEnrollmentActivity : Activity() {
             if (code == SAVE_CHAIN) show("证书已保存，等待独立核验 / Saved. Verification still required.")
             else {
                 show("请求已保存。请向签发方核对请求摘要，取得签名挑战后导入。\nRequest saved. Verify the fingerprint with the issuer before importing the signed challenge.\n\n$hash")
-                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE) }
+                button(action, "导入签名挑战 / Import challenge") { choose(IMPORT_CHALLENGE, hash) }
             }
         }
     }
@@ -223,7 +265,7 @@ class ApprovalEnrollmentActivity : Activity() {
         val ks = keyStore()
         if (!existing) {
             check(!ks.containsAlias(ALIAS))
-            check(ticket.live(now()))
+            check(ticket.live(now()) && supported(ticket.level))
             val builder = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)

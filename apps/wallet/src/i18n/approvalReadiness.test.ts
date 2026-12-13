@@ -16,3 +16,16 @@ test("Independent hardware and issuer failures remain visible before creating an
     assert.match(s,/Unavailable/);assert.doesNotMatch(s,/unexpected|Set up|Issuer key included/);
   }
 });
+test("An issuer floor never claims support or approval for this specific transaction",()=>{
+  const tee=explainDeviceCheck({...facts,minimum:2,strongBox:"no"},true);
+  assert.match(tee,/二级，可用 TEE/);
+  assert.match(tee,/可要求三级/);
+  assert.match(tee,/StrongBox · 当前不可用/);
+  assert.match(explainDeviceCheck({...facts,issuer:"legacy",minimum:3},false),/Level 3 requires Android 12/);
+  assert.match(explainDeviceCheck({...facts,api:29,minimum:2},false),/credentials require Android 11/);
+  for(const issuer of ["invalid","missing","expired","unsupported"]) {
+    const text=explainDeviceCheck({...facts,issuer,minimum:3},true);
+    assert.match(text,/登记等级未确定/);
+    assert.doesNotMatch(text,/登记最低要求/);
+  }
+});

@@ -15,13 +15,26 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
     row.issuer==="expired"?pick("挑战已过期，请联系原签发方","Challenge expired. Contact the original issuer"):
     row.issuer==="invalid"?pick("配置无法验证，请联系原签发方","Invalid configuration. Contact the original issuer"):
     row.issuer==="unsupported"?pick("需 Android 9 或更高版本","Requires Android 9 or later"):unknown;
+  const hasMinimum=row.issuer==="present"||row.issuer==="legacy";
+  const floor=hasMinimum&&row.minimum===3
+    ?pick("登记最低要求 · 三级，需 Android 12 以上及 StrongBox","Enrollment minimum · Level 3 requires Android 12+ and StrongBox")
+    :hasMinimum&&row.minimum===2
+      ?pick("登记最低要求 · 二级，可用 TEE 或 StrongBox。实际挑战或账户可要求三级。",
+        "Enrollment minimum · Level 2 accepts TEE or StrongBox. Your challenge or account may require level 3.")
+      :pick("登记等级未确定。二级可用 TEE，三级才需要 StrongBox。",
+        "Enrollment level unknown. Level 2 accepts TEE. Only level 3 requires StrongBox.");
+  const api=(row.api as number)<30
+    ?pick("本机低于 Android 11，无法使用交易凭据。","Transaction credentials require Android 11 or newer.")
+    :"";
   const yes=pick("可用","Available");
   return [
+    issuer,
+    floor,
+    api,
     pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),
     pick("强生物识别 · ","Strong biometrics · ")+biometrics,
     pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易","Unavailable. Cannot approve transfers")),
     pick("三级保护所需 StrongBox · ","StrongBox for level 3 · ")+check("strongBox",pick("设备报告支持","Reported"),pick("当前不可用","Unavailable")),
-    issuer,
     pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }

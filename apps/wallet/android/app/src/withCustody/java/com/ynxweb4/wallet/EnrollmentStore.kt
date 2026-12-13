@@ -73,26 +73,41 @@ internal class EnrollmentStore private constructor(
         return bytes
     }
 
-    fun exportRequest(): ByteArray = synchronized(guard) {
+    fun exportRequest(expected: String?): ByteArray = synchronized(guard) {
         val current = checkNotNull(issuer)
         check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
-        if (!present(request)) {
-            val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            reserve(request, current.request(version, signer, nonce))
+        if (expected != null) {
+            val bytes = originalRequest(false)
+            EnrollmentRequest.read(current, version, signer, bytes).requireCurrent(expected)
+            return@synchronized bytes
         }
+        check(!present(request))
+        val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        reserve(request, current.request(version, signer, nonce))
         originalRequest(false)
     }
 
-    fun preview(bytes: ByteArray): DeviceChallenge = synchronized(guard) {
+    fun preview(bytes: ByteArray, expected: String): DeviceChallenge = synchronized(guard) {
+        val source = checkNotNull(issuer)
+        val original = originalRequest(false)
+        EnrollmentRequest.read(source, version, signer, original).requireCurrent(expected)
+        verifyPreview(bytes, original)
+    }
+
+    private fun verifyPreview(bytes: ByteArray, original: ByteArray): DeviceChallenge {
         check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
-        checkNotNull(issuer).verify(originalRequest(false), bytes).also { check(it.live(now())) }
+        return checkNotNull(issuer).verify(original, bytes).also { check(it.live(now())) }
     }
 
     data class Selection(val ticket: DeviceChallenge, val existing: Boolean)
 
+    data class Inspection(val selection: Selection?, val pending: EnrollmentRequest?)
+
+    fun selection(): Selection? = inspect().selection
+
     // Only the retained, authenticated original may be read after a restart.
     // With no key, any previous claim (including an empty file) is terminal.
-    fun selection(): Selection? = synchronized(guard) {
+    fun inspect(): Inspection = synchronized(guard) {
         val hasKey = keyStore().containsAlias(ALIAS)
         check(present(claim) == hasKey)
         val ticket = if (legacy != null) {
@@ -101,8 +116,10 @@ internal class EnrollmentStore private constructor(
         } else {
             check(present(challenge) == hasKey)
             if (!hasKey) {
-                if (present(request)) originalRequest(false)
-                return@synchronized null
+                val pending = if (present(request)) EnrollmentRequest.read(
+                    checkNotNull(issuer), version, signer, originalRequest(true)
+                ) else null
+                return@synchronized Inspection(null, pending)
             }
             checkNotNull(issuer).verify(originalRequest(true), challenge.inputStream().use { it.bounded(384) })
         }
@@ -110,7 +127,7 @@ internal class EnrollmentStore private constructor(
             val saved = claim.inputStream().use { it.bounded(32) }
             check(MessageDigest.isEqual(saved, digest(ticket.value)))
         }
-        Selection(ticket, hasKey)
+        Inspection(Selection(ticket, hasKey), null)
     }
 
     fun reserveGeneration(ticket: DeviceChallenge, envelope: ByteArray?, foreground: () -> Boolean) {
@@ -120,7 +137,7 @@ internal class EnrollmentStore private constructor(
             if (issuer != null) {
                 check(current == null)
                 val bytes = checkNotNull(envelope)
-                val verified = preview(bytes)
+                val verified = verifyPreview(bytes, originalRequest(false))
                 check(verified.level == ticket.level && verified.value.contentEquals(ticket.value))
                 reserve(challenge, bytes)
             } else {

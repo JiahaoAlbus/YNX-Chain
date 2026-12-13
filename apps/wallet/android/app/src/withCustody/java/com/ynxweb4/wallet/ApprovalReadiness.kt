@@ -21,6 +21,7 @@ internal fun approvalReadiness(host: Activity): WritableMap {
             else -> "unknown"
         }
     }.getOrDefault("unknown")
+    var minimum: Int? = null
     val pin = runCatching {
         val assets = checkNotNull(host.assets.list(""))
         when {
@@ -28,10 +29,13 @@ internal fun approvalReadiness(host: Activity): WritableMap {
             api < 28 -> "unsupported"
             useLegacy(assets) -> {
                 val challenge = host.assets.open(DeviceChallenge.ASSET).use { DeviceChallenge.read(it) }
-                if (challenge.live(now())) "legacy" else "expired"
+                if (challenge.live(now())) {
+                    minimum = challenge.level
+                    "legacy"
+                } else "expired"
             }
             else -> {
-                host.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }
+                minimum = host.assets.open(IssuerChallenge.ASSET).use { IssuerChallenge.read(it) }.minimum
                 "present"
             }
         }
@@ -45,5 +49,6 @@ internal fun approvalReadiness(host: Activity): WritableMap {
         putString("confirmation", probe { api >= 28 && ConfirmationPrompt.isSupported(host) })
         putString("strongBox", probe { api >= 31 && host.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE) })
         putString("issuer", pin)
+        minimum?.let { putInt("minimum", it) }
     }
 }
