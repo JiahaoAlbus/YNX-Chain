@@ -1,0 +1,22 @@
+{
+  "files": {
+    "internal/social/kernel/social_login_http.go": {
+      "after": "20a1ebc5e40ce08c0853c91904a93e714d46eb1fa499b4830f5f634896293eca",
+      "before": "7e94dc56bc446fe9c16e403ca8b4f5819f3f49fea6bafe7e78cae3f20e898ab7"
+    },
+    "internal/social/kernel/social_login_r9_original_test.go": {
+      "after": "037ff01ffc99759093ea597f5ecb62fde6fe9a48e26a258426c72fd2ab5a4f66",
+      "before": null
+    },
+    "internal/social/kernel/social_login_transaction_posix.go": {
+      "after": "9f7dcf6193853b0f12cdaa7713c2935e75828fd11cd0ee811e424fe1f382906d",
+      "before": "ee917fdbb23e215a3d697bccfe40d038b453c740c35ac8d365c9da5b0e0f765e"
+    }
+  },
+  "module_root": "go",
+  "patch": "from-r631.patch",
+  "patch_sha256": "a4f7cc4597970ccbcfe0fc7294412069a8245336bbe2cdb2a1b20e860ae437f7",
+  "preimage_members": 551,
+  "source_zip": "R6.3.1-linux-source-local.zip",
+  "zip_sha256": "f106d429e4fb29cd67ee618f2739aa1ff3e68b26a5c6acb33c9187e30339269d"
+}

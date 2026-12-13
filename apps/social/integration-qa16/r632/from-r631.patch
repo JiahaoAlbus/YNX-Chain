@@ -1,0 +1,347 @@
+diff --git a/internal/social/kernel/social_login_http.go b/internal/social/kernel/social_login_http.go
+index b133c59d0472ce846e50c34d24e73f41c6946f73..53c43674d41c0c8b56661cec378bfefeb1927972 100644
+--- a/internal/social/kernel/social_login_http.go
++++ b/internal/social/kernel/social_login_http.go
+@@ -93,7 +93,9 @@ func (h *SocialLoginHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
+ 		}
+ 		// Lookup only. Never Begin/sign/consume or infer not-sent from absence.
+ 		start, err := h.consumer.ObserveOriginalStart(r.Context(), keys[0])
+-		if err == nil && present && (start.TransactionID() != id || start.CookieBinding() != binding) {
++		// A failed lookup may still carry the original cookie pair for custody.
++		// It must never replace a different attempt already held by this browser.
++		if present && (start.TransactionID() != id || start.CookieBinding() != binding) {
+ 			refuse(http.StatusConflict, "LOGIN_ATTEMPT_REQUIRES_RESOLUTION")
+ 			return
+ 		}
+diff --git a/internal/social/kernel/social_login_r9_original_test.go b/internal/social/kernel/social_login_r9_original_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b41c9e227f406de70ffd20a92ebcb059650b0a0
+--- /dev/null
++++ b/internal/social/kernel/social_login_r9_original_test.go
+@@ -0,0 +1,280 @@
++//go:build linux || darwin
++
++package kernel
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"testing"
++	"time"
++)
++
++// E and F are local test labels for two independently created starts. They are
++// neither extra intents nor server identities. No issuer exchange is performed.
++func TestR9OriginalFailureCannotReplaceAnotherAssociation(t *testing.T) {
++	for _, phase := range []string{"waiting", "expired", "cancelled", "denied", "code-bound"} {
++		t.Run(phase, func(t *testing.T) {
++			ctx := context.Background()
++			h, s := s89HTTP(t)
++			now := time.Now().Truncate(time.Millisecond)
++			s.now = func() time.Time { return now }
++			e := r160Begin(t, s, r160Key(121))
++			now = now.Add(time.Second)
++			f := r160Begin(t, s, r160Key(122))
++			switch phase {
++			case "expired":
++				now = e.View().ExpiresAt // F is still live
++			case "cancelled":
++				if err := s.Cancel(ctx, e.TransactionID(), e.CookieBinding()); err != nil {
++					t.Fatal(err)
++				}
++			case "denied", "code-bound":
++				u, err := url.Parse(e.AuthorizeURL())
++				if err != nil {
++					t.Fatal("bad local authorization URL")
++				}
++				q := url.Values{"state": {u.Query().Get("state")}}
++				if phase == "denied" {
++					q.Set("error", "access_denied")
++				} else {
++					q.Set("code", r160Key(123))
++				}
++				if _, err := s.BindCallback(ctx, e.TransactionID(), e.CookieBinding(), SocialLoginRedirect+"?"+q.Encode()); err != nil {
++					t.Fatal(err)
++				}
++			}
++			before := r160File(t, s)
++			count := s.events
++			observe := func(k string, id, binding string) *httptest.ResponseRecorder {
++				r := s89Request(http.MethodGet, "/v4/login/original", "", k)
++				r.AddCookie(&http.Cookie{Name: socialLoginIDCookie, Value: id})
++				r.AddCookie(&http.Cookie{Name: socialLoginBindingCookie, Value: binding})
++				w := httptest.NewRecorder()
++				h.ServeHTTP(w, r)
++				return w
++			}
++			for _, pair := range [][2]string{
++				{f.TransactionID(), f.CookieBinding()},
++				{e.TransactionID(), f.CookieBinding()},
++				{f.TransactionID(), e.CookieBinding()},
++			} {
++				w := observe(r160Key(121), pair[0], pair[1])
++				var body map[string]string
++				if w.Code != http.StatusConflict || len(w.Header().Values("Set-Cookie")) != 0 ||
++					json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != 2 ||
++					body["status"] != "LOGIN_ATTEMPT_REQUIRES_RESOLUTION" || body["deviceAuthorization"] != "REQUIRED" {
++					t.Fatal("foreign or mixed cookie pair replaced or disclosed on original lookup")
++				}
++			}
++			w := observe(r160Key(122), f.TransactionID(), f.CookieBinding())
++			var response map[string]string
++			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response) != 1 || response["authorizeUrl"] != f.AuthorizeURL() {
++				t.Fatal("untouched second association lost its exact result")
++			}
++			if len(h.consumer.owners) != 0 || count != s.events || !bytes.Equal(before, r160File(t, s)) {
++				t.Fatal("observation created an owner or mutated the journal")
++			}
++		})
++	}
++}
++
++// Exercise the actual Q1 store with a temporary public fixture and a missing
++// QA supplier. Direct store continuity never confers live HTTP authority.
++func TestR9QAOriginalContinuityAndRollover(t *testing.T) {
++	ctx := context.Background()
++	dir, seal, old, next := newRotationFixture(t)
++	open := func(reg, pair string) *SocialLoginTransactions {
++		h, err := openLoginJournal(dir, seal, socialLoginM1QA, reg, pair)
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() { _ = h.Close() })
++		return h
++	}
++	closeStore := func(h *SocialLoginTransactions) {
++		if err := h.Close(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	h := open(old, "")
++	e := r160Begin(t, h, r160Key(131))
++	f := r160Begin(t, h, r160Key(132))
++	original := r160File(t, h)
++	closeStore(h)
++	h = open(old, "")
++	for i, want := range []SocialLoginStart{e, f} {
++		k := r160Key(byte(131 + i))
++		got, err := h.ObserveOriginalStart(ctx, k)
++		if err != nil {
++			t.Fatal(err)
++		}
++		r160Equal(t, want, got)
++		consumer := &SocialLoginConsumer{store: h}
++		request := s89Request(http.MethodGet, "/m1qa/v4/login/original", "", k)
++		w := httptest.NewRecorder()
++		NewSocialLoginHTTPHandler(consumer).ServeHTTP(w, request)
++		if w.Code != http.StatusConflict || len(w.Header().Values("Set-Cookie")) != 0 || len(consumer.owners) != 0 ||
++			bytes.Contains(w.Body.Bytes(), []byte("authorizeUrl")) || bytes.Contains(w.Body.Bytes(), []byte(k)) {
++			t.Fatal("unconfigured QA source admitted or disclosed a stored start")
++		}
++	}
++	if !bytes.Equal(original, r160File(t, h)) {
++		t.Fatal("same binding lookup changed history")
++	}
++	closeStore(h)
++	if bad, err := openLoginJournal(dir, seal, socialLoginM1QA, next, ""); bad != nil || !errors.Is(err, ErrSocialLoginCorrupt) {
++		t.Fatal("unapproved upgrade accepted")
++	}
++	pair := old + ":" + next
++	h = open(next, pair)
++	if !bytes.Equal(original, r160File(t, h)) || len(h.priorStarts) != 2 || len(h.records) != 0 {
++		t.Fatal("archived starts reactivated or lost")
++	}
++	incoming := r160Begin(t, h, r160Key(133))
++	together := r160File(t, h)
++	if !bytes.HasPrefix(together, original) {
++		t.Fatal("old prefix altered")
++	}
++	closeStore(h)
++	h = open(next, pair)
++	for i, oldStart := range []SocialLoginStart{e, f} {
++		k := r160Key(byte(131 + i))
++		if got, err := h.ObserveOriginalStart(ctx, k); !errors.Is(err, ErrSocialLoginUnknown) || got != (SocialLoginStart{}) {
++			t.Fatal("archived lookup released a result")
++		}
++		if _, err := h.View(ctx, oldStart.TransactionID(), oldStart.CookieBinding()); !errors.Is(err, ErrSocialLoginBinding) {
++			t.Fatal("archived association accepted")
++		}
++		if !h.reservedLogin("", socialLoginHash(k)) || !h.reservedLogin(oldStart.TransactionID(), "") {
++			t.Fatal("archived collision guard lost")
++		}
++	}
++	got, err := h.ObserveOriginalStart(ctx, r160Key(133))
++	if err != nil {
++		t.Fatal(err)
++	}
++	r160Equal(t, incoming, got)
++	if !bytes.Equal(together, r160File(t, h)) {
++		t.Fatal("migrated lookup wrote bytes")
++	}
++}
++
++// Simulate a changed file size on the held inode, never on a user journal.
++func TestR9OriginalRefusesDivergentHeldJournal(t *testing.T) {
++	for _, name := range []string{"lost-current-tail", "lost-prefix-and-current", "unseen-tail"} {
++		t.Run(name, func(t *testing.T) {
++			ctx := context.Background()
++			dir, seal, prior, next := newRotationFixture(t)
++			old, err := openLoginJournal(dir, seal, socialLoginM1QA, prior, "")
++			if err != nil {
++				t.Fatal(err)
++			}
++			headerSize := old.size
++			r160Begin(t, old, r160Key(141))
++			prefixSize := old.size
++			if err = old.Close(); err != nil {
++				t.Fatal(err)
++			}
++			s, err := openLoginJournal(dir, seal, socialLoginM1QA, next, prior+":"+next)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer s.Close()
++			r160Begin(t, s, r160Key(142))
++			size := map[string]int64{"lost-current-tail": prefixSize, "lost-prefix-and-current": headerSize, "unseen-tail": s.size + 1}[name]
++			if err = s.file.Truncate(size); err != nil {
++				t.Fatal(err)
++			}
++			damaged := r160File(t, s)
++			got, first := s.ObserveOriginalStart(ctx, r160Key(142))
++			if !errors.Is(first, ErrSocialLoginUnknown) || !errors.Is(first, ErrSocialLoginCorrupt) || got != (SocialLoginStart{}) {
++				t.Fatal("stale in-memory result escaped a divergent journal")
++			}
++			if _, err = s.RecoverStarts(ctx); err != first {
++				t.Fatal("failure replaced or reset")
++			}
++			if !bytes.Equal(damaged, r160File(t, s)) || s.events != 2 || len(s.priorStarts) != 1 {
++				t.Fatal("failure rewrote history")
++			}
++		})
++	}
++}
++
++// A known pre-admission rejection leaves no start to restore. A progressed
++// original can still recover its own cookies for read-only status, never a
++// second authorization URL. Exercise both branches without any exchange.
++func TestR9OriginalKnownFailureAndProgressPaths(t *testing.T) {
++	h, s := s89HTTP(t)
++	before := r160File(t, s)
++	req := s89Request(http.MethodPost, "/v4/login/start", `{"intent":"A"}`, r160Key(151))
++	req.Header.Set("Content-Type", "application/json; charset=utf-8")
++	rejected := httptest.NewRecorder()
++	h.ServeHTTP(rejected, req)
++	if rejected.Code != 400 || len(rejected.Result().Cookies()) != 0 {
++		t.Fatal("malformed start admitted")
++	}
++	missing := httptest.NewRecorder()
++	h.ServeHTTP(missing, s89Request(http.MethodGet, "/v4/login/original", "", r160Key(151)))
++	if missing.Code != 409 || len(missing.Result().Cookies()) != 0 || len(s.records) != 0 || !bytes.Equal(before, r160File(t, s)) {
++		t.Fatal("a rejected start acquired an association")
++	}
++
++	other := r160Begin(t, s, r160Key(152))
++	u, err := url.Parse(other.AuthorizeURL())
++	if err != nil {
++		t.Fatal("bad local authorization URL")
++	}
++	callback := SocialLoginRedirect + "?" + url.Values{"state": {u.Query().Get("state")}, "code": {r160Key(153)}}.Encode()
++	if _, err = s.BindCallback(context.Background(), other.TransactionID(), other.CookieBinding(), callback); err != nil {
++		t.Fatal(err)
++	}
++	progressed := r160File(t, s)
++	result := httptest.NewRecorder()
++	h.ServeHTTP(result, s89Request(http.MethodGet, "/v4/login/original", "", r160Key(152)))
++	if result.Code != 409 || len(result.Result().Cookies()) != 2 || bytes.Contains(result.Body.Bytes(), []byte("authorizeUrl")) {
++		t.Fatal("progress rewound or original custody lost")
++	}
++	statusReq := s89Request(http.MethodGet, "/v4/login/status", "", "")
++	for _, cookie := range result.Result().Cookies() {
++		if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" {
++			t.Fatal("weakened cookie")
++		}
++		statusReq.AddCookie(cookie)
++	}
++	status := httptest.NewRecorder()
++	h.ServeHTTP(status, statusReq)
++	var view SocialLoginView
++	if status.Code != 200 || json.Unmarshal(status.Body.Bytes(), &view) != nil || view.Phase != SocialLoginCodeBound ||
++		view.Intent != other.View().Intent || !view.ExpiresAt.Equal(other.View().ExpiresAt) ||
++		!bytes.Equal(progressed, r160File(t, s)) || len(h.consumer.owners) != 0 {
++		t.Fatal("read-only status did not preserve the same progressed attempt")
++	}
++}
++
++func TestR9LoginUnexpectedLengthBeforePublication(t *testing.T) {
++	ctx := context.Background()
++	s, _, _ := r160Store(t)
++	before := s.size
++	syncFile := s.syncFile
++	// Fault injection on this test's file only. Simulate loss of the appended
++	// frame after the real sync, before the in-memory record is published.
++	s.syncFile = func() error {
++		if err := syncFile(); err != nil {
++			return err
++		}
++		return s.file.Truncate(before)
++	}
++	got, first := s.BeginOriginal(ctx, SocialLoginIntentA, r160Key(161))
++	if !errors.Is(first, ErrSocialLoginUnknown) || !errors.Is(first, ErrSocialLoginCorrupt) ||
++		got.AuthorizeURL() != "" || got.TransactionID() == "" || s.size != before || len(s.records) != 0 || s.events != 0 {
++		t.Fatal("unexpected write extent published as durable")
++	}
++	if _, err := s.ObserveOriginalStart(ctx, r160Key(161)); err != first {
++		t.Fatal("uncertain append lost first failure")
++	}
++}
+diff --git a/internal/social/kernel/social_login_transaction_posix.go b/internal/social/kernel/social_login_transaction_posix.go
+index 7c48fc137097452118602f285bce9d287063fe41..f1b95f8f4c62f3e389de56c64cdae5d032eef2a8 100644
+--- a/internal/social/kernel/social_login_transaction_posix.go
++++ b/internal/social/kernel/social_login_transaction_posix.go
+@@ -443,13 +443,15 @@ func (s *SocialLoginTransactions) persist(ctx context.Context, r socialLoginReco
+ 	if err := s.syncFile(); err != nil {
+ 		return s.latch(err)
+ 	}
+-	if err := s.checkPaths(); err != nil {
++	// Publish the new in-memory view only for the one expected append.
++	nextSize := s.size + int64(len(frame))
++	if err := s.checkPathsAtSize(nextSize); err != nil {
+ 		return s.latch(err)
+ 	}
+ 	r.Family = bytes.Clone(r.Family)
+ 	s.records[r.ID] = r
+ 	s.events++
+-	s.size += int64(len(frame))
++	s.size = nextSize
+ 	if err := ctx.Err(); err != nil {
+ 		return s.latch(err)
+ 	}
+@@ -508,6 +510,13 @@ func socialLoginOpenDirectory(path string) (*os.File, error) {
+ 	return f, nil
+ }
+ func (s *SocialLoginTransactions) checkPaths() error {
++	return s.checkPathsAtSize(s.size)
++}
++
++// A held inode can still lose a sealed prefix or gain an unaccounted tail.
++// Check the length against the authenticated replay plus our own appends.
++// Size is only a rejection condition, never a substitute for AEAD verification.
++func (s *SocialLoginTransactions) checkPathsAtSize(expected int64) error {
+ 	for _, item := range []struct {
+ 		f    *os.File
+ 		path string
+@@ -522,6 +531,9 @@ func (s *SocialLoginTransactions) checkPaths() error {
+ 		if err != nil || nameErr != nil || !socialLoginOwned(held, item.dir) || !socialLoginOwned(named, item.dir) || !os.SameFile(held, named) {
+ 			return ErrSocialLoginUnavailable
+ 		}
++		if !item.dir && (held.Size() != expected || named.Size() != expected) {
++			return ErrSocialLoginCorrupt
++		}
+ 	}
+ 	return nil
+ }
