@@ -69,21 +69,60 @@ int32_t signOriginalV2(YNXMobilePQCapture* capture,uint64_t id){return boundary(
  catch(...){wipe(o->backup.keys.bytes.data(),o->backup.keys.bytes.size());if(!o->first)o->first=1;throw;}
 });}
 
-int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member){return boundary([&]()->int32_t{
+// transactionOriginal returns six spans borrowed from the Auth capture. A
+// shallow copy could compare a changed operation with itself. Pin their bytes
+// before Core reads them; the other Context fields already own their data.
+namespace {
+struct ReadInputs {
+ Buffer operation,review,message,policy,version,height;
+ static bool pin(YNXMobilePQSpan& span,Buffer& storage,size_t max){
+  if(!span.bytes||!span.length||span.length>max)return false;
+  storage.assign(span.bytes,span.bytes+span.length);
+  span={storage.data(),storage.size()};
+  return true;
+ }
+ bool pinAll(Context& c){
+  return pin(c.operation,operation,128)&&pin(c.review,review,8388608)&&
+   pin(c.message,message,YNX_TRANSACTION_BATCH_MESSAGE_MAX_V1)&&
+   pin(c.policy,policy,YNX_TRANSACTION_BATCH_POLICY_MAX_V1)&&
+   pin(c.version,version,20)&&pin(c.height,height,20);
+ }
+ static bool same(const Buffer& bytes,YNXMobilePQSpan span){
+  return span.bytes&&bytes.size()==span.length&&std::equal(bytes.begin(),bytes.end(),span.bytes);
+ }
+ bool unchanged(const Context& first,const Context& last)const{
+  return first.fd==last.fd&&first.device==last.device&&first.inode==last.inode&&
+   first.chain==last.chain&&first.network==last.network&&first.owner==last.owner&&
+   first.pkA==last.pkA&&first.pkB==last.pkB&&first.outerMember==last.outerMember&&
+   same(operation,last.operation)&&same(review,last.review)&&same(message,last.message)&&
+   same(policy,last.policy)&&same(version,last.version)&&same(height,last.height);
+ }
+};
+}
+int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRetainedSubmission){
+ allowRetainedSubmission=false;
+ return boundary([&]()->int32_t{
  if(!member.empty())return 1;
  Buffer data(YNX_TRANSACTION_BATCH_MEMBER_CAPACITY_V1);
  Context held;
  if(auto rc=transactionOriginal(capture,0,held))return rc;
+ ReadInputs pinned;
+ if(!pinned.pinAll(held))return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
  auto req=requestFor(held);
  YNXTransactionOutcomeV2 result{0,YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2,0};
  const auto rc=YNXTransactionBatchReadOriginalV2(&req,data.data(),data.size(),&result);
- if(!observed(rc,result,data,held.outerMember))return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
- // Re-read the outer journal after the Core lookup. A changed stage, Member
- // or revoked Source invalidates the observation. No journal writes here.
+ // Check even on a Core miss. Only a stable, already submitted original may
+ // read a pre-V2 receipt. A conflict, revoked source or observed failed sign
+ // must never be treated as a missing V2 record.
  Context after;
  if(auto e=transactionOriginal(capture,0,after))return e;
- if(held.fd!=after.fd||held.device!=after.device||held.inode!=after.inode||
-    held.outerMember!=after.outerMember)return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
+ if(!pinned.unchanged(held,after))return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
+ if(!observed(rc,result,data,held.outerMember)){
+  allowRetainedSubmission=rc==YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2&&
+   result.original_status==YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2&&!result.member_length&&
+   result.original_cleanup==YNX_TRANSACTION_CLEANUP_NOT_REQUIRED_V1&&!held.outerMember.empty();
+  return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
+ }
  member=std::move(data);
  return 0;
 });}

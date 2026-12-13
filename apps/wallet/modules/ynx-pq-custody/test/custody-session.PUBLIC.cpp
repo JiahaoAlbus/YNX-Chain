@@ -81,8 +81,10 @@ extern "C" int32_t ynx_auth_mobile_pq_review_submit_v1(YNXMobilePQCapture*){std:
 int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){std::abort();}
 // PUBLIC already-retained bytes only. No signing implementation.
 static size_t recoveredLength=0;
-int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes){
- if(!recoveredLength)return 98;
+static bool stableRetainedSubmission=false;
+int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained){
+ allowRetained=stableRetainedSubmission;
+ if(!recoveredLength)return 11;
  bytes.assign(recoveredLength,42);return 0;
 }
 extern "C" int32_t ynx_auth_mobile_pq_capture_selected_v1(uint32_t mode,YNXMobilePQCapture**out){
@@ -137,6 +139,19 @@ int main(){
   auto out=x.copyProjection();assert(out.state=="signing-unknown"&&!out.memberRetained);
   assert(!x.signOnce()&&!x.submitSignedOnce()&&!x.restoreRegisteredEmptyOnce());
   assert(f.picks==1&&!f.captures&&!f.dispatches&&!f.borrows&&!f.queries&&!f.restores&&x.close());
+ });
+ control("submitted cold operation never falls through after a changed V2 original",[]{
+  f.retainPartial=true;f.coldFlags=7;f.saves=1;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery()&&!x.queryOriginal());
+  auto out=x.copyProjection();assert(out.state=="submission-unknown"&&!out.memberRetained);
+  assert(out.firstCause.present&&out.firstCause.code==11);
+  assert(!x.queryOriginal()&&!f.queries&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+ });
+ control("stable submitted legacy original still allows one retained reply read",[]{
+  f.retainPartial=true;f.coldFlags=7;f.saves=1;stableRetainedSubmission=true;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery()&&x.queryOriginal());
+  assert(x.queryOriginal()&&f.queries==1&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+  stableRetainedSubmission=false;
  });
  control("cold V2 result recovers hash before outer ACK, with no sign, send or replay after revocation",[]{
   f.retainPartial=true;f.coldFlags=1;recoveredLength=98304;

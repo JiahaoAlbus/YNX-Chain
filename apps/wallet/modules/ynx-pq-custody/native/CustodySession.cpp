@@ -240,7 +240,8 @@ bool CustodySession::queryOriginal(){
   // transaction mode. Preserve a legacy retained submission response even
   // when this operation predates Core V2.
   std::vector<uint8_t> member;
-  auto result=original::readOriginalV2(capture_,member);
+  bool allowRetainedSubmission=false;
+  auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission);
   if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
   if(!result&&!member.empty()){
    // A V2 signer can have durably retained the result even if the outer
@@ -256,7 +257,7 @@ bool CustodySession::queryOriginal(){
     outcome_.state="signed-unsubmitted";
     return true;
    }
-  }else if(!outcome_.submitEntered)return fail(result?result:Unconfirmed);
+  }else if(!outcome_.submitEntered||!allowRetainedSubmission)return fail(result?result:Unconfirmed);
  }
 #endif
  auto code=ynx_auth_mobile_pq_query_original_v1(capture_);

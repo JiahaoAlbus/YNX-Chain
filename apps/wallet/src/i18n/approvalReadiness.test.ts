@@ -29,3 +29,19 @@ test("An issuer floor never claims support or approval for this specific transac
     assert.doesNotMatch(text,/登记最低要求/);
   }
 });
+test("missing issuer requires an update without clearing prior requests or authorizations",()=>{
+  const noIssuer={...facts,minimum:2,issuer:"missing",confirmation:"no"};
+  const zh=explainDeviceCheck(noIssuer,true);
+  assert.match(zh,/原签名.*更新/);
+  assert.match(zh,/不要卸载或清除数据/);
+  assert.match(zh,/需要支持受保护确认的设备/);
+  assert.doesNotMatch(zh,/准备设备审批证明/);
+  assert.match(explainDeviceCheck(noIssuer,false),/Do not uninstall or clear/);
+});
+test("guide qualified users to inspect an enrollment, never promise a new one",()=>{
+  const device={...facts,minimum:2,strongBox:"no"};
+  assert.match(explainDeviceCheck(device,true),/准备设备审批证明.*原申请/);
+  for(const value of [{minimum:3},{api:29},{confirmation:"unknown"},{strong:"setup"},{lock:"no"},{issuer:"expired"},{minimum:undefined}]){
+    assert.doesNotMatch(explainDeviceCheck({...device,...value},true),/准备设备审批证明/);
+  }
+});

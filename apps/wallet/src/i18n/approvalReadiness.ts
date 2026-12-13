@@ -26,14 +26,26 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
   const api=(row.api as number)<30
     ?pick("本机低于 Android 11，无法使用交易凭据。","Transaction credentials require Android 11 or newer.")
     :"";
+  // Instructions only. A key in the package and device capabilities are
+  // insufficient to infer that there is a current enrolled account.
+  const levelPossible=row.minimum===2||
+    (row.minimum===3&&(row.api as number)>=31&&row.strongBox==="yes");
+  const inspect=hasMinimum&&levelPossible&&(row.api as number)>=30&&
+    row.lock==="yes"&&row.strong==="enrolled"&&row.confirmation==="yes";
+  const next=row.issuer==="missing"
+    ?pick("请使用保留原签名且含签发配置的更新包。不要卸载或清除数据。",
+      "Update with a build signed by the same publisher that includes issuer configuration. Do not uninstall or clear Wallet data.")
+    :inspect?pick("进入账户页，选择“准备设备审批证明”核对原申请。登记不会批准交易。",
+      "In Account, open “Prepare device approval proof” to check for an existing request. Enrollment does not approve transfers."):"";
   const yes=pick("可用","Available");
   return [
     issuer,
+    next,
     floor,
     api,
     pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),
     pick("强生物识别 · ","Strong biometrics · ")+biometrics,
-    pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易","Unavailable. Cannot approve transfers")),
+    pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易。需要支持受保护确认的设备。","Unavailable. Transfers require a device with protected confirmation")),
     pick("三级保护所需 StrongBox · ","StrongBox for level 3 · ")+check("strongBox",pick("设备报告支持","Reported"),pick("当前不可用","Unavailable")),
     pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
   ].filter(Boolean).join("\n\n");
