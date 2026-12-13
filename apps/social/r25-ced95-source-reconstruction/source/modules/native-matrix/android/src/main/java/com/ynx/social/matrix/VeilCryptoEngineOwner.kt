@@ -58,6 +58,7 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
     private var nativeCustody: VeilNativeWorkerCustody? = null
     private var productPorts: VeilNativeProductPorts? = null
     private var productMessaging: VeilSocialMessagingCoordinator? = null
+    @Volatile private var deviceRevocations: VeilDeviceRevocationEntry? = null
     private var nativeMessageBusiness: VeilNativeMessageBusiness? = null
     private var nativeMessageBindingAttempt: VeilNativeMessageBusiness.Binding? = null
     private var nativeMessageAttached = false
@@ -521,6 +522,7 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
         // Reject BEFORE changing queue/close flags; a callback cannot destroy
         // its enclosing coordinator or synchronously close another scope.
         check(Thread.currentThread() !== worker) { "VEIL_OWNER_CLOSE_INSIDE_WORKER" }
+        deviceRevocations?.invalidate()
         invalidateDeviceProvisioningReview()
         synchronized(gate) {
             val old = closeResult
@@ -615,6 +617,7 @@ internal class VeilCryptoEngineOwner private constructor(private val context: Co
                     continue
                 }
                 val originalWorkRetained = try {
+                    deviceRevocations?.blocksClose() == true ||
                     productWorkBlocksOwnerClose(nativeMatrixSource, nativeMatrixBinding,
                         nativeMessageBusiness, productMessaging, nativeMessageAttachFailure, nativeInitialPrekeys,
                         nativeInitialPrekeyConstructionFailure) ||
@@ -848,14 +851,48 @@ fun observeOwnDirectoryForUi(action: String): Map<String, Any?> {
     return owner.nativeMatrixSource?.observeOwnDirectoryForUi(action) ?: VeilOwnDirectoryUi.unavailable()
 }
 
-fun processProductRequest(request: VeilSocialMessagingCoordinator.Request): Map<String, Any?> {
+/** Only the actual accepted Source attached to this exact product may supply
+ * the additional F06 contract. No new Source acquisition, public directory
+ * interpretation, or substitute business is permitted here. */
+private fun deviceReviewEntry(product: VeilSocialMessagingCoordinator): VeilDeviceRevocationEntry? {
+    val matrix = owner.nativeMatrixSource ?: return null
+    val actual: VeilMatrixProductBinding.NativeSource = matrix
+    val source = actual as? VeilDeviceReviewSource ?: return null
+    val binding = owner.nativeMatrixBinding ?: return null
+    val business = owner.nativeMessageBusiness ?: return null
+    if (!owner.nativeMessageAttached || owner.nativeMessageAttachFailure != null ||
+        owner.nativeMessageBindingAttempt !== binding || !binding.usesSourceForOwnerClose(matrix) ||
+        !business.uses(binding) || !product.usesBusinessForOwnerClose(business)) return null
+    return synchronized(owner.gate) {
+        check(!owner.closeRequested && !owner.lostPending)
+        val existing = owner.deviceRevocations
+        if (existing != null) existing.takeIf { it.owns(business, source) }
+        else {
+            // Do not retain PendingScope beyond this dispatch.
+            val engine = owner
+            VeilDeviceRevocationEntry(business, source, java.util.concurrent.Executor { task ->
+                if (Thread.currentThread() === engine.worker) task.run()
+                else engine.dispatch { task.run() }
+            }).also { engine.deviceRevocations = it }
+        }
+    }
+}
+
+fun processProductRequest(request: VeilSocialMessagingCoordinator.Request): Map<String, Any?> =
+    processProductRequest(request, null)
+
+fun processProductRequest(request: VeilSocialMessagingCoordinator.Request,
+                          window: VeilDeviceReviewWindow?): Map<String, Any?> {
     checked()
     synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
     val product = owner.productMessaging ?: VeilSocialMessagingCoordinator().also { owner.productMessaging = it }
-    return product.process(request) {
+    val device = if (VeilDeviceRevocationEntry.routes(request)) deviceReviewEntry(product) else null
+    return product.processAndroid(request, device, window) process@{
         // Do not turn an earlier selected original persistence/restore failure
         // into Source acquisition or a successful local projection.
         if (owner.acceptedDeviceOriginalPersistenceFailure != null || owner.acceptedDeviceOriginalRestoreFailure != null)
+            return@process "REVIEW_REQUIRED"
+        if (device != null && (!owner.nativeMessageAttached || owner.nativeMatrixSource == null))
             return@process "REVIEW_REQUIRED"
         if (owner.nativeMatrixSourceEligible && !owner.nativeMessageAttached) startOriginalAcceptedProduct()
         // These existing local product actions do not publish/claim prekeys or send.
@@ -878,7 +915,14 @@ fun processProductRequest(request: VeilSocialMessagingCoordinator.Request): Map<
                     if (unselected) "UNAVAILABLE" else "REVIEW_REQUIRED"
             }
             try {
-                originalInitialPrekeyHttp().ensureOwnPublished(operation)
+                if (device != null) {
+                    // Keep the signed-operation gate. Device review cannot
+                    // bootstrap, reconcile or publish prekeys on a user's tap.
+                    val actor = owner.nativeInitialPrekeys ?: return@process "UNAVAILABLE"
+                    if (owner.nativeInitialPrekeyConstructionFailure != null || owner.nativeInitialPrekeyFailure != null ||
+                        !actor.uses(checkNotNull(owner.nativeMatrixSource)) ||
+                        actor.existingPublicationForDeviceReview(operation) == null) return@process "REVIEW_REQUIRED"
+                } else originalInitialPrekeyHttp().ensureOwnPublished(operation)
             } catch (failure: Throwable) {
                 if (owner.nativeInitialPrekeyFailure == null) owner.nativeInitialPrekeyFailure = failure
                 // Device authorization already succeeded independently. Do not

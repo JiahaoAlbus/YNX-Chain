@@ -105,6 +105,17 @@ class VeilCryptoEngineModule : Module() {
         val future = CompletableFuture<Map<String, Any?>>()
     }
     private var productInvocation: ProductInvocation? = null
+    private var deviceReviewWindow: VeilDeviceReviewWindow? = null
+    private fun changeDeviceReviewWindow(activity: android.app.Activity? = null) {
+        val previous = synchronized(gate) {
+            val old = deviceReviewWindow
+            old?.markEnded()
+            deviceReviewWindow = if (activity != null && !destroyed && lifecycle.isOpen())
+                VeilDeviceReviewWindow(activity) else null
+            old
+        }
+        previous?.end()
+    }
     private var login: VeilSocialLoginCoordinator? = null
     private val deviceAuthentication = VeilLocalDeviceAuthentication()
     @Volatile private var attachmentUi: VeilAttachmentUi? = null
@@ -150,6 +161,11 @@ private fun readProductInventory(watch: Boolean = false): Map<String, Any> {
 /** Repeated calls observe one original queue receipt, never a replacement. */
 private fun normalProductCall(context: String, command: String? = null): Map<String, Any?> {
     val request = VeilSocialMessagingCoordinator.Request.decode(context, command)
+    // Capture the actual foreground incarnation before queuing the original.
+    // A pause/resume of the same Activity cannot revive a queued review.
+    val window = if (VeilDeviceRevocationEntry.routes(request)) synchronized(gate) {
+        deviceReviewWindow?.takeIf { it.activity === appContext.currentActivity && it.live() }
+    } else null
     val retained = synchronized(gate) {
         check(!destroyed && lifecycle.isOpen()) { "VEIL_PRODUCT_ADMISSION_CLOSED" }
         productInvocation?.takeIf { it.request.same(request) } ?: run {
@@ -168,7 +184,7 @@ private fun normalProductCall(context: String, command: String? = null): Map<Str
                                 synchronized(gate) {
                                     check(!destroyed && lifecycle.isOpen() && owner === current && productInvocation === original)
                                 }
-                                result = scope.processProductRequest(request)
+                                result = scope.processProductRequest(request, window)
                             })
                             synchronized(gate) {
                                 check(!destroyed && lifecycle.isOpen() && owner === current && productInvocation === original)
@@ -196,11 +212,13 @@ private fun normalProductCall(context: String, command: String? = null): Map<Str
                 "VEIL_PRODUCT_PUBLICATION_CLOSED"
             }
         }
-        delivered = scope.processProductRequest(retained.request)
+        delivered = scope.processProductRequest(retained.request, window)
         check(delivered === result) { "VEIL_PRODUCT_ORIGINAL_CHANGED" }
     })
     return synchronized(gate) {
         check(!destroyed && lifecycle.isOpen() && owner === current && productInvocation === retained) { "VEIL_PRODUCT_PUBLICATION_CLOSED" }
+        if (window != null) check(deviceReviewWindow === window && window.live() &&
+            window.activity === appContext.currentActivity) { "VEIL_REVIEW_WINDOW_ENDED" }
         result
     }
 }
@@ -636,6 +654,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
         // Synchronous presentation invalidation precedes any owner queue/wait,
         // including a close that is refused because an original is still busy.
         closeAttachmentPresentation(false)
+        changeDeviceReviewWindow()
         var launch: VeilCryptoEngineOwner? = null
         val selected = synchronized(gate) {
             if (!destroying) check(!destroyed) { "VEIL_MODULE_DESTROYED" }
@@ -749,6 +768,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
             synchronized(gate) { login?.loginFailureDiagnostic() ?: VeilLoginFailureDiagnostic.notRecorded() }
         }
         AsyncFunction("cancelAccountLogin") {
+            changeDeviceReviewWindow()
             attachmentUi?.invalidate()
             val original = synchronized(gate) {
                 if (destroyed) return@AsyncFunction loginProjection("CLOSED")
@@ -761,7 +781,14 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
             deviceAuthentication.onActivityResult(activity, result.requestCode, result.resultCode)
             attachmentUi?.onActivityResult(activity, result.requestCode, result.resultCode, result.data)
         }
-        OnActivityDestroys { deviceAuthentication.onActivityDestroyed(); attachmentUi?.onActivityDestroyed(); synchronized(gate) { owner }?.invalidateDeviceProvisioningReview() }
+        OnActivityEntersForeground { changeDeviceReviewWindow(appContext.currentActivity) }
+        OnActivityEntersBackground { changeDeviceReviewWindow() }
+        OnActivityDestroys {
+            changeDeviceReviewWindow()
+            deviceAuthentication.onActivityDestroyed()
+            attachmentUi?.onActivityDestroyed()
+            synchronized(gate) { owner }?.invalidateDeviceProvisioningReview()
+        }
 
         // AsyncFunction waits off the owner worker. A timeout never cancels or
         // recreates that owner; the next call observes the same initialization.
@@ -786,6 +813,7 @@ private fun currentOwner(): VeilCryptoEngineOwner = synchronized(gate) {
         }
 
         OnDestroy {
+            changeDeviceReviewWindow()
             closeAttachmentPresentation(true)
             markDestroyedAdmission()
             // No Module monitor across platform/owner calls or receipt waits.

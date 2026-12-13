@@ -154,6 +154,9 @@ internal class VeilSocialMessagingCoordinator {
     private var business: Business? = null
     private var original: Request? = null
     private var reply: Map<String, Any?>? = null
+    private var reviewWindow: VeilDeviceReviewWindow? = null
+    private var reviewEntry: VeilDeviceRevocationEntry? = null
+    private var expiredPublication: VeilDeviceReviewWindow.Ended? = null
     private var firstFailure: Throwable? = null
     private fun checked() = check(Thread.currentThread() === worker) { "VEIL_PRODUCT_WRONG_WORKER" }
     /** Internal original-owner handoff, never an Expo installer or DTO factory. */
@@ -162,14 +165,30 @@ internal class VeilSocialMessagingCoordinator {
         check(firstFailure == null && (business == null || business === originalBusiness))
         business = originalBusiness
     }
-    fun process(request: Request, preflight: () -> String? = { null }): Map<String, Any?> {
+    fun process(request: Request, preflight: () -> String? = { null }): Map<String, Any?> =
+        processAndroid(request, null, null, preflight)
+
+    fun processAndroid(request: Request, entry: VeilDeviceRevocationEntry?, window: VeilDeviceReviewWindow?,
+                       preflight: () -> String?): Map<String, Any?> {
         checked()
         firstFailure?.let { throw it }
         original?.let {
             if (it.same(request)) {
+                expiredPublication?.let { expired -> throw expired }
                 try {
-                    business?.requireDeliveryCurrent()
-                    return checkNotNull(reply)
+                    val cached = checkNotNull(reply)
+                    val reference = (cached["result"] as? Map<*, *>)?.get("originalOperationRef")
+                    if (VeilDeviceRevocationEntry.routes(it) && reference is String) {
+                        if (reviewWindow !== window) throw VeilDeviceReviewWindow.Ended()
+                        check(reviewEntry === entry)
+                        checkNotNull(entry).requirePublication(business, it, window, reference)
+                    } else business?.requireDeliveryCurrent()
+                    return cached
+                } catch (expired: VeilDeviceReviewWindow.Ended) {
+                    // Reject this exact publication permanently, but do not
+                    // disable a later explicit query on a new foreground.
+                    expiredPublication = expired
+                    throw expired
                 } catch (failure: Throwable) {
                     // Keep the original request/result and exact first refusal.
                     // A later retry must not revive its former delivery grant.
@@ -181,10 +200,26 @@ internal class VeilSocialMessagingCoordinator {
         }
         original = request
         reply = null
+        reviewEntry = null
+        reviewWindow = null
+        expiredPublication = null
         try {
-            val blocked = preflight()
+            val device = VeilDeviceRevocationEntry.routes(request)
+            // No ordinary execute(), bootstrap or message recovery for these
+            // commands. Only the bound holder can reach the existing preflight.
+            val blocked = if (device) null else preflight()
             val selected = business
-            val value = if (request.isRead) {
+            val value = if (device) {
+                val record = entry?.process(selected, request, window, preflight)
+                    ?: VeilDeviceRevocationEntry.refused(request)
+                val reference = record["originalOperationRef"]
+                if (reference is String) {
+                    checkNotNull(entry).requirePublication(selected, request, window, reference)
+                    reviewEntry = entry
+                    reviewWindow = window
+                }
+                record
+            } else if (request.isRead) {
                 (when (blocked) { null -> selected?.read(request.context); "PREKEY_BINDING_REQUIRED" -> selected?.readLocalOnly(request.context); else -> null }) ?: mapOf(
                     "kind" to "UNAVAILABLE", "gaps" to listOf("AUTHORIZED_PRODUCT_PROJECTION_UNAVAILABLE"))
             } else {
@@ -196,6 +231,9 @@ internal class VeilSocialMessagingCoordinator {
                 "context" to request.context,
                 (if (request.isRead) "snapshot" else "result") to owned
             )).also { reply = it }
+        } catch (expired: VeilDeviceReviewWindow.Ended) {
+            expiredPublication = expired
+            throw expired
         } catch (failure: Throwable) {
             firstFailure = failure
             throw failure

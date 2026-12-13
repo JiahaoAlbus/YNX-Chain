@@ -71,7 +71,11 @@ internal abstract class VeilRevocationOriginal(val target: VeilRevocationTarget)
 /** One reservation per original, including a failed open or uncertain stop.
  * Only the native dialog owns the positive receipt. No action hint, numeric
  * status, public directory row or JS callback can supply one. */
-internal class VeilDeviceRevocationCoordinator(private val owner: VeilRevocationOriginal) {
+internal class VeilDeviceRevocationCoordinator(
+    private val owner: VeilRevocationOriginal,
+    private val window: VeilDeviceReviewWindow? = null,
+    private val requireAssociation: (() -> Unit)? = null,
+) {
     private enum class Phase { NEW, OPENING, DISPLAY, ENTERED, STOP_SELECTED, FINISHED }
     private var phase = Phase.NEW
     private val target = owner.target
@@ -109,7 +113,10 @@ internal class VeilDeviceRevocationCoordinator(private val owner: VeilRevocation
         }
     }
 
-    private fun checkOwner() = target.requireSame(owner.requireCurrentOriginal())
+    private fun checkOwner() {
+        requireAssociation?.invoke()
+        target.requireSame(owner.requireCurrentOriginal())
+    }
 
     fun open(actual: AlertDialog): HeldReview = serial {
         check(phase == Phase.NEW && !invalidated)
@@ -147,7 +154,7 @@ internal class VeilDeviceRevocationCoordinator(private val owner: VeilRevocation
         // Retain before entering Native, including a lost response or exception.
         receipt = event
         phase = Phase.ENTERED
-        consume(owner.accept(event) { invalidated }, event, Route.REVOKE)
+        consume(owner.accept(event) { invalidated || window?.live() == false }, event, Route.REVOKE)
     }
 
     private fun consume(reply: VeilRevocationOriginal.Reply, event: Receipt, route: Route): ReceiptObservation {
@@ -159,7 +166,7 @@ internal class VeilDeviceRevocationCoordinator(private val owner: VeilRevocation
         latestRoute = route
         latestResult = decoded.takeUnless { it is Result.Recorded && !settled }
         if (route == Route.REVOKE) firstResult = latestResult
-        return if (settled && (route == Route.QUERY_ORIGINAL || !invalidated))
+        return if (settled && (route == Route.QUERY_ORIGINAL || (!invalidated && window?.live() != false)))
             ReceiptObservation.ORIGINAL_OBSERVED else ReceiptObservation.ORIGINAL_RETAINED
     }
 

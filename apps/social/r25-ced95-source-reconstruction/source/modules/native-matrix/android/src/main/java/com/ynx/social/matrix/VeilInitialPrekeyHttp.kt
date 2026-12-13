@@ -440,6 +440,42 @@ internal class VeilInitialPrekeyHttp private constructor(
         val rows = indexedRows(records) ?: return@transaction true
         rows.any { row -> row.getString("phase") !in setOf("PUBLISHED","SESSION_ESTABLISHED") }
     }
+    /** Inspection only. Never select publication, HTTP or reconciliation on
+     * behalf of a review. Same index and current checks as normal publication. */
+    internal fun existingPublicationForDeviceReview(operation: String): Publication? {
+        checked()
+        require(operation.startsWith("fd2-") && publicBytes(operation.removePrefix("fd2-"),32).size==32)
+        if (retained || active || firstFailure != null) return null
+        val id = key("publish", operation)
+        val row = read(id) ?: return null
+        if (row.getString("phase") != "PUBLISHED") return null
+        return verifiedPublication(operation, id, row)
+    }
+
+    private fun verifiedPublication(operation: String, id: String, row: JSONObject): Publication {
+        // Re-read the exact original and the complete index in one protected
+        // snapshot. A changed original or any unfinished row cannot admit work.
+        check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
+        val verified = try {
+            current()
+            val result = source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
+                val rows = checkNotNull(indexedRows(records)) { "VEIL_PREKEY_HTTP_INDEX_RECOVERY_REQUIRED" }
+                check(rows.all { it.getString("phase") in setOf("PUBLISHED", "SESSION_ESTABLISHED") }) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
+                val same = checkNotNull(rows.singleOrNull { it.getString("key") == id }) { "VEIL_PREKEY_HTTP_JOURNAL_REQUIRED" }
+                check(same.toString() == row.toString()) { "VEIL_PREKEY_HTTP_ORIGINAL_CHANGED" }
+                val published = same.getJSONObject("published")
+                require(published.getString("operation") == operation && published.getString("account") == account)
+                Publication(operation, published.getString("bundleSHA256"), account, published.getString("device"))
+            }
+            current()
+            result
+        } catch (failure: Throwable) {
+            retainObservationFailure(failure)
+            throw failure
+        }
+        return verified
+    }
+
     /** Called by the normal product owner with the SAME original fd2 from its
      * actual FirstDeviceIntent/public-original cache, never a bundle hash ID. */
     fun ensureOwnPublished(operation: String, budgetMs: Long = 30000): Publication {
@@ -447,27 +483,7 @@ internal class VeilInitialPrekeyHttp private constructor(
         val id = key("publish", operation)
         read(id)?.let { row ->
             if(row.getString("phase")!="PUBLISHED"){reconcileOriginalAuthorization(row,budgetMs);error("VEIL_PREKEY_HTTP_ORIGINAL_READBACK_ONLY")}
-            // Re-read the exact original and the complete index in one protected
-            // snapshot. A changed original or any unfinished row cannot admit work.
-            check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
-            val verified = try {
-                current()
-                val result = source.recordStore.transaction(VeilMatrixProductBinding.RecordAccess.READ) { records ->
-                    val rows = checkNotNull(indexedRows(records)) { "VEIL_PREKEY_HTTP_INDEX_RECOVERY_REQUIRED" }
-                    check(rows.all { it.getString("phase") in setOf("PUBLISHED", "SESSION_ESTABLISHED") }) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
-                    val same = checkNotNull(rows.singleOrNull { it.getString("key") == id }) { "VEIL_PREKEY_HTTP_JOURNAL_REQUIRED" }
-                    check(same.toString() == row.toString()) { "VEIL_PREKEY_HTTP_ORIGINAL_CHANGED" }
-                    val published = same.getJSONObject("published")
-                    require(published.getString("operation") == operation && published.getString("account") == account)
-                    Publication(operation, published.getString("bundleSHA256"), account, published.getString("device"))
-                }
-                current()
-                result
-            } catch (failure: Throwable) {
-                retainObservationFailure(failure)
-                throw failure
-            }
-            return verified
+            return verifiedPublication(operation, id, row)
         }
         check(!retained) { "VEIL_PREKEY_HTTP_ORIGINAL_REVIEW_REQUIRED" }
         val bundle = source.initialPublicBundle()

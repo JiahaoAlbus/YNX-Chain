@@ -47,7 +47,8 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
     internal enum class Outcome { RECEIPT_OBSERVED, CANCELLED, STALE, EXPIRED, INVALIDATED, UNAVAILABLE, SUBMISSION_UNRESOLVED }
     internal enum class ReceiptObservation { ORIGINAL_OBSERVED, ORIGINAL_RETAINED }
     private enum class Phase { PREPARING, DISPLAYING, SHOWN, CHECKING, DELIVERING, RETAINED, STOPPING, TERMINAL }
-    internal inner class Request internal constructor(internal val activity: Activity, private val coordinator: VeilDeviceRevocationCoordinator) {
+    internal inner class Request internal constructor(internal val activity: Activity, private val coordinator: VeilDeviceRevocationCoordinator,
+                                                       private val window: VeilDeviceReviewWindow?) {
         internal val result = CompletableFuture<Outcome>()
         internal var firstFailure: Exception? = null
             private set
@@ -63,6 +64,15 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
         private var workerThread: Thread? = null
         private var invalidated = false
         private var observingOriginal = false
+
+        internal fun retainedForRead() = synchronized(gate) { phase == Phase.RETAINED && !observingOriginal }
+
+        // A stopped window can never be mistaken for a submitted receipt.
+        // This is local lifecycle DATA only. The Source must also confirm
+        // original disposition and independently report physical drain.
+        internal fun terminalSubmission(): Boolean? = synchronized(gate) {
+            if (phase == Phase.TERMINAL) receipt != null else null
+        }
 
         private fun onWorker(onUnavailable: () -> Unit = {}, action: () -> Unit) {
             try {
@@ -80,7 +90,8 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
             } catch (failure: Exception) { remember(failure); finishWithoutCoordinator(Outcome.UNAVAILABLE); onUnavailable() }
         }
         private fun alive(expected: Phase): Boolean = synchronized(gate) {
-            active === this && phase == expected && !invalidated && !activity.isFinishing && !activity.isDestroyed
+            active === this && phase == expected && !invalidated && window?.live() != false &&
+                !activity.isFinishing && !activity.isDestroyed
         }
         private fun finishWithoutCoordinator(outcome: Outcome) {
             // Keep the original on executor rejection/wrong thread. It cannot be
@@ -186,7 +197,7 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
                         }
                     }
                     synchronized(gate) {
-                        if (observed == ReceiptObservation.ORIGINAL_RETAINED || invalidated || phase == Phase.RETAINED) {
+                        if (observed == ReceiptObservation.ORIGINAL_RETAINED || invalidated || window?.live() == false || phase == Phase.RETAINED) {
                             phase = Phase.RETAINED; result.complete(Outcome.SUBMISSION_UNRESOLVED)
                         } else {
                             phase = Phase.TERMINAL; result.complete(Outcome.RECEIPT_OBSERVED)
@@ -266,9 +277,14 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
     private val gate = Any()
     private var active: Request? = null
     private var closed = false
-    fun request(activity: Activity, original: VeilRevocationOriginal): Request = synchronized(gate) {
+    fun request(activity: Activity, original: VeilRevocationOriginal, window: VeilDeviceReviewWindow? = null,
+                requireAssociation: (() -> Unit)? = null): Request = synchronized(gate) {
         check(!closed && active == null) { "VEIL_REVOCATION_ORIGINAL_REVIEW_RETAINED" }
-        Request(activity, VeilDeviceRevocationCoordinator(original)).also { active = it; it.start() }
+        Request(activity, VeilDeviceRevocationCoordinator(original, window, requireAssociation), window).also {
+            active = it
+            window?.attach(it)
+            if (active === it) it.start()
+        }
     }
     fun observeRetainedOriginal(request: Request): CompletableFuture<ReceiptObservation> {
         synchronized(gate) { check(active === request) { "VEIL_CONFIRMATION_ORIGINAL_OWNER_REQUIRED" } }
