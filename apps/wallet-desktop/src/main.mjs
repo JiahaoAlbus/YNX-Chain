@@ -63,6 +63,7 @@ import { assertWalletIPC } from "./wallet-ipc-policy.mjs";
 import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./desktop-wallet-authority.mjs";
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {walletClientSession} from './wallet-client-session.mjs';
+import {reviewDeviceKey} from './wallet-confirmation-key.mjs';
 import {walletClientIntake} from './wallet-client-intake.mjs';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
 import {isWalletClientReturn,consumeWalletClientReturn} from './wallet-client-return.mjs';
@@ -1316,7 +1317,26 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   }
   originalAdmissionVault=passwordVault;
   if(process.platform==='darwin'){
-    const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA});
+    const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA,
+      chooseReviewFile:operationId=>keyAccess.withOwnedDialog(async()=>{
+        const selected=await dialog.showSaveDialog(mainWindow,{
+          title:'Save public application / 保存设备申请与收件凭据',
+          defaultPath:'ynx-device-'+operationId.slice(0,16)+'.ynxreview',
+          filters:[{name:'YNX public device application / 公开审核资料',extensions:['ynxreview']}]});
+        return selected.canceled?null:selected.filePath??null;
+      }),
+      confirmation:localAccountQA||!app.isPackaged||isolatedProfile?null:
+        options=>reviewDeviceKey(options,({address,operationId,digest})=>keyAccess.withOwnedDialog(async()=>{
+          const zh=app.getLocale().toLowerCase().startsWith('zh');
+          const answer=await dialog.showMessageBox(mainWindow,{
+            type:'question',defaultId:0,cancelId:0,noLink:true,
+            buttons:zh?['取消','设置本机确认']:['Cancel','Set up device confirmation'],
+            message:zh?'在这台 Mac 上设置交易确认？':'Set up transaction confirmation on this Mac?',
+            detail:(zh?'将创建此设备专用的确认密钥。不会转账或替换原签名双钥。更换设备后需要重新登记。':
+              'This creates a confirmation key for this Mac. No transfer or signing-key replacement. A new device needs its own registration.')+
+              '\n\nYNX Testnet · 6423\n'+address+'\n\n'+(zh?'原申请':'Request')+'\n'+operationId+'\n'+(zh?'安装许可摘要':'Installation permit')+'\n'+digest});
+          return answer.response===1;
+        }))});
     handleWalletIPC('wallet:device-application',(_event,...args)=>sensitiveIPC(async()=>{
       if(args.length!==2||accountChangeInProgress||(!localAccountQA&&(!app.isPackaged||
         app.getAppPath()!==path.join(process.resourcesPath,'app'))))throw Error('WALLET_CLIENT_APPLICATION_UNAVAILABLE');

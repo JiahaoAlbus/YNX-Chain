@@ -137,7 +137,7 @@
   </section>
   <section class="desktop-panel">
     <h2 data-desktop-en="Backup and recovery" data-desktop-zh="备份与恢复">Backup and recovery</h2>
-    <p data-desktop-en="Keep an offline copy of your recovery phrase or encrypted backup for each account." data-desktop-zh="请为每个账户单独离线保存助记词或加密备份。">Keep an offline copy of your recovery phrase or encrypted backup for each account.</p>
+    <p data-desktop-en="Keep both the recovery phrase and the separate encrypted signing-key backup for each account. The phrase alone cannot restore the signing keys." data-desktop-zh="每个账户都要分别保存助记词和加密的双钥备份。助记词只能恢复账户，不能恢复独立签名密钥。">Keep the recovery phrase and the separate encrypted signing-key backup. The phrase alone cannot restore signing keys.</p>
     <button type="button" data-view="accounts" data-desktop-en="Manage backups" data-desktop-zh="管理备份">Manage backups</button>
   </section>
 </div>
@@ -149,6 +149,9 @@
   <p role="status" id="client-state"></p>
   <p id="client-notice"></p>
   <button type="button" id="client-action" disabled hidden></button>
+  <button type="button" id="client-review" disabled hidden data-desktop-en="Save public review file" data-desktop-zh="保存公开审核资料">Save public review file</button>
+  <button type="button" id="client-key-read" disabled hidden data-desktop-en="Check original approval key" data-desktop-zh="核对原确认密钥">Check original approval key</button>
+  <button type="button" id="client-key-start" disabled hidden data-desktop-en="Set up device confirmation" data-desktop-zh="设置本机交易确认">Set up device confirmation</button>
 </details>
 <details class="desktop-panel desktop-advanced" id="desktop-pq-tools">
   <summary data-desktop-en="Advanced · dual-key security" data-desktop-zh="高级 · 双钥安全">Advanced · dual-key security</summary>

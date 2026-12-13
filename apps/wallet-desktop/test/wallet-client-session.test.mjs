@@ -65,19 +65,7 @@ test('private request state survives cold read, a pending stop, changes of profi
 const pinned=(()=>{try{return installedClientRegistry();}catch{return null;}})();
 test('ordinary macOS identity, original nonce and device bind the negative return after a cold restart',
   {skip:only.skip||!pinned},async t=>{
-  const dir=space(t),safe=storage(),at=new Date(),deviceId='wm-'+'89'.repeat(32);
-  const binding={protocolVersion:PQ_PROTOCOL_VERSION,suite:PQ_SUITE,chainId:clientNetwork,owner:account,
-    pkA:Buffer.from(publicOnly.pkA,'hex').toString('base64url'),pkB:Buffer.from(publicOnly.pkB,'hex').toString('base64url')};
-  const application=walletApplication(binding,deviceId,'installed-application');
-  const {account:address,...identity}=application.body.identity;
-  const registrationOriginal=canonicalJSON({...identity,version:'4',registrationId:'00000000-0000-4000-8000-000000000002',
-    generation:'1',revision:'1',pkA:'33'.repeat(2592),pkB:'44'.repeat(64),registeredAt:new Date(+at-1000).toISOString(),
-    expiresAt:new Date(+at+600000).toISOString(),revokedAt:null});
-  const {record,registrationDigest}=inspectProductSessionDeviceRegistrationOriginalV4Data(Buffer.from(registrationOriginal));
-  const request=createProductSessionRequest(pinned,{productId:'wallet',platform:'macos',deviceId,
-    deviceAlgorithm:PQ_SUITE,deviceRegistrationId:record.registrationId,deviceRegistrationRevision:'1',
-    deviceRegistrationDigest:registrationDigest,nonce:'N'.repeat(32),state:'S'.repeat(32),purpose:'Public client reference only',
-    scopes:['account:read']},at);
+  const {dir,safe,at,deviceId,binding,application,registrationOriginal,request}=publicRequest(t);
   const raw=createProductSessionReturnURL(pinned,request,{result:'rejected',reason:'user_rejected'},at);
   let currentDevice=deviceId;
   const vault={authorization:{current:()=>guard},readWalletApplicationBinding:async()=>({deviceId:currentDevice,publicBinding:binding})};
@@ -106,4 +94,84 @@ test('ordinary macOS identity, original nonce and device bind the negative retur
   assert.equal(stopped.remoteRevocationConfirmed,false);
   assert.equal((await open().manage('current',requestDigest)).phase,'stopped');
   assert.equal((await open().callback(raw)).matched,false);
+});
+
+function publicRequest(t){
+  const dir=space(t),safe=storage(),at=new Date(),deviceId='wm-'+'89'.repeat(32);
+  const binding={protocolVersion:PQ_PROTOCOL_VERSION,suite:PQ_SUITE,chainId:clientNetwork,owner:account,
+    pkA:Buffer.from(publicOnly.pkA,'hex').toString('base64url'),pkB:Buffer.from(publicOnly.pkB,'hex').toString('base64url')};
+  const application=walletApplication(binding,deviceId,'installed-application');
+  const {account:address,...identity}=application.body.identity;
+  const registrationOriginal=canonicalJSON({...identity,version:'4',registrationId:'00000000-0000-4000-8000-000000000002',
+    generation:'1',revision:'1',pkA:'33'.repeat(2592),pkB:'44'.repeat(64),registeredAt:new Date(+at-1000).toISOString(),
+    expiresAt:new Date(+at+600000).toISOString(),revokedAt:null});
+  const {record,registrationDigest}=inspectProductSessionDeviceRegistrationOriginalV4Data(Buffer.from(registrationOriginal));
+  const request=createProductSessionRequest(pinned,{productId:'wallet',platform:'macos',deviceId,
+    deviceAlgorithm:PQ_SUITE,deviceRegistrationId:record.registrationId,deviceRegistrationRevision:'1',
+    deviceRegistrationDigest:registrationDigest,nonce:'N'.repeat(32),state:'S'.repeat(32),purpose:'Public client reference only',
+    scopes:['account:read']},at);
+  return {dir,safe,at,deviceId,binding,application,registrationOriginal,request};
+}
+import {registerHooks} from 'node:module';
+import {DesktopKeyLifecycle} from '../src/key-lifecycle.mjs';
+test('separate Main IPCs borrow a current selection, never a completed guard or signing permission',
+  {skip:only.skip||!pinned},async t=>{
+  // The OS, current service and cryptographic session are not modeled as
+  // grants here. Stop at the real consumer boundary before device acquisition.
+  const {dir,safe,at,deviceId,binding,application,registrationOriginal,request}=publicRequest(t);
+  const key=productSessionRequestDigest(pinned,request,at),expiry=new Date(+at+60000).toISOString();
+  const path=new URL('../src/wallet-client-session.mjs?selection-test',import.meta.url).href;
+  const boundary=`
+    export const walletV4StorageKey='PUBLIC';
+    export async function inspectWalletClientOriginalDATA(){return {outcomeUnknown:false,expiresAt:'${expiry}'};}
+    export async function readWalletCurrent({requestDigest,assertCurrent}){
+      assertCurrent();return {requestDigest,currentObserved:true,transactionAuthorized:false,expiresAt:'${expiry}'};
+    }
+    export async function prepareWalletTransferObservation({assertCurrent}){
+      assertCurrent();throw Error('PUBLIC reached independent device check');
+    }
+  `;
+  const hook=registerHooks({resolve(name,ctx,next){
+    if(ctx.parentURL===path&&name==='./wallet-v4-current.mjs')return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(boundary)};
+    return next(name,ctx);
+  }});
+  t.after(()=>hook.deregister());
+  const {walletClientSession:create}=await import(path);
+  const lifecycle=new DesktopKeyLifecycle({focused:()=>true,authorizer:{available:()=>true,async authenticate(){}}});
+  t.after(()=>lifecycle.lock());lifecycle.setAccount(account);await lifecycle.unlock();
+  const inbox=originalJournal(join(dir,'wallet-client-applications-v1'));
+  inbox.claim('request',application.operationId,application.original);
+  inbox.claim('receipt',application.operationId,canonicalJSON({version:1,operationId:application.operationId,digest:application.digest,received:true}));
+  const vault={authorization:lifecycle,readWalletApplicationBinding:async()=>({deviceId,publicBinding:binding})};
+  const session='PUBLIC-no-credential';
+  const client=create({vault,profilePath:dir,safe,checkInstallation(){},store:{async readSessionOriginal(){
+    return {request,registrationOriginal,completionSubmission:{responseOriginal:session}};
+  }}});
+  const ledger=walletDeviceLedger(dir,safe);
+  let prior;
+  await lifecycle.run(async g=>{
+    await client.remember({requestOriginal:canonicalJSON(request),requestDigest:key,registrationOriginal,account,
+      networkId:clientNetwork,assertCurrent:g.assert});
+    const saved=await ledger.load(key,g),pending=await ledger.transition(saved,'finalizing',session,g);
+    await ledger.transition(pending,'bound',session,g);
+  });
+  await lifecycle.run(async g=>{
+    prior=g;
+    const current=await client.manage('current',key);
+    assert.equal(current.phase,'observed');assert.equal(current.transactionAuthorized,false);
+    client.assertTransferDevice();
+  });
+  assert.throws(()=>prior.assert());
+  await lifecycle.run(async g=>{
+    client.assertTransferDevice();
+    await assert.rejects(client.prepareTransfer({account},g.assert),/reached independent device check/);
+  });
+  lifecycle.lock();await lifecycle.unlock();
+  await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()));
+  await lifecycle.run(()=>client.manage('current',key));
+  lifecycle.cancelOperations();
+  await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()));
+  await lifecycle.run(()=>client.manage('current',key));
+  await lifecycle.run(()=>client.manage('stop',key));
+  await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()));
 });

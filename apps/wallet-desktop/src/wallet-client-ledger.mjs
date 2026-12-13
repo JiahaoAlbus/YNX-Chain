@@ -43,6 +43,10 @@ function boundedFile(file){
     return value;
   }finally{closeSync(fd);}
 }
+export function readWalletJournalRecord(root,kind,key){
+  privateDir(root);
+  return boundedFile(location(root,kind,key));
+}
 export function originalJournal(root){
   ensure(root);
   function read(kind,key) {

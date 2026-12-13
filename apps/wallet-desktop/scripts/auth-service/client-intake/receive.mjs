@@ -5,7 +5,7 @@ import {lstatSync,realpathSync,mkdirSync,chmodSync,readdirSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {installedClientRegistry,parseWalletApplication} from '../../../src/wallet-client-application.mjs';
-import {localIntakeEndpoint,protectedIntakeEndpoint,originalJournal} from '../../../src/wallet-client-ledger.mjs';
+import {localIntakeEndpoint,protectedIntakeEndpoint,originalJournal,readWalletJournalRecord} from '../../../src/wallet-client-ledger.mjs';
 
 const check=ok=>{if(!ok)throw Error('WALLET_INTAKE_REFUSED');};
 function paths(mode,profile){
@@ -33,6 +33,16 @@ function paths(mode,profile){
   return {path,root:join(own,'received-v1'),expected:'installed-application'};
 }
 const key=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
+export function readIntakeOriginal(mode,profile,id){
+  check(key(id));
+  installedClientRegistry();
+  const {root,expected}=paths(mode,profile);
+  const raw=readWalletJournalRecord(root,'application',id);
+  if(raw===null)return null;
+  const item=parseWalletApplication(raw,expected);
+  check(item.operationId===id);
+  return item;
+}
 export function openIntake(mode,profile){
   installedClientRegistry();
   const {path,root,expected}=paths(mode,profile);

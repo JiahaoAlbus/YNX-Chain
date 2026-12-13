@@ -4,7 +4,7 @@
 namespace ynx::wallet::confirmation {
 using namespace ynx::wallet::profile;
 using std::string;
-enum class Action { create, read, sign };
+enum class Action { create, read, sign, probe };
 inline constexpr char authorization[]="YNX-DESKTOP-CONFIRMATION/v1";
 inline constexpr char domain[]="YNX-DESKTOP-APPROVE-TRANSFER/v1";
 struct Approval {
@@ -18,7 +18,7 @@ struct Approval {
       f[3]!=string(40,'0'),identity);
     clientHash=f[3];pin=f[5];enrolling=f[4]=="enroll";
     if(enrolling)require(pin=="first"&&action!=Action::sign,identity);
-    else require(f[4]=="active"&&action!=Action::create&&digits(pin,130)&&pin.substr(0,2)=="04",identity);
+    else require(f[4]=="active"&&action!=Action::create&&action!=Action::probe&&digits(pin,130)&&pin.substr(0,2)=="04",identity);
   }
 };
 inline string confirmationMessage(const string& uid,const string& digest,const string& op,const string& bytes){

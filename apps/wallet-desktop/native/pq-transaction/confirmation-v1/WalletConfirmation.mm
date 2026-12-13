@@ -191,7 +191,17 @@ struct Job {
     @try {
       try {
         a.open(action);
-        if(action==Action::create)result=create(a);
+        if(action==Action::probe){
+          // Read only. Never reserve the single use before the user decides.
+          FreshContext fresh;
+          Held<SecKeyRef> missing;
+          requireClaim(firstClaim,fresh.context,false);
+          lookup(fresh.context,true,missing);
+          result=hash(a.rawPermit);
+        }else if(action==Action::create){
+          require(packet==hash(a.rawPermit),changed);
+          result=create(a);
+        }
         else if(action==Action::read){
           FreshContext fresh;
           requireClaim(firstClaim,fresh.context,true);
@@ -268,12 +278,15 @@ static napi_value begin(napi_env env,napi_callback_info info,Action action){
   try{
     size_t count=3;
     napi_value args[3]{},label=nullptr;
-    require(napi_get_cb_info(env,info,&count,args,nullptr,nullptr)==napi_ok&&count==(action==Action::sign?2:0),argument);
+    require(napi_get_cb_info(env,info,&count,args,nullptr,nullptr)==napi_ok&&count==(action==Action::sign?2:action==Action::create?1:0),argument);
     auto job=std::make_unique<Job>();
     job->action=action;job->deferred=deferred;
     if(action==Action::sign){
       job->op=copyBuffer(env,args[0],128);require(operation(job->op),argument);
       job->packet=copyBuffer(env,args[1],originalLimit);
+    }else if(action==Action::create){
+      job->packet=copyBuffer(env,args[0],64);
+      require(digits(job->packet,64),argument);
     }
     require(napi_create_string_utf8(env,"WalletConfirmationV1",NAPI_AUTO_LENGTH,&label)==napi_ok&&
       napi_create_async_work(env,nullptr,label,work,complete,job.get(),&job->work)==napi_ok,unknown);
@@ -285,6 +298,7 @@ static napi_value begin(napi_env env,napi_callback_info info,Action action){
   }catch(const Failure& e){code=e.code;}catch(...){}
   busy=false;reject(env,deferred,code);return promise;
 }
+static napi_value probe(napi_env env,napi_callback_info info){return begin(env,info,Action::probe);}
 static napi_value enroll(napi_env env,napi_callback_info info){return begin(env,info,Action::create);}
 static napi_value point(napi_env env,napi_callback_info info){return begin(env,info,Action::read);}
 static napi_value confirm(napi_env env,napi_callback_info info){return begin(env,info,Action::sign);}
@@ -294,8 +308,9 @@ static napi_value confirm(napi_env env,napi_callback_info info){return begin(env
 extern "C" napi_status YNXInstallWalletConfirmationV1(napi_env env,napi_value exports){
   using namespace ynx::wallet::confirmation;
   const napi_property_descriptor entries[]={
+    {"originalPQConfirmationProbeV1",nullptr,probe,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"originalPQConfirmationCreateV1",nullptr,enroll,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"originalPQConfirmationPublicV1",nullptr,point,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"originalPQConfirmationSignV1",nullptr,confirm,nullptr,nullptr,nullptr,napi_default,nullptr}};
-  return napi_define_properties(env,exports,3,entries);
+  return napi_define_properties(env,exports,sizeof(entries)/sizeof(*entries),entries);
 }

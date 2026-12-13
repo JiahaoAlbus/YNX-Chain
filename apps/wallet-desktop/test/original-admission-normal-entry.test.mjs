@@ -47,7 +47,7 @@ test('R11 PUBLIC normal main initializes fixed private owner with the same Vault
  let selected=0,warnings=0,read,controllers=0;
  const vault={PUBLIC:'same-vault'},code='AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED';
  const controller=({vault:value,networkId})=>{assert.equal(value,vault);assert.equal(networkId,'PUBLIC');controllers++;return {};};
- const context={process:{platform:'darwin'},userData:'PUBLIC',walletClientIntake:({vault:v})=>{assert.equal(v,vault);return ()=>assert.fail('not an intake test');},passwordVault:vault,PQ_CANONICAL_NETWORK_ID:'PUBLIC',localAccountQA:false,runtimeReadiness,
+ const context={process:{platform:'darwin'},userData:'PUBLIC',app:{isPackaged:true},isolatedProfile:false,walletClientIntake:({vault:v})=>{assert.equal(v,vault);return ()=>assert.fail('not an intake test');},passwordVault:vault,PQ_CANONICAL_NETWORK_ID:'PUBLIC',localAccountQA:false,runtimeReadiness,
   createOriginalDeviceCreationController:controller,createOriginalDeviceQueryController:controller,createOriginalDeviceFinalizationController:controller,
   originalMainNamespaceStartup:{statusDATA:()=>({startupErrorPresent:true,startupError:{code,message:'untrusted'}})},
   handleWalletIPC:(channel,handler)=>{if(channel==='wallet:device-application'){assert.equal(typeof handler,'function');return;}assert.equal(channel,'wallet:runtime-readiness');read=handler;},safeIPC:fn=>fn(),

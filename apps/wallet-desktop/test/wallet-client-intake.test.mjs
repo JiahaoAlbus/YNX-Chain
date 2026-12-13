@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {PQ_PROTOCOL_VERSION,PQ_SUITE} from '@ynx-chain/wallet-auth/pq-wallet-contract';
 import {originalJournal} from '../src/wallet-client-ledger.mjs';
+import {verifyWalletCurrentAuthClosure} from '../scripts/auth-service/delta/current-device/closure.mjs';
 import {verifyWalletClientAuthClosure,verifyInstalledAuthClosure} from '../scripts/install-wallet-auth-closure.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/pq-account-initial-public.json',import.meta.url))).expected;
 function fresh(t){
@@ -28,7 +29,9 @@ test('installed client, independent inbox, cold receipts, interrupted send and a
   const sdk=join(app,'Contents/Resources/packages/wallet-auth');
   const runtime=join(app,'Contents/Resources/apps/wallet-desktop');
   const load=file=>import(pathToFileURL(join(runtime,file)));
-  assert.equal(verifyWalletClientAuthClosure(sdk).files,822);
+  const current=process.env.YNX_CURRENT_DEVICE_GRAPH==='1';
+  if(current)assert.equal(verifyWalletCurrentAuthClosure(sdk).files,823);
+  else assert.equal(verifyWalletClientAuthClosure(sdk).files,822);
   assert.throws(()=>verifyInstalledAuthClosure(sdk),{code:'AUTH_BUILD_DIGEST'});
   const {walletApplication,clientNetwork,parseWalletApplication}=await load('src/wallet-client-application.mjs');
   const {walletClientIntake}=await load('src/wallet-client-intake.mjs');
@@ -44,8 +47,8 @@ test('installed client, independent inbox, cold receipts, interrupted send and a
   assert.throws(()=>parseWalletApplication(fixed.original.replace(b.owner,wrong.owner),profile));
   assert.throws(()=>walletApplication({...b,chainId:'ab'.repeat(32)},dev,profile));
   let selected=b,locked=false;
-  function start(){
-    return walletClientIntake({profilePath,isolated:true,vault:{
+  function start(chooseReviewFile){
+    return walletClientIntake({profilePath,isolated:true,chooseReviewFile,vault:{
       authorization:{current(){const item=selected;return {account:item.owner,assert(){
         if(locked||item!==selected)throw Error('LOCKED');}};}},
       async readWalletApplicationBinding(){return {deviceId:dev,publicBinding:selected};}
@@ -88,4 +91,38 @@ test('installed client, independent inbox, cold receipts, interrupted send and a
   const result=await start()('lookup',op);
   assert.equal(result.status,'received');assert.equal(result.authorized,false);assert.equal(result.registered,false);
   assert.equal(canonicalJSON(result).includes(b.pkA),false);
+  if(current){
+    await close();
+    const {compareDeviceRequest}=await load('scripts/auth-service/client-intake/review.mjs');
+    const review=join(profilePath,'original.ynxreview');
+    const save=start(async()=>review);
+    await assert.rejects(save('confirmation-create',op),{code:'WALLET_CLIENT_CONFIRMATION_UNAVAILABLE'});
+    await assert.rejects(resume('export',op),{code:'WALLET_CLIENT_ORIGINAL_REQUIRED'});
+    assert.equal((await start(async()=>null)('export',op)).publicFile,null);
+    const file=await save('export',op);
+    assert.equal(file.status,'received');assert.equal(file.available,false);
+    assert.equal(file.canInspectKey,false);
+    const matching=compareDeviceRequest('isolated',profilePath,op,review);
+    assert.equal(matching.state,'matched-original');assert.equal(matching.identityVerified,false);
+    assert.equal(matching.authorized,false);assert.equal(matching.registered,false);
+    assert.equal(matching.digest,fixed.digest);assert.equal(matching.packetSHA256,file.publicFile);
+    assert.equal(matching.address,fixed.body.identity.account);
+    const saved=readFileSync(review);
+    await assert.rejects(save('export',op),{code:'PQ_BACKUP_EXPORT_UNCONFIRMED'});
+    assert(readFileSync(review).equals(saved));
+    assert.throws(()=>compareDeviceRequest('isolated',profilePath,'b'.repeat(64),review));
+    assert.throws(()=>compareDeviceRequest('isolated',other,op,review));
+    const change=join(profilePath,'change.ynxreview');
+    for(const mutate of [d=>({...d,authorized:true}),d=>({...d,profile:'installed-application'}),
+      d=>({...d,receipt:d.receipt+' '}),d=>({...d,confirmationPoint:'04'+'00'.repeat(64)}),
+      d=>({...d,original:d.original.replace(b.owner,wrong.owner)})]){
+      writeFileSync(change,canonicalJSON(mutate(JSON.parse(saved))),{mode:0o600});
+      assert.throws(()=>compareDeviceRequest('isolated',profilePath,op,change));
+    }
+    const after=join(profilePath,'after.ynxreview');
+    const changing=start(async()=>{selected=wrong;return after;});
+    await assert.rejects(changing('export',op));selected=b;
+    assert(!readdirSync(profilePath).includes('after.ynxreview'));
+    assert.deepEqual(readdirSync(inbox),['application-'+op+'.json']);
+  }
 });

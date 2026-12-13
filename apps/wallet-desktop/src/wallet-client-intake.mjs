@@ -3,6 +3,8 @@
 import {createConnection} from 'node:net';
 import {join} from 'node:path';
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {reviewPacket,reconcileReview,inspectPublicConfirmation} from './wallet-client-review.mjs';
+import {PQBackupFile} from './pq-backup-file.mjs';
 import {walletApplication,clientNetwork} from './wallet-client-application.mjs';
 import {localIntakeEndpoint,protectedIntakeEndpoint,intakePeer,originalJournal} from './wallet-client-ledger.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code,data:{code}});};
@@ -45,11 +47,11 @@ function exchange(path,isolated,row,action,begin) {
     });
   });
 }
-export function walletClientIntake({vault,profilePath,isolated}) {
+export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,confirmation}) {
   const profile=isolated?'isolated-application':'installed-application';
   const busy=new Set();
   return async function handle(action,selected) {
-    if(!['inspect','submit','lookup'].includes(action)||(action==='inspect'?selected!==undefined:
+    if(!['inspect','submit','lookup','export','confirmation-create','confirmation-read'].includes(action)||(action==='inspect'?selected!==undefined:
         typeof selected!=='string'||!/^[0-9a-f]{64}$/.test(selected)))fail('WALLET_CLIENT_BAD_ACTION');
     const guard=vault.authorization.current();
     const load=async()=>{
@@ -72,7 +74,57 @@ export function walletClientIntake({vault,profilePath,isolated}) {
          (ack!==null&&(!application||ack!==expectedReceipt)))fail('WALLET_CLIENT_RECORD_CHANGED');
       let status=ack?'received':attempt?'unknown':'ready',available=false;
       try{intakePeer(path,isolated);available=true;}catch{}
-      if(action!=='inspect'){
+      let publicFile=null,confirmationSHA256=null;
+      const keyFromRecord=()=>{
+        const point=record('confirmation-point');
+        if(point!==null){
+          if(isolated||!ack)fail('WALLET_CLIENT_RECORD_CHANGED');
+          confirmationSHA256=inspectPublicConfirmation(point);
+        }
+        return point;
+      };
+      const point=keyFromRecord();
+      const stillHere=async()=>{
+        guard.assert();
+        if((await load()).original!==row.original||record('request')!==row.original||
+           record('receipt')!==expectedReceipt||record('sent')!==attempt||keyFromRecord()!==point)
+          fail('WALLET_CLIENT_CHANGED');
+        guard.assert();
+      };
+      if(action==='export'){
+        if(!ack||!application||!chooseReviewFile)fail('WALLET_CLIENT_ORIGINAL_REQUIRED');
+        const file=await chooseReviewFile(operationId);
+        await stillHere();
+        if(file!==null){
+          if(typeof file!=='string'||!file.endsWith('.ynxreview'))fail('WALLET_CLIENT_EXPORT_EXTENSION');
+          const data=reviewPacket(row,ack,point),storage=new PQBackupFile();
+          await storage.write(file,data,guard);
+          await stillHere();
+          const saved=Buffer.from(await storage.read(file,guard));
+          if(!saved.equals(data))fail('WALLET_CLIENT_EXPORT_UNCERTAIN');
+          publicFile=reconcileReview(saved,row).packetSHA256;
+          await stillHere();
+        }
+      }else if(action==='confirmation-create'||action==='confirmation-read'){
+        if(isolated||!ack||!application||!confirmation)fail('WALLET_CLIENT_CONFIRMATION_UNAVAILABLE');
+        const create=action==='confirmation-create';
+        if(create&&(point!==null||record('confirmation-started')!==null))fail('WALLET_CLIENT_QUERY_ONLY');
+        const result=await confirmation({create,operationId,address:body.identity.account,guard,stillHere,
+          claim(){
+            guard.assert();
+            if(!create||record('receipt')!==expectedReceipt||record('request')!==row.original||
+               record('confirmation-point')!==null||!journal.claim('confirmation-started',operationId,row.digest))
+              fail('WALLET_CLIENT_QUERY_ONLY');
+            guard.assert();
+          }});
+        await stillHere();
+        if(result!==null){
+          confirmationSHA256=inspectPublicConfirmation(result);
+          if(point!==null&&point!==result)fail('WALLET_CLIENT_RECORD_CHANGED');
+          journal.claim('confirmation-point',operationId,result);
+          guard.assert();
+        }
+      }else if(action!=='inspect'){
         if(action==='submit'&&(attempt||ack))fail('WALLET_CLIENT_QUERY_ONLY');
         if(!available)fail(missing);
         // An inspect or lookup never publishes a fresh application.
@@ -98,7 +150,9 @@ export function walletClientIntake({vault,profilePath,isolated}) {
       }
       guard.assert();
       return Object.freeze({account:guard.account,address:body.identity.account,networkId:clientNetwork,
-        binding:body.publicBindingSHA256,operationId,status,available,isolated,registered:false,authorized:false});
+        binding:body.publicBindingSHA256,operationId,status,available,isolated,registered:false,authorized:false,
+        publicFile,confirmationSHA256,canInspectKey:!!confirmation&&!isolated&&status==='received',
+        keyAttempted:!isolated&&!!record('confirmation-started')});
     }finally{busy.delete(operationId);}
   };
 }

@@ -191,21 +191,35 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
     if(arguments.length!==2)fail('WALLET_CLIENT_BAD_ACTION');
     return processSession(action,requestDigest,null);
   }
-  function assertTransferDevice(){
-    const guard=checked(),existing=selectedSession;
-    if(!existing||existing.account!==guard.account||Date.now()>=existing.expires||Date.now()<existing.observedAt)
+  // A completed IPC lease must expire. Carry only a selector across IPCs,
+  // bound to this unlock generation and the exact encrypted record revision.
+  // Every use must borrow the caller's current lease. The independent device
+  // proof and live service are still required before any approval.
+  function security(guard){
+    guard.assert();checkInstallation();
+    const state=vault.authorization.status();
+    if(!state||state.locked!==false||state.authenticating!==false||state.account!==guard.account||
+       !Number.isSafeInteger(state.revision)||state.revision<0)
       fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
-    existing.assertCurrent();
+    guard.assert();return state.revision;
   }
+  function assertSelection(existing,guard){
+    const now=Date.now();
+    if(!existing||existing!==selectedSession||existing.account!==guard.account||
+       now>=existing.expires||now<existing.observedAt||security(guard)!==existing.generation)
+      fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
+    if(stopped.has(existing.requestDigest)||ledger.isStopped(existing.requestDigest))
+      fail('WALLET_V4_REVOCATION_UNRESOLVED');
+    guard.assert();
+  }
+  function assertTransferDevice(){assertSelection(selectedSession,checked());}
   async function prepareTransfer(marker,assertCurrent){
-    assertTransferDevice();
-    const existing=selectedSession;
+    const guard=checked(),existing=selectedSession;
+    assertSelection(existing,guard);
     if(!existing||existing.account!==marker?.account||Date.now()>=existing.expires)
       fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
     const check=()=>{
-      if(existing!==selectedSession||Date.now()>=existing.expires||Date.now()<existing.observedAt)
-        fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
-      existing.assertCurrent();assertCurrent();
+      assertSelection(existing,guard);assertCurrent();
     };
     check();
     const proof=await processSession('current',existing.requestDigest,{marker,check});
@@ -274,8 +288,10 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
       live();check(result.currentObserved===true&&result.requestDigest===key&&result.transactionAuthorized===false);
       if(recovering){saved=await ledger.transition(saved,'bound',raw,guard);live();}
       check(Date.parse(result.expiresAt)>Date.now());
-      const observedAt=Date.now();
-      selectedSession=Object.freeze({requestDigest:key,account:guard.account,revision:saved.digest,assertCurrent:live,
+      live();
+      const generation=security(guard),observedAt=Date.now();
+      check(Number.isSafeInteger(observedAt)&&observedAt<Date.parse(result.expiresAt));
+      selectedSession=Object.freeze({requestDigest:key,account:guard.account,revision:saved.digest,generation,
         expires:Date.parse(result.expiresAt),observedAt});
       return Object.freeze({...view('observed'),expiresAt:result.expiresAt,checkedAt:new Date(observedAt).toISOString()});
     }finally{if(busy.get(key)===ctrl)busy.delete(key);}

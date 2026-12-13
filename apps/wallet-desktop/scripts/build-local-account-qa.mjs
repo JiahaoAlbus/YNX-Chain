@@ -10,6 +10,7 @@ import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {installDevNativeComponent} from './install-dev-native-component.mjs';
+import {installWalletCurrentAuthClosure,currentDeviceFiles} from './auth-service/delta/current-device/closure.mjs';
 import {installWalletAuthClosure,installWalletClientAuthClosure} from './install-wallet-auth-closure.mjs';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from './release-provenance.mjs';
 
@@ -145,6 +146,7 @@ export function verifyQaScope(runtime){
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
     'wallet-client-application.mjs','wallet-client-intake.mjs','wallet-client-intake-ui.mjs','wallet-client-ledger.mjs',
+    'wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
     'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
     'features/cross-chain/cctp-readonly-journal.mjs']){
@@ -173,7 +175,7 @@ function restoreLockedDependencies(file,scratch,sdk,runtime){
   }
   checkQaSdkBytes(sdk);
 }
-function build(destination,archive,authInputs,nativeInputs,dependencies){
+function build(destination,archive,authInputs,nativeInputs,dependencies,currentSDK){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -193,6 +195,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
         const relative=path.relative(from,file);
         if(/(^|\/)(?:tests|node_modules|\.git|build)(?:\/|$)|\.(?:test\.mjs|patch|md|node|a|dylib|p12|pem)$/i.test(relative))return false;
         if(to===sdk&&nativeInputs&&relative==='product-session-registry.json')return false;
+        if(to===sdk&&currentSDK&&currentDeviceFiles.includes(relative))return false;
         if(to===sdk&&relative==='native/original-ide-auth-runtime-manifest.json')return false;
         if(to===sdk&&relative.startsWith('native/test-'))return false;
         if(lstatSync(file).isSymbolicLink())throw Error('QA source link: '+relative);
@@ -203,9 +206,11 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
   // Unprivileged, opt-in, public intake only. No issuer tools, key material,
   // private activation inputs or automatic background service in the app.
   if(nativeInputs){
-    const rel='scripts/auth-service/client-intake/receive.mjs';
-    if(!lstatSync(path.join(source,rel)).isFile())throw Error('Missing public inbox');
-    cpSync(path.join(source,rel),path.join(runtime,rel),{errorOnExist:true,force:false});
+    for(const name of ['receive.mjs','review.mjs']){
+      const rel='scripts/auth-service/client-intake/'+name;
+      if(!lstatSync(path.join(source,rel)).isFile())throw Error('Missing public inbox');
+      cpSync(path.join(source,rel),path.join(runtime,rel),{errorOnExist:true,force:false});
+    }
   }
   verifyQaScope(runtime);
   const lock=readLocks(runtime,sdk);
@@ -221,7 +226,8 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
       installPeers(sdk,scratch,lock);
       ci(runtime);
     }
-    if(nativeInputs)console.log('Verified Wallet client development SDK, admission not supplied',installWalletClientAuthClosure(authInputs,sdk));
+    if(currentSDK)console.log('Verified Wallet device-current development SDK, admission not supplied',installWalletCurrentAuthClosure(authInputs,sdk,currentSDK));
+    else if(nativeInputs)console.log('Verified Wallet client development SDK, admission not supplied',installWalletClientAuthClosure(authInputs,sdk));
     else if(authInputs)console.log('Verified normal SDK runtime inputs',installWalletAuthClosure(authInputs,sdk));
     if(nativeInputs)console.log('Verified development component',installDevNativeComponent(nativeInputs,path.join(runtime,'native')));
     for(const root of [runtime,sdk]){
@@ -245,7 +251,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies){
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${nativeInputs?10:2}</string>
+<key>CFBundleVersion</key><string>${currentSDK?11:nativeInputs?10:2}</string>
 </dict></plist>`);
   writeFileSync(path.join(app,'MacOS','WalletLocal'),`#!/bin/zsh -f
 set -eu
@@ -270,10 +276,16 @@ if(import.meta.main){
     dependencies=args.pop();args.pop();
     if(!path.isAbsolute(dependencies))throw Error('Expected absolute verified dependency archive');
   }
+  let currentSDK;
+  if(args.at(-2)==='--wallet-current-sdk'){
+    currentSDK=args.pop();args.pop();
+    if(!path.isAbsolute(currentSDK))throw Error('Expected the matching Wallet V4 SDK');
+  }
   const archive=args[0]&&!args[0].startsWith('--')?args.shift():electronArchive();
+  if(currentSDK&&args.length!==4)throw Error('Wallet current SDK requires a matching base SDK and native inputs');
   if(args.length&&((args.length!==2&&!(args.length===4&&args[2]==='--verified-native'&&path.isAbsolute(args[3])))||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory> [--verified-native <absolute cohort directory>]');
   // Resolve the existing output parent once, before creating anything.
   // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
   const output=path.resolve(process.argv[2]);
-  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies);
+  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies,currentSDK);
 }
