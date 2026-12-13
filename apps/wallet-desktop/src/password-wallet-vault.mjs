@@ -75,15 +75,16 @@ export class PasswordWalletVault {
   #mnemonicDraft = null; #mnemonicEpoch = 0;
   #pqSDK = null;
   #pqRecoveryDebt = new Set();
-  #pqNativeCustody; #pqNativeDebt=new Set();
+  #pqNativeCustody; #pqNativeDebt=new Set(); #currentTransferDevice;
   #pqRestoreResults = new WeakMap();
   #selectedPQPublicLeases = new Set();
-  constructor({ filePath, legacyFilePaths = [], safeStorage, authorization, fileStore = new PasswordVaultFile(filePath), randomSecret = () => randomBytes(32).toString("hex"), now = Date.now, pqSDK = null, nativePQCustody=createOriginalNativePQCustody() } = {}) {
+  constructor({ filePath, legacyFilePaths = [], safeStorage, authorization, fileStore = new PasswordVaultFile(filePath), randomSecret = () => randomBytes(32).toString("hex"), now = Date.now, pqSDK = null, currentTransferDevice=null, nativePQCustody=createOriginalNativePQCustody() } = {}) {
     if (!filePath || !authorization) throw new Error("Password Wallet requires storage and authorization");
     this.filePath = filePath; this.files = fileStore; this.legacyFilePaths = [...new Set(legacyFilePaths)]; this.safeStorage = safeStorage; this.authorization = authorization; this.randomSecret = randomSecret; this.now = now;
     originalVaults.add(this);
     this.#pqSDK=pqSDK;
     this.#pqNativeCustody=nativePQCustody;
+    this.#currentTransferDevice=currentTransferDevice;
   }
   #pqRequired(){
     for(const name of ['createPQRecoveryCredential','exportPQWalletBackup','restorePQWalletKeyHandle','readPQWalletKeyPublic','destroyPQWalletKeyHandle','assertPQPublicBindingMatches','pqWalletKeyCleanupUnresolved'])if(typeof this.#pqSDK?.[name]!=='function')fail('PASSWORD_VAULT_PQ_SDK_REQUIRED','The reviewed dual-key SDK is not supplied. Existing Wallet data was kept.');
@@ -420,7 +421,13 @@ export class PasswordWalletVault {
   }
   assertPQNativeTransactionAvailable(version=1){
     if(this.pqCleanupUnresolved())fail('PQ_KEY_CLEANUP_UNRESOLVED','Preserve original cleanup before another key acquisition.');
-    if(version===2)this.#pqNativeCustody.assertAvailableV2();
+    if(version===2){
+      this.#pqNativeCustody.assertAvailableV2();
+      this.#pqNativeCustody.assertCanPublishV2();
+      if(typeof this.#currentTransferDevice!=='function')
+        fail('WALLET_CLIENT_CHECK_CURRENT_FIRST','Check the current device session in Wallet first.');
+      this.#currentTransferDevice().assertTransferDevice();
+    }
     else this.#pqNativeCustody.assertAvailable();
   }
   async withPQNativeTransaction(expectedBinding,request,capture,permission){
@@ -438,6 +445,15 @@ export class PasswordWalletVault {
     permission.assert();if(this.pqCleanupUnresolved())fail('PQ_KEY_CLEANUP_UNRESOLVED','Preserve original cleanup before another key acquisition.');
     if(initial)this.assertPQNativeInitialAvailable();else this.assertPQNativeTransactionAvailable(request?.v2Marker?2:1);
     const sdk=this.#pqRequired(),guard=bindPermissionGuard(this.authorization.current(),permission),security=this.authorization.status();
+    // This call can only follow the independent, owner-bound sign approval
+    // and durable reservation in DesktopWalletAuthority. No GET or publication
+    // is performed during readOriginal, account creation or transfer preview.
+    let staged=null,client=null;
+    if(!initial&&request?.v2Marker){
+      client=this.#currentTransferDevice();
+      staged=await client.prepareTransfer(request.v2Marker,()=>guard.assert());
+      guard.assert();
+    }
     const current=await this.#readUnlocked(guard),account=current.vault.activeAccount;
     if(guard.account!==account||expectedBinding?.owner!==account)throw cancelled();
     const record=current.vault.pqKeyRecords?.find(r=>r.account===account);if(!record)fail('PASSWORD_VAULT_PQ_ORIGINAL_REQUIRED','Original protected PQ keys are required.');
@@ -449,6 +465,12 @@ export class PasswordWalletVault {
       try{owner=initial?this.#pqNativeCustody.openInitial(payload.wire,payload.credential,expectedBinding,request):this.#pqNativeCustody.open(payload.wire,payload.credential,expectedBinding);}catch(error){const d=error&&Object.getOwnPropertyDescriptor(error,'partial');if(d&&Object.hasOwn(d,'value'))owner=d.value;throw error;}
       // Capture original owner BEFORE post-open current/file checks.
       guard.assert();owner.assertCurrent();await this.files.assertCurrent(current.snapshot.digest,guard);guard.assert();
+      if(staged){
+        if(this.#currentTransferDevice()!==client)throw cancelled();
+        guard.assert();client.assertTransferDevice();
+        this.#pqNativeCustody.publishOriginalV2(request.v2Marker,staged,guard);
+        guard.assert();client.assertTransferDevice();owner.assertCurrent();
+      }
       result=initial?owner.initialOnce(capture):owner.transactionOnce(request,capture);guard.assert();owner.assertCurrent();
     }catch(error){failed=true;cause=error;}
     finally{

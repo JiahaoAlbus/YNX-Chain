@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {canonicalJSON} from '@ynx-chain/wallet-auth';
+import {decodeProductSessionProofHeaderV4,encodeProductSessionProofHeaderV4} from '@ynx-chain/wallet-auth/product-session-proof-v4';
+import {inspectPublishedTransferDATA} from '../src/wallet-pq-transfer-device-proof.mjs';
+import {takeWalletTransferObservation} from '../src/wallet-v4-current.mjs';
+import {deviceObservation} from './helpers/isolated-wallet-observation.mjs';
+test('actual AND math binds a V4 current read to the complete review without creating a sign ticket',async()=>{
+ const {at,session,registration,data,bytes}=await deviceObservation();
+ const check=(v,s=session,r=registration,ms=at)=>inspectPublishedTransferDATA(v,r,s,ms);
+ const read=check(bytes);
+ assert.equal(read.transactionAuthorized,false);assert.equal(read.expiresAtMs,at+29000);
+ assert.equal(read.marker.operationId,data.original.operationId);
+ assert.throws(()=>takeWalletTransferObservation(read,read.marker));
+ assert.throws(()=>check(bytes,session,registration,at+29000));
+ assert.throws(()=>check(bytes,session,registration,at-1));
+ assert.throws(()=>check(Buffer.concat([bytes,Buffer.from('\n')])));
+ assert.throws(()=>check(bytes,session.replace('account:read','account:sign')));
+ assert.throws(()=>check(bytes,session,registration.replace('public-case-','other-case-')));
+ const mutate=fields=>Buffer.from(canonicalJSON({...data,...fields}));
+ assert.throws(()=>check(mutate({salt:'A'.repeat(43)})));
+ assert.throws(()=>check(mutate({original:{...data.original,policyOriginal:' '+data.original.policyOriginal}})));
+ const {member,...unsigned}=decodeProductSessionProofHeaderV4(data.proofHeader);
+ const changed=Buffer.from(member,'base64url');changed[changed.length-1]^=1;
+ assert.throws(()=>check(mutate({proofHeader:encodeProductSessionProofHeaderV4(unsigned,changed)})));
+});

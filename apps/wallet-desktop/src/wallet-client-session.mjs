@@ -8,7 +8,7 @@ import {PasswordVaultFile} from './password-vault-file.mjs';
 import {walletApplication,installedClientRegistry,clientNetwork,sha256} from './wallet-client-application.mjs';
 import {originalJournal} from './wallet-client-ledger.mjs';
 import {consumeWalletClientReturn,isWalletClientReturn} from './wallet-client-return.mjs';
-import {walletV4StorageKey,readWalletCurrent,inspectWalletClientOriginalDATA} from './wallet-v4-current.mjs';
+import {walletV4StorageKey,prepareWalletTransferObservation,readWalletCurrent,inspectWalletClientOriginalDATA} from './wallet-v4-current.mjs';
 
 const binding=['productId','clientId','platform','applicationId','bundleId','packageId','origin','callback','deviceId'];
 const immutable=Object.freeze({transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false});
@@ -74,6 +74,10 @@ export function walletDeviceLedger(profilePath,safe){
     const saved=await file(key).read();guard.assert();
     if(!saved)return null;
     const row=open(safe,key,saved.text);guard.assert();
+    // Only the durable, OS-encrypted explicit null is an observed absence
+    // of a local veto. An older or damaged state never supplies this field.
+    check(Object.hasOwn(row,'localRevocation')&&
+      (row.phase==='stopped'?row.localRevocation===key:row.localRevocation===null));
     check(['review','finalizing','bound','stopped'].includes(row.phase)&&row.account===guard.account&&
       row.networkId===clientNetwork&&row.version===1);
     if(isStopped(key))row.phase='stopped';
@@ -96,7 +100,7 @@ export function walletDeviceLedger(profilePath,safe){
     if(saved||index().read('return',id)!==null)fail('WALLET_CLIENT_QUERY_ONLY');
     // Reserve the nonce before publishing. Lost acknowledgements never reopen delivery.
     guard.assert();check(index().claim('return',id,digest(row.requestDigest)));
-    await save(row,null,guard);
+    await save({...row,localRevocation:null},null,guard);
   }
   async function lookup(nonce,state,guard){
     guard.assert();const key=index().read('return',indexKey(nonce,state));
@@ -114,7 +118,8 @@ export function walletDeviceLedger(profilePath,safe){
     else if(phase==='finalizing')check(row.phase==='review'&&(sessionOriginal===null||typeof sessionOriginal==='string'&&sessionOriginal.length>0));
     else check(phase==='bound'&&row.phase==='finalizing'&&typeof sessionOriginal==='string'&&sessionOriginal.length>0&&
       (!row.sessionOriginal||sessionOriginal===row.sessionOriginal));
-    const next={...row,phase,sessionOriginal:sessionOriginal??row.sessionOriginal};
+    const next={...row,phase,sessionOriginal:sessionOriginal??row.sessionOriginal,
+      localRevocation:phase==='stopped'?row.requestDigest:row.localRevocation};
     const revision=await save(next,saved.digest,guard);
     return {row:next,digest:revision};
   }
@@ -181,15 +186,41 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
     match(row,await selected(guard));
     return consumeWalletClientReturn(raw,pendingView(row,()=>{checkInstallation();guard.assert();}));
   }
+  let selectedSession=null;
   async function manage(action,requestDigest){
+    if(arguments.length!==2)fail('WALLET_CLIENT_BAD_ACTION');
+    return processSession(action,requestDigest,null);
+  }
+  function assertTransferDevice(){
+    const guard=checked(),existing=selectedSession;
+    if(!existing||existing.account!==guard.account||Date.now()>=existing.expires||Date.now()<existing.observedAt)
+      fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
+    existing.assertCurrent();
+  }
+  async function prepareTransfer(marker,assertCurrent){
+    assertTransferDevice();
+    const existing=selectedSession;
+    if(!existing||existing.account!==marker?.account||Date.now()>=existing.expires)
+      fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
+    const check=()=>{
+      if(existing!==selectedSession||Date.now()>=existing.expires||Date.now()<existing.observedAt)
+        fail('WALLET_CLIENT_CHECK_CURRENT_FIRST');
+      existing.assertCurrent();assertCurrent();
+    };
+    check();
+    const proof=await processSession('current',existing.requestDigest,{marker,check});
+    check();return proof;
+  }
+  async function processSession(action,requestDigest,stage){
     const guard=checked(),key=digest(requestDigest);
     if(!['finish','current','stop','status'].includes(action))fail('WALLET_CLIENT_BAD_ACTION');
     if(action==='stop'){
+      if(selectedSession?.requestDigest===key)selectedSession=null;
       stopped.add(key);busy.get(key)?.abort();
     }else if(busy.has(key))fail('WALLET_CLIENT_BUSY');
     const ctrl=new AbortController();
     const pause=()=>{guard.assert();checkInstallation();};
-    const live=()=>{pause();if(stopped.has(key)||ctrl.signal.aborted||ledger.isStopped(key))fail('WALLET_V4_REVOCATION_UNRESOLVED');};
+    const live=()=>{pause();stage?.check();if(stopped.has(key)||ctrl.signal.aborted||ledger.isStopped(key))fail('WALLET_V4_REVOCATION_UNRESOLVED');};
     if(action!=='stop')busy.set(key,ctrl);
     try{
       let saved=await ledger.load(key,guard);check(saved);
@@ -201,6 +232,7 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
       if(saved.row.phase==='stopped')return view('stopped');
       if(action==='status')return view(saved.row.phase);
       live();
+      if(action==='current'&&!stage)selectedSession=null;
       const original=await store.readSessionOriginal(guard.account,key,live);
       const request=match(saved.row,await selected(guard));live();
       check(original&&canonicalJSON(original.request)===saved.row.requestOriginal&&
@@ -229,15 +261,24 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
           live();const now=await ledger.load(key,guard);live();
           check(now&&now.digest===saved.digest&&now.row.phase===saved.row.phase&&now.row.sessionOriginal===raw);
           if(name===walletV4StorageKey)return now.row.sessionOriginal;
-          if(name===walletV4StorageKey+':revoke')return null;
+          if(name===walletV4StorageKey+':revoke')return now.row.localRevocation;
           fail('WALLET_V4_STORAGE_KEY');
         }});
-      const result=await readWalletCurrent({store,account:guard.account,requestDigest:key,assertCurrent:live,storage,signal:ctrl.signal});
+      const options={store,account:guard.account,requestDigest:key,assertCurrent:live,storage,signal:ctrl.signal};
+      if(stage){
+        check(!recovering&&saved.digest===selectedSession.revision);
+        const proof=await prepareWalletTransferObservation(options,stage.marker);
+        live();return proof;
+      }
+      const result=await readWalletCurrent(options);
       live();check(result.currentObserved===true&&result.requestDigest===key&&result.transactionAuthorized===false);
-      if(recovering){await ledger.transition(saved,'bound',raw,guard);live();}
+      if(recovering){saved=await ledger.transition(saved,'bound',raw,guard);live();}
       check(Date.parse(result.expiresAt)>Date.now());
-      return Object.freeze({...view('observed'),expiresAt:result.expiresAt,checkedAt:new Date().toISOString()});
+      const observedAt=Date.now();
+      selectedSession=Object.freeze({requestDigest:key,account:guard.account,revision:saved.digest,assertCurrent:live,
+        expires:Date.parse(result.expiresAt),observedAt});
+      return Object.freeze({...view('observed'),expiresAt:result.expiresAt,checkedAt:new Date(observedAt).toISOString()});
     }finally{if(busy.get(key)===ctrl)busy.delete(key);}
   }
-  return Object.freeze({remember,callback,manage,cancel(){for(const ctrl of busy.values())ctrl.abort();}});
+  return Object.freeze({remember,callback,manage,assertTransferDevice,prepareTransfer,cancel(){selectedSession=null;for(const ctrl of busy.values())ctrl.abort();}});
 }

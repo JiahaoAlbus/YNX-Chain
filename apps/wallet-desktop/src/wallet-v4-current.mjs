@@ -15,6 +15,8 @@ import {PRODUCT_SESSION_REGISTRY as registry} from './wallet-auth-contract.mjs';
 
 // This is the existing RecoverableProductSessionClient namespace even for V4.
 export const walletV4StorageKey='ynx.product-session.v2:wallet:macos:com.ynxweb4.wallet.macos';
+import {deviceNonce,inspectPublishedTransferDATA} from './wallet-pq-transfer-device-proof.mjs';
+
 const revokeKey=walletV4StorageKey+':revoke';
 const networkId='16366ff25bcc73c6bb95d12733be74d1ac885d3daf518ddd0e4bd4438cff243f';
 const path='/v4/product-sessions/current';
@@ -131,7 +133,35 @@ function send(header,signal,guard){
 }
 
 let active=false, retained;
-export async function readWalletCurrent({store,account,requestDigest,assertCurrent,storage,signal}){
+const observations=new WeakMap();
+export function readWalletCurrent(options){return current(options,null);}
+// Instead of spending a device nonce twice, pass the single original read
+// to the authenticated profile service. The service alone makes the GET.
+// Neither this module nor the caller receives a transaction permission here.
+export async function prepareWalletTransferObservation(options,marker){
+  const salt=randomBytes(32).toString('base64url');
+  const state={marker,salt,check:checked(options.assertCurrent)};
+  await current(options,state);
+  state.check();
+  if(!state.packet||state.expiresAt<=Date.now())fail('WALLET_V4_EXPIRED');
+  const key=Object.freeze(Object.create(null));
+  observations.set(key,state);return key;
+}
+export function takeWalletTransferObservation(key,marker){
+  const state=observations.get(key);observations.delete(key);
+  if(!state||state.marker!==marker||state.original!==canonicalJSON(marker.v2Original))
+    fail('WALLET_V4_DEVICE_OBSERVATION_REQUIRED');
+  let floor=state.observedAt;
+  const check=()=>{
+    state.check();
+    const now=Date.now();
+    if(now>=state.expiresAt||now<floor)fail('WALLET_V4_EXPIRED');
+    floor=now;
+  };
+  check();
+  return Object.freeze({packet:state.packet,check});
+}
+async function current({store,account,requestDigest,assertCurrent,storage,signal},stage){
   const check=checked(assertCurrent);
   check();
   if(!(signal instanceof AbortSignal)||signal.aborted)fail('WALLET_V4_EVENT_ABORTED');
@@ -193,8 +223,19 @@ export async function readWalletCurrent({store,account,requestDigest,assertCurre
         fail('WALLET_V4_ORIGINAL_CHANGED');
       local();
     };
+    if(stage){
+      const m=stage.marker;
+      if(m?.account!==account||m.kind!=='pq-transfer'||m.operationId!==m.v2Original?.operationId)
+        fail('WALLET_V4_ORIGINAL_MISMATCH');
+      stage.original=canonicalJSON(m.v2Original);
+      stage.observedAt=Date.now();
+      const review=JSON.parse(m.v2Original.reviewOriginal);
+      start=Math.max(start,Date.parse(review.issuedAt));
+      end=Math.min(end,Date.parse(review.expiresAt));local();
+    }
     read=await openExistingProductSessionV4Read({binding,storageKey:walletV4StorageKey,storage:storageView,
-      device:lease.device,deviceCurrent,abortContext,token:()=>randomBytes(32).toString('base64url'),
+      device:lease.device,deviceCurrent,abortContext,token:()=>stage?deviceNonce(stage.marker.v2Original,session.sessionBinding,stage.salt):
+        randomBytes(32).toString('base64url'),
       now:()=>new Date(),assertLocalCurrent:local});
     local();
     const proof=await read.createBusinessProof({method:'GET',path,body:'',requiredScopes:['account:read']});
@@ -208,11 +249,17 @@ export async function readWalletCurrent({store,account,requestDigest,assertCurre
     inspectProductSessionHTTPProofForDeviceRecordV4Data(proof.proofHeader,Buffer.from(row.registrationOriginal),
       {networkId,unsigned,at:new Date().toISOString()});
     await confirm();await stillHeld();local();
-    const bytes=await send(proof.proofHeader,ctrl.signal,local);
-    local();
-    result=Object.freeze({...noGrant,currentObserved:true,requestDigest,sessionBinding:session.sessionBinding,
-      registrationDigest:data.registrationDigest,expiresAt:session.expiresAt});
-    if(!bytes.equals(Buffer.from(canonicalJSON(result))))fail('WALLET_V4_RESPONSE_MISMATCH');
+    if(stage){
+      const packet=Buffer.from(canonicalJSON({version:2,original:stage.marker.v2Original,salt:stage.salt,proofHeader:proof.proofHeader}));
+      const parsed=inspectPublishedTransferDATA(packet,row.registrationOriginal,raw,Date.now());
+      stage.expiresAt=parsed.expiresAtMs;stage.packet=packet;
+    }else{
+      const bytes=await send(proof.proofHeader,ctrl.signal,local);
+      local();
+      result=Object.freeze({...noGrant,currentObserved:true,requestDigest,sessionBinding:session.sessionBinding,
+        registrationDigest:data.registrationDigest,expiresAt:session.expiresAt});
+      if(!bytes.equals(Buffer.from(canonicalJSON(result))))fail('WALLET_V4_RESPONSE_MISMATCH');
+    }
     await confirm();await stillHeld();local();
   }catch(e){first={error:e};}
   finally{

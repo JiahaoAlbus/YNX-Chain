@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {webcrypto,createECDH} from 'node:crypto';
+import {webcrypto,createECDH,createHash} from 'node:crypto';
 import {canonicalJSON} from '../../../packages/wallet-auth/src/canonical.js';
 import {DesktopKeyLifecycle} from '../src/key-lifecycle.mjs';
 import {PasswordWalletVault,isOriginalSelectedPQAccountPublicLease} from '../src/password-wallet-vault.mjs';
@@ -13,7 +13,7 @@ import {parsePasswordVault,unlockPasswordVault,closePasswordVaultSession,decrypt
 import * as keySDK from '../../../packages/wallet-auth/src/pq-wallet-key-backup.js';
 import * as backupSDK from '../../../packages/wallet-auth/src/pq-wallet-backup.js';
 import * as contractSDK from '../../../packages/wallet-auth/src/pq-wallet-contract.js';
-import {pqPublicBindingToRegistrationKeys,decodePQTransferRequest,decodePQMigrationRequest} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
+import {encodePQNativeTransfer,pqPublicBindingToRegistrationKeys,decodePQTransferRequest,decodePQMigrationRequest} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {parsePQAccountAuthorization} from '@ynx-chain/wallet-auth/pq-wallet-policy';
 import {DesktopWalletAuthority,MemoryPermissionStore} from '../src/desktop-wallet-authority.mjs';
 import {FileTransactionIntentStore} from '../src/transaction-intent-store.mjs';
@@ -28,6 +28,7 @@ import {ApprovalReviewQueue} from '../src/approval-review-queue.mjs';
 import {createPQMigrationReviewUI} from '../src/wallet-pq-migration-ui.mjs';
 import {runInNewContext} from 'node:vm';
 import {registerHooks,createRequire} from 'node:module';
+import {installLocalRecordReaders} from '../src/wallet-local-records.mjs';
 import {createPublicWalletEvent} from './public-transaction-electron-fixture.mjs';
 // Test worker only: real Auth factory, explicit PUBLIC Electron peer model.
 registerHooks({resolve(specifier,context,next){if(context.parentURL?.endsWith('/src/original-device-query-controller.mjs')&&specifier.endsWith('/original-auth-identity-fixed-native-image.js'))return next(new URL('./public-device-query-native-fixture.mjs',import.meta.url).href,context);if(context.parentURL?.endsWith('/src/original-device-create-controller.mjs')&&specifier.endsWith('/original-auth-identity-fixed-native-image.js'))return next(new URL('./public-device-create-native-fixture.mjs',import.meta.url).href,context);return next(specifier==='electron'?new URL('./public-transaction-electron-fixture.mjs',import.meta.url).href:specifier,context);}});
@@ -172,10 +173,10 @@ test('App normal registered restore uses original R54 factory and real SDK into 
  await assert.rejects(corrected.restore({credential:SDK.createPQRecoveryCredential()}));assert.equal(await fs.readFile(wrong.filePath,'utf8'),wrongBefore);assert.equal((await corrected.restore({credential})).persisted,true);
  wire.fill(0);
 });
-async function fixture(t,pqSDK=SDK,nativePQCustody){
+async function fixture(t,pqSDK=SDK,nativePQCustody,currentTransferDevice){
  const directory=await fs.mkdtemp(path.join(tmpdir(),'ynx-app-pq-vault-')),filePath=path.join(directory,'wallet-vault-v3.json');
  const lifecycle=new DesktopKeyLifecycle();lifecycle.setFocused(true);
- const vault=new PasswordWalletVault({filePath,authorization:lifecycle,pqSDK,nativePQCustody,randomSecret:()=>SECRET});lifecycle.authorizer=vault.authorizer();
+ const vault=new PasswordWalletVault({filePath,authorization:lifecycle,pqSDK,nativePQCustody,currentTransferDevice,randomSecret:()=>SECRET});lifecycle.authorizer=vault.authorizer();
  t.after(async()=>{lifecycle.lock();await fs.rm(directory,{recursive:true,force:true});});
  await lifecycle.custody(g=>vault.setup({password:PASSWORD,confirmation:PASSWORD},g));await lifecycle.unlock({password:PASSWORD});
  const status=await lifecycle.run(()=>vault.createAccount());lifecycle.setAccount(status.account);await lifecycle.unlock({password:PASSWORD});
@@ -367,7 +368,36 @@ test('original Vault captures and retires a restored handle returned after a loc
 });
 async function approvalFixture(t,{onRecheck,acquire,migration=false,activeMigration=false,transactionPermission=false,nativeTransaction=false}={}){
  const native=nativeTransaction?controlledNativeTransaction():null;
- const f=await fixture(t,SDK,native?.custody),snapshot=migration&&!activeMigration?parsePQAccountAuthorization({owner:f.account,executionHeight:'30',ledgerNonce:'9007199254740993',algorithmVersion:'legacy',enabled:true,policyVersion:'YNX-ACCOUNT-POLICY/v1',networkId:CHAIN,enableAt:'10',records:[]},{chainId:CHAIN,nativeChainId:'6423',owner:f.account}):syntheticTransfer(f).snapshot;await f.lifecycle.run(()=>f.vault.savePQKeys({handle:f.handle,publicBinding:f.binding,operationId:'QA-sign-source'}));
+ // The public control has no registered device or privileged profile daemon.
+ // Exercise the new ABI and the original encrypted vault. Keep the test
+ // device transport confined to this fixture, including the negative cases.
+ let selected,retained;
+ const DEVICE={assertTransferDevice(){},async prepareTransfer(m,current){
+   current();assert.equal(m.operationId,m.v2Original.operationId);
+   assert.equal(selected,undefined);selected=m;return m;
+ }};
+ if(native){
+   const api=native.api;
+   const project=()=>{
+     const outcome=Buffer.alloc(16),memberBuffer=Buffer.alloc(98304);
+     outcome.writeBigUInt64LE(BigInt(retained.member.length));outcome.writeUInt32LE(2,12);memberBuffer.set(retained.member);
+     return {callStatus:0,nativeStatus:0,outcome,memberBuffer};
+   };
+   Object.assign(api,{
+     originalPQV2Capabilities:()=>2,
+     originalPQPublishV2:()=>assert.fail('No real daemon in a control'),
+     originalPQReadOriginalV2:()=>assert.fail('Sign cannot silently read an earlier operation'),
+     originalPQTransactionOnceV2(id,op){
+       assert.equal(id,1n);assert.equal(op.toString('ascii'),selected.operationId);
+       assert.equal(retained,undefined);retained=api.originalPQTransactionOnce();return project();
+     },
+     originalPQCopyOutcomeV2:project,
+   });
+ }
+ const custody=native?Object.freeze({...native.custody,publishOriginalV2(marker,token,guard){
+   guard.assert();assert.equal(marker,selected);assert.equal(token,selected);
+ }}):undefined;
+ const f=await fixture(t,SDK,custody,native?()=>DEVICE:null),snapshot=migration&&!activeMigration?parsePQAccountAuthorization({owner:f.account,executionHeight:'30',ledgerNonce:'9007199254740993',algorithmVersion:'legacy',enabled:true,policyVersion:'YNX-ACCOUNT-POLICY/v1',networkId:CHAIN,enableAt:'10',records:[]},{chainId:CHAIN,nativeChainId:'6423',owner:f.account}):syntheticTransfer(f).snapshot;await f.lifecycle.run(()=>f.vault.savePQKeys({handle:f.handle,publicBinding:f.binding,operationId:'QA-sign-source'}));
  // Synthetic PUBLIC policy producer only. Production never rebuilds this
  // operand from a snapshot; it must come from the same HTTP response span.
  const policy=native?JSON.stringify({version:snapshot.policyVersion,networkId:snapshot.networkId,enableAt:snapshot.enableAt,records:snapshot.records}):null;
@@ -452,6 +482,22 @@ test('T-P01-03 local save cannot erase a different valid intent after the origin
  await f.lifecycle.unlock({password:PASSWORD});
  await assert.rejects(f.lifecycle.run(()=>f.store.saveOriginal(f.account,original.hash,()=>f.lifecycle.current().assert())));
  assert.equal(await fs.readFile(filePath,'utf8'),changed);
+ assert.equal(f.store.localOriginal(f.account).pq,original);
+ // Changing only the preview is now inconsistent with the V2 original.
+ // Verify that cold parsing fails too, then keep the original regression
+ // against an internally consistent alternative transfer on the same ID.
+ await assert.rejects(f.store.readPQOriginals(f.account,()=>{}),e=>e.data?.code==='TRANSACTION_JOURNAL_INVALID');
+ const v2=state.preparations[0].v2Original;
+ v2.intent=state.preparations[0].intent;
+ const alternate=JSON.parse(v2.reviewOriginal);
+ alternate.transfer.amount='4';
+ alternate.requestDigest=createHash('sha256').update(encodePQNativeTransfer(alternate.transfer)).digest('hex');
+ v2.reviewOriginal=canonicalJSON(alternate);
+ const validChange=JSON.stringify(state);await fs.writeFile(filePath,validChange,{mode:0o600});
+ const reopened=new FileTransactionIntentStore({filePath});
+ assert.equal((await reopened.unresolvedPreparation(f.account)).intent.amount,'4');
+ await assert.rejects(f.lifecycle.run(()=>f.store.saveOriginal(f.account,original.hash,()=>f.lifecycle.current().assert())));
+ assert.equal(await fs.readFile(filePath,'utf8'),validChange);
  assert.equal(f.store.localOriginal(f.account).pq,original);
  assert.equal((await f.store.readPQOriginals(f.account,()=>{})).length,0);
  assert.equal(f.native.counts.once,1);
@@ -552,7 +598,7 @@ test('mounted normal UI click reaches actual original main request and approval 
  const {normalizeWalletPQTransferInput}=await import('../src/wallet-pq-transfer-input.mjs');
  const context={...transactionAuth,normalizeWalletPQTransferInput,handleWalletIPC:(name,callback)=>handlers.set(name,callback),walletAuthority:f.authority,keyAccess:f.lifecycle,mainWindow:{isDestroyed:()=>false,webContents:{send:(...args)=>events.push(args)}},sensitiveIPC:(action,options)=>f.lifecycle.run(action,options),walletConnectRequests:new Map(),accountChangeInProgress:false,originalDeviceRegistration:null,originalDeviceCreation:null};
  const start=main.indexOf("async function prepareLocalPQTransferReview"),end=main.indexOf('\nhandleWalletIPC("wallet:transaction-history"',start),a=main.indexOf('handleWalletIPC("wallet:provider-action"'),b=main.indexOf('\nasync function handleCallback',a);
- assert.ok(start>=0&&end>start&&a>=0&&b>a);runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),context);
+ assert.ok(start>=0&&end>start&&a>=0&&b>a);runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),Object.assign(context,{installLocalRecordReaders,PQ_CANONICAL_NETWORK_ID:CHAIN,safeIPC:fn=>fn()}));
  const nodes=new Map(),node=()=>({value:'',textContent:'',disabled:false,append(value){this.child??=value;},addEventListener(name,callback){this[name]=callback;}}),doc={querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},createElement:node};doc.querySelector('#transfer-to').value='0x'+'2'.repeat(40);doc.querySelector('#transfer-amount').value='3';
  const ui=createPQTransferReviewUI({document:doc,getKeyState:()=>f.lifecycle.status(),api:{preparePQTransfer:async input=>({ok:true,value:await handlers.get('wallet:pq-transfer-review')({},input)})}});ui.render();assert.equal(doc.querySelector('#transfer-form').child.disabled,false);assert.equal(doc.querySelector('#transfer-form').child.type,'button');
  await doc.querySelector('#transfer-form').child.click();assert.match(doc.querySelector('#transfer-result').textContent,/Waiting for the original approval window/);assert.equal(events.length,1);assert.equal(events[0][0],'wallet:provider-request');assert.equal(f.native.counts.once,0);
@@ -562,7 +608,7 @@ async function exerciseBufferedTransfer(t,full){
  const f=await approvalFixture(t,{nativeTransaction:true,transactionPermission:true}),main=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),renderer=await fs.readFile(new URL('../src/renderer.js',import.meta.url),'utf8'),handlers=new Map();
  let listener,rejection;const queue=new ApprovalReviewQueue();if(full)for(let i=0;i<64;i++)queue.enqueue('provider',{id:'PUBLIC-fill-'+i,expiresAt:new Date(Date.now()+60000).toISOString()});
  const context={...transactionAuth,normalizeWalletPQTransferInput:(await import('../src/wallet-pq-transfer-input.mjs')).normalizeWalletPQTransferInput,handleWalletIPC:(name,callback)=>handlers.set(name,callback),walletAuthority:f.authority,keyAccess:f.lifecycle,mainWindow:{isDestroyed:()=>false,webContents:{send:(_name,request)=>listener(request)}},sensitiveIPC:(action,options)=>f.lifecycle.run(action,options),walletConnectRequests:new Map(),accountChangeInProgress:false,originalDeviceRegistration:null,originalDeviceCreation:null,rejectProviderRequest:id=>f.authority.reject(id)};
- const start=main.indexOf('async function prepareLocalPQTransferReview'),end=main.indexOf('\nhandleWalletIPC("wallet:transaction-history"',start),a=main.indexOf('handleWalletIPC("wallet:provider-action"'),b=main.indexOf('\nasync function handleCallback',a);assert(start>=0&&end>start&&a>=0&&b>a);runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),context);
+ const start=main.indexOf('async function prepareLocalPQTransferReview'),end=main.indexOf('\nhandleWalletIPC("wallet:transaction-history"',start),a=main.indexOf('handleWalletIPC("wallet:provider-action"'),b=main.indexOf('\nasync function handleCallback',a);assert(start>=0&&end>start&&a>=0&&b>a);runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),Object.assign(context,{installLocalRecordReaders,PQ_CANONICAL_NETWORK_ID:CHAIN,safeIPC:fn=>fn()}));
  const nodes=new Map(),node=()=>({value:'',textContent:'',disabled:false,children:[],append(value){this.children.push(value);},addEventListener(name,callback){this[name]=callback;}}),doc={querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},createElement:node};doc.querySelector('#transfer-to').value='0x'+'2'.repeat(40);doc.querySelector('#transfer-amount').value='3';
  const ui=createPQTransferReviewUI({document:doc,getKeyState:()=>f.lifecycle.status(),api:{preparePQTransfer:async input=>({ok:true,value:await handlers.get('wallet:pq-transfer-review')({},input)})}});
  const providerAction=(id,action)=>{rejection=handlers.get('wallet:provider-action')(createPublicWalletEvent(),id,action);return rejection;};const marker='window.ynxWallet.onProviderRequest(request => {',begin=renderer.indexOf(marker),finish=renderer.indexOf('\n});',begin);assert(begin>=0&&finish>begin);runInNewContext(renderer.slice(begin,finish+4),{window:{ynxWallet:{onProviderRequest:fn=>listener=fn,providerAction}},approvalQueue:queue,pqTransferReviewUI:ui});
@@ -577,7 +623,7 @@ test('mounted migration form reaches original main and pending approval with act
  const f=await approvalFixture(t,{migration:true}),main=await fs.readFile(new URL('../src/main.mjs',import.meta.url),'utf8'),handlers=new Map(),events=[];
  const context={handleWalletIPC:(name,callback)=>handlers.set(name,callback),walletAuthority:f.authority,keyAccess:f.lifecycle,mainWindow:{isDestroyed:()=>false,webContents:{send:(...args)=>events.push(args)}},sensitiveIPC:(action,options)=>f.lifecycle.run(action,options),walletConnectRequests:new Map(),accountChangeInProgress:false,originalDeviceRegistration:null,originalDeviceCreation:null};
  const start=main.indexOf("handleWalletIPC('wallet:pq-transfer-review'"),end=main.indexOf('\nhandleWalletIPC("wallet:transaction-history"',start),a=main.indexOf('handleWalletIPC("wallet:provider-action"'),b=main.indexOf('\nasync function handleCallback',a);
- runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),context);
+ runInNewContext(main.slice(start,end)+'\n'+main.slice(a,b),Object.assign(context,{installLocalRecordReaders,PQ_CANONICAL_NETWORK_ID:CHAIN,safeIPC:fn=>fn()}));
  const nodes=new Map(),node=()=>({value:'',textContent:'',disabled:false,children:[],setAttribute(){},append(...values){this.children.push(...values);for(const value of values)if(value.id)nodes.set('#'+value.id,value);},addEventListener(name,callback){this[name]=callback;}}),doc={querySelector:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},createElement:node};
  const ui=createPQMigrationReviewUI({document:doc,getKeyState:()=>f.lifecycle.status(),api:{preparePQMigration:async input=>({ok:true,value:await handlers.get('wallet:pq-migration-review')({},input)})}});ui.render();
  const form=nodes.get('#pq-migration-form'),height=nodes.get('#pq-migration-height'),button=form.children[3],notice=form.children[4];height.value='60';assert.equal(button.disabled,false);

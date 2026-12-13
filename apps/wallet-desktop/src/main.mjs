@@ -1292,7 +1292,11 @@ if (singleInstanceLock) app.whenReady().then(async () => {
   }
   const userData = app.getPath("userData");
   const accountNetwork = new CanonicalAccountNetwork({ fetchImpl: net.fetch.bind(net) });
-  const passwordVault = new PasswordWalletVault({ filePath: path.join(userData, "wallet-vault-v3.json"), legacyFilePaths: [path.join(userData, "wallet-vault-v2.json"), path.join(userData, "wallet-vault-v1.json")], safeStorage, authorization: keyAccess, pqSDK:Object.freeze({...pqKeySDK,...pqBackupSDK,...pqContractSDK}) });
+  const passwordVault = new PasswordWalletVault({ filePath: path.join(userData, "wallet-vault-v3.json"), legacyFilePaths: [path.join(userData, "wallet-vault-v2.json"), path.join(userData, "wallet-vault-v1.json")], safeStorage, authorization: keyAccess,
+    currentTransferDevice(){
+      if(!walletClient)throw Object.assign(Error('WALLET_CLIENT_CHECK_CURRENT_FIRST'),{code:'WALLET_CLIENT_CHECK_CURRENT_FIRST'});
+      return walletClient;
+    }, pqSDK:Object.freeze({...pqKeySDK,...pqBackupSDK,...pqContractSDK}) });
   originalAdmissionVault=passwordVault;
   if(process.platform==='darwin'){
     const intake=walletClientIntake({vault:passwordVault,profilePath:userData,isolated:localAccountQA});

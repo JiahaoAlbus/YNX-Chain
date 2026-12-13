@@ -33,7 +33,7 @@ test('private request state survives cold read, a pending stop, changes of profi
   const dir=space(t),safe=storage(),open=()=>walletDeviceLedger(dir,safe);
   const key='d'.repeat(64),request={nonce:'A'.repeat(32),state:'S'.repeat(32)};
   const row={version:1,account,networkId:clientNetwork,phase:'review',requestDigest:key,
-    requestOriginal:canonicalJSON(request),registrationOriginal:'public registration bytes',sessionOriginal:null};
+    requestOriginal:canonicalJSON(request),registrationOriginal:'public registration bytes',sessionOriginal:null,localRevocation:null};
   await open().remember(row,guard);
   assert.deepEqual(await open().lookup(request.nonce,request.state,guard),row);
   assert.equal(await open().lookup(request.state,request.nonce,guard),null);
@@ -99,6 +99,8 @@ test('ordinary macOS identity, original nonce and device bind the negative retur
   assert.equal((await open().callback(raw.replace('N'.repeat(32),'B'.repeat(32)))).matched,false);
   currentDevice='wm-'+'11'.repeat(32);await assert.rejects(open().callback(raw));currentDevice=deviceId;
   await assert.rejects(open().manage('finish',requestDigest));
+  await assert.rejects(open().prepareTransfer({account},()=>{}),{code:'WALLET_CLIENT_CHECK_CURRENT_FIRST'});
+  await assert.rejects(open().manage('current',requestDigest,{marker:{account}}),{code:'WALLET_CLIENT_BAD_ACTION'});
   await assert.rejects(open().manage('current',requestDigest));
   const stopped=await open().manage('stop',requestDigest);
   assert.equal(stopped.remoteRevocationConfirmed,false);

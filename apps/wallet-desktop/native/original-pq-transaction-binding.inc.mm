@@ -49,6 +49,18 @@ static napi_value PQInitialOpen(napi_env env,napi_callback_info info){
 static napi_value PQInitialOnce(napi_env env,napi_callback_info info){napi_value a[1];uint64_t id;if(!PQTXArgs(env,info,1,a)||!PQTXID(env,a[0],&id))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");return PQTXCopyResult(env,id,ynx_auth_pq_native_account_initial_once_v1(id));}
 template<int32_t (*Call)(uint64_t)>static napi_value PQTXStatus(napi_env env,napi_callback_info info){napi_value a[1],result;uint64_t id;if(!PQTXArgs(env,info,1,a)||!PQTXID(env,a[0],&id))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");if(napi_create_int32(env,Call(id),&result)!=napi_ok)return nullptr;return result;}
 #if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
+#include "pq-transaction/profile-v2/ProfilePublish.h"
+static napi_value PQTXPublishV2(napi_env env,napi_callback_info info){
+ napi_value args[2],result;
+ const uint8_t *op=nullptr,*original=nullptr;size_t n=0,m=0;
+ if(!PQTXArgs(env,info,2,args)||!PQTXBytes(env,args[0],128,&op,&n)||
+    !PQTXBytes(env,args[1],8388608,&original,&m))return Error(env,"PQ_NATIVE_ARGUMENTS_INVALID");
+ // Both buffers are ordinary, non-shared and pinned for this synchronous
+ // call. The consumer receives no review object or signer from JS.
+ int32_t status=ynx_auth_pq_profile_publish_v2(op,n,original,m);
+ if(napi_create_int32(env,status,&result)!=napi_ok)return nullptr;
+ return result;
+}
 static_assert(sizeof(YNXTransactionOutcomeV2)==16 &&
               offsetof(YNXTransactionOutcomeV2,original_status)==8 &&
               offsetof(YNXTransactionOutcomeV2,original_cleanup)==12, "Core V2 LP64 required");
@@ -94,6 +106,7 @@ static bool RegisterOriginalPQTransaction(napi_env env,napi_value exports){
  struct Entry{const char*name;napi_callback callback;};
  Entry rows[]={{"originalPQOpen",PQTXOpen},{"originalPQCurrent",PQTXStatus<ynx_auth_pq_native_current_v1>},{"originalPQRetire",PQTXStatus<ynx_auth_pq_native_retire_v1>},{"originalPQTransactionOnce",PQTXOnce},{"originalPQCopyOutcome",PQTXCopy},{"originalPQClose",PQTXStatus<ynx_auth_pq_native_close_v1>},{"originalPQReleaseClosed",PQTXStatus<ynx_auth_pq_native_release_closed_v1>},{"originalPQCapabilities",PQTXCapabilities},{"originalPQOpenInitial",PQInitialOpen},{"originalPQInitialOnce",PQInitialOnce},
 #if defined(YNX_TRANSACTION_ORIGINAL_NATIVE_V2)
+  {"originalPQPublishV2",PQTXPublishV2},
   {"originalPQTransactionOnceV2",PQTXOriginalV2<OriginalPQInvocation::Sign>},
   {"originalPQReadOriginalV2",PQTXOriginalV2<OriginalPQInvocation::Read>},
   {"originalPQCopyOutcomeV2",PQTXOriginalV2<OriginalPQInvocation::Copy>},

@@ -15,8 +15,8 @@ import {encodeObservedPolicyOriginal} from '../../src/original-policy-supplier/o
 
 // Test-only ephemeral SDK math. No real Native, account, approval, network
 // or transport. The controlled vault hands back only public Member bytes.
-export async function publicTransfer({typed=false}={}){
-  const account='0x'+randomBytes(20).toString('hex'),chainId=randomBytes(32).toString('hex');
+export async function publicTransfer({typed=false,networkId=null}={}){
+  const account='0x'+randomBytes(20).toString('hex'),chainId=networkId??randomBytes(32).toString('hex');
   const network={owner:account,chainId},handle=await createPQWalletKeyHandle(network);
   try{
     const {owner,pkA,pkB,algorithmVersion}=pqPublicBindingToRegistrationKeys(readPQWalletKeyPublic(handle));
