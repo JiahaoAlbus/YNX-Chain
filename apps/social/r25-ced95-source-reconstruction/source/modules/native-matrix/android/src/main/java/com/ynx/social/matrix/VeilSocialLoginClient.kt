@@ -453,6 +453,8 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     .header("Origin", ORIGIN).header("Cache-Control", "no-store, no-cache")
                     .header("Pragma", "no-cache").header("Accept", if (operation == "first-device-runtime-core") RUNTIME_CORE_MIME else "application/json")
                     .header("Accept-Encoding", "identity")
+                if (operation == "original" && profile == VeilSocialLoginProfile.M1_QA)
+                    builder.header("X-YNX-Social-Login-Progress", "captured-v1")
                 cookiePair?.let { builder.header("Cookie", it) }
                 if (operation == "status" || operation == "callback" || operation == "original") builder.get()
                 else if (firstDeviceBody != null) builder.post(firstDeviceBody.toRequestBody(JSON)) // bytes: NO charset parameter
@@ -491,6 +493,7 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
             submitted = true
             val result = call.execute().use { response ->
                 code = response.code
+                val returnedPair = response.headers.values("Set-Cookie").isNotEmpty()
                 synchronized(gate) {
                     // Retain initial custody even on HTTP errors. Never publish
                     // a late success or silently overwrite another association.
@@ -619,7 +622,19 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                                         checkNotNull(enrollmentRecords)
                                     else Outcome.ChallengeState(challengeState)
                                 }
-                            } else decode(operation, flatJSON(text))
+                            } else {
+                                val values = flatJSON(text)
+                                if (operation == "original" && profile == VeilSocialLoginProfile.M1_QA &&
+                                    values["Phase"] == "FAMILY_RESPONSE_CAPTURED_UNVERIFIED") {
+                                    // A status read alone never proves an account. Require the server to
+                                    // return the exact original pair and commit its custody first.
+                                    if (!returnedPair) refuse(Failure.ASSOCIATION_REQUIRED)
+                                    val state = decode("status", values) as Outcome.State
+                                    if (!java.time.Instant.parse(state.expiresAt).isAfter(java.time.Instant.now()))
+                                        refuse(Failure.INVALID_RESPONSE)
+                                    state
+                                } else decode(operation, values)
+                            }
                             }
                         }
                     } finally { buffer.fill(0) }
@@ -662,6 +677,12 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     val now = System.currentTimeMillis()
                     if (now < result.prepared.original.value("issuedAtMs").toLong() ||
                         now >= result.prepared.original.expiresMs) refuse(Failure.ASSOCIATION_REQUIRED)
+                }
+                if (result is Outcome.AccountObserved) {
+                    // Commit only after the response and body have closed and the epoch is still live.
+                    if (stopped || operation != "account" || cookiePair == null) refuse(Failure.CANCELLED)
+                    originalAccount = result.subject to result.generation
+                    accountObserved = true
                 }
                 if (result is Outcome.Authorization) browser = result.browser
                 if (operation == "first-device-cancel" && result is Outcome.ChallengeState && result.status == "CHALLENGE_CANCELED")
@@ -718,8 +739,6 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
                     stopped = true; epoch++
                     refuse(Failure.ASSOCIATION_REQUIRED)
                 }
-                originalAccount = observed
-                accountObserved = true
                 Outcome.AccountObserved(subject, generation)
             }
             "cancel" -> {
