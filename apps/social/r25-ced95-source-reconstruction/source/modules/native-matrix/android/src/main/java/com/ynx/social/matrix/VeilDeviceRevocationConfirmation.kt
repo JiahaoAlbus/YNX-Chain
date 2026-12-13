@@ -7,7 +7,7 @@ import android.os.Looper
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
-/** Android UI consumer only. Main supplies the actual Native coordinator.
+/** Android UI consumer only. Main supplies the held Native original.
  * No JS approval value, body, receipt constructor, JNI number or signer exists here.
  * All coordinator calls run on the original serial crypto executor, never the UI thread.
  */
@@ -46,33 +46,15 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
 
     internal enum class Outcome { RECEIPT_OBSERVED, CANCELLED, STALE, EXPIRED, INVALIDATED, UNAVAILABLE, SUBMISSION_UNRESOLVED }
     internal enum class ReceiptObservation { ORIGINAL_OBSERVED, ORIGINAL_RETAINED }
-    internal interface Coordinator {
-        /** Actual Native/coordinator constructor only; retain this exact dialog/context. */
-        fun open(dialog: AlertDialog): HeldReview
-        fun current(review: HeldReview, dialog: AlertDialog): Current
-        /** Must verify the same review/dialog/receipt in Native before submitting.
-         * ORIGINAL_OBSERVED acknowledges the exact original receipt, never business success.
-         * UNKNOWN/absent acknowledgment returns ORIGINAL_RETAINED; no automatic retry.
-         */
-        fun confirmed(review: HeldReview, dialog: AlertDialog, receipt: Receipt): ReceiptObservation
-        /** Runs after any earlier callback on the same worker has completed.
-         * Return only after the original cancellation/close has been observed;
-         * throw if its disposition is unresolved, retaining the original.
-         * SUBMISSION_UNRESOLVED must retain its original journal/review; do not close/recreate it.
-         */
-        fun stopped(review: HeldReview?, dialog: AlertDialog?, outcome: Outcome)
-        /** Read the retained original only. No confirm/sign/recreate/expiry refresh.
-         * Return ORIGINAL_OBSERVED only after its exact disposition is observed;
-         * ORIGINAL_RETAINED keeps the same dialog/review/receipt and blocks a new prompt.
-         */
-        fun observeRetainedOriginal(review: HeldReview?, dialog: AlertDialog?, receipt: Receipt?): ReceiptObservation
-    }
     private enum class Phase { PREPARING, DISPLAYING, SHOWN, CHECKING, DELIVERING, RETAINED, STOPPING, TERMINAL }
-    internal inner class Request internal constructor(internal val activity: Activity, internal val coordinator: Coordinator) {
+    internal inner class Request internal constructor(internal val activity: Activity, private val coordinator: VeilDeviceRevocationCoordinator) {
         internal val result = CompletableFuture<Outcome>()
         internal var firstFailure: Exception? = null
             private set
         private fun remember(failure: Exception) = synchronized(gate) { if (firstFailure == null) firstFailure = failure }
+
+        /** For the same owning worker only. No new operation or query. */
+        internal fun describeResult(locale: String, first: Boolean = false) = coordinator.describe(locale, first)
         private var phase = Phase.PREPARING
         private var dialog: AlertDialog? = null
         private var review: HeldReview? = null
@@ -103,11 +85,16 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
         private fun finishWithoutCoordinator(outcome: Outcome) {
             // Keep the original on executor rejection/wrong thread. It cannot be
             // safely closed from UI or replaced by a fresh request.
-            synchronized(gate) { phase = Phase.RETAINED; result.complete(outcome) }
+            synchronized(gate) {
+                if (active !== this || phase == Phase.TERMINAL) return
+                coordinator.invalidateWindow()
+                phase = Phase.RETAINED
+                result.complete(outcome)
+            }
             ui.post { dialog?.dismiss() }
         }
         internal fun start() {
-            ui.post {
+            val posted = ui.post {
                 if (!alive(Phase.PREPARING)) { stop(Outcome.INVALIDATED); return@post }
                 try {
                     val actual = AlertDialog.Builder(activity).setTitle("Revoke device")
@@ -122,18 +109,19 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
                     }
                     onWorker {
                         try {
+                            if (!alive(Phase.PREPARING)) { stop(Outcome.INVALIDATED); return@onWorker }
                             review = coordinator.open(actual)
-                            if (!alive(Phase.PREPARING)) return@onWorker
+                            if (!alive(Phase.PREPARING)) { stop(Outcome.INVALIDATED); return@onWorker }
                             val current = coordinator.current(requireNotNull(review), actual)
                             if (current.remainingMillis <= 0) { stop(Outcome.EXPIRED); return@onWorker }
                             val captured = Binding.capture(current)
                             synchronized(gate) {
-                                if (!alive(Phase.PREPARING)) return@synchronized
+                                if (!alive(Phase.PREPARING)) { stop(Outcome.INVALIDATED); return@onWorker }
                                 binding = captured; phase = Phase.DISPLAYING
                             }
-                            ui.post {
+                            val queued = ui.post display@{
                               try {
-                                if (!alive(Phase.DISPLAYING)) return@post
+                                if (!alive(Phase.DISPLAYING)) { stop(Outcome.INVALIDATED); return@display }
                                 actual.setMessage("Confirm revocation for device ${captured.original.targetDevice}.")
                                 actual.show()
                                 actual.window?.decorView?.filterTouchesWhenObscured = true
@@ -143,23 +131,33 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
                                 scheduleRemainingCheck(current.remainingMillis)
                               } catch (failure: Exception) { remember(failure); stop(Outcome.UNAVAILABLE) }
                             }
+                            if (!queued) stop(Outcome.UNAVAILABLE)
                         } catch (failure: Exception) { remember(failure); stop(Outcome.UNAVAILABLE) }
                     }
                 } catch (failure: Exception) { remember(failure); stop(Outcome.UNAVAILABLE) }
             }
+            if (!posted) stop(Outcome.UNAVAILABLE)
         }
         private fun scheduleRemainingCheck(nativeRemainingMillis: Long) {
-            ui.postDelayed({
-                if (!alive(Phase.SHOWN)) return@postDelayed
+            val posted = ui.postDelayed({
+                if (!alive(Phase.SHOWN)) {
+                    if (synchronized(gate) { phase == Phase.SHOWN }) stop(Outcome.INVALIDATED)
+                    return@postDelayed
+                }
                 onWorker {
-                    if (!alive(Phase.SHOWN)) return@onWorker
+                    if (!alive(Phase.SHOWN)) {
+                        if (synchronized(gate) { phase == Phase.SHOWN }) stop(Outcome.INVALIDATED)
+                        return@onWorker
+                    }
                     try {
                         val current = coordinator.current(requireNotNull(review), requireNotNull(dialog))
                         if (!requireNotNull(binding).matches(current)) stop(if (current.remainingMillis <= 0) Outcome.EXPIRED else Outcome.STALE)
                         else if (alive(Phase.SHOWN)) scheduleRemainingCheck(current.remainingMillis)
+                        else if (synchronized(gate) { phase == Phase.SHOWN }) stop(Outcome.INVALIDATED)
                     } catch (failure: Exception) { remember(failure); stop(Outcome.STALE) }
                 }
             }, nativeRemainingMillis.coerceIn(1, 1000))
+            if (!posted) stop(Outcome.UNAVAILABLE)
         }
         private fun positiveClick() {
             synchronized(gate) {
@@ -171,20 +169,22 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
             // listener above. A programmatic JS approval never enters it.
             onWorker {
                 try {
-                    if (!alive(Phase.CHECKING)) return@onWorker
+                    if (!alive(Phase.CHECKING)) { stop(Outcome.INVALIDATED); return@onWorker }
                     val held = requireNotNull(review); val actual = requireNotNull(dialog); val frozen = requireNotNull(binding)
                     val beforeClick = coordinator.current(held, actual)
                     if (!frozen.matches(beforeClick)) { stop(if (beforeClick.remainingMillis <= 0) Outcome.EXPIRED else Outcome.STALE); return@onWorker }
                     val observation = DialogReceipt(held, actual, frozen)
                     val beforeSubmit = coordinator.current(held, actual)
                     if (!frozen.matches(beforeSubmit)) { stop(if (beforeSubmit.remainingMillis <= 0) Outcome.EXPIRED else Outcome.STALE); return@onWorker }
-                    synchronized(gate) {
-                        if (!alive(Phase.CHECKING)) return@onWorker
-                        receipt = observation; phase = Phase.DELIVERING
+                    // Stop the unsubmitted window if the final current check
+                    // fails. Only crossing this gate selects the original call.
+                    val observed = coordinator.confirmed(held, actual, observation) {
+                        synchronized(gate) {
+                            check(alive(Phase.CHECKING)) { "REVOCATION_WINDOW_INVALIDATED" }
+                            receipt = observation
+                            phase = Phase.DELIVERING
+                        }
                     }
-                    // Main's actual Native entry must independently check its
-                    // original current fence and this held object again.
-                    val observed = coordinator.confirmed(held, actual, observation)
                     synchronized(gate) {
                         if (observed == ReceiptObservation.ORIGINAL_RETAINED || invalidated || phase == Phase.RETAINED) {
                             phase = Phase.RETAINED; result.complete(Outcome.SUBMISSION_UNRESOLVED)
@@ -246,6 +246,7 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
         internal fun stop(outcome: Outcome) {
             synchronized(gate) {
                 if (phase in setOf(Phase.TERMINAL, Phase.STOPPING)) return
+                coordinator.invalidateWindow()
                 if (phase in setOf(Phase.DELIVERING, Phase.RETAINED)) {
                     invalidated = true; phase = Phase.RETAINED; result.complete(Outcome.SUBMISSION_UNRESOLVED)
                     ui.post { dialog?.dismiss() }; return
@@ -265,17 +266,18 @@ internal class VeilDeviceRevocationConfirmation(private val cryptoWorker: Execut
     private val gate = Any()
     private var active: Request? = null
     private var closed = false
-    fun request(activity: Activity, coordinator: Coordinator): Request = synchronized(gate) {
+    fun request(activity: Activity, original: VeilRevocationOriginal): Request = synchronized(gate) {
         check(!closed && active == null) { "VEIL_REVOCATION_ORIGINAL_REVIEW_RETAINED" }
-        Request(activity, coordinator).also { active = it; it.start() }
+        Request(activity, VeilDeviceRevocationCoordinator(original)).also { active = it; it.start() }
     }
     fun observeRetainedOriginal(request: Request): CompletableFuture<ReceiptObservation> {
         synchronized(gate) { check(active === request) { "VEIL_CONFIRMATION_ORIGINAL_OWNER_REQUIRED" } }
         return request.observeOriginal()
     }
-    fun onActivityDestroyed(activity: Activity) {
+    fun onActivityPaused(activity: Activity) {
         synchronized(gate) { active?.takeIf { it.activity === activity } }?.stop(Outcome.INVALIDATED)
     }
+    fun onActivityDestroyed(activity: Activity) = onActivityPaused(activity)
     fun invalidate() {
         val request = synchronized(gate) { closed = true; active }
         request?.stop(Outcome.INVALIDATED)

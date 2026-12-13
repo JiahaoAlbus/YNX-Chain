@@ -89,8 +89,12 @@ internal object VeilDeviceRevocationResult {
 internal object VeilDeviceRevocationPresentation {
     data class Text(val title: String, val detail: String)
     fun describe(result: VeilDeviceRevocationResult.Result, locale: String): Text {
-        require(locale in setOf("en", "zh", "zh-Hant"))
         val category = if (result is VeilDeviceRevocationResult.Result.Refused && !result.operationObserved) "UNBOUND" else result.state.name
+        return describeCategory(category, locale)
+    }
+    fun unconfirmed(locale: String): Text = describeCategory("UNBOUND", locale)
+    private fun describeCategory(category: String, locale: String): Text {
+        require(locale in setOf("en", "zh", "zh-Hant"))
         val pair = when (category) {
             "REVOKED_RECORDED" -> arrayOf(
                 "Revocation recorded in the device directory", "Message sessions and relay delivery are not confirmed revoked. Keep the original operation; this receipt does not establish complete device access removal.",
