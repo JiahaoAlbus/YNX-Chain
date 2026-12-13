@@ -868,7 +868,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
       <ReviewRow label={c("Request digest","原请求摘要")} value={state.requestDigest}/>
       {state.transactionHash?<ReviewRow label={c("Transaction hash","交易哈希")} value={state.transactionHash}/>:null}
       {state.submissionEntered&&!state.localResponse?<Text style={styles.footnote}>{c("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
-      {state.submissionEntered&&state.retainedSignature&&state.transactionHash?<>
+      {state.submissionEntered&&state.retainedSignature&&state.transactionHash&&state.operationDigest?<>
         <Text style={styles.footnote}>{c("Reselect the same transfer. Only its hash goes to the original network gateway.",
           "请再次选择同一笔交易。仅向原网络网关发送交易哈希。")}</Text>
         <SecondaryButton label={c("Check hash on original network","用原哈希核对网络")} onPress={()=>void lookup(state)}/>

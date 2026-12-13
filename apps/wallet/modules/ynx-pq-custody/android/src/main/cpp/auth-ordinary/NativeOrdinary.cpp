@@ -101,7 +101,8 @@ struct ReadInputs {
  }
 };
 }
-int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRetainedSubmission,gateway::Destination& readback){
+int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRetainedSubmission,gateway::Destination& readback,Buffer& operation){
+ operation.clear();
  readback={};
  allowRetainedSubmission=false;
  return boundary([&]()->int32_t{
@@ -126,6 +127,9 @@ int32_t readOriginalV2(YNXMobilePQCapture* capture,Buffer& member,bool& allowRet
    result.original_cleanup==YNX_TRANSACTION_CLEANUP_NOT_REQUIRED_V1&&!held.outerMember.empty();
   return YNX_TRANSACTION_ORIGINAL_UNKNOWN_V2;
  }
+ // Propagate only the original bytes retained across both live checks.
+ // The capture actor derives a public, domain-separated comparison digest.
+ operation=std::move(pinned.operation);
  readback=std::move(held.readback);
  member=std::move(data);
  return 0;

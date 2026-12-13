@@ -4,6 +4,7 @@
 #include "AndroidTransferIntent.h"
 #include "AndroidGateway.h"
 #endif
+#include <array>
 #include <cstdint>
 #include <thread>
 #include <string>
@@ -19,6 +20,9 @@ struct Outcome {
  bool queryEntered=false, querySelected=false, submissionSelected=false, reviewSelected=false, cancelled=false, closed=false;
  int32_t primitiveStatus=-1; uint32_t primitiveCleanup=0;
  Cause firstCause,cleanupCause;
+ // Public comparison only, never an operation reference or permission.
+ std::array<uint8_t,32> operationDigest{};
+ bool operationDigestAvailable=false;
  bool projectionAvailable=false;YNXMobilePQProjection projection{};
  YNXMobilePQOSOutcome osOutcome{};
  // Native-only retained originals. JSI must never export these vectors.

@@ -27,5 +27,5 @@ __attribute__((visibility("hidden"))) int32_t
 __attribute__((visibility("hidden"))) int32_t
  signOriginalV2(YNXMobilePQCapture*,uint64_t signOwner);
 __attribute__((visibility("hidden"))) int32_t
- readOriginalV2(YNXMobilePQCapture*,Buffer& member,bool& allowRetainedSubmission,gateway::Destination&);
+ readOriginalV2(YNXMobilePQCapture*,Buffer& member,bool& allowRetainedSubmission,gateway::Destination&,Buffer& operation);
 }

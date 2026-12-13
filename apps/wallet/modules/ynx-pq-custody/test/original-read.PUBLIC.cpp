@@ -29,7 +29,9 @@ struct Input {
   Buffer data;
   ynx::mobilepq::gateway::Destination gateway;
   gateway.host="stale.invalid";
-  auto status=readOriginalV2(nullptr,data,retained,gateway);
+  Buffer operation{1};
+  auto status=readOriginalV2(nullptr,data,retained,gateway,operation);
+  assert(operation==(recover?op:Buffer{}));
   assert(gateway.host==(recover?ctx.readback.host:""));
   assert(status==(recover?0:secondError?secondError:11));
   assert(data==(recover?Buffer{45,46}:Buffer{}));
@@ -84,6 +86,7 @@ int main(){
  f.reset();f.ctx.review.length=8388609;
  Buffer result;bool retained=true;
  ynx::mobilepq::gateway::Destination gateway;
- assert(readOriginalV2(nullptr,result,retained,gateway)==11&&result.empty()&&!retained&&!f.reads);
+ Buffer operation{9};
+ assert(readOriginalV2(nullptr,result,retained,gateway,operation)==11&&operation.empty()&&result.empty()&&!retained&&!f.reads);
  std::cout<<"PASS V2 read snapshots all borrowed bytes and fences changed originals, revocation and retained ACK lookup\n";
 }

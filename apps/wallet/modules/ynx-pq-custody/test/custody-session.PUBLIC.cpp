@@ -90,14 +90,14 @@ int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){st
 // PUBLIC already-retained bytes only. No signing implementation.
 static size_t recoveredLength=0;
 static bool stableRetainedSubmission=false;
-int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained,gateway::Destination& d){
+int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained,gateway::Destination& d,Buffer& operation){
  if(f.readMember){
   std::string net;for(int n=0;n<32;n++)net+=f.mismatchNetwork?"03":"02";
   d={"test.invalid",std::string(64,'e'),net,"6423"};
  }
  allowRetained=stableRetainedSubmission;
  if(!recoveredLength)return 11;
- bytes.assign(recoveredLength,42);return 0;
+ operation={'O','P'};bytes.assign(recoveredLength,42);return 0;
 }
 bool ynx::mobilepq::gateway::lookup(const Destination& d,const Bytes& member,const std::function<bool()>& current)noexcept{
  assert(d.host=="test.invalid"&&member==Bytes(5,42)&&current());
@@ -170,6 +170,9 @@ int main(){
   CustodySession x(3);
   assert(option==2?x.prepare("PUBLIC"):x.prepareSelectedOriginalQuery());
   assert(!x.checkSubmittedNetwork()&&x.queryOriginal()&&!f.reads);
+  const std::array<uint8_t,32> expected={196,186,6,198,20,156,71,201,68,171,107,254,130,123,69,157,231,90,213,84,78,51,210,160,240,89,222,211,119,157,216,75};
+  const auto copy=x.copyProjection();
+  assert(copy.operationDigestAvailable&&copy.operationDigest==expected);
   if(option==3)x.requestCancel();
   if(option==4)f.duringRead=[&]{x.requestCancel();};
   if(option==5)f.duringRead=[] {f.failPhase=YNX_MOBILE_PQ_CURRENT_QUERY;};

@@ -223,7 +223,7 @@ bool CustodySession::submitSignedOnce(){
 bool CustodySession::checkSubmittedNetwork(){
  if(!thread()||busy_||!selectedRead_||lookupAttempted_||mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY||
     !outcome_.queryEntered||!outcome_.submitEntered||!outcome_.signEntered||
-    !outcome_.memberRetained||!outcome_.storageConfirmed||!outcome_.projectionAvailable||
+    !outcome_.operationDigestAvailable||!outcome_.memberRetained||!outcome_.storageConfirmed||!outcome_.projectionAvailable||
     !outcome_.projection.transaction_hash_present||outcome_.firstCause.present||
     outcome_.cleanupCause.present||outcome_.state!="submission-unknown")return false;
  Busy busy(busy_);
@@ -267,14 +267,26 @@ bool CustodySession::queryOriginal(){
   // when this operation predates Core V2.
   std::vector<uint8_t> member;
   bool allowRetainedSubmission=false;
-  auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission,readback_);
+  original::Buffer operation;
+  auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission,readback_,operation);
   if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
   if(!result&&!member.empty()){
    // A V2 signer can have durably retained the result even if the outer
    // process stopped before SIGNED_ACK. Recover only its public hash.
+   // The same transaction bytes and hash need not identify the same local
+   // approval/operation. Do not return the raw operation ID to the JS host.
+   if(!original::supportedID(std::string(operation.begin(),operation.end())))return fail(Unconfirmed);
+   constexpr char domain[]="YNX-WALLET-ANDROID-ORIGINAL-V2";
+   original::Buffer input(domain,domain+sizeof(domain)); // include the NUL separator
+   input.insert(input.end(),operation.begin(),operation.end());
+   std::array<uint8_t,32> id{};
+   if(os43::platformSHA256(input.data(),input.size(),id.data())||
+      std::all_of(id.begin(),id.end(),[](uint8_t b){return !b;})||
+      (outcome_.operationDigestAvailable&&outcome_.operationDigest!=id))return fail(Unconfirmed);
    auto bound=outcome_.projection;
    if(!outcome_.projectionAvailable||!original::matchOrFillHash(bound,member))return fail(Unconfirmed);
    if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
+   outcome_.operationDigest=id;outcome_.operationDigestAvailable=true;
    outcome_.projection=bound;
    outcome_.member=std::move(member);
    outcome_.primitiveStatus=0;outcome_.primitiveCleanup=2;
@@ -376,6 +388,7 @@ Outcome CustodySession::copyProjection()const{
  out.reviewSelected=outcome_.reviewSelected;out.cancelled=outcome_.cancelled;out.closed=outcome_.closed;
  out.primitiveStatus=outcome_.primitiveStatus;out.primitiveCleanup=outcome_.primitiveCleanup;
  out.firstCause=outcome_.firstCause;out.cleanupCause=outcome_.cleanupCause;
+ out.operationDigestAvailable=outcome_.operationDigestAvailable;out.operationDigest=outcome_.operationDigest;
  out.projectionAvailable=outcome_.projectionAvailable;out.projection=outcome_.projection;out.osOutcome=outcome_.osOutcome;return out;
 }
 }

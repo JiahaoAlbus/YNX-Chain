@@ -34,6 +34,7 @@ jsi::Object publicOutcome(jsi::Runtime& rt,const Outcome& out,bool succeeded){
  o.setProperty(rt,"firstCause",cause(rt,out.firstCause));o.setProperty(rt,"cleanupCause",cause(rt,out.cleanupCause));
  o.setProperty(rt,"account",hex(rt,out.projection.account,20,out.projectionAvailable));
  o.setProperty(rt,"networkId",hex(rt,out.projection.network_id,32,out.projectionAvailable));
+ o.setProperty(rt,"operationDigest",hex(rt,out.operationDigest.data(),out.operationDigest.size(),out.operationDigestAvailable));
  o.setProperty(rt,"requestDigest",hex(rt,out.projection.request_digest,32,out.projectionAvailable));
  o.setProperty(rt,"transactionHash",hex(rt,out.projection.transaction_hash,32,out.projectionAvailable&&out.projection.transaction_hash_present));
  o.setProperty(rt,"memberRetained",out.memberRetained);o.setProperty(rt,"reviewAvailable",out.reviewSelected);

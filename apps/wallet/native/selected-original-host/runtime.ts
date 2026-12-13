@@ -136,6 +136,7 @@ export function retryPQNativeHostShutdownCleanup(){
 
 export type OriginalObservation=Readonly<{
   networkId:string; requestDigest:string; transactionHash:string|null;
+  operationDigest?:string;
   retainedSignature:boolean; submissionEntered:boolean; localResponse:boolean;
   gateway?:'matched'|'unknown';
   consensusFinality:false; canRetry:false;
@@ -169,7 +170,7 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
     if(signal?.aborted||closing)throw Error('PQ_ORIGINAL_STALE');
   };
   if(expected&&(!signal||expected.retainedSignature!==true||expected.submissionEntered!==true||
-      !digest(expected.transactionHash)||!digest(expected.networkId)||!digest(expected.requestDigest)||
+      !digest(expected.operationDigest)||!digest(expected.transactionHash)||!digest(expected.networkId)||!digest(expected.requestDigest)||
       expected.consensusFinality!==false||expected.canRetry!==false))throw Error('PQ_ORIGINAL_CHANGED');
   check();
   if(!/^0x[0-9a-f]{40}$/.test(account)||transferFlight||selectionFlight||readPQNativeHostStatus().retainedChildren>=64)
@@ -211,6 +212,10 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
       if(out.submitEntered&&out.queryObserved!==true&&
         (out.queryObserved!==false||!prior.transactionHash||out.storageConfirmed!==true))
         throw Error('PQ_ORIGINAL_UNCONFIRMED');
+      // Only a successful native V2 read can supply an original-operation
+      // digest. Older local records remain readable without remote access.
+      const operationDigest=retained&&digest(out.operationDigest)?out.operationDigest:undefined;
+      if(expected&&operationDigest!==expected.operationDigest)throw Error('PQ_ORIGINAL_CHANGED');
       let gateway:'matched'|'unknown'|undefined;
       if(expected&&signal){
         if(!retained||!out.submitEntered||typeof op.checkSubmittedNetwork!=='function')
@@ -221,12 +226,12 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
         const last=await op.copyOriginalPublicOutcome();check();
         const after=inspectOriginal(last,account);
         if(!last.queryEntered||!last.submitEntered||!last.storageConfirmed||!last.memberRetained||
-          last.queryObserved!==out.queryObserved||after.transactionHash!==current.transactionHash||
+          last.operationDigest!==operationDigest||last.queryObserved!==out.queryObserved||after.transactionHash!==current.transactionHash||
           after.requestDigest!==current.requestDigest||after.networkId!==current.networkId)
           throw Error('PQ_ORIGINAL_CHANGED');
         gateway=observed===true?'matched':'unknown';
       }
-      result=Object.freeze({...current,...(gateway?{gateway}:{}),retainedSignature:retained,submissionEntered:out.submitEntered,
+      result=Object.freeze({...current,...(operationDigest?{operationDigest}:{}),...(gateway?{gateway}:{}),retainedSignature:retained,submissionEntered:out.submitEntered,
         localResponse:out.submitEntered&&out.queryObserved===true,consensusFinality:false,canRetry:false});
     }finally{
       signal?.removeEventListener('abort',stop);abortSelection=null;

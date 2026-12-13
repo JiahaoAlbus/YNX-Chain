@@ -9,6 +9,8 @@ export type PQPublicOutcome=Readonly<{
  firstCause:PQNativeCause|null;cleanupCause:PQNativeCause|null;
  /** Projection only. Signed originals stay native and are never returned. */
  account:string|null;networkId:string|null;requestDigest:string|null;transactionHash:string|null;
+ /** Present on recovered V2 results only. Cannot select or create an operation. */
+ operationDigest?:string|null;
  memberRetained:boolean;reviewAvailable:boolean;submissionObserved:boolean;queryObserved:boolean;
  osOperation:Readonly<{action:'import-absent'|'remove-exact';phase:'entered'|'unknown'|'recorded';effectPossible:boolean;ackConfirmed:boolean;firstCause:PQNativeCause|null}>|null;
  canRetry:false;consensusFinality:false;clearsOriginal:false;
