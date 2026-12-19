@@ -128,6 +128,17 @@ class VeilSocialLoginClient private constructor(private var factory: Call.Factor
         }
         // Called only by the private native receiver after actual LOCAL/loan
         // checks. Never exposed as a JS getter. Profile admission is separate.
+        // Separate anonymous read before a caller may borrow a cookie.
+        // No lock is held across network IO.
+        private fun publicRegistrationForNative(context: android.content.Context): ByteArray? {
+            requireM1QaTransport()
+            return try {
+                VeilQaNativeRegistration.publicOriginals(context) { requireM1QaTransport() }
+            } catch (_: Exception) {
+                requireM1QaTransport()
+                null
+            }
+        }
         private fun cookieForNative(): ByteArray = synchronized(gate) {
             requireCurrent()
             val cookie = checkNotNull(cookiePair)

@@ -844,20 +844,34 @@ internal fun establishInitialConversation(command: Map<String, Any?>, context: M
 }
 
 /** Normal product calls share the actual worker queue and close fence. */
-fun observeOwnDirectoryForUi(action: String, expectedAccount: String? = null): Map<String, Any?> {
+fun observeOwnDirectoryForUi(call: VeilDirectoryPublication, publishing: Boolean = false): Map<String, Any?> {
     checked()
     synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending) }
     // Existing accepted Source only. Opening a page cannot create a Source.
     val matrix = owner.nativeMatrixSource ?: return VeilOwnDirectoryUi.unavailable()
-    if (expectedAccount != null && action != "close") {
-        val binding = owner.nativeMatrixBinding ?: return VeilOwnDirectoryUi.unavailable()
-        val business = owner.nativeMessageBusiness ?: return VeilOwnDirectoryUi.unavailable()
-        if (!owner.nativeMessageAttached || owner.nativeMessageAttachFailure != null ||
-            owner.nativeMessageBindingAttempt !== binding || !binding.usesSourceForOwnerClose(matrix) ||
-            !business.uses(binding)) return VeilOwnDirectoryUi.unavailable()
+    val binding = owner.nativeMatrixBinding
+    val business = owner.nativeMessageBusiness
+    val scoped = call.account != null && call.action != "close"
+    fun attached() = binding != null && business != null && owner.nativeMatrixBinding === binding &&
+        owner.nativeMessageBusiness === business && owner.nativeMessageAttached &&
+        owner.nativeMessageAttachFailure == null && owner.nativeMessageBindingAttempt === binding &&
+        binding.usesSourceForOwnerClose(matrix) && business.uses(binding)
+    val observed = call.observe(matrix, binding, business, publishing) { action, expectedAccount ->
+        if (scoped) {
+            if (!attached()) return@observe VeilOwnDirectoryUi.unavailable()
+            if (action != "current")
+                return@observe checkNotNull(business).accountDeviceDirectory(matrix, action, checkNotNull(expectedAccount))
+        }
+        // A close must still be observable after detachment, but its result
+        // can only describe cleanup of this child, never republish rows.
+        matrix.observeOwnDirectoryForUi(action, expectedAccount).also {
+            if (call.action == "close") check(it["data"] == null && it["state"] != "OBSERVED")
+        }
     }
-    val observed = matrix.observeOwnDirectoryForUi(action, expectedAccount)
-    synchronized(owner.gate) { check(!owner.closeRequested && !owner.lostPending && owner.nativeMatrixSource === matrix) }
+    if (scoped && observed["state"] in setOf("CURRENT_AT_CHECK", "OBSERVED")) check(attached())
+    synchronized(owner.gate) {
+        check(!owner.closeRequested && !owner.lostPending && owner.nativeMatrixSource === matrix)
+    }
     return observed
 }
 

@@ -16,6 +16,8 @@ class VeilOwnDirectoryUiTest {
         var valid = true
         var closing = false
         var selected = true
+        var parentHeld = true
+        var authHeld = true
         var bytes = "frozen".toByteArray()
         override fun account(): String {
             check(valid)
@@ -32,8 +34,80 @@ class VeilOwnDirectoryUiTest {
             return bytes.copyOf()
         }
         override fun inventory() = VeilNativeMatrixSource.DirectoryCleanupInventory(
-            opened != 0, opened > closes, opened > closes, closing, dispatched != 0 && selected, first != null, first ?: 0)
+            opened != 0, parentHeld && opened > closes, authHeld && opened > closes, closing, dispatched != 0 && selected, first != null, first ?: 0)
         override fun close() { closes++ }
+    }
+
+    @Test fun aTargetBorrowCannotSelectOrRelabelAReadOrReopenAfterClose() {
+        val raw = Read()
+        val ui = VeilOwnDirectoryUi(raw)
+        var calls = 0
+        fun borrow(who: String) = ui.withScopedDirectory(who) { ++calls }
+        assertNull(borrow("fixture-A"))
+        assertEquals(0, raw.dispatched)
+        assertEquals("OBSERVED", ui.observe("read", "fixture-A")["state"])
+        assertNull(borrow("fixture-B"))
+        assertEquals(1, borrow("fixture-A"))
+        assertEquals(1, raw.dispatched)
+        ui.observe("close", "fixture-A")
+        assertNull(borrow("fixture-A"))
+        assertEquals(1, calls)
+        val legacy = VeilOwnDirectoryUi(Read())
+        legacy.observe("read")
+        assertNull(legacy.withScopedDirectory("fixture-A") { error("unscoped") })
+    }
+
+    @Test fun onlyTheInitialSuccessfulUserReadCanTakeTheActorSubBorrow() {
+        val original = Read()
+        var selected = 0
+        lateinit var ui: VeilOwnDirectoryUi
+        ui = VeilOwnDirectoryUi(original) { expected ->
+            assertEquals("fixture-A", expected)
+            assertEquals(1, original.checks)
+            assertEquals(1, ui.withScopedDirectory(expected) { ++selected })
+        }
+        assertEquals("NOT_REQUESTED", ui.observe("observe", "fixture-A")["state"])
+        assertEquals("UNAVAILABLE", ui.observe("read", "fixture-B")["state"])
+        assertEquals(0, selected)
+        for (action in listOf("read", "observe", "read"))
+            assertEquals("OBSERVED", ui.observe(action, "fixture-A")["state"])
+        assertEquals(1, original.dispatched)
+        assertEquals(1, selected)
+        assertEquals("CLOSED", ui.observe("close", "fixture-A")["state"])
+        assertEquals("CLOSED", ui.observe("read", "fixture-A")["state"])
+        assertEquals(1, selected)
+        assertEquals("OBSERVED", VeilOwnDirectoryUi(Read()) { error("legacy") }.observe("read")["state"])
+        val stale = Read().apply { authHeld = false }
+        assertEquals("RETAINED", VeilOwnDirectoryUi(stale) { ++selected }
+            .observe("read", "fixture-A")["state"])
+        assertEquals(1, selected)
+    }
+
+    @Test fun losingTheOwnerDuringCaptureWithdrawsTheDirectoryWithoutASecondRequest() {
+        for (lose in listOf<(Read) -> Unit>({ it.authHeld = false }, { it.current = "fixture-B" },
+                { it.first = 0 }, { it.closing = true })) {
+            val original = Read()
+            val ui = VeilOwnDirectoryUi(original) { lose(original) }
+            for (action in listOf("read", "observe", "read")) {
+                val result = ui.observe(action, "fixture-A")
+                assertEquals("RETAINED", result["state"])
+                assertNull(result["data"])
+                assertEquals(true, result["firstFailureRetained"])
+            }
+            assertEquals(1, original.dispatched)
+        }
+    }
+
+    @Test fun aTargetBorrowCannotPublishAfterAccountLossOrAuthRetirement() {
+        for (fail in listOf<(Read) -> Unit>({ it.current = "fixture-B" },
+            { it.authHeld = false }, { it.selected = false }, { it.first = 0 })) {
+            val raw = Read()
+            val ui = VeilOwnDirectoryUi(raw)
+            ui.observe("read", "fixture-A")
+            val result = runCatching { ui.withScopedDirectory("fixture-A") { fail(raw); "row" } }
+            assertTrue(result.isFailure)
+            assertEquals(1, raw.dispatched)
+        }
     }
 
     @Test fun originalAccountMustStayCurrentThroughLastCheck() {
@@ -139,6 +213,25 @@ class VeilOwnDirectoryUiTest {
         assertEquals(0, read.opened)
     }
 
+    @Test fun observationCannotEnterTheReadBridgeAfterLosingTheOriginalSelection() {
+        for (invalidate in listOf<(Read) -> Unit>(
+            { it.selected = false }, { it.parentHeld = false }, { it.authHeld = false },
+            { it.closing = true }, { it.first = 0 }
+        )) {
+            val read = Read()
+            val ui = VeilOwnDirectoryUi(read)
+            assertEquals("OBSERVED", ui.observe("read", "fixture-A")["state"])
+            val before = read.checks
+            invalidate(read)
+            val reply = ui.observe("observe", "fixture-A")
+            assertEquals("RETAINED", reply["state"])
+            assertNull(reply["data"])
+            assertEquals("must refuse before calling a bridge capable of the first read", before, read.checks)
+            assertEquals(1, read.dispatched)
+            assertEquals(1, read.opened)
+        }
+    }
+
     @Test fun missingSelectionOrLateCloseCannotPublishAnOtherwiseEqualRead() {
         for (closing in listOf(true, false)) {
             val read = Read()
@@ -150,6 +243,58 @@ class VeilOwnDirectoryUiTest {
             assertNull(result["data"])
             assertEquals(1, read.dispatched)
         }
+    }
+
+    @Test fun aLegacyReadCannotBecomeAnAccountScopedDeviceListByEchoingItsAccount() {
+        val read = Read()
+        val ui = VeilOwnDirectoryUi(read)
+        assertEquals("OBSERVED", ui.observe("read")["state"])
+        for (action in listOf("read", "observe")) {
+            val result = ui.observe(action, "fixture-A")
+            assertEquals("UNAVAILABLE", result["state"])
+            assertNull(result["data"])
+        }
+        assertEquals(1, read.opened)
+        assertEquals(1, read.dispatched)
+        assertEquals("CLOSED", ui.observe("close", "fixture-A")["state"])
+    }
+
+    @Test fun aLostDirectoryOwnerAtPublicationCannotProvideAnAccountDeviceList() {
+        for (parent in listOf(true, false)) {
+            val read = Read()
+            val ui = VeilOwnDirectoryUi(read)
+            assertEquals("OBSERVED", ui.observe("read", "fixture-A")["state"])
+            read.onCheck = { if (parent) read.parentHeld = false else read.authHeld = false }
+            val result = ui.observe("observe", "fixture-A")
+            assertEquals("RETAINED", result["state"])
+            assertNull(result["data"])
+            assertEquals(true, result["firstFailureRetained"])
+            read.parentHeld = true
+            read.authHeld = true
+            assertEquals("RETAINED", ui.observe("read", "fixture-A")["state"])
+            assertEquals(1, read.dispatched)
+        }
+    }
+
+    @Test fun checkedAccountProjectionNarrowsOnlyTheSameObservedBytes() {
+        val read = Read()
+        val ui = VeilOwnDirectoryUi(read)
+        val idle = ui.observe("observe", "fixture-A")
+        assertThrows(IllegalArgumentException::class.java) {
+            VeilOwnDirectoryUi.checkedView(idle, "fixture-A", "1")
+        }
+        assertEquals(0, read.opened)
+        val original = ui.observe("read", "fixture-A")
+        for (wrong in listOf(original + ("firstFailureRetained" to true),
+            original + ("accountViewRef" to "fixture-B"), original + ("data" to null))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                VeilOwnDirectoryUi.checkedView(wrong, "fixture-A", "1")
+            }
+        }
+        val result = VeilOwnDirectoryUi.checkedView(original, "fixture-A", "1")
+        assertEquals(original + mapOf("version" to 2, "checkedViewRevision" to "1"), result)
+        assertEquals(1, read.opened)
+        assertEquals(1, read.dispatched)
     }
 
     @Test fun failedInitialAccountCheckCannotReachTheDirectory() {

@@ -2,10 +2,10 @@ import {decodeLoginFailureDiagnostic, type LoginFailureDiagnostic} from './login
 import type {AccountEntryCase} from './accountEntry';
 import {decodeReturnLinkDiagnostic, type ReturnLinkDiagnostic} from './returnLinkDiagnostic';
 
-export const accountLoginStatuses = ['UNAVAILABLE', 'INSTALLATION_NOT_REGISTERED', 'SIGN_IN_SERVICE_EXPIRED', 'SIGN_IN_CHECK_UNAVAILABLE', 'VERIFIED_CALLBACK_REQUIRED', 'AUTHORIZATION_OPENED', 'AWAIT_CALLBACK', 'REVIEW_REQUIRED', 'ACCOUNT_OBSERVED', 'CANCELLED', 'REFUSED', 'BUSY', 'OBSERVATION_PENDING', 'CLOSED'] as const;
+export const accountLoginStatuses = ['UNAVAILABLE', 'INSTALLATION_NOT_REGISTERED', 'SIGN_IN_SERVICE_EXPIRED', 'SIGN_IN_SERVICE_PENDING', 'SIGN_IN_CHECK_UNAVAILABLE', 'VERIFIED_CALLBACK_REQUIRED', 'AUTHORIZATION_OPENED', 'AWAIT_CALLBACK', 'REVIEW_REQUIRED', 'ACCOUNT_OBSERVED', 'CANCELLED', 'REFUSED', 'BUSY', 'OBSERVATION_PENDING', 'CLOSED'] as const;
 export type AccountLoginStatus = typeof accountLoginStatuses[number];
 export const signInCheckPending = (status: AccountLoginStatus | null) =>
-  status === 'INSTALLATION_NOT_REGISTERED' || status === 'SIGN_IN_SERVICE_EXPIRED' || status === 'SIGN_IN_CHECK_UNAVAILABLE';
+  status === 'INSTALLATION_NOT_REGISTERED' || status === 'SIGN_IN_SERVICE_EXPIRED' || status === 'SIGN_IN_SERVICE_PENDING' || status === 'SIGN_IN_CHECK_UNAVAILABLE';
 export type AccountLoginResult = Readonly<{status: AccountLoginStatus; deviceAuthorization: 'REQUIRED'}>;
 export type AccountLoginOriginal = Readonly<{status: AccountLoginStatus; deviceAuthorization: 'REQUIRED'; scope: 'PROCESS' | 'NATIVE_STORAGE'; originalState: 'ABSENT' | 'RETAINED' | 'UNAVAILABLE'; intent: AccountEntryCase | null}>;
 /** UI ownership only; never appended to the native two-field projection. */

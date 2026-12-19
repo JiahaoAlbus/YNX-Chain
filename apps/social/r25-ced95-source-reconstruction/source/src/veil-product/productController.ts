@@ -82,6 +82,7 @@ export class VeilProductController {
   // UI continuity only. Never send these keys to Native or treat them as device proofs.
   private readonly deviceDisplayKeys = new WeakMap<VeilDevice, symbol>();
   private deviceQueryView = Symbol();
+  deviceDirectoryWindow() { return this.deviceQueryView; }
   deviceDisplayKey(row: VeilDevice) { return this.deviceDisplayKeys.get(row); }
   // Discard only the exact read selected by the departing detail. A pending
   // or already launched original must keep its receipt and UNKNOWN state.
@@ -131,7 +132,7 @@ export class VeilProductController {
   // read of the original slot. It is not a receipt or recovery grant.
   lostDeviceRead(): Extract<VeilProductCommand, {type:'readRetainedDeviceReview'}> | null {
     const view = this.state.snapshot;
-    if (!this.state.active || this.state.needsRead || view?.kind !== 'AUTHORIZED' || !view.devices.length ||
+    if (!this.state.active || this.state.needsRead || view?.kind !== 'AUTHORIZED' || view.deviceDirectoryOnly || !view.devices.length ||
         view.recoveries.some(item => deviceReviewReference(item.originalOperationRef))) return null;
     const items = this.state.pending.filter(item => item.accountViewRef === view.accountViewRef &&
       item.command.type === 'reviewDevice' && item.resolution === 'unresolved');
@@ -152,6 +153,10 @@ export class VeilProductController {
   }
   private canAdmit(action: VeilProductCommand['type'], originalReference?: string): boolean {
     if (!this.state.active || this.state.needsRead || this.admission) return false;
+    const snapshot = this.state.snapshot;
+    if (snapshot?.kind === 'AUTHORIZED' && snapshot.deviceDirectoryOnly &&
+        (action === 'inspectDeviceReview' || action === 'reviewDevice' || action === 'readRetainedDeviceReview' ||
+          (action === 'reviewRecovery' && deviceReviewReference(originalReference)))) return false;
     // No mutation or settlement. Prefer exact recovery routes when present.
     if (action === 'readRetainedDeviceReview') {
       const view = this.state.snapshot;
@@ -252,12 +257,14 @@ export class VeilProductController {
     const old = scope(this.state.snapshot); const next = scope(snapshot);
     // Break continuity even if A -> B -> A was batched into one render.
     if (old?.kind !== 'AUTHORIZED' || next?.kind !== 'AUTHORIZED' ||
-        old.accountViewRef !== next.accountViewRef || old.viewRevision !== next.viewRevision)
+        old.accountViewRef !== next.accountViewRef || old.viewRevision !== next.viewRevision ||
+        old.deviceDirectoryOnly !== next.deviceDirectoryOnly)
       this.deviceQueryView = Symbol();
     // Track every decoded projection, including transitions batched into one render.
     // A missing row breaks continuity even if the exact same fields reappear.
     if (next?.kind === 'AUTHORIZED' && next.devices.length) {
-      const previous = old?.kind === 'AUTHORIZED' && old.accountViewRef === next.accountViewRef
+      const previous = old?.kind === 'AUTHORIZED' && old.accountViewRef === next.accountViewRef &&
+        old.deviceDirectoryOnly === next.deviceDirectoryOnly
         ? new Map(old.devices.map(row => [row.id, row] as const)) : null;
       for (const row of next.devices) {
         const before = previous?.get(row.id);

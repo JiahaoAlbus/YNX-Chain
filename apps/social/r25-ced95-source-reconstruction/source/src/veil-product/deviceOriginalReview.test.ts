@@ -727,3 +727,86 @@ for(const mode of ['none','denied','account','epoch','target','view','check','re
     assert.deepEqual(calls,expected);
   });
 }
+
+test('directory only: no empty saved slot or review command, but original operation links survive', async()=>{
+  const ui=screen(390,view=>({...view,devices:[],deviceDirectoryOnly:true,actions:[]}));
+  await ui.open('Profile');await ui.open('Personal devices');
+  const panel=ui.all(node=>node.type==='OwnDirectoryPanel')[0];
+  assert.ok(panel);
+  assert.equal(panel.props.viewRevision,'public-view');
+  assert.equal(panel.props.account,'public-account');
+  assert.equal(button(ui,savedTitle)+button(ui,inspectTitle)+button(ui,launchTitle),0);
+  assert.equal(ui.controller.canExecute('readRetainedDeviceReview'),false);
+  assert.match(rendered(ui),/cannot remove access here/i);
+  ui.publishSnapshot({...ui.snapshot(),viewRevision:'later',actions:['reviewRecovery'],
+    recoveries:[{originalOperationRef:reference,state:'unknown',label:'Original device request'}]});
+  await ui.tick();
+  assert.equal(panel.props.isCurrent(),false);
+  await ui.open('View original device request');
+  assert.deepEqual(ui.commands,[]);
+  assert.equal(ui.control(check).props.disabled,true);
+  ui.control(check).props.onPress();await ui.tick();
+  assert.deepEqual(ui.commands,[]);
+  assert.equal(ui.controller.beginExecute(originalReview),null);
+  assert.match(rendered(ui),/device request is still unconfirmed/i);
+  // With the normal recovery contract restored the original reference is
+  // still required and only the user can request another observation.
+  const {deviceDirectoryOnly:absent,...view}=ui.snapshot();
+  assert.equal(absent,true);
+  ui.publishSnapshot({...view,viewRevision:'available',actions:['reviewRecovery'],
+    recoveries:[{originalOperationRef:reference,state:'unknown',label:'Original device request'}]});
+  await ui.tick();
+  assert.deepEqual(ui.commands,[]);
+  await ui.open(check);
+  assert.deepEqual(ui.commands,[originalReview]);
+  ui.finish({kind:'error',code:'REVIEW_REQUIRED'});await ui.tick();
+  assert.doesNotMatch(rendered(ui),/recorded in the device directory|f06\./);
+  assert.deepEqual(ui.commands,[originalReview]);
+});
+
+test('directory only: a command hint cannot restore an absent device handler',async()=>{
+  const ui=screen(390,view=>({...view,deviceDirectoryOnly:true,devices:[original],actions:['reviewDevice']}));
+  await ui.open('Profile');await ui.open('Personal devices');
+  await ui.open('View device: '+original.label);
+  assert.equal(button(ui,inspectTitle)+button(ui,launchTitle),0);
+  assert.equal(ui.controller.canExecute('inspectDeviceReview'),false);
+  assert.equal(ui.controller.beginExecute(inspection),null);
+  assert.deepEqual(ui.commands,[]);
+});
+
+test('directory only: expired callback cannot survive batched account or revision round trips',async()=>{
+  const ui=await emptyList();
+  for(const other of [ui.snapshot('public-B'),{...ui.snapshot(),viewRevision:'other'},
+    {...ui.snapshot(),deviceDirectoryOnly:true}]){
+    const panel=ui.all(node=>node.type==='OwnDirectoryPanel')[0].props;
+    assert.ok(panel.isCurrent());
+    ui.publishSnapshot(other);ui.publishSnapshot(ui.snapshot());
+    assert.equal(panel.isCurrent(),false);
+    await ui.tick();
+    assert.equal(ui.all(node=>node.type==='OwnDirectoryPanel')[0].props.isCurrent(),true);
+  }
+  assert.deepEqual(ui.commands,[]);
+});
+
+test('directory only: closed removal record after restart reports no implied outcome or query',async()=>{
+  const ui=screen(390,view=>({...view,deviceDirectoryOnly:true,devices:[],
+    recoveries:[{originalOperationRef:reference,state:'resolved',label:'Device record'}]}));
+  await ui.open('Profile');await ui.open('Personal devices');
+  await ui.open('View original device request');
+  assert.match(rendered(ui),/record is closed/i);
+  assert.doesNotMatch(rendered(ui),/recorded in the device directory|delivery or read|f06\./i);
+  assert.equal(button(ui,check)+button(ui,inspectTitle)+button(ui,launchTitle),0);
+  assert.equal(ui.controller.beginExecute(originalReview),null);
+  assert.deepEqual(ui.commands,[]);
+});
+
+test('directory only: invalid negative marker cannot make an actionable snapshot',async()=>{
+  const ui=await emptyList();
+  for(const bad of [false,1,null,{},'true']) {
+    ui.publishSnapshot({...ui.snapshot(),deviceDirectoryOnly:bad,actions:['reviewDevice']});
+    assert.notEqual(ui.controller.getSnapshot().snapshot?.kind,'AUTHORIZED');
+    assert.equal(ui.controller.canExecute('reviewDevice'),false);
+    assert.equal(ui.controller.canExecute('readRetainedDeviceReview'),false);
+  }
+  assert.deepEqual(ui.commands,[]);
+});

@@ -153,6 +153,29 @@ internal class VeilNativeMessageBusiness private constructor(
      * An existing UNKNOWN operation and its first failure remain untouched. */
     override fun requireDeliveryCurrent() { current() }
 
+    /** Device screen only. An ordinary conversation projection must not
+     * open, refresh or even borrow a directory read. No registration becomes
+     * an approved device, a recovery reference or a command capability. */
+    internal fun accountDeviceDirectory(matrix: VeilNativeMatrixSource, action: String,
+                                        account: String): Map<String, Any?> {
+        checked()
+        require(action == "read" || action == "observe")
+        val actual = binding as? VeilMatrixProductBinding ?: return VeilOwnDirectoryUi.unavailable()
+        if (!actual.usesSourceForOwnerClose(matrix)) return VeilOwnDirectoryUi.unavailable()
+        val before = lastView
+        fun stillVisible() = before != null && before === lastView &&
+            before["kind"] == "AUTHORIZED" && before["accountViewRef"] == account &&
+            !failureHeld && !localViewFailure && pending == null && !preparing
+        // Keep observation available to recover a retained error or close.
+        // Only an explicit scoped read can select the original network call.
+        if (action == "read" && !stillVisible()) return VeilOwnDirectoryUi.unavailable()
+        val result = matrix.observeOwnDirectoryForUi(action, account)
+        if (result["state"] != "OBSERVED") return result
+        if (!stillVisible()) return VeilOwnDirectoryUi.unavailable()
+        val revision = before?.get("viewRevision") as? String ?: return VeilOwnDirectoryUi.unavailable()
+        return VeilOwnDirectoryUi.checkedView(result, account, revision)
+    }
+
     /** Same original worker and Source: expose only a current local projection.
      * Never poll, advance, acquire, retry cleanup, or clear an existing failure. */
     override fun readLocalOnly(context: Map<String, Any?>): Map<String, Any?> {
@@ -1104,12 +1127,16 @@ internal class VeilMatrixProductBinding private constructor(
                         "conversationId" to it.conversationId) },
                 "contactRequests" to invitations.map { mapOf("id" to it.id, "peerAccountId" to it.peerAccountId, "displayName" to it.displayName, "publicIdentifier" to it.publicIdentifier, "direction" to it.direction.wire) },
                 "blockedContacts" to blockedContacts.map { mapOf("peerAccountId" to it.peerAccountId, "displayName" to it.displayName) },
+                // Registrations have neither approval state nor an F06
+                // holder. accountDeviceDirectory publishes them separately.
                 "moments" to emptyList<Any>(), "devices" to emptyList<Any>(), "audiences" to emptyList<Any>(),
                 "recoveries" to recoveries.sortedWith(order).map { it.value }, "localAi" to "unsupported",
                 "actions" to if (recoveries.isEmpty()) (listOf("openConversation", "viewStoredMessage", "searchLocalMessages", "loadDraft", "saveDraft", "sendMessage") + (if (attachments?.available() == true) listOf("selectAttachment", "sendAttachment") else emptyList()) + (if (attachments?.canOpen() == true) listOf("openAttachment") else emptyList()) + contactActions +
                         if (anchor == null) listOf("markConversationRead") else emptyList())
                     else (listOf("openConversation", "viewStoredMessage", "searchLocalMessages", "reviewRecovery") +
                         if (anchor == null) listOf("markConversationRead") else emptyList()))
+                .let { view -> if (source is VeilDeviceReviewSource) view
+                    else view + ("deviceDirectoryOnly" to true) }
             val limit = 1048576 - 1024
             var used = projectionTextSize(base)
             if (used > limit) throw HistoryCapacity()

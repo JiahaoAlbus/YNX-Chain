@@ -63,6 +63,10 @@ internal object VeilSocialQaLoginTransport {
         check(u.scheme == "https" && u.host == HOST && u.port == 443 &&
             u.username.isEmpty() && u.password.isEmpty() && u.fragment == null &&
             r.headers.values("Host").isEmpty() && r.headers.values("Origin") == listOf(ORIGIN))
+        if (u.encodedPath == VeilQaNativeRegistration.PATH) {
+            VeilQaNativeRegistration.requireExact(r)
+            return
+        }
         if (u.encodedPath == VeilQaLoginRegistration.PATH) {
             check(r.body == null && r.headers.names().all {
                 it.lowercase(java.util.Locale.ROOT) in setOf("origin", "accept", "accept-encoding", "cache-control")

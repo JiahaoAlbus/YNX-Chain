@@ -23,6 +23,9 @@ internal object VeilNativeMatrixSourceJni {
     // Same SourceSlot/worker only. No endpoint/nonce/policy/key supplied by Java.
     @JvmStatic external fun openOwnDirectoryRead(source: Long): Int
     @JvmStatic external fun readOwnDirectoryData(source: Long): ByteArray
+    // Existing actor only. No selector for another account, row or operation.
+    // The comparison result stays on this worker and cannot authorize removal.
+    @JvmStatic external fun borrowOwnDirectoryActor(source: Long): ByteArray
     @JvmStatic external fun closeOwnDirectoryRead(source: Long): Int
     // Read-only custody observation, not current/admission or read permission.
     @JvmStatic external fun ownDirectoryReadCleanupInventory(source: Long, output: LongArray): Int

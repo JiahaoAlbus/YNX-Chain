@@ -11,19 +11,39 @@ import java.util.concurrent.Executor
  * starts transport, or grants authority from a command. The producer keeps
  * ownership on every incomplete handoff, including exceptions. */
 internal interface VeilDeviceReviewSource {
+    // An authenticated own-device read does not imply a management permit.
+    // Only Held, with its own original and private positive-click route, may
+    // advance to preflight. Target observations never leave this worker.
+    sealed interface Borrow
     class Held(
         val request: Request, val original: VeilRevocationOriginal,
         val accountViewRef: String, val viewRevision: String,
         // Opaque product reference reserved by the owner. Not an operation
         // digest, device ID, registration, receipt, or authorization token.
         val reference: String
-    ) {
+    ) : Borrow {
         init {
             require(VeilDeviceRevocationEntry.deviceReference.matches(reference))
         }
+        fun sameSelection(call: Request) = accountViewRef == call.context["accountViewRef"] &&
+            viewRevision == call.context["viewRevision"] && request.context["epoch"] == call.context["epoch"]
+
+        // Only the already-selected launch can answer status. A reference
+        // narrows this association and cannot search another slot.
+        fun matchesStatus(call: Request): Boolean {
+            if (!sameSelection(call)) return false
+            val command = call.command ?: return false
+            if (command["type"] != "readRetainedDeviceReview") return false
+            val launch = request.command ?: return false
+            if (launch["type"] != "reviewDevice") return false
+            if ("reviewReference" !in command) return "deviceId" !in command
+            return launch["inspectionId"] != null && launch["reviewReference"] == reference &&
+                command["reviewReference"] == reference && command["deviceId"] == original.target.presentation.id &&
+                command["deviceId"] == launch["deviceId"]
+        }
     }
 
-    fun retainedDeviceReview(request: Request): Held?
+    fun retainedDeviceReview(request: Request): Borrow?
     /** Optional read capability on the actual Source. Both lookups must borrow
      * the same original, with a separate Held for each exact bridge request.
      * Check the existing signed permit, actor, target registration/generation,
@@ -121,7 +141,13 @@ internal class VeilDeviceRevocationEntry(
         Thread.currentThread() === worker && selected === business && actual === source
 
     private fun requireAssociation(held: VeilDeviceReviewSource.Held, call: Request) {
-        check(!closed && Thread.currentThread() === worker && held.original.worker === worker)
+        check(!closed)
+        verifyOwner(held, call)
+        check(!closed)
+    }
+
+    private fun verifyOwner(held: VeilDeviceReviewSource.Held, call: Request) {
+        check(Thread.currentThread() === worker && held.original.worker === worker)
         check(held.original.target.display.original.sourceOriginal === source)
         check(held.accountViewRef == call.context["accountViewRef"])
         business.requireDeliveryCurrent()
@@ -137,30 +163,37 @@ internal class VeilDeviceRevocationEntry(
     fun blocksClose(): Boolean {
         check(Thread.currentThread() === worker)
         val active = slot ?: return false
-        return active.terminal == null || active.request?.terminalSubmission() == null ||
-            !source.deviceReviewDrained(active.held)
+        val submitted = active.request?.terminalSubmission() ?: return true
+        if (active.terminal != null) return !source.deviceReviewDrained(active.held)
+        if (!closed || submitted) return true
+        // invalidate() has already ended the window. JS cannot ask for a
+        // terminal reply now. Only a positively acknowledged, unsubmitted
+        // stop can finish here. No readStop/readOriginal, network, retry,
+        // new eligibility or publication of a result during owner shutdown.
+        val held = active.held
+        fun sameStoppedRequest() {
+            check(slot === active && active.request?.terminalSubmission() == false)
+            verifyOwner(held, held.request)
+            held.original.target.requireSame(held.original.requireCurrentOriginal())
+            business.requireDeliveryCurrent()
+        }
+        try {
+            sameStoppedRequest()
+            if (source.originalReviewState(held) != VeilDeviceReviewSource.State.STOPPED_BEFORE_SUBMISSION)
+                return true
+            sameStoppedRequest()
+            if (!source.deviceReviewDrained(held)) return true
+            sameStoppedRequest()
+            return false
+        } catch (failure: Exception) {
+            if (active.firstFailure == null) active.firstFailure = failure
+            throw failure
+        }
     }
 
     // No "most recent by ID" lookup. An empty device list can lose the JS
     // affordance, not the selected owner. Never follow a changed account or
     // view without an explicit, independently retained recovery reference.
-    private fun sameSelection(held: VeilDeviceReviewSource.Held, call: Request) =
-        held.accountViewRef == call.context["accountViewRef"] &&
-            held.viewRevision == call.context["viewRevision"] &&
-            held.request.context["epoch"] == call.context["epoch"]
-
-    // A scoped read can narrow only the already selected slot. In particular
-    // it cannot find a device by ID, acquire a new review, or consume a receipt.
-    private fun matchesStatus(held: VeilDeviceReviewSource.Held, call: Request): Boolean {
-        if (!sameSelection(held, call)) return false
-        val command = checkNotNull(call.command)
-        if ("reviewReference" !in command) return "deviceId" !in command
-        val launch = held.request.command ?: return false
-        return launch["type"] == "reviewDevice" && launch["inspectionId"] != null &&
-            launch["reviewReference"] == held.reference && command["reviewReference"] == held.reference &&
-            command["deviceId"] == held.original.target.presentation.id && command["deviceId"] == launch["deviceId"]
-    }
-
     fun requirePublication(selected: Business?, call: Request, window: VeilDeviceReviewWindow?, reference: String) {
         check(Thread.currentThread() === worker && selected === business)
         if (window == null || !window.live()) throw VeilDeviceReviewWindow.Ended()
@@ -179,7 +212,7 @@ internal class VeilDeviceRevocationEntry(
         val held = checkNotNull(slot).held
         check(reference == held.reference)
         if (call.command?.get("type") == "reviewDevice") check(call === held.request)
-        else if (call.command?.get("type") == "readRetainedDeviceReview") check(matchesStatus(held, call))
+        else if (call.command?.get("type") == "readRetainedDeviceReview") check(held.matchesStatus(call))
         else check(call.command?.get("originalOperationRef") == reference)
         current(held, call)
         if (!window.live()) throw VeilDeviceReviewWindow.Ended()
@@ -196,7 +229,7 @@ internal class VeilDeviceRevocationEntry(
         if (readRetained || command["type"] == "reviewRecovery") {
             val active = slot ?: return refused(call)
             if (readRetained) {
-                if (!matchesStatus(active.held, call)) return refused(call)
+                if (!active.held.matchesStatus(call)) return refused(call)
             } else if (active.held.reference != command["originalOperationRef"] ||
                 active.held.accountViewRef != call.context["accountViewRef"]) return refused(call)
             current(active.held, call)
@@ -219,7 +252,7 @@ internal class VeilDeviceRevocationEntry(
         if (scoped && (previous == null || previous.incarnation !== window.incarnation ||
                 previous.held.request.callId.toString() != command["inspectionId"] ||
                 previous.held.reference != command["reviewReference"] ||
-                !sameSelection(previous.held, call) ||
+                !previous.held.sameSelection(call) ||
                 previous.held.original.target.original.device != command["deviceId"])) return refused(call)
         if (blocksClose()) return mapOf("kind" to "error", "code" to "REVIEW_REQUIRED")
         business.requireDeliveryCurrent()
@@ -232,7 +265,7 @@ internal class VeilDeviceRevocationEntry(
             current(inspected, inspected.request)
             if (!checkNotNull(provider).eligibleForReview(inspected) || !window.live()) return refused(call)
         }
-        val held = source.retainedDeviceReview(call) ?: return refused(call)
+        val held = source.retainedDeviceReview(call) as? VeilDeviceReviewSource.Held ?: return refused(call)
         if (held.request !== call || held.original.worker !== worker ||
             held.original.target.display.original.sourceOriginal !== source ||
             held.original.target.original.device != command["deviceId"] ||

@@ -44,6 +44,7 @@ class VeilCryptoEngineModule : Module() {
     private var attachmentCleanupFailure: Throwable? = null
     private var owner: VeilCryptoEngineOwner? = null
     private class DirectoryInvocation(val owner: VeilCryptoEngineOwner, val action: String, val account: String?) {
+        val original = VeilDirectoryPublication(action, account)
         val result = CompletableFuture<Map<String, Any?>>()
         lateinit var receipt: VeilCryptoEngineOwner.Receipt<Unit>
         var publicationReceipt: VeilCryptoEngineOwner.Receipt<Unit>? = null
@@ -73,7 +74,7 @@ class VeilCryptoEngineModule : Module() {
                 // dispatch returns a receipt only after accepting work. A refused
                 // enqueue owns no native operation and must not wedge observation.
                 call.receipt = current.dispatch { scope ->
-                    try { call.result.complete(scope.observeOwnDirectoryForUi(action, account)) }
+                    try { call.result.complete(scope.observeOwnDirectoryForUi(call.original)) }
                     catch (t: Throwable) { call.result.completeExceptionally(t); throw t }
                 }
                 slot.pending = call
@@ -90,9 +91,8 @@ class VeilCryptoEngineModule : Module() {
                 var oldPublication = false
                 val publication = synchronized(gate) {
                     check(!destroyed && lifecycle.isOpen() && owner === selected.owner && slot.pending === selected)
-                    val checkAction = if (selected.action == "current") "current" else "observe"
                     selected.publicationReceipt?.also { oldPublication = true } ?: selected.owner.dispatch { scope ->
-                        try { selected.published.complete(scope.observeOwnDirectoryForUi(checkAction, selected.account)) }
+                        try { selected.published.complete(scope.observeOwnDirectoryForUi(selected.original, publishing = true)) }
                         catch (t: Throwable) { selected.published.completeExceptionally(t); throw t }
                     }.also { selected.publicationReceipt = it }
                 }

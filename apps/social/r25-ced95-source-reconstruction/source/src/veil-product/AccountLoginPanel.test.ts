@@ -314,7 +314,7 @@ test('restoring a retained case reads only its in-process failure and keeps the 
 });
 
 test('check installation and continue stays explicit, localized and distinct from a submitted sign-in', async () => {
-  for (const status of ['INSTALLATION_NOT_REGISTERED','SIGN_IN_SERVICE_EXPIRED','SIGN_IN_CHECK_UNAVAILABLE']) {
+  for (const status of ['INSTALLATION_NOT_REGISTERED','SIGN_IN_SERVICE_EXPIRED','SIGN_IN_CHECK_UNAVAILABLE','SIGN_IN_SERVICE_PENDING']) {
     const ui = panel({original: retainedProgress(status), initialStatus: 'OBSERVATION_PENDING'});
     await ui.tick();
     assert.deepEqual(ui.calls, []);
@@ -326,6 +326,10 @@ test('check installation and continue stays explicit, localized and distinct fro
     ui.render({locale: 'zh'});
     const check = ui.control('再次检查并继续');
     assert.ok(ui.all().some(n => n.type === 'Text' && n.props.children.join('').includes('尚未提交登录请求')));
+    if (status === 'SIGN_IN_SERVICE_PENDING') {
+      const text = ui.all().filter(n => n.type === 'Text').map(n => n.props.children.join('')).join(' ');
+      assert.ok(text.includes('登录服务还没有启用') && !text.includes('检查网络') && !text.includes('NEW_CORE'));
+    }
     check.props.onPress(); check.props.onPress(); await ui.tick();
     assert.deepEqual(ui.calls,['begin:A']);
     check.props.onPress(); await ui.tick();

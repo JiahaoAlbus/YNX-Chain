@@ -82,6 +82,15 @@ class VeilDeviceRevocationCoordinatorTest {
         assertEquals(2, owner.reads)
     }
 
+    @Test fun wrongWorkerCannotReserveTheOriginalAwayFromItsOwner() {
+        val owner = StopOnly()
+        val attempt = FutureTask { runCatching { VeilDeviceRevocationCoordinator(owner) }.exceptionOrNull() }
+        Thread(attempt).start()
+        assertTrue(attempt.get() is IllegalStateException)
+        VeilDeviceRevocationCoordinator(owner)
+        assertEquals(0, owner.stops + owner.reads)
+    }
+
     @Test fun wrongWorkerCannotCloseOrConsumeAnOriginal() {
         val owner = StopOnly()
         val coordinator = VeilDeviceRevocationCoordinator(owner)

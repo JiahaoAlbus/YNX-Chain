@@ -321,7 +321,7 @@ internal class VeilSocialMessagingCoordinator {
         private val publicKeys = setOf(
             "kind", "gaps", "accountViewRef", "viewRevision", "profile", "displayName", "publicIdentifier",
             "conversations", "messages", "activeConversationId", "contacts", "contactRequests", "blockedContacts", "peerAccountId", "moments",
-            "devices", "audiences", "recoveries", "actions", "localAi", "id", "title", "preview",
+            "devices", "deviceDirectoryOnly", "audiences", "recoveries", "actions", "localAi", "id", "title", "preview",
             "unreadCount", "conversationId", "senderLabel", "body", "direction", "submission", "delivery",
             "attachments", "reference", "name", "authorLabel", "audienceLabel", "label", "state", "items",
             "originalOperationRef", "completion", "disposition", "selectionReference", "resolution",
@@ -365,6 +365,8 @@ internal class VeilSocialMessagingCoordinator {
                         require(value.size <= 32 && value.keys.all {
                             it is String && (it in publicKeys || (it == "deviceReceipt" && deviceReceipt != null))
                         })
+                        if (value.containsKey("deviceDirectoryOnly")) require(value["kind"] == "AUTHORIZED" &&
+                            value["deviceDirectoryOnly"] == true)
                         if (value.containsKey("lastSyncObservation")) require(value["kind"] == "AUTHORIZED" &&
                             value["lastSyncObservation"] in setOf("UNKNOWN", "NOT_OBSERVED", "TEMPORARY_FAILURE", "RATE_WAITING", "RATE_READY", "PARTIAL", "COMPLETED"))
                         if (value.containsKey("lastHistoryObservation")) require(value["kind"] == "AUTHORIZED" &&

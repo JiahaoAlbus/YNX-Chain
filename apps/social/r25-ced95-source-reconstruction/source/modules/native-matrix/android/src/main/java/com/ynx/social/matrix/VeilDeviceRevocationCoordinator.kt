@@ -37,7 +37,11 @@ internal class VeilRevocationTarget(
 internal abstract class VeilRevocationOriginal(val target: VeilRevocationTarget) {
     internal val worker = Thread.currentThread()
     private val selected = AtomicBoolean()
-    internal fun selectOnce() = check(selected.compareAndSet(false, true)) { "REVOCATION_ALREADY_SELECTED" }
+    internal fun selectOnce() {
+        // A rejected handoff must not spend the original worker's selection.
+        check(Thread.currentThread() === worker) { "REVOCATION_ORIGINAL_WORKER_REQUIRED" }
+        check(selected.compareAndSet(false, true)) { "REVOCATION_ALREADY_SELECTED" }
+    }
 
     /** Revalidate the live account, actor, Source and *original* association.
      * Readback may outlive display expiry or a change to the directory head.

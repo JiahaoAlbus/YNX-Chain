@@ -6,9 +6,12 @@ import {useProductTheme} from './useProductTheme';
 import type {VeilLocale} from './copy';
 // UI instance ownership only; never an authority or a Native operation token.
 let selectedPanel: object | null = null;
-export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:string|null;scope:string|null;locale:VeilLocale;isCurrent?:()=>boolean}){
+export function OwnDirectoryPanel({account,scope,locale,viewRevision,windowKey,isCurrent}:{
+ account:string|null;scope:string|null;locale:VeilLocale;
+ viewRevision?:string;windowKey?:symbol;isCurrent?:()=>boolean;
+}){
  const {styles}=useProductTheme();
- const panel=useMemo(()=>({}),[scope,account]);
+ const panel=useMemo(()=>({}),[scope,account,viewRevision,windowKey]);
  const mayObserve=()=>{const owner=ownerLifecycleGate.getSnapshot();return selectedPanel===panel&&!!scope&&!!account&&AppState.currentState==='active'&&!owner.selected&&(!owner.result||owner.result.closeStatus==='NOT_SELECTED')&&ownDirectoryGate.getSnapshot().scope===scope&&(!isCurrent||isCurrent());};
  const snapshot=useSyncExternalStore(ownDirectoryGate.subscribe,ownDirectoryGate.getSnapshot,ownDirectoryGate.getSnapshot);
  const ownerSnapshot=useSyncExternalStore(ownerLifecycleGate.subscribe,ownerLifecycleGate.getSnapshot,ownerLifecycleGate.getSnapshot);
@@ -32,11 +35,11 @@ export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:stri
  const state=result?.state??'NOT_REQUESTED';
  const detail={
   NOT_REQUESTED:t('The device directory has not been read.','尚未读取设备目录。','尚未讀取裝置目錄。'),
-  OBSERVED:t('Directory data was read for this account.','已读取此账户的目录数据。','已讀取此帳戶的目錄資料。'),
+  OBSERVED:t('Showing the last check for this account.','以下是此账号上次核对的结果。','以下是此帳戶上次核對的結果。'),
   RETAINED:t('The original read could not be confirmed. Check its state or close it; it has not been restarted.','原读取暂时无法确认。可查看原状态或关闭；不会重新发起。','原讀取暫時無法確認。可查看原狀態或關閉；不會重新發起。'),
-  CLOSING:t('The original read is still being closed. Its references are retained.','原读取仍在关闭中，引用保持保留。','原讀取仍在關閉中，引用保持保留。'),
+  CLOSING:t('The previous check is still closing.','上次检查仍在关闭中。','上次檢查仍在關閉中。'),
   CLOSED:t('The local read was closed.','本地读取已关闭。','本地讀取已關閉。'),
-  CLOSED_ERROR:t('The local read was released with its original failure retained.','本地读取引用已释放，原失败记录仍保留。','本地讀取引用已釋放，原失敗記錄仍保留。'),
+  CLOSED_ERROR:t('The check ended with an error. Its result is still unknown.','检查出错，结果仍未确认。','檢查出錯，結果仍未確認。'),
   UNAVAILABLE:t('The account’s device directory is currently unavailable.','当前无法读取此账户的设备目录。','目前無法讀取此帳戶的裝置目錄。'),
  }[state];
  const current=()=>active&&!snapshot.pending&&ownDirectoryGate.getSnapshot()===snapshot&&mayObserve();
@@ -45,8 +48,14 @@ export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:stri
      (action==='close'&&(state==='NOT_REQUESTED'||state==='CLOSED'||state==='CLOSED_ERROR')))return;
   void ownDirectoryGate.run(action,mayObserve);
  };
- const visible=active&&!ownerBlocked&&!snapshot.pending&&AppState.currentState==='active'&&(!isCurrent||isCurrent());
- const data=visible&&result?.accountViewRef===account ? result.data : null;
+ const visible=active&&selectedPanel===panel&&!ownerBlocked&&!snapshot.pending&&AppState.currentState==='active'&&(!isCurrent||isCurrent());
+ // The registration list is scoped to a checked Android account view.
+ // A legacy history response cannot become a current device list.
+ const checked=visible&&result?.accountViewRef===account ? result : null;
+ const data=viewRevision===undefined && checked?.version===1 ? checked.data : null;
+ const registrations=viewRevision!==undefined && checked?.checkedViewRevision===viewRevision
+   ? checked.registrations : undefined;
+ const mismatch=viewRevision!==undefined && checked?.state==='OBSERVED' && !registrations;
  const removed=data?.devices.filter(row=>row.state==='revoked').length??0;
  const localLabel=t('Check this device','检查本机状态','檢查本機狀態');
  return <View style={{gap:10}}>
@@ -68,14 +77,54 @@ export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:stri
        '检查本机不会发起新的目录读取。','檢查本機不會發起新的目錄讀取。')}</Text>
   </View>}
   <Text style={styles.strong}>{t('Device directory','设备目录','裝置目錄')}</Text>
-  <Text accessibilityLiveRegion="polite" style={styles.caption}>{snapshot.pending&&!snapshot.checkingLocal?t('Waiting for the same original read…','正在等待同一原读取…','正在等待同一原讀取…'):detail}</Text>
+  <Text accessibilityLiveRegion="polite" style={styles.caption}>{snapshot.pending&&!snapshot.checkingLocal
+    ?t('Checking the device list…','正在检查设备列表…','正在檢查裝置清單…')
+    :mismatch?t('The list could not be verified for this account. Check its status again.',
+       '暂时无法核对此账号的设备列表，请再次查看状态。','暫時無法核對此帳戶的裝置清單，請再次查看狀態。'):detail}</Text>
   {!active&&<Text style={styles.caption}>{t('Sign in and authorize this device to read the account’s directory.','登录并完成此设备授权后，可读取账户目录。','登入並完成此裝置授權後，可讀取帳戶目錄。')}</Text>}
-  {active&&ownerBlocked&&<Text accessibilityLiveRegion="polite" style={styles.caption}>{t('Directory actions are unavailable while the local owner is not open.','本机 owner 不处于开放状态，目录操作不可用。','本機 owner 未處於開放狀態，目錄操作不可用。')}</Text>}
+  {active&&ownerBlocked&&<Text accessibilityLiveRegion="polite" style={styles.caption}>{t('The device list is unavailable while access on this device is closing.','本机访问正在关闭，暂时无法查看设备。','本機存取正在關閉，暫時無法查看裝置。')}</Text>}
   <View style={styles.wrapRow}>
    <Pressable accessibilityRole="button" accessibilityLabel={t('Read device directory','读取设备目录','讀取裝置目錄')} disabled={!active||ownerBlocked||snapshot.pending||(state!=='NOT_REQUESTED'&&state!=='UNAVAILABLE')} onPress={()=>run('read')}><Text style={styles.strong}>{t('Read device directory','读取设备目录','讀取裝置目錄')}</Text></Pressable>
    <Pressable accessibilityRole="button" accessibilityLabel={t('Check original directory read','查看原目录读取','查看原目錄讀取')} disabled={!active||ownerBlocked||snapshot.pending} onPress={()=>run('observe')}><Text style={styles.strong}>{t('Check state','查看状态','查看狀態')}</Text></Pressable>
    <Pressable accessibilityRole="button" accessibilityLabel={t('Close directory read','关闭目录读取','關閉目錄讀取')} disabled={!active||ownerBlocked||snapshot.pending||state==='NOT_REQUESTED'||state==='CLOSED'||state==='CLOSED_ERROR'} onPress={()=>run('close')}><Text style={styles.strong}>{t(state==='CLOSING'?'Continue closing':'Close read',state==='CLOSING'?'继续关闭':'关闭读取',state==='CLOSING'?'繼續關閉':'關閉讀取')}</Text></Pressable>
   </View>
+  {registrations && <View style={{gap:8}}>
+   <Text accessibilityLiveRegion="polite" style={styles.strong}>{registrations.length
+     ?t(`${registrations.length} registered device${registrations.length===1?'':'s'}`,
+        `已登记设备（${registrations.length}）`,`已登記裝置（${registrations.length}）`)
+     :t('No registrations could be verified.','目前没有可核实的设备登记。','目前沒有可核實的裝置登記。')}</Text>
+   <Text style={styles.caption}>{t('This list does not identify this device or show which devices are online.',
+    '此列表不区分本机和其他设备，也不显示在线状态。','此清單不區分本機和其他裝置，也不顯示上線狀態。')}</Text>
+   {snapshot.detail==='changed'&&<Text accessibilityLiveRegion="polite" style={styles.caption}>
+    {t('The registration changed. Check the list before selecting again.',
+      '设备登记已变化，请核对列表后重新选择。','裝置登記已變更，請核對清單後重新選擇。')}
+   </Text>}
+   {registrations.map(row=>{
+    const expanded=snapshot.detail===row;
+    return <View key={row.device+':'+row.generation} style={{gap:6}}>
+     <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+       accessibilityLabel={t('View registration: ','查看设备登记：','查看裝置登記：')+row.device}
+       style={styles.wrapRow} onPress={()=>{if(current())ownDirectoryGate.toggleDetail(snapshot,row);}}>
+      <Text style={[styles.text,styles.grow]}>{row.device}</Text>
+      <Text style={styles.strong}>{expanded?t('Hide details','收起'):t('Details','详情','詳情')}</Text>
+     </Pressable>
+     {expanded && <View style={{gap:6}}>
+      <Text selectable style={styles.text}>{row.device}</Text>
+      {snapshot.registrationRechecked && <Text accessibilityLiveRegion="polite" style={styles.strong}>
+       {t('Checked again. This device is still listed in the same registration.',
+        '已再次核对，此设备仍在上次的登记列表中。','已再次核對，此裝置仍在上次的登記清單中。')}
+      </Text>}
+      <Text style={styles.caption}>{t('Registered at the last check. Checking again verifies the same list without requesting a new one.',
+       '上次检查时已登记。再次检查只核对上次读取的列表，不会获取新列表。',
+       '上次檢查時已登記。再次檢查只核對上次讀取的清單，不會取得新清單。')}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={t('Check registration again','再次核对登记','再次核對登記')}
+        onPress={()=>{if(current())ownDirectoryGate.recheckRegistration(snapshot,row,mayObserve);}}>
+       <Text style={styles.strong}>{t('Check registration again','再次核对登记','再次核對登記')}</Text>
+      </Pressable>
+     </View>}
+    </View>;
+   })}
+  </View>}
   {data&&<Text accessibilityLiveRegion="polite" style={styles.caption}>
    {t(`${data.devices.length-removed} registered · ${removed} removed · counted by generation`,
       `按登记代次统计，已登记 ${data.devices.length-removed} 条，已移除 ${removed} 条`,
@@ -108,6 +157,6 @@ export function OwnDirectoryPanel({account,scope,locale,isCurrent}:{account:stri
     </View>}
    </View>;
   })}
-  <Text style={styles.caption}>{t('Directory registration is separate from device approval and secure chat. Removal here does not confirm that every message session has been revoked.','目录登记与设备授权、安全聊天分别确认。此处移除记录不代表所有消息会话均已撤销。','目錄登記與裝置授權、安全聊天分別確認。此處移除紀錄不代表所有訊息會話均已撤銷。')}</Text>
+  <Text style={styles.caption}>{t('Device registration alone does not give access to chats.','仅凭设备登记不能访问聊天。','僅憑裝置登記不能存取聊天。')}</Text>
  </View>;
 }

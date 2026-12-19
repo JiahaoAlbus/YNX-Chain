@@ -101,7 +101,7 @@ function screen(width = 1000, customize: (view: any) => any = value => value, lo
       };});
     },
   };
-  const native = new Proxy({Platform: {OS: platform}, useWindowDimensions: () => ({width, fontScale: 1}), Dimensions: {get: () => ({width, fontScale: 1})},
+  const native = new Proxy({Platform: {OS: platform}, useWindowDimensions: () => ({width, height: 800, fontScale: 1}), Dimensions: {get: () => ({width, height: 800, fontScale: 1})},
     BackHandler: {addEventListener: (_event: string, callback: () => boolean) => {back = callback; return {remove() {if (back === callback) back = null;}};}},
     AppState: {currentState: 'active', addEventListener: (_event:string,cb:(state:string)=>void) => {appChange=cb;return {remove(){appChange=null;}};}}, Keyboard: {addListener: () => ({remove() {}}), dismiss: () => {keyboardDismisses++;}}},
     {get: (value: any, name: string) => value[name] ?? name});
@@ -632,6 +632,54 @@ test('covered desktop composer cannot send and search shortcut returns to the re
   assert.equal(ui.keydown({key: 'k', keyCode: 75, ctrlKey: true}), true); await ui.tick();
   assert.equal(ui.all(node => node.type === 'Modal' && node.props.visible).length, 0); assert.equal(ui.searchFocusCount(), 1); assert.equal(ui.commands.length, 0);
 });
+// The real Fabric scroll/row refs are attached before layout. These
+// controls model those native bounds, independently of the covered offsets.
+function attachVisibleGeometry(ui: ReturnType<typeof screen>, row: any, top: number, height: number) {
+  const nativeRow = {
+    isConnected: true,
+    getBoundingClientRect: () => ({left: 20, right: 180, top, bottom: top + height}),
+  };
+  const viewport = {
+    isConnected: true,
+    contains: (child: unknown) => child === nativeRow,
+    getBoundingClientRect: () => ({left: 10, right: 210, top: 35, bottom: 135}),
+  };
+  ui.control('Conversation messages').props.ref.current = {getNativeScrollRef: () => viewport};
+  row.props.ref.current = nativeRow;
+  return {nativeRow, viewport};
+}
+
+test('return from details needs the actual latest bubble within this same attached scroll view', async () => {
+  for (const mode of ['below', 'above', 'hidden', 'partial', 'wrong-parent', 'detached', 'cross-window', 'throws', 'stale'] as const) {
+    const ui = screen(1000, value => ({...value, actions: [...value.actions, 'markConversationRead']}));
+    await ui.open('Conversation details');
+    const covered = ui.control('Conversation messages');
+    covered.props.onLayout({nativeEvent: {layout: {height: 300}}});
+    assert.equal(ui.back(), true); await ui.tick();
+    const visible = ui.all(node => typeof node.props?.onLayout === 'function' && ui.all(child =>
+      child.type === 'Text' && child.props?.children?.includes('Another loaded A message'), node).length > 0).at(-1);
+    assert.ok(visible);
+    const {nativeRow, viewport} = attachVisibleGeometry(ui, visible, 55, 20);
+    if (mode === 'below') nativeRow.getBoundingClientRect = () => ({left: 30, right: 170, top: 158, bottom: 188});
+    if (mode === 'above') nativeRow.getBoundingClientRect = () => ({left: 30, right: 170, top: 5, bottom: 28});
+    if (mode === 'hidden') nativeRow.getBoundingClientRect = () => ({left: 30, right: 170, top: 55, bottom: 55});
+    if (mode === 'partial') nativeRow.getBoundingClientRect = () => ({left: 30, right: 170, top: 120, bottom: 140});
+    if (mode === 'wrong-parent') viewport.contains = () => false;
+    if (mode === 'detached') nativeRow.isConnected = false;
+    if (mode === 'cross-window') nativeRow.getBoundingClientRect = () => ({left: 500, right: 600, top: 55, bottom: 75});
+    if (mode === 'throws') viewport.getBoundingClientRect = () => { throw new Error('view detached'); };
+    if (mode === 'stale') viewport.getBoundingClientRect = () => {
+      ui.control('Conversation messages').props.ref.current = null;
+      nativeRow.isConnected = false;
+      return {left: 10, right: 210, top: 35, bottom: 135};
+    };
+    visible.props.onLayout({nativeEvent: {layout: {y: 10, height: 20}}});
+    covered.props.onScroll({nativeEvent: {contentOffset: {y: 0}, contentSize: {height: 90}, layoutMeasurement: {height: 100}}});
+    await ui.tick();
+    assert.equal(ui.commands.length, 0, mode);
+  }
+});
+
 test('covered viewport measurements never acknowledge unread until the conversation becomes visible', async () => {
   const ui = screen(1000, value => ({...value, actions: [...value.actions, 'markConversationRead']})); await ui.open('Conversation details');
   ui.control('Conversation messages').props.onLayout({nativeEvent: {layout: {height: 100}}});
@@ -639,6 +687,7 @@ test('covered viewport measurements never acknowledge unread until the conversat
   row.props.onLayout({nativeEvent: {layout: {y: 10, height: 20}}}); assert.equal(ui.commands.length, 0);
   assert.equal(ui.back(), true); await ui.tick(); assert.equal(ui.commands.length, 0, 'covered geometry is not visible proof');
   const visible = ui.all(node => typeof node.props?.onLayout === 'function' && ui.all(child => child.type === 'Text' && child.props?.children?.includes('Another loaded A message'), node).length > 0).at(-1); assert.ok(visible);
+  attachVisibleGeometry(ui, visible, 45, 20);
   visible.props.onLayout({nativeEvent: {layout: {y: 10, height: 20}}}); await ui.tick(); assert.equal(ui.commands[0]?.type, 'markConversationRead'); assert.equal(ui.commands[0]?.throughMessageId, 'message-a2');
 });
 test('conversation detail preserves an anchored history window without opening latest or marking read', async () => {
@@ -681,6 +730,7 @@ test('new latest row measured behind details is acknowledged only after actual c
   ui.control('Conversation messages').props.onScroll({nativeEvent: {contentOffset: {y: 1000}, contentSize: {height: 1100}, layoutMeasurement: {height: 100}}});
   assert.equal(ui.commands.length, 0); assert.equal(ui.back(), true); await ui.tick(); assert.equal(ui.commands.length, 0, 'covered geometry is not visible proof');
   const visible = ui.all(node => typeof node.props?.onLayout === 'function' && ui.all(child => child.type === 'Text' && child.props?.children?.includes('New public latest body'), node).length > 0).at(-1); assert.ok(visible);
+  attachVisibleGeometry(ui, visible, 45, 30);
   visible.props.onLayout({nativeEvent: {layout: {y: 1000, height: 30}}}); await ui.tick();
   assert.equal(ui.commands[0]?.type, 'markConversationRead'); assert.equal(ui.commands[0]?.throughMessageId, 'public-new-latest');
   assert.equal(ui.commands.some(command => command.type === 'openConversation' || command.type === 'sendMessage'), false);

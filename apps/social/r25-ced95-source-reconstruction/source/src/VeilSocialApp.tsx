@@ -114,6 +114,31 @@ const ownerIsClosing = () => {
 };
 
 /** Main's normal root. Native consumer is source-owned; no fake supplier props. */
+// Returning from details can leave a mounted ScrollView at its previous
+// position. Its height did not necessarily change, so React Native may not
+// deliver a new scroll or viewport layout event. Read both mounted elements
+// in the same window instead of treating a cached offset as current.
+function visibleLatestInWindow(scroll: ScrollView | null, last: View | null, width: number, height: number): boolean | null {
+  if (!scroll || typeof scroll.getNativeScrollRef !== 'function') return null;
+  try {
+    const viewport = scroll.getNativeScrollRef();
+    if (!viewport || !last || !viewport.isConnected || !last.isConnected || !viewport.contains(last)) return false;
+    const bounds = viewport.getBoundingClientRect();
+    const bubble = last.getBoundingClientRect();
+    for (const r of [bounds, bubble]) {
+      if (![r.left, r.right, r.top, r.bottom].every(Number.isFinite) || r.bottom <= r.top || r.right <= r.left) return false;
+    }
+    const top = Math.max(0, bounds.top);
+    const bottom = Math.min(height, bounds.bottom);
+    return top < bottom && bubble.bottom > top && bubble.bottom <= bottom &&
+      Math.max(0, bounds.left, bubble.left) < Math.min(width, bounds.right, bubble.right) &&
+      scroll.getNativeScrollRef() === viewport && viewport.isConnected && last.isConnected && viewport.contains(last);
+  } catch {
+    // A native view can detach between layout and JS dispatch.
+    return false;
+  }
+}
+
 export default function VeilSocialApp() {
   const {colors, styles, mode, preference, selectAppearance, saveFailed: appearanceSaveFailed, writeUnconfirmed: appearanceWriteUnconfirmed} = useProductTheme();
   const [locale, setLocale] = useState<VeilLocale>(() => localePreferences.selectedLocale() ?? productLocale(getLocales()[0]?.languageTag));
@@ -248,6 +273,7 @@ useEffect(() => {
   };
   const [mobileConversation, setMobileConversation] = useState(false);
   const conversationScroll = useRef<ScrollView>(null);
+  const latestBubble = useRef<View>(null);
   const unreadViewport = useRef<{account: string | null; conversation: string | null; height: number; offset: number;
     row: {message: string; bottom: number; layout: number} | null; geometry: number; offsetKnown: boolean; offsetObserved: boolean}>({account: null, conversation: null, height: 0, offset: 0, row: null, geometry: 0, offsetKnown: true, offsetObserved: false});
   const unreadAttempt = useRef<string | null>(null);
@@ -1369,9 +1395,16 @@ useEffect(() => {
     const latest = ready.messages.filter(item => item.conversationId === conversationId).at(-1);
     const measured = unreadViewport.current;
     const following = followingLatest.current;
-    if (!latest || !measured.row || measured.row.message !== latest.id || measured.row.layout !== unreadLayoutVersion || measured.height <= 0 || !measured.offsetKnown || measured.geometry !== geometryVersion || !geometryCurrent() ||
-      measured.row.bottom <= measured.offset || measured.row.bottom > measured.offset + measured.height + 2 ||
+    if (!latest || !measured.row || measured.row.message !== latest.id || measured.row.layout !== unreadLayoutVersion ||
+      measured.geometry !== geometryVersion || !geometryCurrent() ||
       (following.account === ready.accountViewRef && following.conversation === conversationId && !following.follow)) return;
+    const scroll = conversationScroll.current;
+    const row = latestBubble.current;
+    const onScreen = visibleLatestInWindow(scroll, row, width, height);
+    if (onScreen === false || (onScreen === null && (measured.height <= 0 || !measured.offsetKnown ||
+      measured.row.bottom <= measured.offset || measured.row.bottom > measured.offset + measured.height + 2))) return;
+    if (scroll !== conversationScroll.current || row !== latestBubble.current || !currentUnreadView() ||
+      !geometryCurrent() || !controller.canExecute('markConversationRead')) return;
     const stamp = JSON.stringify([flow.epoch, ready.accountViewRef, conversationId, ready.viewRevision, latest.id, renderedNavigation]);
     if (unreadAttempt.current === stamp) return;
     unreadAttempt.current = stamp;
@@ -1464,7 +1497,9 @@ useEffect(() => {
       </View>}
       {ready.messages.filter(message => message.conversationId === conversationId && (!selectedSearchMessage || message.id === selectedSearchMessage)).map((message, index, visibleMessages) => {
         const original = message.replyToMessageId ? ready.messages.find(item => item.id === message.replyToMessageId && item.id !== message.id && item.conversationId === message.conversationId) : undefined;
-        return <View key={JSON.stringify([message.id, message.id === visibleConversationMessages.at(-1)?.id ? unreadLayoutVersion : null])} style={[styles.bubble, message.direction === 'outgoing' && styles.outgoingBubble, readReturn && locatedOriginal.current?.account === ready.accountViewRef && locatedOriginal.current?.room === message.conversationId && locatedOriginal.current?.id === message.id && styles.locatedBubble]}
+        return <View key={JSON.stringify([message.id, message.id === visibleConversationMessages.at(-1)?.id ? unreadLayoutVersion : null])}
+          ref={message.id === visibleConversationMessages.at(-1)?.id ? latestBubble : undefined}
+          collapsable={message.id === visibleConversationMessages.at(-1)?.id ? false : undefined} style={[styles.bubble, message.direction === 'outgoing' && styles.outgoingBubble, readReturn && locatedOriginal.current?.account === ready.accountViewRef && locatedOriginal.current?.room === message.conversationId && locatedOriginal.current?.id === message.id && styles.locatedBubble]}
           onLayout={event => {
             const replyLocation = historyLocatedOriginal.current;
             const located = replyLocation?.account === ready.accountViewRef && replyLocation.room === message.conversationId && replyLocation.id === message.id ? replyLocation : readReturn ? locatedOriginal.current : null;
@@ -2105,7 +2140,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
   const deviceRequests = new Map<string, number | null>();
   if (ready) {
     for (const row of ready.recoveries) {
-      if (row.state !== 'resolved' && deviceReviewReference(row.originalOperationRef))
+      if (deviceReviewReference(row.originalOperationRef))
         deviceRequests.set(row.originalOperationRef, null);
     }
     for (const item of flow.pending) {
@@ -2130,15 +2165,23 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     retainedDevice.navigation === renderedNavigation && !localClosing ? retainedDevice : null;
   const retainedTitle = locale === 'en' ? 'Check saved device request' :
     locale === 'zh-Hant' ? '查看本機保留的裝置請求' : '查看本机保留的设备请求';
+  const deviceWindow = controller.deviceDirectoryWindow();
   const deviceSettings = <>{accountSetup}{originalLocalControls}{card(Smartphone, 'devices', 'deviceDetail', <>
-      <OwnDirectoryPanel locale={locale} account={ready?.accountViewRef ?? null} scope={ready ? ready.accountViewRef + ':' + flow.epoch : null}
+      <OwnDirectoryPanel locale={locale} account={ready?.accountViewRef ?? null} viewRevision={ready?.viewRevision}
+        scope={ready ? ready.accountViewRef + ':' + flow.epoch : null} windowKey={deviceWindow}
         isCurrent={() => {
           const current=controller.getSnapshot();
           return alive.current && AppState.currentState==='active' && !ownerIsClosing() &&
             activeSection.current==='settings' && settingsPage==='devices' &&
-            navigationRevision.current===renderedNavigation && current.active && current.epoch===flow.epoch &&
-            current.snapshot?.kind==='AUTHORIZED' && current.snapshot.accountViewRef===ready?.accountViewRef;
+            navigationRevision.current===renderedNavigation && current.active && !current.needsRead && current.epoch===flow.epoch &&
+            current.snapshot?.kind==='AUTHORIZED' && current.snapshot.accountViewRef===ready?.accountViewRef &&
+            current.snapshot.viewRevision===ready?.viewRevision && controller.deviceDirectoryWindow()===deviceWindow;
         }} />
+      {ready?.deviceDirectoryOnly && <Text style={styles.caption}>{locale === 'en'
+        ? 'You can check registrations here. You cannot remove access here.'
+        : locale === 'zh-Hant' ? '此處可查看登記狀態，無法移除裝置權限。' : '这里可查看登记状态，无法移除设备权限。'}</Text>}
+      {deviceRequests.size > 0 && <Text style={styles.strong}>{locale === 'en' ? 'Previous removal requests'
+        : locale === 'zh-Hant' ? '先前的移除請求' : '以前的移除请求'}</Text>}
       {Array.from(deviceRequests, ([reference, local], index) => {
         const title = deviceRequests.size === 1 ? deviceRequestTitle : deviceRequestTitle + ' ' + (index + 1);
         return <Pressable key={reference} accessibilityRole="button" accessibilityLabel={title}
@@ -2147,7 +2190,7 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
           <Text style={[styles.text, styles.grow]}>{title}</Text><ChevronRight size={18} color={colors.muted} />
         </Pressable>;
       })}
-      {ready && !ready.devices.length && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en'
+      {ready && !ready.deviceDirectoryOnly && !ready.devices.length && <Text accessibilityLiveRegion="polite" style={styles.caption}>{locale === 'en'
         ? 'No devices are visible in the management list. Directory records are shown separately.'
         : locale === 'zh-Hant' ? '管理清單目前沒有可顯示的裝置。登記記錄另見裝置目錄。' : '管理列表当前没有可显示的设备。登记记录另见设备目录。'}</Text>}
       {Platform.OS === 'android' && ready && !ready.devices.length && !localClosing && controller.canExecute('readRetainedDeviceReview') &&
@@ -2268,7 +2311,14 @@ const connectionNotice = snapshot?.kind !== 'AUTHORIZED' ? <View style={styles.c
     {visibleOperationPending.filter(item => !recoveryItems.some(row => row.originalOperationRef === item.originalOperationRef && row.state !== 'resolved')).map(item => <Pressable key={item.localCallId} style={styles.preferenceRow} accessibilityRole="button" accessibilityLabel={`${locale === 'en' ? 'View retained operation' : '查看保留的操作'}: ${pendingOperationLabel(item.action)}`} onPress={() => openOperationDetail(item.originalOperationRef, item.localCallId)}><View style={styles.grow}><Text style={styles.strong}>{pendingOperationLabel(item.action)}</Text><Text style={styles.caption}>{t(item.resolution === 'aborted' ? 'aborted' : item.disposition)}</Text></View><ChevronRight size={18} color={colors.muted} /></Pressable>)}
     {!recoveryItems.length && !visibleOperationPending.length && <Text style={styles.text}>{locale === 'en' ? 'No operation records are currently visible.' : locale === 'zh-Hant' ? '目前沒有可顯示的操作記錄。' : '目前没有可显示的操作记录。'}</Text>}
   </>);
-  const deviceRequestDetail = deviceOriginal && (deviceOutcome || displayedPendingOperation?.command.type === 'reviewDevice' ||
+  const closedDeviceRecord = deviceOriginal && !deviceOutcome && !displayedPendingOperation &&
+    displayedNativeOperation?.state === 'resolved';
+  const deviceRequestDetail = closedDeviceRecord ? <>
+    <Text style={styles.pageTitle}>{t('deviceAccessOperation')}</Text>
+    <Text style={styles.text}>{locale === 'en' ? 'This record is closed. It does not say whether access was removed.'
+      : locale === 'zh-Hant' ? '此記錄已結束，無法據此確認是否已移除裝置權限。'
+      : '此记录已结束，无法据此确认是否已移除设备权限。'}</Text>
+  </> : deviceOriginal && (deviceOutcome || displayedPendingOperation?.command.type === 'reviewDevice' ||
     (displayedNativeOperation && displayedNativeOperation.state !== 'resolved' && !displayedPendingOperation)) ? <>
     <Text style={styles.pageTitle}>{t('deviceAccessOperation')}</Text>
     {deviceReviewStatus(deviceOutcome, deviceOutcome ? currentDeviceResult?.deviceReceipt : undefined)}

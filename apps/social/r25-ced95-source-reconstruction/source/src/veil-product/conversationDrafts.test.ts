@@ -811,6 +811,22 @@ test('sending an attachment cannot silently discard a selected reply target', as
 });
 
 const localUnreadScreen = (width = 1000) => screen(width, value => ({...value, actions: [...value.actions, 'markConversationRead']}));
+// Fabric may retain the same ScrollView across navigation or a typography
+// change. Let the visible row expose real window coordinates independently
+// of any older position or unmounted viewport.
+function attachChatWindow({scroll, row}: ReturnType<typeof unreadMeasurements>, height: number) {
+  const bubble = {
+    isConnected: true,
+    getBoundingClientRect: () => ({left: 22, right: 312, top: 220, bottom: 220 + height}),
+  };
+  const viewport = {
+    isConnected: true,
+    contains: (target: unknown) => target === bubble,
+    getBoundingClientRect: () => ({left: 0, right: 370, top: 20, bottom: 520}),
+  };
+  scroll.props.ref.current = {getNativeScrollRef: () => viewport};
+  row.props.ref.current = bubble;
+}
 function unreadMeasurements(ui: ReturnType<typeof screen>) {
   const scroll = ui.control('Conversation messages');
   const row = ui.all(node => node.type === 'View' && node.props?.children?.some((child: any) =>
@@ -1356,7 +1372,7 @@ test('unread layout rejects a delayed row after system font scale changes',async
  const ui=localUnreadScreen();const old=unreadMeasurements(ui);old.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});ui.setFontScale(1.8);
  old.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,0,'old font geometry must not mark before rerender');
  ui.render();old.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,0,'old font geometry must not mark after rerender');
- const fresh=unreadMeasurements(ui);assert.notEqual(fresh.row.props.key,old.row.props.key);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:120}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
+ const fresh=unreadMeasurements(ui);assert.notEqual(fresh.row.props.key,old.row.props.key);attachChatWindow(fresh, 120);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:120}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
 });
 
 test('unread layout rejects a delayed row after window height changes',async()=>{
@@ -1376,14 +1392,14 @@ test('returning to chats does not mark unread using a previous unmounted viewpor
  const old=unreadMeasurements(ui);old.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});old.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.length,0);
  await ui.open('Friends');const view=ui.snapshot();ui.publishSnapshot({...view,viewRevision:'return-view',conversations:view.conversations.map((c:any)=>c.id==='room-a'?{...c,unreadCount:7}:c)});ui.render();
  await ui.open('Chats');assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,0,'previous viewport was unmounted');
- const fresh=unreadMeasurements(ui);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
+ const fresh=unreadMeasurements(ui);attachChatWindow(fresh, 80);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
 });
 
 test('phone reopens the same conversation without reusing the old viewport for unread',async()=>{
  let unread=0;const ui=screen(390,v=>({...v,actions:[...v.actions,'markConversationRead'],conversations:v.conversations.map((c:any)=>c.id==='room-a'?{...c,unreadCount:unread}:c)}));
  await ui.open('Room A');const old=unreadMeasurements(ui);old.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});old.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,0);
  assert.equal(ui.back(),true);unread=7;await ui.open('Room A');assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,0);
- const fresh=unreadMeasurements(ui);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
+ const fresh=unreadMeasurements(ui);attachChatWindow(fresh, 80);fresh.scroll.props.onLayout({nativeEvent:{layout:{height:500}}});fresh.row.props.onLayout({nativeEvent:{layout:{y:200,height:80}}});await ui.tick();assert.equal(ui.commands.filter(c=>c.type==='markConversationRead').length,1);
 });
 
 test('attachment invalidated by view refresh cannot silently turn its caption into a text-only send',async()=>{

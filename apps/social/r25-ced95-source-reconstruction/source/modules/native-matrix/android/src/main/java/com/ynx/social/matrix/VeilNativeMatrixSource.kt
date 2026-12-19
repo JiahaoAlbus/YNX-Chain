@@ -13,7 +13,7 @@ import org.json.JSONTokener
 internal class VeilNativeMatrixSource private constructor(
     private val ports: VeilNativeProductPorts,
     private val installedPackage: String?
-) : VeilMatrixProductBinding.NativeSource {
+) : VeilMatrixProductBinding.NativeSource, VeilDeviceReviewSource.Inspectable {
     internal class Refused(val status: Long) : IllegalStateException("VEIL_MATRIX_SOURCE_REFUSAL_$status")
     private val worker = Thread.currentThread()
     private var selector = 0L
@@ -27,8 +27,34 @@ internal class VeilNativeMatrixSource private constructor(
     private var closed = false
     private var firstFailure: Throwable? = null
     private var directoryOpenSelected = false
+    private val directoryLifetime = DirectoryLifetime()
     private var directoryFailure: Throwable? = null
     private var directoryUi: VeilOwnDirectoryUi? = null
+    // Fixed at construction. No registration setter or caller-provided
+    // authority. Only the original, scoped directory may lend its actor.
+    private val deviceCustody = VeilDeviceRevocationCustody(this, { account ->
+        worker()
+        check(transaction == null && initialized && originalIdentity != null)
+        check(identity().accountViewRef == account)
+    }) { account ->
+        directoryUi?.withScopedDirectory(account) {
+            ownDirectoryCleanupInventoryForOwner().requireReadPhase(recheck = true)
+            val row = VeilNativeMatrixSourceJni.borrowOwnDirectoryActor(selector)
+            try { VeilDeviceRevocationCustody.Actor.decode(row) }
+            finally { row.fill(0) }
+        }
+    }
+    override fun retainedDeviceReview(request: VeilSocialMessagingCoordinator.Request) =
+        deviceCustody.retainedDeviceReview(request)
+    override fun eligibleForReview(held: VeilDeviceReviewSource.Held) =
+        deviceCustody.eligibleForReview(held)
+    override fun requireReviewCurrent(held: VeilDeviceReviewSource.Held, request: VeilSocialMessagingCoordinator.Request) =
+        deviceCustody.requireReviewCurrent(held, request)
+    override fun originalReviewState(held: VeilDeviceReviewSource.Held) =
+        deviceCustody.originalReviewState(held)
+    override fun deviceReviewDrained(held: VeilDeviceReviewSource.Held) =
+        deviceCustody.deviceReviewDrained(held)
+
     internal fun observeOwnDirectoryForUi(action: String, expectedAccount: String? = null): Map<String, Any?> {
         worker()
         // Never enter transaction recovery from this independent device screen.
@@ -45,11 +71,11 @@ internal class VeilNativeMatrixSource private constructor(
             override fun revalidateData(): ByteArray {
                 // Frozen Native contract: subsequent read checks SAME captured
                 // DATA/Auth current and never dispatches another request/nonce.
-                return readOwnDirectoryDataForOwner()
+                return readOwnDirectoryDataForOwner(recheck = true)
             }
             override fun inventory() = ownDirectoryCleanupInventoryForOwner()
-            override fun close() { drainOwnDirectoryBeforeSourceClose() }
-        }).also { directoryUi = it }
+            override fun close() { drainOwnDirectoryBeforeSourceClose()?.let { throw it } }
+        }, deviceCustody::captureScopedActor).also { directoryUi = it }
         return ui.observe(action, expectedAccount)
     }
     private fun rememberDirectory(failure: Throwable) {
@@ -61,14 +87,23 @@ internal class VeilNativeMatrixSource private constructor(
         checkCurrent()
         check(!directoryOpenSelected) { "VEIL_DIRECTORY_OPEN_ALREADY_SELECTED" }
         directoryOpenSelected = true
-        try { status(VeilNativeMatrixSourceJni.openOwnDirectoryRead(selector)); checkCurrent() }
+        try {
+            status(VeilNativeMatrixSourceJni.openOwnDirectoryRead(selector))
+            directoryLifetime.opened()
+            checkCurrent()
+        }
         catch (failure: Throwable) { rememberDirectory(failure); throw failure }
     }
-    internal fun readOwnDirectoryDataForOwner(): ByteArray {
+    internal fun readOwnDirectoryDataForOwner(): ByteArray = readOwnDirectoryDataForOwner(recheck = false)
+    private fun readOwnDirectoryDataForOwner(recheck: Boolean): ByteArray {
         checkCurrent(); check(directoryOpenSelected)
         try {
+            // First read and revalidation share a JNI descriptor. Do not
+            // silently substitute one for the other if custody has changed.
+            ownDirectoryCleanupInventoryForOwner().requireReadPhase(recheck)
             val copy = VeilNativeMatrixSourceJni.readOwnDirectoryData(selector).copyOf()
             require(copy.size in 1..(4 * 1024 * 1024)) { "VEIL_DIRECTORY_DATA_LENGTH" }
+            ownDirectoryCleanupInventoryForOwner().requireReadPhase(recheck = true)
             checkCurrent()
             return copy
         } catch (failure: Throwable) { rememberDirectory(failure); throw failure }
@@ -77,6 +112,31 @@ internal class VeilNativeMatrixSource private constructor(
         val authHeld: Boolean, val closing: Boolean, val readSelected: Boolean,
         val firstPresent: Boolean, val originalFirstRaw: Int) {
         val held: Boolean get() = parentHeld || authHeld
+        fun requireReadPhase(recheck: Boolean) {
+            if (firstPresent) throw Refused(originalFirstRaw.toLong())
+            check(started && parentHeld && authHeld && !closing && readSelected == recheck) {
+                "VEIL_DIRECTORY_ORIGINAL_PHASE_CHANGED"
+            }
+        }
+    }
+    // The same Source retains its one slot even after both children drain.
+    // A missing slot is not a close acknowledgement for a known original.
+    internal class DirectoryLifetime {
+        private var started = false
+        private var closing = false
+        var drained = false
+            private set
+        fun opened() { started = true }
+        fun beginClose() { closing = true }
+        fun observe(facts: DirectoryCleanupInventory) {
+            if (facts.started) started = true
+            check(!started || facts.started) { "VEIL_DIRECTORY_ORIGINAL_MISSING" }
+            if (closing && started && !facts.held) {
+                check(facts.closing) { "VEIL_DIRECTORY_CLOSE_UNCONFIRMED" }
+                drained = true
+            }
+            check(!drained || !facts.held) { "VEIL_DIRECTORY_OWNER_CHANGED" }
+        }
     }
     internal fun ownDirectoryCleanupInventoryForOwner(): DirectoryCleanupInventory {
         worker(); check(!closed && selector > 0)
@@ -89,15 +149,23 @@ internal class VeilNativeMatrixSource private constructor(
             if (out[1] == 0L) require((2..7).all { out[it] == 0L })
             if (out[6] == 0L) require(out[7] == 0L)
             return DirectoryCleanupInventory(out[1] == 1L, out[2] == 1L, out[3] == 1L,
-                out[4] == 1L, out[5] == 1L, out[6] == 1L, out[7].toInt())
+                out[4] == 1L, out[5] == 1L, out[6] == 1L, out[7].toInt()).also(directoryLifetime::observe)
         } finally { out.fill(0) }
     }
     private fun drainOwnDirectoryBeforeSourceClose(): Throwable? {
         // Cleanup never needs current, another factory or a fresh nonce.
-        try {
-            val code = VeilNativeMatrixSourceJni.closeOwnDirectoryRead(selector)
-            if (code != 0) rememberDirectory(Refused(code.toLong()))
-        } catch (failure: Throwable) { rememberDirectory(failure) }
+        if (!directoryLifetime.drained) {
+            if (directoryOpenSelected) {
+                deviceCustody.retireDirectory()
+                directoryLifetime.beginClose()
+            }
+            try {
+                val code = VeilNativeMatrixSourceJni.closeOwnDirectoryRead(selector)
+                if (code != 0) rememberDirectory(Refused(code.toLong()))
+            } catch (failure: Throwable) { rememberDirectory(failure) }
+        }
+        // Even a drained child still needs a consistent inventory before
+        // parent close. Re-observe the slot without selecting another close.
         val inventory = try { ownDirectoryCleanupInventoryForOwner() }
         catch (failure: Throwable) { rememberDirectory(failure); throw failure }
         if (inventory.firstPresent) rememberDirectory(Refused(inventory.originalFirstRaw.toLong()))

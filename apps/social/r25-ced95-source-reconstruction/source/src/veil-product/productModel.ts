@@ -45,6 +45,8 @@ export type VeilAuthorizedSnapshot = Readonly<{
   contacts: readonly VeilContact[]; contactRequests: readonly VeilContactRequest[];
   blockedContacts: readonly VeilBlockedContact[];
   moments: readonly VeilMoment[]; devices: readonly VeilDevice[];
+  // A negative capability only. Absence does not grant review or prove a slot.
+  deviceDirectoryOnly?: true;
   audiences: readonly Readonly<{ id: string; label: string }>[];
   recoveries: readonly VeilRecoveryItem[];
   // Native-supported capability projection is a UI hint, never authorization.
