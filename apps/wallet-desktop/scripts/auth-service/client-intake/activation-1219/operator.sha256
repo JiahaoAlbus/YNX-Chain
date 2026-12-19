@@ -1,0 +1,9 @@
+34850210691e925f8e694aae69a3c7b33a208abea9b89e27ff6a640ed2bd814c  src/wallet-client-ledger.mjs
+21ee275dbcc2a66d8514510476c732be54d50e4838899b6f95d07cd015f448c0  scripts/auth-service/commissioning/stage.mjs
+07ab48967847cfee42ec53c47fd7f74968dcdcc6a00c75437a40b72689a72394  scripts/auth-service/client-intake/issuer-1219/launcher.mjs
+bcdfbc6a62cfd6a401ac86d514370b4471d94e88aaa7da4d1a520074046487cb  scripts/auth-service/client-intake/installer-1219/graph.mjs
+b28db365c4f9ded458cd2e029a13d41b4589a94722e1ded242686efb5cb78b34  scripts/auth-service/client-intake/installer-1219/inspect.mjs
+f75339ced263d46190e284060277125abeb9c40114f5afe6a2d2b3d2217c52c5  scripts/auth-service/client-intake/activation-1219/process.mjs
+d74f78aff298e16a2a48c4dd7a00220a11b3882655116964fa4025831036cb93  scripts/auth-service/client-intake/activation-1219/lookup.mjs
+11eb60e67b111bb64d65c159d565a88befbc8c93db158e635a4f73fbfce9f606  scripts/auth-service/client-intake/activation-1219/resume.mjs
+6ee94e29d228394f4fde41f5eac07f57487a1ad4198b269382a0a38db2ddc3b6  scripts/auth-service/client-intake/activation-1219/draft.mjs
