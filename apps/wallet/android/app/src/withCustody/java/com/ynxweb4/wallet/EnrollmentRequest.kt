@@ -33,6 +33,14 @@ internal fun supportsRequest(level: Int, api: Int, protectedConfirmation: Boolea
         3 -> api >= 31 && strongBox
         else -> false
     }
+// Fresh OS observations only. This check neither authenticates the user nor
+// establishes key protection or issuer approval. Retained inquiries do not call it.
+internal fun requireNewRequestDevice(api: Int, deviceSecure: Boolean, strongEnrolled: Boolean,
+                                     level: Int, protectedConfirmation: Boolean, strongBox: Boolean) {
+    check(api >= 30 && deviceSecure && strongEnrolled &&
+        supportsRequest(level, api, protectedConfirmation, strongBox))
+}
+
 // The issuer's "inspect" command hashes the signed body. Its separate
 // ChallengeHandoff verifier also prints the hash of the attestation challenge.
 // Keep the two distinct when comparing with the operator's public evidence.

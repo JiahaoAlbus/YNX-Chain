@@ -66,9 +66,9 @@ internal fun approvalReadiness(host: Activity): WritableMap {
 // credential checks at the write boundary without accepting JS observations.
 internal fun requireRequestDevice(host: Activity, issuer: IssuerChallenge) {
     val api = Build.VERSION.SDK_INT
-    check(api >= 30 && checkNotNull(host.getSystemService(KeyguardManager::class.java)).isDeviceSecure)
-    check(BiometricManager.from(host).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-        BiometricManager.BIOMETRIC_SUCCESS)
-    check(supportsRequest(issuer.minimum, api, ConfirmationPrompt.isSupported(host),
-        api >= 31 && host.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)))
+    check(api >= 30)
+    requireNewRequestDevice(api, checkNotNull(host.getSystemService(KeyguardManager::class.java)).isDeviceSecure,
+        BiometricManager.from(host).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS, issuer.minimum, ConfirmationPrompt.isSupported(host),
+        api >= 31 && host.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE))
 }

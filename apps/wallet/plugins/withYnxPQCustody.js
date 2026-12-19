@@ -15,6 +15,10 @@ dependencies {
     releaseImplementation project(':ynx-pq-custody')
 }
 // YNX_PQ_NATIVE_DEPENDENCY_END`;
+// Preserve the checked-in internal lab dependency without adding it to a fresh
+// production project. Both recognized blocks still require exact bytes.
+const labVariantDependency=variantDependency.replace("    releaseImplementation project(':ynx-pq-custody')",
+  "    releaseImplementation project(':ynx-pq-custody')\n    custodyLabImplementation project(':ynx-pq-custody')");
 const variantPackage=`// YNX_PQ_NATIVE_PACKAGE_BEGIN
           registerCustody(this)
           // YNX_PQ_NATIVE_PACKAGE_END`;
@@ -55,8 +59,9 @@ function patchDependency(source){
     for(const variant of ['debug','release']){
       if(source.split(variant+".java.srcDir 'src/withCustody/java'").length!==2)throw Error('Unrecognized PQ variant');
     }
-    if(!source.includes(variantDependency))throw Error('Unrecognized PQ dependency registration');
-    return exactBlock(source,variantDependency,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
+    const expected=source.includes(labVariantDependency)?labVariantDependency:variantDependency;
+    if(!source.includes(expected))throw Error('Unrecognized PQ dependency registration');
+    return exactBlock(source,expected,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
   }
   return exactBlock(source,dependency,'// YNX_PQ_NATIVE_DEPENDENCY_BEGIN');
 }

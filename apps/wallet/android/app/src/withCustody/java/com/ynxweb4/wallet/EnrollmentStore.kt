@@ -136,7 +136,7 @@ internal class EnrollmentStore private constructor(
         query
     }
 
-    fun exportRequest(expected: String?): ByteArray = synchronized(guard) {
+    fun exportRequest(expected: String?, requireCreationDevice: () -> Unit): ByteArray = synchronized(guard) {
         val current = checkNotNull(issuer)
         check(!present(claim) && !present(challenge) && !keyStore().containsAlias(ALIAS))
         if (expected != null) {
@@ -145,6 +145,10 @@ internal class EnrollmentStore private constructor(
             return@synchronized bytes
         }
         check(!present(request) && !present(reply))
+        // The unlocked Account entry can create the first request too. Recheck
+        // live Android requirements inside this owner before reserving anything.
+        // An existing exact copy is not a new enrollment attempt.
+        requireCreationDevice()
         val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
         reserve(request, current.request(version, signer, nonce))
         originalRequest(false)

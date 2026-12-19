@@ -43,3 +43,10 @@ test('both normal variants keep the strong module, offline build has separate id
   assert.match(manifest,/android:allowBackup="false"/);
   assert.match(manifest,/intent-filter tools:node="removeAll"/);
 });
+
+test('the checked-in lab dependency remains exact and never enters a clean registration',()=>{
+  const source=read('../android/app/build.gradle'),patch=plugin.patches.patchDependency;
+  assert.equal(patch(source),source);
+  assert.throws(()=>patch(source.replace("custodyLabImplementation project(':ynx-pq-custody')","custodyLabImplementation project(':unexpected')")),/Unrecognized/);
+  assert.doesNotMatch(patch(''),/custodyLabImplementation/);
+});

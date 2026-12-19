@@ -34,7 +34,7 @@ test("actual App creation handler keeps only intent through Settings and require
   let enrolled=false,materialCalls=0,pending:any=null,mode="closed",intent:any=null,busy=false;
   const operations=new WalletOperationLifecycle();
   const context={busy:false,setupStarting:{current:false},setupAttempt:{current:0},operations,RECOVERY_DISPLAY_MS,
-    setSetupBinding:()=>{},createMobileMnemonic,AppState:{currentState:"active"},manifest:{accounts:[]},BiometricProtectionRequired,prepareProtectedWallet,
+    setNotice:()=>{},setupInterrupted:"Setup interrupted",setSetupBinding:()=>{},createMobileMnemonic,AppState:{currentState:"active"},manifest:{accounts:[]},BiometricProtectionRequired,prepareProtectedWallet,
     assertStrongBiometrics:async()=>checkBiometricProtection(capabilities(true,enrolled)),
     getRandomBytesAsync:async(count:number)=>{materialCalls++;return new Uint8Array(count).fill(1)},
     setBusy:(value:boolean)=>{busy=value},setError:()=>{},setPendingRecovery:(value:any)=>{pending=value},setSetup:(value:string)=>{mode=value},setProtectionIntent:(value:any)=>{intent=value},localizeError:(_l:any,e:Error)=>e.message,locale:"en",
@@ -95,6 +95,7 @@ for (const offlineQA of [true,false])test(`actual Settings return rechecks avail
     AppState:{currentState:"active",addEventListener:(_name:string,cb:typeof active)=>{active=cb;return {remove(){}}}},
     useEffect:(effect:typeof effects[number])=>effects.push(effect),offlineQA,operations,
     rootScope:operations.scope(),selectedRef:{current:null},cancelAuthorization:()=>{},dispatchLock:()=>{},
+    setupOpen:{current:false},setNotice:()=>{},setupInterrupted:"Setup interrupted",
     setupAttempt:{current:0},setupStarting:{current:false},setPendingRecovery:(value:unknown)=>assert.equal(value,null),
     setSetupBinding:(value:unknown)=>assert.equal(value,null),setSetup:(mode:string)=>assert.equal(mode,"closed"),setBusy:()=>{},
     walletConnectRuntime:{restore:async()=>{restores++}},loadHandler:{current:()=>{reloads++}},

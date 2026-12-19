@@ -334,7 +334,7 @@ class ApprovalEnrollmentActivity : Activity() {
             val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else {
                 check(supported(checkNotNull(store.issuer).minimum))
                 if (requestOnly) requireRequestDevice(this, checkNotNull(store.issuer))
-                store.exportRequest(selected.expected)
+                store.exportRequest(selected.expected) { requireRequestDevice(this, checkNotNull(store.issuer)) }
             }
             checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(bytes) }
             checkNotNull(contentResolver.openInputStream(target)).use {

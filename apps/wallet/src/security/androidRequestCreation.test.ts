@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+
+const native = new URL("../../android/app/src/withCustody/java/com/ynxweb4/wallet/", import.meta.url);
+const read = (name: string) => readFileSync(new URL(name, native), "utf8");
+
+test("both native request entries supply the live creation check at the store write boundary", () => {
+  const activity = read("ApprovalEnrollmentActivity.kt");
+  assert.match(activity, /store\.exportRequest\(selected\.expected\)\s*\{\s*requireRequestDevice\(this, checkNotNull\(store\.issuer\)\)\s*\}/);
+  const store = read("EnrollmentStore.kt");
+  const start = store.indexOf("fun exportRequest(");
+  const body = store.slice(start, store.indexOf("fun inspectHistoricalReply", start));
+  assert.match(body, /requireCreationDevice: \(\) -> Unit\): ByteArray = synchronized\(guard\)/);
+  const copyReturn = body.indexOf("return@synchronized bytes");
+  const noOriginal = body.indexOf("check(!present(request) && !present(reply))");
+  const gate = body.indexOf("requireCreationDevice()");
+  const nonce = body.indexOf("SecureRandom()");
+  const reserve = body.indexOf("reserve(request,");
+  assert.ok(copyReturn >= 0 && copyReturn < noOriginal && noOriginal < gate && gate < nonce && nonce < reserve,
+    "only a new request rechecks the live device, before nonce generation and exclusive reservation");
+});
+
+test("retained original inquiry stays independent of enrollment and exposes only its checked projection", () => {
+  const store = read("EnrollmentStore.kt");
+  const start = store.indexOf("fun originalInquiry()");
+  const body = store.slice(start, store.indexOf("fun exportRequest(", start));
+  assert.match(body, /originalRequest\(true\)/);
+  assert.match(body, /\.inquiry\(\)/);
+  assert.match(body, /check\(originalRequest\(true\)\.contentEquals\(bytes\)\)/);
+  assert.doesNotMatch(body, /requireRequestDevice|requireCreationDevice|reserve\(|keyStore\(/);
+});

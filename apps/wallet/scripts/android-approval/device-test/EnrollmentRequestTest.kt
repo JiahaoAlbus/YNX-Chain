@@ -62,4 +62,13 @@ fun main() {
         for (bad in listOf(0,1,4)) check(!supportsRequest(bad, api, confirmation, box))
     }
     println("PASS enrollment minimum and protected confirmation controls")
+    for (api in 27..36) for (secure in listOf(false, true)) for (strong in listOf(false, true))
+        for (confirmation in listOf(false, true)) for (box in listOf(false, true)) for (level in 0..4) {
+            val accepted = runCatching { requireNewRequestDevice(api, secure, strong, level, confirmation, box) }.isSuccess
+            check(accepted == (api >= 30 && secure && strong && supportsRequest(level, api, confirmation, box)))
+        }
+    // Losing enrolled biometrics never makes a retained locator unavailable.
+    denied { requireNewRequestDevice(36, true, false, 2, true, false) }
+    check(upgraded.inquiry() == fresh.inquiry())
+    println("PASS first request requires live secure lock, strong enrollment and exact hardware minimum; retained inquiry stays read-only")
 }
