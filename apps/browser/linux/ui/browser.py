@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fcntl
-from html import escape
 import json
 import os
 import re
@@ -26,6 +25,10 @@ PRIVATE_WAIT_NOTICE_SECONDS = 12
 PRIVATE_RESPONSE_SECONDS = {'tor': 75, 'nym': 105, 'chain': 105}
 PRIVATE_COMMIT_SECONDS = 45
 PAINT_WORLD = 'ynx-private-presentation-v1'
+# Only these booleans leave an isolated WebKit script world on request. Do not
+# instantiate a peer, inject overrides, fetch a resource or inspect page text.
+RTC_SURFACE_SCRIPT = """JSON.stringify([typeof RTCPeerConnection!=='undefined',
+ typeof webkitRTCPeerConnection!=='undefined',typeof RTCDataChannel!=='undefined'])"""
 PAINT_BOOLEAN_SCRIPT = """(function(){try{return JSON.stringify({
  available:typeof PerformanceObserver!=='undefined' &&
    Array.prototype.indexOf.call(PerformanceObserver.supportedEntryTypes||[],'paint')>=0,
@@ -38,6 +41,7 @@ SHORTCUTS = (
     ('Ctrl+R', '刷新 / Reload'), ('Esc', '停止加载 / Stop'),
     ('Ctrl+Tab / Ctrl+Shift+Tab', '切换标签 / Switch tab'),
     ('Ctrl+D', '收藏当前普通页 / Bookmark'),
+    ('Ctrl+Shift+I', '连接详情 / Connection details'),
     ('Ctrl+1…8 / Ctrl+9', '选择标签 / Last tab'),
     ('Ctrl+Alt+0', '返回模式选择页 / Mode selector'),
     ('Ctrl+Alt+1 / 2 / 3', '切换模式 / Modes'),
@@ -118,7 +122,7 @@ def shortcut_action(key, control=False, shift=False, alt=False, super_key=False)
         if key in ('Tab', 'ISO_Left_Tab'):
             return 'previous-tab' if shift or key == 'ISO_Left_Tab' else 'next-tab'
         if shift:
-            return 'reopen' if key.lower() == 't' else None
+            return {'t': 'reopen', 'i': 'connection'}.get(key.lower())
         if key in '12345678' and len(key) == 1:
             return 'tab-' + key
         if key == '9':
@@ -129,6 +133,17 @@ def shortcut_action(key, control=False, shift=False, alt=False, super_key=False)
     if not control and not alt and not shift and key == 'Escape':
         return 'stop'
     return None
+
+
+def rtc_surface_description(value):
+    try:
+        data = json.loads(value) if type(value) is str and len(value) < 64 else None
+    except ValueError:
+        data = None
+    if type(data) is not list or len(data) != 3 or any(type(x) is not bool for x in data):
+        return '此页的 WebRTC 接口状态未知'
+    return ('检测到 WebRTC 接口，未尝试通信' if any(data)
+            else '此页未暴露所检查的 WebRTC 接口')
 
 
 def retained_record(tab):
@@ -149,20 +164,6 @@ def web_address(value):
                 and (parts.port is None or 0 < parts.port < 65536))
     except (ValueError, TypeError, AttributeError):
         return False
-
-
-def private_navigation_html(target, has_history):
-    """A local, script-free document for a single explicit address-bar GET."""
-    if not web_address(target):
-        raise ValueError('不支持此地址')
-    # WebKitGTK 2.54.3 treats refresh delays <= 1s as replacement. A hidden
-    # load_html document has no item of its own to replace on an existing tab.
-    delay = 2 if has_history else 0
-    return ('<!doctype html><meta charset="utf-8">'
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-            'base-uri \'none\'; form-action \'none\'">'
-            '<meta name="referrer" content="no-referrer">'
-            f'<meta http-equiv="refresh" content="{delay};url={escape(target, quote=True)}">')
 
 
 def same_private_target(actual, expected):
@@ -511,6 +512,7 @@ class Browser:
             self.notebook.set_current_page(active if isinstance(active, int) and 0 <= active < len(self.tabs) else 0)
         self.restoring = False
         self.window.show_all()
+        self.controller.state_changed = self._poll
         self.controller.attach(self.window)
         if self.current() is not None:
             GLib.idle_add(self._reveal_tab, self.current())
@@ -751,6 +753,9 @@ class Browser:
             elif name == 'enable-webrtc':
                 view.destroy()
                 raise RuntimeError('此 WebKit 缺少必需的 WebRTC 禁用能力')
+        if settings.get_property('enable-webrtc'):
+            view.destroy()
+            raise RuntimeError('此 WebKit 未能关闭 WebRTC，已阻止加载')
         settings.set_property('javascript-can-open-windows-automatically', False)
         view.connect('decide-policy', self._policy, tab)
         view.connect('create', self._create_popup, tab)
@@ -1168,16 +1173,16 @@ class Browser:
             previous.set_valign(G.Align.FILL)
             presentation.stage.add_overlay(previous)
             presentation.stage.set_overlay_pass_through(previous, False)
-        hint = G.Box(orientation=G.Orientation.VERTICAL, spacing=6)
+        hint = G.Box(spacing=8)
         hint.get_style_context().add_class('render-hint')
-        hint.set_halign(G.Align.CENTER)
-        hint.set_valign(G.Align.CENTER)
+        hint.set_halign(G.Align.START)
+        hint.set_valign(G.Align.END)
         presentation.spinner = G.Spinner()
         presentation.spinner.start()
         hint.pack_start(presentation.spinner, False, False, 0)
         presentation.message = G.Label(xalign=0.5)
         presentation.message.set_line_wrap(True)
-        presentation.message.set_max_width_chars(62)
+        presentation.message.set_max_width_chars(36)
         hint.pack_start(presentation.message, False, False, 0)
         buttons = G.Box(spacing=8)
         buttons.set_halign(G.Align.CENTER)
@@ -1238,8 +1243,11 @@ class Browser:
         presentation.checking = True
         # One outstanding read, with a short high-frequency window on first
         # commit. No "success by timeout" and no background JavaScript loop.
-        fast = now < presentation.fast_poll_until and self.current() is tab
-        presentation.next_check = now + (0.044 if fast else 0.48)
+        active = self.current() is tab
+        fast = active and now < presentation.fast_poll_until
+        slow_paint = active and now < presentation.fast_poll_until + 12
+        interval_ms = 50 if fast else 120 if slow_paint else 500
+        presentation.next_check = now + interval_ms * .0009
         def completed(sender, result, *_):
             try:
                 value = sender.evaluate_javascript_finish(result)
@@ -1254,7 +1262,7 @@ class Browser:
                     self._present_private(tab, sender, opening, presentation, confirmed=True)
                 else:
                     self._presentation_hint(tab, opening, presentation)
-                    if (fast and data['available'] and not presentation.fast_poll_pending
+                    if (slow_paint and data['available'] and not presentation.fast_poll_pending
                             and hasattr(getattr(self, 'GLib', None), 'timeout_add')):
                         presentation.fast_poll_pending = True
                         def next_frame():
@@ -1262,7 +1270,7 @@ class Browser:
                             if self._presentation_current(tab, sender, opening, presentation, generation):
                                 self._request_private_paint(tab, sender, opening, time.monotonic())
                             return False
-                        self.GLib.timeout_add(50, next_frame)
+                        self.GLib.timeout_add(interval_ms, next_frame)
             except Exception:
                 if self._presentation_current(tab, sender, opening, presentation, generation):
                     presentation.checking = False
@@ -1342,6 +1350,8 @@ class Browser:
             candidate.destroy()
 
     def _open_private(self, tab, url):
+        if not web_address(url):
+            raise ValueError('不支持此地址')
         previous = tab.view
         current = previous.get_back_forward_list().get_current_item() if previous else None
         # Preserve back/forward entries in memory only. GTK restore_session_state
@@ -1349,7 +1359,6 @@ class Browser:
         state = previous.get_session_state() if current is not None else None
         if current is not None and state is None:
             raise ValueError('无法保留现有页面历史，未发送请求')
-        html = private_navigation_html(url, current is not None)
         tab.opening = PrivateNavigation(url, previous, time.monotonic() + 15)
         tab.view = None
         try:
@@ -1364,7 +1373,11 @@ class Browser:
             if not self._available() or tab.view is not view:
                 raise ValueError('连接已停止，未发送请求')
             self._mount_private_presentation(tab, view, tab.opening)
-            view.load_html(html, None)
+            # Native address-bar loading creates a new GET, without deriving a
+            # Referer from the restored history. Unlike a meta refresh, it adds
+            # a normal history entry without a fixed delay or a local shim.
+            # The exact-target/GET/no-Referer policy still admits the request.
+            view.load_uri(url)
         except Exception:
             self._discard_opening(tab)
             raise
@@ -2083,6 +2096,7 @@ class Browser:
                 ('刷新 / 停止  Ctrl+R / Esc', lambda *_: self.reload_stop()),
                 ('书签', lambda *_: self._show_library('bookmarks')),
                 ('历史记录', lambda *_: self._show_library('history')), ('自定义搜索引擎', self._custom_search),
+                ('连接详情  Ctrl+Shift+I', self._show_connection),
                 ('快捷键 / Shortcuts', self._show_shortcuts),
                 ('返回模式选择页  Ctrl+Alt+0（系统快捷键）', None),
                 ('关闭当前标签  Ctrl+W', lambda *_: self.close_tab(self.current())),
@@ -2092,6 +2106,63 @@ class Browser:
     def _focus_address(self, *_):
         self.address.grab_focus()
         self.address.select_region(0, -1)
+
+    def _show_connection(self, *_):
+        G = self.Gtk
+        dialog = G.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
+            message_type=G.MessageType.INFO, buttons=G.ButtonsType.CLOSE,
+            text=route_name(self.route) + ' · 连接详情')
+        self.dialogs.add(dialog)
+        def dispose(sender, *_):
+            self.dialogs.discard(sender)
+            sender.destroy()
+        dialog.connect('response', dispose)
+        dialog.connect('destroy', lambda sender: self.dialogs.discard(sender))
+        try:
+            status = self.controller.status()
+            details = self.controller.connection_details()
+        except (AttributeError, OSError, ValueError):
+            status, details = '当前无法读取连接状态', None
+        lines = [status]
+        tab = self.current()
+        view = tab.view if tab else None
+        if details is not None:
+            count, local = details
+            lines.append(f'本次窗口转发了 {count} 个 TCP 连接（不含连通性检查）')
+            lines.append('页面网络接口仅有本机回环' if local else '未确认页面网络隔离')
+            lines.append('域名交由所选线路解析' if self.private else '域名由普通网络解析')
+        inspect = (details is not None and view is not None and not tab.internal
+                   and tab.committed and not tab.opening and web_address(tab.url))
+        if inspect:
+            settings = view.get_settings()
+            lines.append('WebRTC 引擎开关' + ('已开启' if settings.get_property('enable-webrtc') else '已关闭'))
+        def display(surface):
+            dialog.format_secondary_text('\n'.join([*lines, surface,
+                '仅显示打开详情时的状态，不代表所有流量均已验证。']))
+        display('正在读取此页的 WebRTC 接口…' if inspect else '打开网页后可查看 WebRTC 接口状态。')
+        dialog.show_all()
+        if not inspect:
+            return
+        starting_url = tab.url
+        def finish(sender, result, *_):
+            try:
+                data = sender.evaluate_javascript_finish(result)
+                label = rtc_surface_description(data.to_string() if data.is_string() else '')
+            except Exception:
+                label = '此页的 WebRTC 接口状态未知'
+            if dialog not in self.dialogs or self.destroying:
+                return
+            if (self.current() is not tab or tab.view is not sender or starting_url != tab.url
+                    or tab.opening or not self._ready()):
+                dispose(dialog)
+                return
+            display(label)
+        try:
+            view.evaluate_javascript(RTC_SURFACE_SCRIPT, -1, 'ynx-network-readback-v1',
+                                     'ynx-local-interface-check', None, finish, None)
+        except Exception:
+            if dialog in self.dialogs:
+                display('此页的 WebRTC 接口状态未知')
 
     def _show_shortcuts(self, *_):
         dialog = self.Gtk.MessageDialog(transient_for=self.window, modal=True,
@@ -2225,7 +2296,13 @@ class Browser:
             self.user_disconnected = False
             self.disconnect_issue = ''
             try:
-                self.controller.reconnect()
+                # Use only the offer that was shown on this button. A click
+                # made before a status transition must not opt into a reset.
+                ticket = getattr(self, 'reply_offer', None)
+                if ticket is None:
+                    self.controller.reconnect()
+                else:
+                    self.controller.reconnect(new_reply=ticket)
             except Exception:
                 self.user_disconnected = was_paused
                 raise
@@ -2276,6 +2353,17 @@ class Browser:
             waiting = '已停止此窗口联网；等待连接退出，未自动重试。'
             retry = '已停止此窗口联网；可点击重新连接，之后手动重试网页。'
             text = getattr(self, 'disconnect_issue', '') or (retry if retryable and not connecting else waiting)
+        ticket = None
+        if self.route == 'nym' and not ready and retryable and not connecting and offered:
+            ticket = getattr(self.controller, 'new_reply_offer', lambda: None)()
+        if ticket is not None:
+            text = (('连接已断开' if paused else text) + '。新会话不会重发之前的请求。')
+        if ticket != getattr(self, 'reply_offer', None):
+            self.reconnect_button.set_label('新会话重连' if ticket is not None else '重新连接')
+            self.reconnect_button.set_tooltip_text(
+                '保留此窗口的 Nym 身份和网关，使用新的回复存储。旧请求不会自动重发。'
+                if ticket is not None else '重新建立所选线路，不会自动提交旧请求')
+        self.reply_offer = ticket
         summary = connection_status(self.route, ready, connecting and not paused and offered,
                                     retryable and not connecting and offered, text)
         self.route_label.set_text(summary)
@@ -2448,31 +2536,68 @@ class Browser:
     def _destination(self, download, filename):
         state = self.downloads.get(download)
         response = download.get_response()
-        if (not state or state['cancelled'] or not self._available() or not response
+        if (not state or state['cancelled'] or state['failed'] or state.get('chooser')
+                or state['stage'] is not None or not self._available() or not response
                 or response.get_status_code() >= 400 or not self.search.allows(response.get_uri())):
             self._cancel_download(download)
             return True
         G = self.Gtk
-        dialog = G.FileChooserDialog(title='保存下载文件', transient_for=self.window, action=G.FileChooserAction.SAVE)
-        dialog.add_buttons('取消', G.ResponseType.CANCEL, '保存', G.ResponseType.OK)
+        # WebKitGTK >= 2.40 keeps this decision pending when we return True.
+        # A recursive Gtk.Dialog.run() lets stop, failure and teardown reenter
+        # WebKit while its original decide-destination frame is still live.
         try:
             directory = default_download_directory()
+            dialog = G.FileChooserDialog(title='保存下载文件', transient_for=self.window,
+                                         action=G.FileChooserAction.SAVE, modal=True)
+            state['chooser'] = dialog
+            self.dialogs.add(dialog)
+            dialog.add_buttons('取消', G.ResponseType.CANCEL, '保存', G.ResponseType.OK)
             if not dialog.set_current_folder(str(directory)):
                 raise ValueError('无法选中下载目录')
-        except (OSError, ValueError) as error:
-            dialog.destroy()
+            dialog.set_current_name(suggested_name(filename))
+            dialog.connect('response', lambda owner, answer:
+                           self._download_choice(download, state, owner, answer))
+            dialog.connect('destroy', lambda owner:
+                           self._chooser_destroyed(download, state, owner))
+            dialog.show()
+        except Exception as error:
             self._notice('下载目录不可用：' + str(error))
             self._cancel_download(download)
-            return True
-        dialog.set_current_name(suggested_name(filename))
-        self.dialogs.add(dialog)
-        answer = dialog.run()
-        target = dialog.get_filename()
+        return True
+
+    def _dismiss_chooser(self, state):
+        dialog = state.pop('chooser', None)
+        if dialog is not None:
+            self.dialogs.discard(dialog)
+            dialog.destroy()
+
+    def _chooser_destroyed(self, download, state, dialog):
         self.dialogs.discard(dialog)
-        dialog.destroy()
-        if answer != G.ResponseType.OK or not target or state['cancelled'] or not self._available():
+        if state.get('chooser') is dialog:
+            state.pop('chooser')
+            if self.downloads.get(download) is state:
+                self._cancel_download(download)
+
+    def _download_choice(self, download, state, dialog, answer):
+        if self.downloads.get(download) is not state or state.get('chooser') is not dialog:
+            return
+        try:
+            target = dialog.get_filename() if answer == self.Gtk.ResponseType.OK else None
+        except Exception:
+            self._notice('未能读取保存位置，请重新选择。')
+            target = None
+        finally:
+            self._dismiss_chooser(state)
+        if (not target or state['cancelled'] or state['failed'] or not self._available()
+                or self.downloads.get(download) is not state):
+            if self.downloads.get(download) is state and not state['failed']:
+                self._cancel_download(download)
+            return
+        response = download.get_response()
+        if (not response or response.get_status_code() >= 400
+                or not self.search.allows(response.get_uri())):
             self._cancel_download(download)
-            return True
+            return
         try:
             target = Path(target)
             if target.exists() or target.is_symlink():
@@ -2481,11 +2606,11 @@ class Browser:
             stage = directory / 'payload.part'
             state['stage'], state['target'] = stage, target
             download.set_destination(stage.as_uri())
-            state['label'].set_text('下载中：' + target.name)
-        except (OSError, ValueError) as error:
+            if self.downloads.get(download) is state and not (state['failed'] or state['cancelled']):
+                state['label'].set_text('下载中：' + target.name)
+        except Exception as error:
             self._notice('无法保存：' + str(error))
             self._cancel_download(download)
-        return True
 
     def _download_progress(self, download, *_):
         state = self.downloads.get(download)
@@ -2496,7 +2621,10 @@ class Browser:
     def _cancel_download(self, download):
         state = self.downloads.get(download)
         if state:
+            if state['cancelled'] or state['failed']:
+                return
             state['cancelled'] = True
+            self._dismiss_chooser(state)
             state['label'].set_text('已取消下载')
             state['cancel'].set_sensitive(False)
         download.cancel()
@@ -2517,6 +2645,7 @@ class Browser:
         state = self.downloads.get(download)
         if state:
             state['failed'] = True
+            self._dismiss_chooser(state)
             state['label'].set_text('已取消下载' if state['cancelled'] else friendly_error(error.message, '下载'))
             state['label'].set_tooltip_text(str(error.message))
 
@@ -2524,6 +2653,7 @@ class Browser:
         state = self.downloads.pop(download, None)
         if not state:
             return
+        self._dismiss_chooser(state)
         stage = state['stage']
         try:
             if not state['cancelled'] and not state['failed'] and self._available() and stage and stage.is_file():
@@ -2560,7 +2690,9 @@ class Browser:
             shift=bool(event.state & modifiers.SHIFT_MASK),
             alt=bool(event.state & modifiers.MOD1_MASK),
             super_key=bool(event.state & (modifiers.SUPER_MASK | modifiers.META_MASK)))
-        if action == 'address':
+        if action == 'connection':
+            self._show_connection()
+        elif action == 'address':
             self.address.grab_focus()
             self.address.select_region(0, -1)
         elif action == 'new':

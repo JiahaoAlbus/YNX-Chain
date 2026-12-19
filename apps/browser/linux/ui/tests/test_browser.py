@@ -23,6 +23,9 @@ class Widget:
     def set_text(self, text):
         self.text = text
 
+    def set_label(self, text):
+        self.text = text
+
     def set_sensitive(self, value):
         self.sensitive = value
 
@@ -110,6 +113,70 @@ class StoreTests(unittest.TestCase):
 
 
 class ControlTests(unittest.TestCase):
+    def destination(self, directory):
+        from unittest.mock import Mock, patch
+        browser = self.browser()
+        browser._available = Mock(return_value=True)
+        browser._notice = Mock()
+        browser.window = object()
+        browser.dialogs = set()
+        browser.search = Mock()
+        browser.Gtk = Mock()
+        browser.Gtk.ResponseType.OK = 1
+        browser.Gtk.ResponseType.CANCEL = 0
+        dialog = browser.Gtk.FileChooserDialog.return_value
+        dialog.run.side_effect = AssertionError('nested GTK loop inside WebKit')
+        dialog.get_filename.return_value = str(Path(directory) / 'test.csv')
+        download = Mock()
+        download.get_response.return_value.get_status_code.return_value = 200
+        download.get_response.return_value.get_uri.return_value = 'https://example.org/test.csv'
+        state = browser.downloads[download] = dict(stage=None, target=None, label=Widget(),
+                                                    cancel=Widget(), cancelled=False, failed=False)
+        with patch.object(ui, 'default_download_directory', return_value=Path(directory)):
+            self.assertTrue(browser._destination(download, 'test.csv'))
+        dialog.run.assert_not_called()
+        self.assertIn(dialog, browser.dialogs)
+        handlers = {call.args[0]:call.args[1] for call in dialog.connect.call_args_list}
+        download.set_destination.assert_not_called()
+        return browser, state, download, dialog, handlers
+
+    def test_async_download_rechecks_before_setting_one_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            b, state, d, dialog, handlers = self.destination(directory)
+            handlers['response'](dialog, 1)
+            handlers['response'](dialog, 1)
+            handlers['destroy'](dialog)
+            self.assertFalse(b.dialogs)
+            self.assertEqual(state['target'], Path(directory) / 'test.csv')
+            d.set_destination.assert_called_once_with(state['stage'].as_uri())
+            d.cancel.assert_not_called()
+            self.assertFalse(state['target'].exists())
+
+    def test_chooser_retired_on_cancel_loss_or_completion(self):
+        for event in ('cancel', 'destroy', 'loss', 'failed', 'finished', 'stop', 'forbidden'):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                b, state, d, dialog, handlers = self.destination(directory)
+                if event == 'cancel':
+                    handlers['response'](dialog, 0)
+                if event == 'destroy':
+                    handlers['destroy'](dialog)
+                if event == 'loss':
+                    b._available.return_value = False
+                if event == 'failed':
+                    b._download_failed(d, types.SimpleNamespace(message='interrupted'))
+                if event == 'finished':
+                    b._download_finished(d)
+                if event == 'stop':
+                    b._cancel_download(d)
+                if event == 'forbidden':
+                    b.search.allows.return_value = False
+                handlers['response'](dialog, 1)
+                self.assertFalse(b.dialogs)
+                if event not in ('failed', 'finished'):
+                    d.cancel.assert_called_once_with()
+                d.set_destination.assert_not_called()
+                self.assertFalse(list(Path(directory).iterdir()))
+
     def browser(self):
         browser = ui.Browser.__new__(ui.Browser)
         browser.destroying = False
@@ -540,6 +607,30 @@ class InteractionCompletionTests(unittest.TestCase):
         browser.retry(tab)
         self.assertEqual(len(loads), 1)
 
+    def test_nym_retired_reply_store_requires_shown_action_no_auto_replay(self):
+        browser = ControlTests().browser()
+        browser.route, browser.private, browser.context = 'nym', True, None
+        browser.route_label = Widget()
+        browser.cancel_button, browser.reconnect_button = Widget(), Widget()
+        requests = []
+        state = {'ticket': 17}
+        browser.controller = types.SimpleNamespace(
+            ready=lambda: False, status=lambda: '连接中断', can_retry=lambda: True,
+            is_connecting=lambda: False, new_reply_offer=lambda: state['ticket'],
+            reconnect=lambda **kw: requests.append(kw))
+        browser._revoke = lambda: None
+        browser._sync = lambda: None
+        browser._poll()
+        self.assertEqual(requests, [])
+        self.assertEqual(browser.reconnect_button.text, '新会话重连')
+        self.assertIn('不会重发', browser.route_label.text)
+        state['ticket'] = 18
+        browser._reconnect()
+        self.assertEqual(requests, [{'new_reply':17}])
+        state['ticket'] = None
+        browser._poll()
+        self.assertEqual(browser.reconnect_button.text, '重新连接')
+
     def test_reconnect_cannot_destroy_connected_context(self):
         browser = self._controller()
         calls = []
@@ -645,6 +736,15 @@ class PageStatusTests(unittest.TestCase):
 
 
 class UsabilityTests(unittest.TestCase):
+    def test_connection_details_inspect_only_booleans(self):
+        self.assertEqual(ui.shortcut_action('I', control=True, shift=True), 'connection')
+        self.assertIsNone(ui.shortcut_action('I', control=True, shift=True, alt=True))
+        self.assertIn('未暴露', ui.rtc_surface_description('[false,false,false]'))
+        self.assertIn('检测到', ui.rtc_surface_description('[false,true,false]'))
+        for raw in ('[false,false]', '[false,0,false]', '[]', None, '{', '["secret",false,false]'):
+            self.assertIn('未知', ui.rtc_surface_description(raw))
+        self.assertNotRegex(ui.RTC_SURFACE_SCRIPT, r'fetch\(|new |document\.|location|\.open\(')
+
     def test_retry_before_any_context_keeps_blank_tab_and_local_text(self):
         browser = ControlTests().browser()
         browser.context = browser.manager = browser.context_signal = None

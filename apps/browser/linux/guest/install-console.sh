@@ -13,6 +13,7 @@ test -f "$root/MANIFEST.sha256"
 (cd "$root" && sha256sum --quiet -c MANIFEST.sha256)
 /bin/sh "$root/guest/provision-users.sh"
 systemd-tmpfiles --create /usr/lib/tmpfiles.d/ynx-seat.conf
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/ynx-tor-public.conf
 install -o root -g root -m 0644 "$root/guest/desktop/kiosk.sh" /var/lib/ynx-seat/.bash_profile
 install -m 0755 -d /etc/systemd/system/getty@tty1.service.d /etc/ynx-browser
 if test -f "$root/tor-https-bridges.json"; then

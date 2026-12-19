@@ -1,5 +1,4 @@
 """Offline UI and Search controller checks only. No guest or network."""
-from html.parser import HTMLParser
 from pathlib import Path
 import sys
 import tempfile
@@ -8,19 +7,8 @@ from unittest import TestCase, main
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ui.browser import Browser, Tab, private_navigation_html, same_private_target
+from ui.browser import Browser, Tab, same_private_target
 from search.engines import Search
-
-
-class Markup(HTMLParser):
-    def __init__(self, source):
-        super().__init__()
-        self.tags = []
-        self.feed(source)
-        self.close()
-
-    def handle_starttag(self, tag, attrs):
-        self.tags.append((tag, dict(attrs)))
 
 
 def policy(url, method='GET', redirect=False, referer=None, download=False):
@@ -78,30 +66,75 @@ class NavigationTests(TestCase):
         b._view = create
         return b, tab, prior, created
 
-    def test_markup_preserves_one_literal_destination(self):
-        url = self.url + '&amp;x="<img/src=https://bad.invalid>"#tail'
-        for prior, delay in ((True, 2), (False, 0)):
-            tags = Markup(private_navigation_html(url, prior)).tags
-            self.assertEqual([t for t, _ in tags], ['meta'] * 4)
-            self.assertIn("default-src 'none'", tags[1][1]['content'])
-            self.assertIn("form-action 'none'", tags[1][1]['content'])
-            self.assertEqual(tags[2][1], {'name': 'referrer', 'content': 'no-referrer'})
-            self.assertEqual(tags[3][1], {'http-equiv': 'refresh', 'content': f'{delay};url={url}'})
-        for url in ('javascript:alert(1)', 'file:///tmp/untrusted', 'https://user:pass@host/', 'https://host/\n'):
-            with self.assertRaises(ValueError):
-                private_navigation_html(url, False)
+    def test_native_load_preserves_one_literal_destination(self):
+        target = self.url + '&amp;x="<img/src=https://bad.invalid>"#tail'
+        for route in ('tor', 'nym', 'chain'):
+            for existing in (True, False):
+                with self.subTest(route=route, existing=existing):
+                    b, t, prior, created = self.session(route, existing=existing)
+                    b._load(t, target)
+                    view, = created
+                    view.load_uri.assert_called_once_with(target)
+                    view.load_html.assert_not_called()
+                    view.load_request.assert_not_called()
+                    view.evaluate_javascript.assert_not_called()
+                    if existing:
+                        calls = view.method_calls
+                        restored = next(i for i, c in enumerate(calls) if c[0] == 'restore_session_state')
+                        loaded = next(i for i, c in enumerate(calls) if c[0] == 'load_uri')
+                        self.assertLess(restored, loaded)
+                        prior.destroy.assert_not_called()
+                    else:
+                        view.restore_session_state.assert_not_called()
         self.assertTrue(same_private_target('https://example.org/', 'https://example.org:443'))
         self.assertFalse(same_private_target(self.url + '&x', self.url))
         self.assertFalse(same_private_target(self.url.replace('https', 'http'), self.url))
 
-    def test_success_keeps_prior_until_real_response_and_never_calls_load_uri(self):
-        for route in ('tor', 'nym'):
+    def test_invalid_target_or_unrestorable_history_sends_no_request(self):
+        for target in ('javascript:alert(1)', 'file:///tmp/untrusted',
+                       'https://user:pass@host/', 'https://host/\n'):
+            b, t, prior, created = self.session()
+            with self.assertRaises(ValueError):
+                b._open_private(t, target)
+            self.assertEqual(created, [])
+            prior.destroy.assert_not_called()
+        for failure in ('missing_state', 'mismatched_item', 'route_lost'):
+            with self.subTest(failure=failure):
+                b, t, prior, created = self.session()
+                if failure == 'missing_state':
+                    prior.get_session_state.return_value = None
+                else:
+                    original = b._view
+                    def create(slot):
+                        view = original(slot)
+                        if failure == 'mismatched_item':
+                            view.get_back_forward_list().get_current_item().get_uri.return_value = 'https://wrong.example/'
+                        else:
+                            b._ready.return_value = False
+                        return view
+                    b._view = create
+                with self.assertRaises(ValueError):
+                    b._open_private(t, self.url)
+                if failure == 'route_lost':
+                    self.assertIsNone(t.view)
+                    self.assertIsNone(b.context)
+                    prior.destroy.assert_called_once_with()
+                else:
+                    self.assertIs(t.view, prior)
+                    prior.destroy.assert_not_called()
+                for view in created:
+                    view.load_uri.assert_not_called()
+                    view.load_html.assert_not_called()
+                    view.destroy.assert_called_once_with()
+
+    def test_success_keeps_prior_until_real_response_with_native_load(self):
+        for route in ('tor', 'nym', 'chain'):
             b, t, prior, created = self.session(route)
             b._load(t, self.url)
             view, = created
-            view.load_html.assert_called_once_with(private_navigation_html(self.url, True), None)
+            view.load_uri.assert_called_once_with(self.url)
+            view.load_html.assert_not_called()
             view.restore_session_state.assert_called_once_with(prior.get_session_state.return_value)
-            view.load_uri.assert_not_called()
             for event in (1, 2, 3):
                 b._load_changed(view, event, t)
             self.assertEqual(t.url, 'https://prior.example/')
@@ -131,6 +164,64 @@ class NavigationTests(TestCase):
             t.stack.add_named.assert_any_call(view, 'web')
             self.assertIsNone(b.store)
 
+    def test_back_forward_during_handoff_cancels_without_replay(self):
+        for action in ('go_back', 'go_forward'):
+            with self.subTest(action=action):
+                b, t, prior, created = self.session()
+                b._load(t, self.url)
+                candidate, = created
+                getattr(b, action)()
+                self.assertIs(t.view, prior)
+                self.assertIsNone(t.opening)
+                candidate.stop_loading.assert_called_once_with()
+                candidate.destroy.assert_called_once_with()
+                prior.go_back.assert_not_called()
+                prior.go_forward.assert_not_called()
+                prior.load_uri.assert_not_called()
+                prior.reload.assert_not_called()
+                candidate.load_uri.assert_called_once_with(self.url)
+
+    def test_back_forward_after_presenting_uses_native_history_only(self):
+        b, t, prior, created = self.session()
+        b._load(t, self.url)
+        candidate, = created
+        b._policy(candidate, policy(self.url), 1, t)
+        candidate.get_uri.return_value = self.url
+        b._policy(candidate, policy(self.url), 3, t)
+        b._load_changed(candidate, 2, t)
+        b._present_private(t, candidate, t.opening, t.opening.presentation, confirmed=True)
+        candidate.can_go_back.return_value = True
+        candidate.can_go_forward.return_value = True
+        b.go_back()
+        b.go_forward()
+        candidate.go_back.assert_called_once_with()
+        candidate.go_forward.assert_called_once_with()
+        candidate.load_uri.assert_called_once_with(self.url)
+        candidate.load_html.assert_not_called()
+        candidate.reload.assert_not_called()
+        prior.load_uri.assert_not_called()
+
+    def test_restored_post_history_still_requires_confirmation(self):
+        b, t, prior, created = self.session()
+        b._load(t, self.url)
+        candidate, = created
+        b._policy(candidate, policy(self.url), 1, t)
+        candidate.get_uri.return_value = self.url
+        b._policy(candidate, policy(self.url), 3, t)
+        b._load_changed(candidate, 2, t)
+        b._present_private(t, candidate, t.opening, t.opening.presentation, confirmed=True)
+        b.window = Mock()
+        b.Gtk.ResponseType = NS(OK=1, CANCEL=2)
+        b.Gtk.MessageDialog.return_value.run.return_value = 2
+        replay = policy('https://prior.example/', method='POST')
+        replay.get_navigation_action().get_navigation_type = lambda: b.W.NavigationType.BACK_FORWARD
+        b._policy(candidate, replay, 1, t)
+        b.Gtk.MessageDialog.assert_called_once()
+        replay.ignore.assert_called_once_with()
+        replay.use.assert_not_called()
+        candidate.load_uri.assert_called_once_with(self.url)
+        prior.load_uri.assert_not_called()
+
     def test_real_search_keeps_route_and_ordinary_path(self):
         for route in ('standard', 'tor', 'nym'):
             b, t, _, created = self.session(route, existing=False)
@@ -138,13 +229,9 @@ class NavigationTests(TestCase):
             self.assertEqual(kind, 'url')
             b._load(t, target)
             view, = created
-            if route == 'standard':
-                view.load_uri.assert_called_once_with(target)
-                view.load_html.assert_not_called()
-            else:
-                view.load_uri.assert_not_called()
-                view.load_html.assert_called_once_with(private_navigation_html(target, False), None)
-                view.restore_session_state.assert_not_called()
+            view.load_uri.assert_called_once_with(target)
+            view.load_html.assert_not_called()
+            view.restore_session_state.assert_not_called()
 
     def test_rejects_route_loss_mismatch_referrer_duplicate_and_write(self):
         for case in ('lost', 'mismatch', 'referrer', 'duplicate', 'expired', 'write', 'loopback', 'redirect_to_local'):

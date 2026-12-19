@@ -80,7 +80,7 @@ class PresentationTests(unittest.TestCase):
         if old:tab.stack.add_named(old,'web')
         tab.stack.add_named(view,'opening')
         browser.Gtk=types.SimpleNamespace(Overlay=Widget,Box=Widget,Label=Widget,Spinner=Widget,
-            Align=types.SimpleNamespace(FILL=1,CENTER=2),Orientation=types.SimpleNamespace(VERTICAL=1))
+            Align=types.SimpleNamespace(FILL=1,CENTER=2,START=3,END=4),Orientation=types.SimpleNamespace(VERTICAL=1))
         def button(text,callback,*args):
             value=Widget();value.text=text;value.callback=callback;return value
         browser._button=button

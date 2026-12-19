@@ -203,7 +203,7 @@ class Progress(TestCase):
     def test_packet_hints_never_become_admission_data(self, _):
         ctl = Mock()
         ctl.send.side_effect = lambda data, *_: len(data)
-        b = object.__new__(broker.Broker)
+        b = broker.Broker('nym', ctl)
         b.channel, b.state, b.reason, b.phase = ctl, 'bootstrapping', '', 'directory'
         b.progress, b.rollover_at = 0, 150
         b.directory_hint = dict(endpoint='basic', phase='Body', body_bytes=12345)

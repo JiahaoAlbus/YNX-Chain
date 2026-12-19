@@ -978,6 +978,137 @@ class DirectoryDeadlineControls(unittest.TestCase):
         self.assertIsNone(session.child.diagnostics.first_failure)
 
 
+class ReplySessionControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def session(self):
+        root = self.temporary()
+        session = nym.Session(root, 180, new_reply_session=True)
+        session.profile_id = 'ynx-route-bundled-' + '1'*8 + '-1111-4111-8111-' + '1'*12
+        config = config_files(root, session.profile_id)
+        session.complete = {'configSHA256': nym.profile_config(root, session.profile_id)}
+        session.reused_complete = True
+        session.selection = selection()
+        session.scratch = root / 'session-fixture'
+        session.scratch.mkdir(mode=0o700)
+        session.environment = dict(HOME=str(root), NYM_HOME_DIR=str(root), TMPDIR=str(session.scratch))
+        return session, config
+
+    def test_explicit_new_view_changes_only_reply_store_and_preserves_old_files(self):
+        session, config = self.session()
+        before = config.read_bytes()
+        old_path = config.parent.parent / 'data/persistent_reply_store.sqlite'
+        old_path.write_bytes(b'DATA unknown reply state: never read or restore')
+        old_path.chmod(0o600)
+        session.prepare_runtime_view()
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(old_path.read_bytes(), b'DATA unknown reply state: never read or restore')
+        new_home = Path(session.environment['NYM_HOME_DIR'])
+        self.assertNotEqual(new_home, session.root)
+        new_config = new_home / '.nym/socks5-clients' / session.profile_id / 'config/config.toml'
+        original = nym.tomllib.loads(before.decode())
+        changed = nym.tomllib.loads(new_config.read_text())
+        new_reply = Path(changed['storage_paths']['reply_surb_database'])
+        self.assertFalse(new_reply.exists())
+        self.assertTrue(new_reply.is_relative_to(new_home))
+        changed['storage_paths']['reply_surb_database'] = original['storage_paths']['reply_surb_database']
+        self.assertEqual(changed, original)
+        self.assertEqual(session.environment['HOME'], str(session.root))
+        session.require_runtime_view()
+        new_config.write_bytes(new_config.read_bytes()+b'\n# changed')
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_changed'):
+            session.require_runtime_view()
+
+    def test_not_automatic_and_requires_completed_original_profile(self):
+        session, config = self.session()
+        session.new_reply_session = False
+        session.prepare_runtime_view()
+        self.assertEqual(session.environment['NYM_HOME_DIR'], str(session.root))
+        self.assertIsNone(session.runtime_view)
+        session.new_reply_session = True
+        session.reused_complete = False
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_requires_completed_profile'):
+            session.prepare_runtime_view()
+        session.reused_complete = True
+        session.mutation_attempted = True
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_requires_no_mutation'):
+            session.prepare_runtime_view()
+        self.assertFalse((session.scratch/'reply-session').exists())
+
+    def test_same_action_cannot_allocate_twice_and_symlink_view_rejects(self):
+        session, config = self.session()
+        session.prepare_runtime_view()
+        path = session.runtime_view[0]
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_already_prepared'):
+            session.prepare_runtime_view()
+        target = path.with_name('DATA-copy.toml')
+        path.rename(target)
+        path.symlink_to(target.name)
+        with self.assertRaises((nym.Blocked, OSError)):
+            session.require_runtime_view()
+
+    def test_runtime_only_callsite_and_no_reply_failure_fallback(self):
+        import inspect
+        run = inspect.getsource(nym.Session.run)
+        self.assertLess(run.index('self.prepare_runtime_view()'), run.index('prefix, policy_end, wall_end = self.policy()'))
+        self.assertLess(run.index('self.prepare_runtime_view()'), run.index('child = Child('))
+        self.assertIn('self.require_runtime_view()', inspect.getsource(nym.Session.check))
+        supervise = inspect.getsource(nym.Session.supervise)
+        self.assertNotIn('prepare_runtime_view', supervise)
+        self.assertNotIn('new_reply_session = True', supervise)
+        with self.assertRaises(nym.Blocked):
+            nym.Session(self.temporary(), 180, new_reply_session='true')
+
+    def test_original_config_drift_refuses_without_rewriting_it(self):
+        session, config = self.session()
+        config.write_bytes(config.read_bytes()+b'\n# changed')
+        changed = config.read_bytes()
+        with self.assertRaisesRegex(nym.Blocked, 'profile_changed'):
+            session.prepare_runtime_view()
+        self.assertEqual(config.read_bytes(), changed)
+        self.assertIsNone(session.runtime_view)
+
+    def test_explicit_reconnect_never_initializes_or_changes_gateway(self):
+        session, config = self.session()
+        session.complete = None
+        complete_file = session.root/'profile-complete.json'
+        self.assertFalse(complete_file.exists())
+        session.directory = mock.Mock()
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_requires_completed_profile'):
+            session.prepare_profile({}, b'DATA', time.monotonic()+2)
+        session.directory.assert_not_called()
+        session.refresh_if_needed = mock.Mock()
+        session.list_gateways = mock.Mock(return_value=({'registered': False, 'active': False}, b'DATA', 2))
+        session.reconcile_gateways = mock.Mock()
+        with self.assertRaisesRegex(nym.Blocked, 'reply_session_requires_active_gateway'):
+            session.ensure_gateway(time.monotonic()+2)
+        self.assertFalse(session.mutation_attempted)
+        self.assertFalse(list(session.root.glob('gateway-*-intent.json')))
+
+
+class GatewayDeadlineControls(unittest.TestCase):
+    def test_secure_connect_step_timeout_is_not_policy_expiry_or_confirmed_tls_failure(self):
+        value = nym.Diagnostics()
+        value.line(b'Error: tls-or-wss-step-timeout')
+        self.assertEqual(value.reason, 'gateway_tls_or_wss_timeout')
+        policy = nym.Diagnostics()
+        policy.line(b'Error: reviewed-policy-expired')
+        self.assertEqual(policy.reason, 'gateway_policy_expired')
+        historic = nym.Diagnostics()
+        historic.line(b'Error: tls-handshake-timeout')
+        self.assertEqual(historic.reason, 'gateway_tls_timeout')
+
+    def test_cancel_unknown_and_original_gateway_error_not_inferred_away(self):
+        value = nym.Diagnostics()
+        value.line(b'Error: reviewed-policy-expired')
+        value.line(b'Error: tls-or-wss-step-timeout')
+        self.assertEqual(value.reason, 'gateway_policy_expired')
+        self.assertEqual(nym.Session.exit_reason(SimpleNamespace(diagnostics=value), 'initializing', -15), 'gateway_policy_expired')
+        unknown = nym.Diagnostics()
+        unknown.line(b'Unknown gateway issue')
+        self.assertIsNone(unknown.reason)
+
+
 class FiniteDiagnosticControls(unittest.TestCase):
     child_reader = ControllerControls.child_reader
 

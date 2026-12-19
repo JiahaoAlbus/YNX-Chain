@@ -170,6 +170,7 @@ class Broker:
         self.phase = ""
         self.reason = ""
         self.relay = Relay(mode, self.ready, self.identity, bridge_target)
+        self.session_base = 0
         self.supervisor = self.worker = None
         self.child = self.start_id = self.inode = None
         self.unsafe = False
@@ -185,6 +186,12 @@ class Broker:
         self.supervisor_reported = asyncio.Event()
         self.supervisor_stopping = False
         self.last_transport = 0.0
+        # A dead SDK process says nothing about the final SURB store flush.
+        # Retain that store. In this attachment a new runtime can use another
+        # one only after reaping, and only on a fresh, explicit user gesture.
+        self.reply_isolated = False
+        self.runtime_seen = False
+        self.reply_ticket = None
 
     def same_link(self):
         if not self.watch_host:
@@ -226,7 +233,13 @@ class Broker:
     def emit(self):
         packet = {"mode": self.mode, "state": self.state, "reason": self.reason,
                   "progress": self.progress, "phase": self.phase, "stamp": uptime()}
+        if self.state == "ready":
+            # Count only requests accepted by this window relay. The backend
+            # HTTPS health check goes directly to its own socket and is excluded.
+            packet["accepted"] = self.relay.total - self.session_base
         if self.mode == "nym":
+            if self.state == "blocked" and self.reply_ticket is not None and not self.unsafe:
+                packet["new_reply"] = self.reply_ticket
             if self.state == "bootstrapping" and self.phase == "directory" and self.directory_hint:
                 packet["directory"] = self.directory_hint
             if self.state == "blocked" and self.reason == "directory_rollover" and self.rollover_at:
@@ -260,14 +273,25 @@ class Broker:
             log("stop", mode=self.mode, reason=reason,
                 connections=self.relay.total, rejected=self.relay.rejected)
 
-    def begin(self):
-        if self.unsafe or self.worker is not None and not self.worker.done():
-            return
+    def begin(self, ticket=None):
+        if (self.unsafe or self.closing.is_set()
+                or self.worker is not None and not self.worker.done()):
+            return False
+        if ticket is not None:
+            if (type(ticket) is not int or self.mode != "nym" or self.state != "blocked"
+                    or not self.end.is_set() or ticket != self.reply_ticket or ticket != self.nonce):
+                return False
+        elif self.reply_ticket is not None or self.reply_isolated:
+            return False
+        self.reply_isolated = ticket is not None
+        self.reply_ticket = None
+        self.runtime_seen = False
         self.end = asyncio.Event()
         self.supervisor_reported = asyncio.Event()
         self.supervisor_stopping = False
         self.last = uptime()
         self.nonce += 1
+        self.session_base = self.relay.total
         self.progress, self.reason, self.phase = 0, "", ""
         self.directory_hint = self.rollover_at = None
         self.last_transport = 0.0
@@ -275,6 +299,16 @@ class Broker:
         self.last_link = 0.0
         self.mark("starting")
         self.worker = asyncio.create_task(self.drive())
+        return True
+
+    def _offer_fresh_reply(self, reaped):
+        # Called only at the end of drive(), never from a child status line.
+        # A pre-runtime failure during an explicit retry must not make a
+        # later request reopen any of the retired databases.
+        if (self.mode == "nym" and not self.unsafe and self.end.is_set()
+                and not self.closing.is_set() and (self.reply_isolated or
+                    (reaped and (self.runtime_seen or self.child is not None)))):
+            self.reply_ticket = self.nonce
 
     async def commands(self):
         loop = asyncio.get_running_loop()
@@ -287,6 +321,10 @@ class Broker:
                     self.stop("cancelled")
                 elif cmd == b"connect" and self.mode != "uplink" and self.state == "blocked":
                     self.begin()
+                elif cmd.startswith(b"new-reply:"):
+                    if (self.mode == "nym" and self.reply_ticket is not None
+                            and cmd == b"new-reply:" + str(self.reply_ticket).encode("ascii")):
+                        self.begin(self.reply_ticket)
                 elif cmd != b"connect":
                     break
         finally:
@@ -396,6 +434,10 @@ class Broker:
                     return
                 if self.transport == "tor" and state == "starting" and type(msg.get("directorySeeded")) is bool:
                     log("directory_seed", mode=self.mode, seeded=msg["directorySeeded"])
+                if (self.mode == "nym" and state == "bootstrapping"
+                        and msg.get("phase") == "gateway" and msg.get("reason") == "connecting"):
+                    # nym_session emits this only after creating the run child.
+                    self.runtime_seen = True
                 if (self.transport == "nym" and "directory" in msg
                         and last_snapshot != msg["directory"]):
                     self.directory_hint = directory_progress(msg["directory"])
@@ -486,6 +528,9 @@ class Broker:
             options = (("--session-seconds", "3600") if self.transport == "nym"
                        else ("--bootstrap-timeout", "420", "--reuse-public-directory"))
             role = {"chain": ("--via-nym",), "uplink": ("--chain-upstream",)}.get(self.mode, ())
+            if self.mode == "nym" and self.reply_isolated:
+                role += ("--new-reply-session",)
+                log("new_reply_session", mode="nym", explicit=True)
             env = {"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root}
             # Only the development service manager may request aggregate counters.
             counters = self.transport == "nym" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1"
@@ -533,6 +578,7 @@ class Broker:
                             self.unsafe = True
                 log("controller_exit", mode=self.mode, exit=p.returncode,
                     announced=self.supervisor_stopping, cleanup_confirmed=not self.unsafe)
+            self._offer_fresh_reply(p is not None and p.returncode in (0, 1))
             self.child = self.start_id = self.inode = self.network = self.supervisor = None
             if self.unsafe:
                 self.reason = "cleanup_unknown"

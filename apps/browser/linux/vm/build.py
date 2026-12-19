@@ -4,8 +4,8 @@ import argparse, hashlib, json, os, re, shutil, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NYM_BASE_RECEIPT = "5f8c250db82131833f04105d7c7215b6c61448183280e1fcbda10351ff5e3b8b"
-NYM_OBSERVATION_INPUTS = "ee87dc1e1ebd2618bb1c29ae43734440fc6dafe4fa7de4dd7d85209e39c9f1bc"
-NYM_TEMPLATE_HASH = "cc761b5308459290b8fb79f6965b07fd8936c44d4653b2e2e50c3bbac38b5a32"
+NYM_OBSERVATION_INPUTS = "e86ce75d595d43b17a5fed107921dec9a69c7a162c29fc018db86dee228af099"
+NYM_TEMPLATE_HASH = "ee73ffb8e5f5765fe5a4566a46145e94a5ec11d2079ed2b71630c2aa3939f65f"
 FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
     "guest/provision-users.sh", "guest/desktop/kiosk.sh", "guest/desktop/sway.conf", "guest/desktop/seat.py",
@@ -116,8 +116,11 @@ def execute():
         for name in UNITS:
             copy(ROOT / "guest/units" / name, stage / "usr/lib/systemd/system" / name)
         copy(ROOT / "guest/units/ynx-seat.conf", stage / "usr/lib/tmpfiles.d/ynx-seat.conf")
+        copy(ROOT / "guest/units/ynx-tor-public.conf", stage / "usr/lib/tmpfiles.d/ynx-tor-public.conf")
+        copy(ROOT / "guest/units/ynx-net@tor.service.d/public-directory.conf",
+             stage / "usr/lib/systemd/system/ynx-net@tor.service.d/public-directory.conf")
         deps = ["systemd (>= 257)", "python3 (>= 3.13)", "python3-gi", "python3-gi-cairo",
-                "gir1.2-webkit2-4.1", "gir1.2-javascriptcoregtk-4.1", "gir1.2-gtk-3.0",
+                "gir1.2-webkit2-4.1 (>= 2.40)", "gir1.2-javascriptcoregtk-4.1", "gir1.2-gtk-3.0",
                 "dbus-daemon", "libpam-systemd", "sway", "swaybg", "fonts-noto-cjk", "ca-certificates",
                 "fonts-noto-color-emoji", "libgl1-mesa-dri", "polkitd", "tor", "tor-geoipdb",
                 "fcitx5", "fcitx5-chinese-addons", "fcitx5-frontend-gtk3"]

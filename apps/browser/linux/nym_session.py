@@ -48,9 +48,9 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='599a79d9188a00e0a114bfda5fb3a413b6ecd8533cc3c7018eada0c010ea9b39',
+    sourceTreeSHA256='7f455a9e05f784e8138d12c8649997471c50d2bca06cf650c50c853335f6883a',
     directoryRecoveryPatchSHA256='d662ea584669fa66c8cc53842a82603814b182177a085513938f818897e161c1',
-    runtimeDiagnosticsPatchSHA256='67eb20c54991882cb8c328743da9780b51d25a2d7378204f67ab317a35f58cff',
+    runtimeDiagnosticsPatchSHA256='ff0f04f051ab8463845cc117731ac3bda6cc44b9448647552c2c62871eec6001',
     sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
@@ -563,7 +563,7 @@ class Diagnostics:
         r'Transport \{ timeout: (?:true|false), connect: (?:true|false), body: (?:true|false), decode: (?:true|false) \}))?'
         r'(?=$|[\s\x1b])')
     gateway_codes = ('missing-reviewed-gateway-map', 'no-reviewed-peer', 'reviewed-policy-expired',
-                     'tls-handshake-timeout', 'normal-tls-or-wss:', 'numeric-connect-timeout', 'numeric-connect:')
+                     'tls-handshake-timeout', 'tls-or-wss-step-timeout', 'normal-tls-or-wss:', 'numeric-connect-timeout', 'numeric-connect:')
     selection_codes = {
         'Directory freshness stale': 'directory_stale',
         'Directory epoch rollover': 'directory_rollover',
@@ -719,6 +719,7 @@ class Diagnostics:
                 self.reason = self.reason or {
                     'reviewed-policy-expired': 'gateway_policy_expired',
                     'tls-handshake-timeout': 'gateway_tls_timeout',
+                    'tls-or-wss-step-timeout': 'gateway_tls_or_wss_timeout',
                     'normal-tls-or-wss:': 'gateway_tls_or_wss_failed',
                     'numeric-connect-timeout': 'gateway_tcp_timeout',
                     'numeric-connect:': 'gateway_tcp_failed',
@@ -1203,9 +1204,14 @@ class UpstreamOwner:
 
 
 class Session:
-    def __init__(self, root, timeout, session_seconds=SESSION_SECONDS, chain_upstream=False):
+    def __init__(self, root, timeout, session_seconds=SESSION_SECONDS, chain_upstream=False, new_reply_session=False):
         if type(chain_upstream) is not bool:
             raise Blocked('upstream_configuration')
+        if type(new_reply_session) is not bool:
+            raise Blocked('reply_session_action')
+        self.new_reply_session = new_reply_session
+        self.reused_complete = False
+        self.runtime_view = None
         self.chain_upstream = chain_upstream
         self.port = UPSTREAM_PORT if chain_upstream else PORT
         self.upstream_owner = None
@@ -1254,6 +1260,8 @@ class Session:
             raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
         if self.supply:
             self.supply.require_current()
+        if self.runtime_view is not None:
+            self.require_runtime_view()
         if self.child:
             self.child.require_output()
         if time.monotonic() - self.last_resource >= 1:
@@ -1448,8 +1456,11 @@ class Session:
             if digest(intent) != value['intentSHA256'] or profile_config(self.root, self.profile_id, self.port) != value['configSHA256']:
                 raise Blocked('profile_changed')
             self.complete = value
+            self.reused_complete = True
             self.directory(until, dict(entrySHA256=value['entrySHA256'], requesterSHA256=value['requesterSHA256']))
             return
+        if self.new_reply_session:
+            raise Blocked('reply_session_requires_completed_profile')
         if unknown_path.exists() or profile.exists():
             raise Blocked('provisioning_unknown')
         self.directory(until)
@@ -1530,6 +1541,8 @@ class Session:
         self.reconcile_gateways(state, raw, pid)
         if state['registered'] and state['active']:
             return
+        if self.new_reply_session:
+            raise Blocked('reply_session_requires_active_gateway')
         operation = str(uuid.uuid4())
         kind = 'switch-gateway' if state['registered'] else 'add-gateway'
         intent = dict(schema='YNX_NYM_GATEWAY_UNKNOWN_1', profileID=self.profile_id,
@@ -1549,6 +1562,73 @@ class Session:
         self.reconcile_gateways(state, raw, pid)
         if not state['registered'] or not state['active']:
             raise Blocked('gateway_not_active')
+    def prepare_runtime_view(self):
+        # An explicit new online session, never an error-triggered recovery or
+        # permission to inspect/purge/restore the old reply store. Caller must
+        # already have reaped the previous backend and confirmed its cleanup.
+        if not self.new_reply_session:
+            return
+        if self.runtime_view is not None:
+            raise Blocked('reply_session_already_prepared')
+        if not self.reused_complete or self.complete is None:
+            raise Blocked('reply_session_requires_completed_profile')
+        if self.mutation_attempted:
+            raise Blocked('reply_session_requires_no_mutation')
+        if profile_config(self.root, self.profile_id, self.port) != self.complete['configSHA256']:
+            raise Blocked('profile_changed')
+        original_path = self.root/'.nym/socks5-clients'/self.profile_id/'config/config.toml'
+        raw, _ = file_bytes(original_path, 131072, os.geteuid(), 0o600)
+        if digest(raw) != self.complete['configSHA256']:
+            raise Blocked('profile_changed')
+        original = tomllib.loads(raw.decode())
+        home = Path(tempfile.mkdtemp(prefix='reply-session-', dir=self.scratch))
+        directories = [home]
+        for relative in ['.nym', '.nym/socks5-clients', '.nym/socks5-clients/'+self.profile_id,
+                         '.nym/socks5-clients/'+self.profile_id+'/config', 'reply-data']:
+            directory = home/relative
+            directory.mkdir(mode=0o700)
+            directories.append(directory)
+        reply = home/'reply-data/persistent_reply_store.sqlite'
+        lines = raw.decode().splitlines(keepends=True)
+        active = False
+        matches = 0
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith('['):
+                active = bool(re.fullmatch(r'\s*\[storage_paths\]\s*(?:#.*)?', line.strip()))
+            if active and re.match(r"\s*(?:reply_surb_database|\"reply_surb_database\"|'reply_surb_database')\s*=", line):
+                matches += 1
+                lines[index] = 'reply_surb_database = '+json.dumps(str(reply), ensure_ascii=False)+'\n'
+        modified = ''.join(lines).encode()
+        if len(modified) > 131072:
+            raise Blocked('reply_session_configuration')
+        try:
+            candidate = tomllib.loads(modified.decode())
+            if matches != 1 or candidate['storage_paths']['reply_surb_database'] != str(reply):
+                raise Blocked('reply_session_configuration')
+            candidate['storage_paths']['reply_surb_database'] = original['storage_paths']['reply_surb_database']
+            if candidate != original:
+                raise Blocked('reply_session_configuration')
+        except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+            raise Blocked('reply_session_configuration') from exc
+        config = home/'.nym/socks5-clients'/self.profile_id/'config/config.toml'
+        fd = os.open(config, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(modified)
+        # Keep only integrity metadata, not config contents, in the supervisor.
+        self.runtime_view = (config, digest(modified), directories)
+        self.require_runtime_view()
+        self.environment = dict(self.environment, NYM_HOME_DIR=str(home))
+
+    def require_runtime_view(self):
+        if self.runtime_view is None:
+            return
+        config, expected, directories = self.runtime_view
+        for directory in directories:
+            private_directory(directory)
+        raw, _ = file_bytes(config, 131072, os.geteuid(), 0o600)
+        if digest(raw) != expected:
+            raise Blocked('reply_session_changed')
+
     def run(self):
         until = time.monotonic() + self.timeout
         if self.chain_upstream:
@@ -1575,6 +1655,8 @@ class Session:
         self.refresh_if_needed(until)
         if profile_config(self.root, self.profile_id, self.port) != self.complete['configSHA256']:
             raise Blocked('profile_changed')
+        self.prepare_runtime_view()
+        self.check(until)
         prefix, policy_end, wall_end = self.policy()
         startup = Startup(self.selection, self.complete['addressSHA256'], self.port)
         args = ['run', '--ynx-runtime-contract', 'ynx-protected-numeric-v2', '--id', self.profile_id,
@@ -1696,6 +1778,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime-dir', type=Path, required=True)
     parser.add_argument('--bootstrap-timeout', type=int, default=180)
+    parser.add_argument('--new-reply-session', action='store_true',
+                        help='Explicit new online session after confirmed previous cleanup; retains completed profile/gateway and original reply store, replays no old request.')
     parser.add_argument('--chain-upstream', action='store_true',
                         help='Dedicated uplink service only; /run/ynx-uplink and127.0.0.1:19053; never the ordinary Nym profile.')
     parser.add_argument('--session-seconds', type=int, default=SESSION_SECONDS,
@@ -1709,7 +1793,7 @@ def main():
     os.umask(0o077)
     if stat.S_ISFIFO(os.fstat(1).st_mode):
         os.set_blocking(1, False)
-    session = Session(args.runtime_dir, args.bootstrap_timeout, args.session_seconds, args.chain_upstream)
+    session = Session(args.runtime_dir, args.bootstrap_timeout, args.session_seconds, args.chain_upstream, args.new_reply_session)
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: session.cancelled.set())
     return session.supervise()

@@ -86,6 +86,7 @@ REASON = {
     "gateway_tcp_timeout": "连接网关超时，请检查网络后重试",
     "gateway_tcp_failed": "连接网关失败，请稍后重试",
     "gateway_tls_timeout": "与网关建立安全连接超时，请稍后重试",
+    "gateway_tls_or_wss_timeout": "连接网关时，安全握手或 WebSocket 升级超时",
     "gateway_tls_or_wss_failed": "未能与网关建立安全连接",
     "gateway_connection_closed": "Nym 网关关闭了连接，请重新连接",
     "gateway_connection_timeout": "等待 Nym 网关响应超时，请稍后重试",
@@ -126,6 +127,10 @@ for code in ("config_invalid", "config_load_failed", "runtime_configuration", "r
 for code in ("reply_storage_failed", "credential_storage_failed", "key_storage_failed",
              "gateway_storage_failed"):
     REASON[code] = "Nym 无法读写本次会话资料，已暂停连接"
+for code in ("reply_session_changed", "reply_session_configuration",
+             "reply_session_requires_completed_profile", "reply_session_requires_no_mutation",
+             "reply_session_already_prepared"):
+    REASON[code] = "Nym 会话资料无法核对，已停止联网。请关闭此窗口后重新打开"
 
 
 def uptime():
@@ -215,6 +220,8 @@ class Controller:
         self.channel = None
         self.last = 0
         self.window = None
+        self._opener_watch = self._control_watch = self._notify_source = None
+        self.state_changed = None
         self.message = {"state": "blocked", "reason": "unavailable"}
         self._connected = False
         self._requested_stop = False
@@ -228,6 +235,7 @@ class Controller:
     def _drop(self, cause):
         self._block(cause)
         if self.channel is not None:
+            self._unwatch('_control_watch')
             self.channel.close()
             self.channel = None
 
@@ -257,6 +265,8 @@ class Controller:
                            [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [listener.fileno()]))])
             ch.setblocking(False)
             self.channel = ch
+            if self.window is not None:
+                self._watch_channel()
         except (OSError, ValueError):
             ch.close()
             self._block("unavailable")
@@ -304,9 +314,48 @@ class Controller:
     def attach(self, window):
         self.window = window
         from gi.repository import GLib
-        GLib.timeout_add(180, self._present)
+        self._loop = GLib
+        self._opener_watch = GLib.io_add_watch(self.opener.fileno(), GLib.PRIORITY_DEFAULT,
+                                              GLib.IO_IN, self._present)
+        self._watch_channel()
 
-    def _present(self):
+    def _unwatch(self, name):
+        watch = getattr(self, name, None)
+        if watch is not None:
+            setattr(self, name, None)
+            self._loop.source_remove(watch)
+
+    def _watch_channel(self):
+        if self.channel is None or self._control_watch is not None:
+            return
+        gl = self._loop
+        self._control_watch = gl.io_add_watch(self.channel.fileno(), gl.PRIORITY_DEFAULT,
+                                              gl.IO_IN | gl.IO_HUP | gl.IO_ERR | gl.IO_NVAL,
+                                              self._control_ready, self.channel)
+
+    def _control_ready(self, _source, condition, channel):
+        # Descriptors can be reused on reconnect. Compare the object before
+        # consuming anything. _poll still checks every lease and peer state.
+        if self.channel is not channel or self.window is None:
+            return False
+        gl = self._loop
+        before = (self.message.get('state'), self.message.get('phase'), self._connected)
+        if condition & (gl.IO_HUP | gl.IO_ERR | gl.IO_NVAL):
+            self._drop('control_lost')
+        else:
+            self._poll()
+        after = (self.message.get('state'), self.message.get('phase'), self._connected)
+        if before != after and self.state_changed and self._notify_source is None:
+            self._notify_source = gl.idle_add(self._notify)
+        return self.channel is channel
+
+    def _notify(self):
+        self._notify_source = None
+        if self.window is not None and self.state_changed:
+            self.state_changed()
+        return False
+
+    def _present(self, *_):
         if self.window is None:
             return False
         for _ in range(8):
@@ -332,6 +381,15 @@ class Controller:
     def ready(self):
         self._poll()
         return self._connected
+
+    def connection_details(self):
+        self._poll()
+        snapshot = self.message
+        count = snapshot.get('accepted')
+        if (not self._connected or snapshot.get('state') != 'ready'
+                or type(count) is not int or not 0 <= count <= 2**53):
+            return None
+        return count, [name for _, name in socket.if_nameindex()] == ['lo']
 
     def can_retry(self):
         self._poll()
@@ -410,22 +468,37 @@ class Controller:
                 pass
         self._drop("cancelled")
 
-    def reconnect(self):
+    def new_reply_offer(self):
+        if (self.mode != "nym" or self.channel is None or self.message.get("state") != "blocked"
+                or self.message.get("reason") == "cleanup_unknown"):
+            return None
+        ticket = self.message.get("new_reply")
+        return ticket if type(ticket) is int and 0 < ticket < 10**13 else None
+
+    def reconnect(self, *, new_reply=None):
         self._poll()
+        if (new_reply != self.new_reply_offer() or new_reply is not None and type(new_reply) is not int
+                or "new_reply" in self.message and new_reply is None):
+            raise RuntimeError("连接状态已改变，请核对后重试")
         if self.channel is None:
             self._start()
             return
-        if self.message.get("state") != "blocked":
+        if self.message.get("state") != "blocked" or self.message.get("reason") == "cleanup_unknown":
             return
         try:
             self._had_loss = self._requested_stop = self._connected = False
             self.connect_started = uptime()
             self.message = {"state": "starting"}
-            self.channel.send(b"connect")
+            packet = b"connect" if new_reply is None else b"new-reply:" + str(new_reply).encode("ascii")
+            if self.channel.send(packet) != len(packet):
+                raise BrokenPipeError()
         except OSError:
             self._drop("control_lost")
 
     def close(self):
+        self._unwatch('_notify_source')
+        self._unwatch('_opener_watch')
+        self.state_changed = None
         self._drop("cancelled")
         self.opener.close()
         self.window = None

@@ -46,6 +46,9 @@ BRIDGE_LIMIT = 65536
 HOST = "127.0.0.1"
 PORT = 19051
 LISTENER = f"{HOST}:{PORT}"
+TOR_ROOT = Path("/run/ynx-tor")
+BOOT_PUBLIC_ROOT = Path("/run/ynx-tor-public")
+BOOT_PUBLIC_USER = "ynx-net-tor"
 CHAIN_ROOT = Path("/run/ynx-chain")
 CHAIN_USER = "ynx-net-chain"
 CHAIN_UPSTREAM_PORT = 19052
@@ -416,13 +419,14 @@ PUBLIC_FILES = (CONSENSUS, CERTS, MICRODESCS)
 PUBLIC_LIMITS = (8 << 20, 1 << 20, 16 << 20)
 PUBLIC_NAME = ".ynx-tor-public-v1"
 PUBLIC_MAGIC = b"YNX-TOR-PUBLIC\x01"
+PUBLIC_BOOT_MAGIC = b"YNX-TOR-BOOT-PUBLIC\x01"
 PUBLIC_SIZES = struct.Struct("!III")
 PUBLIC_MAX = len(PUBLIC_MAGIC) + 32 + PUBLIC_SIZES.size + sum(PUBLIC_LIMITS)
 
 
 def private_tmpfs(root: Path, lock: int) -> bool:
     """Require the actual systemd runtime mount, even with bind mounts."""
-    if root not in (Path("/run/ynx-tor"), CHAIN_ROOT) or not sys.platform.startswith("linux"):
+    if root not in (TOR_ROOT, CHAIN_ROOT, BOOT_PUBLIC_ROOT) or not sys.platform.startswith("linux"):
         return False
     try:
         info = Path(f"/proc/self/fdinfo/{lock}").read_bytes()
@@ -435,6 +439,86 @@ def private_tmpfs(root: Path, lock: int) -> bool:
     except OSError:
         pass
     return False
+
+
+def boot_public_binding() -> bytes | None:
+    """An optional same-boot/config namespace, not trust in cached documents.
+
+    Only root-owned file metadata is hashed, never bridge contents, a profile,
+    a Tor identity, query or session. A configuration or package replacement
+    makes the previous namespace ineligible. No digest is logged.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        uid, gid = os.geteuid(), os.getegid()
+        if uid == 0 or gid == 0 or uid != os.getuid() or gid != os.getgid():
+            return None
+        # Like check_chain_service, consult only the local account table. NSS
+        # may use a network service or block the supervisor's liveness loop.
+        rows = [line.split(":") for line in Path("/etc/passwd").read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#")]
+        if any(len(row) != 7 or not re.fullmatch(r"[0-9]+", row[2])
+               or not re.fullmatch(r"[0-9]+", row[3]) for row in rows):
+            return None
+        matches = [row for row in rows if row[0] == BOOT_PUBLIC_USER or int(row[2]) == uid]
+        if (len(matches) != 1 or len(matches[0]) != 7 or matches[0][0] != BOOT_PUBLIC_USER
+                or matches[0][2:4] != [str(uid), str(gid)]):
+            return None
+        # The parent cannot be service-writable or symlinked; tmpfiles creates
+        # only the separate leaf, never preserves the service RuntimeDirectory.
+        parent = BOOT_PUBLIC_ROOT.parent.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022
+                or os.path.realpath(BOOT_PUBLIC_ROOT) != str(BOOT_PUBLIC_ROOT)):
+            return None
+        boot = Path("/proc/sys/kernel/random/boot_id").read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n", boot):
+            return None
+        inputs = []
+        paths = ((Path(TOR), False, False), (Path(__file__), False, False),
+                 (Path("/etc/ynx-browser"), True, True),
+                 (Path("/etc/ynx-browser/tor-bridges.json"), False, True),
+                 (Path("/etc/ynx-browser/tor-https-bridges.json"), False, True))
+        for path, directory, optional in paths:
+            try:
+                meta = path.lstat()
+            except FileNotFoundError:
+                if not optional:
+                    return None
+                inputs.append(None)
+                continue
+            if (meta.st_uid != 0 or meta.st_mode & 0o022
+                    or (not stat.S_ISDIR(meta.st_mode) if directory else not stat.S_ISREG(meta.st_mode))):
+                return None
+            inputs.append((meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid, meta.st_gid,
+                           meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns))
+        public_metadata = json.dumps([uid, os.getegid(), inputs], separators=(",", ":")).encode("ascii")
+        return hashlib.sha256(b"ynx-tor-boot-public-v1\0" + boot + public_metadata).digest()
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def open_boot_public(binding: bytes | None):
+    """Optional locked public-only tmpfs; no mkdir, chmod or foreign cleanup."""
+    if binding is None or boot_public_binding() != binding:
+        return None
+    fd = None
+    try:
+        fd = lock_runtime(BOOT_PUBLIC_ROOT)
+        if os.fstat(fd).st_gid != os.getegid() or not private_tmpfs(BOOT_PUBLIC_ROOT, fd):
+            return None
+        public = PublicDirectory(BOOT_PUBLIC_ROOT, fd, binding=binding)
+        public.load()
+        if not public.writable:
+            return None
+        result = public, fd
+        fd = None
+        return result
+    except (OSError, Blocked, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def read_public(parent: int, name: str, limit: int) -> tuple[bytes, os.stat_result]:
@@ -505,9 +589,13 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes) -> tuple[by
 class PublicDirectory:
     """One opt-in seed in the locked service directory, never trusted state."""
 
-    def __init__(self, root: Path, lock: int):
+    def __init__(self, root: Path, lock: int, *, binding: bytes | None = None):
         self.root = root
         self.lock = lock
+        self.binding = binding
+        if binding is not None and (type(binding) is not bytes or len(binding) != 32):
+            raise ValueError("invalid cache binding")
+        self.magic = PUBLIC_MAGIC if binding is None else PUBLIC_BOOT_MAGIC + binding
         self.previous = None
         self.writable = False
         self.seeded = False
@@ -521,22 +609,25 @@ class PublicDirectory:
                 and meta.st_ctime_ns == self.previous.st_ctime_ns)
 
     def load(self) -> tuple[bytes, bytes, bytes] | None:
+        if self.binding is not None and boot_public_binding() != self.binding:
+            return None
         try:
-            raw, meta = read_public(self.lock, PUBLIC_NAME, PUBLIC_MAX)
+            limit = PUBLIC_MAX + len(self.magic) - len(PUBLIC_MAGIC)
+            raw, meta = read_public(self.lock, PUBLIC_NAME, limit)
         except FileNotFoundError:
             self.writable = True
             return None
         except (OSError, ValueError):
             return None
-        if not raw.startswith(PUBLIC_MAGIC):
+        if not raw.startswith(self.magic):
             return None  # Never remove an unrecognized object.
         self.previous = meta
         self.writable = True
         try:
-            offset = len(PUBLIC_MAGIC) + 32
+            offset = len(self.magic) + 32
             payload = raw[offset:]
             if (len(payload) < PUBLIC_SIZES.size
-                    or raw[len(PUBLIC_MAGIC):offset] != hashlib.sha256(payload).digest()):
+                    or raw[len(self.magic):offset] != hashlib.sha256(payload).digest()):
                 raise ValueError
             sizes = PUBLIC_SIZES.unpack_from(payload)
             if (len(payload) != PUBLIC_SIZES.size + sum(sizes)
@@ -595,14 +686,15 @@ class PublicDirectory:
         """
         if not self.writable or time.monotonic() >= deadline:
             return False
-        current = PublicDirectory(self.root, self.lock)
+        current = PublicDirectory(self.root, self.lock, binding=self.binding)
         current.load()
         if time.monotonic() >= deadline:
             return False
         return current.refresh(directory, deadline)
 
     def refresh(self, directory: Path, deadline: float) -> bool:
-        if not self.writable or time.monotonic() >= deadline:
+        if (not self.writable or time.monotonic() >= deadline
+                or (self.binding is not None and boot_public_binding() != self.binding)):
             return False
         try:
             parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -632,9 +724,10 @@ class PublicDirectory:
                 name = Path(stage) / "seed"
                 with name.open("xb") as stream:
                     os.fchmod(stream.fileno(), 0o600)
-                    stream.write(PUBLIC_MAGIC + hashlib.sha256(payload).digest())
+                    stream.write(self.magic + hashlib.sha256(payload).digest())
                     stream.write(payload)
-                if time.monotonic() < deadline:
+                if (time.monotonic() < deadline
+                        and (self.binding is None or boot_public_binding() == self.binding)):
                     if self.previous is None:
                         # Atomic create without replacing an unexpected leaf.
                         os.link(name, PUBLIC_NAME, dst_dir_fd=self.lock)
@@ -1067,6 +1160,7 @@ class Session:
         self.bridge_options = None
         self.directory = None
         self.lock = None
+        self.public_lock = None
         self.watcher = select.poll()
         self.watcher.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
 
@@ -1146,6 +1240,8 @@ class Session:
             self.check(until)
         if kernel_listener() is not None:
             raise Blocked("listener_conflict")
+        binding = (boot_public_binding() if self.reuse_public_directory
+                   and self.root == TOR_ROOT and not self.via_nym else None)
         selection = chain_bridge() if self.via_nym else read_bridge_settings()
         if selection is not None:
             prepare_transport(selection.method)
@@ -1155,7 +1251,11 @@ class Session:
         self.check(until)
         self.directory = Path(tempfile.mkdtemp(dir=self.root, prefix="s-"))
         if self.reuse_public_directory and private_tmpfs(self.root, self.lock):
-            self.public = PublicDirectory(self.root, self.lock)
+            retained = open_boot_public(binding)
+            if retained is not None:
+                self.public, self.public_lock = retained
+            else:
+                self.public = PublicDirectory(self.root, self.lock)
             self.public.install(self.directory)
         self.check(until)
         try:
@@ -1240,6 +1340,9 @@ class Session:
         except OSError:
             return False
         finally:
+            if self.public_lock is not None:
+                os.close(self.public_lock)
+                self.public_lock = None
             if self.lock is not None:
                 os.close(self.lock)
 
