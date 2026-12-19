@@ -230,7 +230,11 @@ def package(feed, rid, output):
     source = fresh(output)
     dest, src, packages = (fresh(source / sub) for sub in ("kit", "src", "feed"))
     hashes = {}
-    for key in ("Microsoft.NETCore.App.Host.", "Microsoft.NETCore.App.Runtime.", "Microsoft.AspNetCore.App.Runtime."):
+    # The Windows SDK restores this pack for a RID-specific self-contained
+    # build even when the launcher uses no desktop framework assemblies.
+    # Reuse the signed, pinned QA6 feed. The published file list is unchanged.
+    for key in ("Microsoft.NETCore.App.Host.", "Microsoft.NETCore.App.Runtime.",
+                "Microsoft.AspNetCore.App.Runtime.", "Microsoft.WindowsDesktop.App.Runtime."):
         package_id = key + rid
         pin = pins[package_id]
         require(pin["version"] == "8.0.34", "Unexpected .NET version.")
