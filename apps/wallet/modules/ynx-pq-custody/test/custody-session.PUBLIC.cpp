@@ -10,6 +10,7 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <new>
 #include <functional>
 #include <set>
 using namespace ynx::mobilepq;
@@ -25,6 +26,8 @@ struct Config {
  int bindingFailure=0,liveCaptures=0,liveLoans=0,signBegin=0,signBegins=0;
  int cancelRequests=0,osCopies=0;
  int reads=0;
+ int queryCopyError=0,projectionError=0,osReadError=0;
+ bool missingResponse=false,interruptCopy=false;
  bool readMember=false,mismatchNetwork=false;
  std::function<void()> duringRead;
  bool durableSignEntered=false;uint32_t coldFlags=7;
@@ -48,7 +51,7 @@ int32_t ynx_auth_mobile_pq_current_v1(YNXMobilePQCapture*c,uint32_t phase){f.cur
  if(f.onCurrent)f.onCurrent();return (c->revoked.load()&&phase!=YNX_MOBILE_PQ_CURRENT_QUERY)||f.failPhase==int(phase)||f.failCurrentAt==f.currentCalls?91:f.current;}
 int32_t ynx_auth_mobile_pq_inputs_v1(YNXMobilePQCapture*,YNXMobilePQInputs*out){out->binding=s(binding,2);out->message=s(message,2);out->policy=s(policy,2);out->key_version=s(version,1);out->execution_height=s(height,1);out->native_chain_id=6423;return 0;}
 int32_t ynx_auth_mobile_pq_read_original_state_v1(YNXMobilePQCapture*,uint32_t*out){*out=f.submitPreviouslyEntered?f.coldFlags:0;return 0;}
-int32_t ynx_auth_mobile_pq_copy_os_outcome_v1(YNXMobilePQCapture*,YNXMobilePQOSOutcome*out){f.osCopies++;if(f.osAvailable){out->available=1;out->action=2;out->phase=f.osPhase;out->effect_possible=1;out->first_present=1;out->first_code=0;}return 0;}
+int32_t ynx_auth_mobile_pq_copy_os_outcome_v1(YNXMobilePQCapture*,YNXMobilePQOSOutcome*out){f.osCopies++;if(f.queries&&f.osReadError)return f.osReadError;if(f.osAvailable){out->available=1;out->action=2;out->phase=f.osPhase;out->effect_possible=1;out->first_present=1;out->first_code=0;}return 0;}
 int32_t ynx_auth_mobile_pq_borrow_backup43_v1(YNXMobilePQCapture*,YNXMobilePQLoan**out,YNXMobilePQSpan*b,YNXMobilePQSpan*c){f.borrows++;*out=new YNXMobilePQLoan;f.liveLoans++;*b=s(backup,1);*c=s(credential,f.expectedCredential);if(f.onBorrow)f.onBorrow();return f.borrow;}
 int32_t ynx_auth_mobile_pq_release_loan_v1(YNXMobilePQLoan*l){if(f.releaseLoan)return f.releaseLoan;delete l;f.liveLoans--;return 0;}
 int32_t ynx_auth_mobile_pq_begin_sign_once_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.signBegins++;if(f.durableSignEntered)return 97;f.durableSignEntered=true;if(f.onSignAdmission)f.onSignAdmission();return f.signBegin;}
@@ -60,8 +63,14 @@ int32_t ynx_auth_mobile_pq_query_original_v1(YNXMobilePQCapture*){f.queries++;re
 int32_t ynx_auth_mobile_pq_cancel_v1(YNXMobilePQCapture*){return 0;}
 int32_t ynx_auth_mobile_pq_request_cancel_v1(YNXMobilePQCapture*c){f.cancelRequests++;c->revoked.store(true);return 0;}
 int32_t ynx_auth_mobile_pq_restore_registered_empty_once_v1(YNXMobilePQCapture*,uint64_t id){assert(owners.count(id));f.restores++;return f.occupied?92:f.restore;}
-int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*,uint32_t kind,uint8_t*b,size_t cap,size_t*n,uint32_t*selected){assert(cap>=2);b[0]=uint8_t(kind);b[1]=255;*n=2;*selected=1;return 0;}
-int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*,YNXMobilePQProjection*p){memset(p->account,1,20);memset(p->network_id,2,32);memset(p->request_digest,3,32);p->transaction_hash_present=f.saves?1:0;if(p->transaction_hash_present)memset(p->transaction_hash,4,32);
+int32_t ynx_auth_mobile_pq_copy_public_v1(YNXMobilePQCapture*,uint32_t kind,uint8_t*b,size_t cap,size_t*n,uint32_t*selected){assert(cap>=2);
+ if(kind==2){
+  if(f.interruptCopy)throw std::bad_alloc();
+  if(f.queryCopyError)return f.queryCopyError;
+  if(f.missingResponse){*n=0;*selected=0;return 0;}
+ }
+ b[0]=uint8_t(kind);b[1]=255;*n=2;*selected=1;return 0;}
+int32_t ynx_auth_mobile_pq_copy_projection_v1(YNXMobilePQCapture*,YNXMobilePQProjection*p){if(f.queries&&f.projectionError)return f.projectionError;memset(p->account,1,20);memset(p->network_id,2,32);memset(p->request_digest,3,32);p->transaction_hash_present=f.saves?1:0;if(p->transaction_hash_present)memset(p->transaction_hash,4,32);
  if(f.readMember){
   const uint8_t hash[]={120,113,136,255,165,204,164,130,18,237,41,30,98,203,3,225,28,31,130,121,223,7,254,177,210,176,224,46,14,74,169,228};
   memcpy(p->transaction_hash,hash,32);
@@ -180,6 +189,37 @@ int main(){
   assert(!x.checkSubmittedNetwork()&&f.reads==(option==0||option>=4?1:0));
   assert(!f.signs&&!f.dispatches&&!f.borrows&&x.copyProjection().state=="submission-unknown");
   f.failPhase=0;recoveredLength=0;assert(x.close());
+ });
+ for(int option=0;option<6;option++)control("failed cold observation cannot succeed on a repeated query or admit remote lookup",[&]{
+  f.retainPartial=true;f.coldFlags=7;f.saves=1;f.readMember=true;recoveredLength=5;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery());
+  if(option==0)f.query=85;
+  if(option==1)f.projectionError=86;
+  if(option==2)f.osReadError=87;
+  if(option==3)f.interruptCopy=true;
+  if(option==4)f.onCurrent=[] {if(f.queries)f.current=91;};
+  if(option==5){f.query=85;f.queryCopyError=88;}
+  bool first=false,interrupted=false;
+  try{first=x.queryOriginal();}catch(const std::bad_alloc&){interrupted=true;}
+  f.onCurrent=nullptr;f.current=0; // a later successful current() cannot repair the read
+  bool repeat=x.queryOriginal(),network=x.checkSubmittedNetwork();
+  auto out=x.copyOriginalPublicOutcome();
+  assert(interrupted==(option==3)&&!first&&!repeat&&!network);
+  assert(out.queryEntered&&out.memberRetained&&out.operationDigestAvailable&&out.state=="submission-unknown");
+  assert(out.querySelected==(option!=3&&option!=5));
+  if(out.querySelected)assert(out.query==std::vector<uint8_t>({2,255}));
+  constexpr int firstCodes[]={85,86,87,7005,91,85};
+  assert(out.firstCause.present&&out.firstCause.code==firstCodes[option]);
+  assert(f.queries==1&&!f.reads&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+  recoveredLength=0;
+ });
+ control("cold legacy submission with no receipt remains a successful local UNKNOWN read",[]{
+  f.retainPartial=true;f.coldFlags=7;f.saves=1;stableRetainedSubmission=true;f.missingResponse=true;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery()&&x.queryOriginal());
+  auto out=x.copyProjection();
+  assert(!out.querySelected&&!out.memberRetained&&!out.operationDigestAvailable&&out.state=="submission-unknown");
+  assert(x.queryOriginal()&&!x.checkSubmittedNetwork()&&f.queries==1&&!f.reads&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+  stableRetainedSubmission=false;
  });
  control("stable submitted legacy original still allows one retained reply read",[]{
   f.retainPartial=true;f.coldFlags=7;f.saves=1;stableRetainedSubmission=true;

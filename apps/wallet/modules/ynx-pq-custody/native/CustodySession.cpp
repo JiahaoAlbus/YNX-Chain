@@ -222,7 +222,7 @@ bool CustodySession::submitSignedOnce(){
 #if defined(__ANDROID__)
 bool CustodySession::checkSubmittedNetwork(){
  if(!thread()||busy_||!selectedRead_||lookupAttempted_||mode_!=YNX_MOBILE_PQ_ORIGINAL_QUERY||
-    !outcome_.queryEntered||!outcome_.submitEntered||!outcome_.signEntered||
+    !querySucceeded_||!outcome_.queryEntered||!outcome_.submitEntered||!outcome_.signEntered||
     !outcome_.operationDigestAvailable||!outcome_.memberRetained||!outcome_.storageConfirmed||!outcome_.projectionAvailable||
     !outcome_.projection.transaction_hash_present||outcome_.firstCause.present||
     outcome_.cleanupCause.present||outcome_.state!="submission-unknown")return false;
@@ -252,14 +252,26 @@ bool CustodySession::queryOriginal(){
  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
  // A prior transport failure is retained as the first cause. It must not
  // prevent a still-current caller from reading the same recorded response.
- if(outcome_.queryEntered)return !outcome_.query.empty()||outcome_.querySelected||
-  (mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.memberRetained&&!outcome_.firstCause.present);
+ // A selected response or a retained V2 Member may survive a failed read.
+ // Conversely an observed missing local ACK can be a successful UNKNOWN read.
+ // Only the completed call, never the presence of bytes, decides this result.
+ if(outcome_.queryEntered)return querySucceeded_;
  if(!osProjection())return false;
  const bool heldSignUnknown=signAdmissionAttempted_&&outcome_.state=="signing-unknown";
  const bool heldRestoreUnknown=restoreAdmissionAttempted_&&outcome_.state=="restore-unknown";
  if(!outcome_.submitEntered&&!heldSignUnknown&&!heldRestoreUnknown&&!outcome_.osOutcome.available&&
     !(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&(outcome_.signEntered||outcome_.restoreEntered)))return fail(NotEntered);
  outcome_.queryEntered=true;
+ try{
+  querySucceeded_=readEnteredOriginal();
+  return querySucceeded_;
+ }catch(...){
+  // Preserve the original exception for JSI. Partial local copies cannot
+  // authorize a later network lookup or a second physical query.
+  fail(Unconfirmed);throw;
+ }
+}
+bool CustodySession::readEnteredOriginal(){
 #if defined(__ANDROID__)
  if(mode_==YNX_MOBILE_PQ_ORIGINAL_QUERY&&outcome_.signEntered){
   // Read-only recovery never opens the credential or promotes a QUERY to
@@ -299,11 +311,12 @@ bool CustodySession::queryOriginal(){
  }
 #endif
  auto code=ynx_auth_mobile_pq_query_original_v1(capture_);
- const bool copied=copyPublic(2,outcome_.query,outcome_.querySelected);
- projection();
- osProjection();
  if(code)fail(code);
- if(!copied||code)return false;
+ // Copy all available evidence even on failure without overwriting its cause.
+ const bool copied=copyPublic(2,outcome_.query,outcome_.querySelected);
+ const bool projected=projection();
+ const bool os=osProjection();
+ if(code||!copied||!projected||!os)return false;
  return current(YNX_MOBILE_PQ_CURRENT_QUERY);
 }
 bool CustodySession::restoreRegisteredEmptyOnce(){
